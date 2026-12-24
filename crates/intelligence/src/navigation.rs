@@ -8,6 +8,7 @@ mod includes;
 mod jvm;
 mod python;
 mod resolve;
+mod unread;
 use crate::Grammar;
 pub use includes::{RustIncludes, RustModulePath};
 use serde::Serialize;
@@ -305,6 +306,9 @@ enum CommonJs {
 pub struct Symbols {
     grammar: Grammar,
     parse_error: bool,
+    // With replacement characters, the text may read differently from the
+    // original: a character beyond ASCII is code or part of a path.
+    misread: bool,
     package: String,
     csharp: csharp::Facts,
     names: Vec<Occurrence>,
@@ -405,6 +409,18 @@ impl Symbols {
     }
     pub fn len(&self) -> usize {
         self.names.len()
+    }
+    /// Every path of a module or a file that the source names in a string.
+    fn paths(&self) -> impl Iterator<Item = &str> {
+        let forwards = self.commonjs.values().filter_map(|c| match c {
+            CommonJs::Forward(module) => Some(&**module),
+            _ => None,
+        });
+        let includes = (self.rust_methods.iter()).flat_map(|m| m.includes.iter().map(|i| &*i.1));
+        (self.imports.iter().map(|i| &*i.module))
+            .chain(self.js_exports.iter().filter_map(|e| e.module.as_deref()))
+            .chain(forwards)
+            .chain(includes)
     }
     pub fn is_empty(&self) -> bool {
         self.names.is_empty()
@@ -601,7 +617,9 @@ struct RankKey<'a> {
     scope: Option<u32>,
 }
 
-type JavaMembers<'a> = HashMap<(&'a str, u32, &'a str), Option<Vec<(&'a File, &'a Definition)>>>;
+// Each with whether an unread file may change it.
+type JavaMembers<'a> =
+    HashMap<(&'a str, u32, &'a str), (Option<Vec<(&'a File, &'a Definition)>>, bool)>;
 
 /// Reuse a ranking only within a single response from the same index.
 #[derive(Default)]
@@ -660,6 +678,9 @@ pub struct Link<'a> {
     pub answer: Answer<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<usize>,
+    /// A file the index could not read may change this definition.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 /// A source name whose parser lookup can be skipped when another index
@@ -684,10 +705,13 @@ impl<'a> Identifier<'a> {
     }
 
     fn link(self, expansion: Expansion<'a, '_>) -> Link<'a> {
+        let (answer, unsure) =
+            unread::noting(|| self.index.resolve(self.file, self.occurrence, expansion));
         Link {
             span: self.span(),
-            answer: self.index.resolve(self.file, self.occurrence, expansion),
+            answer,
             doc: None,
+            incomplete: unsure || self.index.unsure_spelled(self.file, &self.occurrence.name),
         }
     }
 }
@@ -702,7 +726,7 @@ struct File {
     scopes: resolve::Scopes,
     // The C and C++ files this one includes, directly or not, as far as
     // the include paths resolve in the snapshot.
-    included: std::sync::OnceLock<HashSet<usize>>,
+    included: std::sync::OnceLock<(HashSet<usize>, bool)>,
 }
 
 // These bindings depend on the file's place in a snapshot. A literal
@@ -775,6 +799,8 @@ pub struct Index {
     python_exports: std::sync::Mutex<resolve::PythonExports>,
     cargo_manifests: HashMap<String, cargo::Manifest>,
     rust_crates: HashMap<String, cargo::Package>,
+    unread: HashMap<Grammar, unread::Unread>,
+    unread_paths: HashSet<Box<str>>,
     // The files by name, for an include path no directory above resolves.
     by_file_name: std::sync::OnceLock<HashMap<String, Vec<usize>>>,
     // The names of the TypeScript enums that have members.
@@ -783,8 +809,10 @@ pub struct Index {
     js_ambient: HashMap<Name, resolve::ExportMap>,
     // What each JavaScript or TypeScript module exports, built on first use.
     js_exports: std::sync::Mutex<HashMap<usize, Arc<resolve::ExportMap>>>,
-    // A forwarding module shares the final module's entries.
-    forwarded: std::sync::Mutex<HashMap<usize, Option<usize>>>,
+    // A forwarding module shares the final module's entries. Each with
+    // whether an unread file may change it.
+    forwarded: std::sync::Mutex<HashMap<usize, (Option<usize>, bool)>>,
+    /// The whole side may be missing files, such as when the build stopped.
     pub incomplete: bool,
 }
 
@@ -845,7 +873,8 @@ impl Index {
     }
 
     /// Records the package that the Kotlin, Groovy or Scala source at `path`
-    /// declares. Without `text`, the file went unread.
+    /// declares. Without `text`, the file went unread. Its other names are
+    /// never indexed, so nothing else depends on it.
     pub fn add_jvm_packages(&mut self, path: &str, text: Option<&str>) {
         let nested = !path.ends_with(".groovy") && !path.ends_with(".gvy");
         match text.and_then(|text| jvm::packages(text, nested)) {
@@ -960,9 +989,7 @@ impl Index {
         self.forwarded.get_mut().unwrap().clear();
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.
-        self.local_statistics |= path
-            .split('/')
-            .any(|part| matches!(part, "statistics" | "statistics.py" | "statistics.pyi"));
+        self.local_statistics |= unread::names_statistics(&path);
         if symbols.grammar == Grammar::Go {
             self.go_directories.insert(resolve::directory(&path).into());
             let name = &symbols.package;
@@ -1129,6 +1156,23 @@ impl Index {
         let span = target.span;
         self.at(target.path, span.line, span.columns[0])
             .map(|(_, name)| name.name.as_ref())
+    }
+    /// An import alias can hide every spelling of the declaration in a
+    /// file that uses it. Any unread file in the family can hold uses.
+    pub fn unsure_references(&self, path: &str) -> bool {
+        self.incomplete
+            || self
+                .paths
+                .get(path)
+                .is_some_and(|&id| self.unread_family(self.files[id].symbols.grammar))
+    }
+    /// The definition mark follows the same checks as a streamed link.
+    pub fn unsure_at(&self, path: &str, line: u32, column: u32) -> bool {
+        self.at(path, line, column)
+            .map_or(self.incomplete, |(f, n)| {
+                self.unsure_spelled(f, &n.name)
+                    || unread::noting(|| self.resolve(f, n, Expansion::Full)).1
+            })
     }
     pub fn lookup(&self, path: &str, line: u32, column: u32) -> Answer<'_> {
         self.at(path, line, column)

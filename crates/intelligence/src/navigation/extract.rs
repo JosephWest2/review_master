@@ -184,6 +184,77 @@ fn cpp_direct_captures(
     Ok(None)
 }
 
+/// Whether a character beyond ASCII lies outside comments and literal text.
+/// Bytes of another encoding can read there as part of a name where a space
+/// was, or the reverse. In a comment or a string they change nothing else.
+/// They can also line up as a valid character, so any one counts.
+fn code_beyond_ascii(source: &str, tree: &Tree) -> bool {
+    let next = |from: usize| {
+        let mut rest = source.as_bytes()[from..].iter();
+        rest.position(|b| !b.is_ascii()).map(|i| from + i)
+    };
+    let Some(mut at) = next(0) else {
+        return false;
+    };
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        if node.end_byte() > at {
+            if node.start_byte() > at {
+                return true;
+            }
+            if literal_text(node.kind()) {
+                match next(node.end_byte()) {
+                    Some(following) => at = following,
+                    None => return false,
+                }
+            } else if cursor.goto_first_child() {
+                continue;
+            } else {
+                return true;
+            }
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return true;
+            }
+        }
+    }
+}
+
+/// The nodes that hold free text, in the grammars navigation reads. Their
+/// delimiters and interpolated expressions are nodes of their own.
+fn literal_text(kind: &str) -> bool {
+    matches!(
+        kind,
+        "comment"
+            | "line_comment"
+            | "block_comment"
+            | "html_comment"
+            | "hash_bang_line"
+            | "shebang"
+            | "string_content"
+            | "string_fragment"
+            | "multiline_string_fragment"
+            | "string_literal_content"
+            | "raw_string_content"
+            | "raw_string_literal_content"
+            | "interpreted_string_literal_content"
+            | "verbatim_string_literal"
+            | "nowdoc_string"
+            | "escape_sequence"
+            | "character"
+            | "character_literal"
+            | "character_literal_content"
+            | "char_literal"
+            | "rune_literal"
+            | "regex_pattern"
+            | "jsx_text"
+            | "text"
+            | "preproc_arg"
+    )
+}
+
 // Keep ancestry on the cursor walk instead of searching from the root
 // for each candidate in a file with many lambdas.
 fn cpp_tokens<'a>(
@@ -362,6 +433,7 @@ impl Grammar {
             member_writes: Vec::new(),
             unsafe_loader: false,
             parse_error: tree.root_node().has_error(),
+            misread: false,
             uncertain_bindings: tree.root_node().has_error(),
             rust_uses: Vec::new(),
             rust_unread: Vec::new(),
@@ -951,6 +1023,10 @@ impl Grammar {
                     }
                     namespaces.suppress(&mut out.names, deadline)?;
                     suppress_shadowed_references(&mut out.names, shadows);
+                    const REPLACED: char = char::REPLACEMENT_CHARACTER;
+                    out.misread = source.contains(REPLACED)
+                        && (code_beyond_ascii(source, tree)
+                            || out.paths().any(|path| path.contains(REPLACED)));
                     return Ok(out);
                 }
                 stack.pop();

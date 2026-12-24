@@ -742,6 +742,7 @@ impl<'db> File<'db> {
                 span: site.span,
                 answer: self.definition(site)?,
                 doc: None,
+                incomplete: false,
             })
         })
     }

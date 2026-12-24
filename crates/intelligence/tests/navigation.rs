@@ -5828,6 +5828,62 @@ fn go_new_expression_and_generic_methods_parse_cleanly() {
 }
 
 #[test]
+fn skipped_headers_still_compete_for_an_include() {
+    for skipped in ["decl.hpp", "alt/decl.hpp"] {
+        let mut index = Index::default();
+        add(
+            &mut index,
+            "dir/decl.hpp",
+            "namespace lib { int compute(); }",
+            false,
+        );
+        let source = "#include \"decl.hpp\"\nint x=lib::compute();";
+        add(&mut index, "use.cpp", source, false);
+        assert!(matches!(
+            lookup(&index, "use.cpp", source, "compute"),
+            Answer::Jump { .. }
+        ));
+        index.add_unread(skipped, Grammar::Cpp, Some(b"// unrelated"));
+        for _ in 0..2 {
+            assert!(matches!(
+                lookup(&index, "use.cpp", source, "compute"),
+                Answer::Matches { .. }
+            ));
+            assert!(index.unsure_at("use.cpp", 2, 12));
+        }
+    }
+}
+
+#[test]
+fn a_skipped_package_prefix_only_blocks_matching_java_imports() {
+    let mut index = Index::default();
+    let source = "package app; import ext.lib.Remote; class Use { Remote field; }";
+    add(&mut index, "Use.java", source, false);
+    index.add_unread(
+        "Other.java",
+        Grammar::Java,
+        Some(b"package foo; class Other {}"),
+    );
+    assert!(matches!(
+        lookup(&index, "Use.java", source, "Remote"),
+        Answer::Outside { .. }
+    ));
+    assert!(!index.unsure_at("Use.java", 1, 49));
+    index.add_unread(
+        "Dummy.java",
+        Grammar::Java,
+        Some(b"package ext; class Dummy {}"),
+    );
+    assert!(matches!(
+        lookup(&index, "Use.java", source, "Remote"),
+        Answer::None
+    ));
+    assert!(index.unsure_at("Use.java", 1, 49));
+    add(&mut index, "unrelated.ts", "const Y=1;", false);
+    assert!(!index.unsure_references("unrelated.ts"));
+}
+
+#[test]
 fn python_collision_survives_cached_reexports_without_duplicate_modules() {
     let mut index = Index::default();
     add(&mut index, "p/__init__.pyi", "from .impl import x", false);
@@ -6641,4 +6697,23 @@ fn references_cross_files_for_members_of_a_dotted_namespace() {
     let app = "import { A } from './lib';\nA.B.deep;";
     add(&mut index, "app.ts", app, false);
     assert_eq!(uses(&index, "lib.ts", lib, "deep"), ["app.ts:2:5"]);
+}
+
+#[test]
+fn an_unread_kotlin_file_marks_only_java_imports() {
+    let mut index = Index::default();
+    let source = "package app; import ext.lib.Remote; class Use { Remote field; Use next; }";
+    add(&mut index, "Use.java", source, false);
+    index.add_jvm_packages("Big.kt", None);
+    assert!(matches!(
+        lookup(&index, "Use.java", source, "Remote"),
+        Answer::None
+    ));
+    assert!(index.unsure_at("Use.java", 1, 49));
+    let next = source.find("Use next").unwrap() as u32 + 1;
+    assert!(matches!(
+        index.lookup("Use.java", 1, next),
+        Answer::Jump { .. }
+    ));
+    assert!(!index.unsure_at("Use.java", 1, next));
 }

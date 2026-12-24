@@ -23,7 +23,7 @@ static BUILTINS: LazyLock<HashMap<Grammar, Entries>> = LazyLock::new(|| {
     result
 });
 
-pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
+pub(super) fn builtin(index: &Index, f: &File, n: &Occurrence) -> Option<&'static str> {
     if n.receiver.is_some() && n.role != Role::Key
         || n.kind != OccurrenceKind::Reference
         || matches!(
@@ -38,8 +38,13 @@ pub(super) fn builtin(f: &File, n: &Occurrence) -> Option<&'static str> {
     // Some imports have no target to return (a module, relative import,
     // glob or ambiguous binding). They still preclude a built-in.
     let scope = f.rust_at(n.byte);
-    if scope.prelude_overridden
-        || scope.slice_shadowed && &*n.name == "str"
+    // A missing source can change the prelude for its entire crate,
+    // independently of the names that source spells.
+    if scope.prelude_overridden {
+        index.unread_family(Grammar::Rust);
+        return None;
+    }
+    if scope.slice_shadowed && &*n.name == "str"
         || symbols.uncertain_bindings
         || symbols.uncertain_names.contains(&n.name)
         || symbols.imports.iter().any(|i| {
@@ -64,7 +69,8 @@ impl Index {
         let uncertain =
             |name: &str| symbols.uncertain_names.contains(name) || methods.uncertain.contains(name);
         let declared = |name: &str, site: &Occurrence| {
-            methods.uncertain.contains(name)
+            self.unsure(Grammar::Rust, name)
+                || methods.uncertain.contains(name)
                 || f.named(name).any(|d| d.visible_at(site))
                 || self
                     .definitions
@@ -81,6 +87,10 @@ impl Index {
         // for independent declarations, including in other files on this side.
         let scope = f.rust_at(n.byte);
         let extension = scope.extension
+            // An included file can bring in a library's trait, unless an
+            // unread file declares something with the library's name.
+            || (scope.imports.iter().zip(RUST_LIBRARIES))
+                .any(|(&import, root)| import && self.unsure(Grammar::Rust, root))
             || methods.trait_imports.iter().any(|import| {
                 import.scope.contains(&n.byte)
                     && import.library_root.is_none_or(|i| {

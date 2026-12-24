@@ -1747,6 +1747,52 @@ async fn streamed_choice_lists_hold_what_the_card_shows_and_a_point_lookup_holds
     Ok(())
 }
 
+#[tokio::test]
+async fn a_skipped_file_marks_only_the_names_it_spells() -> Result<()> {
+    // skipped.ts has a line over the limit, and spells `total` and `assert`
+    // but not `count` or `equal`.
+    let skipped = format!(
+        "export const x = total, assert;\n// {}\n",
+        "x".repeat(16 << 10)
+    );
+    let f = Fixture::new(&[
+        (
+            "use.ts",
+            "import { count, total } from \"./shop\";\ncount(); total();\nimport * as assert from \"assert\";\nassert.equal();\n",
+        ),
+        (
+            "shop.ts",
+            "export function count() {}\nexport function total() {}\n",
+        ),
+        ("skipped.ts", &skipped),
+    ]);
+    let main = doc("use.ts", vec![record("local 0", true, &[0, 0, 6])]);
+    let nav = Navigation::attach(&f, &[main], None, &[]).await?;
+    let page = nav.refreshed("head").await?;
+    assert_eq!(page["incomplete"], false, "{page}");
+    let (count, total) = (link(&page, 2, 1), link(&page, 2, 10));
+    assert_eq!(count["answer"]["kind"], "jump", "{count}");
+    assert_eq!(count.get("incomplete"), None, "{count}");
+    assert_eq!(total["incomplete"], true, "{total}");
+    // `assert` may name skipped.ts as a module, so `equal` is not called
+    // outside, and its answer is marked although it spells neither.
+    let equal = link(&page, 4, 8);
+    assert_eq!(equal["incomplete"], true, "{equal}");
+    assert_ne!(equal["answer"]["kind"], "outside", "{equal}");
+    for action in ["definition", "references"] {
+        let count = nav.point("head", action, 2, 1).await?;
+        let total = nav.point("head", action, 2, 10).await?;
+        assert_eq!(count["incomplete"], action == "references", "{count}");
+        assert_eq!(total["incomplete"], true, "{total}");
+    }
+    assert_eq!(
+        nav.point("head", "definition", 2, 10).await?["answer"]["kind"],
+        "matches"
+    );
+    nav.api.shutdown().await;
+    Ok(())
+}
+
 #[test]
 fn built_index_requires_the_original_sources_and_manifests() {
     let f = Fixture::new(&[

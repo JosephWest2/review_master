@@ -18,8 +18,9 @@ impl Index {
     /// its path, and also takes the name the go command assumes for a major
     /// version suffix or a gopkg.in path, unless another import of the file
     /// or a declaration of the package already has that name.
-    /// `renamed` is `self.go_renamed.get(name)`, which the caller looks up once
-    /// for all the imports of a file. The directory is looked up only where it
+    /// `renamed` is `self.go_renamed.get(name)`, and `spelled` whether an unread
+    /// Go file spells the name. The caller looks both up once for all the
+    /// imports of a file. The directory is looked up only where it
     /// can change the answer.
     pub(super) fn binds(
         &self,
@@ -27,9 +28,20 @@ impl Index {
         i: &Import,
         name: &str,
         renamed: Option<&Vec<String>>,
+        spelled: bool,
     ) -> bool {
         if !i.implicit {
             return i.alias == name;
+        }
+        // An implicit binding comes from the package declaration, which
+        // can be absent from both the name and directory indexes.
+        if self.unread.contains_key(&Grammar::Go)
+            && (i.alias == name
+                || renamed.is_some()
+                || spelled
+                || go_assumed(&i.module) == Some(name))
+        {
+            self.go_unread(&i.module, self.go_path(&i.module));
         }
         if i.alias == name {
             if !self.go_moved.contains(name) && self.go_module.as_deref() != Some(&i.module) {
@@ -51,6 +63,8 @@ impl Index {
             None => {
                 i.alias == name
                     || go_assumed(&i.module) == Some(name)
+                        // An unread file of the package can declare it.
+                        && !self.unsure_in_package(directory(&f.path), name)
                         && !f.symbols.imports.iter().any(|o| {
                             !std::ptr::eq(o, i)
                                 && (o.alias == name
@@ -95,15 +109,15 @@ impl Index {
             return None;
         }
         let name = receiver.unwrap_or(&n.name);
-        let renamed = (f.symbols.grammar == Grammar::Go)
-            .then(|| self.go_renamed.get(name))
-            .flatten();
+        let go = f.symbols.grammar == Grammar::Go;
+        let renamed = go.then(|| self.go_renamed.get(name)).flatten();
+        let spelled = go && self.spelled_unread(Grammar::Go, name);
         let imports = f.symbols.imports.iter().map(|i| (f, i));
         let imports = imports.filter(|(_, i)| {
             !i.commonjs
                 && (!i.function || n.role == Role::Call)
                 && (i.global || i.visible_at(n))
-                && (i.alias == "*" || self.binds(f, i, name, renamed))
+                && (i.alias == "*" || self.binds(f, i, name, renamed, spelled))
         });
         self.resolve_imports(f, n, receiver, imports, Vec::new())
     }
@@ -125,9 +139,8 @@ impl Index {
         // An import in the package, or a star import, can rebind the name.
         // `from . import sub` in the package binds the same submodule.
         let rebinds = python_stems(dir, &i.module).into_iter().any(|stem| {
-            self.paths
-                .get(&format!("{stem}/__init__.py"))
-                .is_some_and(|&id| {
+            self.file_at(&format!("{stem}/__init__.py"))
+                .is_some_and(|id| {
                     let package = &self.files[id];
                     package.symbols.uncertain_bindings
                         || !package.symbols.python_stars.is_empty()
@@ -145,10 +158,10 @@ impl Index {
         python_stems(dir, &module)
             .into_iter()
             .find_map(|stem| {
-                (self.paths.get(&format!("{stem}/__init__.py")))
-                    .or_else(|| self.paths.get(&format!("{stem}.py")))
+                (self.file_at(&format!("{stem}/__init__.py")))
+                    .or_else(|| self.file_at(&format!("{stem}.py")))
             })
-            .map(|&id| &self.files[id])
+            .map(|id| &self.files[id])
     }
 
     /// Whether Python import `i` can answer for `n`, a name in the module
@@ -204,8 +217,8 @@ impl Index {
             let stems = python_stems(directory(&f.path), &i.module);
             stems.iter().any(|s| {
                 ["py", "pyi"].iter().any(|e| {
-                    self.paths.contains_key(&format!("{s}.{e}"))
-                        || self.paths.contains_key(&format!("{s}/__init__.{e}"))
+                    self.file_at(&format!("{s}.{e}")).is_some()
+                        || self.file_at(&format!("{s}/__init__.{e}")).is_some()
                 })
             })
         };
@@ -236,6 +249,7 @@ impl Index {
             && python_import_at(f, n).is_some_and(|i| i.path.contains(&n.byte));
         let mut statics = false;
         let mut crossed = false;
+        let mut unsure = matches!(g, Grammar::C | Grammar::Cpp) && self.unsure(g, name);
         // Other crates are reached only through an import that binds the
         // name here: not another `use` statement's, nor a path segment inside
         // a `use`, nor one in an inline module the name is outside, nor where
@@ -253,6 +267,12 @@ impl Index {
                 && statement.is_none_or(|u| u.0.start == i.byte && i.imported.contains(&n.byte))
                 && own.is_none_or(|k| uses[k].1.contains(&n.byte));
             unresolved |= class.conditional(i.class, i.byte, n);
+            unsure |= match self.go_path(&i.module) {
+                Some(dir) if g == Grammar::Go => self.unsure_in_package(dir, name),
+                // An include is read only at its own path, noted below.
+                _ if matches!(g, Grammar::C | Grammar::Cpp) => false,
+                _ => self.unsure_import(g, name, i),
+            };
             let wild = i.alias == "*";
             if receiver.is_some() && (wild || (!i.name.is_empty() && i.name != "*")) {
                 // `from pkg import sub` then `sub.run()`: a member of the module.
@@ -283,7 +303,7 @@ impl Index {
                 }
                 continue;
             }
-            if g == Grammar::Go && self.go_path(&i.module).is_none() && !self.incomplete {
+            if g == Grammar::Go && self.go_path(&i.module).is_none() && !unsure {
                 outside = Some(Answer::Outside {
                     path: Some(&origin.path),
                     line: Some(i.line),
@@ -307,7 +327,7 @@ impl Index {
             }
             if matches!(g, Grammar::C | Grammar::Cpp) {
                 if let Some(path) = relative(directory(&f.path), &i.module)
-                    && let Some(&id) = self.paths.get(&path)
+                    && let Some(id) = self.file_at(&path)
                     && compatible(f, &self.files[id])
                 {
                     let other = &self.files[id];
@@ -339,12 +359,15 @@ impl Index {
                 // Another package's import says nothing about `pkg.T`.
                 let ambient = (self.js_ambient.get(i.module.as_str()))
                     .filter(|_| n.kind != OccurrenceKind::Unbound);
+                // An unread file can declare the package too.
+                unsure |= !i.module.starts_with('.') && self.spells_all(g, &i.module);
                 let exported = if let Some(module) = ambient {
                     module.get(wanted)
                 } else {
                     self.js_imported(origin, &i.module, wanted)
                 };
                 unresolved |= exported.uncertain;
+                unsure |= self.note(exported.unread);
                 for hit in exported
                     .decls
                     .iter()
@@ -406,7 +429,7 @@ impl Index {
                         self.rust_crate(&f.path, i.module.split("::").next().unwrap_or_default())
                 {
                     let module = match d.kind {
-                        Kind::Macro => self.paths.get(lib).map(|&id| &self.files[id]),
+                        Kind::Macro => self.file_at(lib).map(|id| &self.files[id]),
                         _ => Some(other),
                     };
                     reexported |=
@@ -482,7 +505,7 @@ impl Index {
                     _ => false,
                 };
                 if external
-                    && !self.incomplete
+                    && !unsure
                     && (g == Grammar::Java
                         || !self.declared(f, n, wanted)
                         || family(g) == Grammar::Typescript && i.name.is_empty()
@@ -515,7 +538,7 @@ impl Index {
             if let [module] = modules[..]
                 && hits.is_empty()
                 && !unresolved
-                && !self.incomplete
+                && !unsure
             {
                 return Some(Answer::Jump {
                     badge: Badge::Resolved,
@@ -533,7 +556,7 @@ impl Index {
         } else {
             Some(answer(
                 hits,
-                if unresolved || self.incomplete {
+                if unresolved || unsure {
                     Badge::BestMatches
                 } else {
                     Badge::Resolved
@@ -724,11 +747,7 @@ fn crate_root(index: &Index, dir: &str) -> (String, bool, Option<String>) {
     };
     let shared = parts[..=kind].join("/");
     match parts.get(kind + 1) {
-        Some(name)
-            if index
-                .paths
-                .contains_key(&format!("{shared}/{name}/main.rs")) =>
-        {
+        Some(name) if (index.file_at(&format!("{shared}/{name}/main.rs"))).is_some() => {
             (format!("{shared}/{name}"), true, None)
         }
         Some(_) => match (kind + 2..=parts.len()).rev().find(|&i| package(i)) {

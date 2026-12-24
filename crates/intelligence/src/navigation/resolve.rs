@@ -347,6 +347,21 @@ impl Index {
         file: &'a File,
         name: &'n str,
     ) -> impl Iterator<Item = Hit<'a>> + use<'a, 'n> {
+        // Type hints, bases and receiver types can differ from the name
+        // under the pointer. Go checks these in their package directory.
+        if file.symbols.grammar != Grammar::Go {
+            self.unsure(file.symbols.grammar, name);
+        }
+        self.indexed(file, name)
+    }
+
+    /// The same hits, for a caller that records what an unread file could
+    /// add only where that can change its answer.
+    fn indexed<'a, 'n>(
+        &'a self,
+        file: &'a File,
+        name: &'n str,
+    ) -> impl Iterator<Item = Hit<'a>> + use<'a, 'n> {
         self.definitions
             .get(&family(file.symbols.grammar))
             .and_then(|by_name| by_name.get(name))
@@ -364,7 +379,7 @@ impl Index {
         let g = family(f.symbols.grammar);
         (self.definitions.get(&g)).is_some_and(|map| map.contains_key(name))
             && (g != Grammar::Typescript
-                || (self.candidates(f, name)).any(|(_, d)| typescript::declares(n, d)))
+                || (self.indexed(f, name)).any(|(_, d)| typescript::declares(n, d)))
     }
 
     /// The hits `candidates` gives in files with `f`'s package name, the
@@ -389,6 +404,50 @@ impl Index {
     }
 
     pub(super) fn resolve<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+        expand: Expansion<'a, '_>,
+    ) -> Answer<'a> {
+        let g = f.symbols.grammar;
+        if !self.unread.contains_key(&family(g)) {
+            return self.resolve_known(f, n, expand);
+        }
+        // Collect each nested lookup separately. Its caller inherits the
+        // doubt but cannot turn a partial answer back into a jump.
+        let (result, touched) = unread::noting(|| self.resolve_known(f, n, expand));
+        if touched {
+            self.note(true);
+            match result {
+                Answer::Jump { target, .. } => {
+                    return Answer::Matches {
+                        badge: Badge::BestMatches,
+                        targets: vec![target],
+                        truncated: false,
+                    };
+                }
+                Answer::Outside { .. } => return Answer::None,
+                _ => {}
+            }
+        }
+        // Ranking is a fallback. A missing edge can change which rule
+        // succeeds before ranking, even if it changes no candidate.
+        if matches!(
+            result,
+            Answer::None
+                | Answer::NameOnly
+                | Answer::Candidates { .. }
+                | Answer::Matches {
+                    badge: Badge::BestMatches,
+                    ..
+                }
+        ) {
+            self.unread_family(g);
+        }
+        result
+    }
+
+    fn resolve_known<'a>(
         &'a self,
         f: &'a File,
         n: &'a Occurrence,
@@ -459,7 +518,7 @@ impl Index {
                     return self.go_fields(f, name, expand);
                 }
                 let here = hits.iter().all(|(other, _)| std::ptr::eq(*other, f));
-                let badge = match (self.incomplete, here) {
+                let badge = match (self.unsure(g, name), here) {
                     (true, _) => Badge::BestMatches,
                     (_, true) => Badge::Scoped,
                     _ => Badge::Resolved,
@@ -525,7 +584,7 @@ impl Index {
                         && !identity.is_static
                         && f.symbols.js_derived.contains(&class)
                         && hits.iter().any(|(_, d)| d.kind == Kind::Method)
-                        && (self.incomplete
+                        && (self.unread_family(g)
                             || self.js_instance_properties.contains(&key)
                             || self.js_instance_properties.contains(&None));
                     if !hits.is_empty() && !written && !inherited {
@@ -566,7 +625,7 @@ impl Index {
                     if receiver == "static" {
                         let mut hits = hits;
                         hits.extend(self.php_redeclared(f, n, owner));
-                        let badge = if self.incomplete {
+                        let badge = if self.unsure(g, name) {
                             Badge::BestMatches
                         } else {
                             Badge::Scoped
@@ -1061,7 +1120,10 @@ impl Index {
                 };
                 return Some(answer(
                     scoped,
-                    if self.incomplete {
+                    if match g {
+                        Go => self.unsure_in_package(directory(&f.path), name),
+                        _ => self.unsure(g, name),
+                    } {
                         Badge::BestMatches
                     } else {
                         badge
@@ -1163,6 +1225,7 @@ impl Index {
             let base = base.trim_start_matches('\\');
             rest.map_or(base.to_owned(), |rest| format!("{base}\\{rest}"))
         };
+        self.depends_on(Grammar::Php, &namespace);
         let hits = (self.candidates(f, &n.name))
             .filter(|(other, d)| {
                 other.symbols.package == namespace
@@ -1172,7 +1235,7 @@ impl Index {
             })
             .collect::<Vec<_>>();
         let badge = match hits.iter().all(|(other, _)| std::ptr::eq(*other, f)) {
-            _ if self.incomplete => Badge::BestMatches,
+            _ if self.unsure(f.symbols.grammar, &n.name) => Badge::BestMatches,
             true => Badge::Scoped,
             false => Badge::Resolved,
         };
@@ -1242,7 +1305,7 @@ impl Index {
                     .any(|(o, d)| !trait_type_hidden(f, n, o, d)));
         if !known && replacements.peek().is_none() {
             if g == Grammar::Rust
-                && !self.incomplete
+                && !self.unsure(g, name)
                 && let Some(key) = self.rust_method(f, n)
             {
                 return Answer::Outside {
@@ -1253,9 +1316,9 @@ impl Index {
                 };
             }
             // A star import can supply the name instead.
-            return if !(self.incomplete
+            return if !(self.unsure(g, name)
                 || g == Grammar::Python && self.python_star_may_supply(f, n))
-                && let Some(key) = builtin(f, n)
+                && let Some(key) = builtin(self, f, n)
             {
                 Answer::Outside {
                     path: None,

@@ -91,12 +91,15 @@ struct Seen<'a> {
     cuts: usize,
 }
 
+type Modules = (Vec<usize>, bool);
+
 /// Answers kept for the index as it is, by file id: what a module binds a
 /// name to, and the files a module name denotes from a directory.
 #[derive(Default)]
 pub(in crate::navigation) struct PythonExports {
-    namespaces: HashMap<usize, HashMap<Box<str>, Kept>>,
-    modules: HashMap<Box<str>, HashMap<Box<str>, Vec<usize>>>,
+    // Each with whether an unread file may change it.
+    namespaces: HashMap<usize, HashMap<Box<str>, (Kept, bool)>>,
+    modules: HashMap<Box<str>, HashMap<Box<str>, Modules>>,
 }
 
 #[derive(Clone)]
@@ -123,20 +126,25 @@ impl Index {
             .get(dir)
             .and_then(|m| m.get(module))
             .cloned();
-        let ids = kept.unwrap_or_else(|| {
-            let mut ids = Vec::new();
-            for stem in python_stems(dir, module) {
-                for end in ["/__init__.py", "/__init__.pyi", ".py", ".pyi"] {
-                    if let Some(&id) = self.paths.get(&format!("{stem}{end}"))
-                        && self.files[id].symbols.grammar == Grammar::Python
-                    {
-                        ids.push(id);
+        let (ids, unread) = kept.unwrap_or_else(|| {
+            let found = unread::noting(|| {
+                let mut ids = Vec::new();
+                for stem in python_stems(dir, module) {
+                    for end in ["/__init__.py", "/__init__.pyi", ".py", ".pyi"] {
+                        if let Some(id) = self.file_at(&format!("{stem}{end}"))
+                            && self.files[id].symbols.grammar == Grammar::Python
+                        {
+                            ids.push(id);
+                        }
                     }
                 }
-            }
-            (self.kept().modules.entry(dir.into()).or_default()).insert(module.into(), ids.clone());
-            ids
+                ids
+            });
+            (self.kept().modules.entry(dir.into()).or_default())
+                .insert(module.into(), found.clone());
+            found
         });
+        self.note(unread);
         ids.into_iter().map(|id| &self.files[id]).collect()
     }
 
@@ -181,8 +189,8 @@ impl Index {
         let stem = format!("{package}/{name}");
         ["/__init__.py", "/__init__.pyi", ".py", ".pyi"]
             .iter()
-            .find_map(|suffix| self.paths.get(&format!("{stem}{suffix}")))
-            .map(|&id| &self.files[id])
+            .find_map(|suffix| self.file_at(&format!("{stem}{suffix}")))
+            .map(|id| &self.files[id])
     }
 
     /// What `m` binds `name` to once it has run, kept for later lookups
@@ -195,7 +203,8 @@ impl Index {
         }
         let id = self.paths.get(&m.path).copied();
         let kept = id.and_then(|id| self.kept().namespaces.get(&id)?.get(name).cloned());
-        if let Some(kept) = kept {
+        if let Some((kept, unread)) = kept {
+            self.note(unread);
             return match kept {
                 Kept::Found(hits, certain, files) => Export::Found(
                     (hits.into_iter())
@@ -215,13 +224,17 @@ impl Index {
         }
         let cuts = seen.cuts;
         seen.stack.push(key);
-        let mut result = self.bindings(m, name, seen);
-        if let Export::Found(_, certain, files) = &mut result
-            && let Some(sub) = self.python_collision(m, name)
-        {
-            *certain = false;
-            files.push(sub);
-        }
+        let (result, unread) = unread::noting(|| {
+            let mut result = self.bindings(m, name, seen);
+            if let Export::Found(_, certain, files) = &mut result
+                && let Some(sub) = self.python_collision(m, name)
+            {
+                *certain = false;
+                files.push(sub);
+            }
+            result
+        });
+        self.note(unread);
         seen.stack.pop();
         if let Some(id) = id
             && seen.cuts == cuts
@@ -238,7 +251,7 @@ impl Index {
                 Export::Fallback => Kept::Fallback,
                 Export::Unknown => Kept::Unknown,
             };
-            (self.kept().namespaces.entry(id).or_default()).insert(name.into(), kept);
+            (self.kept().namespaces.entry(id).or_default()).insert(name.into(), (kept, unread));
         }
         result
     }

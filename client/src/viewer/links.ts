@@ -64,6 +64,8 @@ export interface Link extends Span {
   answer: Answer;
   provisional?: boolean;
   unavailable?: boolean;
+  /** A file the index could not read may change this answer. */
+  incomplete?: boolean;
 }
 type EncodedLink = Omit<Link, "answer"> & {
   answer: Answer | { kind: "candidates"; id: number };
@@ -93,7 +95,10 @@ function attach(batch: Encoded): Batch {
       link.answer = batch.candidates?.[link.answer.id] ?? { kind: "none" };
     if (batch.pending && !attachedDefinition(link.answer))
       link.provisional = true;
-    if ((batch.pending || batch.incomplete) && link.answer.kind === "outside")
+    if (
+      (batch.pending || batch.incomplete || link.incomplete) &&
+      link.answer.kind === "outside"
+    )
       link.answer.reference = undefined;
     if (link.doc !== undefined) link.documentation = batch.docs?.[link.doc];
   }
@@ -400,7 +405,9 @@ export class FileLinks {
           attachment: batch?.attachment ?? null,
           columns: link.columns,
           pending: false,
-          incomplete: !!batch?.incomplete && !attachedDefinition(link.answer),
+          incomplete:
+            (!!batch?.incomplete || !!link.incomplete) &&
+            !attachedDefinition(link.answer),
         };
       if (batch && !batch.pending && batch.next === null) return;
       if (this.failed.has(side)) throw this.failed.get(side);
@@ -515,7 +522,7 @@ export class FileLinks {
       column,
       selected,
       pending: batch?.pending,
-      incomplete: batch?.incomplete,
+      incomplete: batch?.incomplete || link?.incomplete,
       complete: batch && !batch.pending && batch.next === null,
     };
   }

@@ -70,13 +70,20 @@ fn type_path(n: &Occurrence) -> bool {
 }
 
 impl Index {
+    /// Whether an enum called `name` with members is in the index.
+    pub(super) fn ts_enum(&self, f: &File, name: &str) -> bool {
+        self.ts_enums.contains(name) || {
+            self.unsure(f.symbols.grammar, name);
+            false
+        }
+    }
+
     /// Whether `d` can be the first name of the path to `n`. In a type only a
     /// namespace or an enum can. In a value, an interface or alias cannot.
     fn qualifies(&self, f: &File, d: &Definition, n: &Occurrence) -> bool {
         if type_path(n) {
             d.kind == Kind::Module
-                || d.js_value_name
-                    && (self.ts_enums).contains(&f.symbols.names[d.pos as usize].name)
+                || d.js_value_name && self.ts_enum(f, &f.symbols.names[d.pos as usize].name)
         } else {
             binds(f, d, n) && (d.kind != Kind::Type || d.js_value_name)
         }
@@ -86,8 +93,8 @@ impl Index {
         let mut segments = n.receiver.as_deref()?.split('.');
         let root = segments.next()?;
         // The root is declared around the use, or imported. An import whose
-        // chain is unsure, or that an incomplete index may not have followed,
-        // may name something else.
+        // chain is unsure, or that an unread file may change, may name
+        // something else.
         let mut unsure = false;
         let bound = (f.named(root))
             .filter(|d| d.visible_at(n) && self.qualifies(f, d, n))
@@ -102,7 +109,9 @@ impl Index {
                     name => name,
                 };
                 let exported = self.js_imported(f, &i.module, name);
-                unsure = exported.uncertain || self.incomplete;
+                unsure = exported.uncertain
+                    || self.note(exported.unread)
+                    || self.unsure_import(f.symbols.grammar, &n.name, i);
                 (exported.decls.iter())
                     .filter_map(|&d| self.js_declaration(d))
                     .collect()

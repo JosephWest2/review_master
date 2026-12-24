@@ -52,6 +52,7 @@ struct Check {
     entry: String,
     want: Vec<Want>,
     gets: Option<Vec<Want>>,
+    skip: Option<(String, bool)>,
 }
 
 #[derive(Default)]
@@ -95,12 +96,26 @@ fn main() -> ExitCode {
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/navigation");
     let mut report = Report::default();
+    let mut skip_time = std::time::Duration::ZERO;
+    if filters.is_empty() {
+        let now = Instant::now();
+        skip_regressions(&mut report);
+        skip_time += now.elapsed();
+    }
     for (name, path) in discover(&root) {
         if !filters.is_empty() && !filters.iter().any(|f| name.contains(f.as_str())) {
             continue;
         }
-        run(&mut report, read_fixture(&name, &path));
+        let fixture = read_fixture(&name, &path);
+        // Skipping each file of every fixture takes long and catches little more.
+        if name.contains("skipped") || fixture.checks.iter().any(|c| c.skip.is_some()) {
+            let now = Instant::now();
+            check_skips(&name, fixture.files.clone(), &fixture.checks, &mut report);
+            skip_time += now.elapsed();
+        }
+        run(&mut report, fixture);
     }
+    println!("Forced skips: {skip_time:.2?}");
     if report.fixtures == 0 && filters.is_empty() {
         report
             .failures
@@ -264,6 +279,19 @@ fn parse(name: &str, files: Vec<(String, String)>) -> Fixture {
                 }
                 continue;
             }
+            let (instruction, skip) =
+                if let Some((want, path)) = instruction.split_once("; marked without ") {
+                    (want, Some((path, true)))
+                } else if let Some((want, path)) = instruction.split_once("; clear without ") {
+                    (want, Some((path, false)))
+                } else {
+                    (instruction, None)
+                };
+            if let Some((path, _)) = skip
+                && (path == file || !files.iter().any(|(p, _)| p == path))
+            {
+                fixture.errors.push(format!("{at}: cannot skip {path}"));
+            }
             let (want, gets) = match instruction.split_once(KNOWN) {
                 Some((want, gets)) => (want, Some(gets)),
                 None => (instruction, None),
@@ -290,6 +318,7 @@ fn parse(name: &str, files: Vec<(String, String)>) -> Fixture {
                     entry: String::new(),
                     want,
                     gets,
+                    skip: skip.map(|(path, flag)| (path.to_owned(), flag)),
                 }),
                 (Err(e), _) | (_, Err(e)) => fixture.errors.push(format!("{at}: {e}")),
             }
@@ -409,7 +438,21 @@ fn build(files: &[(String, String)]) -> Result<Index, String> {
     let stats = Blobs::without_time_limit()
         .build(&reader, &shot, &Default::default(), &index, || false)
         .map_err(|e| e.to_string())?;
-    if stats.skipped > 0 || stats.limited {
+    // A file that says `skip: <limit>` must be skipped for that limit, and
+    // no other file may be.
+    let declared = |path: &str, limit: &str| {
+        files
+            .iter()
+            .any(|(p, text)| p == path && text.contains(&format!("skip: {limit}")))
+    };
+    let expected = files
+        .iter()
+        .filter(|(_, text)| text.contains("skip: "))
+        .count();
+    if stats.limited
+        || stats.skipped != expected
+        || !(stats.skipped_paths.iter()).all(|(path, limit)| declared(path, limit))
+    {
         let skipped = stats
             .skipped_paths
             .iter()
@@ -729,4 +772,211 @@ fn check_the_harness() -> Result<(), String> {
     )?;
     only(&fixture(""), 0, &["no marked uses"])?;
     Ok(())
+}
+
+// An unmarked answer must survive rebuilding with any one file skipped.
+// Compare every identifier, including names without a fixture marker.
+fn check_skips(
+    name: &str,
+    mut files: Vec<(String, String)>,
+    checks: &[Check],
+    report: &mut Report,
+) {
+    if files.len() < 2 {
+        return;
+    }
+    // Restore files deliberately padded past the line limit by a fixture.
+    for (_, text) in &mut files {
+        if text.contains("skip: ") {
+            *text = text
+                .split_inclusive('\n')
+                .filter(|line| !line.contains("skip: ") && line.len() < 16384)
+                .collect();
+        }
+    }
+    // Reuse each parse. Rust module ownership and manifests need the
+    // server's finalisation pass, so use real snapshots for those fixtures.
+    let sources = files
+        .iter()
+        .enumerate()
+        .filter_map(|(k, (path, text))| {
+            let grammar = Grammar::detect(path, text.lines().next().unwrap_or(""))?;
+            if !grammar.navigable() {
+                return None;
+            }
+            let deadline = Instant::now() + std::time::Duration::from_secs(60);
+            let symbols = if path.ends_with(".h") {
+                Grammar::header_symbols(text, deadline)
+            } else {
+                grammar.symbols(text, deadline)
+            }
+            .unwrap();
+            Some((k, Arc::new(symbols)))
+        })
+        .collect::<Vec<_>>();
+    let snapshot =
+        sources.len() != files.len() || sources.iter().any(|(_, s)| s.grammar() == Grammar::Rust);
+    let index = |skip: Option<usize>| {
+        if snapshot {
+            let mut copy = files.clone();
+            if let Some(k) = skip
+                && sources.iter().any(|&(j, _)| j == k)
+            {
+                copy[k].1.push_str("\n// skip: file or line too long\n// ");
+                copy[k].1.push_str(&"x".repeat(16500));
+            } else if let Some(k) = skip {
+                // Metadata (including Kotlin packages) has a byte limit,
+                // not the source parser's line limit.
+                copy[k].1.push_str(&" ".repeat((1 << 20) + 1));
+            }
+            return build(&copy).unwrap();
+        }
+        let mut index = Index::default();
+        for (k, symbols) in &sources {
+            if Some(*k) != skip {
+                index.insert(files[*k].0.clone(), symbols.clone(), false);
+            }
+        }
+        if let Some(k) = skip {
+            let (path, text) = &files[k];
+            let grammar = sources[k].1.grammar();
+            // A link page may have kept lookups before the skipped file
+            // arrived, or while the whole side was pending.
+            let warm = |index: &Index| {
+                for (file, _) in &files {
+                    index.links(file).for_each(drop);
+                }
+            };
+            warm(&index);
+            index.add_unread(path, grammar, Some(text.as_bytes()));
+            // Only C# must not keep what it looked up while pending. The
+            // others start empty here, so that their first lookup is checked.
+            if grammar == Grammar::CSharp {
+                index.incomplete = true;
+                warm(&index);
+                index.incomplete = false;
+            }
+        }
+        index
+    };
+    let full = index(None);
+    // What each file's identifiers get with nothing skipped.
+    let answers = (files.iter())
+        .map(|(path, _)| {
+            let points = full.links(path).map(|link| {
+                let (l, c) = (link.span.line, link.span.columns[0]);
+                let lookup = format!("{:?}", full.lookup(path, l, c));
+                (l, c, format!("{:?}", link.answer), lookup)
+            });
+            points.collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let skipping = |k: usize| {
+        let mut failures = Vec::new();
+        let partial = index(Some(k));
+        for check in checks {
+            if let Some((skip, expected)) = &check.skip
+                && skip == &files[k].0
+            {
+                let (path, l, c) = (&check.file, check.line, check.column);
+                let marked = partial.unsure_at(path, l, c);
+                let link = partial.links(path).find(|link| {
+                    link.span.line == l
+                        && (link.span.columns[0]..=link.span.columns[1]).contains(&c)
+                });
+                if marked != *expected || link.is_none_or(|link| link.incomplete != *expected) {
+                    failures.push(format!(
+                        "{name} skipping {skip} at {path}:{l}:{c}: expected incomplete = {expected}"
+                    ));
+                }
+            }
+        }
+        for ((path, _), answers) in files.iter().zip(&answers) {
+            if path == &files[k].0 {
+                continue;
+            }
+            for ((l, c, link, lookup), skipped) in answers.iter().zip(partial.links(path)) {
+                let point = || format!("{name} skipping {} at {path}:{l}:{c}", files[k].0);
+                let after = partial.lookup(path, *l, *c);
+                let marked = partial.unsure_at(path, *l, *c);
+                let wrong = |before: &str, after: &Answer, marked: bool| {
+                    marked && matches!(after, Answer::Outside { .. })
+                        || (!marked || matches!(after, Answer::Jump { .. }))
+                            && before != format!("{after:?}")
+                };
+                if wrong(lookup, &after, marked) || wrong(link, &skipped.answer, skipped.incomplete)
+                {
+                    failures.push(format!("{}: {lookup} became {after:?}", point()));
+                }
+                let after = partial.references(path, *l, *c, 0);
+                if !partial.unsure_references(path)
+                    && format!("{:?}", full.references(path, *l, *c, 0)) != format!("{after:?}")
+                {
+                    failures.push(format!("{}: uses changed", point()));
+                }
+            }
+        }
+        failures
+    };
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    std::thread::scope(|scope| {
+        let threads = (0..workers)
+            .map(|w| {
+                let skipping = &skipping;
+                let skips = (w..files.len()).step_by(workers);
+                scope.spawn(move || skips.flat_map(skipping).collect::<Vec<_>>())
+            })
+            .collect::<Vec<_>>();
+        for thread in threads {
+            report.failures.extend(thread.join().unwrap());
+        }
+    });
+}
+
+fn skip_regressions(report: &mut Report) {
+    let mut check = |files: &[(&str, &str)]| {
+        check_skips(
+            "regression",
+            files.iter().map(|&(p, t)| (p.into(), t.into())).collect(),
+            &[],
+            report,
+        )
+    };
+    check(&[
+        ("a.ts", "const Y=1;"),
+        ("b.ts", "const Z=1; export default function Other(){}"),
+        ("skip.ts", "// unrelated"),
+    ]);
+    for (path, module) in [("a-b.ts", "a-b"), ("a-b/index.tsx", "a-b"), (".a.ts", ".a")] {
+        check(&[
+            (path, "export default function Shown(){}"),
+            ("u.ts", &format!("import X from './{module}'; X();")),
+        ]);
+    }
+    check(&[
+        ("a.ts", "export function Shown(){} export default Shown;"),
+        ("barrel.ts", "export {Shown} from './a';"),
+        ("u.ts", "import X from './a'; X();"),
+        ("s.ts", "import {Shown} from './barrel'; Shown();"),
+    ]);
+    for (import, body) in [
+        ("ext.lib.Remote", "Remote field;"),
+        ("static ext.lib.Remote.go", "void run(){ go(); }"),
+        ("ext.lib.Outer.Inner", "Inner field;"),
+    ] {
+        check(&[
+            (
+                "Use.java",
+                &format!("package app; import {import}; class Use {{ {body} }}"),
+            ),
+            ("Dummy.java", "package ext; class Dummy {}"),
+        ]);
+    }
+    for path in ["decl.hpp", "alt/decl.hpp"] {
+        check(&[
+            ("dir/decl.hpp", "namespace lib { int compute(); }"),
+            (path, "// unrelated"),
+            ("use.cpp", "#include \"decl.hpp\"\nint x=lib::compute();"),
+        ]);
+    }
 }

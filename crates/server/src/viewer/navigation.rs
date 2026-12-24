@@ -287,10 +287,16 @@ impl Subject {
         let semantic = scip::File::at(&db, &req.path, Some(line));
         let index = side.index.read().unwrap();
         let parser_response = |columns, answer| {
+            let incomplete = pending
+                || if uses {
+                    index.unsure_references(&req.path)
+                } else {
+                    index.unsure_at(&req.path, line, column)
+                };
             json(serde_json::json!({
                 "pending": pending,
                 "attachment": attachment,
-                "incomplete": pending || index.incomplete,
+                "incomplete": incomplete,
                 "columns": columns,
                 "answer": answer,
             }))
@@ -523,7 +529,10 @@ fn links(side: &Side, db: &[&scip::Database], path: &str, offset: usize) -> Resu
                     }
                     local
                 } else {
-                    link
+                    Link {
+                        incomplete: local.incomplete,
+                        ..link
+                    }
                 }
             }
         };

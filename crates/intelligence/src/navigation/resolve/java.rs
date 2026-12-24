@@ -92,12 +92,12 @@ impl Index {
     /// annotation type or a Kotlin class. Java gives an outside answer only
     /// where this is false.
     pub(super) fn java_known(&self, path: &str) -> bool {
-        self.jvm_unread
+        self.note(self.jvm_unread)
             || (path
                 .match_indices('.')
                 .map(|(i, _)| &path[..i])
                 .chain([path]))
-            .any(|prefix| self.packages.contains(prefix))
+            .any(|prefix| self.packages.contains(prefix) || self.spells_all(Grammar::Java, prefix))
     }
 
     /// Whether a declaration in the snapshot can take `n` before an import
@@ -122,6 +122,7 @@ impl Index {
         expand: Expansion<'a, '_>,
     ) -> Answer<'a> {
         if plain(receiver) {
+            self.depends_on(Grammar::Java, receiver);
             let mut hits = self.java_named(f, n, &format!("{receiver}.{}", n.name));
             let (head, rest) = receiver.split_once('.').unwrap_or((receiver, ""));
             if hits.is_empty() {
@@ -149,7 +150,7 @@ impl Index {
                 }
             }
             if !hits.is_empty() {
-                let badge = if self.incomplete {
+                let badge = if self.unsure(f.symbols.grammar, &n.name) {
                     Badge::BestMatches
                 } else if hits.iter().all(|(o, _)| std::ptr::eq(*o, f)) {
                     Badge::Scoped
@@ -308,6 +309,7 @@ impl Index {
                     .map(|d| (o, d)),
             );
             for s in supertypes(o, range) {
+                self.depends_on(Grammar::Java, s);
                 let types = match self.java_type(o, range.start, s) {
                     TypeRef::Found(t, d) => vec![(t, d)],
                     TypeRef::Outside(_) => vec![],
@@ -339,10 +341,12 @@ impl Index {
         // A synthetic qualifier or supertype lookup uses the ordinary rules.
         if n.span.line == 0
             || excluded(f, n.byte)
-            || !(self.candidates(f, &n.name))
-                .any(|(_, d)| d.kind == Kind::Type && d.owner.is_some())
             || (f.named(&n.name)).any(|d| d.local && d.scope.contains(&n.byte))
         {
+            return None;
+        }
+        if !(self.indexed(f, &n.name)).any(|(_, d)| d.kind == Kind::Type && d.owner.is_some()) {
+            self.unsure(Grammar::Java, &n.name);
             return None;
         }
         let mut around = (f.symbols.java_derived.iter())
@@ -356,16 +360,32 @@ impl Index {
             _ => None,
         };
         let key = (f.path.as_str(), around.first()?.0.start, &*n.name);
-        if let Some(hits) = cache.as_ref().and_then(|m| m.get(&key)) {
+        if let Some((hits, unread)) = cache.as_ref().and_then(|m| m.get(&key)) {
+            self.note(*unread);
             return hits.clone();
         }
-        let mut result = None;
-        'levels: for (r, ..) in around {
+        let types = around.into_iter().map(|(r, ..)| r);
+        let (result, unread) = unread::noting(|| self.java_member_walk(f, &n.name, types));
+        self.note(unread);
+        if let Some(cache) = cache {
+            cache.insert(key, (result.clone(), unread));
+        }
+        result
+    }
+
+    /// Searches `types`, the declarations around a use in `f`, for `name`.
+    fn java_member_walk<'a>(
+        &'a self,
+        f: &'a File,
+        name: &str,
+        types: impl Iterator<Item = &'a std::ops::Range<u32>>,
+    ) -> Option<Vec<Hit<'a>>> {
+        for r in types {
             let (mut found, mut seen) = (Vec::new(), HashSet::new());
             let mut pending = vec![(f, r, true)];
             'walk: while let Some((o, range, same_package)) = pending.pop() {
                 let own = std::ptr::eq(o, f) && range == r;
-                for d in (o.named(&n.name)).filter(|d| d.kind == Kind::Type && !d.local) {
+                for d in (o.named(name)).filter(|d| d.kind == Kind::Type && !d.local) {
                     // The nearest body includes anonymous classes and excludes
                     // the member type's own header.
                     let at = o.symbols.names[d.pos as usize].byte;
@@ -375,7 +395,7 @@ impl Index {
                         continue;
                     }
                     if excluded(o, at) {
-                        break 'levels;
+                        return None;
                     }
                     if !own
                         && match d.java_access {
@@ -393,19 +413,18 @@ impl Index {
                     break;
                 }
                 for s in supertypes(o, range) {
+                    self.depends_on(Grammar::Java, s);
                     let TypeRef::Found(t, d) = self.java_type(o, range.start, s) else {
-                        break 'levels;
+                        return None;
                     };
                     let at = t.symbols.names[d.pos as usize].byte;
                     if excluded(t, at) {
-                        break 'levels;
+                        return None;
                     }
-                    let Some(parent) = innermost(t, at) else {
-                        break 'levels;
-                    };
+                    let parent = innermost(t, at)?;
                     if seen.insert((t.path.as_str(), parent.start)) {
                         if seen.len() > 64 {
-                            break 'levels;
+                            return None;
                         }
                         let same = same_package && t.symbols.package == f.symbols.package;
                         pending.push((t, parent, same));
@@ -413,14 +432,10 @@ impl Index {
                 }
             }
             if !found.is_empty() {
-                result = Some(found);
-                break;
+                return Some(found);
             }
         }
-        if let Some(cache) = cache {
-            cache.insert(key, result.clone());
-        }
-        result
+        None
     }
 
     /// The types that a supertype `s` of a type in `f`, which no single type
@@ -429,6 +444,10 @@ impl Index {
     /// outside; a Kotlin, Groovy or Scala supertype is not searched (#503).
     fn java_unfound<'a>(&'a self, f: &'a File, s: &str) -> Option<Vec<Hit<'a>>> {
         let name = s.rsplit('.').next().unwrap_or(s);
+        // An unread file that spells it may declare it.
+        if self.unsure(f.symbols.grammar, name) {
+            return None;
+        }
         Some(
             (self.candidates(f, name))
                 .filter(|(_, d)| d.kind == Kind::Type)

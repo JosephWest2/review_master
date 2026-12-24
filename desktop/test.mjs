@@ -44,6 +44,7 @@ import {
   peekNames,
   pinnedLists,
   point,
+  skippedNames,
   startupDocumentation,
   visibleDestinations,
 } from "./navigation.mjs";
@@ -820,6 +821,8 @@ async function installed(t, phase) {
   assert.deepEqual(await page.pageErrors(), []);
   phase("installed reference");
   await bundledReferences(page, code, window);
+  phase("skipped file");
+  await skippedNames(page, code.review);
   phase("zoom with a filter or a source target");
   const oldSize = await window.evaluate((w) => w.getContentSize());
   // Closing a list after zooming must leave the command on its source
