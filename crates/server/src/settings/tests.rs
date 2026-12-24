@@ -2501,6 +2501,11 @@ async fn a_key_finds_the_command_it_is_bound_to() {
     let plus = find("+").await;
     assert!(plus.contains(&"shortcuts.zoom_in".into()), "{plus:?}");
     assert!(!plus.contains(&"shortcuts.find_file".into()), "{plus:?}");
+    // Nor does a plus that has nothing before or after it to join.
+    for query in ["ctrl+", "+p"] {
+        let found = find(query).await;
+        assert!(!found.contains(&"shortcuts.find_file".into()), "{found:?}");
+    }
     let larger = find("larger code text").await;
     assert!(larger.contains(&"viewer.code_scale".into()), "{larger:?}");
 }
@@ -2526,8 +2531,13 @@ async fn a_slow_editor_search_holds_up_nothing_and_mixes_no_files() {
         Arc::new(search),
     )
     .await;
+    std::fs::write(
+        &config,
+        "editor.command = ['old']\nviewer.usage_rows = 99\n",
+    )
+    .unwrap();
     let ask = || {
-        let input = json!({"keys":[EDITOR]});
+        let input = json!({"keys":[EDITOR, "viewer.usage_rows"]});
         m.execute(Action::Find, "agent:a".into(), None, input)
     };
     let during = async {
@@ -2544,8 +2554,10 @@ async fn a_slow_editor_search_holds_up_nothing_and_mixes_no_files() {
     let first = first.unwrap();
     assert_eq!(first["settings"][0]["value"], json!(["old"]));
     assert!(first.get("warnings").is_none(), "{first}");
+    assert!(first["settings"][1]["rejected"].is_array(), "{first}");
     finish.send(()).unwrap();
     let next = ask().await.unwrap();
     assert_eq!(next["settings"][0]["value"], json!(["new"]));
     assert_eq!(next["warnings"].as_array().unwrap().len(), 1);
+    assert!(next["settings"][1].get("rejected").is_none(), "{next}");
 }

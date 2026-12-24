@@ -294,10 +294,7 @@ impl Operation<'_> {
             return Ok(Snapshot::default());
         }
         let root = &self.reader.root;
-        if !root.join(".git").try_exists()?
-            && root.join("HEAD").is_file()
-            && root.join("objects").is_dir()
-        {
+        if repository_at(root)? == Some(Repository::Bare) {
             let (id, _) = self.resolve("HEAD")?;
             return self.commit_paths(&id, Some(paths));
         }
@@ -558,16 +555,18 @@ impl Operation<'_> {
         cache: &mut Cache,
     ) -> Result<Snapshot> {
         let root = &self.reader.root;
-        let plain = !root.join(".git").try_exists()?;
-        reject_link(&root.join(".git"))?;
+        let found = repository_at(root)?;
+        ensure!(
+            found != Some(Repository::Bare),
+            "bare repository has no working tree"
+        );
+        let plain = found.is_none();
+        if !plain {
+            reject_link(&root.join(".git"))?;
+        }
         let dir = fs::File::open(root)?;
         let mut kind = Kind::Sha1;
-        if plain {
-            ensure!(
-                !(root.join("HEAD").is_file() && root.join("objects").is_dir()),
-                "bare repository has no working tree"
-            );
-        } else if self.text(&["rev-parse", "--show-object-format"])? == "sha256" {
+        if !plain && self.text(&["rev-parse", "--show-object-format"])? == "sha256" {
             kind = Kind::Sha256;
         }
         let (mut shot, candidates) = self.listings(&dir, plain, only, before)?;

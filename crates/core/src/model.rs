@@ -134,7 +134,7 @@ impl<'de> Deserialize<'de> for Options {
                         None if name != "detail" => Some(format!("has no {name}")),
                         None | Some(Value::String(_)) => None,
                         Some(Value::Null) if name == "detail" => None,
-                        Some(_) => Some(format!("has a {name} that is not a string")),
+                        Some(_) => Some(format!("needs a string as its {name}")),
                     }
                 })
             };

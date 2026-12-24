@@ -175,9 +175,12 @@ fn an_option_with_an_unknown_field_is_refused() {
     for (option, problem) in [
         (json!({"id":"ok","title":"Merge"}), "Option 2 has no label"),
         (json!({"label":"Merge"}), "Option 2 has no id"),
-        (json!({"id":"ok","label":5}), "a label that is not a string"),
+        (
+            json!({"id":"ok","label":5}),
+            "Option 2 needs a string as its label",
+        ),
     ] {
-        let good = json!({"id":"no","label":"Wait"});
+        let good = json!({"id":"no","label":"Wait","detail":null});
         save(&json!({"head":"HEAD","options":[good, option]}));
         let error = h.refused(&["submit", "--input", path]);
         let message = error["message"].as_str().unwrap();
@@ -225,6 +228,9 @@ fn an_older_revision_and_an_unknown_item_field_are_named() {
     h.rvw(&["revise", id, "--head", "HEAD"]);
     let error = h.refused(&["amend", id, "--revision", "1", "--title", "Changed"]);
     let message = "Revision 1 is not the latest. The latest is revision 2.";
+    assert_eq!(error, json!({"code":"conflict","message":message}));
+    let start = ["thread", "start", "--review", id, "--revision", "1"];
+    let error = h.refused(&[&start[..], &["--body", "Why?"]].concat());
     assert_eq!(error, json!({"code":"conflict","message":message}));
     let items = r#"[{"path":"f","title":"Start"}]"#;
     let error = h.refused(&["amend", id, "--revision", "2", "--items", items]);

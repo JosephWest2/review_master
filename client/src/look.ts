@@ -198,31 +198,46 @@ export function rowsInView(
   covered = () => 0,
 ) {
   let at = 0;
-  // How much of the chosen row was in view, up to 1.
-  let seen = 0;
+  // Where the list was last put. It is anywhere else only after the reader
+  // scrolled, and only that lets go of the chosen row.
+  let put = 0;
+  // How much of the chosen row has to stay in view. The whole is 0.95, for a
+  // position that was rounded to whole pixels.
+  const whole = 0.95;
+  let keep = 0;
   function visible(el: HTMLElement) {
     const row = chosen();
     if (row < 0) return 0;
     const top = el.scrollTop / height();
     const end = top + el.clientHeight / height();
-    return Math.min(row + 1, end) - Math.max(row, top + covered());
+    const part = Math.min(row + 1, end) - Math.max(row, top + covered());
+    return Math.max(0, part);
   }
   function scroll() {
     const el = list();
     // Without a box it has no scroll position to read.
     if (!el?.clientHeight) return;
+    if (Math.abs(el.scrollTop - put) > 1) {
+      // A row that the reader cut off may stay so while half of it shows.
+      const part = visible(el);
+      keep = part > whole ? whole : part >= 0.5 ? 0.5 : 0;
+      put = el.scrollTop;
+    }
     at = el.scrollTop / height();
-    seen = visible(el);
     show(Math.floor(at));
   }
-  // The list has its new size.
-  function settle() {
+  // The list was put where it is, not scrolled there by the reader.
+  function placed() {
+    put = list()?.scrollTop ?? 0;
+    scroll();
+  }
+  // The list has its new size, or a row was chosen since the last call.
+  function settle(chose = false) {
     const el = list();
     if (!el?.clientHeight) return;
-    // A row that was cut off may stay so while half of it shows. The 0.95 is
-    // for a position that was rounded to whole pixels.
-    if (seen >= 0.5 && visible(el) < (seen > 0.95 ? 0.95 : 0.5)) reveal();
-    scroll();
+    if (chose) keep = whole;
+    if (chosen() >= 0 && visible(el) < keep) reveal();
+    placed();
   }
   function place(row = at) {
     at = row;
@@ -230,6 +245,7 @@ export function rowsInView(
     if (!el?.isConnected) return;
     if (!el.clientHeight) return shown.observe(el);
     el.scrollTop = at * height();
+    put = el.scrollTop;
     show(Math.floor(at));
     // What holds the list can take its own new size in a microtask that is
     // queued after this. Until then the chosen row can seem out of view.
@@ -246,8 +262,8 @@ export function rowsInView(
   // Each list brings a row into view when it is chosen.
   createEffect(
     on(chosen, (row, before) => {
-      if (row !== before) seen = Number(row >= 0);
+      if (row !== before) keep = whole;
     }),
   );
-  return { scroll, place, settle };
+  return { scroll, place, placed, settle };
 }

@@ -495,7 +495,7 @@ impl Kind for Code {
             return Ok(());
         }
         let root = Path::new(scope);
-        if !repository_exists(root)? {
+        if repository_at(root)?.is_none() {
             return Err(core::Error::Permanent("repository no longer exists".into()));
         }
         let reader = self.reader(scope).map_err(|e| {

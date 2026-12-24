@@ -132,10 +132,12 @@ not seen starts from its beginning. Cursors never expire. Push waits replay only
 
 **Paths.** MCP needs absolute paths; the command line resolves relative ones from its
 directory. A directory inside a working tree selects that tree's root, and file paths are relative
-to it. Linked worktrees have their own reviews, lists and gates. Reviews, guidelines and the gate
-need a Git working tree; reading lists, open threads and repository waits also work in a plain
-directory. A call that names a review or a thread can also give its repository. It is a check, and
-another repository is refused. The filesystem root, the home directory and missing directories are refused.
+to it. Linked worktrees and submodules have their own reviews, lists and gates. A submodule that is
+not checked out is refused, so that a review never goes to the outer repository by mistake.
+Reviews, guidelines and the gate need a Git working tree, which a bare repository lacks; reading
+lists, open threads and repository waits also work in a plain directory. A call that names a review
+or a thread can also give its repository. It is a check, and another repository is refused. The
+filesystem root, the home directory and missing directories are refused.
 
 **Quotes.** The daemon quotes the saved source, not the caller's text. `show` and `annotate` match
 a quote with CRLF and LF alike, may move its start to a unique match nearby, and report each place

@@ -239,10 +239,11 @@ fn compare(change: &mut Value, old: &User, next: &User, projects: &[(&Project, &
     let pair = projects.iter().find(|(p, _)| p.scope == scope);
     let effective = |user: &User, project: Option<&Project>| {
         let view = project.map_or_else(|| View::new(user, scope), |p| View::project(user, p));
-        view.history_value(key)
+        let withheld = layers::withheld(key, view.resolve(key).1);
+        (view.history_value(key), withheld)
     };
-    let before = effective(old, pair.map(|p| p.0));
-    let after = effective(next, pair.map(|p| p.1));
+    let (before, before_withheld) = effective(old, pair.map(|p| p.0));
+    let (after, after_withheld) = effective(next, pair.map(|p| p.1));
     let mut unavailable = Vec::new();
     if before.is_none() {
         unavailable.push("before");
@@ -252,6 +253,11 @@ fn compare(change: &mut Value, old: &User, next: &User, projects: &[(&Project, &
     }
     change["before"] = before.unwrap_or_default();
     change["after"] = after.unwrap_or_default();
+    for (side, why) in [("before", before_withheld), ("after", after_withheld)] {
+        if let Some(why) = why {
+            change["withheld"][side] = json!(why);
+        }
+    }
     if !unavailable.is_empty() {
         change["history_unavailable"] = json!(unavailable);
     }
@@ -556,7 +562,7 @@ impl Manager {
                 }
                 // A repository may have been removed since the change.
                 if revisions.is_none()
-                    && matches!(rvw_git::repository_exists(Path::new(&scope)), Ok(false))
+                    && matches!(rvw_git::repository_at(Path::new(&scope)), Ok(None))
                 {
                     continue;
                 }
@@ -1109,9 +1115,9 @@ impl Manager {
                         .count();
                     if !full {
                         let mut row = brief(&d, value, layer, rejected.get(key));
-                        if withheld {
+                        if let Some(why) = withheld {
                             row.as_object_mut().unwrap().remove("value");
-                            row["withheld"] = json!(layers::WITHHELD);
+                            row["withheld"] = json!(why);
                         }
                         // A change to the global value does not reach these.
                         if scope.is_empty() && overridden > 0 {
@@ -1140,8 +1146,8 @@ impl Manager {
                     if let Some(problems) = rejected.get(key) {
                         row["rejected"] = Value::Array(problems.clone());
                     }
-                    if withheld {
-                        row["withheld"] = json!(layers::WITHHELD);
+                    if let Some(why) = withheld {
+                        row["withheld"] = json!(why);
                     }
                     row["value"] = value;
                     row["layer"] = json!(layer);
