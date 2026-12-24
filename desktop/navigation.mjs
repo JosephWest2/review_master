@@ -2043,6 +2043,13 @@ export async function visibleDestinations(page, review, phase, window) {
       );
       await visible(back ? 16 : 17);
     }
+    // A click on a chosen row that was cut off shows the rest of it.
+    await results.evaluate((list) => {
+      list.scrollTop -= 10;
+    });
+    await painted();
+    await results.locator(".chosen").click({ position: { x: 60, y: 4 } });
+    await visible(17);
     await press("Escape");
     // Whatever moves the pane after a destination leaves it clear: the Find
     // bar opening and closing, a resize and the file tree.

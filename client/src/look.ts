@@ -210,7 +210,8 @@ export function rowsInView(
     if (row < 0) return 0;
     const top = el.scrollTop / height();
     const end = top + el.clientHeight / height();
-    return Math.min(row + 1, end) - Math.max(row, top + covered());
+    const part = Math.min(row + 1, end) - Math.max(row, top + covered());
+    return Math.max(0, part);
   }
   function scroll() {
     const el = list();
