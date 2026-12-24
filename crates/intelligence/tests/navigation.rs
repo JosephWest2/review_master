@@ -1,6 +1,6 @@
 use rvw_intelligence::{
     Grammar,
-    navigation::{Answer, Badge, Candidates, Index, RustIncludes},
+    navigation::{Answer, Badge, Candidates, Index, RustIncludes, UnreadFile},
 };
 use std::time::{Duration, Instant};
 
@@ -5936,7 +5936,12 @@ fn skipped_headers_still_compete_for_an_include() {
             lookup(&index, "use.cpp", source, "compute"),
             Answer::Jump { .. }
         ));
-        index.add_unread(skipped, Grammar::Cpp, Some(b"// unrelated"));
+        index.add_unread(UnreadFile::skipped(
+            skipped,
+            Grammar::Cpp,
+            Some(b"// unrelated"),
+            || false,
+        ));
         for _ in 0..2 {
             assert!(matches!(
                 lookup(&index, "use.cpp", source, "compute"),
@@ -5952,21 +5957,23 @@ fn a_skipped_package_prefix_only_blocks_matching_java_imports() {
     let mut index = Index::default();
     let source = "package app; import ext.lib.Remote; class Use { Remote field; }";
     add(&mut index, "Use.java", source, false);
-    index.add_unread(
+    index.add_unread(UnreadFile::skipped(
         "Other.java",
         Grammar::Java,
         Some(b"package foo; class Other {}"),
-    );
+        || false,
+    ));
     assert!(matches!(
         lookup(&index, "Use.java", source, "Remote"),
         Answer::Outside { .. }
     ));
     assert!(!index.unsure_at("Use.java", 1, 49));
-    index.add_unread(
+    index.add_unread(UnreadFile::skipped(
         "Dummy.java",
         Grammar::Java,
         Some(b"package ext; class Dummy {}"),
-    );
+        || false,
+    ));
     assert!(matches!(
         lookup(&index, "Use.java", source, "Remote"),
         Answer::None
@@ -6797,7 +6804,7 @@ fn an_unread_kotlin_file_marks_only_java_imports() {
     let mut index = Index::default();
     let source = "package app; import ext.lib.Remote; class Use { Remote field; Use next; }";
     add(&mut index, "Use.java", source, false);
-    index.add_jvm_packages("Big.kt", None);
+    index.add_jvm_packages(None);
     assert!(matches!(
         lookup(&index, "Use.java", source, "Remote"),
         Answer::None

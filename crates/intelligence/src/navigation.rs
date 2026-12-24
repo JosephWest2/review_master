@@ -11,11 +11,13 @@ mod resolve;
 mod unread;
 use crate::Grammar;
 pub use includes::{RustIncludes, RustModulePath};
+pub use jvm::jvm_packages;
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, PoisonError},
 };
+pub use unread::UnreadFile;
 
 type Name = Arc<str>;
 
@@ -937,12 +939,11 @@ impl Index {
         .find(|d| self.rust_packages.contains(*d))
     }
 
-    /// Records the package that the Kotlin, Groovy or Scala source at `path`
-    /// declares. Without `text`, the file went unread. Its other names are
-    /// never indexed, so nothing else depends on it.
-    pub fn add_jvm_packages(&mut self, path: &str, text: Option<&str>) {
-        let nested = !path.ends_with(".groovy") && !path.ends_with(".gvy");
-        match text.and_then(|text| jvm::packages(text, nested)) {
+    /// Records the packages that a Kotlin, Groovy or Scala source declares.
+    /// None when the file went unread. Its other names are never indexed, so
+    /// nothing else depends on it.
+    pub fn add_jvm_packages(&mut self, packages: Option<Vec<String>>) {
+        match packages {
             Some(packages) => self.packages.extend(packages),
             None => self.jvm_unread = true,
         }

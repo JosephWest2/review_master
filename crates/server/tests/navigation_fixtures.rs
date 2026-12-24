@@ -6,7 +6,7 @@
 use rvw_git::{DirectoryStore, Reader};
 use rvw_intelligence::{
     Grammar,
-    navigation::{Answer, Candidates, Index, Location},
+    navigation::{Answer, Candidates, Index, Location, UnreadFile},
 };
 use rvw_server::navigation::Blobs;
 use std::{
@@ -878,7 +878,12 @@ fn check_skips(
                 }
             };
             warm(&index);
-            index.add_unread(path, grammar, Some(text.as_bytes()));
+            index.add_unread(UnreadFile::skipped(
+                path,
+                grammar,
+                Some(text.as_bytes()),
+                || false,
+            ));
             // Only C# must not keep what it looked up while pending. The
             // others start empty here, so that their first lookup is checked.
             if grammar == Grammar::CSharp {
