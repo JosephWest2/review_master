@@ -844,7 +844,7 @@ main {
   text-decoration: line-through;
 }
 .tree:focus .cursor {
-  outline: 1px solid var(--blue);
+  outline: 1px solid var(--focus);
   outline-offset: -1px;
 }
 .dot {
