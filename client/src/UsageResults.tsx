@@ -138,7 +138,7 @@ export function UsageResults(props: { locations: Locations }) {
   // the one it had, which is no resize. Observing it anew always reports the
   // height it ends at.
   createEffect(
-    on(locations.index, () => {
+    on(locations.cursor, () => {
       chose = true;
       reveal();
       observer.unobserve(scroller);
