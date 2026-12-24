@@ -147,6 +147,10 @@ export function locationLists(
         : rest;
     });
   }
+  createEffect(() => {
+    const most = behaviour("viewer.earlier_lists");
+    setEarlier((saved) => saved.slice(0, most));
+  });
   function close(pin: Slot) {
     retire(pin);
     setPins((all) => all.filter((p) => p !== pin));

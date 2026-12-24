@@ -51,7 +51,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 ## Reviewing
 
 - The header shows a *Blocking* mark on blocking reviews only, *Summary* and the
-  review's answers. *Summary* shows the agent's summary and, on the latest pending revision,
+  review's answers. *Summary* shows why the change is needed, the agent's summary and, on the latest pending revision,
   *Make informational* or *Make blocking* unless policy requires blocking;
   agents can change the mode too.
 - The review name and commit pickers sit to the left of the file path. The reading list keeps
@@ -345,7 +345,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   stays listed at the top of the window. Closing the window repeats it as a notice.
 - *Reading*, *Explorer*, *Search* and *Launcher* decide how things open. An open window follows a
   change until you choose otherwise in it. Your choice lasts until you reload, and in the launcher
-  until you close it.
+  until you close it. The side panel also returns to its setting when the window turns narrow or
+  wide, and the reading list after you explore a repository without one.
 - *Appearance* sets the fonts, sizes and colour scheme in every open window, and shows or hides
   each part of the code view, such as line numbers or the `+` signs. *Colors* changes single
   colours of the scheme, of the code and of the window around it. The sample at the top shows them

@@ -1,9 +1,10 @@
 //! Editors that `editor.command` can name. They are looked up, never started.
+use rustix::fs::{Access, access};
 use serde::Serialize;
 use std::{
+    collections::HashSet,
     env,
     ffi::OsStr,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
@@ -148,16 +149,23 @@ pub(crate) fn suggestions() -> Vec<Suggestion> {
     list
 }
 
+/// The folders in PATH, in order, each once.
+fn folders(path: &OsStr) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    env::split_paths(path)
+        .filter(|dir| seen.insert(dir.clone()))
+        .collect()
+}
+
 fn installed(path: &OsStr, apps: &[PathBuf]) -> Vec<Suggestion> {
-    let runs = |file: &Path| {
-        file.metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    };
+    let folders = folders(path);
+    // An execute bit may be for someone else, so ask about the current user.
+    let runs = |file: &Path| file.is_file() && access(file, Access::EXEC_OK).is_ok();
     let find = |editor: &Editor| {
         let named = editor
             .programs
             .iter()
-            .find(|name| env::split_paths(path).any(|dir| runs(&dir.join(name))));
+            .find(|name| folders.iter().any(|dir| runs(&dir.join(name))));
         if let Some(name) = named {
             return Some(name.to_string());
         }
@@ -193,7 +201,10 @@ pub(crate) fn name(program: &str) -> String {
 
 #[test]
 fn finds_programs_without_starting_them() {
-    use std::fs;
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+    };
     let dir = tempfile::tempdir().unwrap();
     let put = |path: &str, mode| {
         let file = dir.path().join(path);
@@ -205,9 +216,15 @@ fn finds_programs_without_starting_them() {
     put("bin/code", 0o755);
     put("bin/subl", 0o644);
     fs::create_dir(dir.path().join("bin/kate")).unwrap();
+    // Only others may execute this one, so the search goes on to the bundled
+    // Zed. Root may execute a file with any execute bit.
+    let root = dir.path().metadata().unwrap().uid() == 0;
+    put("bin/zeditor", if root { 0o644 } else { 0o001 });
     let bundle = "Zed.app/Contents/MacOS/cli";
     let zed = put(&format!("apps/{bundle}"), 0o755);
-    let path = env::join_paths([dir.path().join("none"), dir.path().join("bin")]).unwrap();
+    let [none, bin] = ["none", "bin"].map(|name| dir.path().join(name));
+    let path = env::join_paths([&none, &bin, &none, &bin]).unwrap();
+    assert_eq!(folders(&path), [none, bin]);
     let found = installed(&path, &[dir.path().join("apps")]);
     let row = |label, value: &[&str]| Suggestion {
         label,

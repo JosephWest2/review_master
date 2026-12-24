@@ -2091,6 +2091,11 @@ async fn a_global_row_counts_the_repositories_that_override_it() {
         .unwrap();
     assert_eq!(rows["settings"][0]["overrides"], 0);
     assert_eq!(rows["settings"][1]["overrides"], 1);
+    let find = json!({"query":"review.require_"});
+    let short = m.execute(Action::Find, "agent:a".into(), None, find);
+    let short = short.await.unwrap();
+    assert!(short["settings"][0].get("overrides").is_none());
+    assert_eq!(short["settings"][1]["overrides"], 1);
 }
 
 #[test]

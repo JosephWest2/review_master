@@ -251,11 +251,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     await find(".peek .excerpt [data-line]").nth(17).waitFor();
     assert.equal(await find(".peek .excerpt [data-line]").count(), 18);
     await press("Escape");
-    await live({
-      "viewer.hover_cards": false,
-      "viewer.peek_lines": 5,
-      "viewer.earlier_lists": 1,
-    });
+    await live({ "viewer.hover_cards": false, "viewer.peek_lines": 5 });
     await find(".signature").waitFor({ state: "detached" });
     await page.mouse.move(0, 0);
     await point(page, "count();", "count");
@@ -267,12 +263,19 @@ export async function behaviourSettings(page, root, env, rvw) {
     assert.equal(await find(".peek .excerpt [data-line]").count(), 5);
     await press("Escape");
     await button("Search").click();
-    for (const text of ["Pears", "Apples", "Keep"]) {
+    const search = async (text) => {
       await find('.findBar input:not([type="checkbox"])').first().fill(text);
       await find(".locations").getByText(`Search · ${text}`).waitFor();
       await find(".locations .results button").first().waitFor();
-    }
-    assert.equal(await page.getByLabel("Earlier lists").locator("option").count(), 2);
+    };
+    for (const text of ["Pears", "Apples", "Keep"]) await search(text);
+    // The first option names the menu. A lower limit drops lists already closed.
+    const earlier = page.getByLabel("Earlier lists").locator("option");
+    assert.equal(await earlier.count(), 3);
+    await live({ "viewer.earlier_lists": 1 });
+    assert.equal(await earlier.count(), 2);
+    await search("Pears");
+    assert.equal(await earlier.count(), 2);
     await button("Close search").click();
 
     // Timers and alerts. Nothing here may reach the real desktop.
@@ -470,6 +473,50 @@ export async function behaviourSettings(page, root, env, rvw) {
       await title(leaves ? "Choice D" : "Choice F");
     }
     agent("withdraw", { review_id: waits.review_id });
+
+    // A page that starts in the launcher offers reviews once it has its settings,
+    // also when a change during the first read has started another.
+    await live({ "launcher.sort": "title", "launcher.flagged_only": false });
+    const extra = ["G", "H"].map((name) => submit(`Choice ${name}`));
+    extra.push(submit("Choice I", { mode: "non_blocking" }));
+    const held = [];
+    await page.route("**/owner/find_settings", async (route) => {
+      if (route.request().postDataJSON().keys?.includes("launcher.sort")) held.push(route);
+      else await route.continue();
+    });
+    const until = async (count) => {
+      for (const end = Date.now() + 5000; held.length < count; await page.waitForTimeout(20))
+        assert.ok(Date.now() < end, `${held.length} of ${count} reads`);
+    };
+    const field = page.getByLabel("Search reviews and repositories");
+    const offers = async () => {
+      await field.fill("choice");
+      await field.press("Enter");
+      return find(".launcher .queue :is(.entry, select, button)").count();
+    };
+    await page.goto(new URL("/", first.url).href);
+    await find(".repos strong").getByText("choices", { exact: true }).waitFor();
+    await until(1);
+    assert.equal(await offers(), 0);
+    set({ "launcher.mode": "blocking", "launcher.show_resolved": false });
+    await until(2);
+    const overtaken = page.waitForResponse((r) => r.request() === held[0].request());
+    await held[0].continue();
+    await (await overtaken).finished();
+    assert.equal(await offers(), 0);
+    await held[1].continue();
+    await find(".launcher .entry").first().waitFor();
+    assert.equal(await field.inputValue(), "choice");
+    await field.fill("");
+    await shows(launcher, ["title", "blocking", "false", "false", ["Choice G", "Choice H"]]);
+    // Without them it uses the defaults.
+    held.length = 0;
+    await page.reload();
+    await until(1);
+    await held[0].abort();
+    await find(".launcher .entry").first().waitFor();
+    await page.unroute("**/owner/find_settings");
+    for (const { review_id } of extra) agent("withdraw", { review_id });
   } finally {
     await page.setViewportSize(size);
     // A key without a value goes back to its default.

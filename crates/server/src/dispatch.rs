@@ -571,6 +571,8 @@ impl Api {
                 rev["title"] = json!(state.revision.title);
                 rev["notes"] = json!(state.revision.notes);
                 rev["summary"] = json!(state.revision.summary);
+                rev["why"] = json!(state.revision.why);
+                rev["notes_why"] = json!(state.revision.notes_why);
                 rev["rules"] = crate::settings::agent_rules(&state.revision.rules);
                 rev["response"] = json!(state.response);
                 attribute_answer(&mut rev["response"]);

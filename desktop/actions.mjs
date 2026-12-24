@@ -301,7 +301,19 @@ export async function publishedDiscussions(page, root, env, rvw, pair, { agent }
     const reply = page.locator(".reply").filter({ hasText: body });
     await reply.getByText("reader-helper", { exact: true }).waitFor();
     await page.keyboard.press("Escape");
-    if (reviewing) await page.getByRole("button", { name: /^Feedback.*1 held/ }).waitFor();
+    if (reviewing) {
+      await page.getByRole("button", { name: /^Feedback.*1 held/ }).waitFor();
+      continue;
+    }
+    // Two threads on one line take turns, starting with the unopened one.
+    const other = "Another question";
+    run(["thread", "start", "--input", "-"], { ...args, body: other });
+    const both = page.locator(`.code .marker[aria-label*="${other}"]`);
+    for (const text of [other, body]) {
+      await both.click();
+      await page.locator(".reply").filter({ hasText: text }).waitFor();
+      await page.keyboard.press("Escape");
+    }
   }
   agent("withdraw", { review_id });
 }
@@ -349,14 +361,14 @@ async function scrollStrip(page, code, marker) {
   assert.equal(await top(), 0);
   assert.equal(await page.locator(".annotationBox").count(), 0);
 
-  // A resize replaces the pressed marker. Keep dragging outside the strip
+  // The pressed marker can go away. Keep dragging outside the strip
   // and release over the source. Moving back without a button must do nothing.
   await marker.hover();
   await page.mouse.down();
   await page.mouse.move(x - 80, box.y + box.height * 0.2);
   const old = await marker.elementHandle();
   await strip.evaluate((el) => (el.style.height = "90%"));
-  await old.waitForElementState("hidden");
+  await old.evaluate((el) => el.remove());
   await page.mouse.move(x - 80, box.y + box.height * 0.45);
   await page.mouse.up();
   const middle = await top();
@@ -661,6 +673,26 @@ export async function viewerActions(
     await page.locator(".annotationBox").filter({ hasText: body }).waitFor();
     await press("Escape");
   }
+  // The first note arrives, then goes, while the second one's button is pressed.
+  const second = { ...notes, notes: [notes.notes[1]] };
+  const read = page.locator('.threadMarks .annotation[aria-label*="Read"]');
+  const showing = async (set) => {
+    agent("annotate", set);
+    await read.waitFor({ state: set === notes ? "attached" : "detached" });
+  };
+  for (const [before, during] of [
+    [second, notes],
+    [notes, second],
+  ]) {
+    await showing(before);
+    await shared.hover();
+    await page.mouse.down();
+    await showing(during);
+    await page.mouse.up();
+    await page.locator(".annotationBox").filter({ hasText: "Updated value" }).waitFor();
+    await press("Escape");
+  }
+  await showing(notes);
   await press("n");
   await marks.first().waitFor({ state: "detached" });
   assert.equal(await strip.count(), 0);
@@ -804,7 +836,17 @@ export async function viewerActions(
   await page.mouse.move(x, y);
   await page.mouse.up();
   assert.equal(await page.locator(".annotationBox").count(), 0);
-  await strip.click();
+  // An agent's other annotations come and go without replacing the marker
+  // being pressed, which would lose the click.
+  const two = { path: small, lines: [2, 2], quote: "row 2", body: "Read two" };
+  const nine = { path: small, lines: [9, 9], quote: "row 9", body: "Read nine" };
+  agent("annotate", { ...notes, notes: [two, nine] });
+  await strip.nth(1).waitFor();
+  await strip.first().hover();
+  await page.mouse.down();
+  agent("annotate", { ...notes, notes: [two] });
+  await strip.nth(1).waitFor({ state: "detached" });
+  await page.mouse.up();
   await page.locator(".annotationBox").getByText("Read two").waitFor();
   await press("Escape");
   await code.focus();

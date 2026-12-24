@@ -264,6 +264,7 @@ fn input(name: &str) -> Submission {
         mode: Mode::Blocking,
         follows: None,
         title: "Sessions".into(),
+        why: String::new(),
         summary: "Expiry".into(),
         payload: json!(name),
         items: vec![Item {
@@ -297,6 +298,7 @@ fn next(id: Id) -> RevisionInput {
     RevisionInput {
         review: id,
         payload: json!("second"),
+        why: String::new(),
         notes: "fix".into(),
         items: None,
         options: None,
@@ -1882,6 +1884,7 @@ async fn amendments_track_moved_and_removed_items_and_refuse_stale_edits() {
         revision: 1,
         mode: None,
         title: Some("Changed".into()),
+        why: None,
         summary: None,
         items: Some(vec![moved]),
     };
@@ -2636,6 +2639,7 @@ async fn mixed_mode_amendment_rolls_back_on_event_failure_and_retries_once() {
     let edit = Amendment {
         mode: Some(Mode::NonBlocking),
         title: Some("For reference".into()),
+        why: None,
         summary: Some("Read later".into()),
         items: Some(vec![]),
         ..amendment(id)
@@ -2902,6 +2906,7 @@ async fn json_for_each_event_and_stored_document() {
         revision: 1,
         mode: None,
         title: Some("New title".into()),
+        why: None,
         summary: None,
         items: None,
     };
@@ -2955,7 +2960,7 @@ async fn json_for_each_event_and_stored_document() {
             "comment":{"by":"agent","session":"s","body":"fixed","at":0,"draft":false,"push":false}}),
         json!({"type":"thread.state_changed","by":"agent","session":"s","thread":"th_1","state":"addressed","revision":null}),
         json!({"type":"review.mode_changed","by":"human","mode":"non_blocking"}),
-        json!({"type":"revision.added","by":"agent","session":"s","revision":2,"notes":"fix","carried":[],"moved":[]}),
+        json!({"type":"revision.added","by":"agent","session":"s","revision":2,"why":"","notes":"fix","carried":[],"moved":[]}),
         json!({"type":"response.set","by":"human","revision":2,"answered_at":0,
             "option":{"id":"approve","label":"Approve"},"note":null}),
         json!({"type":"review.closed","by":"human"}),
@@ -2982,7 +2987,7 @@ async fn json_for_each_event_and_stored_document() {
     assert_eq!(
         json!(revision),
         json!({
-            "revision":2,"title":"New title","summary":"Expiry","notes":"fix","payload":"second",
+            "revision":2,"title":"New title","summary":"Expiry","why":"","notes_why":"","notes":"fix","payload":"second",
             "items":[],
             "changed":[],"rules":{"edition":2},"blocking_required":false,"default_options":true,
             "options":[{"id":"approve","label":"Approve"},{"id":"reject","label":"Request changes"}],"warnings":[]
@@ -3081,6 +3086,7 @@ fn amendment(review: Id) -> Amendment {
         revision: 1,
         mode: None,
         title: None,
+        why: None,
         summary: None,
         items: None,
     }
@@ -5278,6 +5284,48 @@ async fn legacy_sections_in_documents_and_every_keyed_list_call_survive_restart(
             ));
         }
     }
+}
+
+#[tokio::test]
+async fn reviews_from_before_reasons_open_as_they_were() {
+    let file = DbFile::new().unwrap();
+    let clock = Clock::default();
+    let db = clock.open(file.path()).await;
+    let id = submit(&db, "before").await;
+    let key = || Some("fix".to_owned());
+    db.revise("s".into(), key(), next(id)).await.unwrap();
+    let before = db.view(id, None).await.unwrap();
+    drop(db);
+    let sql = rusqlite::Connection::open(file.path()).unwrap();
+    let changed = sql
+        .execute(
+            "UPDATE revisions SET document=json_remove(document,'$.why','$.notes_why')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 2);
+    sql.execute(
+        "UPDATE calls SET input=json_remove(input,'$.why'),
+         result=json_remove(result,'$.revision.why','$.revision.notes_why',
+             '$.why','$.notes_why')",
+        [],
+    )
+    .unwrap();
+    drop(sql);
+
+    let db = clock.open(file.path()).await;
+    let after = db.view(id, None).await.unwrap();
+    assert_eq!(json!(after.revision), json!(before.revision));
+    // A call made before the upgrade is still recognized.
+    db.revise("s".into(), key(), next(id)).await.unwrap();
+    assert_eq!(submit(&db, "before").await, id);
+    let edit = Amendment {
+        revision: 2,
+        why: Some("Lost".into()),
+        ..amendment(id)
+    };
+    let amended = db.amend("s".into(), None, edit).await.unwrap().revision;
+    assert_eq!([amended.why, amended.summary], ["Lost", "Expiry"]);
 }
 
 #[tokio::test]

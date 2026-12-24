@@ -1043,8 +1043,7 @@ impl Manager {
                 // The settings window draws its fields from the declarations.
                 let full = named || by.starts_with("browser:");
                 let overview = !full && query.is_empty() && input["modified"] != true;
-                let diagnostics = self.diagnostics.lock().unwrap();
-                let rejected = &diagnostics.1;
+                let rejected = self.diagnostics.lock().unwrap().1.clone();
                 let mut keys = view.searchable_keys();
                 keys.extend(rejected.keys().map(String::as_str));
                 if let Some(k) = input["setting"].as_str() {
@@ -1086,8 +1085,18 @@ impl Manager {
                         continue;
                     }
                     let (value, layer) = view.public_value(key);
+                    let overridden = user
+                        .0
+                        .iter()
+                        .filter(|(s, v)| !s.is_empty() && v.contains_key(key))
+                        .count();
                     if !full {
-                        values.push(brief(&d, value, layer, rejected.get(key)));
+                        let mut row = brief(&d, value, layer, rejected.get(key));
+                        // A change to the global value does not reach these.
+                        if scope.is_empty() && overridden > 0 {
+                            row["overrides"] = json!(overridden);
+                        }
+                        values.push(row);
                         continue;
                     }
                     let mut row = serde_json::to_value(&d)?;
@@ -1095,13 +1104,13 @@ impl Manager {
                         row["color_hex"] = json!(hex);
                     }
                     if key == EDITOR {
-                        row["suggestions"] = json!(crate::editors::suggestions());
+                        // PATH can be long or on a slow disk.
+                        let found = tokio::task::spawn_blocking(crate::editors::suggestions);
+                        row["suggestions"] = json!(found.await.map_err(|_| Error::Panic)?);
                     }
                     if scope.is_empty() {
                         row["revision"] = json!(snapshot.revision(key));
-                        let overrides = user.0.iter().filter(|(s, _)| !s.is_empty());
-                        row["overrides"] =
-                            json!(overrides.filter(|(_, v)| v.contains_key(key)).count());
+                        row["overrides"] = json!(overridden);
                     }
                     row["modified"] = json!(modified);
                     if let Some(problems) = rejected.get(key) {

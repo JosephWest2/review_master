@@ -438,7 +438,14 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await press("F4");
   await press("c");
   const draft = page.locator(".blurb textarea");
-  await draft.fill("Weigh the pears");
+  // A field under a window takes text again when the window closes.
+  await draft.fill("Weigh the ");
+  await press("F1");
+  await palette.waitFor();
+  await press("F4");
+  await gone(palette);
+  await page.keyboard.type("pears");
+  assert.equal(await draft.inputValue(), "Weigh the pears");
   assert.match(await page.locator(".blurbActions").textContent(), /F4 Keep draft/);
   await press("Control+s");
   await gone(draft);
@@ -504,12 +511,13 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   // The launcher.
   await press("Shift+l");
   const launcher = page.getByLabel("Search reviews and repositories");
-  await launcher.fill("weigh");
+  await launcher.fill("wei");
   await press("F2");
   await settings.waitFor();
   await press("F4");
   await gone(settings);
-  await launcher.focus();
+  await page.keyboard.type("gh");
+  assert.equal(await launcher.inputValue(), "weigh");
   assert.ok(!(await left({ key: "o", ctrlKey: true })));
   await gone(launcher);
   await current("code.js");

@@ -101,6 +101,43 @@ async function delayReply(page, action, match, start, during) {
   }
 }
 
+// Tell a key that never arrived from one with no name to act on, such as after
+// the desktop's own pointer crossed the window.
+async function explained(page, key, steps) {
+  await page.evaluate(() => {
+    const seen = [];
+    const stop = new AbortController();
+    window.explain = () => {
+      stop.abort();
+      return seen.slice(-20);
+    };
+    const note = (e) =>
+      seen.push(
+        [e.type, e.key, e.clientX, e.clientY, e.target.className]
+          .filter((part) => part !== undefined)
+          .join(" "),
+      );
+    for (const type of ["pointermove", "pointerout", "keydown", "blur", "resize"])
+      addEventListener(type, note, { capture: true, signal: stop.signal });
+  });
+  try {
+    await steps();
+  } catch (cause) {
+    const read = page.evaluate(() => ({
+      events: window.explain(),
+      name: CSS.highlights.get("follow")?.values().next().value?.toString(),
+      focus: [document.hasFocus(), document.activeElement?.className],
+      open: Array.from(
+        document.querySelectorAll(".signature, .usagePanel, .peek, .banner, dialog[open], footer"),
+        (node) => `${node.className || node.localName}: ${node.textContent.slice(0, 160)}`,
+      ),
+    }));
+    const state = await read.catch(String);
+    throw Error(`${key} failed: ${cause.message}\n${JSON.stringify(state, null, 1)}`, { cause });
+  }
+  await page.evaluate(() => window.explain());
+}
+
 async function changeDuringLookup(page, attach) {
   // Deliver the old lookup only after the reader has received the new
   // attachment. Where used should retry, and Peek must drop its old rows.
@@ -108,32 +145,34 @@ async function changeDuringLookup(page, attach) {
     ["w", "more.ts", "extra.ts"],
     ["v", "extra.ts", "more.ts"],
   ]) {
-    await point(page, "obj.find", "find");
-    await page
-      .locator(".signature")
-      .filter({ hasText: `${current} · 1` })
-      .waitFor();
-    await delayReply(
-      page,
-      key === "w" ? "navigation" : "file_rows",
-      (input) => (key === "w" ? input.action === "references" : input.limit === 18),
-      () => page.keyboard.press(key),
-      async () => {
-        const updated = page.waitForResponse(
-          async (res) =>
-            res.url().endsWith("/owner/navigation") &&
-            res.request().postDataJSON().side === "head" &&
-            (await liveBody(res))?.links?.some((l) => l.answer.target?.path === next),
-        );
-        attach("HEAD", next);
-        await updated;
-        await paint(page);
-      },
-    );
-    if (key === "w") {
-      await page.locator(".usageFile").filter({ hasText: next }).waitFor();
-      await page.keyboard.press("Escape");
-    } else assert.equal(await page.locator(".peek").count(), 0);
+    await explained(page, key, async () => {
+      await point(page, "obj.find", "find");
+      await page
+        .locator(".signature")
+        .filter({ hasText: `${current} · 1` })
+        .waitFor();
+      await delayReply(
+        page,
+        key === "w" ? "navigation" : "file_rows",
+        (input) => (key === "w" ? input.action === "references" : input.limit === 18),
+        () => page.keyboard.press(key),
+        async () => {
+          const updated = page.waitForResponse(
+            async (res) =>
+              res.url().endsWith("/owner/navigation") &&
+              res.request().postDataJSON().side === "head" &&
+              (await liveBody(res))?.links?.some((l) => l.answer.target?.path === next),
+          );
+          attach("HEAD", next);
+          await updated;
+          await paint(page);
+        },
+      );
+      if (key === "w") {
+        await page.locator(".usageFile").filter({ hasText: next }).waitFor();
+        await page.keyboard.press("Escape");
+      } else assert.equal(await page.locator(".peek").count(), 0);
+    });
   }
 }
 
