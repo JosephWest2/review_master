@@ -227,6 +227,7 @@ impl Index {
         };
         let types = match lookup.simple(site, head, 0, Role::Read, false)? {
             Binding::Definitions(h) if h.iter().any(|(_, d)| d.kind != Kind::Type) => return None,
+            Binding::Outside(..) => return None,
             // One name: no need to look it up again.
             Binding::Definitions(h) if head == path => h,
             _ => match lookup.path(site, path)? {

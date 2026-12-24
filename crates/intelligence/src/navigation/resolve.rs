@@ -552,6 +552,7 @@ impl Index {
             // It checks the names a skipped file must spell to change its
             // answer, so doubt met along the way is dropped.
             if g == CSharp
+                && known
                 && let (Some(answer), _) = unread::noting(|| self.csharp_type_member(f, n))
             {
                 return answer;
