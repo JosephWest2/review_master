@@ -310,6 +310,7 @@ export function App() {
           next.position?.side === "base");
     setBaseVisit(base);
     if (base && (newOnly() || next.item)) setChanges(false);
+    session.leave();
     setPlace(next);
   }
   const layout = () => ({
@@ -1273,6 +1274,7 @@ export function App() {
       if (row !== undefined) {
         navigation++;
         save(from);
+        session.leave();
         // The first arrival banner takes height from the code viewport.
         // Scroll against the space the destination will actually have.
         setArrival(next);

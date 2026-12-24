@@ -397,14 +397,14 @@ export function agents(
     setSets([]);
     setHidden([]);
   });
-  createEffect(() => {
-    const current = path();
+  // What was open for the place that the reader leaves. An amendment, or
+  // another layout of the same place, does not come through here.
+  function leave() {
     setPopup();
-    if (current)
-      setNotice((previous) =>
-        previous?.locations.length ? undefined : previous,
-      );
-  });
+    setNotice((previous) =>
+      previous?.locations.length ? undefined : previous,
+    );
+  }
   const notes = createMemo(() =>
     sets().flatMap((set) =>
       hidden().includes(set.set)
@@ -553,6 +553,7 @@ export function agents(
     requested,
     abandon,
     navigate,
+    leave,
     cancelOpeningJump,
     receive,
     marks,
