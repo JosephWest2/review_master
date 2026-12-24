@@ -26,7 +26,8 @@ impl Api {
         let Ok(review) = self.store.get(id).await else {
             return;
         };
-        // Another agent can amend or revise, and goes on under its own name.
+        // Another agent can amend or revise, and goes on under the name it gives.
+        // Without one, this may be the review's own agent on a new connection.
         let session = if caller.named {
             &caller.session
         } else {
