@@ -23,7 +23,7 @@ export function markerLayer(
   rows: Rows,
   lines: Map<number, HTMLElement>,
   split: boolean,
-  jump: (row: number, side: Side, columns?: Marker["columns"]) => void,
+  jump: (row: number, side?: Side, columns?: Marker["columns"]) => void,
   fail: (error: unknown) => void,
   signal: AbortSignal,
 ) {
@@ -38,6 +38,9 @@ export function markerLayer(
   let generation = 0;
   const offsets = new Map<string, Promise<number | undefined>>();
   const located = new Map<string, number | undefined>();
+  // Old lines that New only leaves out, by the row that stands for them. The
+  // count of removed lines is marked, as no mark is about the line beside it.
+  const hidden = new Map<string, { row?: number; counted: boolean }>();
   type Located = { mark: Marker; row: number };
   let overview: Located[] = [];
   // The button opens the mark it opened longest ago, so marks can come and go
@@ -86,13 +89,15 @@ export function markerLayer(
       const item = now.get(key);
       if (!item) return;
       opened.set(key, ++clicks);
-      if (!strip) return item.mark.open(item.row);
+      const out = hidden.has(`${item.mark.side}:${item.mark.line}`);
+      if (!strip && !out) return item.mark.open(item.row);
       // The destination page may still be in flight. We already located
       // both sides of every marked row, including rows sharing this slot.
       const stripLines: Partial<Record<Side, number>> = {};
       for (const { row, mark } of now.values())
         if (row === item.row) stripLines[mark.side] = mark.line;
-      jump(item.row, item.mark.side, item.mark.columns);
+      if (out) jump(item.row);
+      else jump(item.row, item.mark.side, item.mark.columns);
       item.mark.open(item.row, stripLines);
     };
     return mark;
@@ -186,6 +191,29 @@ export function markerLayer(
       const box = node.children[Number(split && side === "head")];
       groups.set(box, [...(groups.get(box) ?? []), ...marks]);
     }
+    const unseen: Marker[] = [];
+    for (const [key, at] of hidden) {
+      if (at.row !== row) continue;
+      const marks = byLine.get(key) ?? [];
+      const box = node.children[0];
+      if (at.counted) unseen.push(...marks);
+      else groups.set(box, [...(groups.get(box) ?? []), ...marks]);
+    }
+    // Nothing looks for it in the other layouts, or without such a comment.
+    const count =
+      hidden.size > 0 && node.querySelector<HTMLElement>(".removed");
+    if (count) {
+      const n = unseen.length;
+      const notes = unseen.every((mark) => mark.kind === "annotation");
+      const label = `${n} ${notes ? "note" : "comment"}${n === 1 ? "" : "s"}`;
+      if (n) count.dataset.comments = label;
+      else delete count.dataset.comments;
+      count.classList.toggle(
+        "resolved",
+        n > 0 && unseen.every((mark) => mark.kind === "resolved"),
+      );
+      node.ariaDescription = n ? `${label} on the removed lines` : null;
+    }
     for (const [box, group] of groups)
       show(box, [{ items: group.map((mark) => ({ mark, row })) }]);
   }
@@ -218,14 +246,26 @@ export function markerLayer(
           position = rows.locate(side, line);
           offsets.set(key, position);
         }
-        located.set(key, await position);
+        let row = await position;
+        if (
+          row === undefined &&
+          side === "base" &&
+          rows.input.layout === "new"
+        ) {
+          const at = await rows.replaced(line);
+          if (at) hidden.set(key, at);
+          row = at?.row;
+        }
+        located.set(key, row);
       } catch (error) {
         offsets.delete(key);
         if (!signal.aborted && id === generation) fail(error);
       }
     });
     Promise.all(locations).then(() => {
-      if (!signal.aborted && id === generation) place();
+      if (signal.aborted || id !== generation) return;
+      place();
+      if (hidden.size) for (const [i, node] of lines) decorate(node, i);
     });
   }
   return {

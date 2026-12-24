@@ -217,7 +217,24 @@ export class Rows {
       await this.ensure(row - Rows.pageSize / 2, row + 1);
     return row;
   }
-  async locate(side: Side, line: number) {
+  // The new line that has the count of an old line that New only leaves out,
+  // or its new version.
+  async replaced(line: number) {
+    const page = await request<Page>("file_rows", {
+      ...this.input,
+      layout: "split",
+      expanded: undefined,
+      lines: undefined,
+      base_lines: [[line, line]],
+      limit: 1,
+    });
+    const [row] = page.rows;
+    const at = row?.head?.line ?? row?.head_anchor;
+    if (!row?.base?.selected || !at) return;
+    return { row: await this.locate("head", at), counted: !row.head };
+  }
+  // The first of these lines that the layout shows.
+  async locate(side: Side, line: number, last = line) {
     const { layout, expanded } = this.input;
     if (layout === "new" && side === "base" && !expanded) return;
     const local = this.loaded(side, line);
@@ -226,7 +243,7 @@ export class Rows {
       ...this.input,
       lines: undefined,
       base_lines: undefined,
-      [side === "head" ? "lines" : "base_lines"]: [[line, line]],
+      [side === "head" ? "lines" : "base_lines"]: [[line, last]],
       limit: 1,
     });
     return page.rows[0]?.[side]?.selected ? page.offset : undefined;

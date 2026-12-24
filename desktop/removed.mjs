@@ -344,6 +344,18 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   await press("Shift+U");
   await gone("old8");
   near(await y("keep20"), inside, "folded from inside");
+  // The count, its card and the scroll bar say that a comment is in there.
+  const holds = code.locator('.row[aria-description="1 comment on the removed lines"] .removed');
+  await holds.waitFor();
+  assert.equal(await holds.textContent(), "−15");
+  assert.equal(await code.locator(".removed[data-comments]").count(), 1);
+  assert.equal(await code.locator(".marker").count(), 0);
+  await holds.hover();
+  assert.match(await card.locator(".hint").textContent(), /^1 comment · 3 more/);
+  await page.locator(".threadMarks .marker").click();
+  await page.locator(".blurbTitle").filter({ hasText: "base line 26" }).waitFor();
+  await field.press("Escape");
+  await field.waitFor({ state: "detached" });
 
   // The keyboard reaches the same action, and stays on the mark.
   await press("Home");
