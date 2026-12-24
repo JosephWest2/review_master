@@ -1027,7 +1027,7 @@ fn a_bare_local_reference_leaves_both_commands_to_the_parser() {
 #[test]
 fn repeated_dependency_links_do_not_query_each_parser_candidate() {
     let source = format!("fn run() {{}}\n{}", "run();\n".repeat(128));
-    let f = Fixture::new(&[("main.rs", &source)]);
+    let f = Fixture::new(&[("main.rs", &source), ("other.rs", "fn run() {}\n")]);
     let external = "rust-analyzer cargo dep 1 run().";
     let local = "rust-analyzer cargo app 1 run().";
     let mut main = doc(
@@ -1047,7 +1047,8 @@ fn repeated_dependency_links_do_not_query_each_parser_candidate() {
         symbol: local.into(),
         ..Default::default()
     });
-    f.attach(&[main]).unwrap();
+    let other = record("rust-analyzer cargo app 1 other/run().", true, &[0, 3, 6]);
+    f.attach(&[main, doc("other.rs", vec![other])]).unwrap();
     let db = f.open();
     let file = db.file("main.rs", None).unwrap();
     let index = std::sync::RwLock::new(Index::default());
@@ -1057,23 +1058,23 @@ fn repeated_dependency_links_do_not_query_each_parser_candidate() {
         })
         .unwrap();
     let index = index.read().unwrap();
-    let target = db.location((
-        0,
-        Span {
-            line: 1,
-            columns: [4, 6],
-        },
-    ));
+    let span = Span {
+        line: 1,
+        columns: [4, 6],
+    };
+    let target = db.location((0, span));
     assert_eq!(file.links().count(), 128);
     for link in file.links().chain(file.links()) {
         assert_eq!(
             file.can_define(link.span, &index, &target),
             link.span.line == 2
+        // The same place in another file has a definition of its own.
+        assert!(!file.can_define(link.span, &index, &db.location((1, span))));
         );
     }
     let reader = db.reader.lock().unwrap();
     let query = reader.conn.prepare_cached(CHECK_TARGET).unwrap();
-    assert_eq!(query.get_status(rusqlite::StatementStatus::Run), 1);
+    assert_eq!(query.get_status(rusqlite::StatementStatus::Run), 2);
     assert_eq!(query.get_status(rusqlite::StatementStatus::RePrepare), 0);
 }
 
@@ -4069,8 +4070,10 @@ fn skipped_scip_source_legacy_files_preserve_precise_signatures() -> Result<()> 
     });
     f.attach(&[d])?;
     let p = f.open().path;
-    Connection::open(p)?
-        .execute_batch("ALTER TABLE files DROP COLUMN skipped; DROP INDEX missing;")?;
+    Connection::open(p)?.execute_batch(
+        "ALTER TABLE files DROP COLUMN skipped; DROP INDEX missing;
+        ALTER TABLE symbols DROP COLUMN elsewhere;",
+    )?;
     let db = f.open();
     assert!(db.covers("a.ts"));
     let file = db.file("a.ts", None)?;
