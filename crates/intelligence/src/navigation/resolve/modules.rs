@@ -17,7 +17,7 @@ impl Index {
     /// Where the go command finds the package an import of the file at
     /// `from` names. Imports are resolved once at the end of the build; a
     /// lookup during the build resolves on the spot.
-    fn go_import(&self, from: &str, module: &str) -> Cow<'_, Found> {
+    pub(super) fn go_import(&self, from: &str, module: &str) -> Cow<'_, Found> {
         let dir = directory(from);
         match self.go_found.get(dir).and_then(|m| m.get(module)) {
             Some((found, unread)) => {
@@ -195,11 +195,11 @@ impl Index {
         // Only an assumed name ends a path with a digit.
         } else if !i.module.ends_with(|c: char| c.is_ascii_digit())
             && !renamed.is_some_and(|keys| {
-                let found = self.go_import(&f.path, &i.module);
-                keys.iter().any(|k| match &*found {
-                    Found::Dir(dir) => k == dir,
-                    Found::Copies(dirs) => *k == i.module || dirs.contains(k),
-                    Found::Outside => *k == i.module,
+                keys.iter().any(|k| {
+                    *k == *self
+                        .go_path(&f.path, &i.module)
+                        .as_deref()
+                        .unwrap_or(&i.module)
                 })
             })
         {
@@ -231,13 +231,9 @@ impl Index {
     /// declares one. `package main` names no importable package, so it counts
     /// only alone.
     fn go_package(&self, from: &str, module: &str) -> Option<Option<&str>> {
-        let vendored = || self.go_vendored.get(module);
-        let names = match &*self.go_import(from, module) {
-            Found::Dir(dir) => self.go_packages.get(dir),
-            Found::Copies(dirs) => {
-                vendored().or_else(|| dirs.iter().find_map(|d| self.go_packages.get(d)))
-            }
-            Found::Outside => vendored(),
+        let names = match self.go_path(from, module) {
+            Some(dir) => self.go_packages.get(&*dir),
+            None => self.go_vendored.get(module),
         }?;
         let mut names = names.iter().filter(|p| *p != "main" || names.len() == 1);
         Some(

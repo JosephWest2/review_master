@@ -41,6 +41,22 @@ impl Index {
                 let spelled = self.spelled_unread(Grammar::Go, alias);
                 let import =
                     (f.symbols.imports.iter()).find(|i| self.binds(f, i, alias, renamed, spelled));
+                // One of several copies declares the struct. A field only one
+                // of them has is no sure answer.
+                if let Some(i) = import
+                    && let gomod::Found::Copies(dirs) = &*self.go_import(&f.path, &i.module)
+                {
+                    let hits: Vec<_> = (self.candidates(f, name))
+                        .filter(|(o, d)| {
+                            d.kind == Kind::Field
+                                && d.owner.as_deref() == Some(t)
+                                && dirs.iter().any(|dir| dir == directory(&o.path))
+                        })
+                        .collect();
+                    if steps == 0 && hits.len() > 1 {
+                        return Key::Fields(hits);
+                    }
+                }
                 match import.and_then(|i| self.go_path(&f.path, &i.module)) {
                     Some(dir) => (t, Some(dir)),
                     // A key of a C struct through cgo is a field.
