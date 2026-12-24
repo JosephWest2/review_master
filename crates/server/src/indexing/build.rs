@@ -482,9 +482,11 @@ impl Builds {
                     .built
                     .resolution
                     .capture(&root, &directory, recipe.language, &env)?;
-                let copy = (recipe.language == "java")
-                    .then(|| java::copy(&reader, &root, &inputs, &recipe.home(&data), &transfer))
-                    .transpose()?;
+                let mut copy = None;
+                if recipe.language == "java" {
+                    let home = java::home(recipe.home(&data), super::resolution::from(&env))?;
+                    copy = Some(java::copy(&reader, &root, &inputs, &home, &transfer)?);
+                }
                 anyhow::Ok(Ok((program, inputs, separate, copy)))
             }
         });
@@ -505,7 +507,7 @@ impl Builds {
         };
         place.separate = separate;
         if let Some(copy) = copy {
-            place.directory = within(&copy.root);
+            place.directory.clone_from(&copy.directory);
             place.expected.clone_from(&place.directory);
             place.repo.clone_from(&copy.root);
             place.copy = Some(copy);
@@ -808,7 +810,7 @@ impl Builds {
                 resolution.settings = serde_json::json!({
                     "JAVA_HOME":jdk.home,
                     "java":jdk.version,
-                    "build":tool.command
+                    "build":place.copy.as_ref().unwrap().names.shown(&tool.command)
                 });
                 resolution.record(jdk.home.join("release"))?;
                 // scip-java's compiler script takes java and javac from PATH, and
@@ -903,10 +905,8 @@ impl Builds {
             .spawn()
             .map_err(|e| Outcome::Failed(format!("Cannot start {}: {e}", recipe.indexer)))?;
         let group = Group::new(child.id().map(|p| p as i32), recipe.language == "java");
-        let copy = place.copy.as_ref();
         let log = Arc::new(Mutex::new(Log {
             progress: recipe.progress,
-            hide: copy.map_or(String::new(), |c| format!("{}/", c.root.display())),
             ..Log::default()
         }));
         for stream in [
@@ -921,9 +921,13 @@ impl Builds {
         {
             let log = log.clone();
             let builds = self.changed.clone();
+            let names = place.copy.as_ref().map(|c| c.names.clone());
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stream).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
+                while let Ok(Some(mut line)) = lines.next_line().await {
+                    if let Some(names) = &names {
+                        line = names.shown(&line);
+                    }
                     log.lock().unwrap().push(line);
                     builds.send_modify(|v| *v += 1);
                 }
@@ -1030,18 +1034,13 @@ enum Outcome {
 #[derive(Default)]
 struct Log {
     progress: &'static [&'static str],
-    /// The directory of a private copy, so that messages name repository paths.
-    hide: String,
     head: Vec<String>,
     lines: VecDeque<String>,
     last: String,
 }
 
 impl Log {
-    fn push(&mut self, mut line: String) {
-        if !self.hide.is_empty() {
-            line = line.replace(&self.hide, "");
-        }
+    fn push(&mut self, line: String) {
         let line: String = line.chars().take(400).collect();
         if self.head.len() < 10_000 {
             self.head.push(line.clone());
@@ -1059,6 +1058,14 @@ impl Log {
     }
     /// Each cause found, with the first line that shows it.
     fn causes(&self, causes: &'static [Cause]) -> Vec<(&'static Cause, String)> {
+        let shows = |line: &str, text: &str| {
+            let mut rest = line;
+            text.split('*').all(|part| {
+                let found = rest.split_once(part);
+                rest = found.map_or("", |(_, after)| after);
+                found.is_some()
+            })
+        };
         causes
             .iter()
             .filter_map(|c| {
@@ -1066,7 +1073,7 @@ impl Log {
                     .head
                     .iter()
                     .chain(&self.lines)
-                    .find(|l| l.to_lowercase().contains(c.text))?;
+                    .find(|l| shows(&l.to_lowercase(), c.text))?;
                 Some((c, line.trim().to_owned()))
             })
             .collect()

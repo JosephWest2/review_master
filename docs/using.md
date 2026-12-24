@@ -484,8 +484,7 @@ builds the directories that also hold source of that language.
 - Ignored files, submodules and links are not in the saved tree as files, so they never count.
 - A project inside another of its language is built with the outer one. It gets its own index
   when that build fails or does not answer for most of its files. Go modules, and TypeScript
-  projects with their own config below a directory without one, are always separate. The modules
-  of a Java build that failed are not tried by themselves. `--project` builds one.
+  projects with their own config below a directory without one, are always separate.
 - A `tsconfig.json` or `jsconfig.json` decides what names mean in the files below it. An index
   built with another config leaves those files to the parser until their project is built. Projects
   an outer `tsconfig.json` lists in `references` are compiled with their own, so its index answers
@@ -505,7 +504,10 @@ Gradle caches and settings as that build would.
 - The build runs in a private copy of the repository: the saved files, the ignored build inputs
   outside output directories, and the Git history. Your `target/`, `build/` and `.gradle` are
   neither read nor written, so each build compiles everything and needs disk space for it. A
-  build that reads files outside the repository by relative path does not find them.
+  build that reads files outside the repository by relative path does not find them, and links
+  that lead out of it are left out.
+- scip-java cannot build under a path with a space. If the data directory has one, as on macOS,
+  the copy is made in `~/Library/Caches/review-master`, on Linux in `~/.cache/review-master`.
 - The wrapper (`mvnw` or `gradlew`) closest above the project is used, then `mvn` or `gradle`
   on `PATH`. A directory with both kinds of build uses Maven, unless only Gradle has a wrapper.
 - `JAVA_HOME` is used, then the JDK of `java` on `PATH`. If neither is 17 or newer and starts,

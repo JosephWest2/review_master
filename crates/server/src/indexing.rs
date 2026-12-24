@@ -373,8 +373,7 @@ fn index_of<'a>(
 }
 
 /// Whether an enclosing project answers for this one: its index holds most
-/// of the files here, or it has yet to be tried. The modules of a Java build
-/// that failed need the rest of it, so they would fail one after another.
+/// of the files here, or it has yet to be tried.
 fn covered(
     project: &Project,
     found: &[Project],
@@ -385,7 +384,7 @@ fn covered(
         outer.covers(project)
             && match db {
                 Some(db) => db.holds(&project.directory) * 2 >= project.sources,
-                None => project.recipe.language == "java" || !failed.contains_key(&outer.key()),
+                None => !failed.contains_key(&outer.key()),
             }
     })
 }

@@ -106,6 +106,9 @@ fn relevant(language: &str, name: &str) -> bool {
         "java" => {
             let output = |d| matches!(d, "target" | "build" | "out" | "bin" | ".gradle");
             let mut above = name.split('/').take_while(|d| *d != "src");
+            // Maven's own options and the wrapper scripts, whatever the extension.
+            let own = |d| matches!(d, ".mvn" | "mvnw" | "gradlew");
+            let ext = if name.split('/').any(own) { "xml" } else { ext };
             matches!(
                 ext,
                 "java"
