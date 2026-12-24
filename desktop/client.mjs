@@ -2689,7 +2689,7 @@ export async function filesPanel(page, repo, agent) {
     head: "WORKTREE",
     title: "Message delivery",
     mode: "non_blocking",
-    items: [{ path: `${folder}/${long}`, lines: two }, { path: `${folder}/${short}` }],
+    items: [long, short].map((name) => ({ path: `${folder}/${name}`, lines: two })),
   });
   await page.goto(review.items[0].url);
   const tree = page.locator(".tree");
@@ -2702,7 +2702,7 @@ export async function filesPanel(page, repo, agent) {
   await tree.locator(".current").waitFor();
   assert.equal(await tree.locator(".current").getAttribute("aria-level"), "3");
   // A long name leaves the count and its button in view, and on top.
-  const fold = page.locator(".items .fold");
+  const fold = page.locator(".items .fold").first();
   assert.ok(
     await fold.evaluate((el) => {
       const list = el.closest(".items");
@@ -2741,6 +2741,14 @@ export async function filesPanel(page, repo, agent) {
       el.style.maxWidth = "150px";
     });
     await check(true);
+    // The name would fit here, but the count of its ranges covers the end.
+    if (panel !== tree) {
+      const { width } = await label.boundingBox();
+      await panel.evaluate((el, right) => {
+        el.style.maxWidth = `${right}px`;
+      }, left + width + 5);
+      await check(true);
+    }
     await panel.evaluate((el) => {
       el.style.maxWidth = "";
     });
