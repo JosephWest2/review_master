@@ -163,22 +163,43 @@ fn json_in_place_of_a_file_name_is_explained() {
 }
 
 #[test]
-fn the_reason_leads_the_text_the_reader_sees() {
+fn the_reason_is_kept_apart_from_the_text_it_comes_with() {
     let h = Home::repo();
-    let submit = "submit --head HEAD --base HEAD~1 --why Lost --summary Saved";
-    let id = h.rvw(&submit.split(' ').collect::<Vec<_>>())["review_id"].clone();
-    let id = id.as_str().unwrap();
-    let saved = |field: &str| h.rvw(&["status", id])["revision"][field].clone();
-    assert_eq!(saved("summary"), "Lost\n\nSaved");
+    let repo = h.root.path().join("repo");
+    for mcp in [None, Some(Mcp::spawn(h.agent()))] {
+        let mut agent = Agent {
+            home: &h,
+            mcp,
+            pending: None,
+        };
+        // Four spaces make this a block of code. Without them it is HTML and shows nothing.
+        let code = "    <div>before</div>";
+        let file = json!({"repo":repo,"head":"HEAD","why":"Lost receipts","summary":code});
+        let id = agent.call("submit_review", file)["review_id"].clone();
+        let mut check = |change: Value, why: &str, summary: &str| {
+            let mut amend = json!({"review_id":id,"revision":1});
+            amend
+                .as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            agent.call("amend_review", amend);
+            let saved = agent.call("get_review", json!({"review_id":id}))["revision"].take();
+            assert_eq!([&saved["why"], &saved["summary"]], [why, summary]);
+        };
+        // The same reason sent again is not a second one, and needs no summary.
+        let titled = json!({"title":"Receipts","why":"Lost receipts"});
+        check(titled, "Lost receipts", code);
+        check(json!({"summary":"Saved"}), "Lost receipts", "Saved");
+        check(json!({"why":"Late receipts"}), "Late receipts", "Saved");
 
-    let amend = ["amend", id, "--revision", "1", "--why", "Late"];
-    let refused = h.agent().args(amend).output().unwrap();
-    assert!(String::from_utf8_lossy(&refused.stdout).contains("Give summary with why"));
-    h.rvw(&[&amend[..], &["--summary", "Saved"]].concat());
-    assert_eq!(saved("summary"), "Late\n\nSaved");
-
-    h.rvw(&["revise", id, "--head", "HEAD", "--why", "Still late"]);
-    assert_eq!(saved("notes"), "Still late");
+        let fix = json!({"review_id":id,"head":"HEAD","why":"Still late","notes":code});
+        agent.call("submit_revision", fix);
+        let saved = agent.call("get_review", json!({"review_id":id}))["revision"].take();
+        assert_eq!(
+            ["why", "summary", "notes_why", "notes"].map(|field| saved[field].as_str().unwrap()),
+            ["Late receipts", "Saved", "Still late", code]
+        );
+    }
 }
 
 #[test]

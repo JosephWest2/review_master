@@ -1249,6 +1249,7 @@ export async function exerciseClient(page, rvw, root, env, phase) {
     head,
     title: "The harvest",
     mode: "blocking",
+    why: "Baskets went missing.",
     summary: `**Check** [link](https://example.invalid/) <img src=x>
 
 | Fruit | Count |
@@ -1420,6 +1421,9 @@ Count all three.`,
     .first()
     .waitFor();
   assert.equal(await find(".summary img,.summary a").count(), 0);
+  // The reader learns why before what.
+  const reason = await find(".summary").getByText("Baskets went missing.").boundingBox();
+  assert.ok(reason.y < (await find(".summary strong").first().boundingBox()).y);
   assert.match(await find(".summary").textContent(), /example.invalid/);
   const table = find(".summary table");
   const bounds = await table.locator("tr").evaluateAll((rows) =>

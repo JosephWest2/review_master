@@ -516,9 +516,11 @@ impl Operation {
             );
             schema["properties"]["revision"] = json!({
                 "type":"object","description":"The inspected revision and its delivered response, if any.",
-                "required":["revision","title","summary","notes","items","options","rules","warnings","response"],
+                "required":["revision","title","why","summary","notes_why","notes","items","options","rules","warnings","response"],
                 "properties":{
                     "revision":field("revision"),"title":field("title"),"summary":field("summary"),"notes":field("notes"),
+                    "why":{"type":"string","description":"Why the change is needed. Markdown."},
+                    "notes_why":{"type":"string","description":"Why this revision was needed. Markdown."},
                     "options":{"type":"array","description":"Repository choices appear in repository.options."},
                     "repository":{"type":"object"},"rules":{"type":["object","null"]},
                     "warnings":{"type":"array"},"response":{"type":["object","null"]}

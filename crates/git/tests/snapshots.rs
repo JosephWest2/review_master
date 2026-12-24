@@ -305,6 +305,7 @@ impl Repo {
             mode: core::Mode::Blocking,
             follows: None,
             title: "Read".into(),
+            why: String::new(),
             summary: String::new(),
             payload,
             items,
@@ -325,6 +326,7 @@ fn next(id: core::Id, payload: Value) -> core::RevisionInput {
     core::RevisionInput {
         review: id,
         payload,
+        why: String::new(),
         notes: String::new(),
         items: None,
         options: None,
@@ -742,6 +744,7 @@ async fn amendments_distinguish_identical_edits_at_different_targets() {
         revision: 2,
         mode: None,
         title: None,
+        why: None,
         summary: None,
         items: Some(one.revision.items),
     };
@@ -778,6 +781,7 @@ async fn amendments_keep_checks_for_oversized_worktree_targets() {
         revision: 1,
         mode: None,
         title: None,
+        why: None,
         summary: None,
         items: Some(vec![moved]),
     };
@@ -1231,6 +1235,7 @@ async fn code_owner_normalisation_and_revision_without_a_diff() {
         revision: 1,
         mode: None,
         title: None,
+        why: None,
         summary: None,
         items: Some(vec![addition]),
     };
@@ -1720,6 +1725,7 @@ async fn agents_can_echo_missing_items_but_cannot_hide_present_items() {
                         revision: 2,
                         mode: None,
                         title: None,
+                        why: None,
                         summary: None,
                         items: Some(items),
                     },
