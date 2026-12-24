@@ -2160,7 +2160,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.keyboard.press("c");
     const comment = page.locator(".blurb textarea");
     await comment.fill("Which label?");
-    const mark = page.locator(".code .cell.range .number").getByText("104", { exact: true });
+    const mark = page.locator('.code .row[aria-label^="head line 104,"] .cell.range');
     amend([104, 104]);
     await mark.waitFor();
     await marked("100–101");
@@ -2169,6 +2169,89 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.keyboard.press("Escape");
     amend([1, 1]);
     await mark.waitFor({ state: "detached" });
+    // An item opened from the list has a place without a chosen range. It stays the
+    // reader's, whatever comes before it or around it.
+    const lines = (...lines) =>
+      agent("amend", { review_id, revision: 1, items: [{ ...item, lines }, items[1]] });
+    lines([100, 101]);
+    await row(page, "100–101").waitFor();
+    for (const id of ["last", "many"]) await page.locator(`[data-item="${id}"] .itemLink`).click();
+    await marked("100–101");
+    // What is open beside the code does not notice.
+    const note = { path, lines: [100, 101], quote: "stable 100\nstable 101", body: "A pair" };
+    agent("annotate", { review_id, set: "Pairs", notes: [note] });
+    await page.locator(".code").focus();
+    await page.keyboard.press("Control+f");
+    const find = page.locator(".findBar");
+    await find.getByLabel("Search in the file").fill("stable 10");
+    const match = (n) => find.getByText(`${n} / 12`, { exact: true }).waitFor();
+    await match(0);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    const [matched] = (await find.getByText(/^\d+ \/ 12$/).textContent()).split(" ");
+    await page.locator(".threadMarks .annotation").click();
+    const strip = page.locator(".marks canvas").first();
+    const drawing = await strip.evaluate((canvas) => canvas.toDataURL());
+    const scrolled = await page.locator(".items").evaluateHandle((list) => {
+      list.style.maxHeight = "60px";
+      list.scrollTop = list.scrollHeight;
+      return { list, top: list.scrollTop };
+    });
+    lines([1, 1], [90, 120], [100, 101]);
+    await mark.waitFor();
+    await page.waitForFunction(
+      (before) => document.querySelector(".marks canvas").toDataURL() !== before,
+      drawing,
+    );
+    await marked("100–101");
+    await page.locator(".annotationBox").getByText("A pair").waitFor();
+    await page.keyboard.press("Escape");
+    await match(matched);
+    await find.getByLabel("Search in the file").press("Enter");
+    await match(Number(matched) + 1);
+    // Rows that came in above the reader can only add to it.
+    const [top, now] = await scrolled.evaluate(({ list, top }) => {
+      const now = list.scrollTop;
+      list.style.maxHeight = "";
+      return [top, now];
+    });
+    assert.ok(top > 0 && now >= top, `the list went from ${top} to ${now}`);
+    await page.keyboard.press("Escape");
+    // The range survives opening the file again in any form.
+    for (const key of ["y", "y", "s", "s", "z", "z", "u", "d", "d"]) {
+      await page.locator(".code").focus();
+      await page.keyboard.press(key);
+      await page.locator(".code .row").first().waitFor();
+      await marked("100–101");
+    }
+    // The base range that the item also has does not end New only.
+    await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
+    await page.keyboard.press("u");
+    await page.reload();
+    await marked("100–101");
+    await page.keyboard.press("Shift+X");
+    await count(page, "1/4");
+    assert.equal(await box(page, "100–101").isChecked(), true);
+    lines([100, 101]);
+    await row(page, "100–101").getByRole("button").click();
+    await at(page, "Range 1 of 2");
+    // Marks that could not be read come once the daemon answers again.
+    await page.route("**/owner/file_rows", (route) => route.abort());
+    lines([100, 101], [104, 104]);
+    await page.locator(".messages").getByText("Failed to fetch").waitFor();
+    assert.equal(await mark.count(), 0);
+    await page.unroute("**/owner/file_rows");
+    await page.route("**/owner/events", (route) => route.abort(), { times: 1 });
+    agent("amend", { review_id, revision: 1, title: "Lost" });
+    await page.locator(".messages").getByText("Reconnecting").waitFor();
+    // The next poll is answered when there is something to tell.
+    agent("amend", { review_id, revision: 1, title: "Back" });
+    await mark.waitFor();
+    // A chosen range says its new number, and steps go on from it.
+    lines([1, 1], [50, 50], [100, 101]);
+    await at(page, "Range 3 of 4");
+    await page.keyboard.press("Shift+J");
+    await at(page, "Range 4 of 4");
     // Of two ranges on the same lines, the key ticks the one on the reader's side,
     // as soon as the list marks it. The rows around it can still be on their way.
     const rest = Promise.withResolvers();
@@ -2241,7 +2324,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   // An amendment leaves a rendered document where the reader scrolled it.
   for (const name of ["guide.md", "other.md"])
     writeFileSync(join(repo, name), "A paragraph.\n\n".repeat(200));
-  const guide = { id: "guide", path: "guide.md", lines: [[1, 3]] };
+  const guide = { id: "guide", path: "guide.md", lines: [[201, 203]] };
   const written = agent("submit", { repo, base: "HEAD", head: "WORKTREE", items: [guide] });
   const amended = (change) =>
     agent("amend", {
@@ -2262,12 +2345,18 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   ];
   amended({ lines: more });
   await count(page, "0/2");
-  await marked("1–3");
+  await marked("201–203");
   await stays();
   // Another file is another item, also with the same lines.
   amended({ path: "other.md", lines: more });
   await page.locator(".messages").getByText("The list changed.").waitFor();
   await stays();
+  // In the source it is still the later range, and there the file opens.
+  amended({ lines: more });
+  await marked("201–203");
+  await page.keyboard.press("m");
+  await page.locator("footer").getByText("head line 201").waitFor();
+  await marked("201–203");
   agent("withdraw", { review_id: written.review_id });
   for (const name of ["guide.md", "other.md"]) unlinkSync(join(repo, name));
 

@@ -25,6 +25,9 @@ export interface Place extends Comparison {
   item?: string;
   itemJump?: boolean;
   range?: { index: number; side: Side; first: number; last: number };
+  // Where the reader was when an amendment changed the item. Opening the file
+  // again could otherwise take another of its ranges for theirs.
+  kept?: Place["range"];
   target?: Target;
   position?: Position;
   reading?: Pick<Item, "id" | "target">;

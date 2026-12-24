@@ -88,7 +88,8 @@ function same(a: Comparison, b: Comparison) {
 
 export function agents(
   snapshot: () => Comparison,
-  currentTarget: () => Target | undefined,
+  path: () => string | undefined,
+  checkedId: () => string | undefined,
   itemNote: () => string | undefined,
   viewer: () => Viewer | undefined,
   explorer: () => ExplorerActions | undefined,
@@ -125,7 +126,7 @@ export function agents(
   function context() {
     return {
       snapshot: snapshot(),
-      file: currentTarget()?.path ?? null,
+      file: path() ?? null,
       note: itemNote() ?? null,
       files: explorer()?.filters() ?? {},
       visible: null,
@@ -326,7 +327,7 @@ export function agents(
       await change(action, target);
       if (action.visit !== visit || !same(action.snapshot, snapshot())) return;
       // A reader can cancel the jump without leaving the snapshot or even the file.
-      if (target && currentTarget()?.checked?.id !== target.checked?.id) return;
+      if (target && checkedId() !== target.checked?.id) return;
     }
     batch(() => {
       if (action.filter) explorer()?.patch(action.files);
@@ -397,7 +398,7 @@ export function agents(
     setHidden([]);
   });
   createEffect(() => {
-    const current = currentTarget()?.path;
+    const current = path();
     setPopup();
     if (current)
       setNotice((previous) =>

@@ -116,6 +116,7 @@ export function Code(props: {
   place: Place;
   badge?: string;
   input: Query | undefined;
+  offline: boolean;
   wrap: boolean;
   rendered?: boolean;
   viewer: (viewer?: Viewer) => void;
@@ -436,8 +437,10 @@ export function Code(props: {
       });
     createEffect(
       on(
-        () => props.input,
-        (next) => {
+        // A request that failed is made again once the daemon answers.
+        [() => props.input, () => props.offline],
+        ([next, offline]) => {
+          if (offline) return;
           let latest = true;
           onCleanup(() => {
             latest = false;
