@@ -1484,6 +1484,9 @@ async function installed(t, phase) {
   const before = sessions().length;
   phase("desktop relaunch and revocation");
   env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative
+  // Only the first zoom keys come from this file.
+  rmSync(join(resources, "app/shortcuts.json"));
+  installMain(original);
   const reopened = await launch();
   assert.equal(reopened.url(), `${origin}/`);
   assert.equal(sessions().length, before);

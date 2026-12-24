@@ -566,9 +566,21 @@ export async function behaviourSettings(page, root, env, rvw) {
     const defaults = ["newest", "any", "false", "false", ["Choice I", "Choice H", "Choice G"]];
     const yours = ["title", "blocking", "false", "false", ["Choice G", "Choice H"]];
     for (const lack of ["late", "lost", "failed"]) {
+      const inbox = Promise.withResolvers();
+      if (lack === "late")
+        await page.route(/\/owner\/inbox/, async (route) => {
+          await inbox.promise;
+          await route.continue();
+        });
       await start(home);
       if (lack === "failed") await settle(held[0], "abort");
       else await runOut(3000);
+      if (lack === "late") {
+        // Without the reviews there is none to count, whatever the settings are.
+        await notice.waitFor();
+        await find(".queue").getByText("Loading reviews…").waitFor();
+        inbox.resolve();
+      }
       await shows(launcher, defaults);
       await notice.getByText(/^Default settings are in use/).waitFor();
       await repository.waitFor();
@@ -580,6 +592,13 @@ export async function behaviourSettings(page, root, env, rvw) {
       } else {
         if (lack === "lost") await settle(held[0], "abort", () => runOut(30_000));
         await until(2);
+      }
+      if (lack === "failed") {
+        // The next try is left alone too, also when the daemon tells of something else.
+        set({ "viewer.tab_width": 3 });
+        await find(".messages").getByText("changed viewer.tab_width").waitFor();
+        await page.waitForTimeout(50);
+        assert.equal(held.length, 2);
       }
       await held.at(-1).continue();
       await shows(launcher, yours);
@@ -607,6 +626,19 @@ export async function behaviourSettings(page, root, env, rvw) {
     await notice.getByText(/^Earlier settings are in use/).waitFor();
     await limits.dispose();
     await page.unroute("**/owner/find_settings");
+    await page.unroute(/\/owner\/inbox/);
+    // A browser that is not paired is told so once.
+    const pairing = await page.evaluate(() => {
+      const session = localStorage.getItem("rvw.browser");
+      localStorage.removeItem("rvw.browser");
+      return session;
+    });
+    await page.goto("about:blank");
+    await page.goto(home);
+    await find(".messages").getByText("Run rvw open --browser").first().waitFor();
+    await page.waitForTimeout(50);
+    assert.equal(await find(".messages > div").count(), 1);
+    await page.evaluate((session) => localStorage.setItem("rvw.browser", session), pairing);
     for (const { review_id } of extra) agent("withdraw", { review_id });
   } finally {
     await page.setViewportSize(size);

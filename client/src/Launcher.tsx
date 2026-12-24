@@ -9,6 +9,7 @@ import { Keys } from "./Overlay";
 
 export function Launcher(props: {
   inbox: Inbox;
+  loaded: boolean;
   settings: () => void;
   active?: string;
   explore: (repo: string) => void;
@@ -55,6 +56,8 @@ export function Launcher(props: {
         : (time(b) - time(a)) * (sort() === "newest" ? 1 : -1),
     );
   }
+  // The settings decide which reviews come first, or at all.
+  const ready = () => props.loaded && answered();
   const pending = createMemo(() => entries(props.inbox.queue));
   const history = createMemo(() => entries(props.inbox.history));
   let input!: HTMLInputElement;
@@ -164,7 +167,7 @@ export function Launcher(props: {
           onKeyDown={(e) => {
             if (is(e, "open")) {
               e.preventDefault();
-              if (!answered()) return;
+              if (!ready()) return;
               const first = pending()[0] ?? history()[0];
               if (first) props.open(first.review.id);
             }
@@ -178,12 +181,8 @@ export function Launcher(props: {
         </Show>
       </header>
       <div class="launcherScroll">
-        <div class="queue" aria-busy={!answered()}>
-          {/* Its settings decide which reviews come first, or at all. */}
-          <Show
-            when={answered()}
-            fallback={<p class="hint">Loading reviews…</p>}
-          >
+        <div class="queue" aria-busy={!ready()}>
+          <Show when={ready()} fallback={<p class="hint">Loading reviews…</p>}>
             <div class="flex">
               <h2>Reviews</h2>
               <small>{pending().length} open</small>
