@@ -670,6 +670,11 @@ impl Operation<'_> {
                     dot.display()
                 ))
             );
+            // The registration of a linked worktree also looks like a repository.
+            ensure!(
+                dot != *root || !entry(&dot.join("commondir"))? || !entry(&dot.join("gitdir"))?,
+                Refusal("Choose a working directory outside Git metadata".into())
+            );
             // A bare repository leads nowhere else, so its objects may be on
             // another drive.
             if dot == *root {

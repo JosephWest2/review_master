@@ -1670,7 +1670,7 @@ fn a_directory_without_a_valid_repository_is_plain() {
     // Nor may one lead to another repository, here the sibling "other".
     use std::os::unix::fs::symlink;
     type Damage = fn(&Path, &Path);
-    let cases: [(&str, Damage); 15] = [
+    let cases: [(&str, Damage); 16] = [
         ("does not lead to a repository", |dot, _| {
             fs::remove_dir_all(dot).unwrap();
             fs::write(dot, "gitdir: /nowhere\n").unwrap();
@@ -1747,6 +1747,13 @@ fn a_directory_without_a_valid_repository_is_plain() {
             fs::write(registered.join("commondir"), "../.. \n").unwrap();
             symlink(other, own.join("worktrees/.. ")).unwrap();
             fs::write(dot, "gitdir: own/worktrees/tree\n").unwrap();
+        }),
+        ("outside Git metadata", |dot, _| {
+            let root = dot.parent().unwrap();
+            fs::rename(dot.join("HEAD"), root.join("HEAD")).unwrap();
+            fs::remove_dir_all(dot).unwrap();
+            fs::write(root.join("commondir"), "../..").unwrap();
+            fs::write(root.join("gitdir"), "/checkout/.git").unwrap();
         }),
         // It leads back, but the other repository does not register it.
         ("does not lead back", |dot, other| {
