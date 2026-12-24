@@ -338,7 +338,7 @@ fn a_lost_reply_does_not_make_a_saved_change_a_failure() {
         &gate[..],
         &["status", id],
         &["status", "rv_99"],
-        &["wait", id],
+        &["wait", id, "--until", "any"],
         &["list"],
         &["amend", id, "--revision", "2", "--title", "Changed"],
         &["install", "--dry-run"],
