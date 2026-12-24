@@ -7,6 +7,8 @@ export interface Marker {
   line: number;
   // The part of the line it is about. The end can be on a later line.
   columns?: [number, number?];
+  // Tells apart the threads on one line. An annotation opens its whole line.
+  id?: string;
   title: string;
   kind: "comment" | "draft" | "resolved" | "annotation";
   unread?: boolean;
@@ -38,10 +40,13 @@ export function markerLayer(
   const located = new Map<string, number | undefined>();
   type Located = { mark: Marker; row: number };
   let overview: Located[] = [];
-  const cycles = new Map<string, number>();
-  // A refresh keeps the button of a mark that is still there. Replacing it
-  // would drop a click between its press and its release.
-  const drawn = new WeakMap<Element, { key: string; items: Located[] }>();
+  // The button opens the mark it opened longest ago, so marks can come and go
+  // without restarting its cycle.
+  const opened = new Map<string, number>();
+  let clicks = 0;
+  // A refresh keeps a button while it still has any of its marks. Replacing
+  // it would drop a click between its press and its release.
+  const drawn = new WeakMap<Element, Map<string, Located>>();
   let hovered: HTMLElement | undefined;
   function describe(mark: HTMLElement) {
     const box = mark.getBoundingClientRect();
@@ -63,21 +68,29 @@ export function markerLayer(
       hovered = undefined;
       preview.hidden = true;
     };
-    mark.onpointerdown = (e) => e.stopPropagation();
+    let pressed: Map<string, Located> | undefined;
+    mark.onpointerdown = (e) => {
+      e.stopPropagation();
+      pressed = drawn.get(mark);
+    };
     mark.onclick = (e) => {
       e.stopPropagation();
       preview.hidden = true;
-      const now = drawn.get(mark);
-      if (!now) return;
-      const { key, items } = now;
-      const index = (cycles.get(key) ?? 0) % items.length;
-      const item = items[index];
-      if (items.length > 1) cycles.set(key, index + 1);
+      const now = drawn.get(mark) ?? new Map<string, Located>();
+      // A mark that arrived during the press is not what was clicked.
+      const shown = pressed ?? now;
+      pressed = undefined;
+      const [key] = [...now.keys()]
+        .filter((k) => shown.has(k))
+        .sort((a, b) => (opened.get(a) ?? 0) - (opened.get(b) ?? 0));
+      const item = now.get(key);
+      if (!item) return;
+      opened.set(key, ++clicks);
       if (!strip) return item.mark.open(item.row);
       // The destination page may still be in flight. We already located
       // both sides of every marked row, including rows sharing this slot.
       const stripLines: Partial<Record<Side, number>> = {};
-      for (const { row, mark } of items)
+      for (const { row, mark } of now.values())
         if (row === item.row) stripLines[mark.side] = mark.line;
       jump(item.row, item.mark.side, item.mark.columns);
       item.mark.open(item.row, stripLines);
@@ -93,22 +106,29 @@ export function markerLayer(
         const own = items.filter(
           (i) => (i.mark.kind === "annotation") === notes,
         );
-        return own.length ? [{ items: own, notes, top }] : [];
+        return own.length ? [{ items: own, top }] : [];
       }),
     );
     // Moving a button loses its click too, so keep only those in order.
     let from = 0;
-    const next = wanted.map(({ items, notes, top }) => {
+    const next = wanted.map(({ items, top }) => {
       const group = items.map((item) => item.mark);
       const first = group[0];
-      const key = `${top === undefined ? "gutter" : "strip"}:${notes ? "notes" : "comments"}:${first.side}:${first.line}`;
+      const place = top === undefined ? "gutter" : "strip";
+      const own = new Map(
+        items.map((i) => [
+          `${place}:${i.mark.side}:${i.mark.line}:${i.mark.id ?? ""}`,
+          i,
+        ]),
+      );
       const at = old.findIndex(
-        (n, i) => i >= from && drawn.get(n)?.key === key,
+        (n, i) =>
+          i >= from && [...own.keys()].some((k) => drawn.get(n)?.has(k)),
       );
       const mark =
         at < 0 ? button(top !== undefined) : (old[at] as HTMLButtonElement);
       if (at >= 0) from = at + 1;
-      drawn.set(mark, { key, items });
+      drawn.set(mark, own);
       mark.className = `marker ${first.kind}${group.some((m) => m.unread) ? " unread" : ""}`;
       mark.ariaLabel = group.map((m) => m.title).join("\n");
       if (top !== undefined) mark.style.top = `${top}px`;

@@ -301,7 +301,19 @@ export async function publishedDiscussions(page, root, env, rvw, pair, { agent }
     const reply = page.locator(".reply").filter({ hasText: body });
     await reply.getByText("reader-helper", { exact: true }).waitFor();
     await page.keyboard.press("Escape");
-    if (reviewing) await page.getByRole("button", { name: /^Feedback.*1 held/ }).waitFor();
+    if (reviewing) {
+      await page.getByRole("button", { name: /^Feedback.*1 held/ }).waitFor();
+      continue;
+    }
+    // Two threads on one line take turns, starting with the unopened one.
+    const other = "Another question";
+    run(["thread", "start", "--input", "-"], { ...args, body: other });
+    const both = page.locator(`.code .marker[aria-label*="${other}"]`);
+    for (const text of [other, body]) {
+      await both.click();
+      await page.locator(".reply").filter({ hasText: text }).waitFor();
+      await page.keyboard.press("Escape");
+    }
   }
   agent("withdraw", { review_id });
 }
@@ -661,6 +673,26 @@ export async function viewerActions(
     await page.locator(".annotationBox").filter({ hasText: body }).waitFor();
     await press("Escape");
   }
+  // The first note arrives, then goes, while the second one's button is pressed.
+  const second = { ...notes, notes: [notes.notes[1]] };
+  const read = page.locator('.threadMarks .annotation[aria-label*="Read"]');
+  const showing = async (set) => {
+    agent("annotate", set);
+    await read.waitFor({ state: set === notes ? "attached" : "detached" });
+  };
+  for (const [before, during] of [
+    [second, notes],
+    [notes, second],
+  ]) {
+    await showing(before);
+    await shared.hover();
+    await page.mouse.down();
+    await showing(during);
+    await page.mouse.up();
+    await page.locator(".annotationBox").filter({ hasText: "Updated value" }).waitFor();
+    await press("Escape");
+  }
+  await showing(notes);
   await press("n");
   await marks.first().waitFor({ state: "detached" });
   assert.equal(await strip.count(), 0);

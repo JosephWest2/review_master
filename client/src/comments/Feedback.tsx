@@ -394,6 +394,7 @@ export function feedback(
             : t.state === "resolved"
               ? "resolved"
               : "comment",
+        id: t.id,
         localDraft: !!draft,
         unread: unread(t),
         title: draft
@@ -424,6 +425,7 @@ export function feedback(
         line: a.lines[0],
         columns: columnsOf(a),
         kind: "draft",
+        id: key(d),
         localDraft: true,
         title: `Draft${d.push ? " push" : ""} · ${d.body.split("\n")[0]}`,
         open: (row) => show(d, row),
