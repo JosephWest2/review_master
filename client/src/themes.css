@@ -33,7 +33,7 @@
   --selection: #3e536f;
   --stock-added: #172c22;
   --stock-deleted: #3b1e28;
-  --stock-current: #0a2a5899;
+  --stock-current: #08265299;
 }
 
 :root[data-theme="GitHub Dark"] {

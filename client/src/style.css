@@ -1117,7 +1117,7 @@ main {
     var(--mark-left)
   );
   /* Clear of the 4px stripe beside listed lines. */
-  --mark-left: 6px;
+  --mark-left: 5px;
   --mark-room: calc(
     var(--first-gutter) -
     var(--digits, 3) *
@@ -1335,6 +1335,11 @@ main {
 }
 .head {
   --change: var(--added);
+  --fill: var(
+    --added-fill,
+    color-mix(in srgb, var(--change) 10%, var(--code-paper))
+  );
+  --number-ink: var(--added-number, var(--change));
   --line-tint: var(--added-tint, 100%);
   --word-highlight: var(--added-highlight);
   --strength: var(--added-strength, 20%);
@@ -1342,48 +1347,48 @@ main {
 }
 .base {
   --change: var(--deleted);
+  --fill: var(
+    --deleted-fill,
+    color-mix(in srgb, var(--change) 10%, var(--code-paper))
+  );
+  --number-ink: var(--deleted-number, var(--change));
   --line-tint: var(--deleted-tint, 100%);
   --word-highlight: var(--deleted-highlight);
   --strength: var(--deleted-strength, 20%);
   --underline: var(--deleted-underline);
 }
-:is(.head, .base) {
-  --fill: color-mix(in srgb, var(--change) 10%, var(--code-paper));
-}
 /* The scheme's own fills are for its own colours. A colour that a person chose
-   is mixed into the code background as it is. */
+   is mixed into the code background as it is. This looks at the colours of the
+   page once, because a look for each row slows scrolling. */
 @container style(--code-paper: var(--stock-paper)) {
   @container style(--added: var(--stock-green)) {
-    .head {
-      --fill: var(--stock-added);
+    :is(.canvas, .appearancePreview) {
+      --added-fill: var(--stock-added);
+      --added-number: color-mix(in srgb, var(--added) 65%, var(--strong));
     }
   }
   @container style(--added: var(--stock-red)) {
-    .head {
-      --fill: var(--stock-deleted);
+    :is(.canvas, .appearancePreview) {
+      --added-fill: var(--stock-deleted);
+      --added-number: color-mix(in srgb, var(--added) 65%, var(--strong));
     }
   }
   @container style(--deleted: var(--stock-red)) {
-    .base {
-      --fill: var(--stock-deleted);
+    :is(.canvas, .appearancePreview) {
+      --deleted-fill: var(--stock-deleted);
+      --deleted-number: color-mix(in srgb, var(--deleted) 65%, var(--strong));
     }
   }
   @container style(--deleted: var(--stock-green)) {
-    .base {
-      --fill: var(--stock-added);
-    }
-  }
-  @container style(--fill: var(--stock-added)) or style(
-    --fill: var(--stock-deleted)
-  ) {
-    .number {
-      --number-ink: color-mix(in srgb, var(--change) 65%, var(--strong));
+    :is(.canvas, .appearancePreview) {
+      --deleted-fill: var(--stock-added);
+      --deleted-number: color-mix(in srgb, var(--deleted) 65%, var(--strong));
     }
   }
   @container style(
     --current-line: color-mix(in srgb, var(--stock-blue) 15%, transparent)
   ) {
-    :is(.source, .previewCurrent > :last-child) {
+    :is(.canvas, .appearancePreview) {
       --current-fill: var(--stock-current);
     }
   }
@@ -1397,7 +1402,7 @@ main {
 }
 :is(.head, .base) .number {
   background: color-mix(in srgb, var(--change) 21%, var(--gutter));
-  color: var(--number-ink, var(--change));
+  color: var(--number-ink);
 }
 ::highlight(selection) {
   background: var(--selection);

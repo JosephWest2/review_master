@@ -1562,9 +1562,8 @@ function wordContrast() {
         const cell = document.querySelector(`.${side}:has(.word)`);
         const line = getComputedStyle(cell).backgroundColor;
         // What the current line starts from, over the paper and over a change.
-        const current = getComputedStyle(cell.querySelector(".source")).getPropertyValue(
-          "--current-fill",
-        );
+        const active = getComputedStyle(document.querySelector(".row.active .source"));
+        const current = active.getPropertyValue("--current-fill");
         for (const name of [
           ...["ink", "keyword", "operator", "type", "function"],
           ...["property", "string", "comment", "number"],
@@ -3188,7 +3187,8 @@ async function fixedAcross(page, source, scroll, name, side, [start, end], aimed
     // Neither the pane beside it nor the keyboard reaches the rest of it.
     assert.ok(!(await over(x + width + 12)), `the list left the ${side} pane at ${to}`);
     const box = await panel.boundingBox();
-    const out = box.x >= x + width || box.x + box.width <= x;
+    // To the browser a list that only touches the edge is still in the pane.
+    const out = box.x > x + width + 0.01 || box.x + box.width < x - 0.01;
     await page.waitForFunction((out) => document.querySelector(".usagePanel").inert === out, out);
     if (last && out) assert.ok(await focused(code), "the list took the focus out of view");
     await code.focus();

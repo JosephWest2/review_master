@@ -22,6 +22,7 @@
 }
 :root[data-hide~="current_line"] :is(.canvas, .appearancePreview) {
   --current-line: transparent;
+  --current-fill: transparent;
 }
 :root[data-hide~="current_line_mark"] :is(.canvas, .appearancePreview) {
   --current-mark: transparent;

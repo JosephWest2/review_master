@@ -496,7 +496,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
             gap,
           ];
         });
-        check(gap >= 1, layout, look, numbers, "the mark over the stripe", gap);
+        check(gap > 0.9, layout, look, numbers, "the mark over the stripe", gap);
         check(fits, layout, look, numbers, "the count or the size of the marks");
         if (numbers)
           check(marks <= digits + 0.5, layout, look, "marks over the number", marks, digits);

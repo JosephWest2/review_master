@@ -1319,13 +1319,18 @@ async function appearance(page, dialog) {
   await reset.click();
   await defaults();
   await page.keyboard.press("Escape");
-  // It leaves the marks in the scroll bar in reach, in a narrow window too.
-  const size = page.viewportSize();
-  for (const width of [360, size.width]) {
-    await page.setViewportSize({ ...size, width });
-    await page.waitForFunction((width) => innerWidth === width, width);
+  // It leaves the marks in the scroll bar in reach, in a narrow tab too.
+  const clear = async () => {
     const [strip, box] = [await page.locator(".marks").boundingBox(), await notice.boundingBox()];
-    assert.ok(box.x >= 0 && box.x + box.width <= strip.x, JSON.stringify([width, strip, box]));
+    assert.ok(box.x >= 0 && box.x + box.width <= strip.x, JSON.stringify([strip, box]));
+  };
+  await clear();
+  const size = page.viewportSize();
+  if (size) {
+    await page.setViewportSize({ ...size, width: 360 });
+    await page.waitForFunction(() => innerWidth === 360);
+    await clear();
+    await page.setViewportSize(size);
   }
   await notice.getByRole("button", { name: "Dismiss" }).click();
 }
