@@ -294,10 +294,7 @@ impl Operation<'_> {
             return Ok(Snapshot::default());
         }
         let root = &self.reader.root;
-        if !root.join(".git").try_exists()?
-            && root.join("HEAD").is_file()
-            && root.join("objects").is_dir()
-        {
+        if repository_at(root)? == Some(Repository::Bare) {
             let (id, _) = self.resolve("HEAD")?;
             return self.commit_paths(&id, Some(paths));
         }
@@ -356,7 +353,9 @@ impl Operation<'_> {
                 size: 0,
             };
             if !skip && mode != 0o160000 {
-                let Some((_, _, stat)) = locate(dir, path)? else {
+                let Some((_, _, stat)) = locate(dir, path)
+                    .with_context(|| format!("Cannot read {}", diagnostic(path)))?
+                else {
                     continue;
                 };
                 if !verify::older(&stat, before) || !clean(&stat, cached, mode, index_time) {
@@ -556,16 +555,18 @@ impl Operation<'_> {
         cache: &mut Cache,
     ) -> Result<Snapshot> {
         let root = &self.reader.root;
-        let plain = !root.join(".git").try_exists()?;
-        reject_link(&root.join(".git"))?;
+        let found = repository_at(root)?;
+        ensure!(
+            found != Some(Repository::Bare),
+            "bare repository has no working tree"
+        );
+        let plain = found.is_none();
+        if !plain {
+            reject_link(&root.join(".git"))?;
+        }
         let dir = fs::File::open(root)?;
         let mut kind = Kind::Sha1;
-        if plain {
-            ensure!(
-                !(root.join("HEAD").is_file() && root.join("objects").is_dir()),
-                "bare repository has no working tree"
-            );
-        } else if self.text(&["rev-parse", "--show-object-format"])? == "sha256" {
+        if !plain && self.text(&["rev-parse", "--show-object-format"])? == "sha256" {
             kind = Kind::Sha256;
         }
         let (mut shot, candidates) = self.listings(&dir, plain, only, before)?;
@@ -612,7 +613,9 @@ impl Operation<'_> {
                 let mut attempt = 0;
                 let (read, mut entry, bytes, verified) = loop {
                     self.check()?;
-                    let Some((parent, name, stat)) = locate(&dir, path)? else {
+                    let Some((parent, name, stat)) = locate(&dir, path)
+                        .with_context(|| format!("Cannot read {}", diagnostic(path)))?
+                    else {
                         continue 'files;
                     };
                     let freeze = attempt == 2;
@@ -642,6 +645,9 @@ impl Operation<'_> {
                             }
                             cache.discard(path);
                             attempt += 1;
+                        }
+                        Err(e) if e.is::<rustix::io::Errno>() => {
+                            return Err(e).context(format!("Cannot read {}", diagnostic(path)));
                         }
                         Err(e) => return Err(e),
                         Ok((entry, bytes)) => {
@@ -692,6 +698,47 @@ impl Operation<'_> {
         }
         self.check()?;
         Ok(shot)
+    }
+}
+
+/// Compared only across a build, in the starting snapshot's path order.
+pub struct IndexStamps(Vec<Option<verify::Stamp>>);
+
+impl IndexStamps {
+    /// A file that was touched between two calls with this snapshot.
+    pub fn difference<'a>(&self, other: &Self, saved: &'a Snapshot) -> Option<&'a str> {
+        let mut pairs = saved.files().keys().zip(self.0.iter().zip(&other.0));
+        pairs
+            .find(|(_, (a, b))| a != b)
+            .map(|(name, _)| name.as_str())
+    }
+}
+
+impl Reader {
+    /// A checkout and return can restore every byte that the indexer read.
+    /// Use the same no-follow lookup as the snapshot, including for symlinks.
+    pub fn index_stamps(root: &Path, saved: &Snapshot) -> Result<IndexStamps> {
+        let dir = fs::File::open(root)?;
+        let mut stamps = Vec::with_capacity(saved.files().len());
+        for path in saved.files().keys() {
+            path_ok(path)?;
+            // Sparse checkout entries and submodules need no file on disk.
+            let found =
+                locate(&dir, path).with_context(|| format!("Cannot read {}", diagnostic(path)))?;
+            stamps.push(found.map(|(_, _, stat)| verify::Stamp::from(&stat)));
+        }
+        Ok(IndexStamps(stamps))
+    }
+
+    /// Open a local index input, including ignored sources. Never follow a
+    /// symlink or block on a pipe, even if a parent is replaced during lookup.
+    pub fn index_input(root: &Path, path: &str) -> Result<fs::File> {
+        path_ok(path)?;
+        let dir = fs::File::open(root)?;
+        let (parent, name, _) = locate(&dir, path)?.context("Missing index input")?;
+        let file = fs::File::from(openat(&parent, name, FLAGS, Mode::empty())?);
+        ensure!(file.metadata()?.is_file(), "Expected a regular index input");
+        Ok(file)
     }
 }
 

@@ -305,6 +305,7 @@ impl Repo {
             mode: core::Mode::Blocking,
             follows: None,
             title: "Read".into(),
+            why: String::new(),
             summary: String::new(),
             payload,
             items,
@@ -325,6 +326,7 @@ fn next(id: core::Id, payload: Value) -> core::RevisionInput {
     core::RevisionInput {
         review: id,
         payload,
+        why: String::new(),
         notes: String::new(),
         items: None,
         options: None,
@@ -397,6 +399,7 @@ fn discussion_legacy_quote_at_the_size_limit_can_still_move() {
     let one = r.prepare(json!({"head":"HEAD"}), 1).unwrap();
     let legacy = core::Anchor {
         summary: "f:1-2".into(),
+        source: None,
         quote: Some(format!("{first}\ny")),
         data: json!({"path":"f","lines":[1,2]}),
     };
@@ -441,6 +444,12 @@ fn discussion_base_path_follows_both_renames_and_rebased_lines() {
                 assert_eq!(mapped.data["side"], side);
                 assert_eq!(mapped.quote, anchor.quote);
                 if lines.is_array() {
+                    let source = anchor.source.unwrap();
+                    assert_eq!(
+                        source["path"],
+                        if side == "base" { "before" } else { "after" }
+                    );
+                    assert_eq!(source["commit"], one.payload[side]["commit"]);
                     assert_eq!(mapped.data["lines"], json!([3, 3]));
                     assert_eq!(mapped.quote.as_deref(), Some("selected"));
                 }
@@ -735,6 +744,8 @@ async fn amendments_distinguish_identical_edits_at_different_targets() {
         revision: 2,
         mode: None,
         title: None,
+        why: None,
+        notes_why: None,
         summary: None,
         items: Some(one.revision.items),
     };
@@ -771,6 +782,8 @@ async fn amendments_keep_checks_for_oversized_worktree_targets() {
         revision: 1,
         mode: None,
         title: None,
+        why: None,
+        notes_why: None,
         summary: None,
         items: Some(vec![moved]),
     };
@@ -1098,8 +1111,23 @@ fn linked_worktrees_and_bare_repositories_read_the_same_commit() {
         linked.to_str().unwrap(),
         "HEAD",
     ]);
+    // As Git writes it with worktree.useRelativePaths.
+    let back = r.path.join(".git/worktrees/linked/gitdir");
+    fs::write(back, "../../../../linked/.git\n").unwrap();
     let bare = r._tmp.path().join("bare");
     r.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
+    // Its configuration can name a tree that holds something else.
+    git(&bare, &["config", "core.bare", "false"]);
+    git(&bare, &["config", "core.worktree", r.scope()]);
+    let reader = r.code().reader(bare.to_str().unwrap()).unwrap();
+    let error = reader.snapshot("WORKTREE").unwrap_err().to_string();
+    assert!(error.contains("no working tree"), "{error}");
+    git(&bare, &["config", "--unset", "core.worktree"]);
+    git(&bare, &["config", "core.bare", "true"]);
+    // Its objects may be on another drive.
+    let objects = r._tmp.path().join("objects");
+    fs::rename(bare.join("objects"), &objects).unwrap();
+    std::os::unix::fs::symlink(&objects, bare.join("objects")).unwrap();
     for root in [&linked, &bare] {
         let scope = root.to_str().unwrap();
         let code = r.code();
@@ -1224,6 +1252,8 @@ async fn code_owner_normalisation_and_revision_without_a_diff() {
         revision: 1,
         mode: None,
         title: None,
+        why: None,
+        notes_why: None,
         summary: None,
         items: Some(vec![addition]),
     };
@@ -1242,66 +1272,6 @@ async fn code_owner_normalisation_and_revision_without_a_diff() {
         .unwrap();
     assert_eq!(revised.carried, [owner[0].id.as_str()]);
     assert_eq!(revised.revision.items[0].target["lines"], json!([[2, 2]]));
-}
-
-#[tokio::test]
-async fn symbols_are_resolved_before_matching_owner_ranges() {
-    struct Index;
-    impl SymbolResolver for Index {
-        fn resolve(
-            &self,
-            path: &str,
-            bytes: &[u8],
-            symbol: &str,
-            _: Instant,
-        ) -> anyhow::Result<[usize; 2]> {
-            assert_eq!(
-                (path, bytes, symbol),
-                ("file", b"fn example() {}".as_slice(), "example")
-            );
-            Ok([1, 1])
-        }
-    }
-    let r = Repo::new();
-    r.file("file", "fn example() {}");
-    r.commit();
-    let code = r.code().with_symbols(Arc::new(Index));
-    let db = core::Store::open(":memory:", vec![Arc::new(code)], core::Settings::default())
-        .await
-        .unwrap();
-    let list = core::ReadingList {
-        scope: r.scope().into(),
-        kind: "code".into(),
-        title: "Read".into(),
-        items: vec![],
-    };
-    db.set_reading_list("s".into(), None, list.clone())
-        .await
-        .unwrap();
-    let target = core::Target::Scope {
-        scope: r.scope().into(),
-        kind: "code".into(),
-    };
-    let owner = db
-        .add_own_items(
-            None,
-            target,
-            vec![item(json!({"path":"file","lines":[[1,1]]}))],
-        )
-        .await
-        .unwrap();
-    let result = db
-        .set_reading_list(
-            "s".into(),
-            None,
-            core::ReadingList {
-                items: vec![item(json!({"path":"file","symbol":"example"}))],
-                ..list
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(result.items, owner);
 }
 
 #[tokio::test]
@@ -1471,6 +1441,326 @@ fn nested_repositories_and_worktrees_are_reported_and_skipped() {
             assert!(s.omitted().iter().any(|p| p == ".worktrees/feature/"));
         }
     }
+}
+
+#[test]
+fn a_submodule_is_its_own_repository_in_every_checkout() {
+    let r = Repo::new();
+    r.file("inner", "inner");
+    let inner = r.commit();
+    let tmp = r._tmp.path().canonicalize().unwrap();
+    let (outer, other) = (tmp.join("outer"), tmp.join("other"));
+    git(&tmp, &["init", "-q", "-b", "main", "outer"]);
+    let allow = ["-c", "protocol.file.allow=always", "submodule", "-q"];
+    let submodule = |root: &Path, args: &[&str]| git(root, &[&allow, args].concat());
+    submodule(&outer, &["add", r.scope(), "deps/sub"]);
+    // More siblings than one short Git answer holds.
+    for n in 0..80 {
+        fs::write(outer.join(format!("deps/{n}")), "").unwrap();
+    }
+    git(&outer, &["add", "deps"]);
+    git(&outer, &["commit", "-qm", "outer"]);
+    git(&outer, &["worktree", "add", "-q", "--detach", "../other"]);
+    let open = |path: &Path| {
+        Reader::new(
+            path,
+            Arc::new(DirectoryStore::new(tmp.join("cache")).unwrap()),
+        )
+    };
+    // Until it is filled, the directory belongs to no repository a caller means.
+    let sub = other.join("deps/sub");
+    assert!(open(&other).unwrap().in_empty_submodule(&sub).unwrap());
+    for below in ["build", "build/deep"] {
+        let below = sub.join(below);
+        fs::create_dir(&below).unwrap();
+        assert!(open(&other).unwrap().in_empty_submodule(&below).unwrap());
+    }
+    let beside = other.join("deps");
+    assert!(!open(&other).unwrap().in_empty_submodule(&beside).unwrap());
+    fs::remove_dir_all(sub.join("build")).unwrap();
+    submodule(&other, &["update", "--init"]);
+
+    // Its scope is the Git directory, never the place core.worktree names.
+    git(
+        &sub,
+        &["worktree", "add", "-q", "--detach", "../../../linked"],
+    );
+    let linked = open(&tmp.join("linked")).unwrap();
+    let common = PathBuf::from(git(&sub, &["rev-parse", "--absolute-git-dir"]));
+    assert_eq!(linked.settings_scope().unwrap(), common);
+
+    for root in [outer.join("deps/sub"), sub.clone()] {
+        let reader = open(&root).unwrap();
+        assert!(reader.is_worktree_root().unwrap());
+        assert_eq!(reader.settings_scope().unwrap(), root);
+        assert!(reader.project_revisions("", "").is_ok());
+        let live = reader.snapshot("WORKTREE").unwrap();
+        assert_eq!(live.checkout(), Some(inner.as_str()));
+        let scope = root.to_str().unwrap();
+        let payload = json!({"head":{"commit":inner}});
+        let revision = core::Revision {
+            number: 1,
+            payload,
+            ..Default::default()
+        };
+        r.code().pin(scope, 9, &revision).unwrap();
+        assert_eq!(
+            git(&root, &["rev-parse", "refs/review-master/9/1-head"]),
+            inner
+        );
+    }
+    assert_eq!(git(&outer, &["for-each-ref", "refs/review-master"]), "");
+
+    let refused = |path: &Path| {
+        let error = open(path).err().expect("opened");
+        let reason = rvw_git::refusal(&error).unwrap().to_string();
+        assert!(reason.contains("does not lead back"), "{reason}");
+    };
+    // The index and any .gitmodules together say what an unfilled submodule is.
+    let modules = |names: &[&str]| {
+        fs::write(other.join(".gitmodules"), "").unwrap();
+        for name in names {
+            let key = format!("submodule.{name}.path");
+            git(&other, &["config", "-f", ".gitmodules", &key, name]);
+        }
+        git(&other, &["add", ".gitmodules"]);
+    };
+    let link = |name: &str| {
+        let entry = format!("160000,{inner},{name}");
+        git(&other, &["update-index", "--add", "--cacheinfo", &entry]);
+    };
+    // Rewrites a name's entry as both sides of a conflict.
+    let conflict = |name: &str| {
+        let entry = git(&other, &["ls-files", "--stage", "--", name]);
+        let (id, _) = entry.split_once(" 0\t").unwrap();
+        fs::write(
+            tmp.join("stages"),
+            format!(
+                "0 {} 0\t{name}\n{id} 2\t{name}\n{id} 3\t{name}\n",
+                "0".repeat(inner.len())
+            ),
+        )
+        .unwrap();
+        let status = Command::new("git")
+            .current_dir(&other)
+            .args(["update-index", "--index-info"])
+            .stdin(fs::File::open(tmp.join("stages")).unwrap())
+            .status();
+        assert!(status.unwrap().success());
+    };
+    let unfilled = |name: &str| {
+        let directory = other.join(name);
+        fs::create_dir_all(&directory).unwrap();
+        open(&other)
+            .unwrap()
+            .in_empty_submodule(&directory)
+            .unwrap()
+    };
+    fs::write(other.join("file"), "").unwrap();
+    git(&other, &["add", "file"]);
+    fs::remove_file(other.join("file")).unwrap();
+    for name in ["deps/new", ":(top)odd", "embedded"] {
+        link(name);
+    }
+    git(&other, &["rm", "-q", "--cached", ".gitmodules"]);
+    assert!(!unfilled("embedded"));
+    // Only the working tree, only the index and only HEAD list it.
+    modules(&["embedded"]);
+    git(&other, &["rm", "-qf", "--cached", ".gitmodules"]);
+    assert!(unfilled("embedded"));
+    modules(&["embedded"]);
+    fs::remove_file(other.join(".gitmodules")).unwrap();
+    assert!(unfilled("embedded"));
+    git(&other, &["rm", "-qf", "--cached", ".gitmodules"]);
+    assert!(!unfilled("embedded"));
+    assert!(unfilled("deps/sub"));
+
+    // A conflict counts even after .gitmodules lost the entry, as when one
+    // side removed the submodule.
+    modules(&[":(top)odd"]);
+    conflict("deps/new");
+    for (name, expected) in [
+        ("deps/new/below", true),
+        ("deps/newer", false),
+        (":(top)odd", true),
+        // Nothing can fill it, and its files belong to the outer repository.
+        ("embedded/below", false),
+        ("file/below", false),
+    ] {
+        assert_eq!(unfilled(name), expected, "{name}");
+    }
+    // A conflict in .gitmodules may hide any of them.
+    conflict(".gitmodules");
+    for (name, expected) in [("deps/new", true), ("embedded", true), ("file", false)] {
+        assert_eq!(unfilled(name), expected, "{name} in a conflict");
+    }
+    git(&other, &["reset", "-q"]);
+    // An embedded repository needs no .gitmodules anywhere.
+    git(&other, &["rm", "-q", "--cached", ".gitmodules"]);
+    git(&other, &["commit", "-qm", "no modules"]);
+    fs::remove_file(other.join(".gitmodules")).unwrap();
+    link("embedded");
+    assert!(!unfilled("embedded"));
+
+    // A copy's .git file leads to the original's repository.
+    for (from, copy) in [("outer/deps/sub", "outer/deps/copy"), ("linked", "copied")] {
+        let copy = tmp.join(copy);
+        fs::create_dir(&copy).unwrap();
+        fs::copy(tmp.join(from).join(".git"), copy.join(".git")).unwrap();
+        refused(&copy);
+    }
+
+    // Objects must not come from another place through a link.
+    fs::rename(common.join("objects"), tmp.join("objects")).unwrap();
+    std::os::unix::fs::symlink(tmp.join("objects"), common.join("objects")).unwrap();
+    assert_eq!(git(&sub, &["rev-parse", "HEAD"]), inner);
+    refused(&sub);
+    refused(&tmp.join("linked"));
+}
+
+#[test]
+fn a_directory_without_a_valid_repository_is_plain() {
+    use rvw_git::{Repository, repository_at};
+    type Setup = fn(&Path);
+    let cases: [(&str, Setup); 3] = [
+        ("empty directory", |dot| fs::create_dir(dot).unwrap()),
+        ("neither HEAD nor objects", |dot| {
+            fs::create_dir_all(dot.join("refs")).unwrap()
+        }),
+        ("empty file", |dot| fs::write(dot, "").unwrap()),
+    ];
+    for (name, setup) in cases {
+        let r = Repo::plain();
+        r.file("file", "text");
+        setup(&r.path.join(".git"));
+        assert_eq!(repository_at(&r.path).unwrap(), None, "{name}");
+        let shot = r.code().reader(r.scope()).unwrap().snapshot("WORKTREE");
+        let shot = shot.unwrap();
+        let files: Vec<_> = shot.files().keys().collect();
+        assert_eq!(files, ["file"], "{name}");
+    }
+
+    // These held somebody's work, so they are never passed over.
+    // Nor may one lead to another repository, here the sibling "other".
+    use std::os::unix::fs::symlink;
+    type Damage = fn(&Path, &Path);
+    let cases: [(&str, Damage); 15] = [
+        ("does not lead to a repository", |dot, _| {
+            fs::remove_dir_all(dot).unwrap();
+            fs::write(dot, "gitdir: /nowhere\n").unwrap();
+        }),
+        ("is damaged", |dot, _| {
+            fs::remove_file(dot.join("HEAD")).unwrap()
+        }),
+        ("is damaged", |dot, _| {
+            fs::remove_dir_all(dot.join("objects")).unwrap()
+        }),
+        ("is damaged", |dot, _| {
+            fs::remove_dir_all(dot.join("objects")).unwrap();
+            symlink("/nowhere", dot.join("objects")).unwrap();
+            fs::remove_file(dot.join("HEAD")).unwrap();
+        }),
+        ("is a symbolic link", |dot, _| {
+            fs::remove_dir_all(dot).unwrap();
+            symlink("/nowhere", dot).unwrap();
+        }),
+        ("is a symbolic link", |dot, other| {
+            fs::remove_dir_all(dot).unwrap();
+            symlink(other, dot).unwrap();
+        }),
+        ("from another directory", |dot, other| {
+            fs::remove_dir_all(dot.join("objects")).unwrap();
+            symlink(other.join("objects"), dot.join("objects")).unwrap();
+        }),
+        ("from another directory", |dot, other| {
+            fs::write(dot.join("commondir"), other.to_str().unwrap()).unwrap()
+        }),
+        // Bare directories with another repository's data.
+        ("from another directory", |dot, other| {
+            let root = dot.parent().unwrap();
+            for name in ["HEAD", "objects", "refs"] {
+                fs::rename(dot.join(name), root.join(name)).unwrap();
+            }
+            fs::remove_dir_all(dot).unwrap();
+            fs::write(root.join("commondir"), other.to_str().unwrap()).unwrap();
+        }),
+        ("from another directory", |dot, other| {
+            let root = dot.parent().unwrap();
+            fs::rename(dot.join("HEAD"), root.join("HEAD")).unwrap();
+            fs::remove_dir_all(dot).unwrap();
+            fs::write(root.join("commondir"), other.to_str().unwrap()).unwrap();
+        }),
+        ("leads to a bare repository", |dot, other| {
+            fs::remove_dir_all(dot).unwrap();
+            git(other, &["config", "core.bare", "true"]);
+            fs::write(dot, format!("gitdir: {}\n", other.display())).unwrap();
+        }),
+        // Git keeps a space at the end of a path, where another directory is.
+        ("does not lead back", |dot, other| {
+            let own = dot.with_file_name("own");
+            fs::rename(dot, &own).unwrap();
+            let root = dot.parent().unwrap().to_str().unwrap();
+            git(&own, &["config", "core.worktree", root]);
+            symlink(other, dot.with_file_name("own ")).unwrap();
+            fs::write(dot, "gitdir: own \n").unwrap();
+        }),
+        ("does not lead back", |dot, _| {
+            let own = dot.with_file_name("own");
+            fs::rename(dot, &own).unwrap();
+            let root = format!("{} ", dot.parent().unwrap().display());
+            git(&own, &["config", "core.worktree", &root]);
+            fs::write(dot, "gitdir: own\n").unwrap();
+        }),
+        ("does not lead back", |dot, other| {
+            let own = dot.with_file_name("own");
+            let registered = own.join("worktrees/tree");
+            fs::rename(dot, &own).unwrap();
+            fs::create_dir_all(&registered).unwrap();
+            fs::copy(own.join("HEAD"), registered.join("HEAD")).unwrap();
+            fs::write(registered.join("gitdir"), dot.to_str().unwrap()).unwrap();
+            fs::write(registered.join("commondir"), "../.. \n").unwrap();
+            symlink(other, own.join("worktrees/.. ")).unwrap();
+            fs::write(dot, "gitdir: own/worktrees/tree\n").unwrap();
+        }),
+        // It leads back, but the other repository does not register it.
+        ("does not lead back", |dot, other| {
+            let planted = dot.with_file_name("planted");
+            fs::create_dir(&planted).unwrap();
+            fs::rename(dot.join("HEAD"), planted.join("HEAD")).unwrap();
+            fs::write(planted.join("gitdir"), dot.to_str().unwrap()).unwrap();
+            fs::write(planted.join("commondir"), other.to_str().unwrap()).unwrap();
+            fs::remove_dir_all(dot).unwrap();
+            fs::write(dot, format!("gitdir: {}\n", planted.display())).unwrap();
+        }),
+    ];
+    for (n, (reason, damage)) in cases.into_iter().enumerate() {
+        let r = Repo::new();
+        let root = r.path.canonicalize().unwrap();
+        let other = root.with_file_name("other");
+        git(&root, &["init", "-q", other.to_str().unwrap()]);
+        damage(&root.join(".git"), &other.join(".git"));
+        assert!(repository_at(&root).unwrap().is_some(), "case {n}");
+        let error = r.code().reader(r.scope()).err();
+        let error = error.unwrap_or_else(|| panic!("case {n} opened"));
+        let text = rvw_git::refusal(&error).map(ToString::to_string);
+        assert!(
+            text.is_some_and(|t| t.contains(reason)),
+            "case {n}: {error:#}"
+        );
+    }
+
+    let r = Repo::new();
+    r.git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    r.git(&["switch", "-q", "--detach"]);
+    assert_eq!(repository_at(&r.path).unwrap(), Some(Repository::Checkout));
+
+    // Git's reason is passed on without text from a file the setting names.
+    let included = r._tmp.path().join("included");
+    fs::write(&included, "[core]\nbare = SECRET\n").unwrap();
+    r.git(&["config", "include.path", included.to_str().unwrap()]);
+    let error = r.reader.is_worktree_root().unwrap_err();
+    let text = rvw_git::refusal(&error).unwrap().to_string();
+    assert!(text.contains("Git configuration is not valid"), "{text}");
 }
 
 #[test]
@@ -1713,6 +2003,8 @@ async fn agents_can_echo_missing_items_but_cannot_hide_present_items() {
                         revision: 2,
                         mode: None,
                         title: None,
+                        why: None,
+                        notes_why: None,
                         summary: None,
                         items: Some(items),
                     },

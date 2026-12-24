@@ -1,6 +1,11 @@
 //! Public session numbers are audit identifiers. Only the digest authenticates.
 use super::*;
 
+// Every request authenticates, and a renewal waits for the disk with the whole
+// store behind it. Sessions last days, so record their use this often instead.
+// A use in the future was recorded before the clock was set back.
+const RENEW_MS: Time = 10 * 60_000;
+
 pub struct Browser(i64);
 impl Browser {
     pub fn id(&self) -> i64 {
@@ -31,29 +36,39 @@ impl Store {
                 params![digest,db.now,db.now,db.now+db.settings.browser_idle_ms])?;
             let id=db.sql.last_insert_rowid();
             // No repository or review owns the pairing event.
-            db.sql.execute("INSERT INTO events(scope,kind,actor,at,name,data) VALUES('','browser','human',?,'browser.paired',?)",
-                params![db.now,json!({"browser_session":id,"paired_at":db.now})])?;
+            db.sql.execute("INSERT INTO events(scope,kind,actor,at,name,data) VALUES('','browser','human',?,'browser.paired',
+                json_object('browser_session',?,'paired_at',?,'nonce',hex(randomblob(16))))",
+                params![db.now,id,db.now])?;
             Ok(id)
         }).await
     }
 
-    pub async fn authenticate_browser(&self, id: i64, digest: [u8; 32]) -> Result<Option<Browser>> {
+    pub async fn authenticate_browser(
+        &self,
+        id: i64,
+        digest: [u8; 32],
+        renew: bool,
+    ) -> Result<Option<Browser>> {
         self.run(move |db| {
-            let expected: Option<Vec<u8>> = db
+            let found: Option<(Vec<u8>, Time)> = db
                 .sql
                 .query_row(
-                    "SELECT digest FROM browsers WHERE id=? AND expires>?",
+                    "SELECT digest,last_used FROM browsers WHERE id=? AND expires>?",
                     params![id, db.now],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            if !expected.is_some_and(|d| constant_time_eq::constant_time_eq(&digest, &d)) {
+            let Some((_, last_used)) =
+                found.filter(|(d, _)| constant_time_eq::constant_time_eq(&digest, d))
+            else {
                 return Ok(None);
+            };
+            if renew && !(0..RENEW_MS).contains(&(db.now - last_used)) {
+                db.sql.execute(
+                    "UPDATE browsers SET last_used=?,expires=? WHERE id=?",
+                    params![db.now, db.now + db.settings.browser_idle_ms, id],
+                )?;
             }
-            db.sql.execute(
-                "UPDATE browsers SET last_used=?,expires=? WHERE id=?",
-                params![db.now, db.now + db.settings.browser_idle_ms, id],
-            )?;
             Ok(Some(Browser(id)))
         })
         .await
@@ -139,6 +154,55 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicI64, Ordering};
     #[tokio::test]
+    async fn frequent_requests_do_not_write_to_the_store() {
+        let now = Arc::new(AtomicI64::new(0));
+        let clock = now.clone();
+        let store = Store::open(
+            ":memory:",
+            vec![],
+            Settings {
+                clock: Arc::new(move || clock.load(Ordering::SeqCst)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let id = store.pair_browser([1; 32]).await.unwrap();
+        let changes = || store.run(|db| Ok(db.sql.total_changes()));
+        let paired = changes().await.unwrap();
+        for (at, writes) in [(1, 0), (RENEW_MS - 1, 0), (RENEW_MS, 1), (RENEW_MS + 1, 1)] {
+            now.store(at, Ordering::SeqCst);
+            let found = store.authenticate_browser(id, [1; 32], true).await.unwrap();
+            assert!(found.is_some());
+            assert_eq!(changes().await.unwrap() - paired, writes, "at {at}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_clock_set_back_does_not_extend_a_session() {
+        const DAY: Time = 86_400_000;
+        let now = Arc::new(AtomicI64::new(10 * DAY));
+        let clock = now.clone();
+        let store = Store::open(
+            ":memory:",
+            vec![],
+            Settings {
+                clock: Arc::new(move || clock.load(Ordering::SeqCst)),
+                browser_idle_ms: DAY,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let id = store.pair_browser([1; 32]).await.unwrap();
+        for (at, valid) in [(8 * DAY, true), (9 * DAY + 1, false)] {
+            now.store(at, Ordering::SeqCst);
+            let found = store.authenticate_browser(id, [1; 32], true).await.unwrap();
+            assert_eq!(found.is_some(), valid, "at {at}");
+        }
+    }
+
+    #[tokio::test]
     async fn expiry_slides_only_on_authenticated_use() {
         let now = Arc::new(AtomicI64::new(0));
         let clock = now.clone();
@@ -157,22 +221,29 @@ mod tests {
         now.store(Settings::default().browser_idle_ms - 1, Ordering::SeqCst);
         assert!(
             store
-                .authenticate_browser(used, [1; 32])
+                .authenticate_browser(used, [1; 32], true)
                 .await
                 .unwrap()
                 .is_some()
         );
         assert!(
             store
-                .authenticate_browser(idle, [1; 32])
+                .authenticate_browser(idle, [1; 32], true)
                 .await
                 .unwrap()
                 .is_none()
         );
+        assert!(
+            store
+                .authenticate_browser(idle, [2; 32], false)
+                .await
+                .unwrap()
+                .is_some()
+        );
         now.store(Settings::default().browser_idle_ms, Ordering::SeqCst);
         assert!(
             store
-                .authenticate_browser(idle, [2; 32])
+                .authenticate_browser(idle, [2; 32], true)
                 .await
                 .unwrap()
                 .is_none()
@@ -181,7 +252,7 @@ mod tests {
         now.store(2 * Settings::default().browser_idle_ms, Ordering::SeqCst);
         assert!(
             store
-                .authenticate_browser(used, [1; 32])
+                .authenticate_browser(used, [1; 32], true)
                 .await
                 .unwrap()
                 .is_none()

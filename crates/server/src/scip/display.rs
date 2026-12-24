@@ -4,6 +4,7 @@ use super::wire;
 
 #[derive(Default)]
 pub(super) struct Name {
+    pub qualified: bool,
     pub origin: String,
     pub owner: Option<String>,
     pub terminal: String,
@@ -41,6 +42,20 @@ pub(super) fn package(symbol: &str) -> Option<(&str, &str)> {
     Some((&symbol[..start], &symbol[start..symbol.len() - rest.len()]))
 }
 
+// Manifests identify a package independently of the producer's scheme.
+pub(super) fn identity(mut symbol: &str) -> Option<(&str, &str)> {
+    component(&mut symbol)?;
+    let start = symbol;
+    component(&mut symbol)?;
+    component(&mut symbol)?;
+    let name = &start[..start.len() - symbol.len() - 1];
+    Some((name, component(&mut symbol)?))
+}
+
+fn simple(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"_$+-".contains(&b)
+}
+
 fn identifier(input: &mut &str) -> Option<String> {
     if let Some(s) = input.strip_prefix('`') {
         let mut result = String::new();
@@ -56,10 +71,7 @@ fn identifier(input: &mut &str) -> Option<String> {
             rest = next;
         }
     }
-    let n = input
-        .bytes()
-        .take_while(|b| b.is_ascii_alphanumeric() || b"_$+-".contains(b))
-        .count();
+    let n = input.bytes().take_while(|&b| simple(b)).count();
     if n == 0 {
         return None;
     }
@@ -69,10 +81,16 @@ fn identifier(input: &mut &str) -> Option<String> {
 }
 
 pub(super) fn name(mut key: &str) -> Option<Name> {
-    let typescript = component(&mut key)? == "scip-typescript";
-    component(&mut key)?;
+    let scheme = component(&mut key)?;
+    let typescript = scheme == "scip-typescript";
+    let manager = component(&mut key)?;
     let package = component(&mut key)?.replace("  ", " ");
     component(&mut key)?;
+    let mut qualified = !scheme.starts_with("local")
+        && [scheme, manager, &package]
+            .iter()
+            .all(|s| !matches!(s.trim(), "" | "."))
+        && !key.is_empty();
     let mut origin = if package == "." {
         String::new()
     } else {
@@ -88,13 +106,19 @@ pub(super) fn name(mut key: &str) -> Option<Name> {
         if parameter {
             key = &key[1..];
         }
+        let escaped = key.starts_with('`');
         let mut part = identifier(&mut key)?;
+        qualified &= !escaped || !part.bytes().all(simple);
         let suffix = *key.as_bytes().first()?;
-        key = &key[1..];
+        key = key.get(1..)?;
         match (prefix, suffix) {
             (b'[', b']') | (b'(', b')') => {}
-            (_, b'(') => key = key.split_once(").")?.1,
-            (_, b'/' | b'#' | b'.' | b':' | b'!') => {}
+            (_, b'(') => {
+                let (id, rest) = key.split_once(").")?;
+                qualified &= !parameter && id.bytes().all(simple);
+                key = rest;
+            }
+            (_, b'/' | b'#' | b'.' | b':' | b'!') => qualified &= !parameter,
             _ => return None,
         }
         // rust-analyzer represents an impl as impl#[Type]method().
@@ -135,6 +159,7 @@ pub(super) fn name(mut key: &str) -> Option<Name> {
         origin.truncate(origin.floor_char_boundary(512));
     }
     Some(Name {
+        qualified,
         origin,
         owner: owner.filter(|s| s.len() <= 128),
         terminal,

@@ -206,7 +206,7 @@ async fn process(request: Value, legacy: bool, session: Option<String>) -> Value
             if !args.is_object() {
                 return error(id, -32602, "Expected an arguments object");
             }
-            let value = client::call(op, args, session.as_deref())
+            let value = client::call(op, args, session.as_deref(), client::Interface::Mcp)
                 .await
                 .unwrap_or_else(transport_error);
             tool_reply(value)
@@ -322,7 +322,6 @@ impl Requests {
 }
 
 pub async fn serve(session: Option<String>) -> Result<()> {
-    const LIMIT: usize = 2 << 20;
     let mut input = BufReader::new(io::stdin());
     let mut line = Vec::new();
     let mut oversized = false;
@@ -338,7 +337,7 @@ pub async fn serve(session: Option<String>) -> Result<()> {
                 eof=bytes.is_empty();
                 let end=bytes.iter().position(|b|*b==b'\n');
                 let len=end.unwrap_or(bytes.len());
-                oversized |= line.len()+len>LIMIT;
+                oversized |= line.len()+len>crate::INPUT_LIMIT;
                 if !oversized {line.extend_from_slice(&bytes[..len]);}
                 input.consume(len+usize::from(end.is_some()));
                 if !eof && end.is_none() {continue;}

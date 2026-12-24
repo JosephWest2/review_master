@@ -54,6 +54,7 @@ pub struct Api {
     pub(super) directory: PathBuf,
     grants: Arc<Mutex<Vec<Grant>>>,
     pub(super) desktop: desktop::Desktop,
+    pub(super) builds: Arc<indexing::Builds>,
 }
 
 impl Api {
@@ -88,11 +89,22 @@ impl Api {
             wait_limit: None,
             grants: Default::default(),
             desktop: Default::default(),
+            builds: Default::default(),
         })
     }
 
     pub fn settings(&self) -> settings::Snapshot {
         self.settings.snapshot()
+    }
+
+    // An agent may have connected before the person last changed these, so the
+    // results that start a piece of work carry the current ones.
+    fn instruct(&self, result: &mut rvw_core::Result<Value>) {
+        if let Ok(value) = result
+            && let Some(text) = self.settings().standing_instructions()
+        {
+            value["standing_instructions"] = json!(text);
+        }
     }
 
     pub async fn shutdown(self) {
@@ -102,7 +114,10 @@ impl Api {
     }
 
     /// The private socket returns a filename. Only the browser reads the ticket.
-    pub fn grant(&self, review: &str) -> Result<String> {
+    pub fn grant(&self, target: &str) -> Result<String> {
+        let review = target
+            .strip_suffix(desktop::WITHOUT_STYLESHEET)
+            .unwrap_or(target);
         anyhow::ensure!(
             review.is_empty()
                 || review
@@ -123,7 +138,7 @@ impl Api {
             .tempfile_in(&self.directory)?;
         write!(
             file,
-            r#"<!doctype html><meta name="referrer" content="no-referrer"><script>location.replace("{}/pair#{ticket}/{review}")</script>"#,
+            r#"<!doctype html><meta name="referrer" content="no-referrer"><script>location.replace("{}/pair#{ticket}/{target}")</script>"#,
             self.origin
         )?;
         let file = file.into_temp_path();
@@ -314,10 +329,12 @@ async fn agent(
     {
         return refuse(request.into_body()).await;
     }
+    let cli = headers
+        .get("x-rvw-command-line")
+        .and_then(|v| Some(v.to_str().ok()?.to_owned()));
     // Only the authenticated private CLI transport can omit the session.
-    let command_line = waits.is_some()
-        && !headers.contains_key("x-rvw-session")
-        && headers.get("x-rvw-command-line").is_some_and(|v| v == "1");
+    let command_line =
+        waits.is_some() && !headers.contains_key("x-rvw-session") && cli.as_deref() == Some("1");
     let mut sessions = headers.get_all("x-rvw-session").iter();
     let session = sessions
         .next()
@@ -353,7 +370,11 @@ async fn agent(
     }
     if command_line && name == "explore" {
         return match parse(&api, &body, false) {
-            Ok(input) => api.respond(api.explore(input).await),
+            Ok(input) => {
+                let mut result = api.explore(input).await;
+                api.instruct(&mut result);
+                api.respond(result)
+            }
             Err(message) => failure(StatusCode::BAD_REQUEST, "invalid", message),
         };
     }
@@ -377,11 +398,27 @@ async fn agent(
     } else {
         None
     };
+    let project = op.viewer() && input.get("repo").is_some() && input.get("review_id").is_none();
+    let caller = next::Caller {
+        session: session.as_ref().map_or("", |s| s.name()).to_owned(),
+        command_line: cli.is_some(),
+        named: match cli.as_deref() {
+            Some(cli) => cli != "unnamed",
+            None => input["caller"].is_string() || input["session"].is_string(),
+        },
+    };
     let mut result = if let Some(session) = session {
         api.dispatch(op, session, input).await
     } else {
         api.command_line(op, input).await
     };
+    if let Ok(value) = &mut result {
+        api.next(op.action, &caller, value).await;
+    }
+    let opened = |v: &Value| op.action == operations::Action::Show || v["opening"] == true;
+    if op.action == operations::Action::Submit || project && result.as_ref().is_ok_and(opened) {
+        api.instruct(&mut result);
+    }
     // Every test that calls an operation also checks its declared format,
     // and fails with this error where it differs.
     if cfg!(debug_assertions)
@@ -421,6 +458,54 @@ fn parse(api: &Api, body: &Bytes, unique: bool) -> Result<Value, &'static str> {
     Ok(value)
 }
 
+fn browser_credentials(headers: &HeaderMap) -> Option<(i64, [u8; 32])> {
+    let mut credentials = headers.get_all("x-rvw-browser").iter();
+    let (id, key) = credentials
+        .next()?
+        .to_str()
+        .ok()?
+        .strip_prefix("rvwb_")?
+        .split_once('.')?;
+    if key.len() != 64 || credentials.next().is_some() {
+        return None;
+    }
+    Some((id.parse().ok()?, *blake3::hash(key.as_bytes()).as_bytes()))
+}
+
+async fn inbox(State(api): State<Api>, Path(after): Path<String>, headers: HeaderMap) -> Response {
+    // Same-origin GETs normally omit Origin. The shared listener also checks
+    // Host, any supplied Origin and Fetch Metadata before dispatch.
+    let local_fetch = !headers.contains_key(header::ORIGIN)
+        && !headers.contains_key(header::AUTHORIZATION)
+        && headers
+            .get("sec-fetch-site")
+            .is_some_and(|v| v == "same-origin");
+    if !local_fetch && !same_origin(&api, &headers) {
+        return unauthorized();
+    }
+    let Some((id, digest)) = browser_credentials(&headers) else {
+        return unauthorized();
+    };
+    match api.store.authenticate_browser(id, digest, false).await {
+        Ok(Some(_)) => (),
+        Ok(None) => return unauthorized(),
+        Err(error) => return api.respond(Err(error)),
+    }
+    api.respond(
+        async {
+            let (queue, history, cursor, arrivals) = api.store.inbox_since(after).await?;
+            Ok(json!({
+                "queue": queue,
+                "history": history,
+                "repositories": api.store.repositories().await?,
+                "cursor": cursor,
+                "arrivals": arrivals,
+            }))
+        }
+        .await,
+    )
+}
+
 async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Request) -> Response {
     // Browser streams use the public listener. A paired local program
     // cannot turn a short private command slot into another long poll.
@@ -436,24 +521,10 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
     if !same_origin(&api, headers) {
         return refuse(request.into_body()).await;
     }
-    let mut credentials = headers.get_all("x-rvw-browser").iter();
-    let Some((id, key)) = credentials
-        .next()
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.strip_prefix("rvwb_"))
-        .and_then(|s| s.split_once('.'))
-        .filter(|(_, key)| key.len() == 64 && credentials.next().is_none())
-    else {
+    let Some((id, digest)) = browser_credentials(headers) else {
         return refuse(request.into_body()).await;
     };
-    let Ok(id) = id.parse() else {
-        return refuse(request.into_body()).await;
-    };
-    let browser = match api
-        .store
-        .authenticate_browser(id, *blake3::hash(key.as_bytes()).as_bytes())
-        .await
-    {
+    let browser = match api.store.authenticate_browser(id, digest, true).await {
         Ok(Some(browser)) => browser,
         Ok(None) => return refuse(request.into_body()).await,
         Err(e) => return api.respond(Err(e)),
@@ -501,7 +572,7 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
     }
     if matches!(
         name.as_str(),
-        "file_rows" | "file_tree" | "markdown" | "navigation"
+        "file_rows" | "file_tree" | "markdown" | "navigation" | "editor_status" | "open_editor"
     ) {
         return match api.viewer_request(&name, input).await {
             Ok(response) => response,
@@ -545,7 +616,8 @@ async fn pair(State(api): State<Api>, headers: HeaderMap, body: Body) -> Respons
 async fn review(State(api): State<Api>, uri: Uri, headers: HeaderMap) -> Response {
     if api.desktop.connected()
         && desktop::review_link(uri.path())
-        && uri.query() != Some("browser")
+        // The window would drop the request for no stylesheet.
+        && !matches!(uri.query(), Some("browser" | "stylesheet=off"))
         && !headers.contains_key("x-rvw-window")
         // A programmatic same-origin redirect (including browser pairing)
         // stays in that tab. A direct navigation or a clicked link can move.
@@ -567,6 +639,7 @@ pub(super) fn routes(api: Api) -> Router {
     Router::new()
         .route("/api/{name}",post(agent))
         .route("/owner/{name}",post(owner))
+        .route("/owner/inbox/{after}",get(inbox))
         .route("/pair",post(pair).get(async || axum::response::Html(r#"<!doctype html><title>Review Master</title><script type="module" src="/pair.js"></script>Pairing…"#)))
         .route("/handoff.js", get(async || ([(header::CONTENT_TYPE,"text/javascript")], include_str!("handoff.js"))))
         .route("/r/{*path}",get(review))
@@ -597,6 +670,11 @@ mod tests {
         let second = viewer_file(&api, 2);
         let manual = dir.path().join(api.grant("").unwrap());
         let third = viewer_file(&api, 3);
+        for target in ["", "rv_ab"].map(|t| format!("{t}?stylesheet=off")) {
+            let page = std::fs::read_to_string(dir.path().join(api.grant(&target).unwrap()));
+            assert!(page.unwrap().contains(&format!("/{target}\")")));
+        }
+        assert!(api.grant("rv_ab?stylesheet=on").is_err());
         let next = dir.path().join(api.grant("rv_ab").unwrap());
         assert!(!manual.exists());
         assert!(first.exists() && second.exists() && third.exists());
@@ -772,6 +850,7 @@ mod tests {
                 },
                 Value::Null,
                 "test".into(),
+                false,
                 false,
             )
             .await

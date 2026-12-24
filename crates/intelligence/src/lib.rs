@@ -51,11 +51,6 @@ impl Grammar {
         Self::detect_name(name, first_line).or_else(|| Self::named_file(name))
     }
 
-    /// A `.h` file is C or C++ by its content, as [`Grammar::header`] decides.
-    pub fn is_header(path: &str) -> bool {
-        path.ends_with(".h")
-    }
-
     /// Configuration files known by name alone. These only apply when the
     /// extension and first line name no language, so `Dockerfile.md` stays
     /// Markdown while `Dockerfile.dev` is a Dockerfile.
@@ -113,7 +108,8 @@ impl Grammar {
             "python" | "py" | "pyw" | "pyi" => Python,
             "go" | "golang" => Go,
             "c" | "h" => C,
-            "c++" | "cpp" | "hpp" | "cc" | "hh" | "cxx" | "hxx" | "ipp" => Cpp,
+            "c++" | "cpp" | "hpp" | "cc" | "hh" | "cxx" | "hxx" | "ipp" | "tcc" | "inl"
+            | "cppm" => Cpp,
             "java" => Java,
             "c#" | "csharp" | "cs" | "csx" => CSharp,
             "php" | "phtml" | "php8" => Php,

@@ -22,8 +22,6 @@ type Range = [usize; 2];
 #[serde(deny_unknown_fields)]
 struct Target {
     path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    symbol: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lines: Vec<Range>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -33,6 +31,13 @@ struct Target {
 }
 impl Target {
     fn parse(value: &Value) -> Result<Self> {
+        let known = ["path", "lines", "base_lines", "missing"];
+        let mut names = value.as_object().into_iter().flat_map(|t| t.keys());
+        if let Some(name) = names.find(|name| !known.contains(&name.as_str())) {
+            anyhow::bail!(
+                "Unknown field {name:?} in an item. An item takes path, note, lines, base_lines, section and id."
+            );
+        }
         let mut t: Self = serde_json::from_value(value.clone())?;
         t.path = t.path.trim_start_matches("./").to_owned();
         path_ok(&t.path)?;
@@ -51,6 +56,13 @@ impl Target {
     }
     fn whole(&self) -> bool {
         self.lines.is_empty() && self.base_lines.is_empty()
+    }
+    /// Which of the ranges hold this row, head ranges first.
+    fn holding(&self, row: &Row) -> Vec<bool> {
+        let holds = |n| move |range: &Range| contains(std::slice::from_ref(range), n);
+        let head = self.lines.iter().map(holds(row.head));
+        head.chain(self.base_lines.iter().map(holds(row.base)))
+            .collect()
     }
     fn selects(&self, row: &Row) -> bool {
         self.whole() || contains(&self.lines, row.head) || contains(&self.base_lines, row.base)
@@ -79,7 +91,8 @@ impl Comparison<'_> {
 
     // Compare what was read, independent of line numbers or surrounding
     // context. Whole changed files follow the patch, context follows text.
-    fn content(&self, op: &mut Operation<'_>, target: &Target) -> Result<String> {
+    // By range, the same text counts as different once another range holds it.
+    fn content(&self, op: &mut Operation<'_>, target: &Target, by_range: bool) -> Result<String> {
         if target.missing {
             return Ok("missing".into());
         }
@@ -98,13 +111,14 @@ impl Comparison<'_> {
         }) {
             return Ok(full()?);
         }
+        let holding = |row| by_range.then(|| target.holding(row));
         let mut selected = Vec::new();
         let mut i = 0;
         while i < file.rows.len() {
             let row = &file.rows[i];
             if row.base.is_some() && row.head.is_some() || self.base.is_none() {
                 if !target.whole() && target.selects(row) {
-                    selected.push((' ', &row.text, &row.ending));
+                    selected.push((' ', &row.text, &row.ending, holding(row)));
                 }
                 i += 1;
                 continue;
@@ -122,7 +136,8 @@ impl Comparison<'_> {
                 // Include the removed half of a replacement even if a range
                 // only names the added line (and conversely).
                 if target.selects(r) || (head && r.head.is_none()) || (base && r.base.is_none()) {
-                    selected.push((if r.head.is_none() { '-' } else { '+' }, &r.text, &r.ending));
+                    let mark = if r.head.is_none() { '-' } else { '+' };
+                    selected.push((mark, &r.text, &r.ending, holding(r)));
                 }
             }
         }
@@ -320,7 +335,6 @@ impl Operation<'_> {
         revision: Option<&Revision>,
         source: ItemSource<'_>,
         items: &mut [Item],
-        symbols: Option<&dyn SymbolResolver>,
     ) -> Result<ItemChanges> {
         ensure!(items.len() <= MAX_FILES, "too many reading list items");
         let mut targets = vec![];
@@ -368,7 +382,7 @@ impl Operation<'_> {
         let mut result = ItemChanges::default();
         let paths: Vec<_> = targets
             .iter()
-            .filter(|(_, t)| t.symbol.is_some() || !t.whole() || previous.is_some())
+            .filter(|(_, t)| !t.whole() || previous.is_some())
             .map(|(_, t)| t.path.as_str())
             .collect();
         self.load(&head, paths.iter().filter_map(|p| view.entries(p).1))?;
@@ -386,22 +400,6 @@ impl Operation<'_> {
                     }
                 }
                 item.id.clone_from(id);
-            }
-            if let Some(symbol) = t.symbol.take() {
-                ensure!(
-                    t.whole() && !symbol.trim().is_empty(),
-                    "give either a symbol or ranges"
-                );
-                let entry = view.entries(&t.path).1.context("missing symbol path")?;
-                let bytes = self
-                    .blobs
-                    .get(&entry.id)
-                    .context("symbol source unavailable")?;
-                let resolver = symbols.context("symbol index unavailable; supply lines")?;
-                let [start, end] =
-                    resolver.resolve(view.canonical(&t.path), bytes, &symbol, self.deadline)?;
-                ensure!(start > 0 && start <= end, "invalid symbol range");
-                t.lines.push([start, end]);
             }
             let prior = prior.get(id);
             let before = prior.map(|p| Target::parse(&p.target)).transpose()?;
@@ -444,16 +442,23 @@ impl Operation<'_> {
             }
             if previous.is_some()
                 && let Some(before) = &before
-                && (t.missing
-                    || view.entries(&t.path).1.is_some_and(Entry::unavailable)
-                    || match &old {
-                        Some(old) => {
-                            history(old.content(self, before))? != Some(view.content(self, t)?)
-                        }
-                        None => true,
-                    })
             {
-                result.changed.insert(id.clone());
+                let mut differs = |by_range| -> Result<bool> {
+                    Ok(t.missing
+                        || view.entries(&t.path).1.is_some_and(Entry::unavailable)
+                        || match &old {
+                            Some(old) => {
+                                history(old.content(self, before, by_range))?
+                                    != Some(view.content(self, t, by_range)?)
+                            }
+                            None => true,
+                        })
+                };
+                if differs(false)? {
+                    result.changed.insert(id.clone());
+                } else if t.lines.len() + t.base_lines.len() > 1 && differs(true)? {
+                    result.ranges_changed.insert(id.clone());
+                }
             }
             item.target = serde_json::to_value(t)?;
             if amendment && prior.is_some_and(|p| p.target != item.target) {
@@ -480,6 +485,10 @@ struct Location {
     lines: Option<Range>,
     #[serde(default)]
     columns: Option<Range>,
+    // A previous revision's head is displayed in the base pane. This
+    // affects the source of a push, never the stored thread location.
+    #[serde(default, skip_serializing)]
+    previous: bool,
     #[serde(skip)]
     viewer_carets: bool,
 }
@@ -541,6 +550,7 @@ impl Location {
             side: Some(side),
             lines: Some([start.line, end.line - usize::from(through_newline)]),
             columns: (!whole).then_some([start.column, end.column]),
+            previous: false,
             viewer_carets: !whole,
         })
     }
@@ -618,6 +628,7 @@ impl Location {
         Ok(Anchor {
             summary,
             quote,
+            source: None,
             data: serde_json::to_value(self)?,
         })
     }
@@ -646,6 +657,7 @@ impl Operation<'_> {
             return Ok(Anchor {
                 summary: "Review".into(),
                 quote: None,
+                source: None,
                 data,
             });
         }
@@ -660,7 +672,7 @@ impl Operation<'_> {
         let (a, b) = view.entries(&target.path);
         let base = loc.side.as_deref() == Some("base");
         let entry = (if base { a } else { b }).context("missing anchor side")?;
-        loc.path = target.path;
+        loc.path.clone_from(&target.path);
         let quote = if loc.lines.is_some() {
             let contents = self.blobs.get(&entry.id).context("missing anchor source")?;
             let bytes = loc.selected(contents).context("invalid anchor columns")?;
@@ -670,7 +682,26 @@ impl Operation<'_> {
             ensure!(loc.columns.is_none(), "columns require lines");
             None
         };
+        let previous = loc.previous;
         let mut anchor = loc.anchor(quote)?;
+        // Name the saved side the reader saw. A renamed file has
+        // one display path, but a different source path on the base.
+        let mut source = anchor.data.clone();
+        let path = view.canonical(&target.path);
+        let (snapshot, path, side) = if base {
+            (
+                view.base.context("missing base")?,
+                view.base_path(path),
+                "base",
+            )
+        } else {
+            (view.at, path, if previous { "base" } else { "head" })
+        };
+        source["path"] = json!(path);
+        source["side"] = json!(side);
+        source["commit"] = json!(snapshot.commit());
+        source["content_id"] = json!(entry.id);
+        anchor.source = Some(source);
         if let Some(id) = revision.and_then(|r| r.payload.get("exploration_id")) {
             anchor.data["content_id"] = json!(entry.id);
             anchor.data["exploration_id"] = id.clone();

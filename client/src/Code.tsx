@@ -1,16 +1,26 @@
 import {
   createEffect,
+  createMemo,
   createSignal,
   type JSX,
+  on,
   onCleanup,
   Show,
+  untrack,
 } from "solid-js";
-import { request } from "./api";
+import { request, type Side } from "./api";
+import { Divider, splitWidth } from "./Divider";
 import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
 import { subject } from "./viewer/links";
 import { renderCode } from "./viewer/render";
-import { type FileInfo, type Page, type Query, Rows } from "./viewer/rows";
+import {
+  type FileInfo,
+  type Page,
+  type Query,
+  type Row,
+  Rows,
+} from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
 
 const cache = new Map<string, Rows>();
@@ -78,37 +88,108 @@ export function markdown(path?: string) {
   return /\.(md|markdown|mdown|mkd)$/i.test(path ?? "");
 }
 
+// File jumps may request line 1 on an empty side. The server accepts
+// that address, but it has no source row to visit or mark.
+function existingRanges(input: Query, page: Page) {
+  return {
+    lines: input.lines?.filter(([, end]) => end <= page.head.lines),
+    base_lines: input.base_lines?.filter(([, end]) => end <= page.base.lines),
+  };
+}
+
+export interface Display {
+  ranges: NonNullable<Place["range"]>[];
+  current?: Place["range"];
+  opening?: Row;
+  // Whether any of them are old lines that the code shows.
+  oldRanges: boolean;
+  document?: {
+    side: Side;
+    first?: number;
+    line: () => number | undefined;
+    rows: Rows;
+  };
+}
+
 export function Code(props: {
   children: JSX.Element;
   place: Place;
   badge?: string;
   input: Query | undefined;
+  offline: boolean;
   wrap: boolean;
   rendered?: boolean;
   viewer: (viewer?: Viewer) => void;
+  editorPath: (path?: string) => void;
   source: (info?: FileInfo) => void;
-  report: (status: string) => void;
-  mode: (rendered: boolean) => void;
+  report: (status: string, side?: Side, indexed?: boolean) => void;
+  display: (display?: Display) => void;
+  expand: (
+    runs: number[],
+    place?: (next: Rows) => Promise<Position | undefined>,
+  ) => void;
+  takeFocus: () => boolean;
   fail: (error: unknown) => void;
   ready: () => void;
+  landed: () => void;
   follow: () => void;
   moved: () => void;
   beginJump: () => () => void;
 }) {
+  let track!: HTMLDivElement;
   let host!: HTMLDivElement, marks!: HTMLDivElement;
+  let surface!: HTMLDivElement;
+  let pointed: HTMLElement | null = null;
+  function documentLine() {
+    const doc = surface.querySelector(".document");
+    if (!doc) return;
+    const { top, bottom } = doc.getBoundingClientRect();
+    const visible = (node: HTMLElement) => {
+      const box = node.getBoundingClientRect();
+      return box.bottom > top && box.top < bottom;
+    };
+    // Moving to the toolbar leaves the last visible block as the target.
+    if (pointed && doc.contains(pointed) && visible(pointed))
+      return Number(pointed.dataset.lines?.split("-")[0]);
+    // Skip whole offscreen subtrees. A list or table can span the
+    // viewport even though its first visible row is far from its start.
+    let first: HTMLElement | undefined;
+    let firstTop = bottom;
+    let clipped: HTMLElement | undefined;
+    function visit(parent: Element) {
+      for (const block of parent.children) {
+        if (!(block instanceof HTMLElement) || !block.dataset.lines) continue;
+        const box = block.getBoundingClientRect();
+        if (box.bottom <= top) continue;
+        if (box.top >= bottom || box.top > firstTop) break;
+        if (box.top < top) clipped = block;
+        else if (!first || first.contains(block)) {
+          first = block;
+          firstTop = box.top;
+        }
+        visit(block);
+      }
+    }
+    const article = doc.querySelector("article");
+    if (article) visit(article);
+    const target = first ?? clipped;
+    if (target) return Number(target.dataset.lines?.split("-")[0]);
+  }
   const [message, setMessage] = createSignal("");
   const [notices, setNotices] = createSignal("");
   const banner = () => [props.badge, notices()].filter(Boolean).join(" · ");
   const [doc, setDoc] = createSignal<MarkdownEvent[]>();
   const [line, setLine] = createSignal<number>();
   const [visible, setVisible] = createSignal(false);
-  const [settled, setSettled] = createSignal(0);
-  let resume: Position | undefined;
+  const [allRemoved, setAllRemoved] = createSignal(0);
+  const fileKey = createMemo(() =>
+    JSON.stringify({ ...props.input, lines: undefined, base_lines: undefined }),
+  );
   createEffect(() => {
-    settled();
-    const resumed = resume;
-    resume = undefined;
-    const input = props.input,
+    // An amended item changes the ranges and leaves the file open. Any other
+    // change of place opens it.
+    fileKey();
+    const input = untrack(() => props.input),
       place = props.place,
       wrap = props.wrap,
       rendered = props.rendered;
@@ -121,9 +202,13 @@ export function Code(props: {
       viewer?.destroy();
       // The first tree selection replaces a placeholder, not an open file.
       if (input) props.viewer();
+      pointed = null;
+      props.editorPath();
       props.source();
+      props.display();
     });
     setDoc(undefined);
+    setAllRemoved(0);
     setVisible(false);
     setNotices("");
     props.report("");
@@ -138,8 +223,28 @@ export function Code(props: {
     setMessage("Opening…");
     let file = openRows(input);
     let droppedRange = false;
+    let display: Display | undefined;
+    function listed(input: Query, page: Page) {
+      const { lines, base_lines } = existingRanges(input, page);
+      const ranges = (["head", "base"] as const)
+        .flatMap((side) =>
+          ((side === "head" ? lines : base_lines) ?? [])
+            .map(([first, last]) => ({ side, first, last }))
+            .sort((a, b) => a.first - b.first),
+        )
+        .map((range, index) => ({ ...range, index }));
+      const current = ranges.find(
+        // Its index changes when a range before it is not in this snapshot.
+        ({ side, first, last }) =>
+          side === place.range?.side &&
+          first === place.range.first &&
+          last === place.range.last,
+      );
+      return { ranges, current, oldRanges: !!page.marks?.base.length };
+    }
     async function show(page: Page) {
       if (abort.signal.aborted || !input) return;
+      props.editorPath(input.path);
       const language = page.head.language ?? page.base.language ?? "Text";
       const info = page.notices.map((n) =>
         typeof n === "string" ? n : JSON.stringify(n),
@@ -160,7 +265,16 @@ export function Code(props: {
         (rendered ?? (!page.comparison || page.status === "Added")) &&
         page[side].lines > 0 &&
         !page.notices.includes("InvalidUtf8");
-      props.mode(asDocument);
+      const shown = listed(file.input, page);
+      const first = shown.ranges.find((r) => r.side === side)?.first;
+      display = {
+        ...shown,
+        opening: page.rows[0],
+        document: asDocument
+          ? { side, first, line: documentLine, rows: file }
+          : undefined,
+      };
+      props.display(display);
       if (asDocument) {
         try {
           const { events } = await request<{ events: MarkdownEvent[] }>(
@@ -169,9 +283,7 @@ export function Code(props: {
             abort.signal,
           );
           if (abort.signal.aborted) return;
-          const ranges =
-            side === "head" ? file.input.lines : file.input.base_lines;
-          setLine(place.position?.line ?? ranges?.[0]?.[0]);
+          setLine(place.position?.line ?? first);
           setDoc(events);
           setMessage("");
           props.report("Markdown");
@@ -179,13 +291,19 @@ export function Code(props: {
           return;
         } catch (error) {
           if (abort.signal.aborted) return;
-          props.mode(false);
+          display = { ...display, document: undefined };
+          props.display(display);
           setNotices([...info, String(error)].join(" · "));
         }
       }
       props.source(page);
       props.ready();
       if (!page.total) {
+        if (input.layout === "new" && page.base.lines && !page.after?.size) {
+          setMessage(page.after ? "All lines removed." : "Deleted file.");
+          setAllRemoved(page.base.lines);
+          return;
+        }
         setMessage(
           page.notices.length
             ? `No source rows · ${(page.after ?? page.before)?.size ?? 0} bytes`
@@ -199,31 +317,38 @@ export function Code(props: {
       let pos: Position | undefined =
         droppedRange && page.head.lines
           ? { side: "head", line: 1 }
-          : (resumed ?? place.position);
+          : place.position;
       // An explicit jump already names a line in the destination snapshot.
       // Only positions captured from a previous base need translation.
       if (
         pos?.baseId !== undefined &&
-        page.head.lines &&
-        pos.baseId !== page.before?.id
+        (input.layout === "new" || pos.baseId !== page.before?.id)
       ) {
         // Base coordinates belong to one blob. Only carry an active cell
         // across to the head if it was on the same display row.
+        // Lines of an open run are still in New only.
+        const { baseId } = pos;
+        const shown = async (line: number) =>
+          baseId === page.before?.id &&
+          (await file.locate("base", line)) !== undefined;
         const active = pos.active;
-        if (active?.side === "base")
+        if (active?.side === "base" && !(await shown(active.line)))
           pos = {
             ...pos,
             active: active.headLine
               ? { ...active, side: "head", line: active.headLine, column: 1 }
               : undefined,
           };
-        if (pos.side === "base")
-          pos = {
-            ...pos,
-            side: "head",
-            line: pos.headAnchor ?? pos.line,
-            offset: pos.headOffset ?? 0,
-          };
+        // Without new lines there is nothing to carry over.
+        if (pos.side === "base" && !(await shown(pos.line)))
+          pos = page.head.lines
+            ? {
+                ...pos,
+                side: "head",
+                line: pos.headAnchor ?? pos.line,
+                offset: pos.headOffset ?? 0,
+              }
+            : undefined;
       }
       if (pos && page[pos.side].lines) {
         start =
@@ -245,7 +370,7 @@ export function Code(props: {
       if (abort.signal.aborted) return;
       setMessage("");
       setVisible(true);
-      viewer = renderCode(host, marks, file, page, {
+      viewer = renderCode(host, marks, track, file, page, {
         wrap,
         openingScale,
         start,
@@ -254,55 +379,48 @@ export function Code(props: {
         active: row,
         snippet:
           place.item && !pos ? firstSnippet(page, file.input) : undefined,
+        range: display.current,
         checkedSide: place.target?.checked?.side,
         follow: props.follow,
         moved: props.moved,
         beginJump: props.beginJump,
+        expand: props.expand,
         fail: props.fail,
         report: (line, side) =>
           props.report(
-            `${language}${file.links.attached(side) ? " · SCIP" : ""} · ${side} line ${line}`,
+            `${language} · ${side} line ${line}`,
+            side,
+            file.links.attached(side),
           ),
       });
       props.viewer(viewer);
-      if (page.head.settling || page.base.settling) settle(page);
     }
-    // A large header paints as C first. When the decision reads it as C++,
-    // open it again with the colours and label of that decision.
-    async function settle(page: Page) {
-      const settled = await request<Page>(
-        "file_rows",
-        { ...file.input, settle: true, limit: 1 },
-        abort.signal,
-      ).catch(() => undefined);
-      if (
-        settled &&
-        !abort.signal.aborted &&
-        (settled.head.language !== page.head.language ||
-          settled.base.language !== page.base.language)
-      ) {
-        cache.delete(JSON.stringify(file.input));
-        resume = viewer?.position();
-        setSettled((n) => n + 1);
-      }
-    }
-    file.ready
-      .catch((error) => {
+    const opened = file.ready
+      .catch(async (error) => {
         if (
           !abort.signal.aborted &&
           input.exploration_id &&
           (input.lines || input.base_lines) &&
           error.message === "Range is outside the file"
         ) {
-          props.fail(
-            "This range is no longer in the file. Showing the whole file.",
-          );
-          droppedRange = true;
+          // One stale endpoint rejects the entire query. Use the current
+          // snapshot's lengths to retry with just the surviving ranges.
           file = openRows({
             ...input,
             lines: undefined,
             base_lines: undefined,
           });
+          const page = await file.ready;
+          if (abort.signal.aborted) return page;
+          const { lines, base_lines } = existingRanges(input, page);
+          if (!lines?.length && !base_lines?.length) {
+            props.fail(
+              "This range is no longer in the file. Showing the whole file.",
+            );
+            droppedRange = true;
+            return page;
+          }
+          file = openRows({ ...input, lines, base_lines });
           return file.ready;
         }
         throw error;
@@ -313,30 +431,87 @@ export function Code(props: {
           setMessage(String(error));
           props.ready();
         }
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) props.landed();
       });
+    createEffect(
+      on(
+        // A request that failed is made again once the daemon answers.
+        [() => props.input, () => props.offline],
+        ([next, offline]) => {
+          if (offline) return;
+          let latest = true;
+          onCleanup(() => {
+            latest = false;
+          });
+          async function amend() {
+            await opened;
+            const page = file.page;
+            if (!latest || !next || !page) return;
+            const input = { ...next, ...existingRanges(next, page) };
+            // The same rows, with the marks where the new ranges are.
+            const { marks } = await openRows(input).ready;
+            if (!latest || !display) return;
+            display = { ...display, ...listed(input, { ...page, marks }) };
+            props.display(display);
+            viewer?.ranges(marks, display.current);
+          }
+          amend().catch((e) => latest && props.fail(e));
+        },
+        { defer: true },
+      ),
+    );
   });
   return (
     <>
       <Show when={banner()}>
         <div class="banner">{banner()}</div>
       </Show>
-      <div class="readingSurface">
+      <div
+        class="readingSurface"
+        ref={surface}
+        onPointerOver={(event) => {
+          if (doc()) pointed = event.target.closest(".document [data-lines]");
+        }}
+      >
         <Show when={message()}>
           <div class="empty" role="status">
             {message()}
+            <Show when={allRemoved()}>
+              <button
+                type="button"
+                class="btn removedAll"
+                ref={(button) => {
+                  if (props.takeFocus()) queueMicrotask(() => button.focus());
+                }}
+                onClick={() => props.expand([0])}
+              >
+                Show {allRemoved()} removed{" "}
+                {allRemoved() === 1 ? "line" : "lines"}
+              </button>
+            </Show>
           </div>
         </Show>
         <Show when={doc()}>
           {(events) => <Markdown document events={events()} line={line()} />}
         </Show>
-        <div class="canvas" hidden={!visible()}>
+        <div class="canvas" data-area="code-view" hidden={!visible()}>
           <div
+            id="source"
             class="code"
             role="listbox"
             aria-label="Source"
             tabindex="0"
             ref={host}
           />
+          <div class="splitTrack" ref={track}>
+            <Divider
+              size={splitWidth}
+              label="Left diff width"
+              fail={props.fail}
+            />
+          </div>
           <div class="marks" ref={marks} aria-hidden="true" />
         </div>
         {props.children}

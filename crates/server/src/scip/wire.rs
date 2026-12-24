@@ -8,8 +8,7 @@ use prost::{
     encoding::{DecodeContext, WireType, decode_key, skip_field, string},
 };
 
-pub(super) const MAX_SYMBOLS: usize = 500_000;
-const MAX_SITES: usize = 2_000_000;
+use super::Limit;
 
 #[derive(Message)]
 pub(super) struct Metadata {
@@ -128,7 +127,14 @@ pub(super) struct Index {
 
 // Check the number of nested records before allocating their vectors.
 // This first pass also gathers paths for reading saved blobs in batches.
-fn document_path(mut record: Bytes, sites: &mut usize, symbols: &mut usize) -> Result<String> {
+fn document_path(
+    mut record: Bytes,
+    sites: &mut u64,
+    symbols: &mut u64,
+    site_limit: Limit,
+    symbol_limit: Limit,
+) -> Result<String> {
+    let mut vectors = 0;
     let mut path = String::new();
     while !record.is_empty() {
         let (tag, wire) = decode_key(&mut record)?;
@@ -139,20 +145,27 @@ fn document_path(mut record: Bytes, sites: &mut usize, symbols: &mut usize) -> R
             }
             2 => {
                 *sites += 1;
-                ensure!(*sites <= MAX_SITES, "Too many SCIP occurrences");
+                site_limit.check(*sites)?;
+                vectors += size_of::<Bytes>();
             }
             3 => {
                 *symbols += 1;
-                ensure!(*symbols <= MAX_SYMBOLS, "Too many SCIP symbols");
+                symbol_limit.check(*symbols)?;
+                vectors += size_of::<Symbol>();
             }
             _ => {}
         }
         skip_field(wire, tag, &mut record, DecodeContext::default())?;
     }
+    ensure!(
+        vectors <= 32 << 20,
+        "SCIP document needs {vectors} bytes of vectors (maximum 32 MiB). Index a narrower scope."
+    );
     Ok(path)
 }
 
-pub(super) fn read(mut input: Bytes) -> Result<Index> {
+pub(super) fn read(mut input: Bytes, [_, docs, syms, occurrences]: [Limit; 4]) -> Result<Index> {
+    let mut path_bytes = 0;
     let mut metadata = None;
     let mut documents = Vec::new();
     let mut external = Vec::new();
@@ -167,8 +180,13 @@ pub(super) fn read(mut input: Bytes) -> Result<Index> {
         ensure!(wire == WireType::LengthDelimited, "Invalid SCIP message");
         let len = prost::decode_length_delimiter(&mut input)?;
         ensure!(
-            len <= input.len() && len <= 16 << 20,
-            "Truncated or oversized SCIP record"
+            len <= 16 << 20,
+            "SCIP record declares {len} bytes (maximum 16 MiB). Index a narrower scope."
+        );
+        ensure!(
+            len <= input.len(),
+            "Truncated SCIP record: expected {len} bytes, got {}",
+            input.len()
         );
         let record = input.split_to(len);
         match tag {
@@ -177,13 +195,19 @@ pub(super) fn read(mut input: Bytes) -> Result<Index> {
                 metadata = Some(Metadata::decode(record)?);
             }
             2 => {
-                ensure!(documents.len() < 100_000, "Too many SCIP documents");
-                let path = document_path(record.clone(), &mut sites, &mut symbols)?;
+                docs.check(documents.len() as u64 + 1)?;
+                let path =
+                    document_path(record.clone(), &mut sites, &mut symbols, occurrences, syms)?;
+                path_bytes += path.capacity();
+                ensure!(
+                    path_bytes <= 16 << 20,
+                    "SCIP paths need {path_bytes} bytes (maximum 16 MiB). Index a narrower scope."
+                );
                 documents.push((path, record));
             }
             _ => {
                 symbols += 1;
-                ensure!(symbols <= MAX_SYMBOLS, "Too many SCIP symbols");
+                syms.check(symbols)?;
                 external.push(record);
             }
         }

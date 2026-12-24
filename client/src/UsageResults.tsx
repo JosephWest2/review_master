@@ -5,13 +5,14 @@ import {
   For,
   on,
   onCleanup,
-  onMount,
   Show,
 } from "solid-js";
 import type { Location, Locations } from "./locations";
+import { interfaceScale, rowsInView } from "./look";
 import "./usage-results.css";
 
-const height = 28;
+// The same as --usage-height in usage-results.css.
+const height = () => 28 * interfaceScale();
 const overscan = 8;
 
 interface FileGroup {
@@ -74,70 +75,95 @@ export function UsageResults(props: { locations: Locations }) {
   const rows = createMemo(() => layout(hits() ?? []));
   const [first, setFirst] = createSignal(0);
   const [room, setRoom] = createSignal(0);
-  const sticky = () => room() >= 2 * height;
-  const end = () => first() + Math.ceil(room() / height) + 2 * overscan;
+  const sticky = () => room() >= 2 * height();
+  // Keep the rows for one viewport mounted while the list changes height.
+  const depth = createMemo(() =>
+    Math.ceil(Math.max(room(), innerHeight) / height()),
+  );
+  const end = () => first() + depth() + 2 * overscan;
   // A file can start thousands of results above this window. Include its
   // sticky label without walking through every earlier page on scroll.
   const visible = createMemo(() =>
     Array.from(new Set(rows().slots.slice(first(), end()))),
   );
-  function scroll() {
-    setFirst(Math.max(0, Math.floor(scroller.scrollTop / height) - overscan));
+  const { scroll, placed, settle } = rowsInView(
+    () => scroller,
+    height,
+    (row) => setFirst(Math.max(0, row - overscan)),
+    () => rows().offsets[locations.index()] ?? -1,
+    reveal,
+    () => header() / height(),
+  );
+  // Not from `room`, which learns of a new height only after the list has it.
+  function header() {
+    return scroller.clientHeight >= 2 * height() ? height() : 0;
   }
   function reveal() {
     const index = locations.index();
+    // A new list is not yet in its place, and has no height to go by.
     if (!room()) return;
     if (index < 0) {
       // In the shortest panes, leave a full first hit available to click.
-      if (scroller.scrollTop <= height)
-        scroller.scrollTop = Math.max(0, 2 * height - room());
+      if (scroller.scrollTop <= height())
+        scroller.scrollTop = Math.max(0, 2 * height() - room());
       return;
     }
-    const top = rows().offsets[index] * height;
-    const header = sticky() ? height : 0;
-    if (
-      top < scroller.scrollTop + header ||
-      top + height > scroller.scrollTop + room()
-    ) {
-      scroller.scrollTop = top - (room() + header - height) / 2;
-      scroll();
-    }
+    const tall = scroller.clientHeight;
+    const top = rows().offsets[index] * height();
+    const above = scroller.scrollTop + header() - top;
+    const below = top + height() - scroller.scrollTop - tall;
+    if (above <= 0 && below <= 0) return;
+    // A row that is only cut off needs no more than the rest of it.
+    if (Math.max(above, below) < height())
+      scroller.scrollTop += above > 0 ? -above : below;
+    else scroller.scrollTop = top - (tall + header() - height()) / 2;
+    placed();
   }
   createEffect(
     on(origin, () => {
       scroller.scrollTop = 0;
-      scroll();
+      placed();
       reveal();
     }),
   );
-  createEffect(on(locations.index, reveal));
-  onMount(() => {
-    const observer = new ResizeObserver(() => {
-      setRoom(scroller.clientHeight);
-      reveal();
-    });
-    observer.observe(scroller);
-    onCleanup(() => observer.disconnect());
+  let chose = false;
+  const observer = new ResizeObserver(() => {
+    setRoom(scroller.clientHeight);
+    settle(chose);
+    chose = false;
+    if (locations.index() < 0) reveal();
   });
+  onCleanup(() => observer.disconnect());
+  // The panel can pass through other heights before the next paint and end at
+  // the one it had, which is no resize. Observing it anew always reports the
+  // height it ends at.
+  createEffect(
+    on(locations.cursor, () => {
+      chose = true;
+      reveal();
+      observer.unobserve(scroller);
+      observer.observe(scroller);
+    }),
+  );
   return (
     <div
       class="results usageResults"
       ref={scroller}
       classList={{ stickyPaths: sticky() }}
       style={{
+        "max-height": `${((rows().offsets[locations.rows() - 1] ?? rows().slots.length - 1) + 1) * height()}px`,
         "--usage-line": `${rows().digits}ch`,
-        "--usage-height": `${height}px`,
       }}
       onScroll={scroll}
     >
-      <div style={{ height: `${rows().slots.length * height}px` }}>
+      <div style={{ height: `${rows().slots.length * height()}px` }}>
         <For each={visible()}>
           {(file) => (
             <div
               class="usageGroup"
               style={{
-                top: `${file.top * height}px`,
-                height: `${(file.hits.length + 1) * height}px`,
+                top: `${file.top * height()}px`,
+                height: `${(file.hits.length + 1) * height()}px`,
               }}
             >
               <h3 class="usageFile cut" title={file.path}>
@@ -161,6 +187,7 @@ export function UsageResults(props: { locations: Locations }) {
                   return (
                     <button
                       type="button"
+                      data-index={index}
                       aria-label={label}
                       title={label}
                       aria-current={
@@ -168,7 +195,7 @@ export function UsageResults(props: { locations: Locations }) {
                       }
                       classList={{ chosen: index === locations.index() }}
                       style={{
-                        top: `${(rows().offsets[index] - file.top) * height}px`,
+                        top: `${(rows().offsets[index] - file.top) * height()}px`,
                       }}
                       onClick={() => locations.select(index)}
                     >

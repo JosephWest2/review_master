@@ -252,7 +252,7 @@ pub(super) fn highlight(source: &str, deadline: Instant) -> Result<Styles, Limit
         }
         i = end;
     }
-    Ok(Styles::new(Grammar::Sql, NAMES, classes, source))
+    Ok(Styles::new(NAMES, classes, source))
 }
 
 #[cfg(test)]

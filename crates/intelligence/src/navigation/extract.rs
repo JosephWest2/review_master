@@ -184,6 +184,77 @@ fn cpp_direct_captures(
     Ok(None)
 }
 
+/// Whether a character beyond ASCII lies outside comments and literal text.
+/// Bytes of another encoding can read there as part of a name where a space
+/// was, or the reverse. In a comment or a string they change nothing else.
+/// They can also line up as a valid character, so any one counts.
+fn code_beyond_ascii(source: &str, tree: &Tree) -> bool {
+    let next = |from: usize| {
+        let mut rest = source.as_bytes()[from..].iter();
+        rest.position(|b| !b.is_ascii()).map(|i| from + i)
+    };
+    let Some(mut at) = next(0) else {
+        return false;
+    };
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        if node.end_byte() > at {
+            if node.start_byte() > at {
+                return true;
+            }
+            if literal_text(node.kind()) {
+                match next(node.end_byte()) {
+                    Some(following) => at = following,
+                    None => return false,
+                }
+            } else if cursor.goto_first_child() {
+                continue;
+            } else {
+                return true;
+            }
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return true;
+            }
+        }
+    }
+}
+
+/// The nodes that hold free text, in the grammars navigation reads. Their
+/// delimiters and interpolated expressions are nodes of their own.
+fn literal_text(kind: &str) -> bool {
+    matches!(
+        kind,
+        "comment"
+            | "line_comment"
+            | "block_comment"
+            | "html_comment"
+            | "hash_bang_line"
+            | "shebang"
+            | "string_content"
+            | "string_fragment"
+            | "multiline_string_fragment"
+            | "string_literal_content"
+            | "raw_string_content"
+            | "raw_string_literal_content"
+            | "interpreted_string_literal_content"
+            | "verbatim_string_literal"
+            | "nowdoc_string"
+            | "escape_sequence"
+            | "character"
+            | "character_literal"
+            | "character_literal_content"
+            | "char_literal"
+            | "rune_literal"
+            | "regex_pattern"
+            | "jsx_text"
+            | "text"
+            | "preproc_arg"
+    )
+}
+
 // Keep ancestry on the cursor walk instead of searching from the root
 // for each candidate in a file with many lambdas.
 fn cpp_tokens<'a>(
@@ -214,82 +285,6 @@ fn cpp_tokens<'a>(
     }
 }
 
-/// Code outside comments and literals that reads as C++: a qualified name,
-/// a template, a named namespace or a using directive, or decltype.
-fn cpp_syntax(source: &str) -> bool {
-    let code = code_only(source);
-    let source = code.as_str();
-    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-    let bytes = source.as_bytes();
-    let after = |i: usize| source[i..].trim_start_matches(|c: char| c.is_ascii_whitespace());
-    // The text after each use of a keyword, as a whole word.
-    let keyword = |k: &'static str| {
-        source.match_indices(k).filter_map(move |(i, _)| {
-            let end = i + k.len();
-            let whole =
-                (i == 0 || !word(bytes[i - 1])) && !bytes.get(end).is_some_and(|&c| word(c));
-            whole.then(|| after(end))
-        })
-    };
-    source
-        .match_indices("::")
-        .any(|(i, _)| i > 0 && word(bytes[i - 1]) && bytes.get(i + 2).is_some_and(|&c| word(c)))
-        || keyword("template").any(|rest| rest.starts_with('<'))
-        || keyword("decltype").any(|rest| rest.starts_with('('))
-        || keyword("namespace").any(|rest| {
-            let name = rest.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
-            name.len() < rest.len() && after(source.len() - name.len()).starts_with(['{', ';'])
-        })
-}
-
-/// The source with comments, string and character literals, and the text of
-/// `#error` and `#warning` blanked.
-fn code_only(source: &str) -> String {
-    let message = |directive: &str| {
-        let name = directive.trim_start_matches([' ', '\t']);
-        name.starts_with("error") || name.starts_with("warning")
-    };
-    let mut out = source.as_bytes().to_vec();
-    let mut i = 0;
-    while i < out.len() {
-        let end = match &source.as_bytes()[i..] {
-            [b'/', b'/', ..] => source[i..].find('\n').map_or(source.len(), |n| i + n),
-            [b'/', b'*', ..] => source[i + 2..]
-                .find("*/")
-                .map_or(source.len(), |n| i + n + 4),
-            [b'#', ..] if message(&source[i + 1..]) => {
-                source[i..].find('\n').map_or(source.len(), |n| i + n)
-            }
-            [quote @ (b'"' | b'\''), ..] => {
-                let mut j = i + 1;
-                while j < out.len() && out[j] != *quote && out[j] != b'\n' {
-                    j += if out[j] == b'\\' { 2 } else { 1 };
-                }
-                (j + 1).min(out.len())
-            }
-            _ => {
-                i += 1;
-                continue;
-            }
-        };
-        out[i..end].iter_mut().for_each(|b| {
-            if *b != b'\n' {
-                *b = b' '
-            }
-        });
-        i = end;
-    }
-    String::from_utf8(out).expect("only ASCII bytes were replaced")
-}
-
-/// How a `.h` file is read, with the trees the decision parsed.
-enum Header {
-    C(Tree),
-    Cpp(Tree, Option<Tree>, conditions::Bindings),
-    /// Not decided yet, with the C parse.
-    Open(Tree),
-}
-
 impl Grammar {
     pub fn navigable(self) -> bool {
         use Grammar::*;
@@ -314,68 +309,25 @@ impl Grammar {
         self.extract(source, &tree, deadline)
     }
 
-    /// Reads a `.h` file as C or as C++, as [`Grammar::header`] decides.
-    pub fn header_symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit> {
-        match Self::read_header(source, deadline, false)? {
-            Header::C(tree) | Header::Open(tree) => Grammar::C.extract(source, &tree, deadline),
-            Header::Cpp(tree, recovered, bindings) => {
-                Grammar::Cpp.extract_tree(source, &tree, recovered, bindings, deadline)
-            }
-        }
-    }
-
-    /// The grammar a `.h` file is read with, C or C++, its parse in that
-    /// grammar, and whether that is decided. Navigation and highlighting both
-    /// use this decision. With `quick`, a header that needs the slow part of
-    /// the decision comes back as C and undecided.
-    pub fn header(
-        source: &str,
-        deadline: Instant,
-        quick: bool,
-    ) -> Result<(Grammar, Tree, bool), Limit> {
-        Ok(match Self::read_header(source, deadline, quick)? {
-            Header::C(tree) => (Grammar::C, tree, true),
-            Header::Cpp(tree, ..) => (Grammar::Cpp, tree, true),
-            Header::Open(tree) => (Grammar::C, tree, false),
-        })
-    }
-
     /// Try likely C++ declarations first to avoid parsing large templates
     /// as broken C. For ordinary array-heavy headers, prefer a clean C parse.
     /// Text alone never selects C++: confirm syntax after capture recovery.
-    fn read_header(source: &str, deadline: Instant, quick: bool) -> Result<Header, Limit> {
-        let marked = source.contains("template")
+    pub fn header_symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit> {
+        let c = if source.contains("template")
             || source.contains("namespace")
-            || source.contains("decltype");
-        // Quickly, parse C first: it is painted whenever the answer is open,
-        // and a C++ parse is only worth trying for C with errors and C++
-        // syntax in the text. An early C tree gives the same answer as a late one.
-        let c = if marked && !quick {
+            || source.contains("decltype")
+        {
             None
         } else {
             let tree = Grammar::C.parse(source, deadline)?;
-            let errors = tree.root_node().has_error();
-            let pointers = source.contains(['=', '*', '&']);
-            if !marked && !errors && !pointers {
-                return Ok(Header::C(tree));
-            }
-            if quick && !(errors && cpp_syntax(source)) {
-                return Ok(Header::Open(tree));
-            }
-            if !(marked || errors || pointers && conditions::possible(&tree, deadline)?) {
-                return Ok(Header::C(tree));
+            if !(tree.root_node().has_error()
+                || source.contains(['=', '*', '&']) && conditions::possible(&tree, deadline)?)
+            {
+                return Grammar::C.extract(source, &tree, deadline);
             }
             Some(tree)
         };
         let cpp = Grammar::Cpp.parse(source, deadline)?;
-        // Recovery and the token walk below are the slow part, and they
-        // mostly end at C.
-        if quick
-            && cpp.root_node().has_error()
-            && let Some(c) = c
-        {
-            return Ok(Header::Open(c));
-        }
         let (recovered, bindings) = conditions::recover(source, &cpp, deadline)?;
         let tree = recovered.as_ref().unwrap_or(&cpp);
         // Prefer a clean alternative to C error recovery, even for a
@@ -386,7 +338,7 @@ impl Grammar {
             || !bindings.uncertain.is_empty()
             || c.as_ref().is_some_and(|t| t.root_node().has_error()) && clean_cpp
         {
-            return Ok(Header::Cpp(cpp, recovered, bindings));
+            return Grammar::Cpp.extract_tree(source, &cpp, recovered, bindings, deadline);
         }
 
         // When macros or other errors break both parses, check the syntax
@@ -418,19 +370,17 @@ impl Grammar {
             }
         })?;
         if cpp_only {
-            return Ok(Header::Cpp(cpp, recovered, bindings));
+            return Grammar::Cpp.extract_tree(source, &cpp, recovered, bindings, deadline);
         }
         let c = match c {
             Some(c) => c,
             None => Grammar::C.parse(source, deadline)?,
         };
-        Ok(
-            if c.root_node().has_error() && (clean_cpp || namespace_use) {
-                Header::Cpp(cpp, recovered, bindings)
-            } else {
-                Header::C(c)
-            },
-        )
+        if c.root_node().has_error() && (clean_cpp || namespace_use) {
+            Grammar::Cpp.extract_tree(source, &cpp, recovered, bindings, deadline)
+        } else {
+            Grammar::C.extract(source, &c, deadline)
+        }
     }
 
     /// The tree must be the parse of this exact source and grammar.
@@ -477,8 +427,13 @@ impl Grammar {
             cpp: Default::default(),
             imports: vec![],
             js_exports: vec![],
+            js_ambient: vec![],
             js_exports_cut: false,
+            commonjs: HashMap::new(),
+            member_writes: Vec::new(),
+            unsafe_loader: false,
             parse_error: tree.root_node().has_error(),
+            misread: false,
             uncertain_bindings: tree.root_node().has_error(),
             rust_uses: Vec::new(),
             rust_unread: Vec::new(),
@@ -494,16 +449,27 @@ impl Grammar {
             js_derived: HashSet::new(),
             java_derived: vec![],
             java_cases: vec![],
+            java_excluded: vec![],
             js_dynamic_methods: HashSet::new(),
             js_writes: HashSet::new(),
             class_deletions: HashMap::new(),
             declared_imports: Vec::new(),
+            python_stars: Vec::new(),
+            python_all: None,
+            python_deleted: Vec::new(),
             python_defaults: Vec::new(),
         };
         if !self.navigable() {
             return Ok(out);
         }
+        if self == Grammar::Cpp {
+            out.cpp.branches = cpp_branches(source);
+        }
         let js_receivers = out.read_imports(source, tree, deadline)?;
+        if self == Grammar::Python {
+            out.python_all = python::read_all(tree.root_node(), source);
+            out.python_deleted = python::module_deletions(tree.root_node(), source);
+        }
         if self == Grammar::Rust && out.uncertain_bindings {
             // A parse error or truncated import list can hide any binding.
             // Actual globs below have a known scope at each include! site.
@@ -527,7 +493,7 @@ impl Grammar {
         let mut stack = Vec::new();
         let js = resolve::family(self) == Grammar::Typescript;
         let mut write_keys = HashSet::new();
-        let mut call_writes = HashMap::new();
+        let mut call_writes: CallWrites<'_> = HashMap::new();
         let mut aliases = JavascriptAliases::new();
         let mut writes = Vec::new();
         let mut pool = HashMap::new();
@@ -535,15 +501,20 @@ impl Grammar {
         let mut shadows = Vec::new();
         let mut declared = Vec::new();
         let mut namespaces = Namespaces::default();
+        let mut external = false;
         let mut loop_writes = Vec::new();
         let mut oversized_rust_names = Vec::new();
         let mut rust_modules = rust::Modules::default();
         let mut count = 0;
         let mut last = 0;
         let mut column = 1;
+        let mut directive_end = 0;
+        let mut misread_end = 0;
         loop {
             let node = cursor.node();
             let kind = node.kind();
+            external |= matches!(kind, "import_statement" | "export_statement") && stack.len() == 1
+                || kind == "meta_property" && source[node.byte_range()].starts_with("import");
             count += 1;
             if count % 512 == 0 && Instant::now() >= deadline {
                 return Err(Limit::Timeout);
@@ -619,8 +590,7 @@ impl Grammar {
                     }
                 }
             }
-            if self == Grammar::Python && kind == "wildcard_import"
-                || self == Grammar::Rust && kind == "use_wildcard"
+            if self == Grammar::Rust && kind == "use_wildcard"
                 || self == Grammar::Go && kind == "dot"
             {
                 out.uncertain_bindings = true;
@@ -631,7 +601,45 @@ impl Grammar {
                 binding_scopes.insert(name, range(node));
             }
             if let Some(owner) = container(self, node, source) {
+                if let Some(name) = imports::unquote(owner) {
+                    let implicit = node
+                        .child_by_field_name("body")
+                        .is_some_and(implicit_exports);
+                    namespaces
+                        .modules
+                        .insert(node.start_byte(), (intern(&mut pool, name), implicit));
+                }
                 out.containers.push((range(node), intern(&mut pool, owner)));
+                for (name, body) in namespace_parts(node) {
+                    out.containers
+                        .push((body, intern(&mut pool, &source[name.byte_range()])));
+                }
+            }
+            if self == Grammar::Cpp
+                && matches!(
+                    kind,
+                    "declaration" | "labeled_statement" | "expression_statement"
+                )
+                && cpp_directive(node, source)
+            {
+                directive_end = node.end_byte();
+            }
+            // Type arguments stay on their type's line. Without a semicolon
+            // before it, the grammar reads the next signature's parameters as
+            // arguments of the type that ends the line above.
+            if kind == "type_arguments"
+                && resolve::family(self) == Grammar::Typescript
+                && stack
+                    .last()
+                    .is_some_and(|p| p.node.kind() == "generic_type")
+                && node
+                    .prev_sibling()
+                    .is_some_and(|name| name.end_position().row < node.start_position().row)
+            {
+                misread_end = misread_end.max(node.end_byte());
+            }
+            if self == Grammar::Cpp && node.has_error() {
+                cpp_misread(&mut out.cpp, node, source, &mut pool);
             }
             if self == Grammar::Java
                 && let Some(supertypes) = java_supertypes(node, source)
@@ -640,7 +648,43 @@ impl Grammar {
                     .into_iter()
                     .map(|t| intern(&mut pool, t))
                     .collect();
-                out.java_derived.push((range(node), supertypes));
+                let body =
+                    (node.named_children(&mut node.walk())).find(|c| c.kind().ends_with("body"));
+                let body = body.map_or(node.end_byte(), |b| b.start_byte()) as u32;
+                out.java_derived.push((range(node), body, supertypes));
+            }
+            // Member-type precedence models only simple names in the bodies
+            // of ordinary top-level or member classes, interfaces and enums.
+            // Exclude a whole unsupported scope, including its header and any
+            // declarations that would otherwise look like outer members.
+            if self == Grammar::Java
+                && match kind {
+                    "record_declaration"
+                    | "annotation_type_declaration"
+                    | "permits"
+                    | "scoped_type_identifier" => true,
+                    "class_declaration" | "enum_declaration" | "interface_declaration" => {
+                        !matches!(
+                            node.parent().map(|p| p.kind()),
+                            Some(
+                                "program"
+                                    | "class_body"
+                                    | "interface_body"
+                                    | "enum_body_declarations"
+                            )
+                        )
+                    }
+                    "class_body" => matches!(
+                        node.parent().map(|p| p.kind()),
+                        Some("object_creation_expression" | "enum_constant")
+                    ),
+                    "object_creation_expression" => {
+                        node.child(0).is_some_and(|c| c.kind() != "new")
+                    }
+                    _ => false,
+                }
+            {
+                out.java_excluded.push(range(node));
             }
             if self == Grammar::Java && node.kind() == "switch_label" {
                 let mut cursor = node.walk();
@@ -687,6 +731,47 @@ impl Grammar {
                 c_cpp,
             };
             if js {
+                // The Node wrapper exposes its loader as arguments[1].
+                // Escaped identifiers can also spell any wrapper binding.
+                if is_name(kind)
+                    && (source[node.byte_range()].contains('\\')
+                        || &source[node.byte_range()] == "arguments"
+                            && !stack.iter().any(|e| {
+                                function(e.node.kind()) && e.node.kind() != "arrow_function"
+                            }))
+                {
+                    out.unsafe_loader = true;
+                }
+                if matches!(kind, "member_expression" | "subscript_expression")
+                    && (matches!(site.javascript_write(), Some(JavascriptWrite::Binding))
+                        || stack.last().is_some_and(|p| {
+                            p.node.kind() == "unary_expression"
+                                && p.node
+                                    .child_by_field_name("operator")
+                                    .is_some_and(|op| op.kind() == "delete")
+                        }))
+                    && let Some(key) = node.child_by_field_name("property").or_else(|| {
+                        node.child_by_field_name("index")
+                            .map(javascript_ungroup)
+                            .filter(|k| matches!(k.kind(), "string" | "template_string"))
+                    })
+                {
+                    let text = source[key.byte_range()].trim_matches(['\'', '"', '`']);
+                    out.member_writes
+                        .push((javascript_identifier(text).into(), key.start_byte() as u32));
+                }
+                if let Some((_, pending)) = call_writes.get(&node.id()) {
+                    for write in pending {
+                        if let JavascriptWrite::Members { keys, .. } = write {
+                            for key in keys.iter().flatten() {
+                                out.member_writes.push((
+                                    intern(&mut pool, &source[key.byte_range()]),
+                                    key.start_byte() as u32,
+                                ));
+                            }
+                        }
+                    }
+                }
                 if kind == "class_heritage"
                     && let Some(class) = stack.last()
                     && let Some(name) = class.node.child_by_field_name("name")
@@ -819,6 +904,13 @@ impl Grammar {
                     {
                         out.js_this.insert(n.byte, receiver);
                     }
+                    if node.start_byte() < directive_end {
+                        out.cpp.directive_bytes.insert(n.byte);
+                        out.cpp.directives.insert(n.name.clone());
+                    }
+                    if node.start_byte() < misread_end {
+                        n.kind = OccurrenceKind::Unbound;
+                    }
                     if let Some(mut def) = site.binding(
                         &n,
                         &mut pool,
@@ -827,8 +919,9 @@ impl Grammar {
                         binding_scopes.remove(&n.byte),
                         &mut namespaces,
                     ) {
-                        if def.js_member && site.field == "key" {
-                            // The literal declares the property at this position.
+                        if def.js_member && site.field == "key" || js && def.kind == Kind::Module {
+                            // The literal declares the property at this position,
+                            // and `namespace a.b` declares `b`.
                             n.receiver = None;
                         }
                         if conditions.uncertain.contains(&n.byte) {
@@ -850,6 +943,8 @@ impl Grammar {
                         }
                         defs.push(def);
                         n.kind = OccurrenceKind::Definition;
+                    } else if js && kind == "shorthand_property_identifier_pattern" {
+                        n.kind = OccurrenceKind::Unbound;
                     } else if self == Grammar::CSharp
                         && n.receiver.is_none()
                         && n.role != Role::Type
@@ -871,6 +966,30 @@ impl Grammar {
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
                     out.bind_declared(declared);
+                    // A quoted module in an external module is an augmentation.
+                    if external {
+                        out.js_ambient.clear();
+                    }
+                    // An unplaced package supplies no known namespace. Keep the
+                    // ordinary type lookup for the name after the dot.
+                    if matches!(self, Grammar::Typescript | Grammar::Tsx) {
+                        let packages: HashSet<_> = out
+                            .imports
+                            .iter()
+                            .filter(|i| !i.module.starts_with('.'))
+                            .map(|i| i.alias.as_str())
+                            .collect();
+                        for n in &mut out.names {
+                            if (n.role == Role::Type || n.kind == OccurrenceKind::TypeQualifier)
+                                && let Some(root) =
+                                    n.receiver.as_deref().and_then(|r| r.split('.').next())
+                                && packages.contains(root)
+                            {
+                                n.receiver = None;
+                                n.kind = OccurrenceKind::Unbound;
+                            }
+                        }
+                    }
                     // A bound helper in a variable names its target before the call.
                     for (target, pending) in call_writes.into_values() {
                         let byte = target.start_byte() as u32;
@@ -904,6 +1023,10 @@ impl Grammar {
                     }
                     namespaces.suppress(&mut out.names, deadline)?;
                     suppress_shadowed_references(&mut out.names, shadows);
+                    const REPLACED: char = char::REPLACEMENT_CHARACTER;
+                    out.misread = source.contains(REPLACED)
+                        && (code_beyond_ascii(source, tree)
+                            || out.paths().any(|path| path.contains(REPLACED)));
                     return Ok(out);
                 }
                 stack.pop();
@@ -922,11 +1045,18 @@ fn intern<'s>(pool: &mut Pool<'s>, s: &'s str) -> Name {
 // time so A.B and A { export namespace B ... } share the same identity.
 #[derive(Default)]
 struct Namespaces {
+    modules: HashMap<usize, (Name, bool)>,
     ids: HashMap<(usize, usize, Name), usize>,
     owner: HashMap<usize, usize>,
     implicit: HashSet<usize>,
     bodies: Vec<(std::ops::Range<u32>, usize)>,
     exports: HashMap<usize, HashSet<Name>>,
+}
+
+fn implicit_exports(body: Node<'_>) -> bool {
+    !body.named_children(&mut body.walk()).any(|child| {
+        child.kind() == "export_statement" && child.child_by_field_name("declaration").is_none()
+    })
 }
 
 impl Namespaces {
@@ -965,10 +1095,7 @@ impl Namespaces {
         // modifier on a declaration leaves that default in place.
         if first
             && outer.iter().any(|e| e.node.kind() == "ambient_declaration")
-            && !body.named_children(&mut body.walk()).any(|child| {
-                child.kind() == "export_statement"
-                    && child.child_by_field_name("declaration").is_none()
-            })
+            && implicit_exports(body)
         {
             self.implicit.insert(body.start_byte());
         }
@@ -1156,6 +1283,32 @@ fn javascript_ungroup(mut node: Node<'_>) -> Node<'_> {
         node = inner;
     }
     node
+}
+
+// Compare a write with the exported key even when the writer escaped it.
+fn javascript_identifier(text: &str) -> String {
+    let mut value = String::new();
+    let mut rest = text;
+    while let Some((prefix, escape)) = rest.split_once('\\') {
+        let Some((hex, suffix)) = (if let Some(escaped) = escape.strip_prefix('u') {
+            escaped
+                .strip_prefix('{')
+                .and_then(|s| s.split_once('}'))
+                .or_else(|| escaped.split_at_checked(4))
+        } else {
+            escape.strip_prefix('x').and_then(|s| s.split_at_checked(2))
+        }) else {
+            break;
+        };
+        let Some(c) = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32) else {
+            break;
+        };
+        value.push_str(prefix);
+        value.push(c);
+        rest = suffix;
+    }
+    value.push_str(rest);
+    value
 }
 
 fn javascript_property<'t>(node: Node<'t>, source: &str) -> Option<Node<'t>> {
@@ -1754,6 +1907,10 @@ fn javascript_write_targets<'t>(
                     && let Some(object) = node.child_by_field_name("object")
                 {
                     pending.push((object, true));
+                } else {
+                    // No binding to blame, but `module.exports` or `a.b` can
+                    // be an exported object, so its keys count as written.
+                    targets.push((node, false));
                 }
             }
             _ => {
@@ -2057,6 +2214,8 @@ impl Symbols {
                 _ => {}
             }
         }
+        self.unsafe_loader |=
+            shadowed_loader || definitions("require").any(|d| !d.local && !d.js_member);
         self.imports.retain(|i| {
             if !i.commonjs {
                 return true;
@@ -2110,6 +2269,17 @@ fn written_label(name: Node<'_>) -> bool {
             .and_then(|s| s.prev_sibling())
             .is_some_and(cut_short)
 }
+/// The grammar can wrap the keyword in an ERROR or a declarator.
+/// Read the first token after export and attributes in the parsed statement.
+fn cpp_directive(mut node: Node<'_>, src: &str) -> bool {
+    while let Some(first) = node.children(&mut node.walk()).find(|c| {
+        !matches!(c.kind(), "comment" | "attribute_declaration") && &src[c.byte_range()] != "export"
+    }) {
+        node = first;
+    }
+    matches!(&src[node.byte_range()], "module" | "import")
+}
+
 fn is_name(k: &str) -> bool {
     matches!(
         k,
@@ -2158,6 +2328,7 @@ fn ty(k: &str) -> bool {
     matches!(
         k,
         "class_declaration"
+            | "abstract_class_declaration"
             | "class_definition"
             | "class_specifier"
             | "struct_specifier"
@@ -2288,7 +2459,7 @@ fn simple(s: &str) -> &str {
 /// type an anonymous class extends. None for any other node.
 fn java_supertypes<'s>(node: Node<'_>, src: &'s str) -> Option<Vec<&'s str>> {
     let k = node.kind();
-    let types = if k == "object_creation_expression" {
+    let types = if matches!(k, "object_creation_expression" | "enum_constant") {
         node.named_children(&mut node.walk())
             .find(|c| c.kind() == "class_body")?;
         node.child_by_field_name("type").into_iter().collect()
@@ -2308,9 +2479,6 @@ fn java_supertypes<'s>(node: Node<'_>, src: &'s str) -> Option<Vec<&'s str>> {
                     types.push(t);
                 }
             }
-        }
-        if types.is_empty() {
-            return None;
         }
         types
     } else {
@@ -2333,10 +2501,103 @@ fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
     if k == "impl_item" {
         return field_text(node, "type", src).map(simple);
     }
+    // A TypeScript namespace or ambient module owns its members.
+    if matches!(k, "internal_module" | "module") && resolve::family(g) == Grammar::Typescript {
+        return field_text(node, "name", src);
+    }
     if g == Grammar::Go && k == "method_declaration" {
         return field_text(node, "receiver", src).map(simple);
     }
     None
+}
+/// `namespace a.b { … }` is `b` inside `a`: its names, each with the bytes it
+/// contains. All end together, and `ts_members` tells them apart by where
+/// they start. Empty for a single name.
+fn namespace_parts(node: Node<'_>) -> Vec<(Node<'_>, std::ops::Range<u32>)> {
+    let mut names = Vec::new();
+    let mut path = node
+        .child_by_field_name("name")
+        .filter(|_| matches!(node.kind(), "internal_module" | "module"));
+    while let Some(p) = path.filter(|p| dotted(p.kind())) {
+        names.extend(p.named_child(p.named_child_count().saturating_sub(1) as u32));
+        path = p.named_child(0);
+    }
+    if names.is_empty() {
+        return Vec::new();
+    }
+    names.extend(path);
+    let whole = range(node);
+    let parts = names.into_iter().rev();
+    parts
+        .map(|name| (name, range(name).start..whole.end))
+        .collect()
+}
+fn dotted(k: &str) -> bool {
+    matches!(k, "nested_identifier" | "member_expression")
+}
+/// The names in each item of a namespace body that the parser misread,
+/// where a dropped declaration can be: outside function bodies that close.
+fn cpp_misread<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut Pool<'s>) {
+    let (Some(body), Some(namespace)) = (
+        node.child_by_field_name("body")
+            .filter(|_| node.kind() == "namespace_definition"),
+        field_text(node, "name", src),
+    ) else {
+        return;
+    };
+    let namespace = intern(pool, namespace);
+    let mut items = body.walk();
+    for item in body.children(&mut items) {
+        if !item.has_error() || item.kind() == "namespace_definition" {
+            continue;
+        }
+        let mut walk = item.walk();
+        loop {
+            let n = walk.node();
+            if is_name(n.kind()) && n.byte_range().len() <= 512 {
+                (cpp.misread).insert((namespace.clone(), intern(pool, &src[n.byte_range()])));
+            }
+            let closed = n.kind() == "compound_statement"
+                && (n.child(n.child_count().saturating_sub(1) as u32))
+                    .is_some_and(|c| c.kind() == "}" && !c.is_missing());
+            if !closed && walk.goto_first_child() {
+                continue;
+            }
+            while !walk.goto_next_sibling() {
+                if !walk.goto_parent() {
+                    break;
+                }
+            }
+            if walk.node() == item {
+                break;
+            }
+        }
+    }
+}
+/// Each branch of each `#if`, `#ifdef` or `#ifndef`, numbered within its
+/// conditional, read from the directive lines alone.
+fn cpp_branches(src: &str) -> Vec<(std::ops::Range<u32>, u32, u32)> {
+    let (mut out, mut open, mut conditionals, mut at) = (vec![], vec![], 0, 0);
+    for line in src.split_inclusive('\n') {
+        let directive = line.trim_start().strip_prefix('#').map(str::trim_start);
+        let word = directive.and_then(|d| d.split(|c: char| !c.is_ascii_alphabetic()).next());
+        match word {
+            Some("if" | "ifdef" | "ifndef") => {
+                open.push((at, conditionals, 0));
+                conditionals += 1;
+            }
+            Some("elif" | "elifdef" | "elifndef" | "else") => {
+                if let Some((start, c, b)) = open.last_mut() {
+                    out.push((*start..at, *c, *b));
+                    (*start, *b) = (at, *b + 1);
+                }
+            }
+            Some("endif") => out.extend(open.pop().map(|(start, c, b)| (start..at, c, b))),
+            _ => {}
+        }
+        at += line.len() as u32;
+    }
+    out
 }
 fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut Pool<'s>) {
     let namespace = node.kind() == "namespace_definition";
@@ -2370,7 +2631,15 @@ fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut 
             .or_insert(Some((range(node), namespace)));
     }
     match node.kind() {
-        "friend_declaration" => cpp.friends.push(range(node)),
+        "friend_declaration" => {
+            cpp.friends.push(range(node));
+            // `friend class S;` looks only in the namespace around it.
+            let mut cursor = node.walk();
+            let named = node.named_children(&mut cursor).last();
+            if let Some(name) = named.filter(|n| n.kind() == "type_identifier") {
+                cpp.forward.insert(name.start_byte() as u32, true);
+            }
+        }
         "call_expression" => {
             let function = node.child_by_field_name("function");
             let name = function.and_then(|f| match f.kind() {
@@ -2384,8 +2653,66 @@ fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut 
                 cpp.calls.insert(name.start_byte() as u32);
             }
         }
+        "using_declaration" => {
+            let mut cursor = node.walk();
+            let directive = node.children(&mut cursor).any(|c| c.kind() == "namespace");
+            let mut named = node.named_children(&mut cursor).last();
+            while !directive && let Some(q) = named.filter(|q| q.kind() == "qualified_identifier") {
+                named = q.child_by_field_name("name");
+            }
+            if let Some(named) = named {
+                let end = node.parent().map_or(u32::MAX, |p| p.end_byte() as u32);
+                let name = intern(pool, &src[named.byte_range()]);
+                cpp.usings
+                    .push((node.start_byte() as u32..end, name, directive));
+            }
+        }
+        "class_specifier" | "struct_specifier" | "union_specifier" | "enum_specifier"
+            if node.child_by_field_name("body").is_none()
+                && node.next_sibling().is_some_and(|s| s.kind() == ";") =>
+        {
+            let mut parent = node.parent();
+            while let Some(p) = parent.filter(|p| p.kind() == "template_declaration") {
+                parent = p.parent();
+            }
+            let namespace =
+                parent.is_some_and(|p| matches!(p.kind(), "translation_unit" | "declaration_list"));
+            if let Some(name) = node.child_by_field_name("name") {
+                cpp.forward.insert(name.start_byte() as u32, namespace);
+            }
+        }
+        // Only the outermost of `a::b::f` is recorded, for its last name.
+        "qualified_identifier"
+            if !node.parent().is_some_and(|p| {
+                p.kind() == "qualified_identifier" && p.child_by_field_name("name") == Some(node)
+            }) =>
+        {
+            let mut nested = node.child_by_field_name("scope").is_none();
+            let mut name = node.child_by_field_name("name");
+            while let Some(q) = name.filter(|q| q.kind() == "qualified_identifier") {
+                // `b` in `a::b::f` is qualified by `a`, and `c` in `a::b::c::f`
+                // by more than one name.
+                if let Some(inner) = q.child_by_field_name("scope") {
+                    let at = inner.start_byte() as u32;
+                    if let Some(a) = node.child_by_field_name("scope").filter(|_| !nested) {
+                        cpp.inner.insert(at, intern(pool, &src[a.byte_range()]));
+                    } else {
+                        cpp.nested.insert(at);
+                    }
+                }
+                nested = true;
+                name = q.child_by_field_name("name");
+            }
+            if let Some(t) = name.filter(|t| t.kind() == "template_function") {
+                name = t.child_by_field_name("name");
+            }
+            if nested && let Some(name) = name {
+                cpp.nested.insert(name.start_byte() as u32);
+            }
+        }
         // The qualifiers of an out-of-line definition such as
-        // `int detail::Reader::run()` apply inside its body.
+        // `int detail::Reader::run()` apply from the name to the end of its
+        // body, parameters included.
         "function_definition" => {
             let Some(body) = node.child_by_field_name("body") else {
                 return;
@@ -2399,9 +2726,11 @@ fn cpp_scopes<'s>(cpp: &mut CppScopes, node: Node<'_>, src: &'s str, pool: &mut 
                         .filter(|_| d.kind() == "reference_declarator")
                 });
             }
+            let from = declarator.map_or(body.start_byte(), |d| d.start_byte()) as u32;
             while let Some(q) = declarator {
                 if let Some(scope) = field_text(q, "scope", src) {
-                    cpp.bodies.push((range(body), intern(pool, simple(scope))));
+                    let scope = intern(pool, simple(scope));
+                    cpp.bodies.push((from..body.end_byte() as u32, scope));
                 }
                 declarator = q
                     .child_by_field_name("name")
@@ -2469,6 +2798,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 "method_definition"
                 | "field_definition"
                 | "public_field_definition"
+                | "abstract_method_signature"
                 | "class_static_block" => {
                     if self
                         .ancestors
@@ -2484,10 +2814,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                         return None;
                     }
                     let class = match class.node.kind() {
-                        "class_declaration" => {
+                        "class_declaration" | "abstract_class_declaration" => {
                             Some(class.node.child_by_field_name("name")?.start_byte() as u32)
                         }
-                        "class" | "abstract_class_declaration" => None,
+                        "class" => None,
                         _ => return None,
                     };
                     return Some(JsThis {
@@ -2689,7 +3019,12 @@ impl<'t, 's> Site<'_, 't, 's> {
                 )
                 | (Python, "delete_statement" | "global_statement" | "nonlocal_statement", _) => {
                     symbols.uncertain_names.insert(n.name.clone());
-                    n.kind = OccurrenceKind::Other;
+                    let alias = edge.node.kind() == "import_alias" && i + 2 == self.ancestors.len();
+                    n.kind = if alias {
+                        OccurrenceKind::Alias
+                    } else {
+                        OccurrenceKind::Other
+                    };
                     break;
                 }
                 // A capitalized pattern can be a constant or a new binding.
@@ -2782,7 +3117,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                         self.ancestors[..i]
                             .iter()
                             .rev()
-                            .find(|e| matches!(e.node.kind(), "statement_block" | "program"))
+                            // The root of a misread file is an error node.
+                            .find(|e| {
+                                e.node.kind() == "statement_block" || e.node.parent().is_none()
+                            })
                             .map(|e| range(e.node))
                     } else {
                         body.map(range)
@@ -2830,6 +3168,32 @@ impl<'t, 's> Site<'_, 't, 's> {
                     if self.field == "attribute" && matches!(&*n.name, "mean" | "median") =>
                 {
                     symbols.uncertain_names.insert(n.name.clone());
+                    break;
+                }
+                (Typescript, "index_signature", "name") => {
+                    n.kind = OccurrenceKind::Unbound;
+                    break;
+                }
+                (Typescript, "nested_type_identifier", "module") => {
+                    // The start of a longer path is an ordinary member, which
+                    // an unplaced package answers as one outside.
+                    let start = self.field == "property"
+                        && (self.ancestors.last())
+                            .is_some_and(|p| p.node.kind() == "member_expression");
+                    // `i < a.length >> 1` is read as `i<a.length>` and `> 1`,
+                    // and `let as = a.length` as a cast with an error.
+                    let value = match &self.ancestors[..i] {
+                        [.., b, call, _] if call.node.kind() == "instantiation_expression" => {
+                            b.node.kind() == "binary_expression"
+                        }
+                        [.., cast] => cast.node.kind() == "as_expression" && cast.node.has_error(),
+                        [] => false,
+                    };
+                    n.kind = if start || value {
+                        OccurrenceKind::Other
+                    } else {
+                        OccurrenceKind::TypeQualifier
+                    };
                     break;
                 }
                 (Python, "import_statement" | "import_from_statement" | "case_pattern", _)
@@ -3040,6 +3404,9 @@ impl<'t, 's> Site<'_, 't, 's> {
             ("scoped_call_expression" | "scoped_property_access_expression", "name")
             | ("qualified_identifier", "name") => Some("scope"),
             ("qualified_type", "name") => Some("package"),
+            // `ns.Type` and `Color.Red` in a TypeScript type.
+            ("nested_type_identifier", "name") => Some("module"),
+            ("nested_identifier", "property") => Some("object"),
             ("selector_expression", "field") => Some("operand"),
             ("field_expression", "field") => Some(if self.grammar == Grammar::Rust {
                 "value"
