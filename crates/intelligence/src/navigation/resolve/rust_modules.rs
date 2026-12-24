@@ -247,16 +247,16 @@ impl Index {
         name: &str,
         from: &File,
     ) -> Export<'a> {
-        self.rust_supply(module, name, [from, from], HOPS, &mut { VISITS })
+        self.rust_supply(module, name, from, HOPS, &mut { VISITS })
     }
 
-    /// An item behind a re-export has to be visible both where the lookup
-    /// started and to the module that re-exports it: `from`, in that order.
+    /// `from` stays the file where the lookup started: an item behind a
+    /// re-export is only as visible as it is from there.
     fn rust_supply<'a>(
         &'a self,
         m: &'a File,
         name: &str,
-        from: [&File; 2],
+        from: &File,
         hops: u8,
         visits: &mut u16,
     ) -> Export<'a> {
@@ -265,10 +265,7 @@ impl Index {
             return Export::UNKNOWN;
         }
         *visits -= 1;
-        let mut reach = self.rust_reach(from[0], m);
-        if !std::ptr::eq(from[0], from[1]) {
-            reach = reach.max(self.rust_reach(from[1], m));
-        }
+        let reach = self.rust_reach(from, m);
         let top = |j: &&Import| j.reach >= reach && !j.local && Self::rust_outside(m, j.byte);
         let mut own = Export {
             hits: Vec::new(),
@@ -302,7 +299,7 @@ impl Index {
                     open: 0,
                 },
                 _ => (self.rust_module(m, &j.module)).map_or(Export::UNKNOWN, |t| {
-                    self.rust_supply(t, &j.name, [from[0], m], hops - 1, visits)
+                    self.rust_supply(t, &j.name, from, hops - 1, visits)
                 }),
             };
             own.absent &= found.absent;
@@ -320,7 +317,7 @@ impl Index {
         let globs = s.imports.iter().filter(top).filter(|j| j.alias == "*");
         let globs = globs.map(|j| {
             (self.rust_module(m, &j.module)).map_or(Export::UNKNOWN, |t| {
-                self.rust_supply(t, name, [from[0], m], hops - 1, visits)
+                self.rust_supply(t, name, from, hops - 1, visits)
             })
         });
         own.globs(globs.collect::<Vec<_>>())
@@ -346,7 +343,7 @@ impl Index {
             }
             globs.push(
                 (self.rust_module(f, &j.module)).map_or(Export::UNKNOWN, |t| {
-                    self.rust_supply(t, name, [f, f], HOPS, &mut visits)
+                    self.rust_supply(t, name, f, HOPS, &mut visits)
                 }),
             );
         }

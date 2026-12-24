@@ -1477,8 +1477,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             js_member,
             type_parameter: generic.is_some()
                 || template_value
-                || matches!(k, "type_parameter" | "ERROR") && kind == Type
-                || g == Grammar::Rust && k == "const_parameter",
+                || matches!(k, "type_parameter" | "ERROR") && kind == Type,
             class_global: None,
             c_key: if g != Grammar::C {
                 0
