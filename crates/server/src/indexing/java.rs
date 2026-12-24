@@ -19,8 +19,8 @@ pub(super) const NO_COMPILER: Cause = Cause {
 };
 const DEPENDENCIES: Cause = Cause {
     text: "could not resolve",
-    missing: "the project's dependencies, plugins or build tool, which could not be fetched",
-    supply: "Check network access and any repository credentials with the project's own build. If the name is one of the project's own modules, run mvn install once. Then build again.",
+    missing: "something the build needs: one of the project's own modules that is not installed, or a library, plugin or build tool that could not be fetched",
+    supply: "If the name is one of the project's own modules, mvn install supplies it, but writes target/ directories into the checkout and the modules into ~/.m2. Otherwise check network access and any repository credentials. Then build again.",
 };
 const SOURCE_LEVEL: Cause = Cause {
     text: "error: release version",
@@ -333,7 +333,7 @@ pub(crate) fn incomplete(saved: &Snapshot, project: &str, indexed: &[String]) ->
     let sources = found.iter().find(|p| p.recipe.language == "java")?.sources;
     let held = |p: &&String| p.ends_with(".java") && saved.files().contains_key(*p);
     let held = indexed.iter().filter(held).count();
-    (held * 10 < sources * 9).then(|| format!("scip-java saw {held} of the project's {sources} Java files. Names in the others are not in the index. Likely reasons are compiler settings of one execution, such as <fork>false</fork>, a profile or module that is not built, or compiled classes in the saved tree."))
+    (held * 10 < sources * 9).then(|| format!("scip-java saw {held} of the project's {sources} Java files. The others can belong to projects inside this one, which are indexed separately. If not, names in them are not in any index, and likely reasons are compiler settings of one execution, such as <fork>false</fork>, a profile or module that is not built, or compiled classes in the saved tree."))
 }
 
 /// Beside the script that scip-java writes as the compiler.

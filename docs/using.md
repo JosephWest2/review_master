@@ -516,7 +516,8 @@ Gradle caches and settings as that build would.
   another JDK in a usual location is used, 21 first. `rvw index list` shows the choice in
   `settings`.
 - Maven runs `test-compile` without the Enforcer, Checkstyle, Spotless and RAT checks. A module that needs another one's packaged file, such as a shaded
-  jar, finds it only after `mvn install`.
+  jar, finds it only after `mvn install`, which writes `target/` directories into the checkout and
+  the modules into `~/.m2`.
 - Generated sources are compiled and then skipped, since the saved tree does not hold them. Names
   they declare have no definition to open.
 - An index with fewer than nine in ten of the project's Java files has a warning with both numbers.

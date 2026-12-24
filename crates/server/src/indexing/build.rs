@@ -878,8 +878,21 @@ impl Builds {
         } else if success && recipe.language == "java" {
             Err(Outcome::Lacks(&java::NO_COMPILER, log.tail()))
         } else {
+            // A build can say in any words that it needs another JDK.
+            let jdk = if recipe.language == "java" {
+                let (version, home) = (
+                    &resolution.settings["java"],
+                    &resolution.settings["JAVA_HOME"],
+                );
+                let home = home.as_str().unwrap_or_default();
+                format!(
+                    " It ran with JDK {version} at {home}. If the project needs another, set JAVA_HOME to that one in the environment of the call that builds the index."
+                )
+            } else {
+                String::new()
+            };
             Err(Outcome::Failed(format!(
-                "{} stopped without an index. Its last output:\n{}",
+                "{} stopped without an index.{jdk} Its last output:\n{}",
                 recipe.indexer,
                 log.tail()
             )))

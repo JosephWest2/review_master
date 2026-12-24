@@ -2123,7 +2123,9 @@ async fn java_builds_a_private_copy_and_leaves_the_checkout_alone() -> anyhow::R
     assert_eq!(built["attached"]["skipped"], 1);
     let warnings = built["warnings"].to_string();
     assert!(
-        warnings.contains("saw 1 of the project's 2 Java"),
+        warnings.contains(
+            "saw 1 of the project's 2 Java files. The others can belong to projects inside this one"
+        ),
         "{warnings}"
     );
     assert_eq!(built["settings"]["build"], "mvnw");
@@ -2156,8 +2158,8 @@ async fn java_builds_a_private_copy_and_leaves_the_checkout_alone() -> anyhow::R
         ),
         (
             "echo '> Could not resolve all files for configuration'; exit 1",
-            "could not be fetched",
-            "Check network access",
+            "own modules that is not installed, or a library",
+            "writes target/ directories into the checkout",
         ),
         (
             "echo 'No SCIP shards found. This typically means'",
@@ -2208,6 +2210,11 @@ async fn java_builds_a_private_copy_and_leaves_the_checkout_alone() -> anyhow::R
         let error = failed["error"].as_str().unwrap();
         assert!(error.contains(shows), "{error}");
         assert!(!error.contains(".install-"), "{error}");
+        let jdk = format!(
+            "JDK 21 at {}. If the project needs another, set JAVA_HOME",
+            home.display()
+        );
+        assert_eq!(error.contains(&jdk), missing.is_empty(), "{error}");
     }
     // A Gradle daemon has a session of its own, and what started it is gone.
     script(&format!(
