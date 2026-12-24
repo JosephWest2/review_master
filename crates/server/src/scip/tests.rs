@@ -2380,7 +2380,7 @@ async fn stale_python_leaves_the_legacy_typescript_file_live() -> Result<()> {
     assert_eq!(list["builds"][1]["attached"]["tree"], f.snapshot.tree());
     assert_eq!(
         list["parser"],
-        json!([{"repo":scope,"language":"python","project":"."}])
+        json!([{"repo":scope,"language":"python","project":".","state":"stale"}])
     );
     fs::write(&pth, "original")?;
     nav.path = "b.py".into();
