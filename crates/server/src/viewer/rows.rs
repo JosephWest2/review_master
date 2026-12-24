@@ -194,8 +194,11 @@ impl Cache {
         let known = |base, path: &str| index?.grammar(base, path);
         if let Some(file) = self.files.get(&key) {
             // The index has the last word on a header painted before it was ready.
+            // Other files keep their language, which left-out rows can hide.
             let stale = |side: &Side, base, path| {
-                known(base, path).is_some_and(|grammar| side.language != Some(grammar))
+                known(base, path).is_some_and(|grammar| {
+                    cache_language(path, grammar).is_none() && side.language != Some(grammar)
+                })
             };
             let previous = file.previous.as_deref().unwrap_or(&file.path);
             if !stale(&file.base, true, previous) && !stale(&file.head, false, &file.path) {
@@ -735,6 +738,7 @@ mod tests {
         write("same.h", cpp);
         let moved = "namespace b { template<class T> T moved(); }\n// Moved.\n";
         write("moved.h", moved);
+        write("tool", "#!/usr/bin/env python3\n");
         let base = reader.capture("WORKTREE").unwrap();
         fs::remove_file(root.path().join("old.h")).unwrap();
         write("new.h", &format!("{cpp}int added;\n"));
@@ -745,6 +749,7 @@ mod tests {
         );
         let latin = b"namespace d { template<class T> class E {}; } // \xe9\n";
         fs::write(root.path().join("latin.h"), latin).unwrap();
+        write("tool", "binary\0");
         let head = reader.capture("WORKTREE").unwrap();
         let revision = Revision {
             payload: serde_json::json!({"head":head,"base":base}),
@@ -820,6 +825,13 @@ mod tests {
             assert_eq!(languages(path, None), after, "{path}");
         }
         assert_eq!(sides(&cache, None), cpp_sides);
+
+        // Without rows the script has no language here, though the index has
+        // one. That is no reason to prepare the file again.
+        assert_eq!(job.grammar(true, "tool"), Some(Grammar::Python));
+        assert_eq!(languages("tool", Some(&job)), [None, None]);
+        let tool = || cache.file(&reader, &revision, "tool", Some(&job)).unwrap();
+        assert!(Arc::ptr_eq(&tool(), &tool()));
     }
 
     #[test]
