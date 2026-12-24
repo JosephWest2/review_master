@@ -308,7 +308,15 @@ fn read(path: &str) -> Result<Vec<u8>> {
 
 fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
     let mut args = if let Some(path) = m.get_one::<String>("input") {
-        let data = read(path)?;
+        let data = read(path).map_err(|error| {
+            if path.trim_start().starts_with(['{', '[']) {
+                anyhow::anyhow!(
+                    "--input takes a file name, or - to read standard input, not the JSON itself"
+                )
+            } else {
+                error.context(format!("Cannot read --input {path}"))
+            }
+        })?;
         if op.requires_unique_fields() {
             RequestJson::unique(&data)?
         } else {
@@ -544,6 +552,7 @@ async fn run() -> Result<ExitCode> {
                 "at":matches.get_one::<String>("at"),"compare":matches.get_one::<String>("compare")
             }),
             None,
+            Some("1"),
         )
         .await?;
         let id = value["exploration_id"].as_str().context(

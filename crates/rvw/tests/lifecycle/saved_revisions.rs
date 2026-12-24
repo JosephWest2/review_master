@@ -1,4 +1,4 @@
-use super::*;
+use super::{next::same_but_for_calls, *};
 
 fn mcp(home: &Home) -> Agent<'_> {
     Agent {
@@ -11,7 +11,7 @@ fn mcp(home: &Home) -> Agent<'_> {
 // Exercise CLI flags and a live stdio session against the same store.
 fn inspect(agent: &mut Agent<'_>, id: &str, revision: Option<u32>) -> Value {
     let mut args = json!({"review_id":id});
-    let cli = if let Some(n) = revision {
+    let mut cli = if let Some(n) = revision {
         args["revision"] = json!(n);
         agent
             .home
@@ -19,7 +19,9 @@ fn inspect(agent: &mut Agent<'_>, id: &str, revision: Option<u32>) -> Value {
     } else {
         agent.home.rvw(&["status", id])
     };
-    assert_eq!(agent.call("get_review", args), cli);
+    let mut mcp = agent.call("get_review", args);
+    let id = json!(id);
+    same_but_for_calls(&mut mcp, &mut cli, &id);
     cli
 }
 
