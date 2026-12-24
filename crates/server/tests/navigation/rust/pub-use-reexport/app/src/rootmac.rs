@@ -16,3 +16,13 @@ fn call() {
     shout!();
 //  ^ jump app-shout
 }
+
+// clap's `use clap::arg;`: a macro exported from a file is an item of the root,
+// which also has globs.
+use dep::ring_up;
+//       ^ jump ring-up
+
+fn till() {
+    ring_up!();
+//  ^ jump ring-up
+}
