@@ -330,14 +330,8 @@ impl Subject {
             {
                 let mut local = index.lookup(&req.path, line, column);
                 if prefer_parser(&local, &answer, semantic.as_ref(), &index, span) {
-                    if let Some(file) = &semantic
-                        && let Answer::Matches {
-                            badge: Badge::BestMatches,
-                            targets,
-                            ..
-                        } = &mut local
-                    {
-                        targets.sort_by_cached_key(|t| !file.favors(span, &index, t));
+                    if let Some(file) = &semantic {
+                        put_first(&mut local, |t| file.favors(span, &index, t));
                     }
                     return parser_response(Some(span.columns), local);
                 }
@@ -412,6 +406,17 @@ fn prefer_parser(
             }
         ),
         _ => false,
+    }
+}
+
+fn put_first<'a>(answer: &mut Answer<'a>, first: impl Fn(&Location<'a>) -> bool) {
+    if let Answer::Matches {
+        badge: Badge::BestMatches,
+        targets,
+        ..
+    } = answer
+    {
+        targets.sort_by_cached_key(|target| !first(target));
     }
 }
 
@@ -509,10 +514,12 @@ fn links(side: &Side, db: &[&scip::Database], path: &str, offset: usize) -> Resu
                     ref answer => answer,
                 };
                 if prefer_parser(answer, &link.answer, semantic.as_ref(), &index, link.span) {
-                    if let Some(file) = &semantic
-                        && let Answer::Candidates { id } = &mut local.answer
-                    {
-                        *id = lists.with_first(*id, |t| file.favors(link.span, &index, t));
+                    if let Some(file) = &semantic {
+                        let first = |t: &Location<'_>| file.favors(link.span, &index, t);
+                        match &mut local.answer {
+                            Answer::Candidates { id } => *id = lists.with_first(*id, first),
+                            answer => put_first(answer, first),
+                        }
                     }
                     local
                 } else {
