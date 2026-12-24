@@ -302,12 +302,24 @@ pub(crate) fn describe(recipe: &Recipe, release: &Value, data: &Path) -> Value {
     })
 }
 
-/// The CLI and MCP server have the caller's toolchain path, which may
-/// differ from the daemon's. Use the same lookup as the build.
-pub fn navigation_requirements(status: &mut Value) {
+/// What the projects without an index lack for a build. The CLI and MCP
+/// server have the caller's toolchain path and Python environment, which may
+/// differ from the daemon's. Use the same checks as the build.
+pub fn navigation_requirements(status: &mut Value, repo: &str) {
     let path = std::env::var_os("PATH").unwrap_or_default();
+    let virtual_env = std::env::var_os("VIRTUAL_ENV").is_some_and(|v| !v.is_empty());
     for entry in status.as_array_mut().into_iter().flatten() {
-        if entry["attached"] == false
+        if entry["attached"] != true
+            && let Some(language) = entry["language"].as_str()
+            && let Some(project) = entry["project"].as_str()
+        {
+            let root = Path::new(entry["repo"].as_str().unwrap_or(repo)).join(project);
+            // The same words as the warning on the finished index.
+            if let Some(warning) = languages::lacking(language, &root, virtual_env) {
+                entry["warnings"] = json!([warning]);
+            }
+        }
+        if entry["attached"] != true
             && let Some(recipe) = entry["language"].as_str().and_then(recipe)
             && let Some(need) = recipe
                 .needs
@@ -327,6 +339,10 @@ fn python_environment(environment: &[(String, String)]) -> Option<String> {
         .map(|(_, v)| blake3::hash(v.as_bytes()).to_string())
 }
 
+fn lacking(language: &str, root: &Path, env: &[(String, String)]) -> Option<String> {
+    languages::lacking(language, root, python_environment(env).is_some()).map(Into::into)
+}
+
 /// A language and a directory name one index of a snapshot.
 type Key = (&'static str, String);
 
@@ -342,6 +358,8 @@ struct Request {
 struct Chosen {
     builds: Vec<build::Build>,
     left_out: Vec<Value>,
+    /// Projects expected to come with the index of one of these.
+    inside: usize,
     budget: usize,
 }
 
@@ -368,6 +386,20 @@ fn covered(
                 None => !failed.contains_key(&outer.key()),
             }
     })
+}
+
+/// How many projects without an index wait for this one's to hold them.
+fn inside_count(
+    outer: &Project,
+    found: &[Project],
+    current: &[Option<&crate::scip::Database>],
+    failed: &HashMap<Key, u64>,
+) -> usize {
+    let missing = || found.iter().zip(current).filter(|(_, db)| db.is_none());
+    if failed.contains_key(&outer.key()) || !missing().any(|(p, _)| p.key() == outer.key()) {
+        return 0;
+    }
+    missing().filter(|(p, _)| outer.covers(p)).count()
 }
 
 impl crate::Api {
@@ -426,8 +458,10 @@ impl crate::Api {
         Ok(match action {
             ListIndexers => {
                 let repo = (!scope.is_empty()).then_some(scope.as_str());
-                if v["wait"] == true {
-                    self.builds.settle(repo, Duration::from_secs(60)).await;
+                let wait = v["wait"].as_u64().or((v["wait"] == true).then_some(60));
+                if let Some(seconds) = wait {
+                    let limit = Duration::from_secs(seconds.min(60));
+                    self.builds.settle(repo, limit).await;
                 }
                 let indexers = self.indexers();
                 let api = self.clone();
@@ -458,7 +492,19 @@ impl crate::Api {
                         };
                         for row in api.indexes(&repo, &snapshot) {
                             if row["state"] != "attached" {
-                                parser.push(json!({"repo":repo,"language":row["language"],"project":row["project"]}));
+                                let mut entry = json!({"repo":repo,"language":row["language"],"project":row["project"]});
+                                let attempt = entries[..builds].iter().find(|b| {
+                                    ["repo", "language", "project"].iter().all(|k| b[k] == entry[k])
+                                });
+                                entry["state"] = match attempt {
+                                    Some(b) => b["state"].clone(),
+                                    None if row["state"] == "parser" => json!("not_built"),
+                                    None => row["state"].clone(),
+                                };
+                                if row["projects_inside"].is_number() {
+                                    entry["projects_inside"] = row["projects_inside"].clone();
+                                }
+                                parser.push(entry);
                             }
                             // A build keeps running after it attaches its index,
                             // until what follows from it is chosen.
@@ -519,8 +565,14 @@ impl crate::Api {
                     environment,
                     settings,
                 };
-                let (builds, left_out) = self.build(request).await?;
-                json!({"build":builds[0],"builds":builds,"left_out":left_out})
+                let (builds, left_out, inside) = self.build(request).await?;
+                let mut answer = json!({"build":builds[0],"builds":builds,"left_out":left_out});
+                if inside > 0 {
+                    answer["note"] = json!(format!(
+                        "Projects inside these and not named here: {inside}. The outer index normally holds them too. Those it leaves out are built next, within index.max_projects. After that, parser in list_indexers (rvw index list) names every project still without an index."
+                    ));
+                }
+                answer
             }
             _ => unreachable!(),
         })
@@ -557,7 +609,15 @@ impl crate::Api {
         let mut entries: Vec<_> = found
             .iter()
             .filter(|p| index_of(&all, p).is_none() && !covered(p, &found, &current, &failed))
-            .map(|p| json!({"language":p.recipe.language,"project":p.directory,"state":"parser"}))
+            .map(|p| {
+                let mut entry =
+                    json!({"language":p.recipe.language,"project":p.directory,"state":"parser"});
+                let inside = inside_count(p, &found, &current, &failed);
+                if inside > 0 {
+                    entry["projects_inside"] = json!(inside);
+                }
+                entry
+            })
             .collect();
         entries.extend(
             all.into_iter()
@@ -640,6 +700,7 @@ impl crate::Api {
             .collect();
         let mut builds = vec![];
         let mut left_out = vec![];
+        let mut inside = 0;
         // Decide reuse on the tree a Rust build leaves behind.
         let mut defer = false;
         for (p, db) in found.iter().zip(&current) {
@@ -649,10 +710,14 @@ impl crate::Api {
             {
                 continue;
             }
+            inside += inside_count(p, &found, &current, &failed);
             let release = request.settings.value(&p.recipe.setting());
             let version = release["version"].as_str().unwrap_or_default().into();
             let mut b = build::Build::new(scope.clone(), p.recipe, version);
             b.project.clone_from(&p.directory);
+            let root = Path::new(scope).join(&p.directory);
+            b.warnings
+                .extend(lacking(b.language, &root, &request.environment));
             let reuse = db.and_then(|db| reusable(db, scope, &snapshot, &request.environment));
             if let Some(built) = reuse.filter(|_| !defer) {
                 b.id = built.id;
@@ -675,11 +740,15 @@ impl crate::Api {
         Ok(Chosen {
             builds,
             left_out,
+            inside,
             budget,
         })
     }
 
-    async fn build(&self, request: Request) -> rvw_core::Result<(Vec<build::Build>, Vec<Value>)> {
+    async fn build(
+        &self,
+        request: Request,
+    ) -> rvw_core::Result<(Vec<build::Build>, Vec<Value>, usize)> {
         use rvw_core::Error;
         let request = std::sync::Arc::new(request);
         let choose = {
@@ -701,6 +770,7 @@ impl crate::Api {
         let Chosen {
             mut builds,
             left_out,
+            inside,
             mut budget,
         } = chosen;
         if builds.is_empty() {
@@ -768,7 +838,7 @@ impl crate::Api {
                 jobs.extend(api.builds.finish(done, more));
             }
         });
-        Ok((builds, left_out))
+        Ok((builds, left_out, inside))
     }
 }
 

@@ -104,6 +104,8 @@ pub(super) const GO: Recipe = Recipe {
         supply: "An index needs the Go version in go.mod (https://go.dev/dl/), with go on PATH.",
     }],
     causes: &[
+        embedded("no matching files found"),
+        embedded("contains no embeddable files"),
         Cause {
             text: "missing go.sum entry",
             missing: "a go.sum entry for a required Go module",
@@ -138,6 +140,33 @@ pub(super) const GO: Recipe = Recipe {
         ),
     ],
 };
+
+const fn embedded(text: &'static str) -> Cause {
+    Cause {
+        text,
+        missing: "files that a go:embed line names",
+        supply: "They are often build output, such as a frontend. Build or generate them, then build the index again.",
+    }
+}
+
+/// What an index of this project would lack, known before it is built.
+pub(super) fn lacking(language: &str, root: &Path, virtual_env: bool) -> Option<&'static str> {
+    match language {
+        // A workspace can install at its root, above this project.
+        "typescript"
+            if root.join("package.json").is_file()
+                && !root.ancestors().any(|d| d.join("node_modules").is_dir()) =>
+        {
+            Some(
+                "No node_modules. Names from uninstalled packages may be missing. Install dependencies with the project's package manager, then build the index.",
+            )
+        }
+        "python" if !virtual_env => Some(
+            "No active Python virtual environment. Names from external packages may be missing. Activate a Python 3.10+ environment with pip and the project's dependencies, then build the index.",
+        ),
+        _ => None,
+    }
+}
 
 fn index(_: &Path, output: &Path) -> Vec<std::ffi::OsString> {
     vec!["index".into(), "--output".into(), output.into()]

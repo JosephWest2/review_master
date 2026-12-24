@@ -510,6 +510,13 @@ impl Builds {
         }
         self.update(id, |b| {
             b.state = "running";
+            // It may have been installed while this build was queued.
+            b.warnings.clear();
+            b.warnings.extend(super::lacking(
+                recipe.language,
+                &place.directory,
+                &environment,
+            ));
             b.progress = format!("Starting {}", recipe.indexer);
         });
         let output = data.join("indexers").join(format!(".build-{id}.scip"));
@@ -736,12 +743,6 @@ impl Builds {
                     .env("RVW_CONFIGS", &report)
                     .env("RVW_CONFIG", own.as_ref().unwrap_or(&fallback));
                 trace = Some(report);
-                // A workspace can install at its root, above this project.
-                if !root.ancestors().any(|d| d.join("node_modules").is_dir())
-                    && root.join("package.json").is_file()
-                {
-                    warnings.push("No node_modules. Names from uninstalled packages may be missing. Install dependencies with the project's package manager and build again.".into());
-                }
                 if !root.join("tsconfig.json").is_file() {
                     // --infer-tsconfig writes into the repository. The indexer
                     // also treats jsconfig as tsconfig without implicit allowJs.
@@ -773,7 +774,6 @@ impl Builds {
                 command
                     .arg("--environment")
                     .arg(config(serde_json::json!([]))?);
-                warnings.push("No active Python virtual environment. Names from external packages may be missing. Activate a Python 3.10+ environment with pip and the project's dependencies and build again.".into());
             }
             _ => {}
         }

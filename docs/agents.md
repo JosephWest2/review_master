@@ -46,15 +46,18 @@ the browser after that, and nothing waits for pairing.
 interfaces. Each entry names a project with an indexer by language and directory, and says
 whether an index is attached to the displayed snapshot. Without one, `guidance.navigation`
 explains the working-tree build and its cost, once for all of them. A tool missing from the caller's path and its usual install directory
-appears in `missing` with its remedy in `supply`.
+appears in `missing` with its remedy in `supply`. Packages that are not installed appear in
+`warnings`, as in the answer to a build request and under `parser` in `list_indexers`.
 
 The indexer languages are `rust`, `typescript` (also `javascript`), `python` and `go`.
 A build [finds the projects](using.md#precise-index-projects) in the repository and runs one
 after another, Rust first and then the largest first. One failure leaves the others running or
 queued. `builds` reports each project and `build` gives the first. A request builds up to
 `index.max_projects`; `left_out` names the rest, and building again continues with them.
-Wait with `list_indexers` or `rvw index list --wait`. Its `parser` names the projects without
-an index. Cancelling stops the remaining work for the repository.
+`note` counts the projects inside those named. Each gets a build of its own if the outer index
+leaves it out. Wait with `list_indexers` or `rvw index list --wait`, optionally with a number of
+seconds. Its `parser` names the projects without an index, as `not_built` if none was tried.
+Cancelling stops the remaining work for the repository.
 
 Set `language` (`--language` on the command line) to build, attach or detach just one, and
 `project` to build or detach the index of one directory, such as `web`, or `.` for the root.

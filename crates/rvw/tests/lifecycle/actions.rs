@@ -493,6 +493,8 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
     fs::write(native.join("lib.rs"), "").unwrap();
     fs::write(repo.join("go.mod"), "module example\n").unwrap();
     fs::write(repo.join("main.go"), "package main\n").unwrap();
+    fs::write(repo.join("package.json"), "{}").unwrap();
+    fs::write(repo.join("main.js"), "").unwrap();
     let text = open();
     for expected in [
         "rust navigation in native  code: ",
@@ -502,9 +504,19 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
         "minutes",
         "\nMissing cargo, from a Rust toolchain. An index needs cargo, which rustup installs (https://rustup.rs).\n",
         "\nMissing the Go toolchain. An index needs the Go version in go.mod (https://go.dev/dl/), with go on PATH.\n",
+        "\nNo node_modules. Names from uninstalled packages may be missing.",
     ] {
         assert!(text.contains(expected), "{text}");
     }
+    let list = h.rvw(&["index", "list", "--repo", "."]);
+    let script = &list["parser"][1];
+    assert!(
+        script["warnings"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("No node_modules"),
+        "{list}"
+    );
     // Whether to build is the person's choice.
     assert!(!text.contains("index now") && !text.contains("Standing instructions"));
     let mut command = h.agent();

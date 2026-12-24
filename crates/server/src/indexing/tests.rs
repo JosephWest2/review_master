@@ -728,12 +728,14 @@ test -f "$5" || { test "$5" = --environment && test -f "$6"; }
     let batch = build(json!({})).await;
     assert_eq!(batch["builds"][0]["language"], "typescript");
     assert_eq!(batch["builds"][1]["state"], "queued");
+    let warnings = batch["builds"][1]["warnings"].to_string();
+    assert!(warnings.contains("virtual environment"), "{batch}");
     let result = list().await;
     assert_eq!(result["builds"][0]["state"], "failed", "{result}");
     assert_eq!(result["builds"][1]["state"], "attached", "{result}");
     assert_eq!(
         result["parser"],
-        json!([{"repo":scope,"language":"typescript","project":"."}])
+        json!([{"repo":scope,"language":"typescript","project":".","state":"failed"}])
     );
     std::fs::remove_dir(root.join("base.json")).unwrap();
     // Reused, and listed ahead of what failed.
@@ -854,7 +856,13 @@ async fn go_checks_the_callers_toolchain_and_modules_before_indexing() {
         )
         .await
         .unwrap();
-    for remedy in ["go.dev", "go mod download"] {
+    let embed = "ui/serve.go:15:12: pattern build/*: no matching files found";
+    // What go says next, so the advice is for the message before.
+    for (remedy, next) in [
+        ("go.dev", "module lookup disabled"),
+        ("go mod download", embed),
+        ("Build or generate them", ""),
+    ] {
         api.indexing(
             Action::BuildIndex,
             scope.clone(),
@@ -873,7 +881,7 @@ async fn go_checks_the_callers_toolchain_and_modules_before_indexing() {
             "{build}"
         );
         let go = data.path().join("go");
-        std::fs::write(&go,"#!/bin/sh\ntest \"$GOPROXY\" = off || exit 0\nif [ \"$1\" = env ]; then echo '{}'; exit; fi\necho 'module lookup disabled' >&2\nexit 1").unwrap();
+        std::fs::write(&go, format!("#!/bin/sh\ntest \"$GOPROXY\" = off || exit 0\nif [ \"$1\" = env ]; then echo '{{}}'; exit; fi\necho '{next}' >&2\nexit 1")).unwrap();
         std::fs::set_permissions(go, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     api.shutdown().await;
@@ -1644,7 +1652,7 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
     );
     assert_eq!(
         names(&list["parser"]),
-        ["typescript web", "typescript web/app/site"]
+        ["typescript web failed", "typescript web/app/site"]
     );
     assert!(!list.to_string().contains("No node_modules"), "{list}");
 
@@ -1707,6 +1715,79 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
     assert!(reused.contains(&("rust", "native".into())));
     assert!(!reused.contains(&("python", ".".into())));
     assert!(crate::scip::repositories(fake.data.path()).contains(&scope));
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_an_index_will_lack_is_said_before_it_is_built() -> anyhow::Result<()> {
+    let add = "fn add() {}\n";
+    let (_dir, root) = repository(&[
+        (".gitignore", "wait\n"),
+        ("package.json", "{}"),
+        ("a.js", add),
+        ("b.js", add),
+        ("c.js", add),
+        ("in/one/package.json", "{}"),
+        ("in/one/a.js", add),
+        ("in/two/package.json", "{}"),
+        ("in/two/a.js", add),
+        ("web/tsconfig.json", "{}"),
+        ("web/package.json", "{}"),
+        ("web/a.ts", add),
+        ("wait", ""),
+    ]);
+    // The root index leaves out what is inside.
+    fake_index(&root, ".", &["a.js", "b.js", "c.js"])?;
+    fake_index(&root, "in/one", &["a.js"])?;
+    fake_index(&root, "web", &["a.ts"])?;
+    let fake = Fake::new(&root).await?;
+    fake.limit(3).await;
+    let list = async || {
+        let action = crate::operations::Action::ListIndexers;
+        let list = fake.api.indexing(action, fake.scope.clone(), json!({}));
+        list.await.unwrap()
+    };
+    let first = list().await["parser"].clone();
+    assert_eq!(
+        first,
+        json!([
+            {"repo":fake.scope,"language":"typescript","project":".","state":"not_built","projects_inside":2},
+            {"repo":fake.scope,"language":"typescript","project":"web","state":"not_built"}
+        ])
+    );
+    let started = fake.build(json!({})).await?;
+    assert_eq!(
+        names(&started["builds"]),
+        ["typescript .", "typescript web"]
+    );
+    for build in started["builds"].as_array().unwrap() {
+        let warnings = build["warnings"].to_string();
+        assert!(warnings.contains("No node_modules"), "{started}");
+    }
+    assert_eq!(started["left_out"], json!([]));
+    let note = started["note"].as_str().unwrap();
+    assert!(note.contains("not named here: 2."), "{note}");
+    // Installed while its build was queued.
+    std::fs::create_dir(root.join("web/node_modules"))?;
+    std::fs::remove_file(root.join("wait"))?;
+    let done = fake.settled().await;
+    let warned = |i: usize| {
+        let warnings = done["builds"][i]["warnings"].to_string();
+        warnings.contains("No node_modules")
+    };
+    assert_eq!(
+        names(&done["builds"]),
+        ["typescript .", "typescript in/one", "typescript web"]
+    );
+    assert!(warned(0) && warned(1) && !warned(2), "{done}");
+    assert_eq!(
+        done["parser"],
+        json!([{"repo":fake.scope,"language":"typescript","project":"in/two","state":"not_built"}])
+    );
+    let next = fake.build(json!({})).await?;
+    assert_eq!(next["note"], Value::Null, "{next}");
+    fake.settled().await;
     fake.api.shutdown().await;
     Ok(())
 }
@@ -1915,7 +1996,7 @@ async fn an_index_outdated_by_an_earlier_build_counts_towards_the_limit() -> any
     );
     let error = list["builds"][0]["error"].as_str().unwrap();
     assert!(error.contains("index.max_projects"), "{error}");
-    assert_eq!(names(&list["parser"]), ["typescript b"]);
+    assert_eq!(names(&list["parser"]), ["typescript b cancelled"]);
     // Those that can be reused leave room for what a failure makes due.
     std::fs::create_dir_all(root.join("c/in"))?;
     for file in ["setup.py", "fail", "a.py", "in/setup.py", "in/a.py"] {

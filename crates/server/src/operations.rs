@@ -149,9 +149,9 @@ operations! {
         &["repo","commit","file"], &["language"], &["commit","tree","documents","occurrences","tool","skipped","skipped_files"];
     DetachIndex, "detach_index", "index detach", "Detach the indexes of one language, one project or both from this snapshot. Without either, detach all.",
         &["repo","commit"], &["language","project"], &["commit","tree","removed"];
-    BuildIndex, "build_index", "index build", "Build a precise index of a repository's working tree with the language's own analyzer and attach it, so definitions, uses and hover text are exact instead of the parser's best matches. Without language or project it finds the projects in the repository, below its root too, and builds them one after another, largest first, up to index.max_projects. left_out names the projects beyond that, and building again continues with them. A project in an example, test or vendored directory is built when project names it. Each indexer is fetched on first use. The build runs in the background and runs the project's build scripts and macros; list_indexers shows its progress. Time and sampled memory limits cover the indexer's process group. A process that leaves it can continue. If it needs something Review Master does not provide, such as the language's toolchain, the result says what and what would supply it.",
+    BuildIndex, "build_index", "index build", "Build a precise index of a repository's working tree with the language's own analyzer and attach it, so definitions, uses and hover text are exact instead of the parser's best matches. Without language or project it finds the projects in the repository, below its root too, and builds them one after another, largest first, up to index.max_projects. left_out names the projects beyond that, and building again continues with them. A project inside another of its language normally comes with the outer index. When it does not, it is built next, within the same limit, and list_indexers shows under parser what still has no index. warnings on a build say what its index will lack, such as names from packages that are not installed, in time to install them first. A project in an example, test or vendored directory is built when project names it. Each indexer is fetched on first use. The build runs in the background and runs the project's build scripts and macros; list_indexers shows its progress. Time and sampled memory limits cover the indexer's process group. A process that leaves it can continue. If it needs something Review Master does not provide, such as the language's toolchain, the result says what and what would supply it.",
         &["repo"], &["language","project","environment"], &["build","builds","left_out"];
-    ListIndexers, "list_indexers", "index list", "List the indexers Review Master can fetch, whether each is installed, and the indexes attached to each current working tree. A running, failed or cancelled attempt is listed separately. parser names the projects without a current index. Set wait to hold until a running build finishes, for up to a minute.",
+    ListIndexers, "list_indexers", "index list", "List the indexers Review Master can fetch, whether each is installed, and the indexes attached to each current working tree. A running, failed or cancelled attempt is listed separately. parser names the projects without a current index. Its state is that of the last attempt or not_built, projects_inside counts the projects below it that its index normally holds too, and missing and warnings say what a build needs and what its index would lack. Set wait to hold until a running build finishes.",
         &[], &["repo","wait","environment"], &["indexers","builds","parser"];
     CancelBuild, "cancel_index_build", "index cancel", "Stop the indexer's process group for a repository. Processes that leave the group can continue. The parser's answers stay.",
         &["repo"], &[], &["build"];
@@ -225,7 +225,9 @@ fn field(name: &str) -> Value {
         "project" => {
             json!({"type":"string","description":"Project directory relative to the repository, or . for its root."})
         }
-        "wait" => json!({"type":"boolean"}),
+        "wait" => {
+            json!({"type":["boolean","integer"],"minimum":0,"description":"Hold until no build is running, for this many seconds, or 60 when true. 60 is the most."})
+        }
         "environment" => {
             json!({"type":"object","additionalProperties":{"type":"string"},"description":"Variables from your shell for the indexer, such as PATH, RUSTUP_HOME and CARGO_HOME. The rvw command and MCP server send these themselves."})
         }
@@ -483,6 +485,9 @@ impl Operation {
         }
         if self.viewer() || self.action == Action::Submit {
             schema["properties"]["standing_instructions"] = json!({"type":"string"});
+        }
+        if self.action == Action::BuildIndex {
+            schema["properties"]["note"] = json!({"type":"string"});
         }
         if self.action == Action::AttachIndex {
             schema["properties"]["skipped_files"] =

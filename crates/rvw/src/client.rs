@@ -181,10 +181,13 @@ pub(crate) async fn request(name: &str, args: Value, session: Option<&str>) -> R
     })
     .await
     .context("Daemon request timed out")??;
-    if matches!(name, "explore" | "get_context" | "show" | "annotate")
-        && let Some(status) = value.get_mut("navigation")
-    {
-        rvw_server::navigation_requirements(status);
+    let projects = match name {
+        "explore" | "get_context" | "show" | "annotate" => "navigation",
+        _ => "parser",
+    };
+    let repo = value["repo"].as_str().unwrap_or_default().to_owned();
+    if let Some(status) = value.get_mut(projects) {
+        rvw_server::navigation_requirements(status, &repo);
     }
     Ok(value)
 }

@@ -105,6 +105,12 @@ fn operation(
                 .help("List review summaries across all repositories")
                 .conflicts_with("repo");
         }
+        if field == "wait" {
+            arg = arg
+                .value_name("SECONDS")
+                .num_args(0..=1)
+                .default_missing_value("true");
+        }
         if field == "until" {
             arg = arg.value_name("actionable|push|response|any");
         }
@@ -369,7 +375,6 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 | "tour"
                 | "clear"
                 | "close"
-                | "wait"
         ) {
             json!(true)
         } else {
@@ -392,6 +397,10 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                     json!(revision)
                 }
                 "revision" if op.action == Action::Status => RequestJson::unique(s.as_bytes())?,
+                "wait" => serde_json::from_str(s)
+                    .ok()
+                    .filter(|v: &Value| v == true || v.is_u64())
+                    .context("Expected whole seconds after --wait")?,
                 "id" | "keys" | "changes" | "revision" | "items" => serde_json::from_str(s)?,
                 "options" | "addresses" | "reviews" if s.trim_start().starts_with('[') => {
                     serde_json::from_str(s)?
@@ -603,6 +612,9 @@ async fn run() -> Result<ExitCode> {
                     "Missing {missing}. {}",
                     entry["supply"].as_str().unwrap_or_default()
                 );
+            }
+            for warning in entry["warnings"].as_array().into_iter().flatten() {
+                println!("{}", warning.as_str().unwrap_or_default());
             }
         }
         if let Some(text) = value["standing_instructions"].as_str() {
