@@ -391,10 +391,9 @@ fn a_cached_attachment_cannot_replace_a_running_build() {
     cached.state = "attached";
     builds.start(std::slice::from_mut(&mut cached)).unwrap();
     assert_eq!(cached.state, "attached");
-    assert_eq!(
-        builds.reused("repo").unwrap(),
-        [(cached.language, ".".into())]
-    );
+    let reused = builds.reused("repo").unwrap();
+    assert_eq!(reused.len(), 1);
+    assert_eq!(reused[0].key(), cached.key());
     let (joined, cancel) = builds.start_one(request()).unwrap();
     assert_eq!(running.id, joined.id);
     assert!(cancel.is_none());
@@ -1391,8 +1390,9 @@ test -f Cargo.lock || echo lock > Cargo.lock"#,
         .await?;
     let repeated = list(&restarted).await;
     assert_eq!(repeated["builds"][0]["state"], "attached", "{repeated}");
+    let reader = restarted.code.reader(&scope)?;
     assert_eq!(
-        restarted.builds.reused(&scope)?,
+        restarted.reused(&reader, &scope)?,
         ["typescript", "python", "go"].map(|l| (l, ".".into()))
     );
     for i in 1..4 {
@@ -1401,6 +1401,15 @@ test -f Cargo.lock || echo lock > Cargo.lock"#,
             "{repeated}"
         );
     }
+    // Back at the first tree TypeScript has its first index, which this request
+    // did not reuse. Its result does not return with the tree it was for.
+    let lock = fs::read(root.join("Cargo.lock"))?;
+    fs::remove_file(root.join("Cargo.lock"))?;
+    let earlier = list(&restarted).await;
+    assert_eq!(earlier["builds"][0]["id"], first["builds"][0]["id"]);
+    assert_eq!(restarted.reused(&reader, &scope)?, []);
+    fs::write(root.join("Cargo.lock"), lock)?;
+    assert_eq!(restarted.reused(&reader, &scope)?, []);
     restarted.shutdown().await;
     Ok(())
 }
@@ -1713,7 +1722,7 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
         (None, Some(".".into())),
     )
     .await?;
-    let reused = api.builds.reused(&scope)?;
+    let reused = api.reused(&api.code.reader(&scope)?, &scope)?;
     assert!(reused.contains(&("rust", "native".into())));
     assert!(!reused.contains(&("python", ".".into())));
     assert!(crate::scip::repositories(fake.data.path()).contains(&scope));
