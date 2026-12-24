@@ -5,7 +5,6 @@ import {
   For,
   on,
   onCleanup,
-  onMount,
   Show,
 } from "solid-js";
 import type { Location, Locations } from "./locations";
@@ -87,7 +86,7 @@ export function UsageResults(props: { locations: Locations }) {
   const visible = createMemo(() =>
     Array.from(new Set(rows().slots.slice(first(), end()))),
   );
-  const { scroll, settle } = rowsInView(
+  const { scroll, placed, settle } = rowsInView(
     () => scroller,
     height,
     (row) => setFirst(Math.max(0, row - overscan)),
@@ -118,25 +117,34 @@ export function UsageResults(props: { locations: Locations }) {
     if (Math.max(above, below) < height())
       scroller.scrollTop += above > 0 ? -above : below;
     else scroller.scrollTop = top - (tall + header() - height()) / 2;
-    scroll();
+    placed();
   }
   createEffect(
     on(origin, () => {
       scroller.scrollTop = 0;
-      if (room()) scroll();
+      placed();
       reveal();
     }),
   );
-  createEffect(on(locations.index, reveal));
-  onMount(() => {
-    const observer = new ResizeObserver(() => {
-      setRoom(scroller.clientHeight);
-      settle();
-      if (locations.index() < 0) reveal();
-    });
-    observer.observe(scroller);
-    onCleanup(() => observer.disconnect());
+  let chose = false;
+  const observer = new ResizeObserver(() => {
+    setRoom(scroller.clientHeight);
+    settle(chose);
+    chose = false;
+    if (locations.index() < 0) reveal();
   });
+  onCleanup(() => observer.disconnect());
+  // The panel can pass through other heights before the next paint and end at
+  // the one it had, which is no resize. Observing it anew always reports the
+  // height it ends at.
+  createEffect(
+    on(locations.index, () => {
+      chose = true;
+      reveal();
+      observer.unobserve(scroller);
+      observer.observe(scroller);
+    }),
+  );
   return (
     <div
       class="results usageResults"
@@ -146,11 +154,7 @@ export function UsageResults(props: { locations: Locations }) {
         "max-height": `${((rows().offsets[locations.rows() - 1] ?? rows().slots.length - 1) + 1) * height()}px`,
         "--usage-line": `${rows().digits}ch`,
       }}
-      onScroll={() => {
-        // After a new height the observer does this, and it still has to know
-        // whether the chosen row was in view before.
-        if (scroller.clientHeight === room()) scroll();
-      }}
+      onScroll={scroll}
     >
       <div style={{ height: `${rows().slots.length * height()}px` }}>
         <For each={visible()}>
