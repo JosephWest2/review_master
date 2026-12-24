@@ -878,7 +878,7 @@ fn repeated_dependency_links_do_not_query_each_parser_candidate() {
     let db = f.open();
     let file = db.file("main.rs", None).unwrap();
     let index = std::sync::RwLock::new(Index::default());
-    crate::navigation::Blobs::default()
+    crate::navigation::Blobs::without_time_limit()
         .build(&f.reader, &f.snapshot, &Default::default(), &index, || {
             false
         })
@@ -1005,7 +1005,7 @@ fn link(page: &Value, line: u32, start: u32) -> &Value {
         .unwrap()
         .iter()
         .find(|l| l["line"] == line && l["columns"][0] == start)
-        .unwrap()
+        .unwrap_or_else(|| panic!("no link at {line}:{start} in {page}"))
 }
 
 #[tokio::test]

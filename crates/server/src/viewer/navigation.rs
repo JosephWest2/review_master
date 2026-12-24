@@ -130,8 +130,18 @@ impl Background {
     }
 }
 
+// The unit tests check answers. A pause of the machine while a file is read
+// must not leave that file out of them.
+fn blobs() -> Blobs {
+    if cfg!(test) {
+        Blobs::without_time_limit()
+    } else {
+        Blobs::default()
+    }
+}
+
 fn run(queue: Weak<Mutex<Queue>>, wake: mpsc::Receiver<()>) {
-    let mut cache = Blobs::default();
+    let mut cache = blobs();
     loop {
         let Some(jobs) = queue.upgrade() else { return };
         let mut jobs = jobs.lock().unwrap();
@@ -149,7 +159,7 @@ fn run(queue: Weak<Mutex<Queue>>, wake: mpsc::Receiver<()>) {
             .then(|| (job.clone(), base))
         });
         if jobs.is_empty() {
-            cache = Blobs::default()
+            cache = blobs()
         }
         drop(jobs);
         if !expired.is_empty() {

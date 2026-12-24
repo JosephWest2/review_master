@@ -1065,7 +1065,7 @@ async fn restart_drains_due_answers_and_retains_future_ones() {
     clock.advance(8000);
     approve(&db, b, 1).await;
     let cursor = poll(&db, a, Until::Any).await.cursor;
-    drop(db);
+    db.shutdown().await;
     clock.advance(8000);
     let db = clock.open(&path).await;
     assert_eq!(submit(&db, "a").await, a);
@@ -2260,7 +2260,7 @@ async fn regression_rollback_never_reuses_or_names_an_id() {
     assert_eq!(kind.prepares.load(Ordering::SeqCst), 1);
     let named = kind.named.lock().unwrap().clone();
     sql.execute_batch("DROP TRIGGER fail_submit").unwrap();
-    drop(db);
+    db.shutdown().await;
     let db = Store::open(&path, vec![kind.clone()], Settings::default())
         .await
         .unwrap();
@@ -2363,7 +2363,7 @@ async fn pin_and_cleanup_fail_after_commit_and_retry_on_open() {
         receipt.revision.warnings
     );
     kind.fail_pin.store(false, Ordering::SeqCst);
-    drop(db);
+    db.shutdown().await;
     let db = open().await.unwrap();
     db.wait_effects_idle().await.unwrap();
     assert_eq!(*kind.named.lock().unwrap(), [id]);
@@ -2383,7 +2383,7 @@ async fn pin_and_cleanup_fail_after_commit_and_retry_on_open() {
         Err(Error::Missing(Missing::Review))
     ));
     kind.fail_cleanup.store(false, Ordering::SeqCst);
-    drop(db);
+    db.shutdown().await;
     let db = open().await.unwrap();
     db.wait_effects_idle().await.unwrap();
     assert!(kind.named.lock().unwrap().is_empty());
@@ -2606,7 +2606,7 @@ async fn mode_only_keeps_the_reader_view_and_retries_across_sessions_and_restart
     ));
     // A human reader and an agent named "human" have distinct keys and events.
     db.mode(None, key(), id, 2, Mode::Blocking).await.unwrap();
-    drop(db);
+    db.shutdown().await;
     let db = clock.open(&path).await;
     assert_eq!(
         json!(db.amend("human".into(), key(), edit).await.unwrap()),
@@ -3069,7 +3069,7 @@ async fn failed_first_pin_after_restart_persists_the_warning() {
     let path = dir.path().join("store");
     let db = Clock::default().open(&path).await;
     let id = submit(&db, "restart").await;
-    drop(db);
+    db.shutdown().await;
     // Recreate the durable state immediately after commit, before pin.
     let sql = rusqlite::Connection::open(&path).unwrap();
     sql.execute("UPDATE revisions SET pin_pending=1", [])
@@ -3483,7 +3483,7 @@ async fn open_and_other_reviews_do_not_wait_for_blocked_pin() {
     let db = Clock::default().open(file.path()).await;
     submit(&db, "pin_pause").await;
     let other = submit(&db, "fast").await;
-    drop(db);
+    db.shutdown().await;
     let sql = rusqlite::Connection::open(file.path()).unwrap();
     sql.execute("UPDATE revisions SET pin_pending=1", [])
         .unwrap();
@@ -3585,7 +3585,7 @@ async fn panic_on_retry_is_local_and_unknown_kinds_are_retired() {
     let removed = submit(&db, "old").await;
     db.close(removed).await.unwrap();
     db.remove(removed).await.unwrap();
-    drop(db);
+    db.shutdown().await;
     let sql = rusqlite::Connection::open(file.path()).unwrap();
     sql.execute("UPDATE revisions SET pin_pending=1", [])
         .unwrap();
@@ -3607,7 +3607,7 @@ async fn panic_on_retry_is_local_and_unknown_kinds_are_retired() {
             .exists([])
             .unwrap()
     );
-    drop(db);
+    db.shutdown().await;
     let db = Store::open(file.path(), vec![], Settings::default())
         .await
         .unwrap();
@@ -3615,7 +3615,7 @@ async fn panic_on_retry_is_local_and_unknown_kinds_are_retired() {
     let live = db.get_review(broken.review).await.unwrap();
     assert!(!live.pin_pending);
     assert_eq!(live.revision.warnings[0]["code"], "pin_abandoned");
-    drop(db);
+    db.shutdown().await;
     let db = Store::open(file.path(), vec![kind.clone()], Settings::default())
         .await
         .unwrap();
@@ -3634,7 +3634,7 @@ async fn revision_write_fault_does_not_lose_keyed_warning() {
     assert_eq!(receipt.revision.warnings[0]["code"], "pin_failed");
     assert!(db.get_review(receipt.review).await.unwrap().pin_pending);
     assert_eq!(json!(receipt), json!(issue().await.unwrap()));
-    drop(db);
+    db.shutdown().await;
     sql.execute_batch("DROP TRIGGER fail_pin").unwrap();
     let db = Clock::default().open(file.path()).await;
     db.wait_effects_idle().await.unwrap();
@@ -3698,7 +3698,7 @@ async fn restarted_replay_times_out_behind_an_earlier_pin() {
     db.revise("s".into(), Some("revision".into()), next(id))
         .await
         .unwrap();
-    drop(db);
+    db.shutdown().await;
     rusqlite::Connection::open(file.path())
         .unwrap()
         .execute("UPDATE revisions SET pin_pending=1", [])
@@ -4043,7 +4043,7 @@ async fn repository_list_and_progress_survive_restart_without_a_review() {
     )
     .await
     .unwrap();
-    drop(db);
+    db.shutdown().await;
     let db = clock.open(file.path()).await;
     let view = db.list_view("example".into()).await.unwrap();
     assert_eq!(view.list.title, "Time");
@@ -5192,7 +5192,7 @@ async fn empty_list_replays_a_legacy_submission_without_a_saved_default_mode() {
             .await,
         Err(Error::KeyConflict)
     ));
-    drop(db);
+    db.shutdown().await;
     // Before configurable modes the CLI stored an empty list whether the
     // caller supplied [] or omitted items. There is no item label to migrate.
     rusqlite::Connection::open(file.path())
@@ -5264,7 +5264,7 @@ async fn legacy_sections_in_documents_and_every_keyed_list_call_survive_restart(
             db.check_list_item("example".into(), "mine".into(), true)
                 .await
                 .unwrap();
-            drop(db);
+            db.shutdown().await;
             let sql = rusqlite::Connection::open(file.path()).unwrap();
             sql.execute_batch(
                 r#"
@@ -5314,7 +5314,7 @@ async fn reviews_from_before_reasons_open_as_they_were() {
     };
     db.amend("s".into(), key(), retitle()).await.unwrap();
     let before = db.view(id, None).await.unwrap();
-    drop(db);
+    db.shutdown().await;
     let sql = rusqlite::Connection::open(file.path()).unwrap();
     let changed = sql
         .execute(
@@ -5424,7 +5424,7 @@ async fn plain_comments_upgrade_keeps_threads_claims_mappings_and_saved_replies(
     db.revise("s".into(), None, next(id)).await.unwrap();
     let before = db.view(id, None).await.unwrap();
     let cursor = poll(&db, id, Until::Any).await.cursor;
-    drop(db);
+    db.shutdown().await;
     let sql = rusqlite::Connection::open(file.path()).unwrap();
     sql.execute_batch(
         r#"
