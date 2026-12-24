@@ -330,29 +330,32 @@ impl Reader {
     /// Verify the candidate with the same restricted Git used for snapshots.
     /// What Git says against it reaches the person as a [`Refusal`].
     pub fn is_worktree_root(&self) -> Result<bool> {
-        let answer = self
-            .operation()
+        self.operation()
             .text(&["rev-parse", "--is-inside-work-tree", "--show-prefix"])
-            .map_err(|e| {
-                let text = format!("{e:#}");
-                let Some((_, message)) = text.split_once("fatal: ") else {
-                    return e;
-                };
-                let root = self.root.display();
-                // In older Git the wording was "unsafe repository".
-                let message = if message.contains("dubious ownership")
-                    || message.contains("unsafe repository")
-                {
-                    format!("{root} belongs to another user, so Git does not read it here. Open a clone of your own or change its owner. Review Master does not use Git's safe.directory setting.")
-                } else {
-                    format!("Git cannot read the repository at {root}: {message}")
-                };
-                e.context(Refusal(message))
-            })?;
-        Ok(answer == "true")
+            .map(|answer| answer == "true")
+            .map_err(|e| self.explain(e))
+    }
+    fn explain(&self, error: anyhow::Error) -> anyhow::Error {
+        let text = format!("{error:#}");
+        let Some(message) = repository::said(&text) else {
+            return error;
+        };
+        let root = self.root.display();
+        // In older Git the wording was "unsafe repository".
+        let message = if message.contains("dubious ownership")
+            || message.contains("unsafe repository")
+        {
+            format!(
+                "{root} belongs to another user, so Git does not read it here. Open a clone of your own or change its owner. Review Master does not use Git's safe.directory setting."
+            )
+        } else {
+            format!("Git cannot read the repository at {root}: {message}")
+        };
+        error.context(Refusal(message))
     }
     /// Whether a directory of this checkout is in a submodule without a
     /// repository of its own yet. Git counts such a place as the outer checkout.
+    /// So it is, for an embedded repository that .gitmodules does not list.
     pub fn in_empty_submodule(&self, directory: &Path) -> Result<bool> {
         let relative = directory.strip_prefix(&self.root)?.to_owned();
         let Some(top) = relative.components().next() else {
@@ -361,23 +364,73 @@ impl Reader {
         let mut op = self.operation();
         let mut cmd = op.command()?;
         cmd.args(["--literal-pathspecs", "ls-files", "--stage", "-z", "--"])
-            .arg(top);
+            .args([top.as_os_str(), ".gitmodules".as_ref()]);
         // The list can be long, so keep only the answer. Read all of it, or
         // Git fails on the closed pipe.
-        op.run_with(cmd, &[], move |out, _| {
-            let mut found = false;
-            for record in std::io::BufReader::new(out).split(0) {
-                let record = record?;
-                // Mode, id and stage come before the tab.
-                if record.starts_with(b"160000 ")
-                    && let Some(tab) = record.iter().position(|b| *b == b'\t')
-                    && record[..tab].ends_with(b" 0")
-                {
-                    found |= relative.starts_with(std::ffi::OsStr::from_bytes(&record[tab + 1..]));
+        let (link, unmerged, listed) = op
+            .run_with(cmd, &[], move |out, _| {
+                let (mut link, mut unmerged, mut listed) = (None, false, false);
+                for record in std::io::BufReader::new(out).split(0) {
+                    let record = record?;
+                    // Mode, id and stage come before the tab.
+                    let Some(tab) = record.iter().position(|b| *b == b'\t') else {
+                        continue;
+                    };
+                    let (head, path) = (&record[..tab], &record[tab + 1..]);
+                    let modules = path == b".gitmodules";
+                    listed |= modules;
+                    if head.starts_with(b"160000 ")
+                        && relative.starts_with(std::ffi::OsStr::from_bytes(path))
+                    {
+                        link = Some(path.to_vec());
+                    } else if !modules {
+                        continue;
+                    }
+                    unmerged |= !head.ends_with(b" 0");
                 }
+                Ok((0, (link, unmerged, listed)))
+            })
+            .map_err(|e| self.explain(e))?;
+        let Some(link) = link else {
+            return Ok(false);
+        };
+        // A conflict may have dropped the submodule from .gitmodules.
+        if unmerged {
+            return Ok(true);
+        }
+        let path = [b".path\n", &link[..]].concat();
+        // Git reads the first of these that exists. Any of them will do here,
+        // because the others may already lack a submodule that is still there.
+        let head = "HEAD:.gitmodules";
+        for (exists, option, source) in [
+            (
+                repository::entry(&self.root.join(".gitmodules"))?,
+                "--file",
+                ".gitmodules",
+            ),
+            (listed, "--blob", ":.gitmodules"),
+            (true, "--blob", head),
+        ] {
+            if !exists {
+                continue;
             }
-            Ok((0, found))
-        })
+            match op.git(&["config", option, source, "--list", "-z"], &[], MAX_FILE) {
+                Ok(modules) => {
+                    if modules
+                        .split(|b| *b == 0)
+                        .any(|s| s.starts_with(b"submodule.") && s.ends_with(&path))
+                    {
+                        return Ok(true);
+                    }
+                }
+                Err(e)
+                    if source == head
+                        && format!("{e:#}").contains("unable to resolve config blob") => {}
+                // Damaged. It may well list this one.
+                Err(_) => return Ok(true),
+            }
+        }
+        Ok(false)
     }
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = self.timeout.min(timeout);

@@ -13,8 +13,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - `rvw .`, `rvw <path>[:line]` or `rvw <path> --at <rev> --compare <rev>` opens a repository like
   an editor would; a plain directory opens without comparisons, and a subdirectory opens its
   repository with the explorer there. Linked worktrees and submodules are separate scopes. A
-  `.git` directory without `objects` counts as none, and a damaged one is refused. Where Git
-  refuses a repository, the message says why.
+  `.git` directory with neither `HEAD` nor `objects` counts as none, and a damaged one is refused.
+  Where Git refuses a repository, the message says why.
 - `rvw open [review]` opens the queue or a review in the running window, otherwise in a paired
   browser (`--browser` always uses the browser). A review link in a paired browser opens in the
   window. Closing the window leaves the daemon running.
