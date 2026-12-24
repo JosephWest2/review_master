@@ -767,6 +767,9 @@ impl AgentSession {
         }
         Ok(Self(name))
     }
+    pub fn name(&self) -> &str {
+        &self.0
+    }
     pub fn into_name(self) -> String {
         self.0
     }

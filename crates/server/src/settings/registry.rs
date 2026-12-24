@@ -1138,7 +1138,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ("pin_abandoned", "This revision could not be retained."),
         (
             "unlisted_changes",
-            "Some changes are outside the reading list.",
+            "Some changed lines are in no item. That is fine for imports, formatting and other lines the reader can skip. It only matters if something worth reading was left out.",
         ),
         ("range_outside_change", "This range is outside the change."),
         ("paths_omitted", "Some paths could not be captured."),
@@ -1158,6 +1158,31 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
                 }
                 _ => "Warning in a review result. An empty message keeps the warning details.",
             },
+            "",
+            "global",
+            false,
+            false,
+        );
+    }
+    for (name, text, help) in [
+        (
+            "waiting",
+            "The reader will answer this review, and their questions and requests come to you only through `{wait}`. Call it now and repeat it with the returned cursor until the answer arrives.",
+            "Added to a submission's reply and to a review's status while a blocking review has no answer. {wait} becomes the call for the agent's interface. Leave empty to hide it.",
+        ),
+        (
+            "discussions",
+            "Open discussions: {count}.",
+            "Added after the text about waiting when the review has open discussions. Leave empty to hide it.",
+        ),
+    ] {
+        add(
+            &format!("guidance.next.{name}"),
+            In("Agent guidance / What is next", &title(name)),
+            TEXT,
+            json!(text),
+            json!("text"),
+            help,
             "",
             "global",
             false,

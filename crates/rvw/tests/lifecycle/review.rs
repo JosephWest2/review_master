@@ -6,6 +6,8 @@ mod amend;
 mod inbox;
 #[path = "mode.rs"]
 mod mode;
+#[path = "next.rs"]
+mod next;
 #[path = "range_ticks.rs"]
 mod range_ticks;
 #[path = "saved_revisions.rs"]
@@ -491,9 +493,13 @@ impl Home {
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(2), "{out:?}");
-        assert_eq!(
-            parse(&String::from_utf8(out.stdout).unwrap())["error"],
-            json!({"code":"invalid","message":"Supply RVW_SESSION, --session or caller to identify this session"})
+        let error = &parse(&String::from_utf8(out.stdout).unwrap())["error"];
+        assert_eq!(error["code"], "invalid");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("--session=NAME")
         );
         self.rvw(args)
     }
@@ -520,9 +526,9 @@ fn cli_claim_needs_a_session_for_follow_up_commands() {
 }
 
 #[test]
-fn cli_submit_and_wait_need_a_session_to_skip_own_events() {
+fn cli_wait_needs_a_session_to_skip_own_events() {
     let h = Home::repo();
-    let review = h.needs_session(&["submit", "--head", "HEAD"]);
+    let review = h.rvw(&["submit", "--head", "HEAD"]);
     let id = review["review_id"].as_str().unwrap();
     h.owner(
         "comment",
@@ -530,14 +536,6 @@ fn cli_submit_and_wait_need_a_session_to_skip_own_events() {
     );
     let events = h.needs_session(&["wait", id]);
     assert_eq!(events["events"][0]["type"], "thread.created");
-}
-
-#[test]
-fn cli_retries_need_a_session_to_reuse_the_submission() {
-    let h = Home::repo();
-    let submit = ["submit", "--head", "HEAD", "--key", "retry"];
-    let first = h.needs_session(&submit);
-    assert_eq!(first, h.rvw(&submit));
 }
 
 #[test]

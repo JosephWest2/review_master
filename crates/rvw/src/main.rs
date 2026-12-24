@@ -105,6 +105,12 @@ fn operation(
                 .help("List review summaries across all repositories")
                 .conflicts_with("repo");
         }
+        if field == "wait" {
+            arg = arg
+                .value_name("SECONDS")
+                .num_args(0..=1)
+                .default_missing_value("true");
+        }
         if field == "until" {
             arg = arg.value_name("actionable|push|response|any");
         }
@@ -308,7 +314,15 @@ fn read(path: &str) -> Result<Vec<u8>> {
 
 fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
     let mut args = if let Some(path) = m.get_one::<String>("input") {
-        let data = read(path)?;
+        let data = read(path).map_err(|error| {
+            if path.trim_start().starts_with(['{', '[']) {
+                anyhow::anyhow!(
+                    "--input takes a file name, or - to read standard input, not the JSON itself"
+                )
+            } else {
+                error.context(format!("Cannot read --input {path}"))
+            }
+        })?;
         if op.requires_unique_fields() {
             RequestJson::unique(&data)?
         } else {
@@ -369,7 +383,6 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 | "tour"
                 | "clear"
                 | "close"
-                | "wait"
         ) {
             json!(true)
         } else {
@@ -392,6 +405,10 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                     json!(revision)
                 }
                 "revision" if op.action == Action::Status => RequestJson::unique(s.as_bytes())?,
+                "wait" => serde_json::from_str(s)
+                    .ok()
+                    .filter(|v: &Value| v == true || v.is_u64())
+                    .context("Expected whole seconds after --wait")?,
                 "id" | "keys" | "changes" | "revision" | "items" => serde_json::from_str(s)?,
                 "options" | "addresses" | "reviews" if s.trim_start().starts_with('[') => {
                     serde_json::from_str(s)?
@@ -544,6 +561,7 @@ async fn run() -> Result<ExitCode> {
                 "at":matches.get_one::<String>("at"),"compare":matches.get_one::<String>("compare")
             }),
             None,
+            Some("1"),
         )
         .await?;
         let id = value["exploration_id"].as_str().context(
@@ -568,14 +586,14 @@ async fn run() -> Result<ExitCode> {
             let language = entry["language"].as_str().unwrap_or_default();
             // These can quote a file name. On one line, that cannot pass for
             // text of ours or the person's.
-            let [project, reason] = ["project", "reason"].map(|key| {
-                entry[key].as_str().map(|text| {
-                    text.replace(
-                        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
-                        " ",
-                    )
-                })
-            });
+            let one_line = |text: &str| {
+                text.replace(
+                    |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+                    " ",
+                )
+            };
+            let [project, reason] =
+                ["project", "reason"].map(|key| entry[key].as_str().map(one_line));
             let place = match project.as_deref() {
                 None | Some(".") => String::new(),
                 Some(project) => format!(" in {project}"),
@@ -603,6 +621,9 @@ async fn run() -> Result<ExitCode> {
                     "Missing {missing}. {}",
                     entry["supply"].as_str().unwrap_or_default()
                 );
+            }
+            for warning in entry["warnings"].as_array().into_iter().flatten() {
+                println!("{}", one_line(warning.as_str().unwrap_or_default()));
             }
         }
         if let Some(text) = value["standing_instructions"].as_str() {

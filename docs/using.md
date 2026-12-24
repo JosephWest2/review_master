@@ -226,7 +226,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   Go workspace checksum writes go to a private copy. For missing module checksums, run
   `go mod download all` in the module to populate `go.sum`, then build again.
   Install the project's JavaScript packages or activate its Python environment for names
-  from dependencies. The result says what was missing and how to retry. With no TypeScript
+  from dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the build
+  request say so before the build runs. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
 - [Java](#java-projects) needs a JDK, 17 or newer, and the project's Maven or Gradle.
 - If the checkout or an input differs at the end, the build discards the result, names a file

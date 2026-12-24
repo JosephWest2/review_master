@@ -46,15 +46,18 @@ the browser after that, and nothing waits for pairing.
 interfaces. Each entry names a project with an indexer by language and directory, and says
 whether an index is attached to the displayed snapshot. Without one, `guidance.navigation`
 explains the working-tree build and its cost, once for all of them. A tool missing from the caller's path and its usual install directory
-appears in `missing` with its remedy in `supply`.
+appears in `missing` with its remedy in `supply`. Packages that are not installed appear in
+`warnings`, as in the answer to a build request and under `parser` in `list_indexers`.
 
 The indexer languages are `rust`, `typescript` (also `javascript`), `python`, `go` and `java`.
 A build [finds the projects](using.md#precise-index-projects) in the repository and runs one
 after another, Rust first and then the largest first. One failure leaves the others running or
 queued. `builds` reports each project and `build` gives the first. A request builds up to
 `index.max_projects`; `left_out` names the rest, and building again continues with them.
-Wait with `list_indexers` or `rvw index list --wait`. Its `parser` names the projects without
-an index. Cancelling stops the remaining work for the repository.
+`note` counts the projects inside those named. Each gets a build of its own if the outer index
+leaves it out. Wait with `list_indexers` or `rvw index list --wait`, optionally with a number of
+seconds. With `repo`, its `parser` names the projects without an index, as `not_built` if none was tried.
+Cancelling stops the remaining work for the repository.
 
 Set `language` (`--language` on the command line) to build, attach or detach just one, and
 `project` to build or detach the index of one directory, such as `web`, or `.` for the root.
@@ -81,10 +84,13 @@ caller's proxy settings and the system trust store, or the PEM bundle in `SSL_CE
 without a comparison. If the project is already open, it keeps the reader's current view.
 
 **Sessions.** The agent token authenticates the caller. Each `rvw mcp` connection gets its own
-name. On the command line, annotations, waits, `list --open-threads` and the operations
-under **Retries** need a stable name (`RVW_SESSION`, `--session` or `caller`). The same name keeps
-claims and retry keys across commands and connections. Standalone commands such as `rvw show`
-and `rvw index attach` work unnamed. Unnamed CLI settings changes are recorded as `command_line`.
+name. On the command line, `RVW_SESSION`, `--session` or `caller` gives the name, and the same name
+keeps claims and retry keys across commands and connections. `rvw submit` works without one: it
+makes up a name and returns it as `session`. With a `key`, the name comes from the repository and
+all arguments, so repeating the exact call is a retry and any other call is a new review.
+Annotations, waits, `list --open-threads` and the other operations under **Retries** need a name,
+because each command is a new process and only the name connects them. Standalone commands such as
+`rvw show` and `rvw index attach` work unnamed. Unnamed CLI settings changes are recorded as `command_line`.
 
 **Retries.** Calls that create or change something take an optional `key`: submit, amend, revise,
 withdraw, decide, start a thread, reply, add items, and set or remove the reading list. A failed
@@ -133,6 +139,14 @@ request. Items the reader added stay the reader's ([D33](decisions/reviews.md#d3
 `list_reviews` with `open_threads`, for non-blocking work and comments made outside a review. Run
 long waits as `rvw wait` in the background. Everything works through plain tool calls; nothing
 depends on server notifications, sampling, tasks or input requests, because client support varies.
+
+**What is next.** While a blocking review has no answer, `next` in the result of `submit_review`,
+`amend_review`, `submit_revision` and `get_review` gives the call that waits, for the agent's
+interface, and the number of open discussions. Questions, requests and the answer reach the agent
+only through that call. For an agent that was asked only to submit and stopped, they are saved with
+the review, and `get_review` shows them later.
+`get_review` gives `next` only to the session that submitted the review.
+The texts are the `guidance.next.*` settings.
 
 **Listening for pushes.** Watch the repository for standalone exploration, or the
 review or submitting session for review feedback. These feeds are separate. A push is a

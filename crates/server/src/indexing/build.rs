@@ -510,14 +510,6 @@ impl Builds {
             place.directory.clone_from(&copy.directory);
             place.expected.clone_from(&place.directory);
             place.repo.clone_from(&copy.root);
-            if !copy.broken.is_empty() {
-                let more = match copy.broken.len() {
-                    n @ 4.. => format!(" and {} more", n - 3),
-                    _ => String::new(),
-                };
-                let names = copy.broken[..copy.broken.len().min(3)].join(", ");
-                self.update(id, |b| b.warnings.push(format!("The build could not follow {names}{more}. A link that leads out of the repository or to an ignored file is left out, which can change the sources a build picks.")));
-            }
             place.copy = Some(copy);
         }
         let given = |name: &str| environment.iter().find(|(k, _)| k == name).map(|(_, v)| v);
@@ -537,8 +529,24 @@ impl Builds {
         }
         self.update(id, |b| {
             b.state = "running";
+            // It may have been installed while this build was queued.
+            b.warnings.clear();
+            b.warnings.extend(super::lacking(
+                recipe.language,
+                &place.directory,
+                &place.repo,
+                &environment,
+            ));
             b.progress = format!("Starting {}", recipe.indexer);
         });
+        if let Some(copy) = place.copy.as_ref().filter(|c| !c.broken.is_empty()) {
+            let more = match copy.broken.len() {
+                n @ 4.. => format!(" and {} more", n - 3),
+                _ => String::new(),
+            };
+            let names = copy.broken[..copy.broken.len().min(3)].join(", ");
+            self.update(id, |b| b.warnings.push(format!("The build could not follow {names}{more}. A link that leads out of the repository or to an ignored file is left out, which can change the sources a build picks.")));
+        }
         let output = data.join("indexers").join(format!(".build-{id}.scip"));
         let mut environment = environment;
         environment.retain(|(k, _)| k != "PATH");
@@ -766,12 +774,6 @@ impl Builds {
                     .env("RVW_CONFIGS", &report)
                     .env("RVW_CONFIG", own.as_ref().unwrap_or(&fallback));
                 trace = Some(report);
-                // A workspace can install at its root, above this project.
-                if !root.ancestors().any(|d| d.join("node_modules").is_dir())
-                    && root.join("package.json").is_file()
-                {
-                    warnings.push("No node_modules. Names from uninstalled packages may be missing. Install dependencies with the project's package manager and build again.".into());
-                }
                 if !root.join("tsconfig.json").is_file() {
                     // --infer-tsconfig writes into the repository. The indexer
                     // also treats jsconfig as tsconfig without implicit allowJs.
@@ -803,7 +805,6 @@ impl Builds {
                 command
                     .arg("--environment")
                     .arg(config(serde_json::json!([]))?);
-                warnings.push("No active Python virtual environment. Names from external packages may be missing. Activate a Python 3.10+ environment with pip and the project's dependencies and build again.".into());
             }
             "java" => {
                 let needs = |(missing, supply): (&str, &str), found: &str| {

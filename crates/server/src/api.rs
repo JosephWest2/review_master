@@ -329,10 +329,12 @@ async fn agent(
     {
         return refuse(request.into_body()).await;
     }
+    let cli = headers
+        .get("x-rvw-command-line")
+        .and_then(|v| Some(v.to_str().ok()?.to_owned()));
     // Only the authenticated private CLI transport can omit the session.
-    let command_line = waits.is_some()
-        && !headers.contains_key("x-rvw-session")
-        && headers.get("x-rvw-command-line").is_some_and(|v| v == "1");
+    let command_line =
+        waits.is_some() && !headers.contains_key("x-rvw-session") && cli.as_deref() == Some("1");
     let mut sessions = headers.get_all("x-rvw-session").iter();
     let session = sessions
         .next()
@@ -397,11 +399,22 @@ async fn agent(
         None
     };
     let project = op.viewer() && input.get("repo").is_some() && input.get("review_id").is_none();
+    let caller = next::Caller {
+        session: session.as_ref().map_or("", |s| s.name()).to_owned(),
+        command_line: cli.is_some(),
+        named: match cli.as_deref() {
+            Some(cli) => cli != "unnamed",
+            None => input["caller"].is_string() || input["session"].is_string(),
+        },
+    };
     let mut result = if let Some(session) = session {
         api.dispatch(op, session, input).await
     } else {
         api.command_line(op, input).await
     };
+    if let Ok(value) = &mut result {
+        api.next(op.action, &caller, value).await;
+    }
     let opened = |v: &Value| op.action == operations::Action::Show || v["opening"] == true;
     if op.action == operations::Action::Submit || project && result.as_ref().is_ok_and(opened) {
         api.instruct(&mut result);

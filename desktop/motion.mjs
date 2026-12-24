@@ -159,6 +159,16 @@ async function movement(page) {
   await page.mouse.move(400, 400);
   await level("Full");
 
+  // A picker shows the colour in use, not one that a control eases from.
+  await gear(page).click();
+  const search = dialog.getByRole("searchbox");
+  await search.fill("comparisons");
+  assert.equal(await dialog.getByLabel("Pick Added lines").inputValue(), "#8ad18d");
+  await search.fill("");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await still();
+
   // Resizing the window does not slide the panel.
   const size = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
   const aside = page.locator("aside");

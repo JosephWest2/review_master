@@ -1,4 +1,4 @@
-use super::*;
+use super::{next::same_but_for_calls, *};
 
 const FILE: &str = "one\ntwo\nthree\nfour\nfive\n";
 
@@ -72,8 +72,9 @@ fn ranges_are_ticked_one_by_one_and_agents_read_them() {
     let first = json!({"side":"head","index":0});
     list.tick("head", 0, true);
     assert_eq!(list.state(), (false, json!([first])));
-    let status = agent.call("get_review", list.at.clone());
-    assert_eq!(home.rvw(&["status", id.as_str().unwrap()]), status);
+    let mut status = agent.call("get_review", list.at.clone());
+    let mut cli = home.rvw(&["status", id.as_str().unwrap()]);
+    same_but_for_calls(&mut status, &mut cli, id);
     assert_eq!(
         status["revision"]["items"][0]["progress"],
         json!({"read":false,"ranges":[

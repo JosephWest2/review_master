@@ -5,6 +5,7 @@ mod desktop;
 mod dispatch;
 mod editors;
 mod indexing;
+mod next;
 pub mod operations;
 mod scip;
 pub mod settings;

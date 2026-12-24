@@ -1139,6 +1139,10 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
             std::thread::sleep(Duration::from_millis(20));
         }
         if cancel {
+            let waited = Instant::now();
+            let listing = index(&["list", "--wait", "1"]);
+            assert_eq!(listing["builds"][0]["state"], "running", "{listing}");
+            assert!((1..20).contains(&waited.elapsed().as_secs()));
             let cancelled = mcp.call("cancel_index_build", json!({"repo":repo}));
             assert_eq!(cancelled["build"]["id"], started["build"]["id"]);
             assert_eq!(settle(&mut mcp)["state"], "cancelled");
