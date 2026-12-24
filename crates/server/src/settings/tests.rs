@@ -2036,6 +2036,9 @@ async fn every_rejected_file_value_names_its_setting_and_reason() {
         r#"
         options.default.blocking = "missing"
         guidance.guidelines = { markdown = "absent.md" }
+        review.undo_ms = 14
+        "review.undo_ms" = 15
+        repo.invalid = false
         [repo."relative".review]
         require_read = true
         [repo."/example".viewer]
@@ -2056,6 +2059,7 @@ async fn every_rejected_file_value_names_its_setting_and_reason() {
             json!({"markdown":"absent.md"}),
             "Cannot read absent.md",
         ),
+        ("review.undo_ms", "", json!(15), "set twice"),
         ("viewer.usage_rows", "/example", json!(12), "one repository"),
     ] {
         let rows = m
