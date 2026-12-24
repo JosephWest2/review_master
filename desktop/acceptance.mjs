@@ -108,7 +108,7 @@ function submitMcp(server, env, submission) {
 
 // What is next names the calls of one interface. The rest is the same on both.
 function facts({ next, ...reply }) {
-  assert.match(next, /answer is still awaited/);
+  assert.match(next, /has not answered yet/);
   return reply;
 }
 

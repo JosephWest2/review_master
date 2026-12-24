@@ -231,7 +231,9 @@ fn field(name: &str) -> Value {
         }
         "id" => json!({"type":"integer","minimum":1}),
         "modified" => json!({"type":"boolean"}),
-        "mode" => json!({"enum":["blocking","non_blocking"]}),
+        "mode" => {
+            json!({"enum":["blocking","non_blocking"],"description":"blocking: the reader will answer, and you wait for that before you go on. Right when someone asks for a review or says they will review it. non_blocking: for information, no answer is needed."})
+        }
         "compare" => json!({"enum":["direct","merge_base"]}),
         "head" => {
             json!({"type":"string","description":"Commit, branch or tag to read, or WORKTREE for the working tree as it is now, uncommitted changes included."})
@@ -240,7 +242,7 @@ fn field(name: &str) -> Value {
             json!({"type":["string","null"],"description":"Commit, branch or tag to compare head against. Omit for a reading of head alone, with no comparison."})
         }
         "key" => {
-            json!({"type":"string","description":"Retry key. Repeating the call with the same key and input returns the first result instead of acting again; the same key with other input is refused. Keys belong to one session and one tool."})
+            json!({"type":"string","description":"Retry key. Repeating the call with the same key and input returns the first result instead of acting again, even if a branch it names has moved since; the same key with other input is refused. Keys belong to one session and one tool."})
         }
         "status" => json!({"enum":["pending","responded","withdrawn","closed"]}),
         "until" => {

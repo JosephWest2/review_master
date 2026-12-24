@@ -83,11 +83,11 @@ without a comparison. If the project is already open, it keeps the reader's curr
 **Sessions.** The agent token authenticates the caller. Each `rvw mcp` connection gets its own
 name. On the command line, `RVW_SESSION`, `--session` or `caller` gives the name, and the same name
 keeps claims and retry keys across commands and connections. `rvw submit` works without one: it
-makes up a name, the same one for the same `key`, and returns it as `session`. An unnamed
-`rvw amend` or `rvw revise` counts as the session that submitted the review. Annotations, waits,
-`list --open-threads` and the other operations under **Retries** need a name, because each command
-is a new process and only the name connects them. Standalone commands such as `rvw show`
-and `rvw index attach` work unnamed. Unnamed CLI settings changes are recorded as `command_line`.
+makes up a name and returns it as `session`. With a `key`, the name comes from the repository and
+all arguments, so repeating the exact call is a retry and any other call is a new review.
+Annotations, waits, `list --open-threads` and the other operations under **Retries** need a name,
+because each command is a new process and only the name connects them. Standalone commands such as
+`rvw show` and `rvw index attach` work unnamed. Unnamed CLI settings changes are recorded as `command_line`.
 
 **Retries.** Calls that create or change something take an optional `key`: submit, amend, revise,
 withdraw, decide, start a thread, reply, add items, and set or remove the reading list. A failed
@@ -137,14 +137,11 @@ request. Items the reader added stay the reader's ([D33](decisions/reviews.md#d3
 long waits as `rvw wait` in the background. Everything works through plain tool calls; nothing
 depends on server notifications, sampling, tasks or input requests, because client support varies.
 
-**What is next.** `next` in a reply says what is still expected, with the calls for the agent's
-interface. While a blocking review has no answer, the results of `submit_review`, `amend_review`,
-`submit_revision` and `get_review` say how to wait, how many discussions are open, and that an
-agent asked only to submit can stop: the answer is saved but does not reach it by itself.
-The reply to `submit_review` also suggests saying more when most notes are shorter than a quarter
-of `review.suggested_note_words`, on a comparison of at least 50 changed lines. It is said once and
-refuses nothing. A lower number makes it rarer. The texts are the `guidance.next.*` settings, and
-an empty one is left out.
+**What is next.** While a blocking review has no answer, `next` in the result of `submit_review`,
+`amend_review`, `submit_revision` and `get_review` gives the call that waits, for the agent's
+interface, and the number of open discussions. An agent asked only to submit can stop: the answer
+is saved with the review, but does not reach the agent by itself, and `get_review` shows it later.
+The texts are the `guidance.next.*` settings.
 
 **Listening for pushes.** Watch the repository for standalone exploration, or the
 review or submitting session for review feedback. These feeds are separate. A push is a

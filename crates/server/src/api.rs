@@ -345,7 +345,7 @@ async fn agent(
         discard(request.into_body()).await;
         return failure(StatusCode::BAD_REQUEST, "invalid", CREDENTIAL);
     }
-    let mut session = rvw_core::AgentSession::new(session.to_owned())
+    let session = rvw_core::AgentSession::new(session.to_owned())
         .ok()
         .filter(|_| sessions.next().is_none());
     if session.is_none() && !command_line {
@@ -399,22 +399,10 @@ async fn agent(
         None
     };
     let project = op.viewer() && input.get("repo").is_some() && input.get("review_id").is_none();
-    let unnamed = cli.as_deref() == Some("unnamed");
-    // Without a name, a revision or an amendment counts as the submitter's.
-    if unnamed
-        && matches!(
-            op.action,
-            operations::Action::Amend | operations::Action::Revise
-        )
-        && let Ok(id) = dispatch::review(&input["review_id"])
-        && let Ok(review) = api.store.get(id).await
-    {
-        session = rvw_core::AgentSession::new(review.session).ok();
-    }
     let caller = next::Caller {
         session: session.as_ref().map_or("", |s| s.name()).to_owned(),
         command_line: cli.is_some(),
-        unnamed,
+        unnamed: cli.as_deref() == Some("unnamed"),
         given: input["caller"].is_string(),
     };
     let mut result = if let Some(session) = session {

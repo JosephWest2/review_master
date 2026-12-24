@@ -1167,18 +1167,13 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     for (name, text, help) in [
         (
             "waiting",
-            "This review is blocking, so the reader's answer is still awaited. `{wait}` returns their questions and their answer. Repeat it with the returned cursor until the answer arrives, and answer questions in their thread with `{reply}`. If you were asked only to submit, you can stop here. The answer is then saved with the review, but you are not told: `{status}` shows it later.",
-            "Added to a submission's reply and to a review's status while a blocking review has no answer. {wait}, {reply} and {status} become the calls for the agent's interface. Leave empty to hide it.",
+            "The reader has not answered yet. Call `{wait}` now, unless you were asked only to submit, and repeat it with the returned cursor until the answer arrives.",
+            "Added to a submission's reply and to a review's status while a blocking review has no answer. {wait} becomes the call for the agent's interface. Leave empty to hide it.",
         ),
         (
             "discussions",
             "Open discussions: {count}.",
-            "Added to the text about waiting when the review has open discussions. Leave empty to hide it.",
-        ),
-        (
-            "short_notes",
-            "Most of the notes are very short. The reader decides from them, without having seen your task or discussion. Where you know why a change is needed or what could go wrong, adding it would help: `{amend}`, with the whole list of items. Leave out what you don't know, because an invented reason is worse than a missing one.",
-            "Added once, to the reply to a submission, when most notes on a comparison of 50 or more changed lines are shorter than a quarter of the suggested note length. {amend} becomes the call for the agent's interface. Leave empty to hide it.",
+            "Added after the text about waiting when the review has open discussions. Leave empty to hide it.",
         ),
     ] {
         add(

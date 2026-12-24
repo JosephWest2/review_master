@@ -72,11 +72,6 @@ impl Snapshot {
     pub(crate) fn value(&self, key: &str) -> Value {
         self.view().value(key)
     }
-    /// Reads the repository's settings files, so call it where blocking is fine.
-    pub(crate) fn in_repository(&self, reader: &Reader, key: &str) -> Result<Value> {
-        let project = Project::load(reader, &self.0)?;
-        Ok(View::project(&self.0, &project).value(key))
-    }
     pub fn instructions(&self) -> String {
         let guidance = self.text("guidance.instructions");
         // First, because some clients cut long instructions short.

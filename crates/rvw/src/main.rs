@@ -552,6 +552,7 @@ async fn run() -> Result<ExitCode> {
                 "at":matches.get_one::<String>("at"),"compare":matches.get_one::<String>("compare")
             }),
             None,
+            Some("1"),
         )
         .await?;
         let id = value["exploration_id"].as_str().context(

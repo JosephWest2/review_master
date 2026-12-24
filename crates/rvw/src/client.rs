@@ -17,21 +17,13 @@ pub enum Interface {
     Mcp,
 }
 
-/// How the daemon learns to word a reply for the command line, and whether
-/// the caller chose its session name.
-#[derive(Clone, Copy)]
-pub(crate) enum Origin {
-    Mcp,
-    Named,
-    Unnamed,
-}
-
+/// The session name, and whether it was made up here.
 fn identify(
     op: &Operation,
     args: &Value,
     caller: Option<&str>,
     interface: Interface,
-) -> Result<(String, Origin)> {
+) -> Result<(String, bool)> {
     let fields = args
         .as_object()
         .context("Expected an object of arguments")?;
@@ -43,25 +35,25 @@ fn identify(
                 .flatten()
         })
     else {
-        if interface == Interface::Cli {
-            match op.action {
-                // The same key has to find the same session on a retry.
-                Action::Submit if let Some(key) = fields.get("key").and_then(Value::as_str) => {
-                    let hash = blake3::hash(key.as_bytes()).to_hex();
-                    return Ok((format!("session-{}", &hash[..12]), Origin::Unnamed));
-                }
-                // The daemon takes these as the session that submitted the review.
-                Action::Submit | Action::Amend | Action::Revise => {}
-                // Retryable writes record a session even without a key. Sets have
-                // owners, waits renew claims, and open threads depend on the caller.
-                _ => ensure!(
-                    !op.optional.contains(&"key")
-                        && !matches!(op.action, Action::Annotate | Action::Wait)
-                        && args["open_threads"] != true,
-                    "rvw {} needs a session name, because claims, retries and your own events belong to one. Repeat it with --session=NAME: the session in the reply to your submission, or a name you will keep using.",
-                    op.command
-                ),
-            }
+        // Retryable writes record a session even without a key. Sets have
+        // owners, waits renew claims, and open threads depend on the caller.
+        ensure!(
+            interface == Interface::Mcp
+                || op.action == Action::Submit
+                || !op.optional.contains(&"key")
+                    && !matches!(op.action, Action::Annotate | Action::Wait)
+                    && args["open_threads"] != true,
+            "rvw {} needs a session name, because claims, retries and your own events belong to one. Repeat it with --session=NAME: the session in the reply to your submission, or a name you will keep using.",
+            op.command
+        );
+        if interface == Interface::Cli && fields.contains_key("key") {
+            // An exact repeat is a retry. Any other call gets its own session.
+            let mut args = args.clone();
+            args["repo"] = fs::canonicalize(args["repo"].as_str().unwrap_or("."))?
+                .to_string_lossy()
+                .into();
+            let hash = blake3::hash(args.to_string().as_bytes()).to_hex();
+            return Ok((format!("session-{}", &hash[..32]), true));
         }
         // One process serves one MCP connection or one CLI invocation.
         static DEFAULT: LazyLock<Result<String, getrandom::Error>> = LazyLock::new(|| {
@@ -69,12 +61,7 @@ fn identify(
             getrandom::fill(&mut bytes)?;
             Ok(format!("session-{:032x}", u128::from_le_bytes(bytes)))
         });
-        let name = DEFAULT.clone()?;
-        return Ok(match interface {
-            // Short, because the agent copies it into its next commands.
-            Interface::Cli => (name[..20].into(), Origin::Unnamed),
-            Interface::Mcp => (name, Origin::Mcp),
-        });
+        return Ok((DEFAULT.clone()?, true));
     };
     ensure!(
         !caller.trim().is_empty()
@@ -82,11 +69,7 @@ fn identify(
             && caller.bytes().all(|b| b.is_ascii_graphic() || b == b' '),
         "Give a nonempty printable caller session"
     );
-    let origin = match interface {
-        Interface::Cli => Origin::Named,
-        Interface::Mcp => Origin::Mcp,
-    };
-    Ok((caller.to_owned(), origin))
+    Ok((caller.to_owned(), false))
 }
 
 pub async fn call(
@@ -116,13 +99,18 @@ pub async fn call(
         }
         fields.insert("environment".into(), found.into());
     }
-    let (session, origin) = match identify(op, &args, caller, interface) {
+    let (session, unnamed) = match identify(op, &args, caller, interface) {
         Ok(found) => found,
         Err(e) => {
             return Ok(serde_json::json!({"error":{"code":"invalid","message":e.to_string()}}));
         }
     };
-    let value = request(op.name, args, Some((&session, origin))).await?;
+    let command_line = match interface {
+        Interface::Mcp => None,
+        Interface::Cli if unnamed => Some("unnamed"),
+        Interface::Cli => Some("1"),
+    };
+    let value = request(op.name, args, Some(&session), command_line).await?;
     if op.viewer() && value["opening"] == true {
         let view = value["view"].as_str().context("Missing window handle")?;
         let launch = crate::install::launch(&format!("view={view}"), false, false).await;
@@ -152,12 +140,8 @@ pub async fn discovery() -> Result<&'static Value> {
     static SCHEMA: OnceCell<Value> = OnceCell::const_new();
     SCHEMA
         .get_or_try_init(|| async {
-            let schema = request(
-                "schema",
-                serde_json::json!({}),
-                Some(("mcp discovery", Origin::Mcp)),
-            )
-            .await?;
+            let schema =
+                request("schema", serde_json::json!({}), Some("mcp discovery"), None).await?;
             ensure!(
                 schema["instructions"].is_string() && schema["operations"].is_array(),
                 "Missing daemon schema"
@@ -168,13 +152,14 @@ pub async fn discovery() -> Result<&'static Value> {
 }
 
 pub async fn command_line(op: &Operation, args: Value) -> Result<Value> {
-    request(op.name, args, None).await
+    request(op.name, args, None, Some("1")).await
 }
 
 pub(crate) async fn request(
     name: &str,
     args: Value,
-    session: Option<(&str, Origin)>,
+    session: Option<&str>,
+    command_line: Option<&str>,
 ) -> Result<Value> {
     let repair = (name == "change_settings")
         .then(|| {
@@ -199,17 +184,15 @@ pub(crate) async fn request(
     let request = Request::post(format!("/api/{name}"))
         .header("host", address.to_string())
         .header("authorization", format!("Bearer {token}"));
-    let request = match session {
-        Some((session, origin)) => {
-            let request = request.header("x-rvw-session", session);
-            match origin {
-                Origin::Mcp => request,
-                Origin::Named => request.header("x-rvw-command-line", "1"),
-                Origin::Unnamed => request.header("x-rvw-command-line", "unnamed"),
-            }
-        }
-        None => request.header("x-rvw-command-line", "1"),
-    }
+    let request = [
+        ("x-rvw-session", session),
+        ("x-rvw-command-line", command_line),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some((name, value?)))
+    .fold(request, |request, (name, value)| {
+        request.header(name, value)
+    })
     .header("content-type", "application/json")
     .body(Full::new(Bytes::from(serde_json::to_vec(&args)?)))?;
     let budget = rvw_server::request_timeout(request.uri().path()) + Duration::from_secs(5);
