@@ -66,10 +66,15 @@ export interface SettingValue {
   value: unknown;
   overrides?: number;
 }
-export async function readSettings(keys: string[], repo?: string) {
+export async function readSettings(
+  keys: string[],
+  repo?: string,
+  signal?: AbortSignal,
+) {
   const { settings } = await request<{ settings: SettingValue[] }>(
     "find_settings",
     { keys, repo },
+    signal,
   );
   return settings;
 }
@@ -77,27 +82,52 @@ export async function readSettings(keys: string[], repo?: string) {
 // Whether the newest read has been answered. After a failed one, the values
 // already here are the ones to go by.
 const [answered, setAnswered] = createSignal(false);
+// Says which values are in use after a failed read, until one succeeds.
+const [unread, setUnread] = createSignal("");
 
-export { answered };
+export { answered, unread };
 
+// The daemon answers in milliseconds. One that does not must not hold back
+// the reviews.
+const limit = 3000;
 let latest: Promise<void>;
 let version = 0;
+let failed = false;
+let known = false;
+// Settles once there are values to go by. It never rejects.
 export function loadBehaviour() {
+  failed = false;
   latest = load(++version);
   return latest;
+}
+// For when the daemon has answered something else.
+export function retryBehaviour() {
+  if (failed) void loadBehaviour();
 }
 // A read that a newer one overtook waits for it.
 async function load(id: number): Promise<void> {
   try {
-    const settings = await readSettings([...signals.keys()]);
+    const settings = await readSettings(
+      [...signals.keys()],
+      undefined,
+      AbortSignal.timeout(limit),
+    );
     if (id !== version) return latest;
+    known = true;
     batch(() => {
       for (const { key, value } of settings) signals.get(key)?.[1](() => value);
+      setUnread("");
       setAnswered(true);
     });
   } catch (error) {
     if (id !== version) return latest;
-    setAnswered(true);
-    throw error;
+    failed = true;
+    const reason = error instanceof Error ? error.message : String(error);
+    batch(() => {
+      setUnread(
+        `${known ? "Earlier" : "Default"} settings are in use. Reading yours failed: ${reason}`,
+      );
+      setAnswered(true);
+    });
   }
 }

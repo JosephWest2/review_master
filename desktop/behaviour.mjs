@@ -484,9 +484,36 @@ export async function behaviourSettings(page, root, env, rvw) {
       if (route.request().postDataJSON().keys?.includes("launcher.sort")) held.push(route);
       else await route.continue();
     });
+    // The time limit of a read runs out only when the test says so.
+    const limits = await page.addInitScript(() => {
+      AbortSignal.timeout = () => {
+        const limit = new AbortController();
+        window.runOut = () => limit.abort(new DOMException("signal timed out", "TimeoutError"));
+        return limit.signal;
+      };
+    });
     const until = async (count) => {
       for (const end = Date.now() + 5000; held.length < count; await page.waitForTimeout(20))
         assert.ok(Date.now() < end, `${held.length} of ${count} reads`);
+    };
+    const start = async (url) => {
+      // The page before this one can still be trying again.
+      await page.goto("about:blank");
+      held.length = 0;
+      await page.goto(url);
+      await until(1);
+    };
+    // Answer a read, or let it fail, and wait until the page knows.
+    const settle = async (route, how) => {
+      const request = route.request();
+      const over = page.waitForEvent(how === "abort" ? "requestfailed" : "requestfinished", {
+        predicate: (r) => r === request,
+      });
+      await route[how]();
+      await over;
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => setTimeout(done))),
+      );
     };
     const field = page.getByLabel("Search reviews and repositories");
     const offers = async () => {
@@ -494,27 +521,70 @@ export async function behaviourSettings(page, root, env, rvw) {
       await field.press("Enter");
       return find(".launcher .queue :is(.entry, select, button)").count();
     };
-    await page.goto(new URL("/", first.url).href);
-    await find(".repos strong").getByText("choices", { exact: true }).waitFor();
-    await until(1);
-    assert.equal(await offers(), 0);
-    set({ "launcher.mode": "blocking", "launcher.show_resolved": false });
-    await until(2);
-    const overtaken = page.waitForResponse((r) => r.request() === held[0].request());
+    const repository = find(".repos strong").getByText("choices", { exact: true });
+    const home = new URL("/", first.url).href;
+    const notice = find(".messages > div").filter({ hasText: "settings are in use" });
+    // The older read says nothing, whether it is answered or fails.
+    for (const [how, mode] of [
+      ["abort", "non_blocking"],
+      ["continue", "blocking"],
+    ]) {
+      await start(home);
+      await find(".queue").getByText("Loading reviews…").waitFor();
+      assert.equal(await offers(), 0);
+      set({ "launcher.mode": mode, "launcher.show_resolved": false });
+      await until(2);
+      await settle(held[0], how);
+      assert.equal(await offers(), 0);
+      assert.equal(await notice.count(), 0);
+      await held[1].continue();
+      await find(".launcher .entry").first().waitFor();
+      assert.equal(await notice.count(), 0);
+      assert.equal(await field.inputValue(), "choice");
+      await field.fill("");
+      const titles = mode === "blocking" ? ["Choice G", "Choice H"] : ["Choice I"];
+      await shows(launcher, ["title", mode, "false", "false", titles]);
+    }
+    // Repositories wait where they would be under the reviews, and not beside them.
+    await start(home);
+    await repository.waitFor();
+    await page.setViewportSize({ width: 900, height: 677 });
+    await repository.waitFor({ state: "hidden" });
     await held[0].continue();
-    await (await overtaken).finished();
-    assert.equal(await offers(), 0);
-    await held[1].continue();
-    await find(".launcher .entry").first().waitFor();
-    assert.equal(await field.inputValue(), "choice");
-    await field.fill("");
-    await shows(launcher, ["title", "blocking", "false", "false", ["Choice G", "Choice H"]]);
-    // Without them it uses the defaults.
-    held.length = 0;
-    await page.reload();
-    await until(1);
-    await held[0].abort();
-    await find(".launcher .entry").first().waitFor();
+    await repository.waitFor();
+    await page.setViewportSize({ width: 1024, height: 677 });
+    // Without an answer it uses the defaults and says so, until a later read succeeds.
+    const defaults = ["newest", "any", "false", "false", ["Choice I", "Choice H", "Choice G"]];
+    const lacking = [() => page.evaluate(() => window.runOut()), () => settle(held[0], "abort")];
+    for (const lack of lacking) {
+      await start(home);
+      await lack();
+      await shows(launcher, defaults);
+      await notice.getByText(/^Default settings are in use/).waitFor();
+      await repository.waitFor();
+      await until(2);
+      await held[1].continue();
+      await shows(launcher, ["title", "blocking", "false", "false", ["Choice G", "Choice H"]]);
+      await notice.waitFor({ state: "detached" });
+    }
+    // A review being opened waits for the newer read as well. When that one fails
+    // there is one message, although two reads had been started.
+    for (const [how, change] of [
+      ["abort", { "viewer.open_summary": true }],
+      ["continue", { "launcher.sort": "oldest" }],
+    ]) {
+      await start(extra[0].url);
+      set(change);
+      await until(2);
+      await settle(held[0], "continue");
+      assert.equal(await find(".code .row, .document").count(), 0);
+      await settle(held[1], how);
+      await find(".code .row, .document").first().waitFor();
+      assert.equal(await find(".summary").count(), how === "continue" ? 1 : 0);
+      const failures = find(".messages > div").filter({ hasText: "Failed to fetch" });
+      assert.equal(await failures.count(), how === "continue" ? 0 : 1);
+    }
+    await limits.dispose();
     await page.unroute("**/owner/find_settings");
     for (const { review_id } of extra) agent("withdraw", { review_id });
   } finally {
