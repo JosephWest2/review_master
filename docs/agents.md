@@ -107,7 +107,8 @@ serves both. An amendment changes the mode, title, both reasons, summary and ite
 the ones it gives. `repo`, `head`, `base`,
 `compare`, `agent`, `session`, `follows` and `options` have to match the review, and a value that
 does not is refused, never ignored. An item keeps its tick when the file gives its `id`. A branch or `WORKTREE` counts by the code it names now: once
-that has moved, leave it out to keep amending, or send the new code as a revision. `head` and
+that has moved, leave it out to keep amending, or send the new code as a revision. Of files
+the snapshot left out, only the listed names are compared, not what is in them. `head` and
 `base` are resolved together, so the same head on another history can be refused for its merge
 base. On the command line, a flag and the file that give the same field have to agree.
 

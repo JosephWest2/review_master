@@ -309,7 +309,7 @@ fn field(name: &str) -> Value {
                 "base_lines":range("Ranges to read in base, for removed code."),
                 "section":{"type":"string","pattern":"\\S","description":"Optional section title. Omit for an ungrouped item."},
                 "id":{"type":"string","pattern":"^[A-Za-z0-9_-]*$","description":"Your name for the item. To keep the reader's tick, repeat it in a later list with the same path and lines. A change there can clear the tick."},
-                "symbol":{"type":"string"},"missing":{"type":"boolean"}
+                "missing":{"type":"boolean"}
             }}})
         }
         _ => json!({"type":"string"}),

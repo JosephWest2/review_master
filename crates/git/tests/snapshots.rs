@@ -1260,66 +1260,6 @@ async fn code_owner_normalisation_and_revision_without_a_diff() {
 }
 
 #[tokio::test]
-async fn symbols_are_resolved_before_matching_owner_ranges() {
-    struct Index;
-    impl SymbolResolver for Index {
-        fn resolve(
-            &self,
-            path: &str,
-            bytes: &[u8],
-            symbol: &str,
-            _: Instant,
-        ) -> anyhow::Result<[usize; 2]> {
-            assert_eq!(
-                (path, bytes, symbol),
-                ("file", b"fn example() {}".as_slice(), "example")
-            );
-            Ok([1, 1])
-        }
-    }
-    let r = Repo::new();
-    r.file("file", "fn example() {}");
-    r.commit();
-    let code = r.code().with_symbols(Arc::new(Index));
-    let db = core::Store::open(":memory:", vec![Arc::new(code)], core::Settings::default())
-        .await
-        .unwrap();
-    let list = core::ReadingList {
-        scope: r.scope().into(),
-        kind: "code".into(),
-        title: "Read".into(),
-        items: vec![],
-    };
-    db.set_reading_list("s".into(), None, list.clone())
-        .await
-        .unwrap();
-    let target = core::Target::Scope {
-        scope: r.scope().into(),
-        kind: "code".into(),
-    };
-    let owner = db
-        .add_own_items(
-            None,
-            target,
-            vec![item(json!({"path":"file","lines":[[1,1]]}))],
-        )
-        .await
-        .unwrap();
-    let result = db
-        .set_reading_list(
-            "s".into(),
-            None,
-            core::ReadingList {
-                items: vec![item(json!({"path":"file","symbol":"example"}))],
-                ..list
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(result.items, owner);
-}
-
-#[tokio::test]
 async fn whole_file_disappears_and_old_rename_paths_resolve_in_revisions() {
     let r = Repo::new();
     r.file("gone", "gone");

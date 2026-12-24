@@ -8,7 +8,7 @@ pub use command::{exhausted, limit_children};
 pub use repository::{IndexStamps, ShallowRepository};
 pub use settings::{Budgets, Configuration, Policy, ProjectFiles, ProjectRevision};
 
-pub use code::{Code, SymbolResolver};
+pub use code::Code;
 pub use diff::{Change, Comparison, FileRows, Notice, Row, SplitRow, Status};
 
 use anyhow::{Context, Result, ensure};
