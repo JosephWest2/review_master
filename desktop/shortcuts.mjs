@@ -601,6 +601,14 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     // A key of two zoom commands does the first, as a letter does.
     await zoom("F12", (now) => now > start);
     await zoom("y", (now) => now === start);
+    // Any of them ends a middle-click scroll.
+    const box = await page.locator(".code").boundingBox();
+    const centre = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.click(...centre, { button: "middle" });
+    await page.locator(".autoscroll").waitFor();
+    await zoom("F10", (now) => now > start);
+    await gone(page.locator(".autoscroll"));
+    await zoom("y", (now) => now === start);
     // An input method keeps its keys, and letting go of one does nothing. A message
     // that is not a list changes none.
     await window.evaluate((w) => {
