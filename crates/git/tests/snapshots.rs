@@ -1438,7 +1438,12 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
     git(&tmp, &["init", "-q", "-b", "main", "outer"]);
     let allow = ["-c", "protocol.file.allow=always", "submodule", "-q"];
     let submodule = |root: &Path, args: &[&str]| git(root, &[&allow, args].concat());
-    submodule(&outer, &["add", r.scope(), "sub"]);
+    submodule(&outer, &["add", r.scope(), "deps/sub"]);
+    // More siblings than one short Git answer holds.
+    for n in 0..80 {
+        fs::write(outer.join(format!("deps/{n}")), "").unwrap();
+    }
+    git(&outer, &["add", "deps"]);
     git(&outer, &["commit", "-qm", "outer"]);
     git(&outer, &["worktree", "add", "-q", "--detach", "../other"]);
     let open = |path: &Path| {
@@ -1448,16 +1453,19 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
         )
     };
     // Until it is filled, the directory belongs to no repository a caller means.
-    let sub = other.join("sub");
+    let sub = other.join("deps/sub");
     assert!(open(&other).unwrap().in_empty_submodule(&sub).unwrap());
     submodule(&other, &["update", "--init"]);
 
     // A linked worktree of a submodule shares its settings.
-    git(&sub, &["worktree", "add", "-q", "--detach", "../../linked"]);
+    git(
+        &sub,
+        &["worktree", "add", "-q", "--detach", "../../../linked"],
+    );
     let linked = open(&tmp.join("linked")).unwrap();
     assert_eq!(linked.settings_scope().unwrap(), sub);
 
-    for root in [outer.join("sub"), sub] {
+    for root in [outer.join("deps/sub"), sub] {
         let reader = open(&root).unwrap();
         assert!(reader.is_worktree_root().unwrap());
         assert_eq!(reader.settings_scope().unwrap(), root);
@@ -1480,9 +1488,9 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
     assert_eq!(git(&outer, &["for-each-ref", "refs/review-master"]), "");
 
     // A copy's .git file leads to the original's repository.
-    let copy = outer.join("copy");
+    let copy = outer.join("deps/copy");
     fs::create_dir(&copy).unwrap();
-    fs::copy(outer.join("sub/.git"), copy.join(".git")).unwrap();
+    fs::copy(outer.join("deps/sub/.git"), copy.join(".git")).unwrap();
     let error = open(&copy).err().unwrap();
     assert!(
         rvw_git::refusal(&error)

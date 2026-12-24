@@ -361,16 +361,24 @@ impl Reader {
             .filter(|p| !p.is_empty())
             .collect::<Vec<_>>();
         let names: Vec<_> = paths.iter().map(|p| format!(":0:{p}")).collect();
-        let mut args = vec!["rev-parse", "--revs-only"];
-        args.extend(names.iter().map(String::as_str));
         let mut op = self.operation();
-        // Tracked files that a directory has replaced are in the index too.
-        if paths.is_empty() || op.text(&args)?.is_empty() {
+        let mut in_index = |names: &[String]| {
+            let mut args = vec!["rev-parse", "--revs-only"];
+            args.extend(names.iter().map(String::as_str));
+            Ok::<_, anyhow::Error>(!op.text(&args)?.is_empty())
+        };
+        if names.is_empty() || !in_index(&names)? {
             return Ok(false);
         }
-        let mut args = vec!["--literal-pathspecs", "ls-files", "--stage", "--"];
-        args.extend(paths);
-        Ok(op.text(&args)?.lines().any(|l| l.starts_with("160000 ")))
+        // Name only the entry itself. A parent would list all its files.
+        for (path, name) in paths.iter().zip(names) {
+            if in_index(&[name])? {
+                let args = ["--literal-pathspecs", "ls-files", "--stage", "--", path];
+                // A tracked file that a directory has replaced is no submodule.
+                return Ok(self.operation().text(&args)?.starts_with("160000 "));
+            }
+        }
+        Ok(false)
     }
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = self.timeout.min(timeout);

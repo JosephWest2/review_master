@@ -2320,7 +2320,7 @@ exec '{}' "$@"
 
     // Root reads everything, so only another user can see this refusal.
     let dot = root.join("stray/.git");
-    fs::set_permissions(&dot, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&dot, fs::Permissions::from_mode(0o000)).unwrap();
     if fs::read_dir(&dot).is_err() {
         let args = json!({"repo":plain});
         let error = home.owner_status("explore", args, 400);

@@ -646,29 +646,39 @@ impl Operation<'_> {
             validate_common(&dot)?;
             return Ok(None);
         }
-        let location = metadata_text(&dot).map_err(|e| match e.downcast::<std::io::Error>() {
-            Ok(e) => unreadable(&dot, e).into(),
-            Err(e) => e,
-        })?;
-        let git_dir = location
-            .trim_end()
-            .strip_prefix("gitdir: ")
-            .context("invalid git directory")
-            .and_then(|path| Ok(root.join(path).canonicalize()?))
-            .with_context(|| {
-                Refusal(format!(
-                    "{} does not lead to a repository. Repair it with Git, or remove it to open the directory without one.",
-                    dot.display()
-                ))
-            })?;
-        self.registered(&git_dir).map(Some).map_err(|e| {
-            if exhausted(&e) || format!("{e:#}").contains("timed out") {
+        let explain = |e: anyhow::Error, reason: &str| {
+            let text = format!("{e:#}");
+            if exhausted(&e) || text.contains("timed out") {
                 return e;
             }
-            e.context(Refusal(format!(
-                "{} leads to a repository that does not lead back here. If you moved a worktree, run git worktree repair in it. If this is the repository's only checkout, set core.worktree to it.",
-                dot.display()
-            )))
+            let dot = dot.display();
+            e.context(Refusal(if text.contains("Permission denied") {
+                format!("Cannot read {dot} or the repository it leads to. Check their permissions.")
+            } else if let Some((_, message)) = text.split_once("fatal: ") {
+                format!("Git cannot read the repository {dot} leads to: {message}")
+            } else {
+                format!("{dot} {reason}")
+            }))
+        };
+        let git_dir = metadata_text(&dot)
+            .and_then(|text| {
+                let path = text
+                    .trim_end()
+                    .strip_prefix("gitdir: ")
+                    .context("invalid git directory")?;
+                Ok(root.join(path).canonicalize()?)
+            })
+            .map_err(|e| {
+                explain(
+                    e,
+                    "does not lead to a repository. Repair it with Git, or remove it to open the directory without one.",
+                )
+            })?;
+        self.registered(&git_dir).map(Some).map_err(|e| {
+            explain(
+                e,
+                "leads to a repository that does not lead back here. If you moved a worktree, run git worktree repair in it. If this is the repository's only checkout, set core.worktree to it.",
+            )
         })
     }
 
