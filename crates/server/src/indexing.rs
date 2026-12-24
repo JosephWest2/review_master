@@ -322,7 +322,10 @@ pub fn navigation_requirements(
             let root = repo.join(project);
             // The same words as the warning on the finished index.
             if let Some(warning) = languages::lacking(language, &root, repo, virtual_env) {
-                entry["warnings"] = json!([warning]);
+                // Another can be there about the projects inside it.
+                let inside = entry["warnings"].take();
+                let inside = inside.as_array().into_iter().flatten().cloned();
+                entry["warnings"] = [json!(warning)].into_iter().chain(inside).collect();
             }
         }
         if entry["attached"] != true

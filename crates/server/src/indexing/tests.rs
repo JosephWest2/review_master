@@ -1789,9 +1789,10 @@ async fn packages_missing_inside_a_project_are_said_before_it_is_built() -> anyh
         let warned = row["warnings"].is_array();
         assert_eq!(warned, row["project"] != "none", "{row}");
     }
-    // The outer project's own packages are installed now. Its next build
-    // would still leave those of a and a/in missing.
+    // The root has packages installed now, all but one of its own. Those of
+    // a and a/in are still missing.
     std::fs::create_dir(root.join("node_modules"))?;
+    std::fs::write(root.join("package.json"), PACKAGE)?;
     std::fs::write(root.join("root.ts"), "fn add() {}\n\n")?;
     let stale = fake.settled().await["parser"][0].clone();
     assert_eq!(
@@ -1802,8 +1803,9 @@ async fn packages_missing_inside_a_project_are_said_before_it_is_built() -> anyh
         ),
         (&json!("."), &json!("not_built"), &json!(5))
     );
-    let warning = stale["warnings"][0].as_str().unwrap();
-    assert!(warning.contains("not installed, 2: a, a/in. "), "{stale}");
+    let warnings = [0, 1].map(|i| stale["warnings"][i].as_str().unwrap());
+    assert!(warnings[0].contains("1 of 1"), "{stale}");
+    assert!(warnings[1].contains("not installed, 2: a, a/in. "));
     fake.api.shutdown().await;
     Ok(())
 }
