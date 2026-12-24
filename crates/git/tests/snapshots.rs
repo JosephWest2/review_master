@@ -1111,6 +1111,9 @@ fn linked_worktrees_and_bare_repositories_read_the_same_commit() {
         linked.to_str().unwrap(),
         "HEAD",
     ]);
+    // As Git writes it with worktree.useRelativePaths.
+    let back = r.path.join(".git/worktrees/linked/gitdir");
+    fs::write(back, "../../../../linked/.git\n").unwrap();
     let bare = r._tmp.path().join("bare");
     r.git(&["clone", "-q", "--bare", ".", bare.to_str().unwrap()]);
     // Its configuration can name a tree that holds something else.
@@ -1513,7 +1516,7 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
         let reason = rvw_git::refusal(&error).unwrap().to_string();
         assert!(reason.contains("does not lead back"), "{reason}");
     };
-    // The index and .gitmodules together say what an unfilled submodule is.
+    // The index and any .gitmodules together say what an unfilled submodule is.
     let modules = |names: &[&str]| {
         fs::write(other.join(".gitmodules"), "").unwrap();
         for name in names {
@@ -1561,7 +1564,20 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
     }
     git(&other, &["rm", "-q", "--cached", ".gitmodules"]);
     assert!(!unfilled("embedded"));
-    modules(&["deps/new", ":(top)odd"]);
+    // Only the working tree, only the index and only HEAD list it.
+    modules(&["embedded"]);
+    git(&other, &["rm", "-qf", "--cached", ".gitmodules"]);
+    assert!(unfilled("embedded"));
+    modules(&["embedded"]);
+    fs::remove_file(other.join(".gitmodules")).unwrap();
+    assert!(unfilled("embedded"));
+    git(&other, &["rm", "-qf", "--cached", ".gitmodules"]);
+    assert!(!unfilled("embedded"));
+    assert!(unfilled("deps/sub"));
+
+    // A conflict counts even after .gitmodules lost the entry, as when one
+    // side removed the submodule.
+    modules(&[":(top)odd"]);
     conflict("deps/new");
     for (name, expected) in [
         ("deps/new/below", true),
@@ -1622,7 +1638,7 @@ fn a_directory_without_a_valid_repository_is_plain() {
     // Nor may one lead to another repository, here the sibling "other".
     use std::os::unix::fs::symlink;
     type Damage = fn(&Path, &Path);
-    let cases: [(&str, Damage); 12] = [
+    let cases: [(&str, Damage); 15] = [
         ("does not lead to a repository", |dot, _| {
             fs::remove_dir_all(dot).unwrap();
             fs::write(dot, "gitdir: /nowhere\n").unwrap();
@@ -1672,6 +1688,33 @@ fn a_directory_without_a_valid_repository_is_plain() {
             fs::remove_dir_all(dot).unwrap();
             git(other, &["config", "core.bare", "true"]);
             fs::write(dot, format!("gitdir: {}\n", other.display())).unwrap();
+        }),
+        // Git keeps a space at the end of a path, where another directory is.
+        ("does not lead back", |dot, other| {
+            let own = dot.with_file_name("own");
+            fs::rename(dot, &own).unwrap();
+            let root = dot.parent().unwrap().to_str().unwrap();
+            git(&own, &["config", "core.worktree", root]);
+            symlink(other, dot.with_file_name("own ")).unwrap();
+            fs::write(dot, "gitdir: own \n").unwrap();
+        }),
+        ("does not lead back", |dot, _| {
+            let own = dot.with_file_name("own");
+            fs::rename(dot, &own).unwrap();
+            let root = format!("{} ", dot.parent().unwrap().display());
+            git(&own, &["config", "core.worktree", &root]);
+            fs::write(dot, "gitdir: own\n").unwrap();
+        }),
+        ("does not lead back", |dot, other| {
+            let own = dot.with_file_name("own");
+            let registered = own.join("worktrees/tree");
+            fs::rename(dot, &own).unwrap();
+            fs::create_dir_all(&registered).unwrap();
+            fs::copy(own.join("HEAD"), registered.join("HEAD")).unwrap();
+            fs::write(registered.join("gitdir"), dot.to_str().unwrap()).unwrap();
+            fs::write(registered.join("commondir"), "../.. \n").unwrap();
+            symlink(other, own.join("worktrees/.. ")).unwrap();
+            fs::write(dot, "gitdir: own/worktrees/tree\n").unwrap();
         }),
         // It leads back, but the other repository does not register it.
         ("does not lead back", |dot, other| {

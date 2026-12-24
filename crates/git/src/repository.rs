@@ -382,12 +382,17 @@ impl Operation<'_> {
     // Ref names are generated here, never taken from a target or revision
     // expression. Do not dereference symbolic refs or write through symlinks.
     fn ref_root(&mut self) -> Result<PathBuf> {
-        let common = PathBuf::from(self.text(&[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
-        ])?)
-        .canonicalize()?;
+        let root = &self.reader.root;
+        let common = self
+            .path(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?
+            .canonicalize()?;
+        // Git may read a .git file differently from us, or it may have changed
+        // since this reader opened. Never write to a place that was not checked.
+        let checked = match &self.reader.link {
+            Some(Link::Own(dir) | Link::Worktree(dir)) => common == *dir,
+            None => common == *root || common == root.join(".git"),
+        };
+        ensure!(checked, "unexpected git directory");
         for name in ["packed-refs", "reftable", "logs", "logs/refs", "refs"] {
             reject_link(&common.join(name))?;
         }
@@ -487,6 +492,8 @@ fn reject_link(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The path in a file that leads elsewhere. Like Git, trim only line ends, so
+/// that we check the directory Git uses.
 fn metadata_text(path: &Path) -> Result<String> {
     let meta = fs::symlink_metadata(path)?;
     ensure!(meta.is_file() && meta.len() <= 4096, "invalid git metadata");
@@ -499,7 +506,7 @@ fn metadata_text(path: &Path) -> Result<String> {
     .into();
     file.take(4097).read_to_string(&mut text)?;
     ensure!(text.len() <= 4096, "git metadata too large");
-    Ok(text)
+    Ok(text.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 fn validate_common(common: &Path) -> Result<()> {
@@ -576,7 +583,7 @@ pub fn repository_at(root: &Path) -> std::io::Result<Option<Repository>> {
 }
 
 /// Whether the name exists, even as a link to a place that is gone.
-fn entry(path: &Path) -> std::io::Result<bool> {
+pub(super) fn entry(path: &Path) -> std::io::Result<bool> {
     Ok(lookup(path, fs::symlink_metadata(path))?.is_some())
 }
 
@@ -706,7 +713,6 @@ impl Operation<'_> {
         let git_dir = metadata_text(&dot)
             .and_then(|text| {
                 let path = text
-                    .trim_end()
                     .strip_prefix("gitdir: ")
                     .context("invalid git directory")?;
                 Ok(root.join(path).canonicalize()?)
@@ -730,11 +736,11 @@ impl Operation<'_> {
         if !git_dir.join("commondir").try_exists()? {
             validate_common(git_dir)?;
             let checkout = self.setting(git_dir, "core.worktree")?;
-            if checkout.is_empty()
+            if checkout.as_os_str().is_empty()
                 || git_dir.join(checkout).canonicalize().ok().as_ref() != Some(root)
             {
                 ensure!(
-                    self.setting(git_dir, "core.bare")? != "true",
+                    self.setting(git_dir, "core.bare")? != Path::new("true"),
                     Refusal(format!(
                         "{} leads to a bare repository, which has no working tree. Use a checkout of it.",
                         root.join(".git").display()
@@ -746,11 +752,11 @@ impl Operation<'_> {
         }
         let back = metadata_text(&git_dir.join("gitdir"))?;
         ensure!(
-            Path::new(back.trim_end()).canonicalize()? == root.join(".git"),
+            git_dir.join(back).canonicalize()? == root.join(".git"),
             "unregistered worktree"
         );
         let common = metadata_text(&git_dir.join("commondir"))?;
-        let common = git_dir.join(common.trim_end()).canonicalize()?;
+        let common = git_dir.join(common).canonicalize()?;
         ensure!(
             git_dir.parent() == Some(common.join("worktrees").as_path()),
             "unexpected worktree registration"
@@ -759,8 +765,8 @@ impl Operation<'_> {
         Ok(Link::Worktree(common))
     }
 
-    fn setting(&mut self, git_dir: &Path, key: &str) -> Result<String> {
-        self.text(&[
+    fn setting(&mut self, git_dir: &Path, key: &str) -> Result<PathBuf> {
+        self.path(&[
             "--git-dir",
             git_dir
                 .to_str()
@@ -772,6 +778,12 @@ impl Operation<'_> {
             key,
         ])
     }
+
+    /// One path from Git, which may itself end in a space.
+    fn path(&mut self, args: &[&str]) -> Result<PathBuf> {
+        let text = String::from_utf8(self.git(args, &[], 4096 + 1)?)?;
+        Ok(text.strip_suffix('\n').unwrap_or(&text).into())
+    }
 }
 
 #[test]
@@ -780,4 +792,31 @@ fn wrong_object_type_is_distinct_from_a_missing_object() {
         .unwrap_err()
         .to_string();
     assert!(msg.contains("blob") && msg.contains("tree") && !msg.contains("missing"));
+}
+
+#[test]
+fn refs_are_never_written_after_the_git_file_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let store = Arc::new(DirectoryStore::new(root.join("cache")).unwrap());
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        git.current_dir(&root).env_clear().args(args);
+        git.env("PATH", std::env::var_os("PATH").unwrap());
+        assert!(git.status().unwrap().success(), "{args:?}");
+    };
+    git(&["init", "-q", "victim"]);
+    git(&["init", "-q", "--separate-git-dir", "own", "tree"]);
+    let tree = root.join("tree");
+    git(&[
+        "-C",
+        "tree",
+        "config",
+        "core.worktree",
+        tree.to_str().unwrap(),
+    ]);
+    let reader = Reader::new(&tree, store).unwrap();
+    assert_eq!(reader.operation().ref_root().unwrap(), root.join("own"));
+    fs::write(tree.join(".git"), "gitdir: ../victim/.git\n").unwrap();
+    assert!(reader.operation().ref_root().is_err());
 }

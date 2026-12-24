@@ -367,40 +367,70 @@ impl Reader {
             .args([top.as_os_str(), ".gitmodules".as_ref()]);
         // The list can be long, so keep only the answer. Read all of it, or
         // Git fails on the closed pipe.
-        let (link, listed) = op
+        let (link, unmerged, listed) = op
             .run_with(cmd, &[], move |out, _| {
-                let (mut link, mut listed) = (None, false);
+                let (mut link, mut unmerged, mut listed) = (None, false, false);
                 for record in std::io::BufReader::new(out).split(0) {
                     let record = record?;
-                    // Mode, id and stage come before the tab. In a conflict
-                    // there are several stages, and each one counts.
+                    // Mode, id and stage come before the tab.
                     let Some(tab) = record.iter().position(|b| *b == b'\t') else {
                         continue;
                     };
-                    let path = &record[tab + 1..];
-                    listed |= path == b".gitmodules";
-                    if record.starts_with(b"160000 ")
+                    let (head, path) = (&record[..tab], &record[tab + 1..]);
+                    let modules = path == b".gitmodules";
+                    listed |= modules;
+                    if head.starts_with(b"160000 ")
                         && relative.starts_with(std::ffi::OsStr::from_bytes(path))
                     {
                         link = Some(path.to_vec());
+                    } else if !modules {
+                        continue;
                     }
+                    unmerged |= !head.ends_with(b" 0");
                 }
-                Ok((0, (link, listed)))
+                Ok((0, (link, unmerged, listed)))
             })
             .map_err(|e| self.explain(e))?;
-        let Some(link) = link.filter(|_| listed) else {
+        let Some(link) = link else {
             return Ok(false);
         };
-        // Read the index, as above: a sparse checkout may lack the file.
-        let args = ["config", "--blob", ":.gitmodules", "--list", "-z"];
-        let Ok(modules) = op.git(&args, &[], MAX_FILE) else {
-            // In a conflict, or damaged. It may well list this one.
+        // A conflict may have dropped the submodule from .gitmodules.
+        if unmerged {
             return Ok(true);
-        };
+        }
         let path = [b".path\n", &link[..]].concat();
-        Ok(modules
-            .split(|b| *b == 0)
-            .any(|s| s.starts_with(b"submodule.") && s.ends_with(&path)))
+        // Git reads the first of these that exists. Any of them will do here,
+        // because the others may already lack a submodule that is still there.
+        let head = "HEAD:.gitmodules";
+        for (exists, option, source) in [
+            (
+                repository::entry(&self.root.join(".gitmodules"))?,
+                "--file",
+                ".gitmodules",
+            ),
+            (listed, "--blob", ":.gitmodules"),
+            (true, "--blob", head),
+        ] {
+            if !exists {
+                continue;
+            }
+            match op.git(&["config", option, source, "--list", "-z"], &[], MAX_FILE) {
+                Ok(modules) => {
+                    if modules
+                        .split(|b| *b == 0)
+                        .any(|s| s.starts_with(b"submodule.") && s.ends_with(&path))
+                    {
+                        return Ok(true);
+                    }
+                }
+                Err(e)
+                    if source == head
+                        && format!("{e:#}").contains("unable to resolve config blob") => {}
+                // Damaged. It may well list this one.
+                Err(_) => return Ok(true),
+            }
+        }
+        Ok(false)
     }
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = self.timeout.min(timeout);
