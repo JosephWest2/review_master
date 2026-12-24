@@ -174,6 +174,32 @@ fn occupied_port_does_not_prevent_help_or_isolated_startup() {
     assert_ne!(address, busy);
     check_client(address);
     home.stop();
+
+    // A free port is not the reason when the daemon stops for something else.
+    let failed = || {
+        let output = home.command().arg("list").output().unwrap();
+        assert!(!output.status.success());
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(!text.contains("Cannot listen"), "{text}");
+        text
+    };
+    let store = home.data().join("reviews.sqlite");
+    let version = |n: i64| {
+        let sql = rusqlite::Connection::open(&store).unwrap();
+        sql.pragma_update(None, "user_version", n).unwrap();
+    };
+    version(9999);
+    let text = failed();
+    assert!(
+        text.contains("9999") && text.contains("A newer version wrote them"),
+        "{text}"
+    );
+    // The log cannot say why when it cannot be written.
+    let log = home.data().join("daemon.log");
+    fs::remove_file(&log).unwrap();
+    fs::create_dir(&log).unwrap();
+    let text = failed();
+    assert!(text.contains(log.to_str().unwrap()), "{text}");
 }
 
 /// Command help reads each field's text from the operation schema, so MCP and

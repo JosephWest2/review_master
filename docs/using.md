@@ -54,7 +54,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 
 - The header shows a *Blocking* mark on blocking reviews only, *Summary* and the
   review's answers. *Summary* shows why the change is needed, the agent's summary and, on the latest pending revision,
-  *Make informational* or *Make blocking* unless policy requires blocking;
+  *Make non-blocking* or *Make blocking* unless policy requires blocking;
   agents can change the mode too.
 - The review name and commit pickers sit to the left of the file path. The reading list keeps
   the author's sections and order, with each file's ranges, check and open threads.

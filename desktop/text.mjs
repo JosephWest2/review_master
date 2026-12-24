@@ -464,7 +464,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
       for (const numbers of [true, false]) {
         await wear({ ...look, "show.line_numbers": numbers });
         await centre("été new");
-        const [marks, plus, digits, fits] = await changed.evaluate((row) => {
+        const [marks, plus, digits, fits, gap] = await changed.evaluate((row) => {
           const range = document.createRange();
           const [mark, note] = row.querySelectorAll(".marker");
           range.selectNodeContents(mark);
@@ -486,8 +486,17 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
           ].find((el) => el.textContent);
           range.selectNodeContents(number);
           const { right, width } = range.getBoundingClientRect();
-          return [Math.max(...ends), left, right - (3 * width) / number.textContent.length, fits];
+          // The stripe of listed lines takes the first 4px of the row.
+          const gap = box.left - row.querySelector(".head").getBoundingClientRect().left - 4;
+          return [
+            Math.max(...ends),
+            left,
+            right - (3 * width) / number.textContent.length,
+            fits,
+            gap,
+          ];
         });
+        check(gap > 0.9, layout, look, numbers, "the mark over the stripe", gap);
         check(fits, layout, look, numbers, "the count or the size of the marks");
         if (numbers)
           check(marks <= digits + 0.5, layout, look, "marks over the number", marks, digits);
