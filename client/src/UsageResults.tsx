@@ -91,6 +91,8 @@ export function UsageResults(props: { locations: Locations }) {
     () => scroller,
     height,
     (row) => setFirst(Math.max(0, row - overscan)),
+    () => rows().offsets[locations.index()] ?? -1,
+    reveal,
   );
   function reveal() {
     const index = locations.index();
