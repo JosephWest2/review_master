@@ -522,11 +522,19 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     [
       panel.locator(".results"),
       async () => {
+        // The list has room for all its rows under a name this high up.
+        await centre("été");
+        await code.evaluate((el) => {
+          el.scrollTop += 250;
+        });
         await point(page, "été", "tally");
         await press("w");
       },
       async () => {
         const uses = panel.locator(".results");
+        await uses.evaluate((el) => {
+          el.scrollTop = 47 * el.querySelector("button").getBoundingClientRect().height;
+        });
         await lastInView(uses);
         await frames();
         // This list grows with its rows, so nothing has to move.
@@ -606,9 +614,9 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
   await press("Escape");
   await wear({});
   // The explorer has its rows when it is shown again, also when a filter has
-  // left it fewer in between.
+  // changed them in between.
   const include = page.locator(".files input").first();
-  for (const filter of ["", "0$"]) {
+  for (const filter of ["", "^1"]) {
     await tree.evaluate((el) => {
       el.scrollTop = 1000;
     });
