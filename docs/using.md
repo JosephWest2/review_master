@@ -533,7 +533,8 @@ from the snapshot or disagreeing with saved text lose precise navigation. Files 
 `git.diff_bytes` have no navigation inside them. The parser also skips files over 1 MiB.
 Definitions in oversized files open at the top with a size notice in the signature.
 They remain choices alongside other definitions. *Where used* shows *Index incomplete*
-for names with sites in those files. At least one usable name must remain.
+for names with sites in those files, and for names used under an alias or at a column that
+cannot be read. At least one usable name must remain.
 
 Fixed safeguards limit a record to 16 MiB and the direct entries in each document's
 symbol and occurrence vectors to 32 MiB. Path storage is limited to 16 MiB and cumulative
