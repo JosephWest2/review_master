@@ -39,10 +39,7 @@ impl Reader {
             }
             Some(repository::Link::Own(dir)) => dir,
             None if repository_at(&self.root)? == Some(Repository::Checkout) => &dot,
-            None => {
-                repository::validate_common(&self.root)?;
-                &self.root
-            }
+            None => &self.root,
         };
         ensure!(
             dir.join("HEAD").is_file()
