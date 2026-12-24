@@ -789,12 +789,12 @@ impl Builds {
                     configure(&mut cmd);
                     cmd
                 });
-                // Another Cargo can hold a lock for long. Go on without.
-                let limit = Duration::from_secs(30);
+                // Another Cargo can hold a lock for long. rust-analyzer would
+                // wait for it too, so there is no shorter limit here.
                 resolution.cargo = tokio::select! {
                     biased;
                     _ = cancel.notified() => return Err(Outcome::Cancelled),
-                    found = tokio::time::timeout(limit, cargo) => found.unwrap_or_default(),
+                    found = tokio::time::timeout(time, cargo) => found.unwrap_or_default(),
                 };
             }
             _ => {}

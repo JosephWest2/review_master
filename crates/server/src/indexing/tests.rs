@@ -216,7 +216,10 @@ impl Run {
             release: json!({"version":"1"}),
             data: self.data.path().to_owned(),
             root: self.data.path().to_owned(),
-            environment: vec![("PATH".into(), "/usr/bin:/bin".into())],
+            environment: vec![(
+                "PATH".into(),
+                format!("{}:/usr/bin:/bin", self.data.path().display()),
+            )],
             memory,
             time,
         }
@@ -312,6 +315,46 @@ async fn cancel_timeout_and_memory_each_end_the_whole_process_group() {
             }
         }
     }
+}
+
+// Another Cargo can hold a lock while this one is asked about a package.
+#[tokio::test]
+async fn a_build_can_end_while_cargo_is_asked() {
+    let mut run = Run::new("sleep 20", &[]);
+    run.recipe = Box::leak(Box::new(Recipe {
+        language: "rust",
+        format: Format::Gzip,
+        ..*run.recipe
+    }));
+    let at = |name: &str| run.data.path().join(name);
+    std::fs::rename(at("indexers/test"), at("indexers/rust")).unwrap();
+    let cargo = "#!/bin/sh\necho \"$RUSTUP_AUTO_INSTALL\" > \"$0.asked\"\nexec sleep 20\n";
+    std::fs::create_dir(at("copies")).unwrap();
+    for (name, text) in [
+        (".gitignore", "copies"),
+        ("copies/Cargo.toml", "[package]"),
+        ("cargo", cargo),
+    ] {
+        std::fs::write(at(name), text).unwrap();
+    }
+    std::fs::set_permissions(at("cargo"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let start = std::time::Instant::now();
+    let asked = || std::fs::read_to_string(at("cargo.asked")).unwrap_or_default();
+    let cancel = async {
+        while asked().is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(15));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        run.builds.cancel("repo").unwrap();
+    };
+    let (build, ()) = tokio::join!(run.run(GIB, MINUTE, None), cancel);
+    assert_eq!(build.state, "cancelled");
+    // rustup must not fetch a toolchain for this.
+    assert_eq!(asked(), "0\n");
+    let build = run.run(GIB, Duration::from_millis(100), None).await;
+    let error = build.error.unwrap();
+    assert!(error.contains("ran longer than"), "{error}");
+    assert!(start.elapsed() < Duration::from_secs(15));
 }
 
 #[tokio::test]
@@ -1764,7 +1807,7 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
 #[tokio::test]
 async fn generated_code_is_final_once_the_last_build_script_was_reported() -> anyhow::Result<()> {
     let (_dir, root) = repository(&[
-        (".gitignore", "target\nlate\n"),
+        (".gitignore", "target\nlate\nread\n"),
         ("Cargo.toml", ""),
         ("a.rs", "fn add() {}\n"),
     ]);
@@ -1779,7 +1822,7 @@ async fn generated_code_is_final_once_the_last_build_script_was_reported() -> an
     let script = "#!/bin/sh\nset -e\nreport() { echo \"rust-analyzer: Loading build script $1 run\"; /bin/sleep 0.1; }\n\
         code=target/debug/build/fruit-1/out/a.rs\n\
         report stone\necho one > $code\nreport fruit\n\
-        if test -f late; then /bin/sleep 0.4; echo two > $code; fi\n\
+        if test -f late; then while ! test -f read; do /bin/sleep 0.02; done; echo two > $code; fi\n\
         echo 'Generating SCIP finished'\n/bin/cp index \"$4\"\n";
     std::fs::write(&program, script)?;
     let hash = blake3::hash(script.as_bytes()).to_string();
@@ -1790,6 +1833,18 @@ async fn generated_code_is_final_once_the_last_build_script_was_reported() -> an
     std::fs::write(out.join("a.rs"), "before")?;
     std::fs::write(root.join("late"), "")?;
     fake.build(json!({})).await?;
+    // The script goes on once the last report was read.
+    let read = || {
+        fake.api.builds.list(None).unwrap()[0]
+            .progress
+            .contains("fruit")
+    };
+    let start = std::time::Instant::now();
+    while !read() {
+        assert!(start.elapsed() < Duration::from_secs(15));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    std::fs::write(root.join("read"), "")?;
     let error = fake.settled().await["builds"][0]["error"].to_string();
     assert!(error.contains("out/a.rs changed"), "{error}");
     fake.api.shutdown().await;

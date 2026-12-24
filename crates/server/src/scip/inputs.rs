@@ -219,10 +219,9 @@ fn generated_sources(root: &Path, saved: &Snapshot) -> Hashes {
             let Some(name) = path.strip_prefix(root).ok().and_then(Path::to_str) else {
                 continue;
             };
-            if kind.is_dir() && !entry.file_name().eq_ignore_ascii_case(".git") {
-                // A checkout inside this one builds for itself. A build script
-                // can still fetch one.
-                if output(&format!("{name}/")).is_some() || !path.join(".git").exists() {
+            if kind.is_dir() {
+                // A checkout inside this one builds for itself.
+                if !path.join(".git").exists() {
                     dirs.push(path);
                 }
             } else if kind.is_file()
@@ -238,7 +237,8 @@ fn generated_sources(root: &Path, saved: &Snapshot) -> Hashes {
 }
 
 /// Saved links to a single file that nothing else here compares, such as one
-/// outside the repository. The link itself stays the same when that changes.
+/// outside the repository or not there yet. The link itself stays the same
+/// when that changes.
 fn unsaved_targets(
     root: &Path,
     saved: &Snapshot,
@@ -250,13 +250,14 @@ fn unsaved_targets(
         let name = file.strip_prefix(&base).ok().and_then(Path::to_str);
         name.is_some_and(|n| saved.files().contains_key(n) || ignored.contains_key(n))
     };
+    let missing = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let links = saved.files().iter();
     links
         .filter(|(name, entry)| entry.mode == 0o120000 && relevant(language, name))
         .map(|(name, _)| root.join(name))
         .filter(|link| {
             let target = link.canonicalize();
-            target.is_ok_and(|file| file.is_file() && !compared(&file))
+            target.map_or_else(missing, |file| file.is_file() && !compared(&file))
         })
         .collect()
 }
@@ -378,34 +379,29 @@ impl Inputs {
         // to the ones below it.
         let cargo = &self.built.resolution.cargo;
         let base = root.canonicalize().unwrap_or_default();
-        let packages = cargo.directories.iter();
-        let packages = packages.filter_map(|d| d.strip_prefix(&base).ok()?.to_str());
-        let packages: Vec<_> = packages.collect();
-        let read = |dir: &str| {
-            let mut used = sources
+        let here = |directories: &'_ BTreeSet<PathBuf>| -> BTreeSet<String> {
+            let here = directories
                 .iter()
-                .map(String::as_str)
-                .chain(packages.iter().copied());
-            dir.is_empty() || used.any(|path| inside(path, dir))
+                .filter_map(|d| d.strip_prefix(&base).ok());
+            here.filter_map(|d| d.to_str().map(str::to_owned)).collect()
         };
+        let [mut packages, workspaces] = [&cargo.directories, &cargo.workspaces].map(here);
         let mut unread = BTreeSet::new();
         if cargo.complete {
             let manifests = self.ignored.keys().filter(|name| manifest(name));
             unread.extend(manifests.filter_map(|name| self.closest(name)));
-            unread.retain(|dir| !read(dir));
+            unread.retain(|dir| !packages.union(&workspaces).any(|read| inside(read, dir)));
         }
         let unread = |name: &str| self.closest(name).is_some_and(|dir| unread.contains(dir));
-        // The export has no documents for these, but their code decides what
-        // names elsewhere mean.
-        let mut unlisted = packages;
-        unlisted.retain(|dir| !dir.is_empty() && !sources.iter().any(|name| inside(name, dir)));
+        // The export has no documents for some packages, but their code
+        // decides what names elsewhere mean.
+        for directory in sources.iter().filter_map(|name| self.closest(name)) {
+            packages.remove(directory);
+        }
         let of_unlisted = |name: &str| {
             name.ends_with(".rs")
                 && !generated(name)
-                && !unlisted.is_empty()
-                && self
-                    .closest(name)
-                    .is_some_and(|dir| unlisted.contains(&dir))
+                && self.closest(name).is_some_and(|dir| packages.contains(dir))
         };
         let manifests = || {
             let all = self.saved.files().keys().chain(self.ignored.keys());
@@ -443,7 +439,7 @@ impl Inputs {
             }
             // What cargo clean removed meanwhile was read all the same.
             let before = self.ignored.iter();
-            let before = before.filter(|(name, _)| cleaned(root, name) && !unread(name));
+            let before = before.filter(|(name, _)| cleaned(root, name));
             extra.extend(before.map(|(name, hash)| (name.clone(), hash.clone())));
             extra.extend(now);
         }
