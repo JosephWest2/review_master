@@ -22,7 +22,8 @@ export function cssColor(s?: Setting) {
 }
 
 // What a colour comes to now. Many are mixed from others or see-through, and a
-// picker holds only a solid colour, so paint it over the page. `el` is not
+// picker holds only a solid colour, so paint it over the page, and that over
+// what the browser has behind a see-through page. `el` is not
 // displayed: a colour never eases there, so it cannot be read halfway. Its
 // colour is important, as a person's stylesheet can have rules for any element.
 let pixel: CanvasRenderingContext2D | null | undefined;
@@ -31,8 +32,8 @@ function solidColor(el: HTMLElement, property: string) {
     .createElement("canvas")
     .getContext("2d", { willReadFrequently: true });
   if (!pixel) return "#000000";
-  for (const name of ["paper", property]) {
-    el.style.setProperty("color", `var(--${name})`, "important");
+  for (const css of ["Canvas", "var(--paper)", `var(--${property})`]) {
+    el.style.setProperty("color", css, "important");
     pixel.fillStyle = getComputedStyle(el).color;
     pixel.fillRect(0, 0, 1, 1);
   }

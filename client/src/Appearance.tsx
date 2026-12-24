@@ -1,7 +1,7 @@
 import { request } from "./api";
 import { type Colors, cssColor } from "./ColorField";
 import { readSizes } from "./Divider";
-import { applyLook, applyStylesheet, applyText, settingsStyle } from "./look";
+import { applyLook, applyStylesheet, applyText } from "./look";
 import { applyMotion, holdMotion } from "./motion";
 import { Preview } from "./Preview";
 import { previewed, type Setting, settingsWindow } from "./Settings";
@@ -57,7 +57,6 @@ export function appearance(
       );
       const setting = (key: string) => current.get(key)?.value;
       const theme = setting("viewer.color_scheme");
-      const root = document.documentElement;
       const colors: Record<string, string | undefined> = {};
       for (const s of current.values())
         if (s.control === "color")
@@ -68,20 +67,20 @@ export function appearance(
           ? String(setting("viewer.stylesheet"))
           : "",
       );
-      const changed = applyLook({ theme: String(theme), colors }, restyled);
-      for (const side of ["added", "deleted"]) {
-        const get = (suffix: string) => setting(`viewer.${side}_${suffix}`);
-        const set = (suffix: string, value: string) =>
-          settingsStyle.setProperty(`--${side}${suffix}`, value);
-        const tint = get("line_tint");
-        set("-tint", tint === "Off" ? "0%" : tint === "Faint" ? "5%" : "10%");
-        set("-strength", get("highlight") === "Faint" ? "14%" : "20%");
-        root.toggleAttribute(`data-${side}-off`, get("highlight") === "Off");
-        root.toggleAttribute(
-          `data-${side}-syntax`,
-          get("keep_syntax") === true,
-        );
-      }
+      const change = (side: string) => ({
+        tint: setting(`viewer.${side}_line_tint`),
+        highlight: setting(`viewer.${side}_highlight`),
+        syntax: setting(`viewer.${side}_keep_syntax`),
+      });
+      const changed = applyLook(
+        {
+          theme: String(theme),
+          colors,
+          added: change("added"),
+          deleted: change("deleted"),
+        },
+        restyled,
+      );
       if (changed) document.dispatchEvent(new Event("rvw-theme"));
       applyMotion(setting("viewer.motion"));
       const wrapped = setting("viewer.wrap_lines");
