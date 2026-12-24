@@ -1611,6 +1611,21 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
         assert!(!unfilled("embedded"));
     }
 
+    // The message names the place, which may no longer be the working tree.
+    modules(&["embedded/"]);
+    fs::write(other.join(".gitmodules"), "").unwrap();
+    let reader = open(&other).unwrap();
+    let error = reader.in_empty_submodule(&other.join("embedded"));
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains(".gitmodules in the index"), "{error}");
+    // Nor does an entry count that .gitmodules includes from another file.
+    let included = tmp.join("included");
+    fs::write(&included, "[submodule \"e\"]\npath = embedded\n").unwrap();
+    let include = format!("[include]\npath = {}\n", included.display());
+    fs::write(other.join(".gitmodules"), include).unwrap();
+    git(&other, &["add", ".gitmodules"]);
+    assert!(!unfilled("embedded"));
+
     // A conflict counts even after .gitmodules lost the entry, as when one
     // side removed the submodule.
     modules(&[":(top)odd"]);
