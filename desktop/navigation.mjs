@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { examples, formattedExamples } from "./documentation.mjs";
-import { motion } from "./installation.mjs";
+import { change, motion } from "./installation.mjs";
 
 export function codeFixture(root, env, rvw) {
   const repo = join(root, "follow");
@@ -3846,11 +3846,12 @@ export async function bundledReferences(page, { review, repo }, window) {
       const gaps = await dialog.locator(".refHead").evaluate((head) => {
         const bar = head.getBoundingClientRect();
         return [...head.querySelectorAll("button")].flatMap((button) => {
-          const { top, bottom } = button.getBoundingClientRect();
-          return [top - bar.top, bar.bottom - bottom];
+          const { top, bottom, height } = button.getBoundingClientRect();
+          // A header that shrinks to small buttons has no gaps either.
+          return [top - bar.top, bar.bottom - bottom, 36 - height];
         });
       });
-      assert.equal(gaps.length, 4);
+      assert.equal(gaps.length, 6);
       assert.ok(Math.max(...gaps) < 1.5, `${gaps}`);
       await dialog.getByText("Open source").click();
       await page.locator(".reference:not(.quick)").waitFor();
@@ -3958,6 +3959,25 @@ export async function bundledReferences(page, { review, repo }, window) {
       await page.locator(".reference").waitFor({ state: "detached" });
       await motion(page);
       await page.locator(':root[data-motion="None"]').waitFor();
+      // The version keeps clear of the top edge on a line of its own.
+      await change(page, "viewer.interface_scale", 150);
+      await page.waitForFunction(
+        () =>
+          getComputedStyle(document.documentElement).getPropertyValue("--interface-scale") ===
+          "1.5",
+      );
+      await resize(420, 900);
+      await point(page, "total =", "sum");
+      await card.waitFor();
+      await press("g");
+      await dialog.waitFor();
+      const above = await dialog.locator(".refHead").evaluate((head) => {
+        const version = head.querySelector(".provenance").getBoundingClientRect();
+        return version.top - head.getBoundingClientRect().top;
+      });
+      assert.ok(above > 5, `${above} px above the version`);
+      await press("Escape");
+      await change(page, "viewer.interface_scale");
     }
 
     const rustCard = async (name, narrow) => {
