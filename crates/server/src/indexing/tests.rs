@@ -912,18 +912,22 @@ async fn go_checks_the_callers_toolchain_and_modules_before_indexing() {
         .await
         .unwrap();
     let embed = "ui/serve.go:15:12: pattern build/*: no matching files found";
-    let nested = "pattern ./...: directory prefix . does not contain modules listed in go.work or their selected dependencies";
+    let unlisted = "pattern ./...: directory prefix . does not contain modules listed in go.work or their selected dependencies";
     // What go says next, so the advice is for the message before.
     for (remedy, next) in [
         ("go.dev", "module lookup disabled"),
         ("go mod download", embed),
-        ("Build or generate them", nested),
-        ("Build without naming a project", ""),
+        ("Build or generate them", unlisted),
+        ("go work use .", unlisted),
+        ("Name a directory", ""),
     ] {
+        if remedy == "Name a directory" {
+            std::fs::rename(root.join("go.mod"), root.join("setup.py")).unwrap();
+        }
         api.indexing(
             Action::BuildIndex,
             scope.clone(),
-            json!({"environment":{"PATH":data.path()}}),
+            json!({"language":"go","environment":{"PATH":data.path()}}),
         )
         .await
         .unwrap();
@@ -1575,6 +1579,10 @@ async fn a_build_removes_indexes_of_working_trees_that_nothing_shows() -> anyhow
     let id = explore().await?;
     leave(&id)?;
     api.exploration(&id).await?;
+    edit("base")?;
+    states.push(("on the base side of a page", build().await?, 2));
+    let compare = json!({"path":root,"at":"HEAD","compare":"WORKTREE"});
+    api.explore(compare).await?;
     edit("by hand")?;
     let (scope, index) = (fake.scope.clone(), root.join("index"));
     let only = (Some("python"), None);
