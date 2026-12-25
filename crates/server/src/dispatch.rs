@@ -869,6 +869,9 @@ impl Api {
                 .get_exploration(&decode::<String>(v["exploration_id"].take())?)
                 .await;
         }
+        if action == "place_drafts" {
+            return self.place_drafts(v).await;
+        }
         if action == "refs" {
             let details = v["details"] == true;
             let (repo, revision) = self.viewer_subject(v.as_object_mut().unwrap()).await?;

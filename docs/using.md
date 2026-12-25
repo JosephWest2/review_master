@@ -176,7 +176,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
   or `f` to search the open file. In Peek you can select a name the same way, and its list opens
   in the excerpt. A right click keeps its browser action.
-- Shift-click extends a selection. Ctrl-click (Cmd-click on macOS) follows a name directly.
+- Shift-click extends a selection. Ctrl-click (Cmd-click on macOS) follows a name directly, in Peek too.
   Alt+Left goes back. A pointer resting on a list stays inactive until it moves, even when a
   zoom uncovers code under it.
 - Pointing at a resolved name shows its signature, how it was found, owner, path and comment
@@ -308,9 +308,11 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 
 ## Commenting
 
-- Point at a line or select text and press `c` to comment. You can also comment on a file or the review.
+- Point at a line, in the reader or in Peek, or select text and press `c` to comment. You can also comment on a file or the review.
 - In Peek, start and end the selection inside the code. Stopping at the start of the next line
-  leaves it out. Both `c` and `p` use the excerpt's file, side and lines. Check the location
+  leaves it out. Both `c` and `p` use the excerpt's file, side, lines and snapshot.
+  When Peek opens under a resting pointer, these keys stay with the reader's line until the
+  pointer moves. Check the location
   at the top of the editor before sending.
 - In a review or while exploring, `p` opens the same box with **Push** checked. A new comment with
   `c` starts unchecked. You can change the toggle in the box. In a review's custom comparison,
@@ -320,6 +322,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   a comment on selected text. If several drafts share a marker, click it to cycle through them.
   A new selection targets that selection. `p` leaves replies and held comments alone. If the
   exact line or selection already has a comment draft, either key keeps its saved toggle.
+- A draft stays with the code it was written on. After **Reload**, in another comparison or in a
+  newer revision it is on the same lines, also when they moved. If they are gone, **Feedback**
+  lists it as **Outdated**, where you can read, send or discard it. Closing the tab or the app
+  loses drafts.
 - Posting or holding clears the draft. To discard it, turn off **Push**, erase the text and press Esc.
 - **Send now** (Ctrl or Cmd + Enter) publishes just the selection and any question immediately,
   even while you hold other comments. The discussion stays open for the reply. Ask a coding

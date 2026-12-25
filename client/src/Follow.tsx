@@ -26,6 +26,7 @@ import {
   badges,
   type Destination,
   type Lookup,
+  subject,
 } from "./viewer/links";
 import { highlight } from "./viewer/paint";
 import type { Cell, Page, Rows } from "./viewer/rows";
@@ -113,6 +114,13 @@ interface Peek {
   // A base cell of an unchanged line carries its head line for Find.
   cells: (Cell & { head?: number })[];
 }
+// What Peek shows can be from another comparison than the reader's.
+export interface Peeked {
+  snapshot: Comparison;
+  // The pointer has moved in it since it opened or the reader last jumped. A
+  // Peek that opens under a resting pointer does not take the reader's keys.
+  pointed: boolean;
+}
 type PeekWord = (target?: CommandTarget) => { source: Source } | undefined;
 type Action = "definition" | "peek" | "references";
 
@@ -125,6 +133,31 @@ export function followCode(
   fail: (error: unknown) => void,
 ) {
   const [peek, setPeek] = createSignal<Peek>();
+  // Where the pointer last went, and the last jump before that if it was in
+  // Peek. What moves under a pointer at rest is not pointed at.
+  let last: { x: number; y: number; after?: number } | undefined;
+  function track(e: PointerEvent) {
+    const { clientX: x, clientY: y, target } = e;
+    if (e.type === "pointermove" && last?.x === x && last.y === y) return;
+    const inPeek =
+      target instanceof Element && !!target.closest(".peek .excerpt");
+    last = { x, y, after: inPeek ? lists.jumped() : undefined };
+  }
+  document.addEventListener("pointermove", track, true);
+  document.addEventListener("pointerdown", track, true);
+  onCleanup(() => {
+    document.removeEventListener("pointermove", track, true);
+    document.removeEventListener("pointerdown", track, true);
+  });
+  function peeked(): Peeked | undefined {
+    const shown = peek();
+    return (
+      shown && {
+        snapshot: shown.snapshot,
+        pointed: last?.after === lists.jumped(),
+      }
+    );
+  }
   const [message, setMessage] = createSignal("");
   let task: AbortController | undefined;
 
@@ -176,17 +209,23 @@ export function followCode(
       close();
       if (!v) return;
       const links = v.rows.links;
+      // The indexes of another comparison say nothing about these.
+      const own = (at: Comparison) => sameSnapshot(at, subject(v.rows.input));
       links.attachmentChanged = (side, id) => {
         for (const pin of lists.pins()) {
           const list = pin.list();
-          if (list?.source?.side !== side || list.attachment === undefined)
+          if (
+            list?.source?.side !== side ||
+            list.attachment === undefined ||
+            !own(list.snapshot)
+          )
             continue;
           if (sameIndex(list.attachment, id))
             list.attachment = settled(list.attachment, id);
           else lists.close(pin);
         }
         const current = peek();
-        if (current?.side !== side) return;
+        if (current?.side !== side || !own(current.snapshot)) return;
         if (sameIndex(current.attachment, id))
           current.attachment = settled(current.attachment, id);
         else setPeek();
@@ -238,6 +277,7 @@ export function followCode(
       const same = side === "base" && row.head && !row.changed;
       return [{ ...cell, head: same ? row.head?.line : undefined }];
     });
+    if (last) last.after = undefined;
     setPeek({
       snapshot: at,
       location: found,
@@ -284,13 +324,14 @@ export function followCode(
     action: Action = "definition",
     pointed?: PeekWord,
     prior?: Omit<LocationList, "locations">,
+    stop?: AbortSignal,
   ): Promise<boolean | undefined> {
     const aim = viewer()?.commandTarget(!prior && action !== "references");
     const chosen = chosenRow(aim?.row);
     if (chosen) {
       const { list, index, found } = chosen;
       if (action === "definition") return chosen.pin.select(index);
-      if (list.confirm && !(await list.confirm())) return;
+      if (!(await chosen.pin.holds())) return;
       moved();
       const controller = new AbortController();
       task = controller;
@@ -322,22 +363,30 @@ export function followCode(
       !aim?.clicked &&
       !lists.pointed() &&
       document.querySelector(".peek .excerpt:hover")
-    )
+    ) {
+      moved();
+      setMessage("Point at a name in Peek.");
       return;
+    }
     const v = viewer();
     // The pointer can cross other names on its way to the card. A command
     // issued over the card still belongs to the name that opened it.
     const list = excerpt || aim?.clicked ? undefined : lists.command()?.list();
-    if (list?.source?.excerpt) excerpt = list.source;
-    else if (list?.source) {
+    if (list?.source) {
       const { side, line, columns } = list.source;
-      if (!anchor(list)) return;
-      if (!v?.nameRect(list.source) || !v.restoreName(side, line, columns[0]))
-        return;
+      // Its name can be in Peek, in another comparison or out of view. The
+      // list still knows which one it is.
+      if (
+        list.source.excerpt ||
+        !anchor(list) ||
+        !v?.nameRect(list.source) ||
+        !v.restoreName(side, line, columns[0])
+      )
+        excerpt = list.source;
     }
     // A Peek can be in another file, even on the other side of the comparison.
     // Only the main viewer's target can use its cached links and preview.
-    const saved = prior ?? (list?.source?.excerpt ? list : undefined);
+    const saved = prior ?? (excerpt && list);
     const shown = peek();
     const point = excerpt ? undefined : v?.target();
     const target = excerpt ?? point;
@@ -388,7 +437,9 @@ export function followCode(
     };
     const controller = new AbortController();
     task = controller;
-    const { signal } = controller;
+    const signal = stop
+      ? AbortSignal.any([controller.signal, stop])
+      : controller.signal;
     const input = {
       ...at,
       path,
@@ -397,19 +448,22 @@ export function followCode(
       column,
       action: uses ? "references" : "definition",
     };
-    const links = v.rows.links;
+    // The reader's links, if the answer is for what the reader shows.
+    const links = sameSnapshot(at, subject(v.rows.input))
+      ? v.rows.links
+      : undefined;
     const lookup = async () => {
       // A new attachment can reach the file before a previous request's
       // first page arrives. Retry that page against the new index.
       for (;;) {
-        const before = links.attachment(side);
+        const before = links?.attachment(side);
         const result = await request<Lookup>(
           "navigation",
           { ...input, offset: 0 },
           signal,
         );
+        if (signal.aborted || !links) return result;
         const after = links.attachment(side);
-        if (signal.aborted) return result;
         if (sameIndex(result.attachment, after)) {
           links.answered(side, result.attachment);
           return result;
@@ -450,7 +504,12 @@ export function followCode(
         lists.show(opening, preview);
       }
       if (!uses && point) {
-        const current = await links.definition(side, cell.line, column, signal);
+        const current = await v.rows.links.definition(
+          side,
+          cell.line,
+          column,
+          signal,
+        );
         if (signal.aborted) return;
         if (!current) {
           setMessage("Point at a name or use the arrow keys to select one.");
@@ -487,11 +546,13 @@ export function followCode(
       const { attachment } = result;
       const confirm =
         attachment && "badge" in answer && answer.badge.startsWith("scip")
-          ? () =>
-              follow(uses ? "references" : "definition", undefined, {
-                ...description,
-                attachment,
-              })
+          ? (stop?: AbortSignal) =>
+              follow(
+                uses ? "references" : "definition",
+                undefined,
+                { ...description, attachment },
+                stop,
+              )
           : undefined;
       if (uses && answer.kind !== "matches") {
         if (opening)
@@ -560,7 +621,7 @@ export function followCode(
               ...input,
               offset: list.locations.length,
             });
-            links.answered(side, result.attachment);
+            links?.answered(side, result.attachment);
             if (
               result.pending ||
               result.answer.kind !== "matches" ||
@@ -747,6 +808,7 @@ export function followCode(
   return {
     commands,
     anchor,
+    peeked,
     Panel,
     follow,
     moved,

@@ -30,7 +30,7 @@ export interface LocationList {
   usage?: string;
   definition?: string;
   attachment?: string | null;
-  confirm?: () => Promise<boolean | undefined>;
+  confirm?: (stop?: AbortSignal) => Promise<boolean | undefined>;
   source?: Source;
   pending?: AbortController;
   more?: () => void;
@@ -62,11 +62,26 @@ function single(
       ? current.locations.findIndex((p) => p.target.checked?.id === id)
       : -1;
   };
+  // Whether the rows still hold. Closing the list in the meantime, or choosing
+  // again, gives up on the row that asked.
+  let checking: AbortController | undefined;
+  function leave() {
+    checking?.abort();
+    checking = undefined;
+  }
+  async function holds() {
+    leave();
+    const confirm = list()?.confirm;
+    if (!confirm) return true;
+    checking = new AbortController();
+    const { signal } = checking;
+    return !!(await confirm(signal)) && !signal.aborted;
+  }
   async function select(i: number): Promise<undefined> {
     const current = list();
     if (!current?.locations[i] || current.locations[i].status === "unverified")
       return;
-    if (current.confirm && !(await current.confirm())) return;
+    if (!(await holds())) return;
     current.pending?.abort();
     setCursor(i);
     pinned.wants = "row";
@@ -91,6 +106,8 @@ function single(
     setCursor,
     step,
     select,
+    holds,
+    leave,
     load(next?: LocationList, card?: Preview) {
       preview = card;
       pinned.wants = "list";
@@ -155,6 +172,7 @@ export function locationLists(
     setEarlier((saved) => saved.slice(0, most));
   });
   function close(pin: Slot) {
+    pin.leave();
     retire(pin);
     setPins((all) => all.filter((p) => p !== pin));
   }
