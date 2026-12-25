@@ -14,3 +14,17 @@ export async function liveBody(response) {
     throw error;
   }
 }
+
+// Right after a page's first route is set, Chrome can still send a request past
+// it. Once one is caught, all later ones are.
+export async function routesApply(page) {
+  const probe = "**/route-probe";
+  let caught = false;
+  const catches = (route) => {
+    caught = true;
+    return route.abort();
+  };
+  await page.route(probe, catches);
+  while (!caught) await page.evaluate(() => fetch("/route-probe").catch(() => {}));
+  await page.unroute(probe, catches);
+}

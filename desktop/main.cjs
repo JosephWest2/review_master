@@ -13,10 +13,38 @@ if (process.platform === "linux") {
   app.commandLine.appendSwitch("class", "review-master");
 }
 
-function fail() {
-  // Never print exceptions that might include pairing data.
-  console.error("Could not open Review Master. Check the daemon log and try again.");
-  app.exit(1);
+// Its message is for the person. Other exceptions might include pairing data, so
+// `fail` never shows them.
+class Reason extends Error {}
+
+let leaving = false;
+let log = "the daemon log";
+function fail(error) {
+  if (leaving) return;
+  leaving = true;
+  const reason = error instanceof Reason ? error.message : `See ${log} and try again.`;
+  const title = "Could not open Review Master";
+  console.error(`${title}. ${reason}`);
+  // Started from an icon, the person sees no terminal. Nobody could close the box
+  // without a display, or when a debugger drives the app.
+  const display = mac || process.env.DISPLAY || process.env.WAYLAND_DISPLAY;
+  if (!display || app.commandLine.hasSwitch("remote-debugging-port")) return app.exit(1);
+  app.whenReady().then(() => {
+    dialog.showErrorBox(title, reason);
+    app.exit(1);
+  });
+}
+
+// The data directory, once the daemon runs.
+function start() {
+  const rvw = join(process.resourcesPath, "rvw");
+  try {
+    return JSON.parse(execFileSync(rvw, ["desktop"], { encoding: "utf8", stdio: "pipe" }));
+  } catch (error) {
+    if (error.syscall) throw new Reason(`Cannot run ${rvw}. Install Review Master again.`);
+    const reason = error.stderr?.trim().replace(/^rvw: /, "");
+    throw reason ? new Reason(reason) : error;
+  }
 }
 
 function webURL(raw) {
@@ -76,11 +104,11 @@ async function pair(contents, origin, ticket) {
   await contents.loadURL(url);
   if (contents.getURL() !== url) throw Error();
   await new Promise((resolve, reject) => {
-    const timer = setTimeout(reject, 10000);
-    ipcMain.once("paired", (event, ok) => {
-      clearTimeout(timer);
-      if (event.sender === contents && event.senderFrame === contents.mainFrame && ok) resolve();
-      else reject();
+    // The limit on the whole start ends a wait for an answer that never comes.
+    ipcMain.once("paired", (event, ok, reason) => {
+      if (event.sender !== contents || event.senderFrame !== contents.mainFrame) reject();
+      else if (ok) resolve();
+      else reject(reason && new Reason(reason));
     });
     contents.send("pair", ticket);
   });
@@ -229,8 +257,8 @@ function raise(window) {
 }
 
 async function run() {
-  const rvw = join(process.resourcesPath, "rvw");
-  const data = JSON.parse(execFileSync(rvw, ["desktop"], { encoding: "utf8" }));
+  const data = start();
+  log = join(data, "daemon.log");
   const profile = join(data, "desktop");
   mkdirSync(profile, { recursive: true, mode: 0o700 });
   app.setPath("userData", profile);
@@ -274,12 +302,29 @@ async function run() {
   app.on("window-all-closed", () => app.quit());
 
   const socket = connect(join(data, "daemon.sock"));
-  socket.on("error", fail);
-  socket.once("close", () => app.quit());
+  let started = false;
+  const ended = () => {
+    if (!started) return fail(new Reason(`rvw serve stopped. See ${log} and try again.`));
+    leaving = true;
+    app.quit();
+  };
+  socket.on("error", ended);
+  socket.once("close", ended);
+  const limit = setTimeout(
+    () =>
+      fail(
+        new Reason(
+          "rvw serve is running but did not answer. Try again, and if that does not help, end that process",
+        ),
+      ),
+    30_000,
+  );
   const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
   socket.write("desktop\n");
   await lines.next(); // the private socket's version greeting
-  const { origin, ticket } = JSON.parse((await lines.next()).value);
+  const { value, done } = await lines.next();
+  if (done) return ended();
+  const { origin, ticket } = JSON.parse(value);
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error();
 
   await app.whenReady();
@@ -319,6 +364,8 @@ async function run() {
   await pair(window.webContents, origin, ticket);
   initialized.resolve({ window, origin });
   await first;
+  started = true;
+  clearTimeout(limit);
   for await (const path of lines) {
     await show({ path });
     socket.write("+");

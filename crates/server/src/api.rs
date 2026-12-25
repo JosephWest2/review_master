@@ -256,6 +256,7 @@ impl Api {
         let (status, code) = match err {
             Error::Missing(_) | Error::Removed => (StatusCode::NOT_FOUND, "missing"),
             Error::Descriptors => (StatusCode::SERVICE_UNAVAILABLE, "exhausted"),
+            Error::Locked(_) => (StatusCode::SERVICE_UNAVAILABLE, "internal"),
             Error::SettingsConflict(_)
             | Error::Conflict(_)
             | Error::Claimed(_)

@@ -205,10 +205,14 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 const SCHEMA: i64 = 7;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Name the file when another process held its lock for all of `BUSY_TIMEOUT`.
+/// Name the file when another process holds its lock. A snapshot that another
+/// process has made old is also "busy", but then nothing is held any more.
 fn name_lock(path: &Path) -> impl FnOnce(Error) -> Error {
     move |error| match error {
-        Error::Sql(e) if e.sqlite_error_code() == Some(ffi::ErrorCode::DatabaseBusy) => {
+        Error::Sql(rusqlite::Error::SqliteFailure(e, _))
+            if e.code == ffi::ErrorCode::DatabaseBusy
+                && e.extended_code != ffi::SQLITE_BUSY_SNAPSHOT =>
+        {
             Error::Locked(path.to_owned())
         }
         error => error,
@@ -438,6 +442,7 @@ fn prefer_wal(sql: &Connection) -> rusqlite::Result<()> {
 
 #[derive(Clone)]
 pub struct Store {
+    path: Arc<Path>,
     jobs: Arc<mpsc::Sender<Job>>,
     changed: watch::Receiver<u64>,
     listeners: Arc<Listeners>,
@@ -512,7 +517,8 @@ impl Store {
         kinds: Vec<Arc<dyn Kind>>,
         restore: impl FnOnce(Vec<Value>) -> (Settings, T) + Send + 'static,
     ) -> Result<(Self, T)> {
-        let path = path.as_ref().to_owned();
+        let path: Arc<Path> = path.as_ref().into();
+        let file = path.clone();
         let (jobs, rx) = mpsc::channel::<Job>();
         let jobs = Arc::new(jobs);
         let callbacks = Arc::downgrade(&jobs);
@@ -527,7 +533,7 @@ impl Store {
             .name("review-store".into())
             .spawn(move || {
                 let init = || -> Result<(Db, T)> {
-                    let sql = connect(&path)?;
+                    let sql = connect(&file)?;
                     let (settings, restored) = restore(read_settings(&sql, 0, false)?);
                     let started = *notify.borrow();
                     let db = Db {
@@ -547,7 +553,7 @@ impl Store {
                     };
                     Ok((db, restored))
                 };
-                let (mut db, restored) = match init().map_err(name_lock(&path)) {
+                let (mut db, restored) = match init().map_err(name_lock(&file)) {
                     Ok(pair) => pair,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -559,6 +565,7 @@ impl Store {
             })?;
         let restored = start.await.map_err(|_| Error::Stopped)??;
         let store = Self {
+            path,
             jobs,
             changed,
             listeners: Default::default(),
@@ -578,7 +585,9 @@ impl Store {
                 let _ = send.send(result);
             }))
             .map_err(|_| Error::Stopped)?;
-        recv.await.map_err(|_| Error::Stopped)?
+        recv.await
+            .map_err(|_| Error::Stopped)?
+            .map_err(name_lock(&self.path))
     }
 
     async fn run<T: Send + 'static>(
@@ -593,6 +602,18 @@ impl Store {
         self.run(move |db| {
             db.sql
                 .execute("INSERT OR IGNORE INTO scopes VALUES(?)", [scope])?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Wait for another program's lock, so that a caller can still refuse before
+    /// it changes anything outside the store.
+    pub async fn check_writable(&self) -> Result<()> {
+        self.dispatch(|db| {
+            db.sql
+                .transaction_with_behavior(TransactionBehavior::Immediate)?
+                .commit()?;
             Ok(())
         })
         .await
@@ -700,6 +721,10 @@ impl Store {
             return Ok(Value::Null);
         }
         let read = |sql: &Connection| {
+            // An empty file is a new store to the daemon.
+            if !sql.table_exists(Some("main"), "events")? {
+                return Ok(None);
+            }
             sql.query_row(
                 "SELECT c.value->'new' FROM events e, json_each(e.data, '$.changes') c
                  WHERE e.name='settings.changed' AND c.value->>'scope'='' AND c.value->>'key'=?

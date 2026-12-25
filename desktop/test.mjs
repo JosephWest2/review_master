@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createPages } from "node:http";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -218,6 +220,62 @@ async function windowButtons(app, page, window) {
     })
     .catch(() => {});
   await closed;
+}
+
+// A person who starts the app from an icon sees only the box. The stand-in for it
+// prints what it would show, because nobody is here to close it.
+async function refusedStart(t, root, env, executablePath, install) {
+  const rvw = join(root, "refused");
+  const data = join(root, "refused-data");
+  mkdirSync(data);
+  install(rvw);
+  const says = async (reason) => {
+    const { code, stdout, stderr } = await promisify(execFile)(executablePath, flags, {
+      env,
+      timeout: 10000,
+    }).then(
+      () => assert.fail("the app opened"),
+      (error) => error,
+    );
+    assert.equal(code, 1);
+    assert.deepEqual(JSON.parse(stdout), ["Could not open Review Master", reason]);
+    assert.ok(stderr.includes(`Could not open Review Master. ${reason}`), stderr);
+  };
+  await says(`Cannot run ${rvw}. Install Review Master again.`);
+  const script = (text) => writeFileSync(rvw, `#!/bin/sh\n${text}\n`, { mode: 0o700 });
+  script("echo 'rvw: The database is locked' >&2; exit 2");
+  await says("The database is locked");
+  // The daemon can also end after the command has found it.
+  script(`echo '${JSON.stringify(data)}'`);
+  const log = join(data, "daemon.log");
+  let greet = (socket) => socket.destroy();
+  const daemon = createServer((socket) => greet(socket)).listen(join(data, "daemon.sock"));
+  t.after(() => daemon.close());
+  await says(`rvw serve stopped. See ${log} and try again.`);
+  // Or it refuses to pair the window. A person sees its reason, but never a key.
+  let status, answer;
+  const pages = createPages((request, response) => {
+    if (request.url === "/pair") response.statusCode = status;
+    response.end(request.url === "/pair" ? answer : "ok\n");
+  });
+  await new Promise((done) => pages.listen(0, "127.0.0.1", done));
+  t.after(() => pages.close());
+  const origin = `http://127.0.0.1:${pages.address().port}`;
+  const ticket = `rvwt_${"a".repeat(64)}`;
+  greet = (socket) => {
+    socket.on("error", () => {});
+    socket.write(`greeting\n${JSON.stringify({ origin, ticket })}\n`);
+  };
+  const failure = (message) => JSON.stringify({ error: { code: "internal", message } });
+  for (const [code, text, reason] of [
+    [503, failure("The database is locked"), "The database is locked"],
+    [401, failure("Authentication required"), "rvw serve did not accept this window. Try again."],
+    [500, failure(`Cannot use ${ticket}`), `See ${log} and try again.`],
+    [500, "no JSON", `See ${log} and try again.`],
+  ]) {
+    [status, answer] = [code, text];
+    await says(reason);
+  }
 }
 
 async function installed(t, phase) {
@@ -1507,6 +1565,14 @@ async function installed(t, phase) {
   await app.close();
   app = null;
   env.RVW_PORT = "0";
+  phase("desktop refused start");
+  await refusedStart(t, root, env, executablePath, (rvw) =>
+    installMain(
+      `require("electron").dialog.showErrorBox = (...box) => console.log(JSON.stringify(box));
+       ${original.replace('join(process.resourcesPath, "rvw")', JSON.stringify(rvw))}`,
+    ),
+  );
+  installMain(original);
   phase("browser controls and motion");
   await controlsAndMotion(tab, root, env, rvw);
   phase("client");

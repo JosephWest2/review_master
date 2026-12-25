@@ -4580,6 +4580,70 @@ async fn settings_port_is_stable_across_corrupt_file_and_pinned_clients() {
 }
 
 #[test]
+fn a_broken_settings_file_beside_an_empty_store_starts_with_the_defaults() {
+    let h = Home::repo();
+    h.rvw(&["config", "log"]);
+    h.stop();
+    fs::write(h.data().join("reviews.sqlite"), "").unwrap();
+    fs::create_dir_all(h.config_file().parent().unwrap()).unwrap();
+    fs::write(h.config_file(), "review.undo_ms=bad").unwrap();
+    let found = h.rvw(&["config", "get", "review.undo_ms"]);
+    assert_eq!(found["settings"][0]["layer"], "default");
+    let error = found["file_error"].as_str().unwrap();
+    assert!(error.contains("Invalid settings file"), "{error}");
+}
+
+#[test]
+fn a_database_locked_while_the_daemon_runs_is_named() {
+    let lock = |h: &Home| {
+        h.rvw(&["config", "log"]);
+        let store = h.data().join("reviews.sqlite");
+        let holder = rusqlite::Connection::open(&store).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let named = move |text: &Value| {
+            let text = text.as_str().unwrap();
+            assert!(
+                text.contains("lock on") && text.contains(store.to_str().unwrap()),
+                "{text}"
+            );
+        };
+        (holder, named)
+    };
+    let value =
+        |h: &Home| h.rvw(&["config", "get", "review.undo_ms"])["settings"][0]["value"].clone();
+    // Each waits out SQLite's 5 s.
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let h = Home::repo();
+            let before = value(&h);
+            let (holder, named) = lock(&h);
+            // A named session is recorded, which needs the lock too. Without
+            // one the change reaches the settings.
+            let mut set = h.agent();
+            set.env_remove("RVW_SESSION");
+            let reply = set.args(["config", "set", "review.undo_ms=77"]).output();
+            let reply = parse(&String::from_utf8(reply.unwrap().stdout).unwrap());
+            named(&reply["error"]["message"]);
+            // What was refused does not take effect later.
+            assert!(!h.config_file().exists());
+            drop(holder);
+            assert_eq!(value(&h), before);
+        });
+        scope.spawn(|| {
+            let h = Home::repo();
+            let (holder, named) = lock(&h);
+            fs::create_dir_all(h.config_file().parent().unwrap()).unwrap();
+            fs::write(h.config_file(), "review.undo_ms=77").unwrap();
+            let mut log = h.agent();
+            log.env_remove("RVW_SESSION").args(["config", "log"]);
+            named(&parse(&success(log.output().unwrap()))["file_error"]);
+            drop(holder);
+            assert_eq!(value(&h), 77);
+        });
+    });
+}
+
+#[test]
 fn settings_occupied_port_can_be_repaired_even_after_shutdown() {
     let h = Home::repo();
     h.rvw(&["config", "log"]);
