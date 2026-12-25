@@ -25,8 +25,10 @@ export async function followed(
   const top = await cell(same.old);
   if (!top) return pos;
   const shift = top.side === "head" ? top.line - same.line : 0;
-  // A line that is only in the new file can be gone, with those before it.
-  const near = (line: number) => Math.max(1, line + shift);
+  // A line that is only in the new file can be gone, with those before or
+  // after it.
+  const near = (line: number) =>
+    Math.max(1, Math.min(page.head.lines, line + shift));
   const headLine = active?.headLine && near(active.headLine);
   // An old line that is still on screen keeps its number.
   const stays =
