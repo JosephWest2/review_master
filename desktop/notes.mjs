@@ -22,9 +22,17 @@ export function noteReview({ agent }, repo) {
       { id: "numbered", path: "locations.ts", note: "1. ##### Heading" },
       { id: "list", path: "uses.ts", note: "1. > ## Nested **title**" },
       { id: "multi", path: "range.ts", note: "> # Heading\n>\n> More text" },
-      { id: "wrap", path: "extra.ts", note: `**Read** ${"carefully ".repeat(5)}here.` },
+      {
+        id: "wrap",
+        path: "extra.ts",
+        note: `**Read** ${"carefully ".repeat(5)}here.`,
+      },
       // Longer than a list carries parsed.
-      { id: "huge", path: "extra.ts", note: `**Long** ${"note ".repeat(8000)}` },
+      {
+        id: "huge",
+        path: "extra.ts",
+        note: `**Long** ${"note ".repeat(8000)}`,
+      },
     ],
   });
 }
@@ -83,7 +91,9 @@ export async function fileNotes(page, review, window) {
     const box = await text.boundingBox();
     await page.mouse.move(box.x + 1, box.y + box.height / 2);
     await page.mouse.down();
-    await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, {
+      steps: 5,
+    });
     await page.mouse.up();
     assert.equal(await page.evaluate(() => getSelection().toString()), "counts");
     await folded();
@@ -340,7 +350,10 @@ export async function noteFromAnotherComparison(page, repo, { agent }) {
     ],
   });
   agent("revise", { review_id, head: "HEAD", notes: "Again" });
-  const compared = page.getByRole("button", { name: "Compare with", exact: true });
+  const compared = page.getByRole("button", {
+    name: "Compare with",
+    exact: true,
+  });
   const note = (text) => page.locator(".note").getByText(text).waitFor();
   await page.goto(url);
   await note("New lines");
@@ -348,15 +361,14 @@ export async function noteFromAnotherComparison(page, repo, { agent }) {
   await compared.getByText("Revision 1").waitFor();
   await page.locator(".code .source").first().waitFor();
   const release = Promise.withResolvers();
-  const pause = (route) => release.promise.then(() => route.continue());
-  await page.route("**/owner/get_review", pause);
+  await page.route("**/owner/get_review", (route) => release.promise.then(() => route.continue()));
   try {
     await page.locator('[data-item="old"] .itemLink').click();
     await note("Old lines");
     await compared.getByText("Revision 1").waitFor({ state: "detached" });
   } finally {
     release.resolve();
-    await page.unroute("**/owner/get_review", pause);
+    await page.unrouteAll({ behavior: "wait" });
   }
   agent("withdraw", { review_id });
 }
