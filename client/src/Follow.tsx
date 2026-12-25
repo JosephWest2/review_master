@@ -245,9 +245,7 @@ export function followCode(
         const current = peek();
         if (current?.side !== side || linksOf(current.snapshot) !== links)
           return;
-        if (sameIndex(current.attachment, id))
-          current.attachment = settled(current.attachment, id);
-        else setPeek();
+        if (!sameAttached(current.attachment, id)) setPeek();
       };
       onCleanup(() => {
         links.attachmentChanged = undefined;
@@ -284,11 +282,9 @@ export function followCode(
       },
       signal,
     );
-    const links = linksOf(at);
-    if (
-      signal.aborted ||
-      (links && !sameIndex(links.attachment(side), attachment))
-    )
+    // The links of a file say nothing before they load, or on a side it lacks.
+    const id = linksOf(at)?.attachment(side);
+    if (signal.aborted || (id !== undefined && !sameAttached(id, attachment)))
       return;
     const cells = page.rows.flatMap((row) => {
       const cell = row[side];
@@ -547,7 +543,8 @@ export function followCode(
         result = await lookup();
       }
       if (signal.aborted) return;
-      if (prior && sameIndex(prior.attachment, result.attachment)) return true;
+      if (prior && sameAttached(prior.attachment, result.attachment))
+        return true;
       setMessage("");
       const description = describe(
         result.columns ??

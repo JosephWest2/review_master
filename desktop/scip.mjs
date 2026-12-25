@@ -195,9 +195,14 @@ async function earlyUses(page, review, run) {
     const panel = page.locator(".usagePanel");
     await panel.getByRole("button", { name: "More uses" }).waitFor();
     assert.equal(await panel.locator(".locationCount").textContent(), "64");
+    await panel.locator(".results button").first().hover();
+    await page.keyboard.press("v");
+    const peek = page.locator(".peek");
+    await peek.waitFor();
     run("detach", "HEAD");
     release.resolve();
     await panel.waitFor({ state: "hidden" });
+    await peek.waitFor({ state: "hidden" });
   } finally {
     release.resolve();
     await page.unroute(pattern, hold);
@@ -717,6 +722,7 @@ async function otherIndexes(page, review, run, attach) {
   attach("HEAD", "more.ts");
   await press("Escape");
   await parserFiles(page, { read, uses, recall, panels, changed });
+  await keptRows(page, { read, uses, panels, detach: () => run("detach", "HEAD") });
   // What follows starts from the submitted comparison.
   await page.mouse.move(8, 8);
   await press("Escape");
@@ -762,6 +768,65 @@ async function parserFiles(page, { read, uses, recall, panels, changed }) {
     await page.unroute(navigation, answer);
     await page.keyboard.press("Escape");
     await panels.waitFor({ state: "hidden" });
+  }
+}
+
+// The rows of a list that such a change leaves open still open, as does the Peek
+// of one, with and without an attached index.
+async function keptRows(page, { read, uses, panels, detach }) {
+  const navigation = "**/owner/navigation";
+  const peek = page.locator(".peek");
+  const row = panels.locator(".results button").first();
+  let left;
+  const answer = async (route) => {
+    const { action } = route.request().postDataJSON();
+    const response = await route.fetch();
+    const body = await response.json();
+    const mark = (id) => [id, left].filter(Boolean).join(":") || null;
+    if ("attachment" in body) body.attachment = mark(body.attachment);
+    if (action === "attachments") for (const side in body) body[side] = mark(body[side]);
+    await route.fulfill({ response, json: body });
+  };
+  const change = async (now) => {
+    left = now;
+    const links = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/owner/navigation") && res.request().postDataJSON().action === "links",
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await (await links).finished();
+    await paint(page);
+  };
+  for (const attached of [true, false]) {
+    if (!attached) detach();
+    await read(attached ? "main" : "earlier");
+    await page.route(navigation, answer);
+    for (const now of ["without-0c2d", undefined]) {
+      const which = `${attached ? "attached" : "parser"}, then ${now}`;
+      // Only a page that has its links can notice a change of them.
+      await point(page, "obj.find", "find");
+      await page.locator(".signature").filter({ hasText: "more.ts" }).waitFor();
+      await change("without-0a1b");
+      await uses();
+      await change(now);
+      assert.equal(await panels.count(), 1, which);
+      await row.hover();
+      await page.keyboard.press("v");
+      await peek.waitFor().catch(() => assert.fail(`v did nothing: ${which}`));
+      await change("without-0e3f");
+      assert.equal(await peek.count(), 1, `Peek closed: ${which}`);
+      await row.click();
+      await panels
+        .locator('.results button[aria-current="true"]')
+        .waitFor()
+        .catch(() => assert.fail(`the row did not open: ${which}`));
+      await page.keyboard.press("Escape");
+      await page.goBack();
+      await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    }
+    await page.unroute(navigation, answer);
+    left = undefined;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   }
 }
 
