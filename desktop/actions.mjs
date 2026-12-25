@@ -2655,7 +2655,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await scroll(far);
     await page.goto("about:blank");
     const here = page.waitForEvent("load");
-    await page.evaluate(() => history.go(-2));
+    // Not at once, because the page has to answer before it goes.
+    await page.evaluate(() => void setTimeout(() => history.go(-2)));
     await here;
     await page.locator(".code .row").first().waitFor();
     await page.goForward();
