@@ -185,14 +185,20 @@ export class FileLinks {
           signal,
         );
         if (signal.aborted || this.version !== version) return;
-        const held = (["head", "base"] as const).filter(
-          (side) => this.published[side] !== undefined,
-        );
-        if (held.some((side) => !sameIndex(this.published[side], ids[side]))) {
-          this.invalidate();
-          return;
+        let wait = false;
+        for (const side of ["head", "base"] as const) {
+          const held = this.published[side];
+          const id = ids[side];
+          if (held === undefined) continue;
+          // Links of an index that was being built can be old too, if reading
+          // them failed before it was ready.
+          if (!sameIndex(held, id) || settled(held, id) !== held) {
+            this.invalidate();
+            return;
+          }
+          wait ||= this.unsettled(side, id);
         }
-        if (!held.some((side) => this.unsettled(side, ids[side]))) return;
+        if (!wait) return;
         await new Promise((resolve) => setTimeout(resolve, delay));
         if (document.hidden) return;
       }

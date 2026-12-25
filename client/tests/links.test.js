@@ -5,7 +5,7 @@ import { createServer } from "vite";
 
 // The page holds the links of one index. Then the server drops that index and
 // builds it again. `ids` are what it says about it, one request after another.
-async function check(t, ids, ask) {
+async function check(t, ids, held = "x:without-0a") {
   const vite = await createServer({
     root: fileURLToPath(new URL("..", import.meta.url)),
     logLevel: "error",
@@ -30,7 +30,7 @@ async function check(t, ids, ask) {
   });
   const links = new FileLinks();
   links.answers = {
-    head: { links: [], next: null, pending: false, attachment: "x:without-0a" },
+    head: { links: [], next: null, pending: false, attachment: held },
     base: null,
   };
   const told = [];
@@ -39,30 +39,32 @@ async function check(t, ids, ask) {
   t.after(() => closed.abort());
   const page = { path: "a.ts", head: { lines: 1 }, base: { lines: 0 } };
   links.watch({ path: "a.ts" }, page, () => {}, closed.signal, assert.fail);
-  await ask(links);
+  await links.check();
+  for (let i = 0; i < 100; i++)
+    await new Promise((resolve) => setImmediate(resolve));
   return { requests, told, id: () => links.attachment("head") };
 }
 
 test("a page asks again until the index it held is built again", async (t) => {
   // The server says nothing by itself when it no longer knows the old id.
-  const { requests, told, id } = await check(
-    t,
-    ["x:pending", "x:pending", "x:without-0b"],
-    (links) => links.check(),
-  );
-  for (let i = 0; i < 100 && !told.length; i++)
-    await new Promise((resolve) => setImmediate(resolve));
+  const { requests, told, id } = await check(t, [
+    "x:pending",
+    "x:pending",
+    "x:without-0b",
+  ]);
   assert.deepEqual(requests, [...Array(3).fill("attachments"), "links"]);
   assert.deepEqual(told, [["head", "x:without-0b"]]);
   assert.equal(id(), "x:without-0b");
 });
 
 test("an index built again with the same result changes nothing", async (t) => {
-  const { requests, told } = await check(
-    t,
-    ["x:pending", "x:without-0a"],
-    (links) => links.check(),
-  );
+  const { requests, told } = await check(t, ["x:pending", "x:without-0a"]);
   assert.deepEqual(requests, Array(2).fill("attachments"));
   assert.deepEqual(told, []);
+});
+
+test("links read while an index was being built are read again", async (t) => {
+  const { requests, told } = await check(t, ["x:without-0b"], "x:pending");
+  assert.deepEqual(requests, ["attachments", "links"]);
+  assert.deepEqual(told, [["head", "x:without-0b"]]);
 });
