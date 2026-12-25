@@ -1536,16 +1536,12 @@ mod tests {
             ask(&next, Ask::Tree);
             ask(&opened, Ask::Links);
             shown = next;
-            let mut built = |payload| {
-                let before = at.job.head.done.load(Ordering::Acquire);
-                work(&background.jobs, &mut at.cache, &Instant::now);
-                (before, ask(payload, Ask::Links).unbuilt())
-            };
             if version == 1 {
-                assert_eq!(built(&opened), (false, false));
+                work(&background.jobs, &mut at.cache, &Instant::now);
+                assert!(!ask(&opened, Ask::Links).unbuilt());
+                assert!(ask(&shown, Ask::Links).unbuilt());
                 // Only what changed has to be parsed from here on.
                 at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
-                assert!(ask(&shown, Ask::Links).unbuilt());
             }
             work(&background.jobs, &mut at.cache, &Instant::now);
             let job = ask(&shown, Ask::Links);
@@ -1557,6 +1553,39 @@ mod tests {
             let jobs = background.jobs.lock().unwrap();
             assert_eq!(jobs.len(), 2);
             assert!(jobs.iter().any(|(job, _)| Arc::ptr_eq(job, &at.job)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refresh_moves_on_unless_the_page_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("lib.ts"), "let a = 1;\n").unwrap();
+        let api = crate::Api::open(root.path(), 0, "a".repeat(64)).await;
+        let api = api.unwrap();
+        let shot = api.explore(json!({"repo":repo})).await.unwrap();
+        let id = shot["exploration_id"].clone();
+        let rows = json!({"exploration_id":id,"path":"lib.ts"});
+        api.viewer_request("file_rows", rows).await.unwrap();
+        let manifests = || {
+            let jobs = api.viewer.background.jobs.lock().unwrap();
+            let manifest = |job: &Subject| job.revision.payload["head"]["manifest"].clone();
+            jobs.iter()
+                .map(|(job, _)| manifest(job))
+                .collect::<Vec<_>>()
+        };
+        let first = manifests();
+        assert_eq!(first.len(), 1);
+        // The page asks before it shows a new version of its own file.
+        for (file, moves) in [("lib.ts", false), ("other.ts", true)] {
+            fs::write(repo.join(file), "let b = 2;\n").unwrap();
+            let refresh = json!({"from":{"exploration_id":id},"refresh":true,"watching":"lib.ts"});
+            let next = api.explore(refresh).await.unwrap();
+            assert_eq!(next["changed"], !moves);
+            let now = manifests();
+            assert_eq!((now.len(), now == first), (1, !moves), "{file}");
+            fs::write(repo.join("lib.ts"), "let a = 1;\n").unwrap();
         }
     }
 
