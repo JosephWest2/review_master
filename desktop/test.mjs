@@ -464,6 +464,7 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   // hardest moment is the one at which the window learns of the end: the load begins
   // before it, and its request comes after it. Or the request leaves just before it, and
   // nobody is there any more.
+  // No such reviews exist, so that the page keeps the address.
   // The first page also loses its script, as when the daemon ends during a load.
   await page.route("**/assets/index-*.js", (route) => route.abort(), { times: 1 });
   await app.evaluate(({ BrowserWindow }) => {
@@ -473,9 +474,9 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     );
   });
   for (const [path, way] of [
-    ["/r/rv_1", "link"],
-    ["/r/rv_2", "command"],
-    ["/r/rv_3", "refused link"],
+    ["/r/rv_fff1", "link"],
+    ["/r/rv_fff2", "command"],
+    ["/r/rv_fff3", "refused link"],
   ]) {
     const sockets = await app.evaluate(
       ({ app }, { path, way, origin }) => {
