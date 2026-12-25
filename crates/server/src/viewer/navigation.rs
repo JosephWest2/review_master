@@ -506,11 +506,12 @@ impl Subject {
         *side.index.write().unwrap() = Index::default();
         let stopped = AtomicBool::new(false);
         let stop = || {
+            let now = clock();
             let jobs = queue.lock().unwrap();
             // The page went on to the next version, or a person came to another
             // comparison.
             let left = !jobs.iter().any(|(job, _)| Arc::ptr_eq(job, self));
-            let next = next(&jobs, clock());
+            let next = next(&jobs, now);
             if left
                 || next.is_some_and(|job| {
                     !Arc::ptr_eq(&job, self) && job.called.load(Ordering::Relaxed)
@@ -1513,6 +1514,7 @@ mod tests {
         let viewer = at.viewer.clone();
         let live = |text: &str| {
             fs::write(at.dirs[0].path().join("new.ts"), text).unwrap();
+            fs::write(at.dirs[0].path().join("live.ts"), "let a = 1;\n").unwrap();
             sides(&json!({"head":reader.capture("WORKTREE").unwrap(),"base":null}))
         };
         let ask = |payload: &Value, ask| {
@@ -1540,6 +1542,7 @@ mod tests {
                 work(&background.jobs, &mut at.cache, &Instant::now);
                 assert!(!ask(&opened, Ask::Links).unbuilt());
                 assert!(ask(&shown, Ask::Links).unbuilt());
+            } else {
                 // Only what changed has to be parsed from here on.
                 at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
             }
@@ -1547,8 +1550,9 @@ mod tests {
             let job = ask(&shown, Ask::Links);
             assert!(!job.unbuilt(), "version {version}");
             let index = job.head.index.read().unwrap();
-            assert_eq!(index.left_out(USE.0), None);
-            assert_eq!(index.left_out("new.ts"), Some("parse time limit"));
+            assert_eq!(index.left_out("live.ts"), None);
+            let limit = (version > 1).then_some("parse time limit");
+            assert_eq!(index.left_out("new.ts"), limit);
             // The one that a person opened keeps its index, and nothing piles up.
             let jobs = background.jobs.lock().unwrap();
             assert_eq!(jobs.len(), 2);
@@ -1706,6 +1710,36 @@ mod tests {
         assert!(!at.job.unbuilt());
         assert_eq!(at.ask("use.ts", "links")["left_out"], Value::Null);
         assert_eq!(at.queue.lock().unwrap()[0].1, start + 2 * PATIENCE);
+        // The index has them now.
+        assert!(at.job.parsed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_build_stops_for_a_person_or_when_its_page_goes_on() {
+        for goes_on in [false, true] {
+            let files: Vec<_> = (0..50).map(|i| format!("f{i}.ts")).collect();
+            let files: Vec<_> = files.iter().map(|f| (f.as_str(), LIB.1)).collect();
+            let mut at = Reading::new(&files, Duration::from_secs(3600));
+            let old = at.job.clone();
+            at.change("new");
+            let new = at.queue.lock().unwrap().pop_front().unwrap();
+            new.0.called.store(!goes_on, Ordering::Relaxed);
+            // Each file asks for the time, before it is parsed.
+            let (queue, calls) = (&at.queue, std::sync::atomic::AtomicU32::new(0));
+            let clock = || {
+                if calls.fetch_add(1, Ordering::Relaxed) == 10 {
+                    let mut jobs = queue.lock().unwrap();
+                    jobs.push_front(new.clone());
+                    jobs.retain(|(job, _)| !goes_on || !Arc::ptr_eq(job, &old));
+                }
+                at.now
+            };
+            work(queue, &mut at.cache, &clock);
+            assert!(old.unbuilt());
+            // What is parsed is not parsed again.
+            let parsed = old.parsed.lock().unwrap().len();
+            assert!((1..files.len()).contains(&parsed), "{parsed} files");
+        }
     }
 
     #[test]
@@ -1771,6 +1805,7 @@ mod tests {
         pages[4].called.store(true, Ordering::Relaxed);
         at.now += PATIENCE;
         assert_eq!(built(&mut at), (IDLE, vec![2, 3]));
+        assert_eq!(at.queue.lock().unwrap().len(), 2);
         wait(&at, 5);
         assert_eq!(built(&mut at), (Duration::ZERO, vec![3, 5]));
         assert!(!pages[5].unbuilt());
