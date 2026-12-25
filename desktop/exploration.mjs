@@ -264,6 +264,20 @@ export async function explorationPush(page, repo, agent, listens) {
   await page.keyboard.press("Escape");
 }
 
+// Right after a page's first route is set, Chrome can still send a request past
+// it. Once one is caught, all later ones are.
+async function routesApply(page) {
+  const probe = "**/route-probe";
+  let caught = false;
+  const catches = (route) => {
+    caught = true;
+    return route.abort();
+  };
+  await page.route(probe, catches);
+  while (!caught) await page.evaluate(() => fetch("/route-probe").catch(() => {}));
+  await page.unroute(probe, catches);
+}
+
 // Enter in Find a file while the files from one position on are held back. The
 // first three hold no match for "peek".
 async function earlyEnter(page, tree) {
@@ -450,6 +464,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   };
   await page.route(tree, paged);
   try {
+    await routesApply(page);
     await press("Control+p");
     const field = page.getByRole("combobox", { name: "Find a file" });
     const options = page.getByRole("listbox", { name: "Matching files" }).getByRole("option");
@@ -511,8 +526,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     assert.notEqual(await field.getAttribute("aria-controls"), list);
     await press("Escape");
     await field.waitFor({ state: "detached" });
-    // The route above stays meanwhile. Right after the first route is set, Chrome
-    // can still send a request past it.
+    // The route above stays meanwhile, so these need no routesApply.
     await earlyEnter(page, tree);
   } finally {
     rest.resolve();

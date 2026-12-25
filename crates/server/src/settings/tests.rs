@@ -173,7 +173,7 @@ async fn hand_edit_detaches_key_even_when_the_vault_is_unavailable() {
             .any(|c| c["key"] == SECRET && c["old"] == true && c["new"].is_null())
     );
     assert!(!json!(log).to_string().contains("old-key"));
-    drop(manager);
+    close(manager).await;
     let restarted = manager_with_vault(dir.path(), vault.clone()).await;
     check(&restarted);
     restarted
@@ -207,7 +207,7 @@ async fn hand_edit_detaches_key_even_when_the_vault_is_unavailable() {
     );
     // A normal hand edit while stopped also detaches on startup. This time
     // the watcher can finish the deletion without an explicit retry.
-    drop(restarted);
+    close(restarted).await;
     std::fs::write(
         dir.path().join("config.toml"),
         "assistant.address='https://third.invalid'",
@@ -222,6 +222,13 @@ async fn hand_edit_detaches_key_even_when_the_vault_is_unavailable() {
     })
     .await
     .unwrap();
+}
+
+/// Dropping the manager does not wait for its store to close the file.
+async fn close(manager: Arc<Manager>) {
+    let store = manager.store.clone();
+    drop(manager);
+    store.shutdown().await;
 }
 
 async fn manager_with_vault(dir: &Path, vault: Arc<dyn Vault>) -> Arc<Manager> {
@@ -760,7 +767,7 @@ async fn an_upgrade_keeps_working_with_saved_values_for_retired_keys() {
         ),
     )
     .unwrap();
-    drop(manager);
+    close(manager).await;
 
     let manager = manager_with_vault(dir.path(), vault).await;
     let call = |action, input| manager.execute(action, "command_line".into(), None, input);
@@ -1141,7 +1148,7 @@ async fn save_undo_checks_reference_source_even_across_restart() {
         .await
         .unwrap()["id"]
         .clone();
-    drop(manager);
+    close(manager).await;
     let personal = dir.path().join("personal.md");
     std::fs::write(&personal, "replace").unwrap();
     let later = original.replace("team", "personal");
@@ -1323,6 +1330,8 @@ async fn settings_linked_directories_apply_and_keep_links() {
         assert_eq!(fs::read_to_string(&file).unwrap(), "review.undo_ms=73");
         assert!(linked.is_symlink() && paths.join("above").is_symlink());
         assert_eq!(file.is_symlink(), file_link);
+        // Every path leads to the same directory, and so to the same store.
+        close(m).await;
     }
 }
 
