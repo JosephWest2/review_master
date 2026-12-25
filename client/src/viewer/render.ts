@@ -1272,9 +1272,11 @@ export function renderCode(
       // The keyboard destination is still the active name.
       dismiss(!!pinned);
       options.moved();
-      // In Peek, code that is marked here counts and not a line on the way.
+      // In Peek, text that is marked here counts and not a line on the way. A
+      // clicked name does only while it is in view.
       if (
         selection &&
+        !selection.clicked &&
         highlighted(selection) &&
         next instanceof Element &&
         next.closest(".peek")
