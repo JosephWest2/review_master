@@ -19,9 +19,11 @@ export interface Row {
   head: Cell | null;
   base: Cell | null;
   head_anchor?: number;
-  run?: number;
-  removed_before?: number;
-  removed_after?: number;
+  // The old line of an unchanged line, where New only leaves it out.
+  kept?: number;
+  // The first and last old line of a run of removed lines counted here.
+  removed_before?: Interval;
+  removed_after?: Interval;
   changed: boolean;
 }
 export interface Marks {
@@ -33,10 +35,20 @@ export interface Marks {
   // The longest sign that counts removed lines, in characters.
   sign: number;
 }
-// A run of removed lines in New only, named by the new line before it.
-// Its lines are, or would be, the rows from `row` on.
+// The old line of a line that is in both files.
+export const unchanged = (row?: Row) =>
+  row?.kept ?? (row?.head && !row.changed ? row.base?.line : undefined);
+// The runs of removed lines to show in New only. Each is named by its first old
+// line, so it stays open while the new file changes around it. The names count
+// only in the old file they were read from.
+export interface Opened {
+  base?: string;
+  runs: number[];
+}
+export const length = ([first, last]: Interval) => last - first + 1;
+// A run in New only. Its lines are, or would be, the rows from `row` on.
 export interface Run {
-  after: number;
+  first: number;
   row: number;
   count: number;
   open: boolean;
@@ -79,7 +91,7 @@ export interface Layout {
 }
 export type Query = Comparison &
   Layout &
-  Pick<Target, "path" | "lines" | "base_lines"> & { expanded?: number[] };
+  Pick<Target, "path" | "lines" | "base_lines"> & { expanded?: Opened };
 export function query(
   snapshot: Comparison,
   target: Target,
@@ -140,57 +152,60 @@ export class Rows {
       return value;
     });
   }
+  // The runs open here. None are, once the old file is another one.
+  get open() {
+    const { expanded } = this.input;
+    return expanded?.base === this.page?.before?.id
+      ? (expanded?.runs ?? [])
+      : [];
+  }
   // The runs a click on this row opens or folds. Those around the last new
   // line share one count when folded, so they also fold together.
   runs(row: number): Run[] {
     const runs = this.counted(row);
-    const { removed = [], total = 0, head } = this.page ?? {};
-    const last = head?.lines ?? 0;
-    const around = [last - 1, last];
-    if (
-      !runs.some((r) => around.includes(r.after)) ||
-      !around.every((n) => this.input.expanded?.includes(n))
-    )
-      return runs;
-    const [before, after] = removed.slice(-2).map(([a, b]) => b - a + 1);
-    const end = total - after;
-    return [
-      { after: last - 1, row: end - 1 - before, count: before, open: true },
-      { after: last, row: end, count: after, open: true },
-    ];
+    const { removed = [], total = 0, base } = this.page ?? {};
+    // An unchanged line follows every run but one at the end of the file.
+    const [before, after] = removed.slice(-2);
+    if (!before || !after || after[1] !== base?.lines) return runs;
+    if (after[0] !== before[1] + 2) return runs;
+    const end = total - length(after);
+    const both = [
+      { first: before[0], row: end - 1 - length(before), lines: before },
+      { first: after[0], row: end, lines: after },
+    ].map((run) => ({ ...run, count: length(run.lines), open: true }));
+    return runs.some((r) => both.some((b) => b.first === r.first))
+      ? both
+      : runs;
   }
   // The runs counted on a row, or the open run it is part of.
   private counted(row: number): Run[] {
     const data = this.data.get(row);
     if (!data) return [];
-    const { head, base, run, removed_before, removed_after } = data;
-    if (run !== undefined && base) {
-      const { line } = base;
-      const [first, last] = this.page?.removed?.find(
-        ([a, b]) => a <= line && line <= b,
-      ) ?? [line, line];
-      const count = last - first + 1;
-      return [{ after: run, row: row - line + first, count, open: true }];
+    const { head, base, removed_before, removed_after } = data;
+    const shown =
+      base &&
+      this.page?.removed?.find(([a, b]) => a <= base.line && base.line <= b);
+    if (shown) {
+      const [first] = shown;
+      const count = length(shown);
+      return [{ first, row: row - base.line + first, count, open: true }];
     }
     const runs: Run[] = [];
-    if (head && removed_before)
-      runs.push({
-        after: head.line - 1,
-        row,
-        count: removed_before,
-        open: false,
-      });
-    if (head && removed_after) {
-      const open = !!this.input.expanded?.includes(head.line);
-      runs.push({ after: head.line, row: row + 1, count: removed_after, open });
-    }
+    const add = (lines: Interval | undefined, at: number) => {
+      if (!head || !lines) return;
+      const [first] = lines;
+      const open = this.open.includes(first);
+      runs.push({ first, row: at, count: length(lines), open });
+    };
+    add(removed_before, row);
+    add(removed_after, row + 1);
     return runs;
   }
   // The first lines of a folded run, without opening it.
-  async preview({ after, row, count }: Run, limit: number) {
+  async preview({ first, row, count }: Run, limit: number) {
     const page = await request<Page>("file_rows", {
       ...this.input,
-      expanded: [...(this.input.expanded ?? []), after],
+      expanded: { base: this.page?.before?.id, runs: [...this.open, first] },
       offset: row,
       limit: Math.min(count, limit),
     });

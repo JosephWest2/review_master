@@ -200,6 +200,19 @@ pub(crate) fn recipe(language: &str) -> Option<&'static Recipe> {
     RECIPES.iter().find(|r| r.language == language)
 }
 
+/// The language of an index from a producer that is not known.
+pub(crate) const PREBUILT: &str = "prebuilt";
+
+/// The language an index is attached under, as replies name it.
+pub(crate) fn slot(language: &str) -> rvw_core::Result<&'static str> {
+    if language == PREBUILT {
+        return Ok(PREBUILT);
+    }
+    recipe(language)
+        .map(|r| r.language)
+        .ok_or_else(|| rvw_core::Error::Invalid("Unknown language".into()))
+}
+
 impl Recipe {
     pub(crate) fn setting(&self) -> String {
         format!("index.{}", self.language)
@@ -558,7 +571,7 @@ impl crate::Api {
                         let Ok(reader) = api.code.reader(&repo) else {
                             continue;
                         };
-                        let Ok(snapshot) = reader.snapshot("WORKTREE") else {
+                        let Ok(snapshot) = reader.unsaved().snapshot("WORKTREE") else {
                             continue;
                         };
                         for mut row in api.indexes(&repo, &snapshot) {
@@ -799,7 +812,7 @@ impl crate::Api {
         if results.is_empty() {
             return Ok(vec![]);
         }
-        let Ok(snapshot) = reader.snapshot("WORKTREE") else {
+        let Ok(snapshot) = reader.clone().unsaved().snapshot("WORKTREE") else {
             return Ok(vec![]);
         };
         let all = crate::scip::Database::all(&self.directory, repo, &snapshot, None);

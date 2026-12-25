@@ -445,7 +445,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 }
                 "locations" | "notes" | "files" if op.viewer() => serde_json::from_str(s)?,
                 "items" if !s.trim_start().starts_with('[') => serde_json::from_slice(&read(s)?)?,
-                "base" if s == "null" => Value::Null,
+                "base" | "cursor" if s == "null" => Value::Null,
                 "revision"
                     if matches!(op.action, Action::Decide | Action::Gate | Action::Amend) =>
                 {

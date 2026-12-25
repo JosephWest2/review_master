@@ -220,6 +220,9 @@
   justify-content: start;
   padding: 0.45rem 0.7rem;
 }
+.feedbackMenu .primary {
+  white-space: normal;
+}
 .app:has(> .blurb:not([inert])) .markPreview {
   display: none;
 }

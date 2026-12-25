@@ -479,6 +479,15 @@ export function feedback(
     selected,
     () => choose(0),
   );
+  // Scrolling takes the choice along, so that Enter opens a row in view.
+  function scrolled() {
+    const first = list.scrollTop / height();
+    const end = first + list.clientHeight / height();
+    setSelected((i) =>
+      Math.max(Math.round(first), Math.min(i, Math.round(end) - 1)),
+    );
+    scroll();
+  }
   function toggleMenu() {
     if (menu()) return close();
     prior = document.activeElement;
@@ -608,7 +617,7 @@ export function feedback(
             ref={list}
             aria-activedescendant={threads()[selected()]?.id}
             onKeyDown={listKey}
-            onScroll={scroll}
+            onScroll={scrolled}
           >
             <div style={{ height: `${threads().length * height()}px` }}>
               <Index each={threads().slice(start(), start() + 12)}>
@@ -616,6 +625,7 @@ export function feedback(
                   const first = () => t().comments[0];
                   const answered = createMemo(() => answer(t()) >= 0);
                   const label = () => describe(place(t()));
+                  const held = () => t().comments.filter((c) => c.draft).length;
                   return (
                     <button
                       type="button"
@@ -659,6 +669,9 @@ export function feedback(
                             : first().push
                               ? "Waiting"
                               : "No answer"}
+                        {held() > (first().draft ? 1 : 0)
+                          ? ` · ${held()} held`
+                          : ""}
                       </strong>
                       <div class="cut">
                         {first().body.trim() || t().original.quote}

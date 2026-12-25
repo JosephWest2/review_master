@@ -145,14 +145,20 @@ export function Blurb(props: {
               <Show when={t().addressed_in}>
                 in revision {t().addressed_in}
               </Show>
-              <Show when={t().claimed_by}>Claimed by {t().claimed_by}</Show>
+              <Show when={t().claimed_by}>
+                <span>Claimed by {t().claimed_by}</span>
+              </Show>
               <Show when={t().intent}>
                 Original label · {t().intent?.replaceAll("_", " ")}
               </Show>
               <Show when={t().outdated}>
-                Outdated{t().revision ? ` · Revision ${t().revision}` : ""}
+                <span>
+                  Outdated{t().revision ? ` · Revision ${t().revision}` : ""}
+                </span>
               </Show>
-              <Show when={moved(t())}>Moved</Show>
+              <Show when={moved(t())}>
+                <span>Moved</span>
+              </Show>
               <Show when={outsideReview(t())}>
                 {(source) =>
                   `Outside the review · ${source().commit?.slice(0, 8) ?? "Working tree"}`

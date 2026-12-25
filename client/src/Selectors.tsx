@@ -77,15 +77,24 @@ export function Selectors(props: {
       stop.abort();
     });
   });
-  function show(e: Event & { currentTarget: HTMLElement }) {
-    const el = e.currentTarget;
+  type On = Event & { currentTarget: HTMLElement };
+  const show = (e: On) => point(e.currentTarget);
+  function point(el: HTMLElement) {
     const box = el.getBoundingClientRect();
     el.style.setProperty("--tip-x", `${box.left}px`);
     el.style.setProperty("--tip-y", `${box.bottom + 5}px`);
     setTarget(el);
   }
-  function hide(e: Event) {
+  function hide(e: On) {
     if (target() === e.currentTarget) setTarget();
+  }
+  // The picker with the keyboard focus gets its tip back from the pointer.
+  function leave(e: On) {
+    const focused = e.currentTarget.parentElement?.querySelector<HTMLElement>(
+      "button.selector:focus-visible",
+    );
+    if (!focused) hide(e);
+    else if (focused !== target()) point(focused);
   }
   function tip(side: "head" | "base") {
     const first = side === "head";
@@ -241,7 +250,7 @@ export function Selectors(props: {
         aria-expanded={picker() === "at"}
         aria-description={tip("head")}
         onMouseEnter={show}
-        onMouseLeave={hide}
+        onMouseLeave={leave}
         onFocus={show}
         onBlur={hide}
         onClick={(e) => open("at", e.currentTarget)}
@@ -257,7 +266,7 @@ export function Selectors(props: {
         aria-expanded={picker() === "compare"}
         aria-description={tip("base")}
         onMouseEnter={show}
-        onMouseLeave={hide}
+        onMouseLeave={leave}
         onFocus={show}
         onBlur={hide}
         aria-busy={props.busy}

@@ -699,7 +699,8 @@ impl Builds {
                             .map_err(|e| setup("vendored Go modules", &vendor, e))?;
                     }
                     let spec = go(&["work", "edit", "-json", dest]).await?;
-                    let edits = relocate(&spec, base, file)?;
+                    let edits =
+                        relocate(&spec, base, file).map_err(|e| Outcome::Failed(e.to_string()))?;
                     if !edits.is_empty() {
                         let mut args = vec!["work", "edit"];
                         args.extend(edits.iter().map(String::as_str));
@@ -725,6 +726,7 @@ impl Builds {
                     .await?;
                 if !ok {
                     if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
+                        let cause = super::languages::placed(cause, root, &place.repo);
                         return Err(Outcome::Lacks(cause, line));
                     }
                     return Err(Outcome::Lacks(

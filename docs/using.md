@@ -122,8 +122,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   the full width to the side with text when the other is empty. **New only** (`u`) keeps the
   new side. A rule counts removed lines even with signs off. Point at the rule or its count to
   see the lines. Click it, or press `Shift+U` on its line, to show them in place, and again to
-  fold them. They fold when you open another file or comparison. The count is amber when there
-  is a comment on one of its lines. Press `u` again to return. Set
+  fold them. They stay open while the new side changes, and fold when you open another file or
+  compare with another old version of this one. The count is amber when there is a comment on one
+  of its lines. Press `u` again to return. Set
   `viewer.default_layout` to `new` to open comparisons this way. Following an old-side
   target switches to **Split** for that visit without changing the default. `u` hides it again.
 - Switch between **Whole file** and **Changes only** with `z`. Press `y` to wrap lines.
@@ -270,6 +271,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   each repository with a saved index.
   A hand edit inside an unexported installed package or the Go module cache that leaves names,
   versions and install markers unchanged can go unnoticed until the next build.
+- A build removes this working tree's indexes for earlier uncommitted states, except those that
+  a review, a comment or a page read in the last day shows. If you go back to a removed one, the
+  parser answers until you build again. Indexes of commits and those attached by hand stay until
+  you detach them.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.
 - The toolbar shows a layout or comparison as soon as you choose it, with a key or a click. A
   slow file does not hold a layout up. While a comparison or a place from the history loads,
@@ -390,9 +395,11 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - You can also ask a coding agent or use `rvw config` (`search`, `get`, `set`,
   `unset`, `log`, `undo`). Open windows show who changed what, with **Undo**.
 - Your settings are in `review-master/config.toml` in the platform's config directory, and hand
-  edits apply at once. Review Master changes only the settings you ask it to change. If the file
-  is invalid or contains an unknown key, fix it before saving settings. If it changes during a
-  save, check your edits and retry. The directory and file can be symlinks. A file link must
+  edits apply at once. Review Master changes only the settings you ask it to change. One unknown
+  key, wrong value or line that is not valid TOML refuses the whole file. The last valid settings
+  then stay in effect, and nothing can be saved until you correct it. Settings, `rvw config` and
+  the daemon's log name the file and the key or line, and Settings shows the refused value. If the
+  file changes during a save, check your edits and retry. The directory and file can be symlinks. A file link must
   point to an existing regular file. Review Master saves the target and keeps the link.
 - Give each setting its own line under a table header or use a dotted or quoted key at the
   top level. Inline tables work on one line, with newlines in values escaped. For a nested
@@ -537,8 +544,9 @@ from the snapshot or disagreeing with saved text lose precise navigation. Files 
 `git.diff_bytes` have no navigation inside them. The parser also skips files over 1 MiB.
 Definitions in oversized files open at the top with a size notice in the signature.
 They remain choices alongside other definitions. *Where used* shows *Index incomplete*
-for names with sites in those files, and for names used under an alias, as an operator
-or at a column that cannot be read. At least one usable name must remain.
+for names with sites in those files, and for names used under an alias, as an operator,
+inside a macro or at a column that cannot be read, or defined by a macro. In C and C++ uses inside
+macros are the common reason. At least one usable name must remain.
 
 Fixed safeguards limit a record to 16 MiB and the direct entries in each document's
 symbol and occurrence vectors to 32 MiB. Path storage is limited to 16 MiB and cumulative

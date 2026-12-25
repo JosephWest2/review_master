@@ -81,10 +81,14 @@ pub(crate) struct Built {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub resolution: crate::indexing::Resolution,
-    /// It has a record of the Rust code that build scripts wrote.
+    /// What an index of this build holds. Zero in those from before a count.
     #[serde(default)]
-    pub generated: bool,
+    pub format: u32,
 }
+
+/// Count up when an import finds more or other answers in the same export. A
+/// build request then builds again. Until that an older index still answers.
+const FORMAT: u32 = 1;
 
 pub(crate) struct Inputs {
     saved: Snapshot,
@@ -285,7 +289,7 @@ impl Inputs {
             built: Built {
                 language: language.to_owned(),
                 project: ".".into(),
-                generated: true,
+                format: FORMAT,
                 resolution,
                 ..Default::default()
             },
@@ -513,7 +517,8 @@ impl Database {
     }
 
     pub(crate) fn reusable(&self, scope: &str, snapshot: &Snapshot) -> bool {
-        if self.extra.is_none() || self.changed(scope, &mut Seen::new()).is_some() {
+        let current = self.built.as_ref().is_some_and(|b| b.format == FORMAT);
+        if !current || self.extra.is_none() || self.changed(scope, &mut Seen::new()).is_some() {
             return false;
         }
         let Some(language) = self
@@ -522,7 +527,7 @@ impl Database {
             .map(|b| b.language.as_str())
             .filter(|l| *l != "rust")
         else {
-            return self.built.as_ref().is_none_or(|b| b.generated);
+            return true;
         };
         // Recheck the complete dependency tree on a build request. Reading
         // it on every hover would cost more than the navigation itself.
@@ -539,25 +544,4 @@ impl Database {
         };
         matches!((serde_json::from_str::<Hashes>(&saved),ignored_files(Path::new(scope),snapshot,language)),(Ok(a),Ok(b)) if a==b)
     }
-}
-
-// Only discover repository names here. The current snapshot chooses the index.
-pub(crate) fn repositories(directory: &Path) -> std::collections::BTreeSet<String> {
-    fs::read_dir(directory.join("scip"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .flat_map(|p| match p.extension() {
-            Some(e) if e == "projects" => project_files(&p),
-            _ => vec![p],
-        })
-        .filter(|p| p.extension().is_some_and(|s| s == "sqlite"))
-        .filter_map(|path| {
-            let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-            conn.query_row("SELECT repo FROM publication", [], |r| r.get(0))
-                .or_else(|_| conn.query_row("SELECT repo FROM inputs", [], |r| r.get(0)))
-                .ok()
-        })
-        .collect()
 }

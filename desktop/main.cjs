@@ -35,6 +35,20 @@ function fail(error) {
   });
 }
 
+// The page of the first window while the app starts. One that hangs, or whose
+// process takes long to end, sends no event, so ask it before blaming the daemon.
+let page;
+const pageDied = () => new Reason("The page of the window stopped working. Try again.");
+async function pageAnswers() {
+  if (!page || page.isDestroyed()) return true;
+  const late = new Promise((done) => setTimeout(done, 2000, false));
+  try {
+    return await Promise.race([page.mainFrame.executeJavaScript("true"), late]);
+  } catch {
+    return false;
+  }
+}
+
 // The data directory, once the daemon runs.
 function start() {
   const rvw = join(process.resourcesPath, "rvw");
@@ -287,7 +301,13 @@ async function run() {
   const data = start();
   log = join(data, "daemon.log");
   const profile = join(data, "desktop");
-  mkdirSync(profile, { recursive: true, mode: 0o700 });
+  try {
+    mkdirSync(profile, { recursive: true, mode: 0o700 });
+  } catch ({ code }) {
+    throw new Reason(
+      `Cannot create ${profile} (${code}). Check the permissions of its directory and the free space, and try again.`,
+    );
+  }
   app.setPath("userData", profile);
   app.setPath("sessionData", profile);
   const link = process.argv.find((arg) => arg.startsWith("http://"));
@@ -338,15 +358,16 @@ async function run() {
   };
   socket.on("error", ended);
   socket.once("close", ended);
-  const limit = setTimeout(
-    () =>
-      fail(
-        new Reason(
-          "rvw serve is running but did not answer. Try again, and if that does not help, end that process",
-        ),
+  const limit = setTimeout(async () => {
+    const answers = await pageAnswers();
+    if (started) return;
+    if (!answers) return fail(pageDied());
+    fail(
+      new Reason(
+        `rvw serve is running but did not answer in time. See ${log} and try again. If that does not help, end that process.`,
       ),
-    30_000,
-  );
+    );
+  }, 30_000);
   const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
   socket.write("desktop\n");
   await lines.next(); // the private socket's version greeting
@@ -385,19 +406,28 @@ async function run() {
   window.webContents.on("did-change-theme-color", (_event, color) => {
     if (color) window.setBackgroundColor(color);
   });
-  if (!mac) {
-    windowButtons(window);
-    offerClose(window);
-  }
+  if (!mac) windowButtons(window);
+  // Nobody sees this page yet, so there is nothing to reload or to wait for.
+  const died = (_event, { reason }) => {
+    if (reason !== "clean-exit") fail(pageDied());
+  };
+  page = window.webContents;
+  page.on("render-process-gone", died);
   await pair(window.webContents, origin, ticket);
   initialized.resolve({ window, origin });
   await first;
   started = true;
   clearTimeout(limit);
+  page.off("render-process-gone", died);
+  page = null;
+  if (!mac) offerClose(window);
   for await (const path of lines) {
     await show({ path });
     socket.write("+");
   }
 }
 
-run().catch(fail);
+// A load that fails can be the first sign of a dead page.
+run().catch(async (error) =>
+  fail(error instanceof Reason || (await pageAnswers()) ? error : pageDied()),
+);

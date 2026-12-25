@@ -686,6 +686,16 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
     el.scrollTop = 1e6;
   });
   await frames();
+  // The choice goes along, so Enter opens a comment that is in view.
+  assert.ok(await inView(feedback));
+  const chosen = feedback.locator('[aria-selected="true"]');
+  assert.equal(
+    await feedback.getAttribute("aria-activedescendant"),
+    await chosen.getAttribute("id"),
+  );
+  const chose = await chosen.locator("small").textContent();
+  await press("Enter");
+  await page.locator(".blurbTitle b").getByText(chose, { exact: true }).waitFor();
   await press("Escape");
   await press("t");
   await feedback.locator("button").first().waitFor();

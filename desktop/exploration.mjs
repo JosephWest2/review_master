@@ -170,13 +170,22 @@ export async function testEditor(page, root, env, run, repo, path) {
     const choice = field.getByRole("combobox");
     assert.equal(await choice.inputValue(), "Typed command");
     assert.equal(await field.getByRole("textbox").count(), 3);
+    // The choice counts for the next key, even if it takes a while to save.
+    const save = Promise.withResolvers();
+    const hold = async (route) => {
+      await save.promise;
+      await route.continue();
+    };
+    await page.route("**/owner/change_settings", hold, { times: 1 });
+    await routesApply(page);
     await choice.selectOption("VS Code");
     await field.getByRole("textbox").first().waitFor({ state: "detached" });
-    await field.getByText("Modified").waitFor();
     await dialog.getByRole("button", { name: /Close/ }).click();
     await dialog.waitFor({ state: "detached" });
     await page.locator(".code .source").filter({ hasText: "new value" }).first().hover();
     await page.keyboard.press("o");
+    await page.getByText(/^Opening .*…$/).waitFor();
+    save.resolve();
     await page.getByText(/^Opening .* in VS Code$/).waitFor();
     await opened(`--goto ${join(repo, path)}:3`);
     // Opening again does not hide an earlier failure.
@@ -726,7 +735,46 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
       el === reading,
     );
   }
-  assert.match(await button("Open in editor").getAttribute("aria-description"), /working tree/);
+  const editor = button("Open in editor");
+  assert.match(await editor.getAttribute("aria-description"), /reading a snapshot/);
+  // Keyboard focus looks different from the outline of the side being read.
+  await page.locator(".code").hover();
+  await reading.focus();
+  await page.keyboard.press("Tab");
+  const alike = await page.evaluate(() => {
+    const root = document.documentElement;
+    const { theme } = root.dataset;
+    const style = (name) => getComputedStyle(document.querySelector(`[aria-label="${name}"]`));
+    const schemes = [
+      "One Dark",
+      "GitHub Dark",
+      "Dracula",
+      "Nord",
+      "GitHub Light",
+      "Solarized Light",
+    ];
+    const same = schemes.filter((scheme) => {
+      root.dataset.theme = scheme;
+      return style("Compare with").outlineColor === style("At").borderLeftColor;
+    });
+    root.dataset.theme = theme;
+    return same;
+  });
+  assert.deepEqual(alike, []);
+  // One tip shows, and the focused picker has it again after the pointer.
+  const onlyTip = (name) =>
+    page.waitForFunction((name) => {
+      const tips = [...document.querySelectorAll(".selector, .editorTip")].filter(
+        (el) => !["none", "normal"].includes(getComputedStyle(el, "::after").content),
+      );
+      return tips.length === 1 && tips[0].ariaLabel === name;
+    }, name);
+  await reading.hover();
+  await onlyTip("At");
+  await page.locator(".code").hover();
+  await onlyTip("Compare with");
+  await editor.hover();
+  await onlyTip("Open in editor");
   // Hover must check HEAD again even if the same picker still has focus.
   await against.hover();
   await reading.focus();

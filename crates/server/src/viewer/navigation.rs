@@ -1,11 +1,11 @@
 //! One producer shared by owner sessions. Retain two recent comparisons and
 //! forget their indexes after inactivity. Never hold the queue across Git or parsing.
 use super::*;
-use crate::navigation::{Blobs, Round, Stats};
+use crate::navigation::{Blobs, Source, Stats};
 use crate::scip;
 use rvw_intelligence::Grammar;
 use rvw_intelligence::navigation::{
-    Answer, Badge, Candidates, Identifier, Index, Link, Location, Span,
+    Answer, Badge, Candidates, Identifier, Index, Link, Location, Span, Symbols,
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -17,14 +17,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// When to read files again that ran out of time, after the index is built and
-/// after each try. A pause of the machine is over by the first, and a busy spell
-/// can last until the third.
-const AGAIN: [Duration; 3] = [
-    Duration::from_secs(1),
-    Duration::from_secs(5),
-    Duration::from_secs(30),
-];
 /// How long the worker sleeps with nothing to do.
 const IDLE: Duration = Duration::from_secs(10);
 
@@ -34,34 +26,23 @@ struct Side {
     done: AtomicBool,
     // What `parser_id` gave for this index once it was built.
     id: Mutex<Option<String>>,
-}
-
-/// The files of a comparison to read again, those of the head first. One
-/// series of rounds serves both sides. Only the worker uses it.
-#[derive(Default)]
-struct Again {
-    paths: [Vec<String>; 2],
-    tries: usize,
-    due: Option<Instant>,
-}
-
-impl Again {
-    fn plan(&mut self, now: Instant) {
-        let wait = AGAIN.get(self.tries);
-        let left = self.paths.iter().any(|paths| !paths.is_empty());
-        self.due = wait.filter(|_| left).map(|wait| now + *wait);
-    }
+    // The files that ran out of time. Only the worker uses it.
+    again: Mutex<Vec<Source>>,
 }
 
 /// Tells parser indexes of one snapshot apart by the files that ran out of
 /// time. Without any it is None, so an index that was dropped and built again
 /// with the same result keeps its id.
 fn parser_id(stats: &Stats) -> Option<String> {
-    let mut late: Vec<_> = stats.late().collect();
+    let mut late: Vec<_> = stats.again.iter().map(|(path, _)| path.as_str()).collect();
     late.sort_unstable();
     let hash = blake3::hash(late.join("\0").as_bytes()).to_hex();
     (!late.is_empty()).then(|| format!("without-{}", &hash[..16]))
 }
+
+/// The id of a parser index that is not built yet. The page compares only what
+/// comes before it.
+const PENDING: &str = "pending";
 
 /// The last id of each side of the recent comparisons, also of dropped ones.
 /// Open pages may still hold it.
@@ -85,7 +66,6 @@ pub(super) struct Subject {
     base: Side,
     need_base: AtomicBool,
     cancelled: AtomicBool,
-    again: Mutex<Again>,
     known: Arc<Mutex<Known>>,
 }
 type Queue = VecDeque<(Arc<Subject>, Instant)>;
@@ -145,7 +125,6 @@ impl Background {
                 base: Side::default(),
                 need_base: false.into(),
                 cancelled: false.into(),
-                again: Default::default(),
                 known: self.known.clone(),
             })
         };
@@ -193,7 +172,7 @@ fn blobs() -> Blobs {
 fn run(queue: Weak<Mutex<Queue>>, wake: mpsc::Receiver<()>) {
     let mut cache = blobs();
     while let Some(jobs) = queue.upgrade() {
-        let wait = work(&jobs, &mut cache, Instant::now());
+        let wait = work(&jobs, &mut cache, &Instant::now);
         drop(jobs);
         if matches!(
             wake.recv_timeout(wait),
@@ -204,8 +183,18 @@ fn run(queue: Weak<Mutex<Queue>>, wake: mpsc::Receiver<()>) {
     }
 }
 
+/// The next side to build for the first time.
+fn unbuilt(jobs: &Queue) -> Option<(Arc<Subject>, bool)> {
+    jobs.iter().find_map(|(job, _)| {
+        let base = job.head.done.load(Ordering::Acquire);
+        (!base || job.need_base.load(Ordering::Acquire) && !job.base.done.load(Ordering::Acquire))
+            .then(|| (job.clone(), base))
+    })
+}
+
 /// Builds or repairs one index, and says how long to sleep then.
-fn work(queue: &Mutex<Queue>, cache: &mut Blobs, now: Instant) -> Duration {
+fn work(queue: &Mutex<Queue>, cache: &mut Blobs, clock: &dyn Fn() -> Instant) -> Duration {
+    let now = clock();
     let mut jobs = queue.lock().unwrap();
     let mut expired = vec![];
     while jobs
@@ -214,15 +203,11 @@ fn work(queue: &Mutex<Queue>, cache: &mut Blobs, now: Instant) -> Duration {
     {
         expired.push(jobs.pop_back().unwrap());
     }
-    let next = jobs.iter().find_map(|(job, _)| {
-        let base = job.head.done.load(Ordering::Acquire);
-        (!base || job.need_base.load(Ordering::Acquire) && !job.base.done.load(Ordering::Acquire))
-            .then(|| (job.clone(), base))
-    });
+    let next = unbuilt(&jobs);
     // Files left out wait until every first index is built.
     let again = jobs
         .iter()
-        .filter_map(|(job, _)| Some((job.again.lock().unwrap().due?, job)))
+        .filter_map(|(job, _)| Some((job.due(cache, now)?, job)))
         .min_by_key(|(due, _)| *due)
         .map(|(due, job)| (due, job.clone()));
     if jobs.is_empty() {
@@ -235,15 +220,17 @@ fn work(queue: &Mutex<Queue>, cache: &mut Blobs, now: Instant) -> Duration {
     }
     if let Some((job, base)) = next {
         let side = job.side(base);
-        let id = match job.build(cache, &side.index, base, None) {
+        cache.forget(now);
+        let id = match job.build(cache, &side.index, base, None, &|| false) {
             Ok(stats) => {
                 let id = parser_id(&stats);
-                if !stats.again.is_empty() {
-                    let mut again = job.again.lock().unwrap();
-                    again.paths[usize::from(base)] = stats.again;
-                    again.tries = 0;
-                    again.plan(Instant::now().max(now));
+                for (_, blob) in &stats.again {
+                    // One that is waiting already goes on doing so.
+                    if cache.due(blob).is_none() {
+                        cache.put_off(blob, clock());
+                    }
                 }
+                *side.again.lock().unwrap() = stats.again;
                 id
             }
             Err(_) => {
@@ -258,7 +245,7 @@ fn work(queue: &Mutex<Queue>, cache: &mut Blobs, now: Instant) -> Duration {
     }
     match again {
         Some((due, job)) if due <= now => {
-            job.read_again(cache, now);
+            job.read_again(queue, cache, clock);
             Duration::ZERO
         }
         Some((due, _)) => IDLE.min(due - now),
@@ -318,77 +305,94 @@ impl Subject {
     }
 
     /// What the answers came from. The page asks again when it changes. Files
-    /// left out for lack of time count like an attached index. While a side is
-    /// built again it keeps its last id. Call it with the index locked for
-    /// answers from that index.
+    /// left out for lack of time count like an attached index. Call it with
+    /// the index locked for answers from that index.
     fn identity(&self, base: bool, dbs: &[&scip::Database]) -> Option<String> {
         let side = self.side(base);
         let parser = if side.done.load(Ordering::Acquire) {
             side.id.lock().unwrap().clone()
         } else {
-            let key = self.key(base);
-            let known = self.known.lock().unwrap();
-            let last = known.iter().find(|(k, _)| *k == key);
-            last.and_then(|(_, id)| id.clone())
+            Some(PENDING.into())
         };
         let ids: Vec<_> = dbs.iter().map(|db| db.id.clone()).chain(parser).collect();
         (!ids.is_empty()).then(|| ids.join(":"))
     }
 
+    /// When the first of the files left out may be read again.
+    fn due(&self, cache: &Blobs, now: Instant) -> Option<Instant> {
+        let due = |base| {
+            let again = self.side(base).again.lock().unwrap();
+            let due = again.iter().map(|(_, id)| cache.due(id).unwrap_or(now));
+            due.min()
+        };
+        [false, true].into_iter().filter_map(due).min()
+    }
+
     /// Reads the files again that ran out of time. When one fits now, builds a
     /// new index around it from the files already parsed, because answers
     /// anywhere may have depended on it. Readers use the old one until then.
-    fn read_again(&self, cache: &mut Blobs, now: Instant) {
-        let mut paths = {
-            let mut again = self.again.lock().unwrap();
-            again.tries += 1;
-            again.due = None;
-            std::mem::take(&mut again.paths)
+    /// A comparison that has no index yet does not wait for any of this.
+    fn read_again(&self, queue: &Mutex<Queue>, cache: &mut Blobs, clock: &dyn Fn() -> Instant) {
+        let stopped = AtomicBool::new(false);
+        let stop = || {
+            if self.cancelled.load(Ordering::Relaxed) || unbuilt(&queue.lock().unwrap()).is_some() {
+                stopped.store(true, Ordering::Relaxed);
+            }
+            stopped.load(Ordering::Relaxed)
         };
-        if let Ok((head, before)) = self.reader.saved(&self.revision) {
-            let mut round = Round::new();
-            // The files just read have to stay in the cache during the builds.
-            let read = [(Some(&head), false), (before.as_ref(), true)].map(|(snapshot, base)| {
-                let paths = &mut paths[usize::from(base)];
-                let all = paths.clone();
-                let read = cache.retry(&self.reader, snapshot?, paths, &mut round, now, || {
-                    self.cancelled.load(Ordering::Relaxed)
-                });
-                if read.is_err() {
-                    *paths = all.clone();
+        let sides = [false, true].map(|base| (base, self.side(base).again.lock().unwrap().clone()));
+        let Ok((head, before)) = self.reader.saved(&self.revision) else {
+            for (_, id) in sides.iter().flat_map(|(_, files)| files) {
+                cache.put_off(id, clock());
+            }
+            return;
+        };
+        // The files just read have to stay in the cache during the builds.
+        let read = sides.map(|(base, files)| {
+            let snapshot = if base { before.as_ref() } else { Some(&head) };
+            let read = snapshot.map(|s| cache.retry(&self.reader, s, &files, clock, stop));
+            (base, files, read.unwrap_or_default())
+        });
+        for (base, files, read) in &read {
+            if read.is_empty() {
+                continue;
+            }
+            let used = self.replace(cache, *base, files, read, &stop);
+            for ((_, id), _) in read {
+                if used {
+                    cache.done(id);
+                } else if !stop() {
+                    cache.put_off(id, clock());
                 }
-                read.ok()
-                    .filter(|read| !read.is_empty())
-                    .map(|read| (read, all))
-            });
-            for (base, read) in [false, true].into_iter().zip(&read) {
-                let Some((_, all)) = read else { continue };
-                let paths = &mut paths[usize::from(base)];
-                if let Some(late) = self.replace(cache, base, paths) {
-                    paths.extend(late);
-                } else {
-                    paths.clone_from(all);
-                }
+                // Stopped, it goes on right after what it made room for.
             }
         }
-        let mut again = self.again.lock().unwrap();
-        again.paths = paths;
-        again.plan(Instant::now().max(now));
     }
 
-    /// Builds one side again without the files in `late`, and puts the result
-    /// in place of the current index unless it is worse. Gives any further
-    /// files that ran out of time.
-    fn replace(&self, cache: &mut Blobs, base: bool, late: &[String]) -> Option<Vec<String>> {
+    /// Builds one side again with the files just read, and puts the result in
+    /// place of the current index unless it is worse.
+    fn replace(
+        &self,
+        cache: &mut Blobs,
+        base: bool,
+        files: &[Source],
+        read: &[(Source, Arc<Symbols>)],
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> bool {
         let side = self.side(base);
         let index = RwLock::default();
+        let read: HashSet<_> = read.iter().map(|((path, _), _)| path).collect();
+        let late = files.iter().map(|(path, _)| path);
+        let late = late.filter(|path| !read.contains(path));
+        let late = late.map(String::as_str).collect();
         // On a snapshot over the size limit both indexes stop early.
-        let stopped = side.index.read().unwrap().stopped.is_some();
-        let mut stats = self.build(cache, &index, base, Some(late)).ok()?;
-        if self.cancelled.load(Ordering::Relaxed) || stats.limited && !stopped {
-            return None;
+        let limited = side.index.read().unwrap().stopped;
+        let Ok(stats) = self.build(cache, &index, base, Some(&late), stop) else {
+            return false;
+        };
+        if stop() || stats.limited && !limited {
+            return false;
         }
-        stats.again.retain(|path| !late.contains(path));
         let id = parser_id(&stats);
         let mut index = index.into_inner().unwrap();
         {
@@ -396,10 +400,11 @@ impl Subject {
             std::mem::swap(&mut *current, &mut index);
             *side.id.lock().unwrap() = id.clone();
         }
+        *side.again.lock().unwrap() = stats.again;
         drop(index);
         super::trim();
         self.publish(base, id);
-        Some(stats.again)
+        true
     }
 
     // This runs with the navigation response, after source rows have been
@@ -450,7 +455,8 @@ impl Subject {
         cache: &mut Blobs,
         index: &RwLock<Index>,
         base: bool,
-        late: Option<&[String]>,
+        late: Option<&HashSet<&str>>,
+        stop: &(dyn Fn() -> bool + Sync),
     ) -> anyhow::Result<Stats> {
         let (head, before) = self.reader.saved(&self.revision)?;
         let snapshot = if base {
@@ -467,10 +473,9 @@ impl Subject {
                 }
             }
         }
-        let cancel = || self.cancelled.load(Ordering::Relaxed);
+        let cancel = || self.cancelled.load(Ordering::Relaxed) || stop();
         if let Some(late) = late {
-            let late = late.iter().map(String::as_str).collect();
-            cache.rebuild(&late, &self.reader, snapshot, &changed, index, cancel)
+            cache.rebuild(late, &self.reader, snapshot, &changed, index, cancel)
         } else {
             cache.build(&self.reader, snapshot, &changed, index, cancel)
         }
@@ -849,22 +854,26 @@ mod tests {
             Self::open(files, limit, false)
         }
 
-        /// With `compare` the same files are on both sides.
+        /// With `compare` the base has one file less, `NEW`.
         fn open(files: &[(&str, &[u8])], limit: Duration, compare: bool) -> Self {
             let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
             for (path, text) in files {
-                fs::write(dirs[0].path().join(path), text).unwrap();
+                let path = dirs[0].path().join(path);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, text).unwrap();
             }
             let store = rvw_git::DirectoryStore::new(dirs[1].path()).unwrap();
             let reader = Reader::new(dirs[0].path(), Arc::new(store)).unwrap();
+            let base = if compare {
+                reader.capture("WORKTREE").unwrap()
+            } else {
+                Value::Null
+            };
+            if compare {
+                fs::write(dirs[0].path().join(NEW.0), NEW.1).unwrap();
+            }
             let viewer = Arc::new(Viewer::default());
-            let job = Self::job(
-                &viewer,
-                &reader,
-                dirs[1].path(),
-                &Default::default(),
-                compare,
-            );
+            let job = Self::job(&viewer, &reader, dirs[1].path(), &Default::default(), base);
             let now = Instant::now();
             let mut cache = Blobs::default();
             cache.set_limits(Some(limit), usize::MAX);
@@ -883,34 +892,33 @@ mod tests {
             reader: &Reader,
             directory: &std::path::Path,
             known: &Arc<Mutex<Known>>,
-            compare: bool,
+            base: Value,
         ) -> Arc<Subject> {
             let head = reader.capture("WORKTREE").unwrap();
-            let base = if compare { head.clone() } else { Value::Null };
             Arc::new(Subject {
                 viewer: Arc::downgrade(viewer),
                 scope: "test".into(),
                 directory: directory.into(),
                 attached: Default::default(),
                 revision: Revision {
-                    payload: json!({"head":head,"base":base}),
+                    payload: json!({"head":head,"base":&base}),
                     ..Default::default()
                 },
                 reader: reader.clone(),
                 head: Side::default(),
                 base: Side::default(),
-                need_base: compare.into(),
+                need_base: (!base.is_null()).into(),
                 cancelled: false.into(),
-                again: Default::default(),
                 known: known.clone(),
             })
         }
 
         /// Opens what is in the working tree now, as a request does.
-        fn reopen(&mut self, compare: bool) {
+        fn reopen(&mut self) {
             let old = &self.job;
+            let base = old.revision.payload["base"].clone();
             let (directory, known) = (self.dirs[1].path(), &old.known);
-            self.job = Self::job(&self.viewer, &old.reader, directory, known, compare);
+            self.job = Self::job(&self.viewer, &old.reader, directory, known, base);
             let mut queue = self.queue.lock().unwrap();
             queue.push_front((self.job.clone(), self.now));
         }
@@ -918,18 +926,36 @@ mod tests {
         /// Lets the worker go on until it sleeps, then lets that time pass.
         fn step(&mut self) -> Duration {
             loop {
-                let wait = work(&self.queue, &mut self.cache, self.now);
+                let wait = work(&self.queue, &mut self.cache, &|| self.now);
                 if !wait.is_zero() {
                     self.now += wait;
-                    // The reader keeps reading.
-                    self.queue.lock().unwrap()[0].1 = self.now;
+                    // The readers keep reading.
+                    for (_, used) in self.queue.lock().unwrap().iter_mut() {
+                        *used = self.now;
+                    }
                     return wait;
                 }
             }
         }
 
+        fn pass(&mut self, seconds: u64) {
+            let end = self.now + Duration::from_secs(seconds);
+            while self.now < end {
+                self.step();
+            }
+        }
+
+        fn change(&mut self, text: &str) {
+            fs::write(self.dirs[0].path().join("change.txt"), text).unwrap();
+            self.reopen();
+        }
+
+        fn events(&self) -> u64 {
+            self.viewer.indexes.borrow().0
+        }
+
         fn step_until_empty(&mut self) {
-            work(&self.queue, &mut self.cache, self.now);
+            work(&self.queue, &mut self.cache, &|| self.now);
             assert!(self.queue.lock().unwrap().is_empty());
         }
 
@@ -944,6 +970,7 @@ mod tests {
         }
     }
 
+    const NEW: (&str, &[u8]) = ("new.ts", b"export const more = 1;\n");
     const LIB: (&str, &[u8]) = ("lib.ts", b"export function price() {}\n");
     const USE: (&str, &[u8]) = ("use.ts", b"import { price } from './lib';\nprice();\n");
 
@@ -964,9 +991,9 @@ mod tests {
 
         at.cache.set_limits(None, usize::MAX);
         // A file that another snapshot's build could read stays in later ones.
-        let other = [None, Some(&[][..])].map(|late| {
+        let other = [None, Some(&HashSet::new())].map(|late| {
             let index = RwLock::default();
-            let stats = at.job.build(&mut at.cache, &index, false, late);
+            let stats = at.job.build(&mut at.cache, &index, false, late, &|| false);
             stats.unwrap().skipped
         });
         assert_eq!(other, [0, 0]);
@@ -986,48 +1013,157 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_needs_longer_is_tried_a_few_times_only() {
-        let mut at = Reading::new(&[LIB, USE], Duration::ZERO);
-        let waits: Vec<_> = (0..6).map(|_| at.step().as_secs()).collect();
-        // The last wait is longer than the worker sleeps at once.
-        assert_eq!(waits, [1, 5, 10, 10, 10, 10]);
-        assert_eq!(at.viewer.indexes.borrow().0, 0);
+    fn a_busy_spell_of_any_length_ends_with_every_file_back() {
+        let mut at = Reading::open(&[LIB, USE], Duration::ZERO, true);
+        at.job.need_base.store(false, Ordering::Release);
+        at.pass(100);
+        // The base is asked for, and then another snapshot, late in the spell.
+        at.job.need_base.store(true, Ordering::Release);
+        at.pass(1);
+        at.change("late");
+        at.pass(1);
         assert_eq!(at.ask("use.ts", "links")["left_out"], "parse time limit");
-        // A new snapshot with the same files tries them once, without rounds.
-        fs::write(at.dirs[0].path().join("new.txt"), "").unwrap();
-        at.reopen(false);
-        assert_eq!(at.step(), IDLE);
-        assert_eq!(at.ask("use.ts", "links")["left_out"], "parse time limit");
+        // Every id is new to the page, so there is nothing to tell it.
+        assert_eq!(at.events(), 0);
         at.cache.set_limits(None, usize::MAX);
-        fs::write(at.dirs[0].path().join("new.txt"), "more").unwrap();
-        at.reopen(false);
+        // No longer than the spell was.
+        at.pass(100);
+        let jobs: Vec<_> = at
+            .queue
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|j| j.0.clone())
+            .collect();
+        assert_eq!(jobs.len(), 2);
+        for job in jobs {
+            at.job = job;
+            for side in ["head", "base"] {
+                let page = at.ask_side(side, "use.ts", "links");
+                assert_eq!(page["left_out"], Value::Null, "{side}");
+            }
+        }
+        assert_eq!(at.events(), 4);
+    }
+
+    #[test]
+    fn a_file_that_always_needs_longer_costs_less_and_less() {
+        let mut at = Reading::new(&[LIB], Duration::ZERO);
+        let blob = at.job.reader.saved(&at.job.revision).unwrap().0.files()[LIB.0]
+            .id
+            .clone();
+        let mut dues = HashSet::new();
+        // An hour of new snapshots.
+        for i in 0..360 {
+            at.change(&i.to_string());
+            at.queue.lock().unwrap().truncate(2);
+            let end = at.now + Duration::from_secs(10);
+            while at.now < end {
+                at.step();
+                dues.insert(at.cache.due(&blob).unwrap());
+            }
+        }
+        assert!(dues.len() < 25, "{} tries", dues.len());
+        assert_eq!(at.events(), 0);
+    }
+
+    #[test]
+    fn a_new_comparison_does_not_wait_for_files_read_again() {
+        let mut at = Reading::new(&[LIB, USE], Duration::ZERO);
         at.step();
+        at.cache.set_limits(None, usize::MAX);
+        let first = at.job.clone();
+        at.change("new");
+        let second = at.queue.lock().unwrap().pop_front().unwrap();
+        // The first file is read. Then someone opens the other comparison.
+        let asked = std::cell::Cell::new(0);
+        let clock = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 3 {
+                at.queue.lock().unwrap().push_front(second.clone());
+            }
+            at.now
+        };
+        work(&at.queue, &mut at.cache, &clock);
+        assert_eq!(at.queue.lock().unwrap().len(), 2, "asked {}", asked.get());
+        assert_eq!(at.events(), 0);
+        work(&at.queue, &mut at.cache, &|| at.now);
+        assert!(at.job.head.done.load(Ordering::Acquire));
+        // The older one goes on right after that.
+        at.step();
+        assert_eq!(at.events(), 1);
+        at.job = first;
         assert_eq!(at.ask("use.ts", "links")["left_out"], Value::Null);
     }
 
     #[test]
-    fn a_busy_spell_costs_no_side_and_no_later_snapshot_its_rounds() {
-        // Busy for both first builds and the first two rounds.
-        let mut at = Reading::open(&[LIB, USE], Duration::ZERO, true);
-        assert_eq!([at.step().as_secs(), at.step().as_secs()], [1, 5]);
-        assert_eq!(at.step(), IDLE);
-        at.cache.set_limits(None, usize::MAX);
-        while at.step() != IDLE || at.job.again.lock().unwrap().due.is_some() {}
-        for side in ["head", "base"] {
-            let page = at.ask_side(side, "use.ts", "links");
-            assert_eq!(page["left_out"], Value::Null, "{side}");
-        }
-
-        // Several snapshots in a spell, and one after it.
-        let mut at = Reading::new(&[LIB, USE], Duration::ZERO);
-        for text in ["1", "2", "3", "4"] {
+    fn a_file_whose_second_index_never_fits_costs_less_and_less() {
+        let mut at = Reading::new(&[LIB], Duration::ZERO);
+        at.step();
+        at.cache.set_limits(None, 1);
+        let blob = at.job.head.again.lock().unwrap()[0].1.clone();
+        let mut dues = HashSet::new();
+        let end = at.now + Duration::from_secs(600);
+        while at.now < end {
             at.step();
-            fs::write(at.dirs[0].path().join("new.txt"), text).unwrap();
-            at.reopen(false);
+            dues.insert(at.cache.due(&blob));
         }
+        assert!(dues.len() < 10, "{} tries", dues.len());
+        at.cache.set_limits(None, usize::MAX);
+        at.pass(240);
+        assert_eq!(at.ask(LIB.0, "links")["left_out"], Value::Null);
+        assert_eq!(at.cache.due(&blob), None);
+    }
+
+    #[test]
+    fn a_file_that_is_slow_only_in_the_base_comes_back() {
+        let mut at = Reading::open(&[LIB, USE], Duration::from_secs(3600), true);
+        fs::remove_file(at.dirs[0].path().join(USE.0)).unwrap();
+        at.reopen();
+        at.queue.lock().unwrap().truncate(1);
+        at.job.need_base.store(false, Ordering::Release);
+        at.step();
+        at.job.need_base.store(true, Ordering::Release);
+        at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
+        at.step();
+        let left_out = |at: &Reading| at.ask_side("base", USE.0, "links")["left_out"].clone();
+        assert_eq!(left_out(&at), "parse time limit");
+        assert!(at.job.head.again.lock().unwrap().is_empty());
+        at.cache.set_limits(None, usize::MAX);
+        at.pass(10);
+        assert_eq!(left_out(&at), Value::Null);
+    }
+
+    #[test]
+    fn a_file_is_not_given_up_when_its_second_index_fails() {
+        let mut at = Reading::new(&[LIB, USE], Duration::ZERO);
+        at.step();
+        let left_out = |at: &Reading| at.ask("use.ts", "links")["left_out"].clone();
+        // The snapshot cannot be read for a while.
+        let objects = at.dirs[1].path().to_owned();
+        let away = objects.with_extension("away");
+        fs::rename(&objects, &away).unwrap();
         at.cache.set_limits(None, usize::MAX);
         at.step();
-        assert_eq!(at.ask("use.ts", "links")["left_out"], Value::Null);
+        assert_eq!(left_out(&at), "parse time limit");
+        fs::rename(&away, &objects).unwrap();
+        // Then the index would pass the size limit, which the first one did not.
+        at.cache.set_limits(None, 1);
+        at.step();
+        assert_eq!(left_out(&at), "parse time limit");
+        assert!(!at.job.head.index.read().unwrap().stopped);
+        // Last, another file fits before this one does.
+        at.cache.set_limits(None, usize::MAX);
+        let files = at.job.head.again.lock().unwrap().clone();
+        let (_, blob) = files.iter().find(|(path, _)| path == USE.0).unwrap();
+        at.cache.put_off(blob, at.now);
+        while at.events() == 0 {
+            at.step();
+        }
+        assert_eq!(left_out(&at), "parse time limit");
+        at.pass(120);
+        assert_eq!(left_out(&at), Value::Null);
+        assert_eq!(at.events(), 2);
     }
 
     #[test]
@@ -1038,15 +1174,16 @@ mod tests {
         let expire = |at: &mut Reading| {
             at.now += Duration::from_secs(61);
             at.step_until_empty();
-            at.reopen(false);
+            at.reopen();
         };
-        // The same files are late again. Meanwhile the page keeps its answers.
+        // The same files are late again. The page does not compare the id of an
+        // index that is still being built.
         expire(&mut at);
         at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
         let pending = at.ask("use.ts", "links");
         assert_eq!(
             (&pending["pending"], &pending["attachment"]),
-            (&json!(true), &late)
+            (&json!(true), &json!(PENDING))
         );
         at.step();
         assert_eq!(at.ask("use.ts", "links")["attachment"], late);
@@ -1060,7 +1197,6 @@ mod tests {
         assert_eq!(at.viewer.indexes.borrow().0, 1);
         expire(&mut at);
         at.cache.set_limits(None, usize::MAX);
-        assert_eq!(at.ask("use.ts", "links")["attachment"], all);
         at.step();
         assert_eq!(at.ask("use.ts", "links")["attachment"], all);
         assert_eq!(at.viewer.indexes.borrow().0, 1);
@@ -1071,20 +1207,54 @@ mod tests {
         at.step();
         assert_eq!(at.ask("use.ts", "links")["attachment"], late);
         assert_eq!(at.viewer.indexes.borrow().0, 2);
+
+        // So is one without other files.
+        let mut other = Reading::new(&[LIB], Duration::ZERO);
+        other.step();
+        assert_ne!(other.ask("lib.ts", "links")["attachment"], late);
     }
 
     #[test]
     fn a_file_comes_back_to_an_index_at_its_size_limit() {
-        let mut at = Reading::new(&[LIB, USE, ("z.ts", LIB.1)], Duration::ZERO);
-        // The first index had stopped there too.
-        at.job.head.index.write().unwrap().stopped = Some("index size limit");
-        at.step();
-        at.cache.set_limits(None, 1);
-        at.step();
-        assert_eq!(at.viewer.indexes.borrow().0, 1);
-        let page = at.ask("z.ts", "links");
-        assert_eq!(page["left_out"], "index size limit");
-        assert_eq!(page["incomplete"], true);
+        // Too much for the names of the files, or only for what they include.
+        let lib = (
+            "src/lib.rs",
+            &b"mod a { include!(\"part.rs\"); }\nfn f() {}\n"[..],
+        );
+        let part = ("src/part.rs", &b"pub fn g() {}\n"[..]);
+        let cargo = (
+            "Cargo.toml",
+            &b"[package]\nname = \"x\"\nedition = \"2021\"\n"[..],
+        );
+        let files = [cargo, lib, part];
+        let mut at = Reading::new(&files, Duration::from_secs(3600));
+        std::os::unix::fs::symlink("lib.rs", at.dirs[0].path().join("src/link.rs")).unwrap();
+        at.reopen();
+        let all = at
+            .job
+            .build(&mut at.cache, &RwLock::default(), false, None, &|| false);
+        let all = all.unwrap().estimated_bytes;
+        for (cost, limit) in [(all - 1, Value::Null), (1, json!("index size limit"))] {
+            at.now += Duration::from_secs(61);
+            at.step_until_empty();
+            at.reopen();
+            at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
+            // The first index stops at the limit as well.
+            at.job.head.index.write().unwrap().stopped = true;
+            at.step();
+            let events = at.events();
+            at.cache.set_limits(None, cost);
+            at.step();
+            assert_eq!(at.events(), events + 1);
+            let page = at.ask("src/part.rs", "links");
+            assert_eq!(page["left_out"], limit);
+            assert_eq!(page["incomplete"], true);
+            assert!(at.job.head.index.read().unwrap().stopped);
+            // The index never reads these.
+            for path in ["src/link.rs", "src/gone.rs"] {
+                assert_eq!(at.ask(path, "links")["left_out"], Value::Null, "{path}");
+            }
+        }
     }
 
     #[test]

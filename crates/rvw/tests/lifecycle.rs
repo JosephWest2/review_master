@@ -199,7 +199,25 @@ fn occupied_port_does_not_prevent_help_or_isolated_startup() {
     fs::remove_file(&log).unwrap();
     fs::create_dir(&log).unwrap();
     let text = failed();
-    assert!(text.contains(log.to_str().unwrap()), "{text}");
+    assert!(
+        text.contains(log.to_str().unwrap()) && text.contains("is a directory"),
+        "{text}"
+    );
+    fs::remove_dir(&log).unwrap();
+    let objects = home.data().join("objects");
+    fs::remove_dir_all(&objects).unwrap();
+    fs::write(&objects, "").unwrap();
+    version(0);
+    let text = failed();
+    assert!(text.contains(objects.to_str().unwrap()), "{text}");
+    let mut command = home.command();
+    command.env("HOME", &objects).env("XDG_DATA_HOME", &objects);
+    let output = command.arg("list").output().unwrap();
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        text.contains("Cannot create") && text.contains(objects.to_str().unwrap()),
+        "{text}"
+    );
 }
 
 /// The person has to learn which file is in the way. The launcher reads the

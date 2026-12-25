@@ -72,8 +72,9 @@ impl Api {
 
         let current = Arc::new(std::sync::RwLock::default());
         let live = Arc::new(settings::Live(current.clone()));
-        let objects =
-            Arc::new(DirectoryStore::new(dir.join("objects"))?.with_configuration(live.clone()));
+        let path = dir.join("objects");
+        std::fs::create_dir_all(&path).map_err(|e| Error::file("create", &path, &e))?;
+        let objects = Arc::new(DirectoryStore::new(path)?.with_configuration(live.clone()));
         let code = Arc::new(Code::new(objects).with_configuration(live));
         let settings =
             settings::Manager::open(config, dir.join("reviews.sqlite"), code.clone(), current)
@@ -257,6 +258,7 @@ impl Api {
             Error::Missing(_) | Error::Removed => (StatusCode::NOT_FOUND, "missing"),
             Error::Descriptors => (StatusCode::SERVICE_UNAVAILABLE, "exhausted"),
             Error::Locked(_) => (StatusCode::SERVICE_UNAVAILABLE, "internal"),
+            Error::File(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
             Error::SettingsConflict(_)
             | Error::Conflict(_)
             | Error::Claimed(_)

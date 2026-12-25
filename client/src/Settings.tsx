@@ -1067,5 +1067,13 @@ export function settingsWindow(
       </>
     );
   }
-  return { Controls, refresh, fail, find: setQuery, choose: setSelected };
+  return {
+    Controls,
+    refresh,
+    fail,
+    find: setQuery,
+    choose: setSelected,
+    // Settles once the changes made so far are saved or refused.
+    saved: () => writes,
+  };
 }

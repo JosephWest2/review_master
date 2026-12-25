@@ -893,8 +893,8 @@ pub struct Index {
     unread_paths: HashSet<Box<str>>,
     // Source files without names here, each with the limit that skipped it.
     left_out: HashMap<Box<str>, &'static str>,
-    /// The limit at which the build stopped before it reached every file.
-    pub stopped: Option<&'static str>,
+    /// The build reached the size limit.
+    pub stopped: bool,
     // The files by name, for an include path no directory above resolves.
     by_file_name: std::sync::OnceLock<HashMap<String, Vec<usize>>>,
     // The names of the TypeScript enums that have members.
@@ -1263,11 +1263,16 @@ impl Index {
     /// Why this source file has no names in the index, if it was skipped or
     /// the build stopped before it.
     pub fn left_out(&self, path: &str) -> Option<&'static str> {
-        let unseen = || {
-            !self.paths.contains_key(path)
-                && Grammar::detect(path, "").is_some_and(Grammar::navigable)
-        };
-        (self.left_out.get(path).copied()).or_else(|| self.stopped.filter(|_| unseen()))
+        self.left_out.get(path).copied()
+    }
+    /// Marks the source files among `paths` that the build did not reach.
+    pub fn stop<'a>(&mut self, paths: impl Iterator<Item = &'a str>, reason: &'static str) {
+        self.stopped = true;
+        for path in paths {
+            if !self.paths.contains_key(path) {
+                self.left_out.entry(path.into()).or_insert(reason);
+            }
+        }
     }
     pub fn file_count(&self) -> usize {
         self.files.len()

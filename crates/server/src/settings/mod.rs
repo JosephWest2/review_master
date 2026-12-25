@@ -124,7 +124,7 @@ pub struct Manager {
     code: Arc<Code>,
     // Retired settings the user file named at its last read.
     retired: std::sync::Mutex<BTreeSet<String>>,
-    diagnostics: std::sync::Mutex<(bool, layers::Rejected)>,
+    diagnostics: std::sync::Mutex<(Option<String>, layers::Rejected)>,
 }
 
 pub struct Live(pub Arc<RwLock<Snapshot>>);
@@ -417,7 +417,8 @@ impl Manager {
             let mut rejected = layers::Rejected::new();
             let read = layers::source(&dir, layers::CONFIG_FILE).and_then(|text| {
                 let parsed =
-                    User::parse_noting(&dir, text.as_deref().unwrap_or_default(), &mut rejected)?;
+                    User::parse_noting(&dir, text.as_deref().unwrap_or_default(), &mut rejected)
+                        .map_err(|e| layers::refused(&dir, e))?;
                 Ok((text, parsed))
             });
             // One that cannot be read leaves the other settings alone.
@@ -434,12 +435,16 @@ impl Manager {
         .map_err(|_| Error::Panic)?;
         // The last good values can be unchanged on both failure and recovery.
         // Signal only a transition. Keep rejected values out of durable events.
-        let diagnostics = (read.is_err(), rejected);
+        let error = read.as_ref().err().map(Error::to_string);
+        let diagnostics = (error.clone(), rejected);
         if *self.diagnostics.lock().unwrap() != diagnostics {
             self.store
                 .settings_warning(json!({"file_diagnostics":true}))
                 .await?;
-            *self.diagnostics.lock().unwrap() = diagnostics;
+            let before = std::mem::replace(&mut *self.diagnostics.lock().unwrap(), diagnostics);
+            if let Some(error) = error.filter(|e| before.0.as_ref() != Some(e)) {
+                eprintln!("{error}");
+            }
         }
         let (source, (mut file, retired)) = read?;
         lock.source = source;
@@ -1188,11 +1193,12 @@ impl Manager {
         }
         if error.is_some() && !matches!(action, Guidance | Guidelines | Change | Unset) {
             result["file_error"] = json!(match error {
-                Some(Error::Invalid(_) | Error::Io(_)) => {
-                    "Invalid settings file. Keeping the last valid settings.".into()
-                }
                 Some(
-                    error @ (Error::SettingsConflict(_) | Error::Locked(_) | Error::Descriptors),
+                    error @ (Error::Invalid(_)
+                    | Error::File(_)
+                    | Error::SettingsConflict(_)
+                    | Error::Locked(_)
+                    | Error::Descriptors),
                 ) => error.to_string(),
                 // The file was read, and the store did not take it.
                 _ => "The store could not complete the request".into(),

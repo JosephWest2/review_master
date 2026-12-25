@@ -748,9 +748,7 @@ fn recover_pushes_after_a_listener_and_daemon_restart() {
     };
     let wait = |a: &mut Agent<'_>, args: &Value, cursor: &Value| {
         let mut request = args.clone();
-        if !cursor.is_null() {
-            request["cursor"] = cursor.clone();
-        }
+        request["cursor"] = cursor.clone();
         let page = a.call("wait_for_feedback", request);
         assert_no_reader_text(&page);
         let ids = page["events"]
@@ -849,6 +847,38 @@ fn recover_pushes_after_a_listener_and_daemon_restart() {
             assert_eq!(t["comments"].as_array().unwrap().len(), 2);
         }
     }
+}
+
+/// A listener is told to repeat the wait with the cursor it got, which is null
+/// until something happened.
+#[test]
+fn the_cursor_of_a_first_timeout_continues_the_wait() {
+    let h = Home::repo();
+    h.rvw(&["config", "set", "server.wait_ms=75"]);
+    let id = h.rvw(&["submit", "--head", "HEAD"])["review_id"].clone();
+    let mut mcp = Agent {
+        home: &h,
+        mcp: Some(Mcp::new(&h)),
+        pending: None,
+    };
+    let mut wait = |cursor: &Value| {
+        let flag = cursor.as_str().unwrap_or("null");
+        let review = id.as_str().unwrap();
+        let args = ["wait", review, "--until", "push", "--cursor", flag];
+        let page = h.rvw(&args);
+        let args = json!({"reviews":[id],"until":"push","cursor":cursor});
+        assert_eq!(mcp.call("wait_for_feedback", args), page);
+        page
+    };
+    let first = wait(&Value::Null);
+    assert_eq!(first["timed_out"], true);
+    assert_eq!(first["cursor"], Value::Null);
+    let push = json!({"review_id":id,"revision":1,"body":"Why?","push":true,
+        "anchor":{"path":"f","side":"head","lines":[1,1]}});
+    let thread = h.owner("comment", push)["thread_id"].clone();
+    let second = wait(&first["cursor"]);
+    assert_eq!(second["events"][0]["thread"]["id"], thread);
+    assert_eq!(wait(&second["cursor"])["cursor"], second["cursor"]);
 }
 
 #[test]
@@ -4586,11 +4616,29 @@ fn a_broken_settings_file_beside_an_empty_store_starts_with_the_defaults() {
     h.stop();
     fs::write(h.data().join("reviews.sqlite"), "").unwrap();
     fs::create_dir_all(h.config_file().parent().unwrap()).unwrap();
-    fs::write(h.config_file(), "review.undo_ms=bad").unwrap();
+    fs::write(h.config_file(), "review.undo_ms='bad'").unwrap();
     let found = h.rvw(&["config", "get", "review.undo_ms"]);
     assert_eq!(found["settings"][0]["layer"], "default");
     let error = found["file_error"].as_str().unwrap();
-    assert!(error.contains("Invalid settings file"), "{error}");
+    let file = h.config_file();
+    let named = |text: &str, part: &str| {
+        assert!(
+            text.contains(file.to_str().unwrap()) && text.contains(part),
+            "{text}"
+        );
+    };
+    named(error, "review.undo_ms accepts");
+    // The daemon's log has it too, and a refused change says the same.
+    named(
+        &fs::read_to_string(h.data().join("daemon.log")).unwrap(),
+        "review.undo_ms accepts",
+    );
+    fs::write(&file, "review.undo_mss=1").unwrap();
+    let refused = h.refused(&["config", "set", "review.undo_ms=3"]);
+    named(
+        refused["message"].as_str().unwrap(),
+        "review.undo_mss is not",
+    );
 }
 
 #[test]
@@ -4639,6 +4687,14 @@ fn a_database_locked_while_the_daemon_runs_is_named() {
             named(&parse(&success(log.output().unwrap()))["file_error"]);
             drop(holder);
             assert_eq!(value(&h), 77);
+        });
+        scope.spawn(|| {
+            let h = Home::repo();
+            let (_holder, named) = lock(&h);
+            let mut revoke = h.command();
+            let output = revoke.args(["sessions", "revoke", "all"]).output().unwrap();
+            assert!(!output.status.success());
+            named(&json!(String::from_utf8(output.stderr).unwrap()));
         });
     });
 }

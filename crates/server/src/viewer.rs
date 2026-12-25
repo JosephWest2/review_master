@@ -20,7 +20,7 @@ use rvw_core::{Error, Result, Revision};
 use rvw_git::{Comparison, Reader};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 /// How long a file or a Markdown text may take to colour before it is shown
 /// without colours. A test checks which colours arrive, not how fast.
@@ -130,12 +130,7 @@ impl Api {
         let target = IndexTarget::Saved(Box::new(revision), side);
         if action == crate::operations::Action::DetachIndex {
             let language = match input["language"].as_str() {
-                Some("prebuilt") => "prebuilt",
-                Some(name) => {
-                    crate::indexing::recipe(name)
-                        .ok_or_else(|| invalid("Unknown language"))?
-                        .language
-                }
+                Some(name) => crate::indexing::slot(name)?,
                 None => return Err(invalid("Choose an index to detach")),
             };
             return self
@@ -203,15 +198,50 @@ impl Api {
     ) -> Result<Value> {
         let permit = self.viewer.importing.clone().acquire_owned().await;
         let permit = permit.map_err(|_| Error::Panic)?;
-        self.import(
-            permit,
-            scope,
-            IndexTarget::Named("WORKTREE".into()),
-            Some(file),
-            (None, None),
-            Some(inputs),
-        )
+        let attached = self
+            .import(
+                permit,
+                scope.clone(),
+                IndexTarget::Named("WORKTREE".into()),
+                Some(file),
+                (None, None),
+                Some(inputs),
+            )
+            .await?;
+        if let Err(e) = self.remove_unused_indexes(scope, &attached).await {
+            eprintln!("Cannot remove indexes of earlier working trees: {e}");
+        }
+        Ok(attached)
+    }
+
+    /// The working tree that a build just covered replaces the one before. An
+    /// index of that goes, unless a review, a comment or a page still shows it.
+    async fn remove_unused_indexes(&self, scope: String, attached: &Value) -> Result<()> {
+        let permit = self.viewer.importing.clone().acquire_owned().await;
+        let permit = permit.map_err(|_| Error::Panic)?;
+        let payloads = self.store.payloads(scope.clone()).await?;
+        let mut shown: HashSet<_> = payloads.iter().flat_map(exploration::trees).collect();
+        shown.extend(attached["tree"].as_str().map(str::to_owned));
+        let threads = self.store.repository_threads(scope.clone()).await?;
+        let commented = threads
+            .iter()
+            .filter_map(|t| t.original.data["exploration_id"].as_str())
+            .map(str::to_owned)
+            .collect();
+        let (code, directory) = (self.code.clone(), self.directory.clone());
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            shown.extend(exploration::shown(&directory, &scope, &commented)?);
+            let reader = code.reader(&scope).map_err(read_error)?;
+            let mut visited = reader.visited().unwrap_or_default();
+            // Without a commit no state of the working tree has one.
+            visited.insert(Default::default());
+            Ok(crate::scip::remove_unused(
+                &directory, &scope, &shown, &visited,
+            )?)
+        })
         .await
+        .map_err(|_| Error::Panic)?
     }
 
     async fn import(

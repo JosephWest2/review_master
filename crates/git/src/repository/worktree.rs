@@ -593,6 +593,17 @@ impl Operation<'_> {
             }
             self.preserve_index(&mut shot, &protected, &mut remaining)?;
         }
+        // Like Git, take the executable bit from the index where the disk's
+        // means nothing. A clean checkout is then the tree of its commit.
+        let bits = plain
+            || candidates.is_empty()
+            || self.text(&[
+                "config",
+                "--type=bool",
+                "--default=true",
+                "--get",
+                "core.fileMode",
+            ])? == "true";
         let store = &self.reader.store;
         if only.is_none() && candidates.iter().any(|c| c.index.is_some()) {
             *cache = Cache::open(store.as_ref(), root);
@@ -656,6 +667,14 @@ impl Operation<'_> {
                             }
                             break (read, entry, bytes, !freeze);
                         }
+                    }
+                };
+                entry.mode = match disk_mode(&read.stat).unwrap() {
+                    0o120000 => 0o120000,
+                    disk if bits => disk,
+                    _ => {
+                        let index = c.index.as_ref().map(|e| e.mode);
+                        index.filter(|m| *m != 0o120000).unwrap_or(0o100644)
                     }
                 };
                 let attr = read.attributes();
