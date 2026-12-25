@@ -474,21 +474,23 @@ impl Import {
                 // An operator, or "Style as S" in an import. rust-analyzer
                 // also puts an operator on the spaces around it, and a module
                 // on its whole file. Those are no uses.
-                let written = (line..=end).any(|row| {
+                let mut rows = line..=end;
+                let written = |row: usize| {
                     let text = source.lines[row];
                     let from = if row == line { i } else { 0 };
                     let to = if row == end { j } else { text.len() };
                     !text[from..to].trim().is_empty()
-                });
-                if written && !def {
+                };
+                if !def && rows.any(written) {
                     missing.execute(params![id, self.intern(site.symbol)?])?;
                 }
                 continue;
             }
             // scip-python takes an attribute of a class with __slots__, or its
             // __doc__, for the class itself.
-            let class = self.python && !def && site.symbol.ends_with('#');
-            if class
+            if self.python
+                && !def
+                && site.symbol.ends_with('#')
                 && source.lines[line][..i].ends_with('.')
                 && display::name(&site.symbol).is_some_and(|n| n.terminal != word)
             {
@@ -871,7 +873,7 @@ pub(super) fn compile(
         let mut write =
             transaction.prepare("INSERT INTO symbols VALUES(?1,?2,?3,?4,?5,?6,?7,?8)")?;
         for (id, mut sym) in import.symbols.into_iter().enumerate() {
-            if sym.differs {
+            if sym.differs && !sym.name().is_empty() {
                 differing.push((id, sym.name().to_owned()));
             }
             if sym.expanded {
