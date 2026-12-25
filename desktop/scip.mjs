@@ -1226,16 +1226,26 @@ export async function repositoryIndexes(page, fixture) {
       reopen,
     );
     await show(rust, reused);
-    await button(rust, "Detach").click();
-    await show(rust, "No index");
-    assert.equal(await rust.getByText(reused).count(), 0);
-    await source("Parser").waitFor();
     put("mode", "wait");
+    put("Cargo.lock", "again");
     await button(panel, "Build all projects").click();
     await show(python, "queued");
     await show(rust, "reading crates");
-    await button(panel, "Cancel build").click();
-    await show(python, "cancelled");
+    // A detach can wait for another import. The build can be cancelled meanwhile.
+    await delayReply(
+      page,
+      "detach_index",
+      () => true,
+      () => button(rust, "Detach").click(),
+      async () => {
+        await button(panel, "Cancel build").click();
+        await show(python, "cancelled");
+        assert.ok(await button(panel, "Build all projects").isDisabled());
+      },
+    );
+    await show(rust, "No index");
+    assert.equal(await rust.getByText(reused).count(), 0);
+    await source("Parser").waitFor();
     put("mode", "ok");
     await button(panel, "Build all projects").click();
     await show(python, "Attached · current");
