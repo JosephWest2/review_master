@@ -104,11 +104,11 @@ async function pair(contents, origin, ticket) {
   await contents.loadURL(url);
   if (contents.getURL() !== url) throw Error();
   await new Promise((resolve, reject) => {
-    const timer = setTimeout(reject, 10000);
-    ipcMain.once("paired", (event, ok) => {
-      clearTimeout(timer);
-      if (event.sender === contents && event.senderFrame === contents.mainFrame && ok) resolve();
-      else reject();
+    // The limit on the whole start ends a wait for an answer that never comes.
+    ipcMain.once("paired", (event, ok, reason) => {
+      if (event.sender !== contents || event.senderFrame !== contents.mainFrame) reject();
+      else if (ok) resolve();
+      else reject(reason && new Reason(reason));
     });
     contents.send("pair", ticket);
   });
