@@ -466,6 +466,12 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   // nobody is there any more.
   // The first page also loses its script, as when the daemon ends during a load.
   await page.route("**/assets/index-*.js", (route) => route.abort(), { times: 1 });
+  await app.evaluate(({ BrowserWindow }) => {
+    globalThis.failures = [];
+    BrowserWindow.getAllWindows()[0].webContents.on("did-fail-load", (_event, _code, description) =>
+      globalThis.failures.push(description),
+    );
+  });
   for (const [path, way] of [
     ["/r/rv_1", "link"],
     ["/r/rv_2", "command"],
@@ -508,8 +514,11 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
         "ERR_CONNECTION_REFUSED",
       );
     start(newer, port);
-    await page.waitForURL(origin + path);
+    // `waitForURL` would end at the refusal, which it can hear of only now.
+    await page.waitForFunction((path) => location.pathname === path, path);
     await page.locator("#root > *").first().waitFor();
+    // One that waits leaves the old page as it is. It does not fail and load again.
+    if (way !== "refused link") assert.deepEqual(await app.evaluate(() => globalThis.failures), []);
     // A page that takes the place of the old one says so too, until it was dismissed.
     if (way === "link") await notice.getByLabel("Dismiss").click();
     else assert.equal(await notice.count(), 0);
