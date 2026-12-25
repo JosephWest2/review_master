@@ -66,10 +66,13 @@ const TIME_LIMIT: &str = "parse time limit";
 /// The most bytes of files too large to index read for the names they spell.
 const SCAN_BYTES: usize = 64 << 20;
 
-/// Large index allocations raise glibc's automatic trim threshold for every
-/// worker. Even malloc_trim can leave tens of MiB free at the ends of their
-/// heaps after eviction. Trim those tails from 1 MiB, keeping smaller chunks
-/// available between batches.
+/// Let glibc give the memory of a dropped index back. A `free` next to the top
+/// of an arena shrinks it, but `malloc_trim` does so for the main arena only.
+/// Small blocks that wait in fastbins are first merged by `malloc_trim`, and
+/// the tens of MiB they set free then stay at the top of the parse workers'
+/// arenas. Without fastbins the last `free` of an index merges them. The fixed
+/// threshold keeps up to 1 MiB in each arena between batches; glibc would raise
+/// it after large index allocations.
 ///
 /// # Safety
 /// Call once at daemon startup, before starting any other threads.
@@ -78,6 +81,7 @@ pub unsafe fn limit_idle_memory() {
     // SAFETY: the caller guarantees single-threaded initialization.
     unsafe {
         libc::mallopt(libc::M_TRIM_THRESHOLD, 1 << 20);
+        libc::mallopt(libc::M_MXFAST, 0);
     }
 }
 
