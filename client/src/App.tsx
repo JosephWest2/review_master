@@ -322,7 +322,7 @@ export function App() {
     )
       setChanges(false);
     session.leave();
-    search.arrive();
+    search.arrive(next.match);
     setPlace(next);
   }
   const layout = () => ({
@@ -723,6 +723,7 @@ export function App() {
       baseVisit: baseVisit(),
       rendered: rendered() ?? (display() ? documentMode() : undefined),
       scrolled: scrolled(here),
+      match: search.place(),
     };
   }
   // A selection can supply a different name than the pointer. Capture it
@@ -839,6 +840,7 @@ export function App() {
       changes: false,
       split: split(),
       baseVisit: undefined,
+      match: undefined,
       position: {
         side,
         line: first,
@@ -1092,6 +1094,7 @@ export function App() {
               baseVisit: route.baseVisit,
               rendered: route.rendered,
               scrolled: route.scrolled,
+              match: route.match,
             }
           : target
             ? {
@@ -1221,6 +1224,7 @@ export function App() {
         kept: here.kept,
         baseVisit: baseVisit(),
         scrolled: scrolled(here),
+        match: search.place(),
         target,
         position: viewer()?.position() ?? here.position ?? landed,
       },
