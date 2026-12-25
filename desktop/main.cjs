@@ -80,7 +80,8 @@ async function greet(data) {
   // An error of the socket ends the lines, and does not go on to who reads them.
   const input = createInterface({ input: socket.pipe(new PassThrough()) });
   socket.on("error", () => {});
-  socket.once("close", () => input.close());
+  const closed = new Promise((done) => socket.once("close", done));
+  closed.then(() => input.close());
   const lines = input[Symbol.asyncIterator]();
   socket.write("desktop\n");
   await lines.next(); // the private socket's version greeting
@@ -88,7 +89,7 @@ async function greet(data) {
   if (done) return null;
   const { origin, ticket } = JSON.parse(value);
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error();
-  return { socket, lines, origin, ticket };
+  return { socket, closed, lines, origin, ticket };
 }
 
 // The daemon that takes the place of one that ended. `rvw` leaves a mark when it
@@ -108,8 +109,9 @@ async function successor(data) {
 }
 
 // Without a daemon nothing leaves the page: anyone could take its port meanwhile
-// and be sent the session.
-function restrict(contents, origin, connected) {
+// and be sent the session. A page that is to be loaded waits for the next daemon,
+// because a load that is cancelled leaves an error page in place of the old one.
+function restrict(contents, origin, connected, ready) {
   const session = contents.session;
   // Async selection copy can span several pages. Permit plain clipboard
   // writes from the local viewer only. Reads keep the default denial.
@@ -123,8 +125,13 @@ function restrict(contents, origin, connected) {
   });
   session.setPermissionCheckHandler(() => false);
   session.on("will-download", (event) => event.preventDefault());
-  session.webRequest.onBeforeRequest(({ url }, answer) => {
-    answer({ cancel: !connected() || webURL(url)?.origin !== origin });
+  session.webRequest.onBeforeRequest(async ({ url, resourceType }, answer) => {
+    const own = webURL(url)?.origin === origin;
+    if (own && resourceType === "mainFrame") {
+      do await ready();
+      while (!connected());
+    }
+    answer({ cancel: !own || !connected() });
   });
   session.webRequest.onBeforeSendHeaders(({ requestHeaders, resourceType }, answer) => {
     if (resourceType === "mainFrame") requestHeaders["X-Rvw-Window"] = "1";
@@ -293,6 +300,7 @@ function windowButtons(window) {
   ]);
   contents.ipc.on("window-action", (_event, action) => actions.get(action)?.());
   const update = () =>
+    window.isDestroyed() ||
     contents.send("window-zoomed", window.isMaximized() || window.isFullScreen());
   for (const change of ["maximize", "unmaximize", "enter-full-screen", "leave-full-screen"]) {
     window.on(change, update);
@@ -356,7 +364,6 @@ async function run() {
   // Queue launches even while the first window is still pairing.
   const initialized = Promise.withResolvers();
   let queue = initialized.promise;
-  let connected = initialized.promise;
   function show({ link, path, first = false } = {}) {
     queue = queue.then(async ({ window, origin }) => {
       const url = webURL(link);
@@ -368,7 +375,6 @@ async function run() {
       }
       if (first) path ??= "/";
       if (path) {
-        await connected;
         const page = webURL(origin + path);
         if (!path.startsWith("/") || page?.origin !== origin) throw Error();
         await open(window.webContents, page);
@@ -389,11 +395,15 @@ async function run() {
   app.on("window-all-closed", () => app.quit());
 
   let started = false;
-  let daemon = null;
-  function follow(next) {
-    daemon = next;
-    next.socket.once("close", () => {
-      if (daemon === next && !started) fail(stopped());
+  let connected = false;
+  let ready = Promise.withResolvers();
+  ready.resolve();
+  function follow({ closed }) {
+    connected = true;
+    closed.then(() => {
+      connected = false;
+      ready = Promise.withResolvers();
+      if (!started) fail(stopped());
     });
   }
   const limited = () =>
@@ -437,7 +447,12 @@ async function run() {
       }),
     },
   });
-  restrict(window.webContents, origin, () => daemon && !daemon.socket.destroyed);
+  restrict(
+    window.webContents,
+    origin,
+    () => connected,
+    () => ready.promise,
+  );
   zoomShortcuts(window.webContents);
   // Fill the window with the page's own colour while it is being resized.
   window.webContents.on("did-change-theme-color", (_event, color) => {
@@ -463,14 +478,15 @@ async function run() {
   if (!mac) offerClose(window);
   for (let next = first; next; ) {
     for await (const path of next.lines) {
-      await show({ path });
+      // This load can wait for the next daemon, which is looked for below.
+      const shown = show({ path });
+      shown.catch(fail);
+      await Promise.race([shown, next.closed]);
       next.socket.write("+");
     }
-    daemon = null;
+    await next.closed;
     started = false;
     limit = limited();
-    const again = Promise.withResolvers();
-    connected = again.promise;
     next = await successor(data);
     if (!next) break;
     if (next.origin !== origin)
@@ -479,7 +495,7 @@ async function run() {
     // the new daemon takes its session.
     follow(next);
     await pair(window.webContents, next.ticket);
-    again.resolve();
+    ready.resolve();
     started = true;
     clearTimeout(limit);
   }

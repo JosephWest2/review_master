@@ -428,14 +428,33 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   assert.match(cli(join(folder, "example.txt")), /window/);
 
   phase("link opened during an update");
-  // A link that is opened meanwhile waits for the next daemon.
-  writeFileSync(mark, "");
-  cli("stop");
-  await app.evaluate(({ app }, link) => {
-    app.emit("second-instance", {}, [], "", { link });
-  }, `${origin}/r/rv_1`);
-  start(newer, port);
-  await page.waitForURL(`${origin}/r/rv_1`);
+  // A page that a link or a command asks for meanwhile waits for the next daemon. The
+  // hardest moment is the one at which the window learns of the end: the load begins
+  // before it, and its request comes after it.
+  for (const [path, way, binary] of [
+    ["/r/rv_1", "link", newer],
+    ["/r/rv_2", "command", rvw],
+  ]) {
+    const sockets = await app.evaluate(
+      ({ app }, { path, link }) => {
+        const open = process
+          ._getActiveHandles()
+          .filter((it) => it.constructor.name === "Socket" && it.readable && it.writable);
+        for (const socket of open)
+          socket.prependOnceListener("end", () => {
+            if (link) app.emit("second-instance", {}, [], "", { link });
+            else socket.emit("data", Buffer.from(`${path}\n`));
+          });
+        return open.length;
+      },
+      { path, link: way === "link" && origin + path },
+    );
+    assert.equal(sockets, 1, "not only the socket to the daemon is open");
+    writeFileSync(mark, "");
+    cli("stop");
+    start(binary, port);
+    await page.waitForURL(origin + path);
+  }
 
   phase("daemon stopped under an open window");
   cli("stop");
