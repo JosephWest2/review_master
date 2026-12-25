@@ -5388,9 +5388,11 @@ async function peekLists(page, review) {
   await page.reload();
   await page.getByRole("button", { name: "Submitted", exact: true }).click();
   const draft = (text) => page.locator(`.code .marker.draft[aria-label*="${text}"]`);
-  // The server says where the one from the other comparison is.
-  for (const text of ["Why one?", "Why two?"]) await draft(text).waitFor();
-  for (const text of ["Why one?", "Why two?"]) assert.equal(await draft(text).count(), 1);
+  // The first is marked only here, not on the page that goes. Then the server
+  // says where the one from the other comparison is.
+  const texts = ["Why two?", "Why one?"];
+  for (const text of texts) await draft(text).waitFor();
+  for (const text of texts) assert.equal(await draft(text).count(), 1);
   await uses("local + 2", "compute");
   await away();
   await press("Escape");
