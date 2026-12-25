@@ -25,12 +25,13 @@ import {
 } from "./locations";
 import { interfaceScale, rowsInView } from "./look";
 import { Markdown } from "./Markdown";
+import type { Place } from "./navigation";
 import { Keys } from "./Overlay";
 import { type Hit, search } from "./searchStream";
 import { UsageResults } from "./UsageResults";
 import type { Rows } from "./viewer/rows";
 import { codeRange, wordAt } from "./viewer/selection";
-import { ordered, type Source, type Viewer } from "./viewer/target";
+import { ordered, type Point, type Source, type Viewer } from "./viewer/target";
 import { placeNavigation } from "./viewer/usage";
 
 interface PanelProps {
@@ -401,10 +402,18 @@ function LocationPanel(props: PanelProps) {
 
 // Whether a match is on this row or after it. The row of the match itself is
 // often not loaded.
-function follows(rows: Rows, row: number, { side, line, before }: Hit) {
-  const { head, base, head_anchor = 1 } = rows.data.get(row) ?? {};
-  if (side === "head") return line >= (head?.line ?? head_anchor);
-  return head ? (before ?? 0) > head.line : line >= (base?.line ?? 1);
+function follows(rows: Rows, at: Point, { side, line, before }: Hit) {
+  const { head, base, changed, head_anchor = 1 } = rows.data.get(at.row) ?? {};
+  // Split has the old and the new version on one row. All old lines of a change
+  // come before its new ones.
+  const old = base && (!head || (changed && at.side === "base"));
+  if (side === "base")
+    return old ? line >= base.line : (before ?? 0) > (head?.line ?? 0);
+  if (!old || !head) return line >= (head?.line ?? head_anchor);
+  let first = head.line;
+  for (let row = at.row - 1; rows.data.get(row)?.changed; row--)
+    first = rows.data.get(row)?.head?.line ?? first;
+  return line >= first;
 }
 
 type Mode = "file" | "all";
@@ -445,9 +454,12 @@ export function searchTools(
   const index = createMemo(() => hits().indexOf(match() as Hit));
   // Another place is on screen. Find goes on from there.
   let moved = false;
-  function arrive() {
+  function arrive(at?: Place["match"]) {
     moved = true;
     setMatch();
+    current = at;
+    // Another file or comparison is searched first, and then picks it.
+    queueMicrotask(pick);
   }
   const [status, setStatus] = createSignal("");
   let field: HTMLInputElement | undefined;
@@ -455,7 +467,12 @@ export function searchTools(
   let results: LocationList | undefined;
   let pendingStep = 0;
   // The occurrence `f` was pressed on becomes the current match.
-  let current: { side: string; line: number; column: number } | undefined;
+  let current: Place["match"];
+  // The match to be at again after Back or a change of comparison.
+  function place(): Place["match"] {
+    const hit = match();
+    return hit && { side: hit.side, line: hit.line, column: hit.start + 1 };
+  }
   let pointer: [number, number] | undefined;
   const track = (e: PointerEvent) => {
     pointer = [e.clientX, e.clientY];
@@ -544,8 +561,8 @@ export function searchTools(
   onCleanup(() => document.removeEventListener("click", selectName));
   function pick() {
     const at = current;
+    if (!at || !hits().length) return;
     current = undefined;
-    if (!at) return;
     const i = hits().findIndex(
       (hit) =>
         hit.side === at.side &&
@@ -662,11 +679,10 @@ export function searchTools(
     let from = index() < 0 && delta < 0 ? 0 : index();
     const start = v.referenceSelection().selection?.anchor;
     if (moved && !match() && start) {
-      const next = hits().findIndex((hit) => follows(v.rows, start.row, hit));
+      const next = hits().findIndex((hit) => follows(v.rows, start, hit));
       from = next < 0 ? n : next;
       if (delta > 0) from--;
     }
-    moved = false;
     const hit = hits()[(from + delta + n) % n];
     setMatch(hit);
     // A newer jump can leave both the viewer and the Find cursor intact.
@@ -937,6 +953,7 @@ export function searchTools(
           onFocus={resume}
           onInput={(e) => {
             moved = false;
+            current = undefined;
             setNamed(false);
             setText(e.currentTarget.value);
           }}
@@ -1042,6 +1059,7 @@ export function searchTools(
     Panel,
     key,
     arrive,
+    place,
     stop: () => setMode(),
   };
 }
