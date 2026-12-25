@@ -722,7 +722,45 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
       el === reading,
     );
   }
-  assert.match(await button("Open in editor").getAttribute("aria-description"), /working tree/);
+  const editor = button("Open in editor");
+  assert.match(await editor.getAttribute("aria-description"), /reading a snapshot/);
+  // Keyboard focus looks different from the outline of the side being read.
+  await reading.focus();
+  await page.keyboard.press("Tab");
+  const alike = await page.evaluate(() => {
+    const root = document.documentElement;
+    const { theme } = root.dataset;
+    const style = (name) => getComputedStyle(document.querySelector(`[aria-label="${name}"]`));
+    const schemes = [
+      "One Dark",
+      "GitHub Dark",
+      "Dracula",
+      "Nord",
+      "GitHub Light",
+      "Solarized Light",
+    ];
+    const same = schemes.filter((scheme) => {
+      root.dataset.theme = scheme;
+      return style("Compare with").outlineColor === style("At").borderLeftColor;
+    });
+    root.dataset.theme = theme;
+    return same;
+  });
+  assert.deepEqual(alike, []);
+  // One tip shows, and the focused picker has it again after the pointer.
+  const onlyTip = (name) =>
+    page.waitForFunction((name) => {
+      const tips = [...document.querySelectorAll(".selector, .editorTip")].filter(
+        (el) => !["none", "normal"].includes(getComputedStyle(el, "::after").content),
+      );
+      return tips.length === 1 && tips[0].ariaLabel === name;
+    }, name);
+  await reading.hover();
+  await onlyTip("At");
+  await page.locator(".code").hover();
+  await onlyTip("Compare with");
+  await editor.hover();
+  await onlyTip("Open in editor");
   // Hover must check HEAD again even if the same picker still has focus.
   await against.hover();
   await reading.focus();
