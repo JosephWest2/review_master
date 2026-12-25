@@ -29,14 +29,18 @@ export async function followed(
   // An old line that is still on screen keeps its number.
   const stays =
     pos.side === "base" && (await rows.locate("base", pos.line)) !== undefined;
-  const at = active?.old && (await cell(active.old));
+  // The cursor stays on its side. An old line keeps its number there.
+  const moves = active?.side === "head";
+  const at = moves && active.old ? await cell(active.old) : undefined;
   return {
     ...pos,
     ...(!stays && { ...top, offset: same.offset }),
     active: active && {
       ...active,
       headLine,
-      ...(at || (active.side === "head" && { line: active.line + shift })),
+      ...(moves && {
+        line: at?.side === "head" ? at.line : active.line + shift,
+      }),
     },
   };
 }
