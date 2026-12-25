@@ -16,7 +16,19 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
   put("run.sh", 'x=1\necho "$x-$x"\nqemu="$qemu$QEMU_SUFFIX"\n');
   put(
     "cost.ts",
-    "class A {\n  #cost = 1;\n  set(cost: number) {\n    this.#cost = cost;\n  }\n}\n",
+    `class A {
+  #cost = 1;
+  set(cost: number) { this.#cost = cost; }
+  has(x: object) { return #cost in x; }
+  text() { return \`cost: \${this.#cost}\`; }
+}
+document.querySelector("#sidebar");
+open("/docs#intro");
+// fixes #1234
+const css = \`
+  #facade { color: red }
+\`;
+`,
   );
   commit();
   const { review_id, items } = agent("submit", {
@@ -210,12 +222,10 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
   await found.waitFor({ state: "detached" });
   await press("Escape");
 
-  // In a shell, `$` reads the name after it, for the pointer and for a click. In
-  // JavaScript, `#` is part of a name.
+  // In a shell, `$` reads the name after it, for the pointer and for a click.
   for (const [item, line, name, query, count] of [
     [1, 'echo "$x', "x", "x", 3],
     [1, 'qemu="$qemu', "QEMU_SUFFIX", "QEMU_SUFFIX", 1],
-    [2, "this.#cost", "cost", "#cost", 2],
   ])
     for (const click of [false, true]) {
       await open(items[item]);
@@ -225,6 +235,24 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
       await bar.getByText(new RegExp(`[1-9] / ${count}$`)).waitFor();
       assert.equal(await field.inputValue(), query);
     }
+  // The `#` belongs to a private name, and not to a word in text.
+  await open(items[2]);
+  for (const [line, name, count] of [
+    ["#cost = 1", "#cost", 4],
+    ["this.#cost = cost", "#cost", 4],
+    ["#cost in x", "#cost", 4],
+    [`\${this.#cost}`, "#cost", 4],
+    ["#sidebar", "sidebar", 1],
+    ["/docs#intro", "intro", 1],
+    ["fixes #1234", "1234", 1],
+    ["#facade {", "facade", 1],
+  ]) {
+    await (name === "#cost" ? point : moveToName)(page, line, name, "head");
+    await press("f");
+    await bar.getByText(new RegExp(`[1-9] / ${count}$`)).waitFor();
+    assert.equal(await field.inputValue(), name);
+    await press("Escape");
+  }
 
   // The list goes with the code of a file that cannot be read. F8 still works.
   await choices();

@@ -523,10 +523,9 @@ export function searchTools(
     range.setStart(code, 0);
     range.setEnd(caret.offsetNode, caret.offset);
     const before = range.toString().length;
-    const peek = code.closest<HTMLElement>(".peek");
-    const kind = peek?.dataset.path?.split(".").pop();
-    const found = wordAt(code.textContent ?? "", before, true, kind);
+    const found = wordAt(code.textContent ?? "", before, true);
     if (!found) return;
+    const peek = code.closest<HTMLElement>(".peek");
     const row = code.closest<HTMLElement>("[data-line]")?.dataset;
     const line = Number(row?.line);
     const head = Number(row?.head);
@@ -679,7 +678,10 @@ export function searchTools(
           false,
           viewer()?.rows.page?.[target.side].language,
         );
-        name = found?.word;
+        // Only the index can tell the `#` of a private name from one in text.
+        const span = viewer()?.rows.links.occurrence(target)?.columns;
+        const link = span && chars.slice(span[0] - 1, span[1]).join("");
+        name = found && link === `#${found.word}` ? link : found?.word;
         picked = !!found;
         at = found ? { side, line, column: target.column } : undefined;
       }
