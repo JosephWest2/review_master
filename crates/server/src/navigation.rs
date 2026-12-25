@@ -20,7 +20,7 @@ pub struct Blobs {
     parsed: Cache,
     // How long one file may take to parse. None means no limit.
     parse_time: Option<Duration>,
-    // The blobs that ran out of that time in a `retry`.
+    // The blobs that ran out of that time and did not fit since.
     slow: HashMap<String, Slow>,
     /// Estimated retained bytes per side, including the reverse index.
     max_cost: usize,
@@ -37,24 +37,29 @@ impl Default for Blobs {
     }
 }
 
-/// When a blob ran out of time in a `retry`, since it last fit.
+/// A blob that ran out of time.
 struct Slow {
-    first: Instant,
-    last: Instant,
-    times: u32,
+    times: usize,
+    due: Instant,
 }
 
-impl Slow {
-    /// No short busy spell explains this. The blob itself needs longer.
-    fn needs_longer(&self) -> bool {
-        self.times >= 3 && self.last - self.first >= Duration::from_secs(30)
-    }
-}
+/// How long to wait before a blob is read again, by how often it ran out of
+/// time. Busy spells of any length end, so there is always another try. A blob
+/// that always needs longer costs less and less.
+const AGAIN: [Duration; 6] = [
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+    Duration::from_secs(240),
+];
 
-/// The blobs one round of `retry` calls found too slow, by the grammar.
-pub type Round = HashSet<(String, Option<Grammar>)>;
+/// A source file by its path and blob.
+pub type Source = (String, String);
 
-/// How many files may run out of time in one `retry`.
+/// How many files may run out of time in one `retry`. The next one goes on, so
+/// that the files read so far do not wait for all of them.
 const SLOW_FILES: usize = 8;
 const TIME_LIMIT: &str = "parse time limit";
 
@@ -81,19 +86,11 @@ pub struct Stats {
     pub skipped: usize,
     /// Each skipped source file and the limit that skipped it.
     pub skipped_paths: Vec<(String, &'static str)>,
-    /// The files skipped by the parse time limit that `retry` should read,
-    /// so without those that are known to need longer.
-    pub again: Vec<String>,
+    /// The files skipped by the parse time limit. Which ones depends on the
+    /// machine, unlike everything else in an index of one snapshot.
+    pub again: Vec<Source>,
     pub limited: bool,
     pub estimated_bytes: usize,
-}
-impl Stats {
-    /// The files left out by the parse time limit. Which ones depends on the
-    /// machine, unlike everything else in an index of one snapshot.
-    pub fn late(&self) -> impl Iterator<Item = &str> {
-        let paths = self.skipped_paths.iter();
-        paths.filter_map(|(path, reason)| (*reason == TIME_LIMIT).then_some(path.as_str()))
-    }
 }
 type Parsed = Option<Arc<Symbols>>;
 fn deadline(parse_time: Option<Duration>) -> Instant {
@@ -1035,62 +1032,66 @@ impl Blobs {
         self.max_cost = cost;
     }
 
-    /// Reads files that ran out of time once more, one at a time, and leaves
-    /// in `paths` those that did again. The others are in the cache for the
-    /// next `build` while the caller holds them. A blob on both sides of a
-    /// comparison runs out of time once per round.
+    /// Notes that a blob ran out of time, or could not be used otherwise.
+    pub fn put_off(&mut self, id: &str, now: Instant) {
+        let times = self.slow.get(id).map_or(0, |slow| slow.times);
+        let due = now + AGAIN[times.min(AGAIN.len() - 1)];
+        let times = times + 1;
+        self.slow.insert(id.into(), Slow { times, due });
+    }
+
+    /// When a blob that was left out may be read again. None is at once.
+    pub fn due(&self, id: &str) -> Option<Instant> {
+        self.slow.get(id).map(|slow| slow.due)
+    }
+
+    /// Drops the notes of blobs that no open comparison tried for long.
+    pub fn forget(&mut self, now: Instant) {
+        self.slow
+            .retain(|_, slow| slow.due + AGAIN[AGAIN.len() - 1] > now);
+    }
+
+    /// Reads those of `files` once more that are due, one at a time, and gives
+    /// the ones that fit. They are in the cache for the next `build` while the
+    /// caller holds them.
     pub fn retry(
         &mut self,
         reader: &Reader,
         snapshot: &Snapshot,
-        paths: &mut Vec<String>,
-        round: &mut Round,
-        now: Instant,
+        files: &[Source],
+        clock: impl Fn() -> Instant,
         cancel: impl Fn() -> bool,
-    ) -> anyhow::Result<Vec<Arc<Symbols>>> {
+    ) -> Vec<(Source, Arc<Symbols>)> {
         let mut read = vec![];
-        let mut late = vec![];
-        let mut rest = std::mem::take(paths).into_iter();
-        let mut slow = 0;
-        while slow < SLOW_FILES
-            && !cancel()
-            && let Some(path) = rest.next()
-        {
-            let id = snapshot.files()[&path].id.as_str();
-            let key = (id.to_owned(), Grammar::detect(&path, ""));
-            if round.contains(&key) {
-                late.push(path);
+        let mut late = 0;
+        for (path, id) in files {
+            if late == SLOW_FILES || cancel() {
+                break;
+            }
+            if self.due(id).is_some_and(|due| due > clock()) {
                 continue;
             }
-            let bytes = reader.contents(snapshot, &[&path])?.pop().flatten();
-            match parse(&path, bytes.as_deref(), &self.parsed, id, self.parse_time) {
-                Ok(Some(symbols)) => {
-                    self.slow.remove(id);
-                    self.parsed.insert(
-                        (id.into(), cache_language(&path, symbols.grammar())),
-                        Arc::downgrade(&symbols),
-                    );
-                    read.push(symbols);
-                }
-                Err(TIME_LIMIT) => {
-                    let blob = self.slow.entry(id.into()).or_insert(Slow {
-                        first: now,
-                        last: now,
-                        times: 0,
-                    });
-                    blob.last = now;
-                    blob.times += 1;
-                    slow += 1;
-                    round.insert(key);
-                    late.push(path);
-                }
-                _ => {}
+            let bytes = reader.contents(snapshot, &[path]).ok();
+            let bytes = bytes.and_then(|mut bytes| bytes.pop().flatten());
+            if let Ok(Some(symbols)) =
+                parse(path, bytes.as_deref(), &self.parsed, id, self.parse_time)
+            {
+                self.fits(path, id, &symbols);
+                read.push(((path.clone(), id.clone()), symbols));
+            } else {
+                self.put_off(id, clock());
+                late += 1;
             }
         }
-        // Those that `SLOW_FILES` kept out come first next time.
-        paths.extend(rest);
-        paths.extend(late);
-        Ok(read)
+        read
+    }
+
+    fn fits(&mut self, path: &str, id: &str, symbols: &Arc<Symbols>) {
+        self.slow.remove(id);
+        self.parsed.insert(
+            (id.into(), cache_language(path, symbols.grammar())),
+            Arc::downgrade(symbols),
+        );
     }
 
     /// Only one builder owns this weak cache. Publish one batch at a time,
@@ -1318,10 +1319,8 @@ impl Blobs {
                             let file = UnreadFile::skipped(path, grammar, bytes, &cancel);
                             index.write().unwrap().leave_out(file, reason);
                         }
-                        if reason == TIME_LIMIT
-                            && !self.slow.get(id).is_some_and(Slow::needs_longer)
-                        {
-                            stats.again.push(path.to_owned());
+                        if reason == TIME_LIMIT {
+                            stats.again.push((path.to_owned(), id.to_owned()));
                         }
                         stats.skipped += 1;
                         stats.skipped_paths.push((path.to_owned(), reason));
@@ -1341,14 +1340,13 @@ impl Blobs {
                     // The partial index still answers, so resolve its imports once.
                     let mut index = index.write().unwrap();
                     index.finish_go_modules();
-                    index.stopped = Some("index size limit");
+                    let sources = snapshot.files().iter().filter(|(path, e)| {
+                        matches!(e.mode, 0o100644 | 0o100755) && navigable(path, None).is_some()
+                    });
+                    index.stop(sources.map(|(path, _)| path.as_str()), "index size limit");
                     return Ok(stats);
                 }
-                self.slow.remove(id);
-                self.parsed.insert(
-                    (id.into(), cache_language(path, symbols.grammar())),
-                    Arc::downgrade(&symbols),
-                );
+                self.fits(path, id, &symbols);
                 if symbols.grammar() == Grammar::Rust {
                     sources.has_rust = true;
                     sources
@@ -1403,7 +1401,9 @@ impl Blobs {
         stats.estimated_bytes += includes.estimated_bytes();
         if cancel() || stats.estimated_bytes > self.max_cost {
             stats.limited = true;
-            index.write().unwrap().finish_go_modules();
+            let mut index = index.write().unwrap();
+            index.finish_go_modules();
+            index.stopped = stats.estimated_bytes > self.max_cost;
             return Ok(stats);
         }
         let unseen_package = cargo.has_unseen_package();
