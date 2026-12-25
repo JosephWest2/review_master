@@ -8,6 +8,7 @@ import {
   on,
   onCleanup,
 } from "solid-js";
+import type { Location } from "./locations";
 
 // The settings' own values and then a person's stylesheet, which come after
 // everything in the app's style sheets. Those are in the layer `app`, and the
@@ -194,20 +195,38 @@ export function compactWindow() {
   return root.getBoundingClientRect().width <= 70.16 * rem;
 }
 
+// For the keyboard focus of something in the list that is no longer there.
+export function focusList(list: HTMLElement) {
+  list.tabIndex = -1;
+  list.focus({ preventScroll: true });
+}
+
 // What a list draws that has only the rows near its view: those from `first` to
 // `end`, and the one with the keyboard focus, which scrolling would otherwise
 // take away. The rows beside it let Tab go on from there, also over a heading.
+// When other hits arrive, the focus stays on the same one, or else on the list.
 export function drawnRows(
   list: () => HTMLElement | undefined,
   first: () => number,
   end: () => number,
   total: () => number,
+  hits: () => Location[],
+  rowOf = (index: number) => index,
 ) {
   const [focused, setFocused] = createSignal(-1);
+  let hit = "";
+  const place = ({ target, column }: Location) =>
+    JSON.stringify([target.path, target.lines, target.base_lines, column]);
+  function onFocus(index: number) {
+    hit = place(hits()[index]);
+    setFocused(index);
+  }
+  // This runs before the rows are drawn again, and the effect after it.
+  let kept = false;
   const drawn = createMemo(() => {
     const rows = new Set<number>();
-    const row = focused();
-    const kept = list()?.contains(document.activeElement);
+    const row = rowOf(focused());
+    kept = !!list()?.contains(document.activeElement);
     for (const [from, to] of [
       [first(), end()],
       kept ? [row - 2, row + 3] : [0, 0],
@@ -216,7 +235,23 @@ export function drawnRows(
         rows.add(i);
     return Array.from(rows).sort((a, b) => a - b);
   });
-  return { drawn, setFocused };
+  createEffect(
+    on(hits, () => {
+      const el = list();
+      const at = document.activeElement;
+      if (!kept || !el || (at !== el && at !== document.body)) return;
+      focusList(el);
+      const index = hits().findIndex((other) => place(other) === hit);
+      if (index < 0) return;
+      setFocused(index);
+      queueMicrotask(() =>
+        el
+          .querySelector<HTMLElement>(`[data-index="${index}"]`)
+          ?.focus({ preventScroll: true }),
+      );
+    }),
+  );
+  return { drawn, onFocus };
 }
 
 // Draws rows at the end of `host`. Unlike For, it never moves a row that stays,

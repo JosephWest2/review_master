@@ -82,11 +82,13 @@ export function UsageResults(props: { locations: Locations }) {
   const end = () => first() + depth() + 2 * overscan;
   // A file can start thousands of results above this window. Include its
   // sticky label without walking through every earlier page on scroll.
-  const { drawn, setFocused } = drawnRows(
+  const { drawn, onFocus } = drawnRows(
     () => scroller,
     first,
     end,
     () => rows().slots.length,
+    () => hits() ?? [],
+    (index) => rows().offsets[index] ?? -1,
   );
   const visible = createMemo(() =>
     Array.from(new Set(drawn().map((slot) => rows().slots[slot]))),
@@ -200,7 +202,7 @@ export function UsageResults(props: { locations: Locations }) {
                         style={{
                           top: `${(rows().offsets[index] - file.top) * height()}px`,
                         }}
-                        onFocus={() => setFocused(rows().offsets[index])}
+                        onFocus={() => onFocus(index)}
                         onClick={() => locations.select(index)}
                       >
                         <small>{line}</small>

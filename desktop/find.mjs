@@ -11,7 +11,7 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
   mkdirSync(join(repo, deep), { recursive: true });
   for (const n of [1, 2, 3])
     put(`${deep}/handler_${n}.ts`, `export class H${n} { handler(input: string) {} }\n`);
-  const calls = Array.from({ length: 40 }, (_, i) => `chain(${i + 1});`);
+  const calls = Array.from({ length: 70 }, (_, i) => `chain(${i + 1});`);
   put("chain.ts", `function chain(a: number) {}\n${calls.join("\n")}\nobj.handler(1);\n`);
   put("run.sh", 'x=1\necho "$x-$x"\nqemu="$qemu$QEMU_SUFFIX"\n');
   put(
@@ -129,6 +129,22 @@ const css = \`
   await uses();
   await scrollOn(rows);
   await tabsOn();
+  // The focus stays on the same use when the list changes, or else on the list.
+  const more = page.getByRole("button", { name: "More uses" });
+  const count = (text) => page.locator(".usagePanel .locationCount").getByText(text).waitFor();
+  const focused = async (selector) =>
+    page.waitForFunction((selector) => document.activeElement.matches(selector), selector);
+  await uses();
+  await more.press("Enter");
+  await count("70");
+  await focused(".usageResults");
+  await rows.nth(5).focus();
+  await press("w");
+  await more.waitFor();
+  await focused("[data-index='5']");
+  await more.press("Enter");
+  await count("70");
+  await focused("[data-index='5']");
 
   // A line on the way to Peek does not count while code is marked in the reader.
   await open(items[0]);
@@ -237,8 +253,12 @@ const css = \`
   await found.locator(".results button").nth(20).waitFor();
   await scrollOn(found.locator(".results button"));
   await tabsOn();
+  // Other results are there at once, also where the last ones were scrolled down.
+  await all.fill("handler");
+  const others = page.locator(".locations").filter({ hasText: "Search · handler" });
+  await others.locator(".results button").first().waitFor();
   await all.fill("");
-  await found.waitFor({ state: "detached" });
+  await others.waitFor({ state: "detached" });
   await press("Escape");
 
   // In a shell, `$` reads the name after it, for the pointer and for a click.
