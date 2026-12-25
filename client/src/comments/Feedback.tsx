@@ -453,13 +453,13 @@ export function feedback(
     return result;
   });
 
+  // New only has no line left to point at in a file without new lines.
+  const emptied = () =>
+    !viewer() && source()?.total === 0 && !source()?.head.lines;
   function atTarget() {
     const v = viewer(),
-      page = source(),
       t = v?.target();
-    // New only has no line left to point at.
-    if (!v && page && !page.total && !page.head.lines)
-      return marks()[0]?.open(0);
+    if (emptied()) return marks()[0]?.open(0);
     if (!v || !t) return;
     const on = (side: Side, lines: number[]) =>
       marks().find((m) => m.side === side && lines.includes(m.line));
@@ -538,7 +538,7 @@ export function feedback(
     },
     {
       id: "open_thread",
-      enabled: !!marks().length,
+      enabled: !!marks().length && (!!viewer() || emptied()),
       run: atTarget,
     },
     { id: "next_thread", enabled: !!threads().length, run: next },

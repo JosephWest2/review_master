@@ -399,10 +399,9 @@ function LocationPanel(props: PanelProps) {
   );
 }
 
-// Whether a match is on this row or after it. Most rows are not loaded.
+// Whether a match is on this row or after it. The row of the match itself is
+// often not loaded.
 function follows(rows: Rows, row: number, { side, line, before }: Hit) {
-  const at = rows.loaded(side, line);
-  if (at !== undefined) return at >= row;
   const { head, base, head_anchor = 1 } = rows.data.get(row) ?? {};
   if (side === "head") return line >= (head?.line ?? head_anchor);
   return head ? (before ?? 0) > head.line : line >= (base?.line ?? 1);

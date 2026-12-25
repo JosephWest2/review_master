@@ -2333,7 +2333,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await match(0);
     await page.keyboard.press("Enter");
     await page.keyboard.press("Enter");
-    const [matched] = (await find.getByText(/^\d+ \/ 12$/).textContent()).split(" ");
+    await match(2);
     await page.locator(".threadMarks .annotation").click();
     const strip = page.locator(".marks canvas").first();
     const drawing = await strip.evaluate((canvas) => canvas.toDataURL());
@@ -2351,9 +2351,9 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await marked("100–101");
     await page.locator(".annotationBox").getByText("A pair").waitFor();
     await page.keyboard.press("Escape");
-    await match(matched);
+    await match(2);
     await find.getByLabel("Search in the file").press("Enter");
-    await match(Number(matched) + 1);
+    await match(3);
     // Rows that came in above the reader can only add to it.
     const [top, now] = await scrolled.evaluate(({ list, top }) => {
       const now = list.scrollTop;
@@ -2373,7 +2373,10 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.locator("footer").getByText("head line 300").waitFor();
     await find.getByText("0 / 11", { exact: true }).waitFor();
     await find.getByLabel("Search in the file").press("Shift+Enter");
-    await page.locator("footer").getByText("head line 81").waitFor();
+    await page
+      .locator("footer")
+      .getByText(/head line 81\b/)
+      .waitFor();
     await page.locator('[data-item="many"] .itemLink').click();
     await page.keyboard.press("Escape");
     // A place that an agent shows in this file is in front of an open note. What
@@ -2537,6 +2540,21 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.goBack();
     await stays();
     await marked("100–101");
+    // A link to the same address opens the place that its entry names.
+    const scroll = (top) => code.evaluate((el, top) => el.scrollTo(0, top), top);
+    await scroll(0);
+    await page.goto(page.url());
+    await stays();
+    // Forward returns to the last place too, once another entry has loaded.
+    far = 400;
+    await scroll(far);
+    await page.goto("about:blank");
+    const here = page.waitForEvent("load");
+    await page.evaluate(() => history.go(-2));
+    await here;
+    await page.locator(".code .row").first().waitFor();
+    await page.goForward();
+    await stays();
     await page.keyboard.press("Shift+X");
     await count(page, "1/4");
     assert.equal(await box(page, "100–101").isChecked(), true);
@@ -2637,7 +2655,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
 
   // An amendment leaves a rendered document where the reader scrolled it.
   for (const name of ["guide.md", "other.md"])
-    writeFileSync(join(repo, name), "A paragraph.\n\n".repeat(200));
+    writeFileSync(join(repo, name), `${"A paragraph. ".repeat(40)}\n\n`.repeat(200));
   const guide = { id: "guide", path: "guide.md", lines: [[201, 203]] };
   const written = agent("submit", { repo, base: "HEAD", head: "WORKTREE", items: [guide] });
   const amended = (change) =>
@@ -2685,8 +2703,11 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   });
   await page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
   const block = await page.evaluate(seen);
-  await page.reload();
-  await page.waitForFunction(seen, block);
+  // The second one finds it where it opened.
+  for (let i = 0; i < 2; i++) {
+    await page.reload();
+    await page.waitForFunction(seen, block);
+  }
   await page.locator('.file[data-path="other.md"]').click();
   await page.waitForFunction(() => document.querySelector(".document")?.scrollTop === 0);
   await page.goBack();

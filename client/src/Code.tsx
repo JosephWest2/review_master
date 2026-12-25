@@ -156,16 +156,16 @@ export function Code(props: {
   // Blocks take their real height once they are drawn, so place it again in
   // the next few frames, unless the reader has scrolled it.
   function openDocument(
-    at: Place["scrolled"],
+    at: NonNullable<Place["scrolled"]>,
     signal: AbortSignal,
     frames = 4,
   ) {
     const doc = surface.querySelector(".document");
     if (!doc || signal.aborted) return;
     if (frames < 4 && doc.scrollTop !== openedTop) return;
-    if (at) doc.scrollTop += at.into - scrolledInto(doc, at.line);
+    doc.scrollTop += at.into - scrolledInto(doc, at.line);
     openedTop = doc.scrollTop;
-    if (at && frames)
+    if (frames)
       requestAnimationFrame(() => openDocument(at, signal, frames - 1));
   }
   function documentScrolled() {
@@ -329,12 +329,11 @@ export function Code(props: {
             abort.signal,
           );
           if (abort.signal.aborted) return;
-          const from = place.scrolled?.line ?? place.position?.line ?? first;
           setDoc(events);
-          openDocument(
-            place.scrolled ?? (from ? { line: from, into: 0 } : undefined),
-            abort.signal,
-          );
+          const line = place.position?.line ?? first;
+          const at = place.scrolled ?? (line ? { line, into: 0 } : undefined);
+          openedTop = 0;
+          if (at) openDocument(at, abort.signal);
           setMessage("");
           props.report("Markdown");
           props.ready();
