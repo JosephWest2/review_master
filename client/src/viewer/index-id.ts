@@ -4,6 +4,10 @@ export type IndexId = string | null | undefined;
 const parser = /:?(?:pending|failed|without-\w+)$/;
 const attached = (id: IndexId) => (id ?? "").replace(parser, "");
 
+/** Whether the attached indexes are the same, whatever the parser left out. */
+export const sameAttached = (a: IndexId, b: IndexId) =>
+  attached(a) === attached(b);
+
 /** The parser's index is being built and can still turn out like any other. */
 export const provisional = (id: IndexId) => !!id?.endsWith("pending");
 
@@ -14,7 +18,7 @@ export const provisional = (id: IndexId) => !!id?.endsWith("pending");
 export function sameIndex(a: IndexId, b: IndexId) {
   if (a === b) return true;
   if (a === undefined || b === undefined) return false;
-  return (provisional(a) || provisional(b)) && attached(a) === attached(b);
+  return (provisional(a) || provisional(b)) && sameAttached(a, b);
 }
 
 /**

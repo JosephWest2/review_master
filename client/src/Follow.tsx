@@ -19,7 +19,7 @@ import {
 import type { Place } from "./navigation";
 import { Keys } from "./Overlay";
 import { openReference, reference } from "./reference";
-import { sameIndex, settled } from "./viewer/index-id";
+import { sameAttached, sameIndex, settled } from "./viewer/index-id";
 import {
   attachedDefinition,
   type Badge,
@@ -199,18 +199,16 @@ export function followCode(
       ? rows.links
       : undefined;
   }
-  // The rows of an index that is gone are not shown as current.
+  // The rows of an index that is gone are not shown as current. What the
+  // parser left out can change at any time, and closes nothing.
   function compare(list: LocationList, id: string | null) {
     const pin = lists.find(list);
     if (!pin || list.attachment === undefined) return;
-    if (sameIndex(list.attachment, id))
-      list.attachment = settled(list.attachment, id);
-    else {
-      lists.close(pin);
-      setMessage(
-        `The index changed. Look up ${list.usage ?? list.definition} again.`,
-      );
-    }
+    if (sameAttached(list.attachment, id)) return;
+    lists.close(pin);
+    setMessage(
+      `The index changed. Look up ${list.usage ?? list.definition} again.`,
+    );
   }
   // The reader's links tell of the changes in its own comparison while a list
   // is open. Ask about the others, and about one from history.
@@ -219,11 +217,11 @@ export function followCode(
       const list = pin.list();
       if (!list?.source || list.attachment === undefined) continue;
       const { path, side } = list.source;
-      request<Record<Side, string | null>>("navigation", {
+      request<Record<Side, string>>("navigation", {
         ...list.snapshot,
         path,
         side,
-        action: "attachments",
+        action: "attached",
       })
         .then((ids) => compare(list, ids[side]))
         .catch(() => {}); // Each use of a row checks again.
@@ -238,8 +236,11 @@ export function followCode(
       links.attachmentChanged = (side, id) => {
         for (const pin of lists.pins()) {
           const list = pin.list();
-          if (list?.source?.side === side && linksOf(list.snapshot) === links)
-            compare(list, id);
+          if (list?.source?.side !== side || linksOf(list.snapshot) !== links)
+            continue;
+          if (sameIndex(list.attachment, id))
+            list.attachment = settled(list.attachment, id);
+          else compare(list, id);
         }
         const current = peek();
         if (current?.side !== side || linksOf(current.snapshot) !== links)

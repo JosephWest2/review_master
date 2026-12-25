@@ -2328,7 +2328,6 @@ export function App() {
       "focus",
       () => {
         setIndexChange((n) => n + 1);
-        follow.check();
         // A stale index can become current again while the parser is answering.
         viewer()
           ?.rows.links.check()

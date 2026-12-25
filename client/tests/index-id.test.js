@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sameIndex, settled } from "../src/viewer/index-id.ts";
+import { sameAttached, sameIndex, settled } from "../src/viewer/index-id.ts";
 
 test("an index that is still being built counts as a change only for its attached part", () => {
   for (const [a, b, same] of [
@@ -20,6 +20,20 @@ test("an index that is still being built counts as a change only for its attache
   ]) {
     assert.equal(sameIndex(a, b), same, `${a} and ${b}`);
     assert.equal(sameIndex(b, a), same, `${b} and ${a}`);
+  }
+});
+
+test("files that the parser left out do not count as a change of what is attached", () => {
+  for (const [a, b, same] of [
+    [null, "without-0a", true],
+    ["without-0a", "", true],
+    ["x:without-0a", "x", true],
+    ["x:y:without-0a", "x", false],
+    ["without-0a", "x", false],
+    ["x", "", false],
+  ]) {
+    assert.equal(sameAttached(a, b), same, `${a} and ${b}`);
+    assert.equal(sameAttached(b, a), same, `${b} and ${a}`);
   }
 });
 
