@@ -164,7 +164,7 @@ fn position_units_typed_ranges_document_local_names_and_overrides() {
 fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
     // scip-python states no encoding. A name after "é" could be at UTF-8
     // byte 14 or UTF-16 unit 13; leave it to the parser, keep the rest.
-    let f = Fixture::new(&[("a.py", "x = 'é'; y = x\nz = x\ny\nA.b\n")]);
+    let f = Fixture::new(&[("a.py", "x = 'é'; y = x\nz = x\ny\nA.b; q.A\n")]);
     let d = doc(
         "a.py",
         vec![
@@ -201,11 +201,13 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
         // With __slots__ in a class, it takes an attribute for the class.
         record("scip-python python p 1 a/A#", false, &[3, 0, 1]),
         record("scip-python python p 1 a/A#", false, &[3, 2, 3]),
+        record("scip-python python p 1 a/A#", false, &[3, 7, 8]),
     ]);
     fs::remove_file(&db.path).unwrap();
     assert_eq!(
-        f.export(&[d], Some("scip-python")).unwrap()["occurrences"],
-        7
+        f.export(std::slice::from_ref(&d), Some("scip-python"))
+            .unwrap()["occurrences"],
+        8
     );
     let db = f.open();
     let file = db.file("a.py", None).unwrap();
@@ -218,6 +220,12 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
         file.lookup(3, 1, false, 0),
         Some((_, Answer::Jump { target, .. })) if target.span.columns == [10, 10]
     ));
+    // From another indexer that is a use under another name.
+    fs::remove_file(&db.path).unwrap();
+    f.attach(&[d]).unwrap();
+    let db = f.open();
+    let file = db.file("a.py", None).unwrap();
+    assert!(file.page(4, 1, true, 0).unwrap().3);
     // Read as UTF-8, the UTF-16 range of the second x is the first x.
     let f = Fixture::new(&[("b.py", "x = 1\néé x x\n")]);
     let d = doc(
@@ -269,12 +277,16 @@ x += 1;
 (
     wide
 )
+new old
 ";
     let f = Fixture::new(&[("a.rs", source)]);
     let names = ["add_assign", "blank", "wide", "module"];
     let keys = names.map(|name| format!("rust-analyzer cargo a 1 {name}()."));
     let [add_assign, blank, wide, module] = keys.each_ref().map(String::as_str);
     let mut sites = vec![
+        // A local has no name before its definition.
+        record("local 1", false, &[9, 0, 3]),
+        record("local 1", true, &[9, 4, 7]),
         record(add_assign, false, &[5, 2, 4]),
         // rust-analyzer puts the operator on the spaces around it too.
         record(add_assign, false, &[5, 1, 2]),
@@ -296,6 +308,8 @@ x += 1;
     let file = db.file("a.rs", None)?;
     let marked = [1, 2, 3, 4].map(|line| file.page(line, 4, true, 0).unwrap().3);
     assert_eq!(marked, [true, false, true, false]);
+    assert!(file.lookup(10, 1, false, 0).is_none());
+    assert!(file.page(10, 5, true, 0).unwrap().3);
     Ok(())
 }
 
@@ -698,7 +712,7 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
     // scip-python declares PEP 695 classes at the type parameter.
     let source = "class A[T]: pass\nA\nclass A: pass\nclass B: pass\nB\n";
     let mut files = vec![("a.py", source), ("c.py", "class A[T]: pass\nB\n")];
-    files.push(("ca.py", "class A[T]: pass\nclass A: pass\n"));
+    files.push(("ba.py", "class A[T]: pass\nclass A: pass\n"));
     files.push(("cb.py", "class C: pass\n"));
     let names: Vec<_> = (0..10).map(|n| format!("d{n}.py")).collect();
     files.extend(
@@ -742,7 +756,7 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
     ));
     // Nothing is left of this one once the name goes to the parser.
     let both = vec![record(a, true, &[0, 8, 9]), record(a, true, &[1, 6, 7])];
-    docs.push(doc("ca.py", both));
+    docs.push(doc("ba.py", both));
     let c = "scip-python python x 1 cb/C#";
     docs.push(doc("cb.py", vec![record(c, true, &[0, 6, 7])]));
     for name in &names {
@@ -780,7 +794,7 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
     )?;
     // No definition of the second file is in its place, so it does not count
     // as held, and a list of uses is not complete without the parser's.
-    let reasons = ["c.py", "ca.py"]
+    let reasons = ["c.py", "ba.py"]
         .map(|file| format!("{file}: line 1: SCIP definition differs from the snapshot"));
     assert_eq!(result["skipped_files"], json!(reasons));
     // The derive macro is where it should be, under another name.
