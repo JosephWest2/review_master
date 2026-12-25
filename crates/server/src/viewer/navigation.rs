@@ -182,7 +182,11 @@ impl Background {
                 known,
             );
             job.follows = true;
-            jobs.push_back((job.into(), Instant::now()));
+            // Behind all that do not follow the tree, but before older versions:
+            // the newest one is on screen for the longest time from now.
+            let place = jobs.iter().rposition(|(job, _)| !job.follows);
+            let place = place.map_or(0, |i| i + 1);
+            jobs.insert(place, (job.into(), Instant::now()));
         }
         drop(jobs);
         // A builder can hold the index of the old version for long, so not
@@ -1620,6 +1624,10 @@ mod tests {
             background.jobs.lock().unwrap().push_back(shown);
             work(&background.jobs, &mut at.cache, &Instant::now);
             assert!(!at.job.unbuilt());
+            // Another page waits for a commit.
+            let commit = Arc::new(at.job.with_payload(json!({"head":{"manifest":"c"}})));
+            let waits = (commit.clone(), Instant::now());
+            background.jobs.lock().unwrap().push_back(waits);
             for [from, to] in [[0, 1], [0, 2]].into_iter().chain(third) {
                 let owner = Arc::downgrade(&at.viewer);
                 let step = [&versions[from], &versions[to]];
@@ -1633,7 +1641,10 @@ mod tests {
                 .collect();
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].parsed.lock().unwrap().len(), files);
-            assert_eq!(jobs.len(), if third.is_some() { 1 } else { 2 });
+            // The commit comes first, and then the newest version.
+            assert!(Arc::ptr_eq(&jobs[0].0, &commit));
+            assert_eq!(jobs[1].0.revision.payload, versions[2]);
+            assert_eq!(jobs.len(), if third.is_some() { 2 } else { 3 });
         }
     }
 
