@@ -9,7 +9,7 @@ export function candidateContent(path: string, line: number, form: string) {
   const code = signatureCode(form, path.split(".").pop());
   const at = element("span", "candidatePath");
   // Cut at the start, so that the name of the file stays.
-  const cut = element("bdi", "cut");
+  const cut = element("span", "cut");
   const text = element("bdi", "", path);
   text.dir = "ltr";
   cut.append(text);

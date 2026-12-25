@@ -75,9 +75,9 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
   await page.mouse.move(0, 0);
   await press("v");
   await peeks("line 4");
-  await press("Escape");
-  await peek.waitFor({ state: "detached" });
+  await uses();
   await rows.nth(2).focus();
+  await page.mouse.move(0, 0);
   await rows.first().evaluate((row) => {
     row.closest(".results").scrollTop = 400;
   });

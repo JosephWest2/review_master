@@ -123,7 +123,7 @@
   color: var(--muted);
   font-size: 0.86rem;
 }
-.candidatePath bdi {
+.candidatePath .cut {
   direction: rtl;
   text-align: left;
 }
