@@ -2482,7 +2482,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     for (let i = 0; i < 2; i++) await page.keyboard.press("s");
     const loading = page.waitForRequest("**/owner/get_review");
     await page.route("**/owner/get_review", () => {});
-    await page.goBack();
+    await page.keyboard.press("Alt+ArrowLeft");
     await loading;
     await page.unroute("**/owner/get_review");
     await page.reload();
@@ -2503,13 +2503,14 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     for (const again of [true, false]) {
       await page.locator("footer").getByText("head line 300").waitFor();
       assert.equal(page.url(), last);
-      await page.locator('[aria-pressed="true"]').getByText("Unified", { exact: true }).waitFor();
+      await page.locator('[aria-pressed="true"]').getByText("Split", { exact: true }).waitFor();
       if (!again) break;
       // The entry has it too.
       await page.goBack();
       await marked("100–101");
       await page.goForward();
     }
+    await page.keyboard.press("s");
     // Changes only hides an item's range that nobody chose, and says so. The entry
     // that Forward returned to keeps that.
     await code.focus();
