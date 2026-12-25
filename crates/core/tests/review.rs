@@ -5051,6 +5051,7 @@ async fn permanent_pin_failure_is_reported_once_and_replayed_without_retry() {
         assert!(!saved.pin_pending);
         assert_eq!(saved.revision.warnings, [warning]);
         assert_eq!(kind.pin_calls.load(Ordering::SeqCst), 1);
+        db.shutdown().await;
     }
 }
 
