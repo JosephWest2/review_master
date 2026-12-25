@@ -164,7 +164,7 @@ fn position_units_typed_ranges_document_local_names_and_overrides() {
 fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
     // scip-python states no encoding. A name after "é" could be at UTF-8
     // byte 14 or UTF-16 unit 13; leave it to the parser, keep the rest.
-    let f = Fixture::new(&[("a.py", "x = 'é'; y = x\nz = x\n")]);
+    let f = Fixture::new(&[("a.py", "x = 'é'; y = x\nz = x\ny\n")]);
     let d = doc(
         "a.py",
         vec![
@@ -172,9 +172,14 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
             record("local 0", false, &[0, 13, 14]),
             record("local 0", false, &[0, 12, 13]),
             record("local 0", false, &[1, 4, 5]),
+            record("scip-python python p 1 a/y.", true, &[0, 9, 10]),
+            record("scip-python python p 1 a/y.", false, &[2, 0, 1]),
         ],
     );
-    assert_eq!(f.attach(&[d]).unwrap()["occurrences"], 2);
+    assert_eq!(
+        f.attach(std::slice::from_ref(&d)).unwrap()["occurrences"],
+        3
+    );
     let db = f.open();
     let file = db.file("a.py", None).unwrap();
     assert!(file.lookup(1, 14, false, 0).is_none());
@@ -182,6 +187,33 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
         panic!()
     };
     assert_eq!((target.span.line, target.span.columns), (1, [1, 1]));
+    // Both lists of uses lack a place, and say so.
+    for (line, column) in [(2, 5), (3, 1)] {
+        assert!(file.page(line, column, true, 0).unwrap().3);
+    }
+    // scip-python counts as JavaScript does. An alias is not a place in the
+    // list either, nor is "y as z" in an import.
+    let mut d = d;
+    d.occurrences.extend([
+        record("scip-python python p 1 a/y.", false, &[1, 0, 1]),
+        record("scip-python python p 1 a/z.", true, &[1, 0, 1]),
+        record("scip-python python p 1 a/z.", false, &[1, 0, 5]),
+    ]);
+    fs::remove_file(&db.path).unwrap();
+    assert_eq!(
+        f.export(&[d], Some("scip-python")).unwrap()["occurrences"],
+        6
+    );
+    let db = f.open();
+    let file = db.file("a.py", None).unwrap();
+    assert!(!file.page(2, 5, true, 0).unwrap().3);
+    for line in [2, 3] {
+        assert!(file.page(line, 1, true, 0).unwrap().3);
+    }
+    assert!(matches!(
+        file.lookup(3, 1, false, 0),
+        Some((_, Answer::Jump { target, .. })) if target.span.columns == [10, 10]
+    ));
     // Read as UTF-8, the UTF-16 range of the second x is the first x.
     let f = Fixture::new(&[("b.py", "x = 1\néé x x\n")]);
     let d = doc(
@@ -222,49 +254,136 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
 }
 
 #[test]
-fn a_definition_is_no_jump_when_a_library_has_one_too() -> Result<()> {
-    // scip-clang lists a name as external only if it is defined outside.
+fn a_list_of_uses_says_when_it_lacks_one_that_is_not_written_as_a_name() -> Result<()> {
     let source = "\
-namespace std { template <> struct hash<A> {}; }
-namespace own { struct a {}; struct b {}; }
-std::hash<int> h; own::a x;
+fn add_assign() {}
+fn blank() {}
+fn wide() {}
+fn module() {}
+add_assign() blank() wide() module()
+x += 1;
+(
+    wide
+)
 ";
-    let f = Fixture::new(&[("a.cc", source)]);
-    let [std, hash, own, a, b] =
-        ["std/", "std/hash#", "own/", "own/a#", "own/b#"].map(|name| format!("cxx . . $ {name}"));
-    let sites = vec![
-        record(&std, true, &[0, 10, 13]),
-        record(&hash, true, &[0, 35, 39]),
-        record(&own, true, &[1, 10, 13]),
-        record(&a, true, &[1, 23, 24]),
-        record(&b, true, &[1, 36, 37]),
-        record(&std, false, &[2, 0, 3]),
-        record(&hash, false, &[2, 5, 9]),
-        record(&own, false, &[2, 18, 21]),
-        record(&a, false, &[2, 23, 24]),
+    let f = Fixture::new(&[("a.rs", source)]);
+    let names = ["add_assign", "blank", "wide", "module"];
+    let keys = names.map(|name| format!("rust-analyzer cargo a 1 {name}()."));
+    let [add_assign, blank, wide, module] = keys.each_ref().map(String::as_str);
+    let mut sites = vec![
+        record(add_assign, false, &[5, 2, 4]),
+        // rust-analyzer puts the operator on the spaces around it too.
+        record(add_assign, false, &[5, 1, 2]),
+        record(blank, false, &[5, 4, 5]),
+        record(blank, false, &[7, 8, 8, 0]),
+        record(wide, false, &[6, 0, 8, 1]),
+        // The definition of a module is its whole file.
+        record(module, true, &[0, 0, 8, 1]),
     ];
-    // A generated header outside the repository has names in own too.
-    let outside = ["std/string#", "std/vector#", "own/made#"].map(|n| format!("cxx . . $ {n}"));
-    let external = [&std, &hash, &own].into_iter().chain(&outside);
-    let external: Vec<_> = external.map(String::as_str).collect();
-    let index = f.write_index(&[doc("a.cc", sites)], Some("scip-clang"), &external)?;
-    f.change(&index)?;
-    let db = f.open();
-    let file = db.file("a.cc", None)?;
-    let answer = |line, column| file.lookup(line, column, false, 0).unwrap().1;
-    for column in [6, 19] {
-        assert!(matches!(
-            answer(3, column),
-            Answer::Matches { targets, truncated: true, .. } if targets.len() == 1
-        ));
+    let uses = source.lines().nth(4).unwrap();
+    for (line, (name, key)) in names.iter().zip(&keys).enumerate() {
+        let ends = |start: usize| [start, start + name.len()].map(|n| n as i32);
+        let ([a, b], [c, d]) = (ends(3), ends(uses.find(name).unwrap()));
+        sites.push(record(key, true, &[line as i32, a, b]));
+        sites.push(record(key, false, &[4, c, d]));
     }
-    assert!(matches!(
-        answer(3, 1),
-        Answer::External { origin: "std", .. }
-    ));
-    assert!(matches!(answer(3, 24), Answer::Jump { .. }));
-    // A definition leads to itself.
-    assert!(matches!(answer(1, 36), Answer::Jump { .. }));
+    f.attach(&[doc("a.rs", sites)])?;
+    let db = f.open();
+    let file = db.file("a.rs", None)?;
+    let marked = [1, 2, 3, 4].map(|line| file.page(line, 4, true, 0).unwrap().3);
+    assert_eq!(marked, [true, false, true, false]);
+    Ok(())
+}
+
+#[test]
+fn a_definition_is_no_jump_when_a_library_has_one_too() -> Result<()> {
+    let here = "\
+namespace std { template <> struct hash<A> {}; template <> struct tuple_size<A> {}; using size_t = int; }
+namespace lib { template <> struct box<A> { int item; }; void go<A>(); }
+namespace own { struct shared {}; struct single {}; }
+namespace mine { template <> struct part<A> {}; }
+typedef unsigned char Byte;
+";
+    let uses = "std hash tuple_size size_t lib box item go own shared single mine part Byte\n";
+    let keys = [
+        "std/",
+        "std/hash#",
+        "std/tuple_size#",
+        "std/size_t#",
+        "lib/",
+        "lib/box#",
+        "lib/box#item.",
+        "lib/go(1).",
+        "own/",
+        "own/shared#",
+        "own/single#",
+        "mine/",
+        "mine/part#",
+        "Byte#",
+    ];
+    let keys = keys.map(|name| format!("cxx . . $ {name}"));
+    let site = |text: &str, (key, name): (&String, &str), def| {
+        let line = text.lines().position(|l| l.contains(name)).unwrap();
+        let start = text.lines().nth(line).unwrap().find(name).unwrap();
+        let ends = [line, start, start + name.len()].map(|n| n as i32);
+        record(key, def, &ends)
+    };
+    let sites = |text, def| {
+        let names = keys.iter().zip(uses.split_whitespace());
+        names.map(|name| site(text, name, def)).collect()
+    };
+    let docs = [
+        doc("a.h", sites(here, true)),
+        doc("b.cc", sites(uses, false)),
+    ];
+    // The index does not say which definition a use means. In libarchive some
+    // files use the Byte of zlib, and others the one defined there. In C too.
+    // scip-clang leaves out std::tuple_size, which the library declares first.
+    // A header outside the repository has more names in own.
+    let more = ["one", "two", "three", "four"].map(|n| format!("cxx . . $ own/{n}#"));
+    let left_out =
+        |key: &&str| !key.contains("tuple") && !key.contains("single") && !key.contains("mine");
+    let external = keys.iter().chain(&more).map(String::as_str);
+    let external: Vec<_> = external.filter(left_out).collect();
+    let mut f = Fixture::new(&[("a.h", here), ("b.cc", uses)]);
+    let mut found = |tool, limit| -> Result<Vec<&str>> {
+        f.reader = f.reader.clone().with_budgets(rvw_git::Budgets {
+            diff_bytes: limit,
+            ..Default::default()
+        });
+        f.change(&f.write_index(&docs, Some(tool), &external)?)?;
+        let db = f.open();
+        let file = db.file("b.cc", None)?;
+        let kinds = file.links().map(|link| match link.answer {
+            Answer::External { .. } => "outside",
+            Answer::Jump { .. } => "jump",
+            Answer::Matches {
+                targets,
+                truncated: true,
+                ..
+            } if targets.len() == 1 && targets[0].signature.is_some() => "list",
+            answer => panic!("{answer:?}"),
+        });
+        let kinds = kinds.collect();
+        // A definition leads to itself.
+        let own = db.file("a.h", None)?;
+        assert!(
+            own.links()
+                .skip(1)
+                .all(|l| matches!(l.answer, Answer::Jump { .. }))
+        );
+        Ok(kinds)
+    };
+    let mut kinds = [
+        "outside", "list", "list", "list", "list", "list", "list", "list", "list", "list", "jump",
+        "jump", "jump", "list",
+    ];
+    assert_eq!(found("scip-clang", 1 << 20)?, kinds);
+    // In a file too large to read, a specialization cannot be told apart.
+    kinds[10] = "list";
+    assert_eq!(found("scip-clang", uses.len())?, kinds);
+    // Nothing is known about the external names of other indexers.
+    assert_eq!(found("other", 1 << 20)?, ["jump"; 14]);
     Ok(())
 }
 
@@ -556,7 +675,15 @@ void c() { int SELF = 1; SELF; }
 fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result<()> {
     // scip-python declares PEP 695 classes at the type parameter.
     let source = "class A[T]: pass\nA\nclass A: pass\nclass B: pass\nB\n";
-    let f = Fixture::new(&[("a.py", source), ("c.py", "class A[T]: pass\nB\n")]);
+    let mut files = vec![("a.py", source), ("c.py", "class A[T]: pass\nB\n")];
+    let names: Vec<_> = (0..10).map(|n| format!("d{n}.py")).collect();
+    files.extend(
+        names
+            .iter()
+            .map(|name| (name.as_str(), "class A[T]: pass\n")),
+    );
+    files.push(("macro.rs", "fn derive(input: T) {}\n"));
+    let f = Fixture::new(&files);
     let (a, b) = ("scip-python python x 1 a/A#", "scip-python python x 1 a/B#");
     let mut d = doc(
         "a.py",
@@ -579,9 +706,36 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
     let error = f.attach(std::slice::from_ref(&d)).unwrap_err().to_string();
     assert!(error.contains("SCIP definition differs"), "{error}");
 
-    let other = vec![record(a, true, &[0, 8, 9]), record(b, false, &[1, 0, 1])];
-    let other = doc("c.py", other);
-    let index = f.write_index(&[d, other], Some("scip-python"), &[])?;
+    let mut docs = vec![d];
+    // A local has no name that could be checked.
+    docs.push(doc(
+        "c.py",
+        vec![
+            record(a, true, &[0, 8, 9]),
+            record("local 0", true, &[0, 6, 7]),
+            record(b, false, &[1, 0, 1]),
+        ],
+    ));
+    for name in &names {
+        let own = format!("scip-python python x 1 {name}/A#");
+        docs.push(doc(
+            name,
+            vec![record(a, true, &[0, 8, 9]), record(&own, true, &[0, 6, 7])],
+        ));
+    }
+    let make = "rust-analyzer cargo m 1 proc-macro/Make:";
+    let input = "rust-analyzer cargo m 1 input.";
+    let sites = vec![
+        record(make, true, &[0, 3, 9]),
+        record(input, true, &[0, 10, 15]),
+    ];
+    docs.push(doc("macro.rs", sites));
+    docs[12].symbols.push(wire::Symbol {
+        symbol: make.into(),
+        display_name: "Make".into(),
+        ..Default::default()
+    });
+    let index = f.write_index(&docs, Some("scip-python"), &[])?;
     let root = f.dir.path().join("source");
     let scope = root.to_str().unwrap();
     let inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), "python")?;
@@ -599,9 +753,15 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
     // as held, and a list of uses is not complete without the parser's.
     let reason = "c.py: line 1: SCIP definition differs from the snapshot";
     assert_eq!(result["skipped_files"], json!([reason]));
-    assert_eq!(result["misplaced"], json!(["a.py: line 1"]));
+    // The derive macro is where it should be, under another name.
+    let misplaced = result["misplaced"].as_array().unwrap();
+    assert_eq!(
+        (&misplaced[0], misplaced.len()),
+        (&json!("a.py: line 1"), 11)
+    );
+    assert_eq!(misplaced[10], "and 1 more");
     let db = Database::open(f.dir.path(), scope, &f.snapshot, None).unwrap();
-    assert_eq!((db.holds("."), db.covers("c.py")), (1, false));
+    assert_eq!((db.holds("."), db.covers("c.py")), (12, false));
     let file = db.file("a.py", None)?;
     // The other class A must not look like the only one.
     assert!(file.lookup(2, 1, false, 0).is_none());
@@ -927,7 +1087,7 @@ fn a_bare_local_reference_leaves_both_commands_to_the_parser() {
 #[test]
 fn repeated_dependency_links_do_not_query_each_parser_candidate() {
     let source = format!("fn run() {{}}\n{}", "run();\n".repeat(128));
-    let f = Fixture::new(&[("main.rs", &source)]);
+    let f = Fixture::new(&[("main.rs", &source), ("other.rs", "fn run() {}\n")]);
     let external = "rust-analyzer cargo dep 1 run().";
     let local = "rust-analyzer cargo app 1 run().";
     let mut main = doc(
@@ -947,7 +1107,8 @@ fn repeated_dependency_links_do_not_query_each_parser_candidate() {
         symbol: local.into(),
         ..Default::default()
     });
-    f.attach(&[main]).unwrap();
+    let other = record("rust-analyzer cargo app 1 other/run().", true, &[0, 3, 6]);
+    f.attach(&[main, doc("other.rs", vec![other])]).unwrap();
     let db = f.open();
     let file = db.file("main.rs", None).unwrap();
     let index = std::sync::RwLock::new(Index::default());
@@ -957,23 +1118,23 @@ fn repeated_dependency_links_do_not_query_each_parser_candidate() {
         })
         .unwrap();
     let index = index.read().unwrap();
-    let target = db.location((
-        0,
-        Span {
-            line: 1,
-            columns: [4, 6],
-        },
-    ));
+    let span = Span {
+        line: 1,
+        columns: [4, 6],
+    };
+    let target = db.location((0, span));
     assert_eq!(file.links().count(), 128);
     for link in file.links().chain(file.links()) {
         assert_eq!(
             file.can_define(link.span, &index, &target),
             link.span.line == 2
         );
+        // The same place in another file has a definition of its own.
+        assert!(!file.can_define(link.span, &index, &db.location((1, span))));
     }
     let reader = db.reader.lock().unwrap();
     let query = reader.conn.prepare_cached(CHECK_TARGET).unwrap();
-    assert_eq!(query.get_status(rusqlite::StatementStatus::Run), 1);
+    assert_eq!(query.get_status(rusqlite::StatementStatus::Run), 2);
     assert_eq!(query.get_status(rusqlite::StatementStatus::RePrepare), 0);
 }
 
@@ -3969,8 +4130,10 @@ fn skipped_scip_source_legacy_files_preserve_precise_signatures() -> Result<()> 
     });
     f.attach(&[d])?;
     let p = f.open().path;
-    Connection::open(p)?
-        .execute_batch("ALTER TABLE files DROP COLUMN skipped; DROP INDEX missing;")?;
+    Connection::open(p)?.execute_batch(
+        "ALTER TABLE files DROP COLUMN skipped; DROP INDEX missing;
+        ALTER TABLE symbols DROP COLUMN elsewhere;",
+    )?;
     let db = f.open();
     assert!(db.covers("a.ts"));
     let file = db.file("a.ts", None)?;
