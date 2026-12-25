@@ -100,6 +100,8 @@ pub(super) struct Subject {
     called: AtomicBool,
     // By path, what a stopped build or the version before this one parsed.
     parsed: Mutex<HashMap<String, Arc<Symbols>>>,
+    // A page came here from another version of the working tree.
+    follows: bool,
     known: Arc<Mutex<Known>>,
 }
 type Queue = VecDeque<(Arc<Subject>, Instant)>;
@@ -137,11 +139,11 @@ impl Background {
     }
 
     /// The page that shows `old` found `new` in the working tree and goes on to
-    /// it. The new one takes over the files that are parsed, and the last turn:
+    /// it. The new version gets the files that are parsed, and the last turn:
     /// what a person opened needs one build and is then at rest, and a tree that
     /// changes again and again would always be in front of it. That holds for
-    /// the page in use too, until the person asks for a name there or comes back
-    /// to it.
+    /// the page in use too. A question about a name there, or a focus, puts the
+    /// version on screen first, but the next version is last again.
     pub(super) fn follow(
         &self,
         scope: &str,
@@ -159,26 +161,34 @@ impl Background {
         let mut jobs = self.jobs.lock().unwrap();
         let left = jobs.iter().position(|(job, _)| same(&old, job));
         let left = left.and_then(|i| jobs.remove(i)).map(|(job, _)| job);
-        drop(jobs);
-        let revision = Revision {
-            payload: new.clone(),
-            ..Default::default()
-        };
-        let known = self.known.clone();
-        let mut next = Subject::new(
-            viewer,
-            scope.into(),
-            directory,
-            reader.clone(),
-            revision,
-            known,
-        );
-        if let Some(left) = left {
-            next.take_over(&left);
-        }
-        let mut jobs = self.jobs.lock().unwrap();
+        // Another window can have gone on from the same version before.
+        let left = left.or_else(|| {
+            let mut others = jobs.iter().map(|(job, _)| job);
+            let other = others.find(|job| job.follows && job.scope == scope && !same(&new, job));
+            other.cloned()
+        });
         if !jobs.iter().any(|(job, _)| same(&new, job)) {
-            jobs.push_back((next.into(), Instant::now()));
+            let revision = Revision {
+                payload: new,
+                ..Default::default()
+            };
+            let known = self.known.clone();
+            let mut job = Subject::new(
+                viewer,
+                scope.into(),
+                directory,
+                reader.clone(),
+                revision,
+                known,
+            );
+            job.follows = true;
+            jobs.push_back((job.into(), Instant::now()));
+        }
+        drop(jobs);
+        // A builder can hold the index of the old version for long, so not
+        // while the queue is locked.
+        if let Some(left) = left {
+            left.hand_on(&self.jobs);
         }
     }
 
@@ -422,6 +432,7 @@ impl Subject {
             need_base: false.into(),
             called: Default::default(),
             parsed: Default::default(),
+            follows: false,
             known,
         }
     }
@@ -434,6 +445,7 @@ impl Subject {
         };
         Self {
             need_base: self.need_base.load(Ordering::Acquire).into(),
+            follows: self.follows,
             ..Self::new(
                 self.viewer.clone(),
                 self.scope.clone(),
@@ -474,22 +486,43 @@ impl Subject {
         self.head.done.load(Ordering::Acquire) || !self.parsed.lock().unwrap().is_empty()
     }
 
-    fn take_over(&mut self, old: &Self) {
-        *self.need_base.get_mut() = old.need_base.load(Ordering::Acquire);
-        *self.parsed.get_mut().unwrap() = old.all_parsed();
-    }
-
     fn all_parsed(&self) -> HashMap<String, Arc<Symbols>> {
         let mut all = self.parsed.lock().unwrap().clone();
         for side in [&self.base, &self.head] {
             let index = side.index.read().unwrap();
-            all.extend(
-                index
-                    .parsed()
-                    .map(|(p, symbols)| (p.into(), symbols.clone())),
-            );
+            all.extend(index.parsed().map(|(path, s)| (path.into(), s.clone())));
         }
         all
+    }
+
+    /// Keeps the files of an unfinished index for the next build.
+    fn keep_parsed(&self) {
+        let all = self.all_parsed();
+        self.parsed.lock().unwrap().extend(all);
+    }
+
+    /// Gives all parsed files to the versions of the same tree that still have
+    /// to be built. Never locks the queue and the files at the same time.
+    fn hand_on(&self, queue: &Mutex<Queue>) {
+        let jobs: Vec<_> = {
+            let jobs = queue.lock().unwrap();
+            let jobs = jobs.iter().map(|(job, _)| job);
+            jobs.filter(|job| job.follows && job.scope == self.scope)
+                .filter(|job| !std::ptr::eq(&***job, self))
+                .cloned()
+                .collect()
+        };
+        if jobs.is_empty() {
+            return;
+        }
+        let all = self.all_parsed();
+        for job in jobs {
+            let mut parsed = job.parsed.lock().unwrap();
+            // A finished build clears them after it says that it is done.
+            if job.unbuilt() {
+                parsed.extend(all.iter().map(|(path, s)| (path.clone(), s.clone())));
+            }
+        }
     }
 
     /// Builds the first index of one side. It stops for a comparison that a
@@ -548,8 +581,16 @@ impl Subject {
                 self.parsed.lock().unwrap().clear();
             }
         } else {
-            let all = self.all_parsed();
-            *self.parsed.lock().unwrap() = all;
+            self.keep_parsed();
+            // The last files were read after the page had gone on.
+            let left = !queue
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(job, _)| Arc::ptr_eq(job, self));
+            if left {
+                self.hand_on(queue);
+            }
         }
         let mut jobs = queue.lock().unwrap();
         let entry = jobs.iter_mut().find(|(job, _)| Arc::ptr_eq(job, self));
@@ -1560,6 +1601,42 @@ mod tests {
         }
     }
 
+    // Two windows show a tree that changes, and look at it at different times.
+    #[test]
+    fn two_windows_on_a_changing_tree_share_the_parsed_files() {
+        for (third, files) in [(Some([1, 2]), 3), (None, 3)] {
+            let more = ("more.ts", &b"export const c = 1;\n"[..]);
+            let mut at = Reading::new(&[LIB, USE, more], Duration::from_secs(3600));
+            let background = Background::default();
+            let reader = at.job.reader.clone();
+            let versions: Vec<_> = (0..3)
+                .map(|i| {
+                    fs::write(at.dirs[0].path().join("change.txt"), i.to_string()).unwrap();
+                    sides(&json!({"head":reader.capture("WORKTREE").unwrap(),"base":null}))
+                })
+                .collect();
+            at.job = at.job.with_payload(versions[0].clone()).into();
+            let shown = (at.job.clone(), Instant::now());
+            background.jobs.lock().unwrap().push_back(shown);
+            work(&background.jobs, &mut at.cache, &Instant::now);
+            assert!(!at.job.unbuilt());
+            for [from, to] in [[0, 1], [0, 2]].into_iter().chain(third) {
+                let owner = Arc::downgrade(&at.viewer);
+                let step = [&versions[from], &versions[to]];
+                background.follow("test", &reader, step, at.dirs[1].path().into(), owner);
+            }
+            let jobs = background.jobs.lock().unwrap();
+            let entries: Vec<_> = jobs
+                .iter()
+                .map(|(job, _)| job)
+                .filter(|job| job.revision.payload == versions[2])
+                .collect();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].parsed.lock().unwrap().len(), files);
+            assert_eq!(jobs.len(), if third.is_some() { 1 } else { 2 });
+        }
+    }
+
     #[tokio::test]
     async fn a_refresh_moves_on_unless_the_page_stays() {
         let root = tempfile::tempdir().unwrap();
@@ -1699,7 +1776,7 @@ mod tests {
         let index = &at.job.head.index;
         let stopped = at.job.build(&mut at.cache, index, false, None, &|| false);
         assert_eq!(stopped.unwrap().skipped, 0);
-        *at.job.parsed.lock().unwrap() = at.job.all_parsed();
+        at.job.keep_parsed();
         assert!(at.job.has_index() && at.job.unbuilt());
         // No file can be parsed again.
         at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
@@ -1724,6 +1801,9 @@ mod tests {
             at.change("new");
             let new = at.queue.lock().unwrap().pop_front().unwrap();
             new.0.called.store(!goes_on, Ordering::Relaxed);
+            let mut next = new.0.with_payload(new.0.revision.payload.clone());
+            next.follows = goes_on;
+            let new = (if goes_on { next.into() } else { new.0 }, new.1);
             // Each file asks for the time, before it is parsed.
             let (queue, calls) = (&at.queue, std::sync::atomic::AtomicU32::new(0));
             let clock = || {
@@ -1739,6 +1819,9 @@ mod tests {
             // What is parsed is not parsed again.
             let parsed = old.parsed.lock().unwrap().len();
             assert!((1..files.len()).contains(&parsed), "{parsed} files");
+            // The version that the page went on to gets them, also late.
+            let given = new.0.parsed.lock().unwrap().len();
+            assert_eq!(given, if goes_on { parsed } else { 0 });
         }
     }
 
@@ -1748,7 +1831,7 @@ mod tests {
         let stopped = at.job.clone();
         let index = &stopped.head.index;
         let stats = stopped.build(&mut at.cache, index, false, None, &|| false);
-        *stopped.parsed.lock().unwrap() = stopped.all_parsed();
+        stopped.keep_parsed();
         assert!(stats.is_ok() && stopped.has_index());
         for text in ["second", "third"] {
             at.change(text);
