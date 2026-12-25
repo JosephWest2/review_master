@@ -122,9 +122,63 @@ async function liveTree(page, { dir, put, some, config }) {
     () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
   );
   await page.keyboard.type(" still used?");
-  assert.equal(await page.locator(".blurb textarea").inputValue(), "Is this still used?");
+  const field = page.locator(".blurb textarea");
+  assert.equal(await field.inputValue(), "Is this still used?");
+  // Reload closes the box. The draft is on the same code further down, also
+  // for a person who is there before the answer.
+  put("runs.js", [...some("more", 1, 2), ...kept]);
+  const answers = Promise.withResolvers();
+  await page.route("**/owner/place_drafts", async (route) => {
+    await answers.promise;
+    // One that was replaced is gone.
+    await route.continue().catch(() => {});
+  });
+  await reload("const keep12 = pick(12);16const keep12");
+  const titled = (text) => page.locator(".blurbTitle").filter({ hasText: text }).waitFor();
+  const write = async (line) => {
+    await row(line).locator("[data-side=head] .source").click(name);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("c");
+  };
+  await write("keep5");
+  await titled("runs.js · head line 9");
+  assert.equal(await field.inputValue(), "");
+  answers.resolve();
+  await page.waitForFunction(
+    () => document.querySelector(".blurb textarea")?.value === "Is this still used?",
+  );
+  await page.unroute("**/owner/place_drafts");
   await page.keyboard.press("Escape");
-  await reload("const keep12 = pick(12);14const keep12");
+  await code.locator(".marker.draft").waitFor();
+  await write("keep5");
+  await titled("runs.js · head line 9");
+  assert.equal(await field.inputValue(), "Is this still used?");
+  await field.fill("");
+  await page.keyboard.press("Escape");
+  // Without its code it is in Feedback, and not on the line with its number.
+  await write("more2");
+  await field.fill("Why two?");
+  await page.keyboard.press("Escape");
+  put("runs.js", ["changed(1);", "changed(2);", ...kept]);
+  await button.waitFor({ timeout: 12000 });
+  await button.click();
+  const lost = page.locator(".feedbackButton").filter({ hasText: "1 outdated draft" });
+  await lost.waitFor();
+  assert.equal(await code.locator(".marker.draft").count(), 0);
+  await lost.click();
+  await page.locator(".feedbackRows button").filter({ hasText: "Why two?" }).click();
+  await page.locator(".blurb .threadState").getByText("Outdated").waitFor();
+  assert.equal(await field.inputValue(), "Why two?");
+  await page.getByRole("button", { name: "Open original", exact: true }).click();
+  await row("more2").waitFor();
+  await titled("runs.js · head line 2");
+  // Discarded, it does not come back.
+  await field.fill("");
+  await page.keyboard.press("Escape");
+  await page.goBack();
+  await code.locator(".row").filter({ hasText: "changed(2);" }).waitFor();
+  await lost.waitFor({ state: "detached" });
+  put("runs.js", kept);
   config("unset", "viewer.refresh_ms");
   unlinkSync(join(dir, "other.js"));
 }

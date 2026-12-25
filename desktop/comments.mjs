@@ -1043,6 +1043,16 @@ export async function feedbackList(page, root, { agent }) {
       await press("Escape");
     }
     await button("Unified").click();
+    // Unsent text goes along to a newer revision, a reply as well.
+    await press("t");
+    await rows.nth(2).click();
+    await topic.filter({ hasText: "head line 4" }).waitFor();
+    await field.fill("Unsent reply");
+    await press("Escape");
+    await source("function delay").hover();
+    await press("c");
+    await field.fill("Unsent comment");
+    await press("Escape");
     writeFileSync(file, `// Retry policy\n${code}`);
     agent("revise", { review_id, head: "WORKTREE", notes: "Label the policy" });
     await page.locator(".top .link").filter({ hasText: "newer revision 2" }).click();
@@ -1059,6 +1069,16 @@ export async function feedbackList(page, root, { agent }) {
     await rows.nth(2).filter({ hasText: "Moved" }).click();
     await topic.filter({ hasText: "head line 5" }).waitFor();
     await source("Math.min").waitFor();
+    assert.equal(await field.inputValue(), "Unsent reply");
+    await field.fill("");
+    await press("Escape");
+    await source("function delay").hover();
+    await press("c");
+    assert.equal(await field.inputValue(), "Unsent comment");
+    await field.fill("");
+    await press("Escape");
+    await press("t");
+    await rows.nth(2).click();
     await button("Open original").click();
     await topic.filter({ hasText: "head line 4" }).waitFor();
     await press("Escape");
