@@ -1,8 +1,7 @@
 const { ipcRenderer, webFrame } = require("electron");
 
-// Runs only in the isolated world. No bridge is exported to the client. The window
-// asks again when another daemon has taken the place of the first.
-ipcRenderer.on("pair", async (_event, ticket) => {
+// Runs only in the isolated world. No bridge is exported to the client.
+ipcRenderer.once("pair", async (_event, ticket) => {
   let session;
   // Pass on what the daemon says is wrong, such as a locked database, but
   // never a text with a key in it.
@@ -43,17 +42,20 @@ ipcRenderer.on("pair", async (_event, ticket) => {
 });
 
 // A daemon that ends can take a part of the page along, and the next one can have
-// it under another name. The window holds the new load until that daemon is there.
+// it under another name. The window loads the page again.
 document.addEventListener(
   "error",
   ({ target }) => {
     if (document.readyState !== "complete" && /^(script|link)$/.test(target.localName))
-      location.reload();
+      ipcRenderer.send("cut");
   },
   true,
 );
 
 ipcRenderer.on("updated", () => document.dispatchEvent(new Event("rvw-updated")));
+ipcRenderer.on("stopped", (_event, detail) =>
+  document.dispatchEvent(new CustomEvent("rvw-stopped", { detail })),
+);
 
 // The page asks for zoom from its own shortcuts and commands.
 for (const way of ["in", "out", "reset"]) {

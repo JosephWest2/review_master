@@ -2351,6 +2351,14 @@ export function App() {
     document.addEventListener("rvw-updated", updated, {
       signal: controller.signal,
     });
+    document.addEventListener(
+      "rvw-stopped",
+      (e) => {
+        const text = (e as CustomEvent<string>).detail;
+        setMessages((messages) => [...messages, { text, unreached: true }]);
+      },
+      { signal: controller.signal },
+    );
     window.addEventListener(
       "focus",
       () => {

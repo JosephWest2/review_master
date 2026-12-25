@@ -93,19 +93,23 @@ async function greet(data) {
 }
 
 // The daemon that takes the place of one that ended. `rvw` leaves a mark when it
-// starts another build. Without it the daemon was stopped, and there is none.
-async function successor(data) {
+// starts another build. Without it the daemon was stopped, and there is none. If the
+// other build does not start, the next `rvw` command can still bring a daemon.
+async function successor(data, missing) {
   const mark = join(data, "replacing");
+  const late = Date.now() + 15_000;
   let coming = false;
-  for (const end = Date.now() + 15_000; Date.now() < end; await sleep(20)) {
+  for (let told = false; ; await sleep(told ? 200 : 20)) {
     // The mark goes once the new socket is there, so look at it first.
     const marked = existsSync(mark);
     coming ||= marked;
     const daemon = await greet(data);
     if (daemon || !coming) return daemon;
-    if (!marked) break;
+    if (!told && (!marked || Date.now() > late)) {
+      told = true;
+      missing();
+    }
   }
-  throw stopped();
 }
 
 // Without a daemon nothing leaves the page: anyone could take its port meanwhile
@@ -182,12 +186,11 @@ function open(contents, { href }) {
         arrived = true;
       },
       "did-finish-load": () => arrived && settle(),
-      "did-fail-load": (_event, code, description, url, isMainFrame) => {
-        if (!isMainFrame || url !== href) return;
-        // Something else that the person opened took its place.
-        const aborted = code === -3;
-        settle(aborted ? undefined : Error(description));
+      // Something else that the person opened took its place.
+      "did-fail-load": (_event, code, _description, url, isMainFrame) => {
+        if (isMainFrame && url === href && code === -3) settle();
       },
+      "gave-up": () => settle(Error("The page did not load")),
     };
     function settle(error) {
       for (const [event, listener] of Object.entries(listeners)) contents.off(event, listener);
@@ -397,27 +400,27 @@ async function run() {
   let started = false;
   let connected = false;
   let ready = Promise.withResolvers();
-  ready.resolve();
+  let tries = 0;
   function follow({ closed }) {
     connected = true;
+    tries = 0;
+    ready.resolve();
     closed.then(() => {
       connected = false;
       ready = Promise.withResolvers();
       if (!started) fail(stopped());
     });
   }
-  const limited = () =>
-    setTimeout(async () => {
-      const answers = await pageAnswers();
-      if (started) return;
-      if (!answers) return fail(pageDied());
-      fail(
-        new Reason(
-          `rvw serve is running but did not answer in time. See ${log} and try again. If that does not help, end that process.`,
-        ),
-      );
-    }, 30_000);
-  let limit = limited();
+  const limit = setTimeout(async () => {
+    const answers = await pageAnswers();
+    if (started) return;
+    if (!answers) return fail(pageDied());
+    fail(
+      new Reason(
+        `rvw serve is running but did not answer in time. See ${log} and try again. If that does not help, end that process.`,
+      ),
+    );
+  }, 30_000);
   const first = await greet(data);
   if (!first) throw stopped();
   follow(first);
@@ -453,6 +456,22 @@ async function run() {
     () => connected,
     () => ready.promise,
   );
+  // The daemon can end when it was already asked for the page or a part of it, a
+  // moment before that shows here. The page loads again, and waits for the next one.
+  let again;
+  const retry = () => {
+    clearTimeout(again);
+    if (tries === 5) return window.webContents.emit("gave-up");
+    tries++;
+    again = setTimeout(() => {
+      if (window.isDestroyed() || window.webContents.isWaitingForResponse()) return;
+      window.webContents.reload();
+    }, 100);
+  };
+  window.webContents.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
+    if (isMainFrame && code !== -3) retry();
+  });
+  ipcMain.on("cut", retry);
   zoomShortcuts(window.webContents);
   // Fill the window with the page's own colour while it is being resized.
   window.webContents.on("did-change-theme-color", (_event, color) => {
@@ -489,21 +508,17 @@ async function run() {
       next.socket.write("+");
     }
     await next.closed;
-    started = false;
-    limit = limited();
-    next = await successor(data);
+    next = await successor(data, () => {
+      const text = `The update did not start. See ${log}. This window goes on once you run rvw or open Review Master again.`;
+      if (!window.isDestroyed()) window.webContents.send("stopped", text);
+    });
     if (!next) break;
     if (next.origin !== origin)
       throw new Reason("Review Master was updated and has another address now. Open it again.");
-    // The page is still there. It goes on by itself once it is let through and
-    // the new daemon takes its session.
+    // The page has its session, and goes on by itself once it is let through.
     follow(next);
-    await pair(window.webContents, next.ticket);
     updated = next.build !== first.build;
     tell();
-    ready.resolve();
-    started = true;
-    clearTimeout(limit);
   }
   leaving = true;
   app.quit();

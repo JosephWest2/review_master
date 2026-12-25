@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 import type { ShowAction, ViewerSession } from "./agents";
-import { OwnerError, request } from "./api";
+import { OwnerError, request, unpaired } from "./api";
 
 export interface Notice {
   id: number;
@@ -93,7 +93,7 @@ export async function stream(
         (error instanceof OwnerError && error.status === 401) ||
         !localStorage.getItem("rvw.browser")
       ) {
-        connection("Run rvw open --browser to pair this browser.");
+        connection(unpaired);
         return;
       }
       connection("Connection lost. Reconnecting…");

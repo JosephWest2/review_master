@@ -3,6 +3,11 @@ import { owner } from "../public/session.js";
 import type { Thread } from "./comments/model";
 import type { MarkdownEvent } from "./Markdown";
 
+/** What to do when the daemon does not know this page. */
+export const unpaired = navigator.userAgent.includes("Electron")
+  ? "rvw serve did not accept this window. Close it and open it again."
+  : "Run rvw open --browser to pair this browser.";
+
 export class OwnerError extends Error {
   constructor(
     message: string,
@@ -37,7 +42,7 @@ export async function response(
     const body = await response.json().catch(() => null);
     throw new OwnerError(
       response.status === 401
-        ? "Run rvw open --browser to pair this browser."
+        ? unpaired
         : (body?.error?.message ??
             `Cannot complete ${action} (${response.status})`),
       response.status,
