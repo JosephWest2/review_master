@@ -9,7 +9,7 @@ import {
   untrack,
 } from "solid-js";
 import { type Comparison, request, type Side, type View } from "../api";
-import { type Command, control } from "../commands";
+import { type Command, control, desktop } from "../commands";
 import { listening } from "../events";
 import type { Workspace } from "../explore";
 import type { Peeked } from "../Follow";
@@ -67,14 +67,23 @@ function key(d: Draft) {
   ]);
 }
 type Drafts = Record<string, Draft & { body: string }>;
+// The desktop app has one window, whose drafts outlast it. A tab has its own.
+const storage = desktop ? localStorage : sessionStorage;
 // Replies had a key for each snapshot, so a discussion can have several.
 function stored(): Drafts {
   const all: Drafts = {};
-  const old: Drafts = JSON.parse(sessionStorage.getItem("rvw.drafts") ?? "{}");
+  const read = (from: Storage): Drafts =>
+    JSON.parse(from.getItem("rvw.drafts") ?? "{}");
+  // The page of an earlier build kept those of the window like those of a tab.
+  const old = { ...read(sessionStorage), ...read(storage) };
   for (const d of Object.values(old)) {
     const other = all[key(d)];
     const body = [other?.body, d.body].filter(Boolean).join("\n\n");
     all[key(d)] = { ...d, body };
+  }
+  if (desktop && sessionStorage.getItem("rvw.drafts")) {
+    storage.setItem("rvw.drafts", JSON.stringify(all));
+    sessionStorage.removeItem("rvw.drafts");
   }
   return all;
 }
@@ -167,7 +176,7 @@ export function feedback(
     else delete next[key(d)];
     saved = next;
     try {
-      sessionStorage.setItem("rvw.drafts", JSON.stringify(next));
+      storage.setItem("rvw.drafts", JSON.stringify(next));
     } catch {
       fail("Drafts will only last until reload.");
     }

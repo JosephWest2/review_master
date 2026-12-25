@@ -42,6 +42,19 @@ ipcRenderer.on("pair", async (_event, ticket) => {
   }
 });
 
+// A daemon that ends can take a part of the page along, and the next one can have
+// it under another name. The window holds the new load until that daemon is there.
+document.addEventListener(
+  "error",
+  ({ target }) => {
+    if (document.readyState !== "complete" && /^(script|link)$/.test(target.localName))
+      location.reload();
+  },
+  true,
+);
+
+ipcRenderer.on("updated", () => document.dispatchEvent(new Event("rvw-updated")));
+
 // The page asks for zoom from its own shortcuts and commands.
 for (const way of ["in", "out", "reset"]) {
   document.addEventListener(`rvw-zoom_${way}`, () => ipcRenderer.send("zoom", way));

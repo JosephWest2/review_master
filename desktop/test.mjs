@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createServer as createPages } from "node:http";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -379,7 +379,17 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     }
   };
 
-  phase("app updated while open");
+  // What a build that takes the place of the daemon does first.
+  const mark = join(data, "replacing");
+  const socket = join(data, "daemon.sock");
+  const ends = async () => {
+    writeFileSync(mark, "");
+    const daemon = connect(socket).resume();
+    daemon.write("stop\n");
+    await once(daemon, "close");
+  };
+
+  phase("port taken during an update");
   const { app, page, closed } = await opened();
   assert.match(cli(folder), /window/);
   await page.locator(".source").filter({ hasText: "Plain directory" }).first().waitFor();
@@ -397,16 +407,8 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     });
     assert.equal(await page.evaluate(() => window.before), true);
   };
-  start(newer, port);
-  await goesOn("during ");
-  assert.equal(await comment.inputValue(), "Written during ");
-
-  phase("port taken during an update");
   // Whoever takes the port before the next daemon is there gets nothing.
-  const mark = join(data, "replacing");
-  assert.ok(!existsSync(mark));
-  writeFileSync(mark, "");
-  cli("stop");
+  await ends();
   const asked = [];
   const stranger = createPages((request, response) => {
     // The browser of the other checks is open too.
@@ -423,17 +425,35 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     assert.deepEqual(asked, []);
   }
   start(rvw, port);
+  assert.ok(!existsSync(mark));
+  await goesOn("during ");
+  // The same build came back.
+  const notice = page.locator(".messages .bar").filter({ hasText: "was updated. Close this" });
+  assert.equal(await notice.count(), 0);
+
+  phase("app updated while open");
+  start(newer, port);
   await goesOn("two updates");
-  assert.equal(await comment.inputValue(), "Written during two updates");
-  assert.match(cli(join(folder, "example.txt")), /window/);
+  const draft = "Written during two updates";
+  assert.equal(await comment.inputValue(), draft);
+  await notice.waitFor();
+  // The page of an earlier build kept its drafts here.
+  await page.evaluate(() => {
+    sessionStorage.setItem("rvw.drafts", localStorage.getItem("rvw.drafts"));
+    localStorage.removeItem("rvw.drafts");
+  });
+  const file = join(folder, "example.txt");
+  assert.match(execFileSync(newer, [file], { env, encoding: "utf8" }), /window/);
 
   phase("link opened during an update");
   // A page that a link or a command asks for meanwhile waits for the next daemon. The
   // hardest moment is the one at which the window learns of the end: the load begins
   // before it, and its request comes after it.
-  for (const [path, way, binary] of [
-    ["/r/rv_1", "link", newer],
-    ["/r/rv_2", "command", rvw],
+  // The first page also loses its script, as when the daemon ends during a load.
+  await page.route("**/assets/index-*.js", (route) => route.abort(), { times: 1 });
+  for (const [path, way] of [
+    ["/r/rv_1", "link"],
+    ["/r/rv_2", "command"],
   ]) {
     const sockets = await app.evaluate(
       ({ app }, { path, link }) => {
@@ -450,26 +470,29 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
       { path, link: way === "link" && origin + path },
     );
     assert.equal(sockets, 1, "not only the socket to the daemon is open");
-    writeFileSync(mark, "");
-    cli("stop");
-    start(binary, port);
+    await ends();
+    start(newer, port);
     await page.waitForURL(origin + path);
+    await page.locator("#root > *").first().waitFor();
+    // A page that takes the place of the old one says so too, until it was dismissed.
+    if (way === "link") await notice.getByLabel("Dismiss").click();
+    else assert.equal(await notice.count(), 0);
   }
 
   phase("daemon stopped under an open window");
+  // Left by a build that ended before its daemon was there.
+  writeFileSync(mark, "");
   cli("stop");
   assert.doesNotMatch(await closed, /Could not open/);
 
   // Where the window cannot go on, it says why.
-  const socket = join(data, "daemon.sock");
-  const givesUp = () => {
-    const daemon = createServer((window) => {
-      window.destroy();
-      daemon.close();
-      rmSync(mark, { force: true });
-    }).listen(socket);
+  const failsToStart = () => {
+    const short = 'ulimit -n 64 && exec "$0" desktop';
+    const options = { env: { ...env, RVW_PORT: port }, stdio: "pipe" };
+    assert.throws(() => execFileSync("sh", ["-c", short, newer], options), /open files/);
   };
   const refuses = async () => {
+    await ends();
     const pages = createPages((_request, response) => {
       response.statusCode = 503;
       response.end('{"error":{"code":"internal","message":"The database is locked"}}');
@@ -490,21 +513,29 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     [
       "update that never comes",
       `rvw serve stopped. See ${join(data, "daemon.log")} and try again.`,
-      givesUp,
+      failsToStart,
     ],
     [
       "update at another address",
       "Review Master was updated and has another address now. Open it again.",
-      () => void start(rvw, "0"),
+      async () => {
+        await ends();
+        start(rvw, "0");
+      },
     ],
   ]) {
     phase(name);
-    const { closed } = await opened();
-    writeFileSync(mark, "");
-    cli("stop");
+    const { page, closed } = await opened();
+    // Each time, the last window took the draft along.
+    cli(folder);
+    await page.locator(".source").first().waitFor();
+    await page.keyboard.press("c");
+    assert.equal(await page.locator(".blurb textarea").inputValue(), draft);
+    const began = performance.now();
     const end = await next();
     try {
       const said = await closed;
+      assert.ok(performance.now() - began < 10_000, "the window waited for nothing");
       const wanted = `Could not open Review Master. ${reason}`;
       assert.ok(said.includes(wanted), `instead of "${wanted}" the app printed: ${said}`);
     } finally {

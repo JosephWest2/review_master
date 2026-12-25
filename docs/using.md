@@ -18,7 +18,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - `rvw open [review]` opens the queue or a review in the running window, otherwise in a paired
   browser (`--browser` always uses the browser). A review link in a paired browser opens in the
   window. Closing the window leaves the daemon running.
-  An update that replaces the daemon keeps the window open, with what you are writing in it.
+  An update that replaces the daemon keeps the window open, with what you are writing in it. A
+  notice says so: open the window again to use the new version. A browser tab needs only a reload.
 - If the browser does not open, open the printed pairing file by hand; a Snap or Flatpak browser
   may not be able to read it. Pair again after revoking a session or after a long idle spell.
   `rvw sessions` lists and revokes sessions.
@@ -320,15 +321,15 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - In a review or while exploring, `p` opens the same box with **Push** checked. A new comment with
   `c` starts unchecked. You can change the toggle in the box. In a review's custom comparison,
   the selected text must map back to the submission. If it doesn't, the question stays in the editor.
-- Press Esc to keep a draft and its toggle in this tab. Click its marker to resume. With no
+- Press Esc to keep a draft and its toggle. Click its marker to resume. With no
   selection, `c` resumes the only draft marked on that side of the line, including a reply or
   a comment on selected text. If several drafts share a marker, click it to cycle through them.
   A new selection targets that selection. `p` leaves replies and held comments alone. If the
   exact line or selection already has a comment draft, either key keeps its saved toggle.
 - A draft stays with the code it was written on. After **Reload**, in another comparison or in a
   newer revision it is on the same lines, also when they moved. If they are gone, **Feedback**
-  lists it as **Outdated**, where you can read, send or discard it. Closing the tab or the app
-  loses drafts.
+  lists it as **Outdated**, where you can read, send or discard it. Closing the
+  tab loses drafts. The app keeps them.
 - Posting or holding clears the draft. To discard it, turn off **Push**, erase the text and press Esc.
 - **Send now** (Ctrl or Cmd + Enter) publishes just the selection and any question immediately,
   even while you hold other comments. The discussion stays open for the reply. Ask a coding
