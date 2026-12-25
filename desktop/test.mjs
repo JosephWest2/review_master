@@ -473,47 +473,59 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
       globalThis.failures.push(description),
     );
   });
+  // Runs `act` with the socket of the window to its daemon.
+  const withSocket = async (app, act, argument) => {
+    const sockets = await app.evaluateHandle(() =>
+      process
+        ._getActiveHandles()
+        .filter((it) => it.constructor.name === "Socket" && it.readable && it.writable),
+    );
+    const count = await sockets.evaluate((open) => open.length);
+    assert.equal(count, 1, "not only the socket to the daemon is open");
+    await app.evaluate(act, { sockets, argument });
+  };
+  // Opens a link when the daemon has ended, and lets the window learn of the end only
+  // once the request has failed.
+  const refused = async (app, path, then = () => {}) => {
+    await withSocket(app, (_electron, { sockets: [socket] }) => {
+      socket._handle.readStop();
+      globalThis.learn = () => socket._handle.readStart();
+    });
+    await ends();
+    then();
+    const failure = await app.evaluate(({ app, BrowserWindow }, link) => {
+      const failed = new Promise((done) => {
+        BrowserWindow.getAllWindows()[0].webContents.once(
+          "did-fail-load",
+          (_event, _code, text) => {
+            globalThis.learn();
+            done(text);
+          },
+        );
+      });
+      app.emit("second-instance", {}, [], "", { link });
+      return failed;
+    }, origin + path);
+    assert.equal(failure, "ERR_CONNECTION_REFUSED");
+  };
   for (const [path, way] of [
     ["/r/rv_fff1", "link"],
     ["/r/rv_fff2", "command"],
     ["/r/rv_fff3", "refused link"],
   ]) {
-    const sockets = await app.evaluate(
-      ({ app }, { path, way, origin }) => {
-        const open = process
-          ._getActiveHandles()
-          .filter((it) => it.constructor.name === "Socket" && it.readable && it.writable);
-        const link = () => app.emit("second-instance", {}, [], "", { link: origin + path });
-        for (const socket of open) {
-          if (way === "link") socket.prependOnceListener("end", link);
-          else if (way === "command")
-            socket.prependOnceListener("end", () => socket.emit("data", Buffer.from(`${path}\n`)));
-          else {
-            // The window does not learn of the end until its request has failed.
-            socket._handle.readStop();
-            globalThis.refused = (contents) =>
-              new Promise((done) => {
-                contents.once("did-fail-load", (_event, _code, description) => {
-                  socket._handle.readStart();
-                  done(description);
-                });
-                link();
-              });
-          }
-        }
-        return open.length;
-      },
-      { path, way, origin },
-    );
-    assert.equal(sockets, 1, "not only the socket to the daemon is open");
-    await ends();
-    if (way === "refused link")
-      assert.equal(
-        await app.evaluate(({ BrowserWindow }) =>
-          globalThis.refused(BrowserWindow.getAllWindows()[0].webContents),
-        ),
-        "ERR_CONNECTION_REFUSED",
+    if (way === "refused link") await refused(app, path);
+    else {
+      await withSocket(
+        app,
+        ({ app }, { sockets: [socket], argument: { path, way, origin } }) =>
+          socket.prependOnceListener("end", () => {
+            if (way === "link") app.emit("second-instance", {}, [], "", { link: origin + path });
+            else socket.emit("data", Buffer.from(`${path}\n`));
+          }),
+        { path, way, origin },
       );
+      await ends();
+    }
     start(newer, port);
     // `waitForURL` would end at the refusal, which it can hear of only now.
     await page.waitForFunction((path) => location.pathname === path, path);
@@ -552,6 +564,26 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   start(rvw, port);
   await missing.waitFor({ state: "detached" });
   assert.equal(await waiting.locator(".blurb textarea").inputValue(), draft);
+  // It also says so where a page did not load. The mark goes once the window has seen it.
+  const fails = createServer((window) => {
+    window.destroy();
+    fails.close();
+    rmSync(mark, { force: true });
+  });
+  await refused(last, "/r/rv_fff4", () => fails.listen(socket));
+  // Asked through the app, because Playwright waits for the load that is held.
+  const text = () =>
+    last.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].webContents.mainFrame.executeJavaScript(
+        "document.body.innerText",
+      ),
+    );
+  const end = Date.now() + 5000;
+  while (!(await text()).startsWith("The update did not start"))
+    assert.ok(Date.now() < end, `the window shows "${await text()}"`);
+  start(rvw, port);
+  await waiting.waitForFunction(() => location.pathname === "/r/rv_fff4");
+  await waiting.locator("#root > *").first().waitFor();
 
   phase("page that never loads");
   await waiting.route("**/assets/index-*.js", (route) => route.abort());
@@ -571,9 +603,26 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   await waiting.unroute("**/assets/index-*.js");
   cli(folder);
   await waiting.locator(".source").first().waitFor();
+  // That load worked, so another one can lose its script. It loads again before the page
+  // that is opened next, however long the change to that one takes.
+  await waiting.addInitScript(() =>
+    addEventListener("beforeunload", () => {
+      for (const end = performance.now() + 200; performance.now() < end; );
+    }),
+  );
+  await waiting.route("**/assets/index-*.js", (route) => route.abort(), { times: 1 });
+  await last.evaluate(({ app }, origin) => {
+    for (const id of ["fff5", "fff6"])
+      app.emit("second-instance", {}, [], "", { link: `${origin}/r/rv_${id}` });
+  }, origin);
+  await waiting.waitForFunction(() => location.pathname === "/r/rv_fff6");
+  await waiting.locator("#root > *").first().waitFor();
 
   phase("update that refuses the window");
-  const session = await waiting.evaluate(() => localStorage.getItem("rvw.browser"));
+  const session = await waiting.evaluate(async () => {
+    globalThis.owner = (await import("/session.js")).owner;
+    return localStorage.getItem("rvw.browser");
+  });
   await ends();
   const pages = createPages((request, response) => {
     // The browser of the other checks would not ask again after a 401.
@@ -586,6 +635,9 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     window.write(`greeting\n${JSON.stringify({ origin, ticket: "rvwt_" })}\n`);
   }).listen(socket);
   await waiting.locator(".messages").getByText("Close it and open it again").first().waitFor();
+  // What the person does next gives no other instruction.
+  const said = () => globalThis.owner("inbox", { after: 0 }).catch((error) => error.message);
+  assert.match(await waiting.evaluate(said), /Close it and open it again/);
   // It has dropped its session, which a later phase revokes.
   await waiting.evaluate((session) => localStorage.setItem("rvw.browser", session), session);
   await last.close();

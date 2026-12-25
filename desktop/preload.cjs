@@ -53,9 +53,11 @@ document.addEventListener(
 );
 
 ipcRenderer.on("updated", () => document.dispatchEvent(new Event("rvw-updated")));
-ipcRenderer.on("stopped", (_event, detail) =>
-  document.dispatchEvent(new CustomEvent("rvw-stopped", { detail })),
-);
+ipcRenderer.on("stopped", (_event, detail) => {
+  document.dispatchEvent(new CustomEvent("rvw-stopped", { detail }));
+  // A page that did not load, such as the error page of the browser, has no notices.
+  if (!document.querySelector("#root > *")) document.body.textContent = detail;
+});
 
 // The page asks for zoom from its own shortcuts and commands.
 for (const way of ["in", "out", "reset"]) {
