@@ -1260,6 +1260,10 @@ impl Index {
     pub fn symbols(&self, path: &str) -> Option<&Symbols> {
         Some(&self.files[*self.paths.get(path)?].symbols)
     }
+    /// What was parsed for each file.
+    pub fn parsed(&self) -> impl Iterator<Item = (&str, &Arc<Symbols>)> {
+        self.files.iter().map(|f| (f.path.as_str(), &f.symbols))
+    }
     /// Why this source file has no names in the index, if it was skipped or
     /// the build stopped before it.
     pub fn left_out(&self, path: &str) -> Option<&'static str> {

@@ -33,6 +33,9 @@ A feature that cannot work without setup is justified on this page, and its setu
 - What you are reading never changes under you. A new revision arriving mid-review shows a
   notice, and you switch when you choose.
 - A live update leaves a response you are typing, the code focus and the scroll position alone.
+- The links of what a person opens or comes back to are ready first. A window that follows a
+  changing working tree goes after it, also when that window is the one in use. *Where used* there
+  comes first, but only until the files change again.
 - Nothing takes focus from a field you are typing in, such as a reply arriving or a notice
   appearing. Single letters are commands on the code, so stolen focus turns typing into commands.
 - A control fills the bar or row it sits in, and its hover colour shows the whole area that

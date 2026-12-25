@@ -28,8 +28,11 @@ const KEPT: usize = 2;
 /// waits asks at least every 1.5 s. Afterwards it is closed, or asks again.
 const PATIENCE: Duration = Duration::from_secs(3);
 
-/// What a page asks for. Only `Links` is repeated without a person.
-#[derive(Clone, Copy, PartialEq)]
+/// How long an index stays that no page asks for.
+const UNUSED: Duration = Duration::from_secs(60);
+
+/// What a page asks for. It waits for `Links` without a person.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Ask {
     Tree,
     Rows,
@@ -94,7 +97,11 @@ pub(super) struct Subject {
     base: Side,
     need_base: AtomicBool,
     // A person came to this comparison, and it is not being built yet.
-    called: Mutex<Option<Ask>>,
+    called: AtomicBool,
+    // By path, what a stopped build or the version before this one parsed.
+    parsed: Mutex<HashMap<String, Arc<Symbols>>>,
+    // A page came here from another version of the working tree.
+    follows: bool,
     known: Arc<Mutex<Known>>,
 }
 type Queue = VecDeque<(Arc<Subject>, Instant)>;
@@ -103,6 +110,15 @@ pub(super) struct Background {
     jobs: Arc<Mutex<Queue>>,
     known: Arc<Mutex<Known>>,
     wake: Mutex<Option<mpsc::SyncSender<()>>>,
+}
+
+/// What an index depends on in a payload.
+fn sides(payload: &Value) -> Value {
+    let base = payload["base"]["manifest"].as_str();
+    serde_json::json!({
+        "head": {"manifest": payload["head"]["manifest"]},
+        "base": base.map(|m| serde_json::json!({"manifest": m})),
+    })
 }
 
 impl Background {
@@ -122,6 +138,64 @@ impl Background {
         }
     }
 
+    /// The page that shows `old` found `new` in the working tree and goes on to
+    /// it. The new version gets the files that are parsed, and the last turn:
+    /// what a person opened needs one build and is then at rest, and a tree that
+    /// changes again and again would always be in front of it. That holds for
+    /// the page in use too. A question about a name there, or a focus, puts the
+    /// version on screen first, but the next version is last again.
+    pub(super) fn follow(
+        &self,
+        scope: &str,
+        reader: &Reader,
+        [old, new]: [&Value; 2],
+        directory: std::path::PathBuf,
+        viewer: Weak<Viewer>,
+    ) {
+        let [old, new] = [old, new].map(sides);
+        let same = |payload: &Value, job: &Subject| {
+            job.scope == scope
+                && job.revision.payload == *payload
+                && job.reader.budgets() == reader.budgets()
+        };
+        let mut jobs = self.jobs.lock().unwrap();
+        let left = jobs.iter().position(|(job, _)| same(&old, job));
+        let left = left.and_then(|i| jobs.remove(i)).map(|(job, _)| job);
+        // Another window can have gone on from the same version before.
+        let left = left.or_else(|| {
+            let mut others = jobs.iter().map(|(job, _)| job);
+            let other = others.find(|job| job.follows && job.scope == scope && !same(&new, job));
+            other.cloned()
+        });
+        if !jobs.iter().any(|(job, _)| same(&new, job)) {
+            let revision = Revision {
+                payload: new,
+                ..Default::default()
+            };
+            let known = self.known.clone();
+            let mut job = Subject::new(
+                viewer,
+                scope.into(),
+                directory,
+                reader.clone(),
+                revision,
+                known,
+            );
+            job.follows = true;
+            // Behind all that do not follow the tree, but before older versions:
+            // the newest one is on screen for the longest time from now.
+            let place = jobs.iter().rposition(|(job, _)| !job.follows);
+            let place = place.map_or(0, |i| i + 1);
+            jobs.insert(place, (job.into(), Instant::now()));
+        }
+        drop(jobs);
+        // A builder can hold the index of the old version for long, so not
+        // while the queue is locked.
+        if let Some(left) = left {
+            left.hand_on(&self.jobs);
+        }
+    }
+
     pub(super) fn schedule(
         &self,
         scope: String,
@@ -132,39 +206,20 @@ impl Background {
         viewer: Weak<Viewer>,
     ) -> Result<Arc<Subject>> {
         let mut jobs = self.jobs.lock().unwrap();
-        let payload = serde_json::json!({"head":{"manifest":rev.payload["head"]["manifest"]},"base":rev.payload["base"]["manifest"].as_str().map(|m|serde_json::json!({"manifest":m}))});
-        let place = jobs.iter().position(|(job, _)| {
+        let payload = sides(&rev.payload);
+        let same = |job: &Subject| {
             job.scope == scope
                 && job.revision.payload == payload
                 && job.reader.budgets() == reader.budgets()
-        });
-        let now = Instant::now();
-        let (subject, returns) = if let Some(i) = place {
-            let (job, asked) = jobs.remove(i).unwrap();
-            (job, now - asked >= PATIENCE)
-        } else {
+        };
+        let subject = asked(&mut jobs, ask, Instant::now(), same, || {
             let revision = Revision {
-                payload,
+                payload: payload.clone(),
                 ..Default::default()
             };
-            let known = self.known.clone();
-            let job = Subject::new(viewer, scope, directory, reader.clone(), revision, known);
-            (Arc::new(job), true)
-        };
-        if ask != Ask::Tree && !subject.revision.payload["base"].is_null() {
-            subject.need_base.store(true, Ordering::Release)
-        }
-        if ask == Ask::Links {
-            // The page only waits, so it keeps its turn or takes the last one.
-            let i = place.unwrap_or(jobs.len());
-            jobs.insert(i, (subject.clone(), now));
-        } else {
-            // Repeating the question must not stop the others again.
-            if subject.unbuilt() && (returns || ask != Ask::Point) {
-                *subject.called.lock().unwrap() = Some(ask);
-            }
-            jobs.push_front((subject.clone(), now));
-        }
+            let (scope, known) = (scope.clone(), self.known.clone());
+            Subject::new(viewer, scope, directory, reader.clone(), revision, known)
+        });
         drop(jobs);
         let mut wake = self.wake.lock().unwrap();
         if wake.is_none() {
@@ -182,6 +237,38 @@ impl Background {
         }
         Ok(subject)
     }
+}
+
+/// Gives the comparison that a page asks for its place in the queue, and stops
+/// the build under way for one that a person opens or returns to.
+fn asked(
+    jobs: &mut Queue,
+    ask: Ask,
+    now: Instant,
+    same: impl Fn(&Subject) -> bool,
+    new: impl FnOnce() -> Subject,
+) -> Arc<Subject> {
+    let place = jobs.iter().position(|(job, _)| same(job));
+    let (job, comes) = match place.and_then(|i| jobs.remove(i)) {
+        Some((job, before)) => (job, now.saturating_duration_since(before) >= PATIENCE),
+        None => (Arc::new(new()), true),
+    };
+    if ask != Ask::Tree && !job.revision.payload["base"].is_null() {
+        job.need_base.store(true, Ordering::Release)
+    }
+    // Only for one that was not asked for lately, or two pages that both ask
+    // again and again would stop each other's builds.
+    if comes && ask != Ask::Links && job.unbuilt() {
+        job.called.store(true, Ordering::Relaxed);
+    }
+    let first = ask == Ask::Point || comes && ask != Ask::Links;
+    let i = if first {
+        0
+    } else {
+        place.unwrap_or(jobs.len())
+    };
+    jobs.insert(i, (job.clone(), now));
+    job
 }
 
 // The unit tests check answers. A pause of the machine while a file is read
@@ -219,15 +306,13 @@ fn next(jobs: &Queue, now: Instant) -> Option<Arc<Subject>> {
 
 /// Makes room for the index of `job`, and gives what it dropped. An index that
 /// a page still waits to read stays, or two pages could take turns in dropping
-/// each other's. Then the error says when to try again. Only a person who opens
-/// a comparison does not wait for that. One that lacks files goes last, because
-/// its repair is what tells the open pages that the files fit now.
+/// each other's. Then the error says when to try again. One that lacks files
+/// goes last, because its repair is what tells the open pages that they fit now.
 fn make_room(
     jobs: &mut Queue,
     job: &Arc<Subject>,
     now: Instant,
 ) -> std::result::Result<Queue, Duration> {
-    let opened = matches!(*job.called.lock().unwrap(), Some(Ask::Tree | Ask::Rows));
     let mut dropped = Queue::new();
     loop {
         let held = |(other, _): &&(Arc<Subject>, _)| !Arc::ptr_eq(other, job) && other.has_index();
@@ -235,7 +320,7 @@ fn make_room(
             return Ok(dropped);
         }
         let left = |(other, asked): &(Arc<Subject>, Instant)| {
-            if opened || other.unbuilt() || other.read() {
+            if other.unbuilt() || other.read() {
                 return Duration::ZERO;
             }
             PATIENCE.saturating_sub(now.saturating_duration_since(*asked))
@@ -261,8 +346,12 @@ fn make_room(
 fn work(queue: &Mutex<Queue>, cache: &mut Blobs, clock: &(dyn Fn() -> Instant + Sync)) -> Duration {
     let now = clock();
     let mut jobs = queue.lock().unwrap();
-    let used = |asked: Instant| now.saturating_duration_since(asked) < Duration::from_secs(60);
-    let (used, mut dropped): (Queue, Queue) = jobs.drain(..).partition(|(_, asked)| used(*asked));
+    // Without a finished index there is nothing to keep for a page that left.
+    let (used, mut dropped): (Queue, Queue) = jobs.drain(..).partition(|(job, asked)| {
+        let done = job.head.done.load(Ordering::Acquire);
+        let time = if done { UNUSED } else { PATIENCE };
+        now.saturating_duration_since(*asked) < time
+    });
     *jobs = used;
     let next = next(&jobs, now);
     let mut wait = None;
@@ -270,7 +359,7 @@ fn work(queue: &Mutex<Queue>, cache: &mut Blobs, clock: &(dyn Fn() -> Instant + 
         match make_room(&mut jobs, job, now) {
             Ok(old) => {
                 dropped.extend(old);
-                job.called.lock().unwrap().take();
+                job.called.store(false, Ordering::Relaxed);
             }
             Err(time) => wait = Some(time),
         }
@@ -282,7 +371,7 @@ fn work(queue: &Mutex<Queue>, cache: &mut Blobs, clock: &(dyn Fn() -> Instant + 
         .min_by_key(|(due, _)| *due)
         .map(|(due, job)| (due, job.clone()));
     if jobs.is_empty() {
-        *cache = blobs()
+        cache.clear();
     }
     drop(jobs);
     if !dropped.is_empty() {
@@ -352,17 +441,21 @@ impl Subject {
             base: Side::default(),
             need_base: false.into(),
             called: Default::default(),
+            parsed: Default::default(),
+            follows: false,
             known,
         }
     }
 
-    fn without_index(&self) -> Self {
+    /// The same comparison without an index, or another one beside it.
+    fn with_payload(&self, payload: Value) -> Self {
         let revision = Revision {
-            payload: self.revision.payload.clone(),
+            payload,
             ..Default::default()
         };
         Self {
             need_base: self.need_base.load(Ordering::Acquire).into(),
+            follows: self.follows,
             ..Self::new(
                 self.viewer.clone(),
                 self.scope.clone(),
@@ -372,6 +465,10 @@ impl Subject {
                 self.known.clone(),
             )
         }
+    }
+
+    fn without_index(&self) -> Self {
+        self.with_payload(self.revision.payload.clone())
     }
 
     fn sides(&self) -> impl Iterator<Item = &Side> {
@@ -394,9 +491,48 @@ impl Subject {
             .any(|side| !side.again.lock().unwrap().is_empty())
     }
 
-    /// Also when the build was stopped, because its files are kept for later.
+    /// Also when it only has parsed files, because they take the most memory.
     fn has_index(&self) -> bool {
-        self.head.done.load(Ordering::Acquire) || self.head.index.read().unwrap().file_count() > 0
+        self.head.done.load(Ordering::Acquire) || !self.parsed.lock().unwrap().is_empty()
+    }
+
+    fn all_parsed(&self) -> HashMap<String, Arc<Symbols>> {
+        let mut all = self.parsed.lock().unwrap().clone();
+        for side in [&self.base, &self.head] {
+            let index = side.index.read().unwrap();
+            all.extend(index.parsed().map(|(path, s)| (path.into(), s.clone())));
+        }
+        all
+    }
+
+    /// Keeps the files of an unfinished index for the next build.
+    fn keep_parsed(&self) {
+        let all = self.all_parsed();
+        self.parsed.lock().unwrap().extend(all);
+    }
+
+    /// Gives all parsed files to the versions of the same tree that still have
+    /// to be built. Never locks the queue and the files at the same time.
+    fn hand_on(&self, queue: &Mutex<Queue>) {
+        let jobs: Vec<_> = {
+            let jobs = queue.lock().unwrap();
+            let jobs = jobs.iter().map(|(job, _)| job);
+            jobs.filter(|job| job.follows && job.scope == self.scope)
+                .filter(|job| !std::ptr::eq(&***job, self))
+                .cloned()
+                .collect()
+        };
+        if jobs.is_empty() {
+            return;
+        }
+        let all = self.all_parsed();
+        for job in jobs {
+            let mut parsed = job.parsed.lock().unwrap();
+            // A finished build clears them after it says that it is done.
+            if job.unbuilt() {
+                parsed.extend(all.iter().map(|(path, s)| (path.clone(), s.clone())));
+            }
+        }
     }
 
     /// Builds the first index of one side. It stops for a comparison that a
@@ -410,21 +546,25 @@ impl Subject {
     ) {
         let base = self.head.done.load(Ordering::Acquire);
         let side = self.side(base);
-        // These files stay in the cache while the index is built again.
-        let parsed = std::mem::take(&mut *side.index.write().unwrap());
+        *side.index.write().unwrap() = Index::default();
         let stopped = AtomicBool::new(false);
         let stop = || {
-            // What a person came to last is at the front.
-            let next = next(&queue.lock().unwrap(), clock());
-            if next
-                .is_some_and(|job| !Arc::ptr_eq(&job, self) && job.called.lock().unwrap().is_some())
+            let now = clock();
+            let jobs = queue.lock().unwrap();
+            // The page went on to the next version, or a person came to another
+            // comparison.
+            let left = !jobs.iter().any(|(job, _)| Arc::ptr_eq(job, self));
+            let next = next(&jobs, now);
+            if left
+                || next.is_some_and(|job| {
+                    !Arc::ptr_eq(&job, self) && job.called.load(Ordering::Relaxed)
+                })
             {
                 stopped.store(true, Ordering::Relaxed);
             }
             stopped.load(Ordering::Relaxed)
         };
         let built = self.build(cache, &side.index, base, None, &stop);
-        drop(parsed);
         let finished = !stopped.load(Ordering::Relaxed);
         if finished {
             let id = match built {
@@ -447,6 +587,20 @@ impl Subject {
             *side.id.lock().unwrap() = id.clone();
             side.done.store(true, Ordering::Release);
             self.publish(base, id);
+            if !self.unbuilt() {
+                self.parsed.lock().unwrap().clear();
+            }
+        } else {
+            self.keep_parsed();
+            // The last files were read after the page had gone on.
+            let left = !queue
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(job, _)| Arc::ptr_eq(job, self));
+            if left {
+                self.hand_on(queue);
+            }
         }
         let mut jobs = queue.lock().unwrap();
         let entry = jobs.iter_mut().find(|(job, _)| Arc::ptr_eq(job, self));
@@ -1373,21 +1527,264 @@ mod tests {
     }
 
     #[test]
+    fn a_question_gives_a_comparison_its_place() {
+        let at = Reading::new(&[LIB], Duration::ZERO);
+        let old = at.job.reader.clone();
+        let make = || {
+            let revision = Revision {
+                payload: json!({"head":{"manifest":"m"},"base":{"manifest":"b"}}),
+                ..Default::default()
+            };
+            Subject::new(
+                Weak::new(),
+                "s".into(),
+                "".into(),
+                old.clone(),
+                revision,
+                Default::default(),
+            )
+        };
+        // How long ago the middle one was asked for, if it is there at all. Then
+        // where it goes, and whether it stops the build under way.
+        let (recent, long) = (Some(Duration::from_secs(2)), Some(PATIENCE));
+        for (ask, before, place, stops) in [
+            (Ask::Links, None, 2, false),
+            (Ask::Links, recent, 1, false),
+            (Ask::Links, long, 1, false),
+            (Ask::Rows, None, 0, true),
+            (Ask::Rows, recent, 1, false),
+            (Ask::Rows, long, 0, true),
+            (Ask::Tree, None, 0, true),
+            (Ask::Tree, recent, 1, false),
+            (Ask::Point, None, 0, true),
+            (Ask::Point, recent, 0, false),
+            (Ask::Point, long, 0, true),
+        ] {
+            let now = at.now + PATIENCE;
+            let mut jobs: Queue = [(make().into(), now), (make().into(), now)].into();
+            let job = Arc::new(make());
+            if let Some(ago) = before {
+                jobs.insert(1, (job.clone(), now - ago));
+            }
+            let is = |other: &Subject| std::ptr::eq(other, &*job);
+            let found = asked(&mut jobs, ask, now, is, make);
+            let i = jobs.iter().position(|(job, _)| Arc::ptr_eq(job, &found));
+            let called = found.called.load(Ordering::Relaxed);
+            let case = format!("{ask:?} after {before:?}");
+            assert_eq!((i, called), (Some(place), stops), "{case}");
+            assert_eq!(jobs[place].1, now, "{case}");
+            let base = found.need_base.load(Ordering::Relaxed);
+            assert_eq!(base, ask != Ask::Tree, "{case}");
+        }
+    }
+
+    // A person opens a commit beside a window whose tree changes all the time.
+    #[test]
+    fn a_tree_that_changes_waits_for_what_a_person_opened() {
+        let mut at = Reading::new(&[LIB, USE], Duration::from_secs(3600));
+        let background = Background::default();
+        let reader = at.job.reader.clone();
+        let directory = at.dirs[1].path().to_owned();
+        let viewer = at.viewer.clone();
+        let live = |text: &str| {
+            fs::write(at.dirs[0].path().join("new.ts"), text).unwrap();
+            fs::write(at.dirs[0].path().join("live.ts"), "let a = 1;\n").unwrap();
+            sides(&json!({"head":reader.capture("WORKTREE").unwrap(),"base":null}))
+        };
+        let ask = |payload: &Value, ask| {
+            let mut jobs = background.jobs.lock().unwrap();
+            let same = |job: &Subject| job.revision.payload == *payload;
+            let make = || panic!("{ask:?} for a version that is not there");
+            asked(&mut jobs, ask, Instant::now(), same, make)
+        };
+        let mut shown = live("export const v = 0;\n");
+        let opened = sides(&at.job.revision.payload);
+        at.job = at.job.with_payload(opened.clone()).into();
+        let first = Arc::new(at.job.with_payload(shown.clone()));
+        let entries = [(at.job.clone(), at.now), (first, at.now)];
+        background.jobs.lock().unwrap().extend(entries);
+        for version in 1..5 {
+            let next = live(&format!("export const v = {version};\n"));
+            let owner = Arc::downgrade(&viewer);
+            background.follow("test", &reader, [&shown, &next], directory.clone(), owner);
+            // The page shows it, which is no more than the refresh.
+            ask(&next, Ask::Rows);
+            ask(&next, Ask::Tree);
+            ask(&opened, Ask::Links);
+            shown = next;
+            if version == 1 {
+                work(&background.jobs, &mut at.cache, &Instant::now);
+                assert!(!ask(&opened, Ask::Links).unbuilt());
+                assert!(ask(&shown, Ask::Links).unbuilt());
+            } else {
+                // Only what changed has to be parsed from here on.
+                at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
+            }
+            work(&background.jobs, &mut at.cache, &Instant::now);
+            let job = ask(&shown, Ask::Links);
+            assert!(!job.unbuilt(), "version {version}");
+            let index = job.head.index.read().unwrap();
+            assert_eq!(index.left_out("live.ts"), None);
+            let limit = (version > 1).then_some("parse time limit");
+            assert_eq!(index.left_out("new.ts"), limit);
+            // The one that a person opened keeps its index, and nothing piles up.
+            let jobs = background.jobs.lock().unwrap();
+            assert_eq!(jobs.len(), 2);
+            assert!(jobs.iter().any(|(job, _)| Arc::ptr_eq(job, &at.job)));
+        }
+    }
+
+    // Two windows show a tree that changes, and look at it at different times.
+    #[test]
+    fn two_windows_on_a_changing_tree_share_the_parsed_files() {
+        for (third, files) in [(Some([1, 2]), 3), (None, 3)] {
+            let more = ("more.ts", &b"export const c = 1;\n"[..]);
+            let mut at = Reading::new(&[LIB, USE, more], Duration::from_secs(3600));
+            let background = Background::default();
+            let reader = at.job.reader.clone();
+            let versions: Vec<_> = (0..3)
+                .map(|i| {
+                    fs::write(at.dirs[0].path().join("change.txt"), i.to_string()).unwrap();
+                    sides(&json!({"head":reader.capture("WORKTREE").unwrap(),"base":null}))
+                })
+                .collect();
+            at.job = at.job.with_payload(versions[0].clone()).into();
+            let shown = (at.job.clone(), Instant::now());
+            background.jobs.lock().unwrap().push_back(shown);
+            work(&background.jobs, &mut at.cache, &Instant::now);
+            assert!(!at.job.unbuilt());
+            // Another page waits for a commit.
+            let commit = Arc::new(at.job.with_payload(json!({"head":{"manifest":"c"}})));
+            let waits = (commit.clone(), Instant::now());
+            background.jobs.lock().unwrap().push_back(waits);
+            for [from, to] in [[0, 1], [0, 2]].into_iter().chain(third) {
+                let owner = Arc::downgrade(&at.viewer);
+                let step = [&versions[from], &versions[to]];
+                background.follow("test", &reader, step, at.dirs[1].path().into(), owner);
+            }
+            let jobs = background.jobs.lock().unwrap();
+            let entries: Vec<_> = jobs
+                .iter()
+                .map(|(job, _)| job)
+                .filter(|job| job.revision.payload == versions[2])
+                .collect();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].parsed.lock().unwrap().len(), files);
+            // The commit comes first, and then the newest version.
+            assert!(Arc::ptr_eq(&jobs[0].0, &commit));
+            assert_eq!(jobs[1].0.revision.payload, versions[2]);
+            assert_eq!(jobs.len(), if third.is_some() { 2 } else { 3 });
+            // It has none of these files, and a finished version needs none.
+            assert!(commit.parsed.lock().unwrap().is_empty());
+            let newest = jobs[1].0.clone();
+            assert!(newest.without_index().follows);
+            drop(jobs);
+            background.jobs.lock().unwrap().pop_front();
+            work(&background.jobs, &mut at.cache, &Instant::now);
+            assert!(!newest.unbuilt());
+            at.job.hand_on(&background.jobs);
+            assert!(newest.parsed.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refresh_moves_on_unless_the_page_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("lib.ts"), "let a = 1;\n").unwrap();
+        let api = crate::Api::open(root.path(), 0, "a".repeat(64)).await;
+        let api = api.unwrap();
+        let shot = api.explore(json!({"repo":repo})).await.unwrap();
+        let id = shot["exploration_id"].clone();
+        let rows = json!({"exploration_id":id,"path":"lib.ts"});
+        api.viewer_request("file_rows", rows).await.unwrap();
+        let manifests = || {
+            let jobs = api.viewer.background.jobs.lock().unwrap();
+            let manifest = |job: &Subject| job.revision.payload["head"]["manifest"].clone();
+            jobs.iter()
+                .map(|(job, _)| manifest(job))
+                .collect::<Vec<_>>()
+        };
+        let first = manifests();
+        assert_eq!(first.len(), 1);
+        // The page asks before it shows a new version of its own file.
+        for (file, moves) in [("lib.ts", false), ("other.ts", true)] {
+            fs::write(repo.join(file), "let b = 2;\n").unwrap();
+            let refresh = json!({"from":{"exploration_id":id},"refresh":true,"watching":"lib.ts"});
+            let next = api.explore(refresh).await.unwrap();
+            assert_eq!(next["changed"], !moves);
+            let now = manifests();
+            assert_eq!((now.len(), now == first), (1, !moves), "{file}");
+            fs::write(repo.join("lib.ts"), "let a = 1;\n").unwrap();
+        }
+    }
+
+    // Three pages, each with a file that does not fit in a first build beside
+    // others. It comes back later, or it was there before the machine was busy.
+    #[test]
+    fn a_file_that_fitted_once_is_not_lost_again() {
+        for before in [false, true] {
+            let mut at = Reading::new(&[LIB], Duration::ZERO);
+            let lines = if before { 4_000 } else { 1 };
+            let pages: Vec<_> = (0..3)
+                .map(|i| {
+                    let text = format!("let a = {i};\n").repeat(lines);
+                    fs::write(at.dirs[0].path().join(LIB.0), text).unwrap();
+                    at.reopen();
+                    at.job.clone()
+                })
+                .collect();
+            at.queue.lock().unwrap().clear();
+            let (mut heard, mut builds, mut waits) = (0, 0, [true; 3]);
+            for round in 0..200 {
+                // Another window's news makes every page read again.
+                if heard != at.events() || round == 50 {
+                    heard = at.events();
+                    waits = [true; 3];
+                }
+                for (page, waits) in pages.iter().zip(&mut waits) {
+                    if *waits {
+                        let mut jobs = at.queue.lock().unwrap();
+                        let same = |job: &Subject| job.revision.payload == page.revision.payload;
+                        let new = || page.without_index();
+                        let job = asked(&mut jobs, Ask::Links, at.now, same, new);
+                        drop(jobs);
+                        at.job = job;
+                        let answer = at.ask(LIB.0, "links");
+                        *waits = answer["pending"] == true;
+                        assert!(!before || *waits || answer["left_out"].is_null());
+                    }
+                }
+                let first = next(&at.queue.lock().unwrap(), at.now).is_some();
+                let busy = first && !(before && round < 20);
+                let limit = Duration::from_secs(if busy { 0 } else { 3600 });
+                at.cache.set_limits(Some(limit), usize::MAX);
+                builds += u32::from(first);
+                at.now += work(&at.queue, &mut at.cache, &|| at.now).min(PATIENCE / 2);
+            }
+            assert!(waits == [false; 3] && builds < 20, "{builds} builds");
+            let jobs = at.queue.lock().unwrap();
+            assert!(!jobs.iter().any(|(job, _)| job.lacks_files()));
+        }
+    }
+
+    #[test]
     fn only_a_person_stops_a_build_under_way() {
-        for (called, first) in [(Some(Ask::Rows), "new"), (None, "old")] {
+        for (called, first) in [(true, "new"), (false, "old")] {
             let mut at = Reading::new(&[LIB, USE], Duration::from_secs(3600));
             let old = at.job.clone();
-            *old.called.lock().unwrap() = Some(Ask::Rows);
+            old.called.store(true, Ordering::Relaxed);
             at.change("new");
             let new = at.queue.lock().unwrap().pop_front().unwrap();
-            *new.0.called.lock().unwrap() = called;
+            new.0.called.store(called, Ordering::Relaxed);
             // The build cannot go on until this is released.
             let held = old.head.index.read().unwrap();
             let (queue, now) = (&at.queue, at.now);
             std::thread::scope(|s| {
                 let cache = &mut at.cache;
                 s.spawn(move || work(queue, cache, &|| now));
-                while old.called.lock().unwrap().is_some() {
+                while old.called.load(Ordering::Relaxed) {
                     std::thread::yield_now();
                 }
                 queue.lock().unwrap().push_front(new);
@@ -1429,6 +1826,7 @@ mod tests {
         let index = &at.job.head.index;
         let stopped = at.job.build(&mut at.cache, index, false, None, &|| false);
         assert_eq!(stopped.unwrap().skipped, 0);
+        at.job.keep_parsed();
         assert!(at.job.has_index() && at.job.unbuilt());
         // No file can be parsed again.
         at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
@@ -1439,6 +1837,42 @@ mod tests {
         assert!(!at.job.unbuilt());
         assert_eq!(at.ask("use.ts", "links")["left_out"], Value::Null);
         assert_eq!(at.queue.lock().unwrap()[0].1, start + 2 * PATIENCE);
+        // The index has them now.
+        assert!(at.job.parsed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_build_stops_for_a_person_or_when_its_page_goes_on() {
+        for goes_on in [false, true] {
+            let files: Vec<_> = (0..50).map(|i| format!("f{i}.ts")).collect();
+            let files: Vec<_> = files.iter().map(|f| (f.as_str(), LIB.1)).collect();
+            let mut at = Reading::new(&files, Duration::from_secs(3600));
+            let old = at.job.clone();
+            at.change("new");
+            let new = at.queue.lock().unwrap().pop_front().unwrap();
+            new.0.called.store(!goes_on, Ordering::Relaxed);
+            let mut next = new.0.with_payload(new.0.revision.payload.clone());
+            next.follows = goes_on;
+            let new = (if goes_on { next.into() } else { new.0 }, new.1);
+            // Each file asks for the time, before it is parsed.
+            let (queue, calls) = (&at.queue, std::sync::atomic::AtomicU32::new(0));
+            let clock = || {
+                if calls.fetch_add(1, Ordering::Relaxed) == 10 {
+                    let mut jobs = queue.lock().unwrap();
+                    jobs.push_front(new.clone());
+                    jobs.retain(|(job, _)| !goes_on || !Arc::ptr_eq(job, &old));
+                }
+                at.now
+            };
+            work(queue, &mut at.cache, &clock);
+            assert!(old.unbuilt());
+            // What is parsed is not parsed again.
+            let parsed = old.parsed.lock().unwrap().len();
+            assert!((1..files.len()).contains(&parsed), "{parsed} files");
+            // The version that the page went on to gets them, also late.
+            let given = new.0.parsed.lock().unwrap().len();
+            assert_eq!(given, if goes_on { parsed } else { 0 });
+        }
     }
 
     #[test]
@@ -1447,6 +1881,7 @@ mod tests {
         let stopped = at.job.clone();
         let index = &stopped.head.index;
         let stats = stopped.build(&mut at.cache, index, false, None, &|| false);
+        stopped.keep_parsed();
         assert!(stats.is_ok() && stopped.has_index());
         for text in ["second", "third"] {
             at.change(text);
@@ -1500,20 +1935,13 @@ mod tests {
         // A build that nobody waits for any more does not start, and does not
         // stop another one, even if a person asked for it.
         wait(&at, 4);
-        *pages[4].called.lock().unwrap() = Some(Ask::Rows);
+        pages[4].called.store(true, Ordering::Relaxed);
         at.now += PATIENCE;
         assert_eq!(built(&mut at), (IDLE, vec![2, 3]));
+        assert_eq!(at.queue.lock().unwrap().len(), 2);
         wait(&at, 5);
         assert_eq!(built(&mut at), (Duration::ZERO, vec![3, 5]));
         assert!(!pages[5].unbuilt());
-        // A person who opens a comparison waits for neither.
-        for (_, asked) in at.queue.lock().unwrap().iter_mut() {
-            *asked = at.now;
-        }
-        let called = pages[4].called.lock().unwrap().take();
-        assert_eq!(built(&mut at), (PATIENCE, vec![3, 5]));
-        *pages[4].called.lock().unwrap() = called;
-        assert_eq!(built(&mut at), (Duration::ZERO, vec![4, 5]));
     }
 
     #[test]
@@ -1621,8 +2049,10 @@ mod tests {
         assert_eq!(at.ask("use.ts", "links")["attachment"], all);
         assert_eq!(at.viewer.indexes.borrow().0, 1);
 
-        // A page that holds the complete index hears that this one is not.
+        // A page that holds the complete index hears that this one is not. The
+        // worker does not know any more that the files fitted.
         expire(&mut at);
+        at.cache = Blobs::default();
         at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
         at.step();
         assert_eq!(at.ask("use.ts", "links")["attachment"], late);
@@ -1674,6 +2104,7 @@ mod tests {
             at.now += Duration::from_secs(61);
             at.step_until_empty();
             at.reopen();
+            at.cache = Blobs::default();
             at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
             // The first index stops at the limit as well.
             at.step();

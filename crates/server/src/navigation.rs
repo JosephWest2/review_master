@@ -22,6 +22,10 @@ pub struct Blobs {
     parse_time: Option<Duration>,
     // The blobs that ran out of that time and did not fit since.
     slow: HashMap<String, Slow>,
+    // These were in an index once and have no limit any more. Otherwise a busy
+    // machine could take their names away again, or make a file come and go
+    // without end.
+    fitted: HashSet<String>,
     /// Estimated retained bytes per side, including the reverse index.
     max_cost: usize,
 }
@@ -32,16 +36,21 @@ impl Default for Blobs {
             parsed: Cache::default(),
             parse_time: Some(Duration::from_millis(500)),
             slow: HashMap::new(),
+            fitted: HashSet::new(),
             max_cost: 1024 << 20,
         }
     }
 }
 
 /// A blob that ran out of time.
+#[derive(Clone)]
 struct Slow {
     times: usize,
     due: Instant,
 }
+
+/// Files from this size on can need longer than the limit on a busy machine.
+const LARGE: usize = 32 << 10;
 
 /// How long to wait before a blob is read again, by how often it ran out of
 /// time. Busy spells of any length end, so there is always another try. A blob
@@ -1057,7 +1066,24 @@ impl Blobs {
 
     /// Drops the note of a blob, because an index in use has it.
     pub fn done(&mut self, id: &str) {
-        self.slow.remove(id);
+        if self.slow.remove(id).is_some() {
+            self.fits_always(id);
+        }
+    }
+
+    fn fits_always(&mut self, id: &str) {
+        // A tree that changes for days adds a few bytes for each version.
+        if self.fitted.len() >= 10_000 {
+            self.fitted.clear();
+        }
+        self.fitted.insert(id.into());
+    }
+
+    /// Drops all that an index is built from. Which files fitted stays known,
+    /// because their pages can still be open.
+    pub fn clear(&mut self) {
+        self.parsed = Cache::default();
+        self.slow.clear();
     }
 
     /// Reads those of `files` once more that are due, one at a time, and gives
@@ -1081,11 +1107,10 @@ impl Blobs {
             if self.due(id).is_some_and(|due| due > clock()) {
                 continue;
             }
+            let time = self.parse_time.filter(|_| !self.fitted.contains(id));
             let bytes = reader.contents(snapshot, &[path]).ok();
             let bytes = bytes.and_then(|mut bytes| bytes.pop().flatten());
-            if let Ok(Some(symbols)) =
-                parse(path, bytes.as_deref(), &self.parsed, id, self.parse_time)
-            {
+            if let Ok(Some(symbols)) = parse(path, bytes.as_deref(), &self.parsed, id, time) {
                 self.fits(path, id, &symbols);
                 read.push(((path.clone(), id.clone()), symbols));
             } else {
@@ -1128,7 +1153,7 @@ impl Blobs {
         index: &RwLock<Index>,
         cancel: impl Fn() -> bool + Sync,
     ) -> anyhow::Result<Stats> {
-        let slow = std::mem::take(&mut self.slow);
+        let slow = self.slow.clone();
         let stats = self.build_with(late, reader, snapshot, changed, index, cancel);
         self.slow = slow;
         stats
@@ -1288,7 +1313,7 @@ impl Blobs {
                 }
             }
             let cache = &self.parsed;
-            let parse_time = self.parse_time;
+            let (fitted, parse_time) = (&self.fitted, self.parse_time);
             let process = |i: usize| {
                 let (path, id) = batch[i];
                 if cancel() {
@@ -1297,7 +1322,8 @@ impl Blobs {
                 if late.contains(path) {
                     return Err(TIME_LIMIT);
                 }
-                parse(path, data[i].as_deref(), cache, id, parse_time)
+                let time = parse_time.filter(|_| !fitted.contains(id));
+                parse(path, data[i].as_deref(), cache, id, time)
             };
             let next = std::sync::atomic::AtomicUsize::new(0);
             let work = || {
@@ -1361,6 +1387,9 @@ impl Blobs {
                 }
                 self.fits(path, id, &symbols);
                 self.done(id);
+                if data[i].as_ref().is_some_and(|bytes| bytes.len() >= LARGE) {
+                    self.fits_always(id);
+                }
                 if symbols.grammar() == Grammar::Rust {
                     sources.has_rust = true;
                     sources

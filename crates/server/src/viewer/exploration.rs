@@ -237,6 +237,8 @@ impl Api {
             None
         };
         let code = self.code.clone();
+        let viewer = self.viewer.clone();
+        let indexes = self.directory.clone();
         let directory = self.directory.join("explorations");
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -315,6 +317,13 @@ impl Api {
                     changed = head.files().get(&name) != old_head.files().get(&name)
                         || base.as_ref().and_then(|s| s.files().get(&name))
                             != old_base.as_ref().and_then(|s| s.files().get(&name));
+                    // Otherwise the page stays, and offers the new version.
+                    if open.refresh && !changed {
+                        let versions = [&old.payload, &payload];
+                        let owner = Arc::downgrade(&viewer);
+                        let background = &viewer.background;
+                        background.follow(&repo, &reader, versions, indexes, owner);
+                    }
                 }
             }
             let navigation = report.map(|api| api.navigation_status(&reader, &repo, &payload));
