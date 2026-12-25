@@ -15,7 +15,10 @@ impl Store {
         if version == Some(current) {
             let _ = tokio::time::timeout(wait, changes.changed()).await;
         }
-        self.run(move |db| {
+        // Taken first, so that a write which the answer lacks still wakes the
+        // window's next poll.
+        let version = *self.changed.borrow();
+        self.read(move |db| {
             let start = if let Some(after) = after { after } else {
                 // A new window starts with current state. Include any batch still
                 // waiting for policy when the window connected.
@@ -23,12 +26,12 @@ impl Store {
             };
             let notices = read_settings(&db.sql,start,true)?;
             let last=notices.last().and_then(|n|n["id"].as_i64()).unwrap_or(start);
-            Ok(json!({"version":*db.notify.borrow(),"after":last,"events":notices}))
+            Ok(json!({"version":version,"after":last,"events":notices}))
         }).await
     }
 
     pub async fn repositories(&self) -> Result<Vec<String>> {
-        self.run(|db| {
+        self.read(|db| {
             let mut q = db.sql.prepare(
                 "SELECT name AS scope FROM scopes UNION SELECT scope FROM reviews UNION SELECT scope FROM reading_lists ORDER BY scope",
             )?;

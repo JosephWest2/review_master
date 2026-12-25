@@ -97,7 +97,7 @@ impl Store {
     }
 
     pub async fn repository_threads(&self, scope: String) -> Result<Vec<Thread>> {
-        self.run(move |db| {
+        self.read(move |db| {
             let mut stmt = db
                 .sql
                 .prepare("SELECT id FROM threads WHERE scope=? AND review IS NULL ORDER BY id")?;
@@ -476,7 +476,9 @@ impl Db {
                 r.get(0)
             })?)
     }
+}
 
+impl Reader {
     pub(super) fn review_threads(&self, id: Id, n: u32, human: bool) -> Result<Vec<Thread>> {
         let mut stmt = self.sql.prepare(
             "SELECT id FROM threads t WHERE review=? AND revision<=?
@@ -537,7 +539,9 @@ impl Db {
             comments,
         })
     }
+}
 
+impl Db {
     fn map_anchor(&self, id: Id, n: u32, mapped: Option<Anchor>) -> Result<()> {
         self.sql.execute(
             "INSERT INTO anchors VALUES(?,?,?)",

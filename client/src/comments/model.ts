@@ -1,4 +1,6 @@
 import { type Comparison, type Interval, request, type Side } from "../api";
+import type { Peeked } from "../Follow";
+import { peekLine } from "../viewer/selection";
 import { selectedRange, type Viewer } from "../viewer/target";
 
 export type Anchor = {
@@ -56,7 +58,11 @@ export function moved(t: Thread) {
 // Peek uses a browser selection over syntax spans, separate from the viewer.
 // Read both ends in source columns. Chrome puts the start of a line in its
 // number, so a point there has no code before it.
-export function peekAnchor(range?: Range): Anchor {
+export function peekAnchor(viewer: Viewer, peeked?: Peeked): Anchor {
+  const source = viewer.referenceSelection();
+  return rangeAnchor(source.peek) ?? peekLine(source, peeked) ?? null;
+}
+function rangeAnchor(range?: Range): Anchor {
   if (!range) return null;
   const peek = document.querySelector<HTMLElement>(".peek");
   if (!peek || !range.intersectsNode(peek)) return null;

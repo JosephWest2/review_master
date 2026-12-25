@@ -571,9 +571,39 @@ fn exploration_reads_are_immutable_and_comments_follow_their_quotes() {
         get()["threads"][0]["anchor"]["data"]["lines"],
         json!([2, 2])
     );
-    fs::write(file, "replacement\n").unwrap();
+    // Unsent drafts go by the same rule, and never to another repository.
+    let other = h.root.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("new.txt"), "梨 slice\n").unwrap();
+    let foreign = h.owner("explore", json!({"repo":other}))["exploration_id"].take();
+    let place = |at: &Value| {
+        let draft = |id: &Value, anchor: Value| json!({"exploration_id":id,"anchor":anchor});
+        let drafts = [
+            draft(id, json!({"path":"new.txt","side":"head","lines":[2,2]})),
+            draft(id, json!({"path":"new.txt","side":"head"})),
+            draft(&json!("missing"), json!({"path":"new.txt"})),
+            draft(
+                &foreign,
+                json!({"path":"new.txt","side":"head","lines":[1,1]}),
+            ),
+        ];
+        h.owner(
+            "place_drafts",
+            json!({"exploration_id":at["exploration_id"],"drafts":drafts}),
+        )
+    };
+    let gone = json!({"gone":true});
+    let whole = json!({"path":"new.txt","side":"head","lines":null,"columns":null});
+    let found = place(&updated);
+    assert_eq!(found[0]["anchor"]["lines"], json!([3, 3]));
+    assert_eq!(found[1]["anchor"], whole);
+    assert_eq!([&found[2], &found[3]], [&gone, &Value::Null]);
+    fs::write(&file, "replacement\n").unwrap();
     let final_shot = h.owner("explore", json!({"repo":root}));
     assert_eq!(read(&final_shot)["threads"][0]["outdated"], true);
+    let found = place(&final_shot);
+    assert_eq!(found[0], gone);
+    assert_eq!(found[1]["anchor"], whole);
     assert_eq!(h.rvw(&["list"])["reviews"], json!([]));
     h.owner_status("file_tree", json!({"repo":root,"at":"WORKTREE"}), 400);
     h.owner_status("get_exploration", json!({"exploration_id":"missing"}), 400);

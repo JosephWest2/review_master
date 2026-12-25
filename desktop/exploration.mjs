@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reviewComparison } from "./comparison.mjs";
-import { routesApply } from "./responses.mjs";
+import { comparison, routesApply } from "./responses.mjs";
 
 async function confirmSelection(page, side, expected) {
   await page.getByRole("button", { name: side, exact: true }).click();
@@ -80,7 +80,9 @@ async function branchMenus(page, repo, env) {
   const last = list.getByTitle(`refs/heads/${prefix}9`, { exact: true });
   await compare.click();
   await last.click();
-  await compare.filter({ hasText: `${prefix}9` }).waitFor();
+  await comparison(page)
+    .filter({ hasText: `${prefix}9` })
+    .waitFor();
   await compare.click();
   await last.waitFor();
   assert.match(await last.textContent(), /●/);
@@ -605,6 +607,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   for (const state of ["hidden", "visible"]) {
     await press("d");
     await button("Unified").waitFor({ state });
+    await comparison(page).waitFor();
     assert.ok(Math.abs((await position(target)) - top) <= 1);
   }
   // Even an entire viewport of deletions has a place in the head.
@@ -614,6 +617,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await page.locator(".code .row.active").filter({ hasText: "head 101" }).waitFor();
   await press("d");
   await button("Unified").waitFor();
+  await comparison(page).waitFor();
   // Both comparisons are enabled, but the old base has 350 extra lines.
   // Its first visible deletion has no corresponding row in the new base.
   await row("selection-offset.txt").click();
@@ -852,7 +856,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     await page.locator('.picker [title="refs/heads/main"]').waitFor();
     await picker.fill(input);
     await picker.press("Enter");
-    await button("Compare with")
+    await comparison(page)
       .filter({ hasText: input.slice(0, 8) })
       .waitFor();
     await confirmSelection(page, "Compare with", expected);

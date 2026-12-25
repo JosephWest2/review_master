@@ -331,7 +331,7 @@ impl Db {
     fn effect_failed(&mut self, key: Effect, message: String) {
         let pending = self.effects.pending.get_mut(&key).unwrap();
         pending.deadline = None;
-        pending.retry.fail(self.now);
+        pending.retry.fail(self.reader.now);
         if pending.first.is_none() {
             return;
         }

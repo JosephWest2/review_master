@@ -918,7 +918,7 @@ impl Store {
 
     /// Load a saved subject without fetching threads, answers or check-offs.
     pub async fn subject(&self, id: Id, number: u32) -> Result<(String, Revision)> {
-        self.run(move |db| {
+        self.read(move |db| {
             let revision = db.revision(id, number)?;
             let scope = db
                 .sql
@@ -943,7 +943,7 @@ impl Store {
 
     /// Human view. None selects the latest revision.
     pub async fn view(&self, id: Id, number: Option<u32>) -> Result<View> {
-        let (mut view, legacy) = self.run(move |db| {
+        let (mut view, legacy) = self.read(move |db| {
             let entry = db.entry(id)?;
             let n = number.unwrap_or(entry.review.latest_revision);
             let (mut revision, pin_pending) = db.revision_status(id, n)?;
@@ -997,7 +997,7 @@ impl Store {
         &self,
         after: String,
     ) -> Result<(Vec<Entry>, Vec<Entry>, String, i64)> {
-        self.run(move |db| {
+        self.read(move |db| {
             let mut stmt = db
                 .sql
                 .prepare("SELECT id FROM reviews ORDER BY updated DESC,id DESC")?;
@@ -1406,7 +1406,9 @@ impl Db {
         }
         Ok(())
     }
+}
 
+impl Reader {
     pub(super) fn revision(&self, id: Id, n: u32) -> Result<Revision> {
         Ok(self.revision_status(id, n)?.0)
     }
@@ -1452,7 +1454,9 @@ impl Db {
             })
             .collect()
     }
+}
 
+impl Db {
     pub(super) fn save_partial(
         &self,
         id: Id,
@@ -1527,7 +1531,9 @@ impl Db {
             at: self.now,
         })
     }
+}
 
+impl Reader {
     fn answer(&self, id: Id, n: u32) -> Result<Option<Response>> {
         let value = self
             .sql
@@ -1539,7 +1545,9 @@ impl Db {
             .optional()?;
         Ok(value.map(from_value).transpose()?)
     }
+}
 
+impl Db {
     pub(super) fn deliver(&self, id: Id) -> Result<()> {
         let Some(answer) = self
             .sql
@@ -1611,7 +1619,9 @@ impl Db {
             Ok(review)
         }
     }
+}
 
+impl Reader {
     pub(super) fn summary(&self, id: Id) -> Result<Summary> {
         let (scope, kind, agent, session, follows, blocking, n, ended, updated, new_activity) = self
             .sql

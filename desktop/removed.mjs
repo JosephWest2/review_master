@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { routesApply } from "./responses.mjs";
+import { comparison, routesApply } from "./responses.mjs";
 
 // What a reader opened, and where they are, while an agent goes on in the
 // working tree.
@@ -109,10 +109,20 @@ async function liveTree(page, { dir, put, some, config }) {
   await asked;
   const works = page.getByRole("button", { name: "Reloading…", exact: true });
   await works.click({ force: true });
+  // A layout does not wait for it.
+  for (const state of ["detached", "attached"]) {
+    await page.keyboard.press("s");
+    await page.locator(".code.split").waitFor({ state });
+  }
+  // `d` waits for it, and goes with it.
+  const against = (name) => comparison(page).filter({ hasText: name });
+  await page.keyboard.press("d");
+  await against("HEAD").waitFor({ state: "detached" });
   await row("keep5").locator("[data-side=head] .source").click(name);
   await page.keyboard.press("c");
   await page.keyboard.type("Is this");
   await button.waitFor();
+  await against("HEAD").waitFor();
   assert.equal(held.length, 1, "a second click asked again");
   const answer = page.waitForResponse("**/owner/explore");
   await held[0].continue();
@@ -122,9 +132,86 @@ async function liveTree(page, { dir, put, some, config }) {
     () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
   );
   await page.keyboard.type(" still used?");
-  assert.equal(await page.locator(".blurb textarea").inputValue(), "Is this still used?");
+  const field = page.locator(".blurb textarea");
+  assert.equal(await field.inputValue(), "Is this still used?");
   await page.keyboard.press("Escape");
+  const titled = (text) => page.locator(".blurbTitle").filter({ hasText: text }).waitFor();
+  const write = async (line) => {
+    await row(line).locator("[data-side=head] .source").click(name);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("c");
+  };
+  const keysWork = async () => {
+    for (const name of ["None", "HEAD"]) {
+      await page.keyboard.press("d");
+      await against(name).waitFor();
+    }
+  };
+  await keysWork();
   await reload("const keep12 = pick(12);14const keep12");
+  // The draft that stopped the Reload is still on its code after another one.
+  await code.locator(".marker.draft").waitFor();
+  await write("keep5");
+  await titled("runs.js · head line 7");
+  assert.equal(await field.inputValue(), "Is this still used?");
+  await page.keyboard.press("Escape");
+  // The change is gone again when Reload looks.
+  put("runs.js", [...kept, "pick(61);"]);
+  await button.waitFor({ timeout: 12000 });
+  put("runs.js", kept);
+  await button.click();
+  await button.waitFor({ state: "detached" });
+  await works.waitFor({ state: "detached" });
+  await keysWork();
+  // Reload closes the box. The draft is on the same code further down. A box
+  // opened before the answer stays as it is.
+  put("runs.js", [...some("more", 1, 2), ...kept]);
+  await button.waitFor({ timeout: 12000 });
+  await write("keep5");
+  const answers = Promise.withResolvers();
+  await page.route("**/owner/place_drafts", async (route) => {
+    await answers.promise;
+    // One that was replaced is gone.
+    await route.continue().catch(() => {});
+  });
+  await reload("const keep12 = pick(12);16const keep12");
+  await write("keep5");
+  await titled("runs.js · head line 9");
+  assert.equal(await field.inputValue(), "");
+  answers.resolve();
+  await code.locator(".marker.draft").waitFor();
+  assert.equal(await field.inputValue(), "");
+  await page.unroute("**/owner/place_drafts");
+  await page.keyboard.press("Escape");
+  await write("keep5");
+  await titled("runs.js · head line 9");
+  assert.equal(await field.inputValue(), "Is this still used?");
+  await field.fill("");
+  await page.keyboard.press("Escape");
+  // Without its code it is in Feedback, and not on the line with its number.
+  await write("more2");
+  await field.fill("Why two?");
+  await page.keyboard.press("Escape");
+  put("runs.js", ["changed(1);", "changed(2);", ...kept]);
+  await button.waitFor({ timeout: 12000 });
+  await button.click();
+  const lost = page.locator(".feedbackButton").filter({ hasText: "1 outdated draft" });
+  await lost.waitFor();
+  assert.equal(await code.locator(".marker.draft").count(), 0);
+  await lost.click();
+  await page.locator(".feedbackRows button").filter({ hasText: "Why two?" }).click();
+  await page.locator(".blurb .threadState").getByText("Outdated").waitFor();
+  assert.equal(await field.inputValue(), "Why two?");
+  await page.getByRole("button", { name: "Open original", exact: true }).click();
+  await row("more2").waitFor();
+  await titled("runs.js · head line 2");
+  // Discarded, it does not come back.
+  await field.fill("");
+  await page.keyboard.press("Escape");
+  await page.goBack();
+  await code.locator(".row").filter({ hasText: "changed(2);" }).waitFor();
+  await lost.waitFor({ state: "detached" });
+  put("runs.js", kept);
   config("unset", "viewer.refresh_ms");
   unlinkSync(join(dir, "other.js"));
 }

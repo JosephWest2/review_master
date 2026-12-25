@@ -151,6 +151,8 @@ export function sideways(
     return { left: left + gutter, right };
   }
   function wheel(e: WheelEvent, target?: Pane) {
+    // A list at a name is inside the code, and moves by itself.
+    if (e.target instanceof Element && e.target.closest(".popover")) return;
     const across = e.shiftKey || !!target;
     const delta = across ? e.deltaX || e.deltaY : e.deltaX;
     if (e.ctrlKey || (!across && Math.abs(e.deltaY) >= Math.abs(delta))) return;
