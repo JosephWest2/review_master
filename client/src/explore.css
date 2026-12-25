@@ -47,8 +47,12 @@
   margin-right: var(--bar-inset);
   pointer-events: none;
 }
+/* Not the colour of keyboard focus, which goes inside this border. */
 .toolbar .readingSide {
-  border: 2px solid var(--blue);
+  border: 2px solid var(--strong);
+  &:focus-visible {
+    outline-offset: -5px;
+  }
 }
 .selector[aria-expanded="false"][data-tip]::after,
 .editorTip:enabled:is(:hover, :focus-visible)::after {
@@ -71,6 +75,11 @@
   border: 1px solid var(--edge);
   border-radius: 0.45rem;
   box-shadow: 0 4px 12px #0004;
+}
+/* One tip at a time. The pointer's comes before that of the keyboard focus. */
+.toolbar:has(.editorTip:enabled:hover) .selector::after,
+.toolbar:has(.selector[data-tip]:hover) .editorTip:not(:hover)::after {
+  content: none;
 }
 .editorTip {
   --tip-position: translateY(calc(50% + var(--bar-row) / 2 + 0.35rem));

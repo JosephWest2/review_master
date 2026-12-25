@@ -82,6 +82,11 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   });
   await card.waitFor({ state: "detached" });
   await press("Home");
+  await row("keep10").locator(".source").hover();
+  await mark(15).hover();
+  await card.waitFor();
+  await press("Escape");
+  await card.waitFor({ state: "detached" });
 
   // Answers that arrive late show nothing.
   const opens = (request) =>
@@ -117,6 +122,18 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
     () => row("keep10").locator(".source").hover(),
   );
   assert.equal(await card.count(), 0);
+  // Nor after a scroll that leaves the pointer on the same mark.
+  await late(
+    () => mark(15).hover(),
+    () =>
+      code.evaluate(async (el) => {
+        const scrolled = new Promise((done) => el.addEventListener("scroll", done, { once: true }));
+        el.scrollTop = 2;
+        await scrolled;
+      }),
+  );
+  assert.equal(await card.count(), 0);
+  await press("Home");
   const show = button("Show 2 removed lines");
   await late(
     () => mark(15).click(),
