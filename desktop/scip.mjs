@@ -653,6 +653,13 @@ async function otherIndexes(page, review, run, attach) {
   run("detach", "HEAD");
   await attached.waitFor({ state: "hidden" });
   await page.waitForFunction(() => document.querySelectorAll(".usagePanel").length === 1);
+  // What follows starts from the submitted comparison.
+  await page.mouse.move(8, 8);
+  await press("Escape");
+  await page.getByRole("button", { name: "Submitted", exact: true }).click();
+  await page.getByRole("button", { name: "At", exact: true }).filter({ hasText: "HEAD" }).waitFor();
+  if (!(await page.locator(".code.split").count())) await press("s");
+  await page.locator(".code.split .source").first().waitFor();
 }
 
 // Model an input change with a detached fixture and hold the event so the
