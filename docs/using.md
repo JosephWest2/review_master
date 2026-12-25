@@ -276,6 +276,12 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   parser answers until you build again. Indexes of commits and those attached by hand stay until
   you detach them.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.
+- The toolbar shows a layout or comparison as soon as you choose it, with a key or a click. A
+  slow file does not hold a layout up. While a comparison or a place from the history loads,
+  what you choose takes effect after it, and the keys for the next and previous item, Back and
+  Forward wait for their turn. They wait for *Reload* too, but a layout does not. What you open
+  during *Reload* stops it, and what waited goes with it. A click on a file or an item does not
+  wait.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.
 

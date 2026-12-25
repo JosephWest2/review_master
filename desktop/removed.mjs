@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { routesApply } from "./responses.mjs";
+import { comparison, routesApply } from "./responses.mjs";
 
 // What a reader opened, and where they are, while an agent goes on in the
 // working tree.
@@ -109,10 +109,20 @@ async function liveTree(page, { dir, put, some, config }) {
   await asked;
   const works = page.getByRole("button", { name: "Reloading…", exact: true });
   await works.click({ force: true });
+  // A layout does not wait for it.
+  for (const state of ["detached", "attached"]) {
+    await page.keyboard.press("s");
+    await page.locator(".code.split").waitFor({ state });
+  }
+  // `d` waits for it, and goes with it.
+  const against = (name) => comparison(page).filter({ hasText: name });
+  await page.keyboard.press("d");
+  await against("HEAD").waitFor({ state: "detached" });
   await row("keep5").locator("[data-side=head] .source").click(name);
   await page.keyboard.press("c");
   await page.keyboard.type("Is this");
   await button.waitFor();
+  await against("HEAD").waitFor();
   assert.equal(held.length, 1, "a second click asked again");
   const answer = page.waitForResponse("**/owner/explore");
   await held[0].continue();
@@ -124,7 +134,22 @@ async function liveTree(page, { dir, put, some, config }) {
   await page.keyboard.type(" still used?");
   assert.equal(await page.locator(".blurb textarea").inputValue(), "Is this still used?");
   await page.keyboard.press("Escape");
+  const keysWork = async () => {
+    for (const name of ["None", "HEAD"]) {
+      await page.keyboard.press("d");
+      await against(name).waitFor();
+    }
+  };
+  await keysWork();
   await reload("const keep12 = pick(12);14const keep12");
+  // The change is gone again when Reload looks.
+  put("runs.js", [...kept, "pick(61);"]);
+  await button.waitFor({ timeout: 12000 });
+  put("runs.js", kept);
+  await button.click();
+  await button.waitFor({ state: "detached" });
+  await works.waitFor({ state: "detached" });
+  await keysWork();
   config("unset", "viewer.refresh_ms");
   unlinkSync(join(dir, "other.js"));
 }

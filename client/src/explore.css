@@ -87,6 +87,10 @@
 button.none:where(.selector) {
   color: var(--muted);
 }
+/* On its way, while the code still shows the one before. */
+button.selector[aria-busy="true"] {
+  color: var(--blue);
+}
 .picker {
   position: fixed;
   top: var(--picker-top);
