@@ -1330,12 +1330,19 @@ export function App() {
       clearInterval(timer);
     });
   });
+  // The navigation that a Reload under way belongs to.
+  const [reloading, setReloading] = createSignal<number>();
   // What was found when the button came can be old by now, or a file that was
-  // only half written. Look again.
+  // only half written. Look again, which takes seconds in a large repository.
   async function reload() {
+    if (reloading() !== undefined) return;
     const from = snapshot(),
       id = ++navigation;
+    let mine = id;
     loading = { id, layout: {} };
+    setReloading(id);
+    // A comment that is open closes now, and keeps its draft.
+    comments.close(false);
     try {
       const { unchanged, exploration_id } = await capture({
         from,
@@ -1345,14 +1352,51 @@ export function App() {
       if (unchanged) {
         setPending();
         settle();
-      } else
-        keepWanted(() =>
-          changeSnapshot({ ...from, exploration_id }, "replace"),
-        );
+        return;
+      }
+      const opening = keepWanted(() =>
+        changeSnapshot({ ...from, exploration_id }, "replace"),
+      );
+      mine = navigation;
+      setReloading(mine);
+      await opening;
     } catch (e) {
       failed(id, e);
+    } finally {
+      // It can have been stopped and another one started.
+      if (reloading() === mine) setReloading();
     }
   }
+  // What a person opens meanwhile would close when the new code comes, and the
+  // rest of their typing would run as keys. It stops the Reload, and the button
+  // stays. So does going elsewhere.
+  createEffect(
+    on(
+      () => [
+        comments.visible(),
+        !!panel(),
+        launcher(),
+        session.open(),
+        summary(),
+        !!indexes(),
+        place(),
+      ],
+      (now, before) => {
+        const id = reloading();
+        if (id === undefined) return;
+        const last = now.length - 1;
+        if (
+          id === navigation &&
+          now.some((open, i) => i < last && open && !before?.[i])
+        ) {
+          navigation++;
+          wanted = undefined;
+          settle();
+        }
+        if (id !== navigation) setReloading();
+      },
+    ),
+  );
   function visit(at: Comparison, location: Location, from?: Place) {
     const { target, column = 1, lastColumn, badge } = location;
     const side = target.base_lines ? "base" : "head";
@@ -2540,8 +2584,13 @@ export function App() {
                 <Show when={pending()}>
                   <div class="banner">
                     Changed on disk{" "}
-                    <button type="button" class="link" onClick={reload}>
-                      Reload
+                    <button
+                      type="button"
+                      class="link"
+                      aria-disabled={reloading() !== undefined}
+                      onClick={reload}
+                    >
+                      {reloading() === undefined ? "Reload" : "Reloading…"}
                     </button>
                   </div>
                 </Show>
