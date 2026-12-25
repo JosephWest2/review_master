@@ -279,7 +279,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - The toolbar shows a layout or comparison as soon as you choose it, with a key or a click. A
   slow file does not hold a layout up. While a comparison or a place from the history loads,
   what you choose takes effect after it, and the keys for the next and previous item, Back and
-  Forward wait for their turn. A click on a file or an item does not wait.
+  Forward wait for their turn. They wait for *Reload* too, but a layout does not. What you open
+  during *Reload* stops it, and what waited goes with it. A click on a file or an item does not
+  wait.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.
 
