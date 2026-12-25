@@ -286,14 +286,29 @@ async function attachmentChanges(page, review, path, run) {
       await panel.waitFor({ state: "hidden" });
       await pin();
     }
-    await page.getByRole("combobox", { name: "Earlier lists" }).selectOption("0");
+    const recall = () => page.getByRole("combobox", { name: "Earlier lists" }).selectOption("0");
     if (change === "none") {
+      await recall();
       await panel.getByText("69", { exact: true }).waitFor();
     } else {
+      // Its rows are of the old index. More uses can find that out first.
+      const answer = Promise.withResolvers();
+      const hold = async (route) => {
+        if (route.request().postDataJSON().action === "attachments") await answer.promise;
+        await route.continue();
+      };
+      await page.route("**/owner/navigation", hold);
+      await recall();
       await more.click();
       await panel.getByText("Index changed. Run Where used again.").waitFor();
       assert.equal(await count.textContent(), "64");
       assert.equal(await more.count(), 0);
+      answer.resolve();
+      await page.unroute("**/owner/navigation", hold);
+      await page.keyboard.press("Escape");
+      await recall();
+      await page.getByText("The index changed. Look up compute again.").waitFor();
+      assert.equal(await panel.count(), 0);
     }
     await page.keyboard.press("Escape");
   }
@@ -650,9 +665,58 @@ async function otherIndexes(page, review, run, attach) {
   }
   await uses();
   assert.equal(await panels.count(), 2);
+  const changed = page.getByText("The index changed. Look up find again.", { exact: true });
+  // A row that is being checked goes with its list, and that is said.
+  const checks = (req) =>
+    req.url().endsWith("/owner/navigation") && req.postDataJSON().action === "references";
+  const never = (route) => !checks(route.request()) && route.continue();
+  await page.route("**/owner/navigation", never);
+  const asked = page.waitForRequest(checks);
+  // The one at the name. The other has no name on screen to point at.
+  const own = page.locator('.usagePanel:not([data-arrow=""])');
+  await own.locator(".results button").first().click();
+  await asked;
   run("detach", "HEAD");
-  await attached.waitFor({ state: "hidden" });
-  await page.waitForFunction(() => document.querySelectorAll(".usagePanel").length === 1);
+  await changed.waitFor();
+  assert.equal(await panels.count(), 1);
+  await page.unroute("**/owner/navigation", never);
+  assert.equal(await page.locator('.code[aria-label="main.ts"]').count(), 1);
+
+  // A recalled list and its Peek follow the index of their own comparison.
+  const recall = async () => {
+    await page.locator(".commandsButton").click();
+    await page.getByLabel("Find a command").fill("Recall last");
+    await page.locator("dialog .option").first().waitFor();
+    await press("Enter");
+  };
+  attach("HEAD", "more.ts");
+  await attached.waitFor();
+  await page.getByRole("button", { name: "Close locations" }).first().click();
+  await panels.waitFor({ state: "hidden" });
+  await uses();
+  await page.mouse.move(8, 8);
+  await press("Escape");
+  await read("earlier");
+  await recall();
+  await panels.locator(".results button").first().hover();
+  await press("v");
+  const peek = page.locator(".peek");
+  await peek.filter({ hasText: "more.ts" }).waitFor();
+  attach("earlier", "extra.ts");
+  await attached.waitFor();
+  await paint(page);
+  assert.equal(await panels.count(), 1);
+  assert.equal(await peek.count(), 1);
+  run("detach", "HEAD");
+  await changed.waitFor();
+  assert.equal(await panels.count(), 0);
+  // Called back from history, its rows are still those of the old index.
+  await press("Escape");
+  await changed.waitFor({ state: "detached" });
+  await recall();
+  await changed.waitFor();
+  assert.equal(await panels.count(), 0);
+  run("detach", "earlier");
   // What follows starts from the submitted comparison.
   await page.mouse.move(8, 8);
   await press("Escape");

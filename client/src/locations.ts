@@ -1,4 +1,10 @@
-import { batch, createEffect, createSignal, onCleanup } from "solid-js";
+import {
+  batch,
+  createEffect,
+  createSignal,
+  onCleanup,
+  untrack,
+} from "solid-js";
 import type { Comparison, Target } from "./api";
 import { behaviour } from "./behaviour";
 import type { MarkdownEvent } from "./Markdown";
@@ -124,8 +130,8 @@ export function locationLists(
   visit: (snapshot: Comparison, location: Location, from?: Place) => void,
 ) {
   const [earlier, setEarlier] = createSignal<LocationList[]>([]);
-  const [limit, setLimit] = createSignal(3);
-  const [rows, setRows] = createSignal(8);
+  // How often a list was called back from history.
+  const [recalled, setRecalled] = createSignal(0);
   // Invalidate older Find requests as soon as a jump starts. Wait until
   // its row has been painted before measuring the space for the list.
   let sequence = 0;
@@ -145,7 +151,7 @@ export function locationLists(
     earlier,
     landed,
     show,
-    rows,
+    rows: () => behaviour("viewer.usage_rows"),
   });
   type Slot = ReturnType<typeof slot>;
   const regular = slot();
@@ -177,7 +183,7 @@ export function locationLists(
     setPins((all) => all.filter((p) => p !== pin));
   }
   function trim() {
-    while (pins().length > limit()) close(pins()[0]);
+    while (pins().length > behaviour("viewer.pin_limit")) close(pins()[0]);
   }
   createEffect(trim);
   onCleanup(() => {
@@ -185,6 +191,7 @@ export function locationLists(
   });
   function show(next?: LocationList, card?: Preview) {
     batch(() => {
+      if (next && untrack(earlier).includes(next)) setRecalled((n) => n + 1);
       if (!next?.origin) {
         for (const pin of pins()) close(pin);
         retire(regular, next);
@@ -233,8 +240,7 @@ export function locationLists(
     find,
     close,
     replace,
-    setLimit,
-    setRows,
+    recalled,
     list: () => newest().list(),
     step: (delta: number) => active().step(delta),
     beginJump,
