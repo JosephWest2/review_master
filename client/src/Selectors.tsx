@@ -28,6 +28,9 @@ export function Selectors(props: {
   payload: Revision["payload"];
   git: boolean;
   base?: string;
+  // The comparison that is on its way, or the one on screen.
+  shown?: string;
+  busy: boolean;
   bind: (open: () => void) => void;
   choose: (selection: { at?: string; compare?: string | null }) => void;
   focus: () => void;
@@ -256,10 +259,11 @@ export function Selectors(props: {
         onMouseLeave={hide}
         onFocus={show}
         onBlur={hide}
-        classList={{ none: !props.base }}
+        aria-busy={props.busy}
+        classList={{ none: !props.shown }}
         onClick={(e) => open("compare", e.currentTarget)}
       >
-        <span class="cut">{label(props.base)}</span> <Icon name="down" />
+        <span class="cut">{label(props.shown)}</span> <Icon name="down" />
       </button>
       <Show when={picker()} keyed>
         <div

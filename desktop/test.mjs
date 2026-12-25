@@ -12,6 +12,7 @@ import {
   checkedRanges,
   desktopOverlap,
   initialFeedback,
+  layoutsWhileLoading,
   openingShow,
   previousRevisionPush,
   publishedDiscussions,
@@ -1535,6 +1536,8 @@ async function installed(t, phase) {
   await viewerComparison(tab, root, env, rvw, submission);
   phase("checked ranges");
   await checkedRanges(tab, root, env, rvw, submission);
+  phase("layouts while loading");
+  await layoutsWhileLoading(tab, root, env, rvw, submission);
   phase("range ticks");
   await rangeTicks(browser, tab, root, env, rvw, submission);
   submission.agent("withdraw", { review_id: submission.review.review_id });

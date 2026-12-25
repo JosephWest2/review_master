@@ -1186,6 +1186,14 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await stays("None", 1);
   await during(pick("2"), "d");
   await stays("Revision 1", 2);
+  // The button says what was chosen before it has loaded.
+  await press("d");
+  await stays("None", 2);
+  await during(
+    () => page.getByRole("button", { name: "Previous revision", exact: true }).click(),
+    () => compare.filter({ hasText: "Revision 1" }).waitFor(),
+  );
+  await stays("Revision 1", 2);
   await end();
   const threads = agent("wait", { reviews: [review_id] })
     .events.filter((e) => e.type === "thread.created")
@@ -2148,6 +2156,105 @@ export async function checkedRanges(page, root, env, rvw, { agent }) {
     });
     assert.equal(thread.original.quote, quote);
   }
+  agent("withdraw", { review_id });
+}
+
+// Whatever loads, the toolbar shows a layout or comparison as soon as it is chosen.
+export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
+  const { repo } = tools(root, env, rvw);
+  const path = "selection-changes.txt";
+  const { review_id, url } = agent("submit", {
+    repo,
+    base: "HEAD~1",
+    head: "HEAD",
+    items: [
+      { path: "selection-peek.js" },
+      { path: "selection-additions.txt" },
+      { id: "slow", path },
+      { id: "old", path: "selection-offset.txt", base_lines: [[660, 660]] },
+    ],
+  });
+  await page.goto(url);
+  await page.locator(".code .row").first().waitFor();
+  const press = (key) => page.keyboard.press(key);
+  const button = (name) => page.locator(".segment").getByRole("button", { name, exact: true });
+  const on = (name) => page.locator('.segment [aria-pressed="true"]').getByText(name).waitFor();
+  const against = page.locator('.selector[aria-label="Compare with"]');
+  const compared = (yes) => against.filter({ [yes ? "hasNotText" : "hasText"]: "None" }).waitFor();
+  let gate = Promise.withResolvers();
+  await page.route("**/owner/file_rows", async (route) => {
+    await gate.promise;
+    await route.continue();
+  });
+  await routesApply(page);
+  const asks = (layout) =>
+    page.waitForRequest((r) => {
+      const input = r.url().endsWith("/owner/file_rows") && r.postDataJSON();
+      return input?.path === path && input.layout === layout;
+    });
+  // Its rows do not come yet. A choice does not wait for them, and asks for its own.
+  await Promise.all([asks("unified"), page.locator('[data-item="slow"] .itemLink').click()]);
+  await Promise.all([asks("split"), button("Split").click()]);
+  await on("Split");
+  for (const [choose, name] of [
+    [() => button("New only").click(), "New only"],
+    [() => button("Unified").click(), "Unified"],
+    [() => button("Changes only").click(), "Changes only"],
+    [() => button("Whole file").click(), "Whole file"],
+    [() => press("u"), "New only"],
+    [() => press("z"), "Changes only"],
+    [() => press("z"), "Whole file"],
+    [() => press("s"), "Split"],
+  ]) {
+    await choose();
+    await on(name);
+  }
+  // Without the comparison there is no layout to choose.
+  for (const yes of [false, true]) {
+    await press("d");
+    await compared(yes);
+    await button("Split").waitFor({ state: yes ? "visible" : "detached" });
+  }
+  gate.resolve();
+  await page.locator(".code.split .row").first().waitFor();
+  // The comparison itself is on its way. A key has nothing to act on once it is
+  // off, but a button also counts for the next one.
+  const loads = await heldLoads(page);
+  await loads.during(
+    "d",
+    () => compared(false),
+    () => button("New only").click(),
+    () => on("New only"),
+    "s",
+    () => on("New only"),
+  );
+  await button("New only").waitFor({ state: "detached" });
+  await loads.during(
+    "d",
+    () => compared(true),
+    () => on("New only"),
+    "z",
+    () => on("Changes only"),
+  );
+  await loads.quiet();
+  await page.locator(".code .row").first().waitFor();
+  await on("New only");
+  await on("Changes only");
+  await loads.end();
+  // Only the rows of an old line say which new one it leads to.
+  gate = Promise.withResolvers();
+  await page.route("**/owner/file_rows", async (route) => {
+    await gate.promise;
+    await route.continue();
+  });
+  await routesApply(page);
+  await page.locator('[data-item="old"] .itemLink').click();
+  await page.locator('[data-item="old"].current').waitFor();
+  await press("d");
+  await compared(false);
+  gate.resolve();
+  await page.locator("footer").getByText("head line 310").waitFor();
+  await page.unrouteAll({ behavior: "wait" });
   agent("withdraw", { review_id });
 }
 
