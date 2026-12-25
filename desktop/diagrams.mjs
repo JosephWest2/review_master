@@ -212,10 +212,12 @@ async function keepsPlace(page, url) {
     page.evaluate(async () => {
       for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
     });
-  await figure.evaluate((el) => {
-    const doc = el.closest(".document");
-    doc.scrollTop += el.getBoundingClientRect().top - doc.getBoundingClientRect().top + 250;
-  });
+  const inside = () =>
+    figure.evaluate((el) => {
+      const doc = el.closest(".document");
+      doc.scrollTop += el.getBoundingClientRect().top - doc.getBoundingClientRect().top + 250;
+    });
+  await inside();
   await doc.locator(".md-diagram canvas").nth(1).waitFor();
   await settled();
   const before = await spot();
@@ -258,6 +260,32 @@ async function keepsPlace(page, url) {
   await page.reload();
   await figure.locator("canvas").waitFor({ timeout: 11_000 });
   assert.equal(await view.evaluate((el) => el.scrollLeft), 90);
+  // Once it is known that nothing will be drawn, the room goes and the source
+  // stays where the reader sees it. The old height is not kept.
+  await inside();
+  const nothing = "<script>onmessage = (e) => e.ports[0].postMessage(null)</script>";
+  await page.route("**/diagram.html", (route) =>
+    route.fulfill({ contentType: "text/html", body: nothing }),
+  );
+  await page.reload();
+  await doc.locator("article > pre").nth(1).waitFor();
+  await settled();
+  const alone = () =>
+    source.evaluate((el) => {
+      const { top } = el.closest(".document").getBoundingClientRect();
+      const after = el.nextElementSibling.getBoundingClientRect().top;
+      const box = el.getBoundingClientRect();
+      return [Math.round(box.top - top), Math.round(after - box.bottom)];
+    });
+  const [top, gap] = await alone();
+  assert.ok(top >= 0 && top < 100 && gap < 50, `source at ${top}, with ${gap} below`);
+  await page.unroute("**/diagram.html");
+  await page.route("**/diagram.html", () => {});
+  await page.reload();
+  await source.waitFor();
+  await settled();
+  assert.deepEqual(await alone(), [top, gap]);
+  await page.unroute("**/diagram.html");
 }
 
 // Capture fixed milestones from the sandbox while testing. The source can

@@ -1,4 +1,4 @@
-import { reserved } from "./drawings";
+import { release, reserved } from "./drawings";
 import { element } from "./viewer/paint";
 
 interface Drawing {
@@ -73,6 +73,7 @@ function display(
   const surface = canvas.getContext("bitmaprenderer");
   if (!surface) {
     bitmap.close();
+    release(pre);
     return;
   }
   canvas.width = bitmap.width;
@@ -122,7 +123,8 @@ function display(
 
 export function diagram(pre: HTMLElement, signal: AbortSignal) {
   const source = pre.textContent;
-  if (signal.aborted || !source || source.length > 16_384) return;
+  if (signal.aborted) return;
+  if (!source || source.length > 16_384) return release(pre);
   const observer = new IntersectionObserver(
     ([entry]) => {
       if (!entry.isIntersecting) return;
@@ -131,8 +133,8 @@ export function diagram(pre: HTMLElement, signal: AbortSignal) {
         .then(async () => {
           if (signal.aborted || !pre.isConnected) return;
           const result = await draw(source, signal);
-          if (!result) return;
-          if (signal.aborted || !pre.isConnected) result.bitmap.close();
+          if (signal.aborted || !pre.isConnected) result?.bitmap.close();
+          else if (!result) release(pre);
           else display(pre, result, signal);
         })
         .catch(() => {});
