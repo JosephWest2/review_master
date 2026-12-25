@@ -65,8 +65,8 @@ Cancelling stops the remaining work for the repository.
 
 Set `language` (`--language` on the command line) to build, attach or detach just one, and
 `project` to build or detach the index of one directory, such as `web`, or `.` for the root.
-Attach infers the language from a known producer. Other exports share a single prebuilt
-slot unless you name the language. Detach with neither removes all indexes for
+Attach infers the language from a known producer. Other exports share a single slot,
+`prebuilt`, unless you name the language. Detach with neither removes all indexes for
 the specified snapshot. Removing an indexer leaves its indexes attached.
 
 Each import checks the [SCIP limits](using.md#precise-index-limits) separately.
@@ -87,7 +87,8 @@ caller's proxy settings and the system trust store, or the PEM bundle in `SSL_CE
 ## Rules across tools
 
 **Opening a project.** `show` with just `repo` (`rvw show --repo <path>`) opens the working tree
-without a comparison. If the project is already open, it keeps the reader's current view.
+without a comparison, or `HEAD` in a bare repository. If the project is already open, it keeps
+the reader's current view.
 
 **Sessions.** The agent token authenticates the caller. Each `rvw mcp` connection gets its own
 name. On the command line, `RVW_SESSION`, `--session` or `caller` gives the name, and the same name
@@ -128,9 +129,10 @@ reason for the change, whichever revision it names, and `notes_why` that revisio
 **Policy.** A repository can require a blocking review for itself or for paths a revision touches.
 A request for `non_blocking` is then overridden on submit and revise, and refused on amend.
 
-**The cursor.** Pass back the cursor from your last wait. It keeps a position per review and
-repository, because one position would lose events when the watched set changes: a review it has
-not seen starts from its beginning. Cursors never expire. Push waits replay only work still available.
+**The cursor.** Pass back the cursor from your last wait, also while it is still null. It
+keeps a position per review and repository, because one position would lose events when the watched
+set changes: a review it has not seen starts from its beginning. Cursors never expire. Push waits
+replay only work still available.
 
 **Paths.** MCP needs absolute paths; the command line resolves relative ones from its
 directory. A directory inside a working tree selects that tree's root, and file paths are relative

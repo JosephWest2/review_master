@@ -242,6 +242,30 @@ fn an_older_revision_and_an_unknown_item_field_are_named() {
     );
 }
 
+#[test]
+fn a_refused_field_is_named_with_what_is_accepted() {
+    let h = Home::repo();
+    let mut mcp = Mcp::new(&h);
+    for (fields, message) in [
+        (
+            json!({"reviews":["rv_1"],"since":1}),
+            r#"Unknown field "since" for wait_for_feedback"#,
+        ),
+        (
+            json!({"reviews":["rv_1"],"until":"answer"}),
+            "Invalid until for wait_for_feedback. Expected one of any, actionable, response, push.",
+        ),
+    ] {
+        mcp.send(
+            "tools/call",
+            json!({"name":"wait_for_feedback","arguments":fields}),
+        );
+        let reply = mcp.receive();
+        let error = parse(reply["content"][0]["text"].as_str().unwrap())["error"].clone();
+        assert_eq!(error, json!({"code":"invalid","message":message}));
+    }
+}
+
 /// The same head contents on another history compare against another base.
 #[test]
 fn an_amendment_resolves_the_comparison_as_a_submission_does() {

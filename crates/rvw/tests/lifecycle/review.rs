@@ -748,9 +748,7 @@ fn recover_pushes_after_a_listener_and_daemon_restart() {
     };
     let wait = |a: &mut Agent<'_>, args: &Value, cursor: &Value| {
         let mut request = args.clone();
-        if !cursor.is_null() {
-            request["cursor"] = cursor.clone();
-        }
+        request["cursor"] = cursor.clone();
         let page = a.call("wait_for_feedback", request);
         assert_no_reader_text(&page);
         let ids = page["events"]
@@ -849,6 +847,38 @@ fn recover_pushes_after_a_listener_and_daemon_restart() {
             assert_eq!(t["comments"].as_array().unwrap().len(), 2);
         }
     }
+}
+
+/// A listener is told to repeat the wait with the cursor it got, which is null
+/// until something happened.
+#[test]
+fn the_cursor_of_a_first_timeout_continues_the_wait() {
+    let h = Home::repo();
+    h.rvw(&["config", "set", "server.wait_ms=75"]);
+    let id = h.rvw(&["submit", "--head", "HEAD"])["review_id"].clone();
+    let mut mcp = Agent {
+        home: &h,
+        mcp: Some(Mcp::new(&h)),
+        pending: None,
+    };
+    let mut wait = |cursor: &Value| {
+        let flag = cursor.as_str().unwrap_or("null");
+        let review = id.as_str().unwrap();
+        let args = ["wait", review, "--until", "push", "--cursor", flag];
+        let page = h.rvw(&args);
+        let args = json!({"reviews":[id],"until":"push","cursor":cursor});
+        assert_eq!(mcp.call("wait_for_feedback", args), page);
+        page
+    };
+    let first = wait(&Value::Null);
+    assert_eq!(first["timed_out"], true);
+    assert_eq!(first["cursor"], Value::Null);
+    let push = json!({"review_id":id,"revision":1,"body":"Why?","push":true,
+        "anchor":{"path":"f","side":"head","lines":[1,1]}});
+    let thread = h.owner("comment", push)["thread_id"].clone();
+    let second = wait(&first["cursor"]);
+    assert_eq!(second["events"][0]["thread"]["id"], thread);
+    assert_eq!(wait(&second["cursor"])["cursor"], second["cursor"]);
 }
 
 #[test]

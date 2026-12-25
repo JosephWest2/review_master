@@ -352,7 +352,11 @@ fn show_opens_a_project_by_path_alone() {
         assert_eq!(shown["at"], "working-tree");
         assert_eq!(shown["compare"], "none");
         assert_eq!(shown["locations"], json!([]));
-        assert_eq!(h.refused(&["show", "--tour"])["code"], "invalid");
+        for tour in [&["show", "--tour"][..], &["show", "--tour", "--at", "HEAD"]] {
+            let error = h.refused(tour);
+            let message = error["message"].as_str().unwrap();
+            assert!(message.starts_with("A tour needs locations"), "{error}");
+        }
     }
 }
 

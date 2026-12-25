@@ -49,7 +49,7 @@ fn producer(tool: &str) -> &'static str {
     crate::indexing::RECIPES
         .iter()
         .find(|r| r.indexer == tool)
-        .map_or("prebuilt", |r| r.language)
+        .map_or(crate::indexing::PREBUILT, |r| r.language)
 }
 
 pub(crate) const LIMITS: [(&str, usize, usize, &str); 4] = [
@@ -340,7 +340,7 @@ impl Database {
                 crate::indexing::RECIPES
                     .iter()
                     .map(|r| r.language)
-                    .chain(["prebuilt"])
+                    .chain([crate::indexing::PREBUILT])
                     .map(|l| base.with_extension(format!("{l}.sqlite"))),
             )
             .chain(project_files(&base.with_extension("projects")))
