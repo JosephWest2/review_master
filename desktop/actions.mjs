@@ -2415,14 +2415,20 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.reload();
     await marked("100–101");
     assert.equal(page.url(), many);
-    // Keys pressed while the review loads count as if it had loaded before each.
+    // Quick keys end where slow ones do: each acts on what those before it lead to.
     const loads = await heldLoads(page);
     const { during, asks } = loads;
-    await during(() => page.goForward(), "s");
-    await page.locator("footer").getByText("head line 300").waitFor();
-    assert.equal(page.url(), last);
-    await page.locator('[aria-pressed="true"]').getByText("Split", { exact: true }).waitFor();
-    await page.keyboard.press("s");
+    await during("Alt+ArrowRight", "s");
+    for (const again of [true, false]) {
+      await page.locator("footer").getByText("head line 300").waitFor();
+      assert.equal(page.url(), last);
+      await page.locator('[aria-pressed="true"]').getByText("Unified", { exact: true }).waitFor();
+      if (!again) break;
+      // The entry has it too.
+      await page.goBack();
+      await marked("100–101");
+      await page.goForward();
+    }
     // Changes only hides an item's range that nobody chose, and says so. The entry
     // that Forward returned to keeps that.
     await code.focus();
@@ -2454,7 +2460,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     const again = page.waitForRequest(
       (request) => request.url().endsWith("/owner/get_review") && ++sent === 2,
     );
-    await during("d", "u", "d");
+    // Only the second `u` has a comparison to act on.
+    await during("d", "u", "d", "u");
     await again;
     await compared(true);
     await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
@@ -2472,6 +2479,15 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await only(true);
     await page.keyboard.press("z");
     await only(false);
+    // The entry of the next item never had the comparison.
+    await during("d", "j");
+    await page.locator('[data-item="last"].current').waitFor();
+    await compared(false);
+    await page.goBack();
+    await page.locator('[data-item="many"].current').waitFor();
+    await compared(false);
+    await page.goBack();
+    await compared(true);
     // Back shows its entry as it was, whatever was on its way before.
     await page.locator('[data-item="last"] .itemLink').click();
     await page.locator('[data-item="last"].current').waitFor();
@@ -2497,15 +2513,15 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.locator("footer").getByText("base line 800").waitFor();
     await page.goBack();
     await marked("100–101");
-    // A key after the show leaves the comparison, and the place stays.
-    const kept = { path, lines: [150, 150], quote: "stable 150", reason: "Still here" };
+    // A key after the show leaves the comparison, for the same line of the new side.
+    const kept = { path, side: "base", lines: [700, 700], quote: "stable 700", reason: "Here" };
     await saved(() => Number(!agent("context", { review_id }).snapshot.exploration_id), 1);
     await during(() => agent("show", { review_id, locations: [kept] }), "d");
     await compared(false);
     await loads.quiet();
-    await page.locator("footer").getByText("head line 151").waitFor();
+    await page.locator("footer").getByText("head line 701").waitFor();
     await page.goBack();
-    await page.locator("footer").getByText("head line 151").waitFor();
+    await page.locator("footer").getByText("base line 700").waitFor();
     await compared(true);
     await page.goBack();
     await marked("100–101");
@@ -2867,11 +2883,15 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   assert.equal(page.url(), start);
   await page.goForward();
   await launcher.waitFor({ state: "detached" });
-  // A list can name the comparison that `d` is about to take away.
+  // This view loads a comparison in two steps, and a second key waits for both.
   const against = page.locator('.selector[aria-label="Compare with"]');
   await against.getByText("HEAD").waitFor();
-  await saved(() => Number(agent("context", { repo }).compare === "HEAD"), 1);
   const loads = await heldLoads(page);
+  await loads.during("d", "d");
+  await loads.quiet();
+  assert.equal((await against.textContent()).trim(), "HEAD");
+  // A list can name the comparison that `d` is about to take away.
+  await saved(() => Number(agent("context", { repo }).compare === "HEAD"), 1);
   const places = [1, 2].map((n) => ({ path, lines: [n, n], quote: `stable ${n}` }));
   await loads.during(
     "d",

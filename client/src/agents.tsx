@@ -326,7 +326,8 @@ export function agents(
       !action.tour &&
       list[0].status !== "unverified";
     if (single && action.opening && openingJumpCancelled) return;
-    if (single || action.compare || !same(snapshot(), action.snapshot)) {
+    const named = action.compare && !action.opening;
+    if (single || named || !same(snapshot(), action.snapshot)) {
       const target = single ? list[0].target : undefined;
       await change(action, target);
       if (action.visit !== visit || !same(action.snapshot, snapshot())) return;
