@@ -6,6 +6,7 @@ import {
   type Side,
   transient,
 } from "../api";
+import { sameIndex } from "./index-id";
 import type { Page, Query } from "./rows";
 import { type CodeTarget, ordered, units } from "./target";
 
@@ -176,7 +177,7 @@ export class FileLinks {
     if (signal.aborted || this.version !== version) return;
     for (const side of ["head", "base"] as const) {
       const id = this.published[side];
-      if (id !== undefined && ids[side] !== id) {
+      if (id !== undefined && !sameIndex(ids[side], id)) {
         this.invalidate();
         break;
       }
@@ -196,11 +197,11 @@ export class FileLinks {
       const batch = this.answers?.[side];
       if (!batch) continue;
       const previous = this.published[side];
-      this.published[side] = batch.attachment;
-      if (
-        refreshed === side ||
-        (previous !== undefined && previous !== batch.attachment)
-      )
+      const same =
+        previous !== undefined && sameIndex(previous, batch.attachment);
+      // While an index is built again, keep the id to compare it with.
+      if (!same || !batch.pending) this.published[side] = batch.attachment;
+      if (refreshed === side || (previous !== undefined && !same))
         this.attachmentChanged?.(side, batch.attachment);
     }
     for (const resume of this.waiting) resume();

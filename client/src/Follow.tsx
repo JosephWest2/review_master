@@ -26,6 +26,7 @@ import {
   type Destination,
   type Lookup,
 } from "./viewer/links";
+import { sameIndex } from "./viewer/index-id";
 import { highlight } from "./viewer/paint";
 import type { Cell, Page, Rows } from "./viewer/rows";
 import { codeRange } from "./viewer/selection";
@@ -181,12 +182,13 @@ export function followCode(
           if (
             list?.source?.side === side &&
             list.attachment !== undefined &&
-            list.attachment !== id
+            !sameIndex(list.attachment, id)
           )
             lists.close(pin);
         }
         const current = peek();
-        if (current?.side === side && current.attachment !== id) setPeek();
+        if (current?.side === side && !sameIndex(current.attachment, id))
+          setPeek();
       };
       onCleanup(() => {
         links.attachmentChanged = undefined;
@@ -224,7 +226,10 @@ export function followCode(
       signal,
     );
     const links = viewer()?.rows.links;
-    if (signal.aborted || (links && links.attachment(side) !== attachment))
+    if (
+      signal.aborted ||
+      (links && !sameIndex(links.attachment(side), attachment))
+    )
       return;
     const cells = page.rows.flatMap((row) => {
       const cell = row[side];
@@ -403,9 +408,11 @@ export function followCode(
           signal,
         );
         const after = links.attachment(side);
-        if (signal.aborted || result.attachment === after) return result;
+        if (signal.aborted || sameIndex(result.attachment, after))
+          return result;
         if (before === after) {
-          if (links.attached(side)) links.invalidate();
+          // The page did not hear of the new index. Read its links again.
+          if (before !== undefined) links.invalidate();
           return result;
         }
       }
@@ -460,7 +467,7 @@ export function followCode(
         result = await lookup();
       }
       if (signal.aborted) return;
-      if (prior && prior.attachment === result.attachment) return true;
+      if (prior && sameIndex(prior.attachment, result.attachment)) return true;
       setMessage("");
       const description = describe(
         result.columns ??
@@ -551,7 +558,7 @@ export function followCode(
             if (
               result.pending ||
               result.answer.kind !== "matches" ||
-              result.attachment !== list.attachment ||
+              !sameIndex(result.attachment, list.attachment) ||
               (result.answer.badge !== pageBadge &&
                 !(
                   pageBadge === "scip_uses" &&
