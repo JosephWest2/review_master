@@ -558,7 +558,7 @@ impl crate::Api {
                         let Ok(reader) = api.code.reader(&repo) else {
                             continue;
                         };
-                        let Ok(snapshot) = reader.snapshot("WORKTREE") else {
+                        let Ok(snapshot) = reader.unsaved().snapshot("WORKTREE") else {
                             continue;
                         };
                         for mut row in api.indexes(&repo, &snapshot) {
@@ -799,7 +799,7 @@ impl crate::Api {
         if results.is_empty() {
             return Ok(vec![]);
         }
-        let Ok(snapshot) = reader.snapshot("WORKTREE") else {
+        let Ok(snapshot) = reader.clone().unsaved().snapshot("WORKTREE") else {
             return Ok(vec![]);
         };
         let all = crate::scip::Database::all(&self.directory, repo, &snapshot, None);

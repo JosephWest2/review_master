@@ -58,6 +58,10 @@ fn read_input(path: &Path) -> Result<String> {
             let mut entries = fs::read_dir(path)?.collect::<Result<Vec<_>>>()?;
             entries.sort_by_cached_key(|e| e.file_name());
             for entry in entries {
+                // Importing a module that is a single file creates this.
+                if entry.file_name() == "__pycache__" {
+                    continue;
+                }
                 hash.update(entry.file_name().as_encoded_bytes());
                 hash.update([0]);
                 if entry.path().extension().is_some_and(|e| e == "pth") {

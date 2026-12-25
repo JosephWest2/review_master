@@ -117,6 +117,11 @@ pub(super) const GO: Recipe = Recipe {
             supply: "Put that Go toolchain on PATH and build again.",
         },
         Cause {
+            text: "does not contain modules listed in go.work",
+            missing: "a Go module in this directory. Its go.work lists only modules in others",
+            supply: "Build without naming a project to index each module, or name the directory of one.",
+        },
+        Cause {
             text: "go.mod file not found",
             missing: "go.mod",
             supply: "Build from the Go module root.",

@@ -912,11 +912,13 @@ async fn go_checks_the_callers_toolchain_and_modules_before_indexing() {
         .await
         .unwrap();
     let embed = "ui/serve.go:15:12: pattern build/*: no matching files found";
+    let nested = "pattern ./...: directory prefix . does not contain modules listed in go.work or their selected dependencies";
     // What go says next, so the advice is for the message before.
     for (remedy, next) in [
         ("go.dev", "module lookup disabled"),
         ("go mod download", embed),
-        ("Build or generate them", ""),
+        ("Build or generate them", nested),
+        ("Build without naming a project", ""),
     ] {
         api.indexing(
             Action::BuildIndex,
@@ -1013,6 +1015,11 @@ fn resolution_keeps_install_markers_python_versions_and_go_selection() -> anyhow
             .unwrap()
             .contains("site-packages")
     );
+    python.capture(root, root, "python", &env)?;
+    fs::create_dir(packages.join("__pycache__"))?;
+    assert_eq!(python.changed(&mut Seen::new()), None);
+    fs::write(packages.join("single.py"), "")?;
+    assert!(python.changed(&mut Seen::new()).is_some());
     let mut go = Resolution::default();
     go.capture(root, root, "go", &env)?;
     for name in ["GOOS", "GOARCH", "GOFLAGS", "GOWORK"] {
@@ -1403,6 +1410,8 @@ test -f Cargo.lock || echo lock > Cargo.lock"#,
     let first = list(&api).await;
     assert_eq!(first["builds"][0]["state"], "attached", "{first}");
     assert!(!root.join("Cargo.lock").exists());
+    // A page keeps showing this tree.
+    api.explore(json!({"path":root})).await?;
     api.indexing(BuildIndex, scope.clone(), json!({"environment":env}))
         .await?;
     let batch = list(&api).await;
@@ -1482,6 +1491,151 @@ fn repository(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
         .status();
     assert!(git.unwrap().success());
     (dir, root)
+}
+
+fn commit(root: &Path) {
+    for args in ["add .", "commit -qm all"] {
+        let git = std::process::Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+            .args(args.split(' '))
+            .current_dir(root)
+            .status();
+        assert!(git.unwrap().success());
+    }
+}
+
+#[tokio::test]
+async fn a_build_removes_indexes_of_working_trees_that_nothing_shows() -> anyhow::Result<()> {
+    use std::fs;
+    let (_dir, root) = repository(&[
+        ("setup.py", ""),
+        ("a.py", "fn add() {}\n"),
+        ("lib/go.mod", ""),
+        ("lib/a.go", "fn add() {}\n"),
+    ]);
+    fake_index(&root, ".", &["a.py"])?;
+    fake_index(&root, "lib", &["a.go"])?;
+    let (_other, other) = repository(&[("setup.py", ""), ("a.py", "fn add() {}\n")]);
+    fake_index(&other, ".", &["a.py"])?;
+    let fake = Fake::new(&root).await?;
+    let api = &fake.api;
+    let indexes = |snapshot: &rvw_git::Snapshot| {
+        crate::scip::Database::all(fake.data.path(), &fake.scope, snapshot, None)
+    };
+    let edit = |name: &str| fs::write(root.join("a.py"), format!("fn add() {{}}\n{name}\n"));
+    let build = async || -> anyhow::Result<rvw_git::Snapshot> {
+        fake.build(json!({})).await?;
+        let list = fake.settled().await;
+        assert_eq!(names(&list["builds"]), ["python .", "go lib"], "{list}");
+        api.code.reader(&fake.scope)?.snapshot("WORKTREE")
+    };
+    let explorations = fake.data.path().join("explorations");
+    let explore = async || -> anyhow::Result<String> {
+        let shot = api.explore(json!({"path":root})).await?;
+        Ok(shot["exploration_id"].as_str().unwrap().to_owned())
+    };
+    // The last page to read it did so two days ago.
+    let leave = |id: &str| -> std::io::Result<()> {
+        let time = std::time::SystemTime::now() - Duration::from_secs(48 * 3600);
+        fs::File::open(explorations.join(id))?.set_modified(time)
+    };
+
+    let mut states = vec![];
+    states.push(("before the first commit", build().await?, 0));
+    commit(&root);
+    states.push(("a commit", build().await?, 2));
+    edit("reviewed")?;
+    states.push(("in a review", build().await?, 2));
+    let review = rvw_core::Submission {
+        kind: "code".into(),
+        scope: fake.scope.clone(),
+        agent: "test".into(),
+        mode: rvw_core::Mode::NonBlocking,
+        title: "Test".into(),
+        why: String::new(),
+        summary: String::new(),
+        follows: None,
+        payload: json!({"head":"WORKTREE"}),
+        items: vec![],
+        options: None,
+    };
+    api.store.submit("test".into(), None, review).await?;
+    edit("commented")?;
+    states.push(("with a comment", build().await?, 2));
+    let anchor = json!({"path":"a.py","side":"head","lines":[1,1]});
+    let id = explore().await?;
+    let comment = json!({"exploration_id":id,"anchor":anchor,"body":"Why?"});
+    api.exploration_comment(comment).await?;
+    leave(&id)?;
+    edit("left")?;
+    states.push(("on a page left long ago", build().await?, 0));
+    leave(&explore().await?)?;
+    edit("shown")?;
+    states.push(("on a page in use", build().await?, 2));
+    let id = explore().await?;
+    leave(&id)?;
+    api.exploration(&id).await?;
+    edit("by hand")?;
+    let (scope, index) = (fake.scope.clone(), root.join("index"));
+    let only = (Some("python"), None);
+    api.change_index(scope.clone(), "WORKTREE".into(), Some(index), only)
+        .await?;
+    let snapshot = api.code.reader(&scope)?.snapshot("WORKTREE")?;
+    states.push(("attached by hand", snapshot, 1));
+    edit("gone")?;
+    states.push(("gone", build().await?, 0));
+    let open = indexes(&states.last().unwrap().1);
+    // The state just built is committed. It is another tree on the new commit.
+    commit(&root);
+    edit("elsewhere")?;
+    let elsewhere = other.to_str().unwrap().to_owned();
+    let input = json!({"environment":{"PATH":fake.data.path()},"wait":true});
+    use crate::operations::Action::{BuildIndex, ListIndexers};
+    for action in [BuildIndex, ListIndexers] {
+        api.indexing(action, elsewhere.clone(), input.clone())
+            .await?;
+    }
+    fs::write(other.join("a.py"), "fn add() {}\nchanged\n")?;
+    states.push(("now", build().await?, 2));
+
+    for (state, snapshot, left) in &states {
+        assert_eq!(indexes(snapshot).len(), *left, "{state}");
+    }
+    assert!(crate::scip::repositories(fake.data.path()).contains(&elsewhere));
+    let empty = |e: &fs::DirEntry| fs::read_dir(e.path()).is_ok_and(|mut d| d.next().is_none());
+    let scip = fs::read_dir(fake.data.path().join("scip"))?.flatten();
+    assert_eq!(scip.filter(empty).count(), 0);
+    // A request that has it open goes on.
+    assert_eq!(open.len(), 2);
+    assert!(open[0].file("a.py", None).is_ok());
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn listing_indexes_stores_nothing() -> anyhow::Result<()> {
+    use std::fs;
+    let (_dir, root) = repository(&[("setup.py", ""), ("a.py", "fn add() {}\n")]);
+    fake_index(&root, ".", &["a.py"])?;
+    let fake = Fake::new(&root).await?;
+    commit(&root);
+    fs::write(root.join("a.py"), "fn add() {}\nchanged\n")?;
+    fake.build(json!({})).await?;
+    assert_eq!(fake.settled().await["builds"][0]["state"], "attached");
+    let objects = fake.data.path().join("objects");
+    // The next list finds the index without the copies that the build kept.
+    fs::remove_dir_all(&objects)?;
+    fs::create_dir(&objects)?;
+    let list = fake.settled().await;
+    assert_eq!(list["builds"][0]["state"], "attached", "{list}");
+    fs::write(root.join("a.py"), "fn add() {}\nchanged again\n")?;
+    fs::write(root.join("new.py"), "untracked")?;
+    let list = fake.settled().await;
+    assert_eq!(list["parser"][0]["state"], "not_built", "{list}");
+    let saved: Vec<_> = fs::read_dir(&objects)?.flatten().collect();
+    assert!(saved.is_empty(), "{saved:?}");
+    fake.api.shutdown().await;
+    Ok(())
 }
 
 #[test]

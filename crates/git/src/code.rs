@@ -8,8 +8,7 @@ use serde_json::{Value, json};
 
 mod items;
 
-/// Reads what is saved and saves no snapshot object, for a comparison whose
-/// captured side is not kept.
+/// Reads what is saved and writes nothing, for a capture that is not kept.
 struct Unsaved(Arc<dyn SnapshotStore>);
 
 impl SnapshotStore for Unsaved {
@@ -25,8 +24,14 @@ impl SnapshotStore for Unsaved {
     fn verification(&self, root: &Path) -> Option<Vec<u8>> {
         self.0.verification(root)
     }
-    fn cache_verification(&self, root: &Path, bytes: &[u8]) -> Result<()> {
-        self.0.cache_verification(root, bytes)
+}
+
+impl Reader {
+    /// Snapshots from this reader name the files and the tree. The content of
+    /// changed files is not kept, so it cannot be read later.
+    pub fn unsaved(mut self) -> Self {
+        self.store = Arc::new(Unsaved(self.store));
+        self
     }
 }
 
@@ -415,10 +420,7 @@ impl Kind for Code {
     }
     fn describes(&self, scope: &str, revision: &Revision, payload: Value) -> core::Result<()> {
         self.reader(scope)
-            .and_then(|mut reader| {
-                reader.store = Arc::new(Unsaved(reader.store));
-                reader.operation().describes(revision, payload)
-            })
+            .and_then(|reader| reader.unsaved().operation().describes(revision, payload))
             .map_err(invalid)
     }
     fn legacy_requires_blocking(&self, scope: &str, revision: &Revision) -> core::Result<bool> {
