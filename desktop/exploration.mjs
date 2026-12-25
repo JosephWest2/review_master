@@ -168,13 +168,22 @@ export async function testEditor(page, root, env, run, repo, path) {
     const choice = field.getByRole("combobox");
     assert.equal(await choice.inputValue(), "Typed command");
     assert.equal(await field.getByRole("textbox").count(), 3);
+    // The choice counts for the next key, even if it takes a while to save.
+    const save = Promise.withResolvers();
+    const hold = async (route) => {
+      await save.promise;
+      await route.continue();
+    };
+    await page.route("**/owner/change_settings", hold, { times: 1 });
+    await routesApply(page);
     await choice.selectOption("VS Code");
     await field.getByRole("textbox").first().waitFor({ state: "detached" });
-    await field.getByText("Modified").waitFor();
     await dialog.getByRole("button", { name: /Close/ }).click();
     await dialog.waitFor({ state: "detached" });
     await page.locator(".code .source").filter({ hasText: "new value" }).first().hover();
     await page.keyboard.press("o");
+    await page.getByText(/^Opening .*…$/).waitFor();
+    save.resolve();
     await page.getByText(/^Opening .* in VS Code$/).waitFor();
     await opened(`--goto ${join(repo, path)}:3`);
     // Opening again does not hide an earlier failure.
