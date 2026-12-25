@@ -2288,8 +2288,14 @@ Count all three.`,
   await page.route("**/owner/check_item", (route) => route.abort(), { times: 1 });
   await find(".item input").first().click();
   await unreached.waitFor();
+  // The daemon that answers again has another page.
+  await page.route(new URL("/", page.url()).href, (route) =>
+    route.fulfill({ body: '<script src="/assets/index-other.js"></script>' }),
+  );
   told.resolve();
   await unreached.waitFor({ state: "detached" });
+  const updated = find(".messages .bar").filter({ hasText: "was updated. Reload this page" });
+  await updated.getByLabel("Dismiss").click();
   await page.unrouteAll({ behavior: "wait" });
   await find(".code").focus();
   const setting = find(".messages > div").filter({ hasText: /reader-test.*review.undo_ms/ });

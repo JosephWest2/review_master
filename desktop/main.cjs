@@ -84,12 +84,12 @@ async function greet(data) {
   closed.then(() => input.close());
   const lines = input[Symbol.asyncIterator]();
   socket.write("desktop\n");
-  await lines.next(); // the private socket's version greeting
+  const { value: build } = await lines.next();
   const { value, done } = await lines.next();
   if (done) return null;
   const { origin, ticket } = JSON.parse(value);
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error();
-  return { socket, closed, lines, origin, ticket };
+  return { socket, closed, lines, build, origin, ticket };
 }
 
 // The daemon that takes the place of one that ended. `rvw` leaves a mark when it
@@ -476,6 +476,10 @@ async function run() {
   page.off("render-process-gone", died);
   page = null;
   if (!mac) offerClose(window);
+  // The shell stays the old one until the app is opened again, whatever the page is.
+  let updated = false;
+  const tell = () => updated && window.webContents.send("updated");
+  window.webContents.on("did-finish-load", tell);
   for (let next = first; next; ) {
     for await (const path of next.lines) {
       // This load can wait for the next daemon, which is looked for below.
@@ -495,6 +499,8 @@ async function run() {
     // the new daemon takes its session.
     follow(next);
     await pair(window.webContents, next.ticket);
+    updated = next.build !== first.build;
+    tell();
     ready.resolve();
     started = true;
     clearTimeout(limit);

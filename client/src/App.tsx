@@ -96,6 +96,7 @@ import {
   update,
 } from "./navigation";
 import { Keys, Overlay } from "./Overlay";
+import { outdated } from "./outdated";
 import { Palette } from "./Palette";
 import { AddItem, Note, Reading } from "./Reading";
 import { records } from "./viewer/links";
@@ -125,6 +126,7 @@ interface Message {
   unsaved?: string[];
   // The daemon could not be reached. It goes once the daemon answers again.
   unreached?: boolean;
+  dismissed?: () => void;
   action?: string;
   run?: () => void;
 }
@@ -380,6 +382,18 @@ export function App() {
   };
   function notify(text: string, action?: string, run?: () => void) {
     setMessages((messages) => [...messages, { text, action, run }]);
+  }
+  // Another build of the app has taken the place of the daemon. The shell of the
+  // window tells of it at each load, until the person has dismissed the notice.
+  const told = "rvw.updated";
+  function updated() {
+    if (sessionStorage.getItem(told) || messages().some((m) => m.dismissed))
+      return;
+    const text = desktop
+      ? "Review Master was updated. Close this window and open it again to use the new version. Your drafts are kept."
+      : "Review Master was updated. Reload this page to use the new version. Your drafts are kept.";
+    const dismissed = () => desktop && sessionStorage.setItem(told, "yes");
+    setMessages((messages) => [...messages, { text, dismissed }]);
   }
   // Every read fails for the same reason in a browser that is not paired.
   const repeats = (text: string) => !!offline() && text.endsWith(offline());
@@ -2325,6 +2339,9 @@ export function App() {
     window.addEventListener("focus", seenLauncher);
     document.addEventListener("visibilitychange", seenLauncher);
     const controller = new AbortController();
+    document.addEventListener("rvw-updated", updated, {
+      signal: controller.signal,
+    });
     window.addEventListener(
       "focus",
       () => {
@@ -2337,8 +2354,14 @@ export function App() {
       { signal: controller.signal },
     );
     const connection = (message: string) => {
-      if (!message && offline())
+      if (!message && offline()) {
         setMessages((messages) => messages.filter((m) => !m.unreached));
+        if (!desktop)
+          outdated().then(
+            (old) => old && updated(),
+            () => {},
+          );
+      }
       setOffline(message);
       if (!message) retryBehaviour();
       // The daemon answers, and does not send the interrupted show again.
@@ -3132,8 +3155,10 @@ export function App() {
         </Show>
         <For each={messages().filter((m) => m.text !== offline())}>
           {(message) => {
-            const dismiss = () =>
+            const dismiss = () => {
               setMessages((items) => items.filter((m) => m !== message));
+              message.dismissed?.();
+            };
             return (
               <div
                 class="bar"
