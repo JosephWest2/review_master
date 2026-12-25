@@ -19,7 +19,7 @@ import {
 } from "./paint";
 import { visibleInk } from "./popover";
 import { removedMarks } from "./removed";
-import { type Page, Rows } from "./rows";
+import { type Page, Rows, unchanged } from "./rows";
 import { copy, shade, sourceRange, word, wordAt } from "./selection";
 import { sideways } from "./sideways";
 import {
@@ -149,6 +149,9 @@ export function renderCode(
     frame = 0;
   let previousTop: number | undefined;
   let openingScroll: number | undefined;
+  // Where the code opened, and how far short of the place it was given: the end
+  // of the file can be in the way. That place holds until the reader scrolls.
+  let opened = { top: 0, short: 0 };
   let travel = 0,
     lastMove = 0;
   // An opening row supplies a keyboard starting point. Only an explicit
@@ -327,7 +330,8 @@ export function renderCode(
     const at = clicked() ?? { row: active, side, column };
     const current = visible(at.row) ? rows.data.get(at.row) : undefined;
     const selected = current?.[at.side];
-    const top = host.scrollTop;
+    const top =
+      host.scrollTop + (host.scrollTop === opened.top ? opened.short : 0);
     const bottom = top + host.clientHeight;
     // A page above the visible rows may still be in flight.
     let row = heights.row(top);
@@ -350,6 +354,12 @@ export function renderCode(
         }
       }
     }
+    let same: Position["same"];
+    for (let i = row; i < total && heights.top(i) < bottom && !same; i++) {
+      const line = rows.data.get(i)?.head?.line;
+      const old = unchanged(rows.data.get(i));
+      if (line && old) same = { old, line, offset: top - heights.top(i) };
+    }
     if (cell)
       return {
         line: cell.line,
@@ -359,10 +369,12 @@ export function renderCode(
         passive: followsMouse(),
         went,
         baseId: page.before?.id,
+        headId: page.after?.id,
+        same,
         headAnchor,
         headOffset,
         offset: top - heights.top(row),
-        left: { head: across.left("head"), base: across.left("base") },
+        left: across.offsets(),
         active: selected
           ? {
               side: at.side,
@@ -370,6 +382,7 @@ export function renderCode(
               column: at.column,
               offset: top - heights.top(at.row),
               headLine: current?.head?.line,
+              old: unchanged(current),
               marker: pinned === "marker",
             }
           : undefined,
@@ -616,14 +629,15 @@ export function renderCode(
     const runs = rows.runs(row);
     const [first] = runs;
     if (!first) return;
-    const keys = runs.map((r) => r.after);
+    const keys = runs.map((r) => r.first);
     options.expand(keys, async (next) => {
       // Earlier clicks can have moved the run in the new layout.
-      const { after } = first;
-      const above = after ? await next.locate("head", after) : -1;
-      if (above === undefined) return;
-      const at = Math.min(above + 1, (next.page?.total ?? 0) - 1);
-      const old = first.row + at - above - 1;
+      const [found] = await next.find([{ side: "base", line: first.first }]);
+      if (!found) return;
+      const at = found.row;
+      // Folded, the lines below the last one are counted on it.
+      const below = first.first + first.count - 1 === page.base.lines;
+      const old = first.row - (found.old && below ? 1 : 0);
       // Folding a run from inside it can remove every row on screen. The
       // line after the run then replaces the one it was folded from.
       const top = host.scrollTop;
@@ -634,7 +648,7 @@ export function renderCode(
       const count = runs.reduce((sum, r) => sum + r.count, 0);
       const room = host.clientHeight + offset;
       if (
-        next.input.expanded?.includes(after) &&
+        next.open.includes(first.first) &&
         room < Math.min(count, 3) * heights.line
       )
         offset = -host.clientHeight * 0.25;
@@ -1594,12 +1608,17 @@ export function renderCode(
   )
     openingScroll = host.scrollTop;
   draw();
-  if (!wrap && options.snippet) {
+  const placed = options.position?.offset !== undefined;
+  if (!wrap && (placed || options.snippet)) {
     // The first draw can add a sideways scroll bar.
     const before = host.scrollTop;
     host.scrollTop = openingTop();
     if (host.scrollTop !== before) draw();
   }
+  opened = {
+    top: host.scrollTop,
+    short: placed ? Math.max(0, openingTop() - host.scrollTop) : 0,
+  };
   if (
     restored?.lastColumn !== undefined &&
     options.position?.offset === undefined

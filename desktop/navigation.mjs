@@ -1883,6 +1883,10 @@ export async function visibleDestinations(page, review, phase, window) {
     await press("Control+f");
     await page.getByLabel("Search in the file", { exact: true }).fill(query);
     await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
+    // The bar covers the first lines, because the code stays where it was.
+    await file.evaluate((el) => {
+      el.scrollTop = 0;
+    });
     await uses();
   }
   async function showPick(width, height, block = "center") {
@@ -3057,6 +3061,33 @@ async function scrollBars(page) {
     }
     await find.press("Escape");
   }
+  // A layout with one pane gives each side back its own offset, unless it was
+  // moved. Without a bar there is more room at the end of the file, but turning
+  // wrapping off again leads back to the same place.
+  const layout = async (view) => {
+    await page.getByRole("button", { name: view, exact: true }).click();
+    await page.locator(view === "Split" ? ".code.split" : ".code:not(.split)").waitFor();
+    await frames(page);
+  };
+  const offsets = () => bars.evaluateAll((all) => all.map((bar) => Number(bar.ariaValueNow)));
+  await layout("Split");
+  await scrollAcross(source("tally(2)"), 0);
+  await scrollAcross(file.locator("[data-side=base] .source").first(), 0);
+  await scrollAcross(source("tally(2)"), 135);
+  assert.deepEqual(await offsets(), [0, 135]);
+  await layout("Unified");
+  assert.deepEqual(await offsets(), [135]);
+  await layout("Split");
+  assert.deepEqual(await offsets(), [0, 135]);
+  await scroll(1e4);
+  await frames(page);
+  const end = await file.evaluate((el) => el.scrollTop);
+  for (const wrap of [".wrap", ":not(.wrap)"]) {
+    await page.keyboard.press("y");
+    await page.locator(`.code${wrap} .row`).first().waitFor();
+    await frames(page);
+  }
+  assert.equal(await file.evaluate((el) => el.scrollTop), end);
 }
 
 // The offset and range of a pane, for keys, comments, Peek and changing widths.

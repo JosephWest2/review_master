@@ -1,7 +1,7 @@
 import type { Interval, Side } from "../api";
 import { tip } from "../commands";
 import type { Place } from "../navigation";
-import type { Cell, Page, Row, Token } from "./rows";
+import { type Cell, length, type Page, type Row, type Token } from "./rows";
 
 export function element(name: string, cls: string, text?: string) {
   const node = document.createElement(name);
@@ -88,7 +88,10 @@ export function paintRow(
       changed ? (side === "head" ? "+" : removed ? "" : "−") : "",
     );
     if (removed) {
-      const count = (row.removed_before ?? 0) + (row.removed_after ?? 0);
+      const count = [row.removed_before, row.removed_after].reduce(
+        (sum, lines) => sum + (lines ? length(lines) : 0),
+        0,
+      );
       const mark = element("span", "removed", "−" + count);
       if (row.removed_before) mark.classList.add("before");
       if (row.removed_after) mark.classList.add("after");

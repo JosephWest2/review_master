@@ -3,6 +3,132 @@ import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { routesApply } from "./responses.mjs";
 
+// What a reader opened, and where they are, while an agent goes on in the
+// working tree.
+async function liveTree(page, { dir, put, some, config }) {
+  const code = page.locator(".code");
+  const row = (name) => code.locator(".row").filter({ hasText: `const ${name} =` });
+  const y = async (name) => (await row(name).boundingBox()).y;
+  config("set", "viewer.refresh_ms=500");
+  const id = await page.evaluate(async (repo) => {
+    const { owner } = await import("/session.js");
+    const reply = await owner("explore", { repo, at: "WORKTREE", compare: "HEAD" });
+    return (await reply.json()).exploration_id;
+  }, dir);
+  await page.goto(new URL(`/#explore=${id}`, page.url()).href);
+  await page.reload();
+  await page.locator('.file[data-path="runs.js"]').click();
+  await page.getByRole("button", { name: "New only", exact: true }).click();
+  await code
+    .locator(".removed")
+    .filter({ hasText: /^−15$/ })
+    .click({ position: { x: 4, y: 6 } });
+  await row("old1").waitFor();
+  await code.evaluate((el) => {
+    el.scrollTop = 21 * parseFloat(getComputedStyle(el).lineHeight);
+  });
+  const names = ["old1", "keep30"];
+  const before = await Promise.all(names.map(y));
+  const holds = async (what, count = 2) => {
+    const now = await Promise.all(names.slice(0, count).map(y));
+    assert.ok(
+      now.every((v, i) => Math.abs(v - before[i]) < 1),
+      `${what}: ${now} and ${before}`,
+    );
+  };
+  const button = page.getByRole("button", { name: "Reload", exact: true });
+  const reload = async (text) => {
+    await button.click({ timeout: 12000 });
+    await code.locator(".row").filter({ hasText: text }).waitFor({ state: "attached" });
+  };
+  put("other.js", some("other", 1, 1));
+  await page.locator('.file[data-path="other.js"]').waitFor({ timeout: 12000 });
+  await row("old2").waitFor();
+  await holds("another file changed");
+  // The same block, further down in the file. Reload shows the file as it is
+  // now, also when the button came while it was half written.
+  const kept = ["pick(0);", "function pick(n) { return n; }", ...some("keep", 1, 60)];
+  put("runs.js", []);
+  await button.waitFor({ timeout: 12000 });
+  put("runs.js", [...some("more", 1, 3), ...kept]);
+  await reload("24const keep19");
+  await row("old2").waitFor();
+  await holds("lines added above");
+  // A line of the block is back, and what is below it can fold.
+  put("runs.js", [...kept.slice(0, 21), ...some("old", 8, 8), ...kept.slice(21)]);
+  await reload("22const old8");
+  await holds("the block changed", 1);
+  // With the cursor out of view, an unchanged line at the top holds the place.
+  const scroll = (rows) =>
+    code.evaluate((el, rows) => {
+      el.scrollTop = rows * parseFloat(getComputedStyle(el).lineHeight);
+    }, rows);
+  await scroll(34);
+  assert.ok((await y("old1")) + 20 < (await code.boundingBox()).y, "the cursor is in view");
+  const still = await y("keep40");
+  put("runs.js", [...some("more", 1, 9), ...kept]);
+  await reload("51const keep40");
+  assert.ok(Math.abs((await y("keep40")) - still) < 1, "an unchanged line at the top moved");
+  // The lines at the cursor and all before it are gone.
+  await scroll(0);
+  const name = { position: { x: 11, y: 5 } };
+  await row("more2").locator(".source").click(name);
+  put("runs.js", kept);
+  await reload("22const keep20");
+  // The cursor stays on the side it was put on.
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await page.locator(".code.split").waitFor();
+  await scroll(40);
+  await row("keep40").locator("[data-side=base] .source").click(name);
+  put("runs.js", [...some("more", 1, 2), ...kept]);
+  await reload("const keep40 = pick(40);44const keep40");
+  await code.locator(".row.active[data-active=base]").filter({ hasText: "keep40" }).waitFor();
+  await page.keyboard.press("c");
+  await page.locator(".blurbTitle").filter({ hasText: "runs.js · base line 59" }).waitFor();
+  await page.keyboard.press("Escape");
+  // Also when the end of the file is gone, and with it the line.
+  await scroll(60);
+  await row("keep55").locator("[data-side=head] .source").click(name);
+  put("runs.js", kept.slice(0, 12));
+  await reload("const keep10 = pick(10);12const keep10");
+  await code.locator(".row.active[data-active=head]").waitFor();
+  await page.keyboard.press("c");
+  await page.locator(".blurbTitle").filter({ hasText: "runs.js · head line 12" }).waitFor();
+  await page.keyboard.press("Escape");
+
+  // Reload says that it works, once. What is opened meanwhile stops it, and
+  // all of the typing goes there.
+  put("runs.js", kept);
+  await button.waitFor({ timeout: 12000 });
+  const held = [];
+  const hold = (route) => held.push(route);
+  await page.route("**/owner/explore", hold);
+  await routesApply(page);
+  const asked = page.waitForRequest("**/owner/explore");
+  await button.click();
+  await asked;
+  const works = page.getByRole("button", { name: "Reloading…", exact: true });
+  await works.click({ force: true });
+  await row("keep5").locator("[data-side=head] .source").click(name);
+  await page.keyboard.press("c");
+  await page.keyboard.type("Is this");
+  await button.waitFor();
+  assert.equal(held.length, 1, "a second click asked again");
+  const answer = page.waitForResponse("**/owner/explore");
+  await held[0].continue();
+  await (await answer).finished();
+  await page.unroute("**/owner/explore", hold);
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
+  await page.keyboard.type(" still used?");
+  assert.equal(await page.locator(".blurb textarea").inputValue(), "Is this still used?");
+  await page.keyboard.press("Escape");
+  await reload("const keep12 = pick(12);14const keep12");
+  config("unset", "viewer.refresh_ms");
+  unlinkSync(join(dir, "other.js"));
+}
+
 // The marks in New only for removed lines: the card, opening and folding by
 // pointer and keyboard, and the open lines as ordinary code.
 export async function removedLines(page, { dir, git, agent, config, copied }) {
@@ -323,13 +449,25 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
     .click({ position: { x: 11, y: 5 } });
   await press("Shift+ArrowDown");
   await copied("const old2 = pick(2);\nconst old3 = pick(3);\n");
+  // The first Find in a file takes room above the code, and moves nothing.
+  await code.evaluate((el) => {
+    el.scrollTop = 200;
+    window.block = el.querySelector(".block");
+  });
+  const read = await y("keep30");
   await press("Control+f");
+  await page.locator(".findBar").waitFor();
+  near(await y("keep30"), read, "Find opened");
+  assert.ok(await page.evaluate(() => window.block.isConnected), "Find opened the file again");
   // One match in new lines, one in open lines and one in folded lines.
   await page.getByLabel("Search in the file").fill("(2);");
   await page
     .locator(".findBar")
     .getByText(/^\d \/ 2$/)
     .waitFor();
+  await press("Escape");
+  // The selection from before Find is still there.
+  await copied("const old2 = pick(2);\nconst old3 = pick(3);\n");
   await press("Escape");
   await row("old3").locator(".source").hover();
   await press("c");
@@ -646,5 +784,6 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   await active("cut7").waitFor();
   await open("Revision 2", 80);
   await active("more1").waitFor();
+  await liveTree(page, { dir, put, some, config });
   if ((await code.evaluate((el) => el.classList.contains("wrap"))) !== wrapped) await press("y");
 }

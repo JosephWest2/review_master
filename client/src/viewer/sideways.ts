@@ -43,7 +43,7 @@ export function sideways(
     // A pane that is wider or narrower for a while can clip the offset.
     // Remember the one the reader chose and return to it. At the right end
     // that is Infinity, which stays at the end when the range changes.
-    return { sides, bar, thumb, x, chosen: x, grown: 0, limit: 0 };
+    return { sides, bar, thumb, x, given: x, chosen: x, grown: 0, limit: 0 };
   });
   type Pane = (typeof panes)[number];
   const pane = (side: Side) =>
@@ -213,6 +213,15 @@ export function sideways(
       fit();
     },
     left: (side: Side) => pane(side).x,
+    // For the next layout. A pane of both sides that was not moved keeps the
+    // offset that each of them came with.
+    offsets() {
+      const of = (side: Side) => {
+        const { chosen, given, x } = pane(side);
+        return chosen === given ? (start[side] ?? 0) : x;
+      };
+      return { head: of("head"), base: of("base") };
+    },
     by(side: Side, delta: number) {
       const p = pane(side);
       return move(p, p.x + delta);

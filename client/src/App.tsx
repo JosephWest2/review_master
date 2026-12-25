@@ -99,7 +99,7 @@ import { Palette } from "./Palette";
 import { AddItem, Note, Reading } from "./Reading";
 import { records } from "./viewer/links";
 import { howMany } from "./viewer/markers";
-import { type Page, query, type Rows } from "./viewer/rows";
+import { type Opened, type Page, query, type Rows } from "./viewer/rows";
 import { fullPath, reference, writeClipboard } from "./viewer/selection";
 import type { Viewer } from "./viewer/target";
 
@@ -335,19 +335,16 @@ export function App() {
     changes_only: compared() && changes(),
   });
   // The runs of removed lines open in New only. They stay open in any
-  // layout, and fold with another file or comparison.
-  const fileKey = createMemo(() =>
-    JSON.stringify([snapshot(), place()?.target?.path]),
-  );
-  const opened = createMemo(on(fileKey, () => createSignal<number[]>([])));
+  // layout and while the new file changes, and fold with another file.
+  const opened = createMemo(on(path, () => createSignal<Opened>({ runs: [] })));
   const input = createMemo(() => {
     const target = place()?.target;
     if (!target) return;
     const shown = layout();
-    const runs = opened()[0]();
+    const open = opened()[0]();
     return {
       ...query(snapshot(), target, shown, !place()?.item),
-      expanded: shown.layout === "new" && runs.length ? runs : undefined,
+      expanded: shown.layout === "new" && open.runs.length ? open : undefined,
     };
   });
   const active = () =>
@@ -873,19 +870,21 @@ export function App() {
     if (!here) return;
     batch(() => {
       const kept = readerRange();
+      const was = showing();
       action();
-      focusNext = focused;
       const next = { ...state(here), kept };
       if (position) next.position = position;
-      setPlace(next);
       update(next);
+      if (showing() === was) return;
+      focusNext = focused;
+      setPlace(next);
     });
   }
+  // The file opens again, at the same place, only when this changes.
+  const showing = () => JSON.stringify([input(), wrap(), rendered()]);
   // Open the runs, or fold them if they are all open. A click made before
   // the last one is answered adds to it, and one answer then shows both.
-  let expanding:
-    | { file: ReturnType<typeof opened>; runs: number[] }
-    | undefined;
+  let expanding: { file: ReturnType<typeof opened>; open: Opened } | undefined;
   async function expandRemoved(
     keys: number[],
     place?: (next: Rows) => Promise<Position | undefined>,
@@ -893,24 +892,28 @@ export function App() {
     const from = input();
     if (!from) return;
     const file = opened();
-    const [runs, setRuns] = file;
-    const before = expanding?.file === file ? expanding.runs : runs();
-    const others = before.filter((n) => !keys.includes(n));
-    const open = keys.some((n) => !before.includes(n));
-    const mine = { file, runs: open ? [...others, ...keys] : others };
+    const [last, setOpen] = file;
+    const base = source()?.before?.id;
+    const before = expanding?.file === file ? expanding.open : last();
+    // The runs of another old file have other names.
+    const runs = before.base === base ? before.runs : [];
+    const others = runs.filter((n) => !keys.includes(n));
+    const show = keys.some((n) => !runs.includes(n));
+    const open = { base, runs: show ? [...others, ...keys] : others };
+    const mine = { file, open };
     expanding = mine;
     const current = () => expanding === mine && opened() === file;
     try {
       const next = openRows({
         ...from,
-        expanded: mine.runs.length ? mine.runs : undefined,
+        expanded: open.runs.length ? open : undefined,
       });
       await next.ready;
       const position = await place?.(next);
       if (!current()) return;
       // Another layout can have replaced the code the place was taken from.
-      if (input() === from) preserve(() => setRuns(mine.runs), true, position);
-      else preserve(() => setRuns(mine.runs));
+      if (input() === from) preserve(() => setOpen(open), true, position);
+      else preserve(() => setOpen(open));
     } catch (e) {
       if (current()) fail(e);
     } finally {
@@ -1327,6 +1330,73 @@ export function App() {
       clearInterval(timer);
     });
   });
+  // The navigation that a Reload under way belongs to.
+  const [reloading, setReloading] = createSignal<number>();
+  // What was found when the button came can be old by now, or a file that was
+  // only half written. Look again, which takes seconds in a large repository.
+  async function reload() {
+    if (reloading() !== undefined) return;
+    const from = snapshot(),
+      id = ++navigation;
+    let mine = id;
+    loading = { id, layout: {} };
+    setReloading(id);
+    // A comment that is open closes now, and keeps its draft.
+    comments.close(false);
+    try {
+      const { unchanged, exploration_id } = await capture({
+        from,
+        refresh: true,
+      });
+      if (id !== navigation || snapshot() !== from) return;
+      if (unchanged) {
+        setPending();
+        settle();
+        return;
+      }
+      const opening = keepWanted(() =>
+        changeSnapshot({ ...from, exploration_id }, "replace"),
+      );
+      mine = navigation;
+      setReloading(mine);
+      await opening;
+    } catch (e) {
+      failed(id, e);
+    } finally {
+      // It can have been stopped and another one started.
+      if (reloading() === mine) setReloading();
+    }
+  }
+  // What a person opens meanwhile would close when the new code comes, and the
+  // rest of their typing would run as keys. It stops the Reload, and the button
+  // stays. So does going elsewhere.
+  createEffect(
+    on(
+      () => [
+        comments.visible(),
+        !!panel(),
+        launcher(),
+        session.open(),
+        summary(),
+        !!indexes(),
+        place(),
+      ],
+      (now, before) => {
+        const id = reloading();
+        if (id === undefined) return;
+        const last = now.length - 1;
+        if (
+          id === navigation &&
+          now.some((open, i) => i < last && open && !before?.[i])
+        ) {
+          navigation++;
+          wanted = undefined;
+          settle();
+        }
+        if (id !== navigation) setReloading();
+      },
+    ),
+  );
   function visit(at: Comparison, location: Location, from?: Place) {
     const { target, column = 1, lastColumn, badge } = location;
     const side = target.base_lines ? "base" : "head";
@@ -1402,9 +1472,19 @@ export function App() {
     showingNew,
     locations,
     follow,
+    // Find reads the source, and all of it.
     () => {
-      setRendered(false);
-      setChanges(false);
+      const doc = display()?.document;
+      const at = doc?.scrolled();
+      preserve(
+        () => {
+          if (doc || !display()) setRendered(false);
+          setChanges(false);
+        },
+        false,
+        doc &&
+          at && { side: doc.side, line: at.line, offset: 0, passive: true },
+      );
     },
     fail,
   );
@@ -2507,16 +2587,10 @@ export function App() {
                     <button
                       type="button"
                       class="link"
-                      onClick={() =>
-                        keepWanted(() =>
-                          changeSnapshot(
-                            { ...snapshot(), exploration_id: pending() },
-                            "replace",
-                          ),
-                        )
-                      }
+                      aria-disabled={reloading() !== undefined}
+                      onClick={reload}
                     >
-                      Reload
+                      {reloading() === undefined ? "Reload" : "Reloading…"}
                     </button>
                   </div>
                 </Show>
