@@ -114,6 +114,10 @@ impl<K: PartialEq, V> Lru<K, V> {
         list.push_front(item);
         Some(result)
     }
+    pub(super) fn clear(&self) {
+        let list = std::mem::take(&mut *self.0.lock().unwrap());
+        drop(list);
+    }
     pub(super) fn insert(&self, key: K, value: V, cost: usize, budget: usize) -> Arc<V> {
         let value = Arc::new(value);
         if cost <= budget {
@@ -149,6 +153,16 @@ impl Default for Cache {
 }
 
 impl Cache {
+    pub(super) fn clear(&self) {
+        self.files.clear();
+        self.tokens.clear();
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.files.0.lock().unwrap().is_empty() && self.tokens.0.lock().unwrap().is_empty()
+    }
+
     pub(super) fn document(
         &self,
         reader: &Reader,
