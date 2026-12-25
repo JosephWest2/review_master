@@ -142,11 +142,12 @@ pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
             Err(e) => return Err(e.into()),
         };
         let daemon = Version::parse(line(&mut stream).await?.trim_end())?;
+        let dir = socket.parent().context("Missing daemon directory")?;
+        let mark = dir.join(REPLACING);
         if let Some(build) = desired {
             if build.can_reuse(&daemon) {
                 return Ok(true);
             }
-            let dir = socket.parent().context("Missing daemon directory")?;
             let port = build.port(dir)?;
             let bound = daemon
                 .build
@@ -158,7 +159,10 @@ pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
                     .await
                     .with_context(|| port_error(port))?;
             }
-            std::fs::write(dir.join(REPLACING), "")?;
+            // On a full disk the window closes, and the new daemon can still start.
+            let _ = std::fs::write(mark, "");
+        } else {
+            let _ = std::fs::remove_file(mark);
         }
         stream.write_all(b"stop\n").await?;
         ensure!(

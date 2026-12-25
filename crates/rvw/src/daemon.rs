@@ -85,6 +85,8 @@ pub async fn start(repair: Option<u16>) -> Result<()> {
     } else {
         let _ = child.kill();
         let _ = child.wait();
+        // No daemon comes, so the window need not wait for one.
+        let _ = fs::remove_file(dir.join(control::REPLACING));
     }
     ready.with_context(|| format!("timed out starting rvw serve. See {}", log.display()))?
 }
@@ -318,6 +320,8 @@ mod tests {
                 let path = dir.path().to_owned();
                 tokio::spawn(async move { run(&path, false, build).await })
             };
+            // As on a full disk, the window cannot be told. The daemon is replaced all the same.
+            fs::create_dir(dir.path().join(control::REPLACING))?;
             let old = start(Build::fixture(version, "before"));
             let greeting = ready(&socket).await?;
             let mut new = Build::fixture("0.1.0", "after");
