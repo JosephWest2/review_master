@@ -86,6 +86,7 @@ function build(events: MarkdownEvent[], signal: AbortSignal) {
         if (start?.destination) node.append(` (${start.destination})`);
         if (start?.language === "mermaid") {
           const pre = node;
+          pre.dataset.diagram = "";
           // The fence is already readable, including if the optional renderer fails.
           import("./diagram")
             .then(({ diagram }) => diagram(pre, signal))

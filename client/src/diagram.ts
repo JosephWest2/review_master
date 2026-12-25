@@ -1,3 +1,4 @@
+import { reserved } from "./drawings";
 import { element } from "./viewer/paint";
 
 interface Drawing {
@@ -79,24 +80,28 @@ function display(
   surface.transferFromImageBitmap(bitmap);
   canvas.setAttribute("role", "img");
   canvas.setAttribute("aria-label", label || "Mermaid diagram");
-  const figure = element("figure", "md-diagram");
+  const room = pre.closest<HTMLElement>(".md-diagram.reserved");
+  const figure = room ?? element("figure", "md-diagram");
   figure.style.setProperty("--drawing-width", `${width}px`);
   const view = element("div", "diagram-view");
   view.append(canvas);
-  figure.append(view);
   figure.dataset.lines = pre.dataset.lines;
   const choice = pre.closest("button");
-  pre.replaceWith(figure);
+  if (!room) pre.replaceWith(figure);
+  figure.replaceChildren(view);
   // A response option is already a button. Keep its description passive.
   if (!choice) {
     const fit = document.createElement("button");
     fit.type = "button";
     fit.className = "link";
-    fit.textContent = "Fit width";
-    fit.addEventListener("click", () => {
-      const fitted = view.classList.toggle("fit");
+    const resized = (fitted: boolean) => {
+      view.classList.toggle("fit", fitted);
       fit.textContent = fitted ? "Enlarge" : "Fit width";
-    });
+    };
+    fit.addEventListener("click", () =>
+      resized(!view.classList.contains("fit")));
+    const kept = reserved.get(figure);
+    resized(!!kept?.fit);
     const resize = new ResizeObserver(([{ contentRect }]) => {
       fit.hidden = contentRect.width >= width * 0.8;
     });
@@ -107,6 +112,11 @@ function display(
     details.addEventListener("click", (event) => event.stopPropagation());
     details.append(element("summary", "", "Diagram source"), pre);
     figure.append(fit, details);
+    details.open = !!kept?.open;
+    view.scrollLeft = kept?.left ?? 0;
+    reserved.delete(figure);
+    figure.classList.remove("reserved");
+    figure.style.minHeight = "";
   }
 }
 

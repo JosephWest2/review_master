@@ -10,6 +10,7 @@ import {
 } from "solid-js";
 import { request, type Side } from "./api";
 import { Divider, splitWidth } from "./Divider";
+import { drawings, reserve } from "./drawings";
 import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
 import { subject } from "./viewer/links";
@@ -152,8 +153,10 @@ export function Code(props: {
   // Blocks that are not drawn have an estimated height. Those around the place
   // are drawn first, so that nothing on screen moves after the jump. Drawing
   // all of a long document would take too long.
-  function openDocument({ line, into }: NonNullable<Place["scrolled"]>) {
+  function openDocument(at: NonNullable<Place["scrolled"]>) {
+    const { line, into } = at;
     const doc = surface.querySelector(".document");
+    if (doc) reserve(doc, at);
     const block = doc && blockAt(doc, line);
     if (!block) return;
     const room = 3 * doc.clientHeight;
@@ -176,11 +179,16 @@ export function Code(props: {
   }
   function documentScrolled() {
     const doc = surface.querySelector(".document");
-    const line = doc && documentLine(false);
+    const line = doc && documentLine();
     const block = line && blockAt(doc, line);
-    if (block) return { line, into: topOf(doc) - topOf(block) };
+    if (block)
+      return {
+        line,
+        into: topOf(doc) - topOf(block),
+        drawings: drawings(doc),
+      };
   }
-  function documentLine(pointing = true) {
+  function documentLine() {
     const doc = surface.querySelector(".document");
     if (!doc) return;
     const { top, bottom } = doc.getBoundingClientRect();
@@ -189,7 +197,7 @@ export function Code(props: {
       return box.bottom > top && box.top < bottom;
     };
     // Moving to the toolbar leaves the last visible block as the target.
-    if (pointing && pointed && doc.contains(pointed) && visible(pointed))
+    if (pointed && doc.contains(pointed) && visible(pointed))
       return Number(pointed.dataset.lines?.split("-")[0]);
     // Skip whole offscreen subtrees. A list or table can span the
     // viewport even though its first visible row is far from its start.

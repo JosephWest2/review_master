@@ -1,4 +1,5 @@
 import type { Comparison, Item, Side, Target } from "./api";
+import type { Drawing } from "./drawings";
 import type { Source } from "./viewer/target";
 
 export interface Position {
@@ -42,7 +43,9 @@ export interface Place extends Comparison {
   // Whether a document was shown rendered or as source, and how far it was
   // scrolled past the start of the top-level block with this line.
   rendered?: boolean;
-  scrolled?: { line: number; into: number };
+  // The match of Find that the reader was at.
+  match?: { side: string; line: number; column: number };
+  scrolled?: { line: number; into: number; drawings?: Drawing[] };
 }
 
 export function itemPlace(snapshot: Comparison, item: Item): Place {
