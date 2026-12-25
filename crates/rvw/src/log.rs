@@ -10,15 +10,16 @@ use std::{
 
 const LIMIT: u64 = 1024 * 1024;
 
+pub fn open(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.create(true).append(true).mode(0o600).open(path)
+}
+
 pub struct Log(thread::JoinHandle<io::Result<()>>);
 
 impl Log {
     pub fn start(dir: &Path) -> io::Result<Self> {
-        let file = File::options()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(dir.join("daemon.log"))?;
+        let file = open(&dir.join("daemon.log"))?;
         let (reader, writer) = io::pipe()?;
         rustix::stdio::dup2_stderr(writer)?;
         Ok(Self(thread::spawn(move || drain(reader, file))))

@@ -222,6 +222,29 @@ async function windowButtons(app, page, window) {
   await closed;
 }
 
+// Runs in the app before its own code. A signal ends the page at once, while
+// forcefullyCrashRenderer only asks it to crash, and a system that collects crashes
+// can keep it for long after that.
+function troublePage(when) {
+  if (!when) return;
+  const { app } = require("electron");
+  // Reach the limit of the start when the page is in the state to test.
+  const later = globalThis.setTimeout;
+  let limit;
+  globalThis.setTimeout = (run, ms, ...rest) => {
+    if (ms !== 30_000) return later(run, ms, ...rest);
+    limit = run;
+  };
+  const moment = { empty: "did-start-loading", loading: "did-navigate" }[when];
+  app.on("web-contents-created", (_event, contents) =>
+    contents.once(moment ?? "did-finish-load", () => {
+      if (when.startsWith("load")) return process.kill(contents.getOSProcessId(), "SIGKILL");
+      if (when === "hung") contents.mainFrame.executeJavaScript("for (;;);");
+      limit();
+    }),
+  );
+}
+
 // A person who starts the app from an icon sees only the box. The stand-in for it
 // prints what it would show, because nobody is here to close it.
 async function refusedStart(t, root, env, executablePath, install) {
@@ -229,15 +252,17 @@ async function refusedStart(t, root, env, executablePath, install) {
   const data = join(root, "refused-data");
   mkdirSync(data);
   install(rvw);
-  const says = async (reason) => {
-    const { code, stdout, stderr } = await promisify(execFile)(executablePath, flags, {
-      env,
+  const says = async (reason, extra = {}) => {
+    const run = promisify(execFile)(executablePath, flags, {
+      env: { ...env, ...extra },
       timeout: 10000,
-    }).then(
-      () => assert.fail("the app opened"),
-      (error) => error,
-    );
-    assert.equal(code, 1);
+    });
+    const { code, stdout, stderr } = await run.catch((error) => error);
+    // Electron ends with code 0 when it is asked to, as an app that opened does.
+    const wanted = `instead of saying "${reason}". It printed: ${stdout}${stderr}`;
+    assert.ok(!run.child.killed, `the app was ended after 10 s, ${wanted}`);
+    assert.equal(code, 1, `the app opened and closed ${wanted}`);
+    assert.ok(stdout, `the app showed no box ${wanted}`);
     assert.deepEqual(JSON.parse(stdout), ["Could not open Review Master", reason]);
     assert.ok(stderr.includes(`Could not open Review Master. ${reason}`), stderr);
   };
@@ -254,9 +279,11 @@ async function refusedStart(t, root, env, executablePath, install) {
   await says(`rvw serve stopped. See ${log} and try again.`);
   // Or it refuses to pair the window. A person sees its reason, but never a key.
   let status, answer;
+  let health = (response) => response.end("ok\n");
   const pages = createPages((request, response) => {
-    if (request.url === "/pair") response.statusCode = status;
-    response.end(request.url === "/pair" ? answer : "ok\n");
+    if (request.url !== "/pair") return health(response);
+    response.statusCode = status;
+    if (answer) response.end(answer);
   });
   await new Promise((done) => pages.listen(0, "127.0.0.1", done));
   t.after(() => pages.close());
@@ -276,6 +303,30 @@ async function refusedStart(t, root, env, executablePath, install) {
     [status, answer] = [code, text];
     await says(reason);
   }
+  answer = null;
+  for (const when of ["loading", "loaded", "hung"])
+    await says("The page of the window stopped working. Try again.", { RVW_TEST_PAGE: when });
+  const silent = `rvw serve is running but did not answer in time. See ${log} and try again. If that does not help, end that process.`;
+  await says(silent, { RVW_TEST_PAGE: "waiting" });
+  // An empty page is not a dead one.
+  health = () => {};
+  await says(silent, { RVW_TEST_PAGE: "empty" });
+  let window;
+  const pairing = greet;
+  greet = (socket) => {
+    window = socket;
+    pairing(socket);
+  };
+  health = (response) => {
+    window.destroy();
+    response.destroy();
+  };
+  await says(`rvw serve stopped. See ${log} and try again.`);
+  rmSync(join(data, "desktop"), { recursive: true });
+  writeFileSync(join(data, "desktop"), "");
+  await says(
+    `Cannot create ${join(data, "desktop")} (EEXIST). Check the permissions of its directory and the free space, and try again.`,
+  );
 }
 
 async function installed(t, phase) {
@@ -1569,6 +1620,7 @@ async function installed(t, phase) {
   await refusedStart(t, root, env, executablePath, (rvw) =>
     installMain(
       `require("electron").dialog.showErrorBox = (...box) => console.log(JSON.stringify(box));
+       (${troublePage})(process.env.RVW_TEST_PAGE);
        ${original.replace('join(process.resourcesPath, "rvw")', JSON.stringify(rvw))}`,
     ),
   );
