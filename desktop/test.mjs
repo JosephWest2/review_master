@@ -573,6 +573,7 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   await waiting.locator(".source").first().waitFor();
 
   phase("update that refuses the window");
+  const session = await waiting.evaluate(() => localStorage.getItem("rvw.browser"));
   await ends();
   const pages = createPages((request, response) => {
     // The browser of the other checks would not ask again after a 401.
@@ -585,6 +586,8 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     window.write(`greeting\n${JSON.stringify({ origin, ticket: "rvwt_" })}\n`);
   }).listen(socket);
   await waiting.locator(".messages").getByText("Close it and open it again").first().waitFor();
+  // It has dropped its session, which a later phase revokes.
+  await waiting.evaluate((session) => localStorage.setItem("rvw.browser", session), session);
   await last.close();
   pages.closeAllConnections();
   pages.close();
