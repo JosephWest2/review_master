@@ -20,6 +20,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   window. Closing the window leaves the daemon running.
   An update that replaces the daemon keeps the window open, with what you are writing in it. A
   notice says so: open the window again to use the new version. A browser tab needs only a reload.
+  If the new version does not start, the window says so and goes on once the daemon runs again.
 - If the browser does not open, open the printed pairing file by hand; a Snap or Flatpak browser
   may not be able to read it. Pair again after revoking a session or after a long idle spell.
   `rvw sessions` lists and revokes sessions.

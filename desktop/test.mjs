@@ -483,11 +483,15 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
             socket.prependOnceListener("end", () => socket.emit("data", Buffer.from(`${path}\n`)));
           else {
             // The window does not learn of the end until its request has failed.
-            socket.pause();
-            globalThis.refused = (contents) => {
-              contents.once("did-fail-load", () => socket.resume());
-              link();
-            };
+            socket._handle.readStop();
+            globalThis.refused = (contents) =>
+              new Promise((done) => {
+                contents.once("did-fail-load", (_event, _code, description) => {
+                  socket._handle.readStart();
+                  done(description);
+                });
+                link();
+              });
           }
         }
         return open.length;
@@ -497,8 +501,11 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     assert.equal(sockets, 1, "not only the socket to the daemon is open");
     await ends();
     if (way === "refused link")
-      await app.evaluate(({ BrowserWindow }) =>
-        globalThis.refused(BrowserWindow.getAllWindows()[0].webContents),
+      assert.equal(
+        await app.evaluate(({ BrowserWindow }) =>
+          globalThis.refused(BrowserWindow.getAllWindows()[0].webContents),
+        ),
+        "ERR_CONNECTION_REFUSED",
       );
     start(newer, port);
     await page.waitForURL(origin + path);
@@ -548,8 +555,8 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
         BrowserWindow.getAllWindows()[0].webContents.once("gave-up", () => done());
       }),
   );
-  cli(folder);
-  await gaveUp;
+  // Not in step, because this process answers the requests of the page.
+  await Promise.all([gaveUp, promisify(execFile)(rvw, [folder], { env })]);
   assert.equal(loads, 6);
   await waiting.unroute("**/assets/index-*.js");
   cli(folder);
