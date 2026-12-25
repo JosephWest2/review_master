@@ -4617,7 +4617,13 @@ fn a_database_locked_while_the_daemon_runs_is_named() {
             let h = Home::repo();
             let before = value(&h);
             let (holder, named) = lock(&h);
-            named(&h.refused(&["config", "set", "review.undo_ms=77"])["message"]);
+            // A named session is recorded, which needs the lock too. Without
+            // one the change reaches the settings.
+            let mut set = h.agent();
+            set.env_remove("RVW_SESSION");
+            let reply = set.args(["config", "set", "review.undo_ms=77"]).output();
+            let reply = parse(&String::from_utf8(reply.unwrap().stdout).unwrap());
+            named(&reply["error"]["message"]);
             // What was refused does not take effect later.
             assert!(!h.config_file().exists());
             drop(holder);
@@ -4628,7 +4634,6 @@ fn a_database_locked_while_the_daemon_runs_is_named() {
             let (holder, named) = lock(&h);
             fs::create_dir_all(h.config_file().parent().unwrap()).unwrap();
             fs::write(h.config_file(), "review.undo_ms=77").unwrap();
-            // A named session is recorded, which needs the lock too.
             let mut log = h.agent();
             log.env_remove("RVW_SESSION").args(["config", "log"]);
             named(&parse(&success(log.output().unwrap()))["file_error"]);
