@@ -1729,15 +1729,14 @@ export function App() {
       display()?.document?.line();
     const path = excerpt?.path ?? editorPath();
     const file = basename(path ?? "");
+    const input = { ...snapshot(), path, line };
     const control = new AbortController();
     let started = false;
     toast(`Opening ${file}…`);
+    // An editor chosen just now counts, even while the choice is being saved.
+    await look.saved();
     try {
-      const { body } = await response(
-        "open_editor",
-        { ...snapshot(), path, line },
-        control.signal,
-      );
+      const { body } = await response("open_editor", input, control.signal);
       // Each reply stays open while its editor may still fail. Watch the
       // newest three, because a browser limits its connections.
       if (watching.push(control) > 3) watching.shift()?.abort();
