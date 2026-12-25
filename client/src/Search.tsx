@@ -410,7 +410,7 @@ function follows(rows: Rows, at: Point, { side, line, before }: Hit) {
   if (side === "base")
     return old ? line >= base.line : (before ?? 0) > (head?.line ?? 0);
   let first = head?.line ?? head_anchor;
-  if (old && rows.input.layout === "split")
+  if (old)
     for (let row = at.row - 1; rows.data.get(row)?.changed; row--)
       first = rows.data.get(row)?.head?.line ?? first;
   return line >= first;
