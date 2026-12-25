@@ -164,9 +164,10 @@ export class FileLinks {
 
   // Reads the links again if they are from an old index. While that index is
   // being built again this isn't known, and the server may no longer know which
-  // one the page holds. So ask until it is ready, but only for a visible page:
-  // the server keeps two comparisons, and more that ask would push each other
-  // out. A hidden page checks when it gets the focus.
+  // one the page holds. So ask until it is ready, but only while the page has
+  // the focus, which one page at most can have. The server keeps two
+  // comparisons, and three pages that go on asking cancel each other's builds
+  // without end. A page that loses the focus checks when it has it again.
   async check() {
     const { input, version } = this;
     const signal = this.active?.signal;
@@ -200,7 +201,7 @@ export class FileLinks {
         }
         if (!wait) return;
         await new Promise((resolve) => setTimeout(resolve, delay));
-        if (document.hidden) return;
+        if (!document.hasFocus()) return;
       }
     } finally {
       if (this.checking === signal) this.checking = undefined;

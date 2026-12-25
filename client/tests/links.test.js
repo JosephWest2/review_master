@@ -5,7 +5,7 @@ import { createServer } from "vite";
 
 // The page holds the links of one index. Then the server drops that index and
 // builds it again. `ids` are what it says about it, one request after another.
-async function check(t, ids, held = "x:without-0a") {
+async function check(t, ids, { held = "x:without-0a", focus = true } = {}) {
   const vite = await createServer({
     root: fileURLToPath(new URL("..", import.meta.url)),
     logLevel: "error",
@@ -22,7 +22,7 @@ async function check(t, ids, held = "x:without-0a") {
     return Response.json(action === "links" ? links : { head: id, base: null });
   });
   const requests = [];
-  globalThis.document = { hidden: false };
+  globalThis.document = { hasFocus: () => focus };
   globalThis.localStorage = { getItem: () => "credential" };
   t.after(() => {
     delete globalThis.document;
@@ -64,7 +64,17 @@ test("an index built again with the same result changes nothing", async (t) => {
 });
 
 test("links read while an index was being built are read again", async (t) => {
-  const { requests, told } = await check(t, ["x:without-0b"], "x:pending");
+  const { requests, told } = await check(t, ["x:without-0b"], {
+    held: "x:pending",
+  });
   assert.deepEqual(requests, ["attachments", "links"]);
   assert.deepEqual(told, [["head", "x:without-0b"]]);
+});
+
+// Three pages that ask at a time push each other's index out of the server.
+test("a page without the focus asks once", async (t) => {
+  const ids = ["x:pending", "x:pending", "x:without-0b"];
+  const { requests, told } = await check(t, ids, { focus: false });
+  assert.deepEqual(requests, ["attachments"]);
+  assert.deepEqual(told, []);
 });
