@@ -26,6 +26,7 @@ import {
   badges,
   type Destination,
   type Lookup,
+  subject,
 } from "./viewer/links";
 import { highlight } from "./viewer/paint";
 import type { Cell, Page, Rows } from "./viewer/rows";
@@ -113,6 +114,13 @@ interface Peek {
   // A base cell of an unchanged line carries its head line for Find.
   cells: (Cell & { head?: number })[];
 }
+// What Peek shows can be from another comparison than the reader's.
+export interface Peeked {
+  snapshot: Comparison;
+  // The pointer has moved in it since it opened or the reader last jumped. A
+  // Peek that opens under a resting pointer does not take the reader's keys.
+  pointed: boolean;
+}
 type PeekWord = (target?: CommandTarget) => { source: Source } | undefined;
 type Action = "definition" | "peek" | "references";
 
@@ -125,6 +133,31 @@ export function followCode(
   fail: (error: unknown) => void,
 ) {
   const [peek, setPeek] = createSignal<Peek>();
+  // Where the pointer last went, and the last jump before that if it was in
+  // Peek. What moves under a pointer at rest is not pointed at.
+  let last: { x: number; y: number; after?: number } | undefined;
+  function track(e: PointerEvent) {
+    const { clientX: x, clientY: y, target } = e;
+    if (e.type === "pointermove" && last?.x === x && last.y === y) return;
+    const inPeek =
+      target instanceof Element && !!target.closest(".peek .excerpt");
+    last = { x, y, after: inPeek ? lists.jumped() : undefined };
+  }
+  document.addEventListener("pointermove", track, true);
+  document.addEventListener("pointerdown", track, true);
+  onCleanup(() => {
+    document.removeEventListener("pointermove", track, true);
+    document.removeEventListener("pointerdown", track, true);
+  });
+  function peeked(): Peeked | undefined {
+    const shown = peek();
+    return (
+      shown && {
+        snapshot: shown.snapshot,
+        pointed: last?.after === lists.jumped(),
+      }
+    );
+  }
   const [message, setMessage] = createSignal("");
   let task: AbortController | undefined;
 
@@ -176,17 +209,23 @@ export function followCode(
       close();
       if (!v) return;
       const links = v.rows.links;
+      // The indexes of another comparison say nothing about these.
+      const own = (at: Comparison) => sameSnapshot(at, subject(v.rows.input));
       links.attachmentChanged = (side, id) => {
         for (const pin of lists.pins()) {
           const list = pin.list();
-          if (list?.source?.side !== side || list.attachment === undefined)
+          if (
+            list?.source?.side !== side ||
+            list.attachment === undefined ||
+            !own(list.snapshot)
+          )
             continue;
           if (sameIndex(list.attachment, id))
             list.attachment = settled(list.attachment, id);
           else lists.close(pin);
         }
         const current = peek();
-        if (current?.side !== side) return;
+        if (current?.side !== side || !own(current.snapshot)) return;
         if (sameIndex(current.attachment, id))
           current.attachment = settled(current.attachment, id);
         else setPeek();
@@ -238,6 +277,7 @@ export function followCode(
       const same = side === "base" && row.head && !row.changed;
       return [{ ...cell, head: same ? row.head?.line : undefined }];
     });
+    if (last) last.after = undefined;
     setPeek({
       snapshot: at,
       location: found,
@@ -408,19 +448,22 @@ export function followCode(
       column,
       action: uses ? "references" : "definition",
     };
-    const links = v.rows.links;
+    // The reader's links, if the answer is for what the reader shows.
+    const links = sameSnapshot(at, subject(v.rows.input))
+      ? v.rows.links
+      : undefined;
     const lookup = async () => {
       // A new attachment can reach the file before a previous request's
       // first page arrives. Retry that page against the new index.
       for (;;) {
-        const before = links.attachment(side);
+        const before = links?.attachment(side);
         const result = await request<Lookup>(
           "navigation",
           { ...input, offset: 0 },
           signal,
         );
+        if (signal.aborted || !links) return result;
         const after = links.attachment(side);
-        if (signal.aborted) return result;
         if (sameIndex(result.attachment, after)) {
           links.answered(side, result.attachment);
           return result;
@@ -461,7 +504,12 @@ export function followCode(
         lists.show(opening, preview);
       }
       if (!uses && point) {
-        const current = await links.definition(side, cell.line, column, signal);
+        const current = await v.rows.links.definition(
+          side,
+          cell.line,
+          column,
+          signal,
+        );
         if (signal.aborted) return;
         if (!current) {
           setMessage("Point at a name or use the arrow keys to select one.");
@@ -573,7 +621,7 @@ export function followCode(
               ...input,
               offset: list.locations.length,
             });
-            links.answered(side, result.attachment);
+            links?.answered(side, result.attachment);
             if (
               result.pending ||
               result.answer.kind !== "matches" ||
@@ -760,7 +808,7 @@ export function followCode(
   return {
     commands,
     anchor,
-    peeked: () => peek()?.snapshot,
+    peeked,
     Panel,
     follow,
     moved,

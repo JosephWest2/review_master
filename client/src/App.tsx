@@ -1992,7 +1992,10 @@ export function App() {
     const aim = v?.commandTarget();
     const excerpt =
       aim?.clicked && aim.peek ? search.peekWord(aim)?.source : undefined;
-    const pointed = excerpt ? undefined : peekLine(v?.referenceSelection());
+    const shown = follow.peeked();
+    const pointed = excerpt
+      ? undefined
+      : peekLine(v?.referenceSelection(), shown);
     const line =
       excerpt?.line ??
       pointed?.lines[0] ??
@@ -2003,7 +2006,7 @@ export function App() {
     const peeked = excerpt ?? pointed;
     const path = peeked?.path ?? editorPath();
     const file = basename(path ?? "");
-    const at = peeked && follow.peeked();
+    const at = peeked && shown?.snapshot;
     const input = { ...(at ?? snapshot()), path, line };
     const control = new AbortController();
     let started = false;

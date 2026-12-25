@@ -5139,7 +5139,119 @@ export async function peekNames(page, review) {
     .locator('.code[aria-label="receipt.ts"] .row.active[data-active=base]')
     .filter({ hasText: "function subtotal" })
     .waitFor();
+  await restingPointer(page, review);
   await peekLists(page, review);
+}
+
+// A pointer that Peek opened under does not take the keys for a line until it
+// moves there. They stay with the line that the reader is on.
+async function restingPointer(page, review) {
+  const press = (key) => page.keyboard.press(key);
+  const peek = page.locator(".peek");
+  const code = page.locator('.code[aria-label="counts.ts"]');
+  await page.goto(review.items[0].url);
+  await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+  await press("Control+p");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("counts.ts");
+  await page.locator(".finder .option").filter({ hasText: "counts.ts" }).first().click();
+  await code.locator(".source").first().waitFor();
+  await page.evaluate(() => {
+    navigator.clipboard.write = async ([item]) => {
+      window.copied = await (await item.getType("text/plain")).text();
+    };
+  });
+  const editor = "**/owner/open_editor";
+  await page.route(editor, (route) => route.fulfill({ body: "" }));
+  await routesApply(page);
+  // The line that each key acts on.
+  const targets = async () => {
+    const lines = [];
+    for (const key of ["c", "p"]) {
+      await press(key);
+      const title = await page.locator(".blurbTitle b").textContent();
+      lines.push(/^counts\.ts · head line (\d+)/.exec(title)?.[1]);
+      await press("Escape");
+      await page.locator(".blurb").waitFor({ state: "detached" });
+    }
+    const edited = page.waitForRequest(editor);
+    await press("o");
+    lines.push(String((await edited).postDataJSON().line));
+    await page.evaluate(() => {
+      window.copied = undefined;
+    });
+    await press("l");
+    await page.waitForFunction(() => window.copied);
+    lines.push(/counts\.ts:(\d+) @/.exec(await page.evaluate(() => window.copied))?.[1]);
+    return lines;
+  };
+  const all = (line) => Array(4).fill(line);
+  const active = () => code.locator(".row.active [data-side=head] .number").first().textContent();
+  // Low in the pane, where Peek will be.
+  const box = await code.boundingBox();
+  const x = await code.evaluate(
+    (el) =>
+      el.querySelector("#row-1 [data-side=head] .source, #row-1 .source").getBoundingClientRect()
+        .left + 30,
+  );
+  const y = box.y + box.height * 0.9;
+  const under = () =>
+    page.evaluate(
+      ([x, y]) => document.elementFromPoint(x, y)?.closest(".peek [data-line]")?.dataset.line,
+      [x, y],
+    );
+  const open = async () => {
+    await press("v");
+    await peek.waitFor();
+    await frames(page);
+    assert.ok(await under(), "Peek is not under the pointer");
+  };
+  const toEnd = async () => {
+    await press("End");
+    await press("ArrowUp");
+    await code.locator(".row.active").filter({ hasText: "countCalls(1199)" }).waitFor();
+  };
+  for (const start of ["click", "arrow keys"]) {
+    await page.mouse.move(x, y);
+    if (start === "click") await page.mouse.click(x, y);
+    else {
+      await toEnd();
+    }
+    await frames(page);
+    const line = await active();
+    await open();
+    assert.notEqual(await under(), line);
+    assert.deepEqual(await targets(), all(line), `${start}, then a resting pointer`);
+    await page.mouse.move(x + 3, y);
+    assert.deepEqual(await targets(), all(await under()), `${start}, then a moved pointer`);
+    // Scrolling Peek brings another line to a pointer that is used there.
+    const before = await under();
+    await page.mouse.wheel(0, 60);
+    await page.waitForFunction(
+      ([x, y, before]) =>
+        document.elementFromPoint(x, y)?.closest(".peek [data-line]")?.dataset.line !== before,
+      [x, y, before],
+    );
+    await frames(page);
+    assert.deepEqual(await targets(), all(await under()), `${start}, then a scrolled Peek`);
+    // New content comes under a resting pointer as well.
+    const shown = await peek.elementHandle();
+    const call = peek.locator(`[data-line="${await under()}"] > code`);
+    const name = await textBox(call, "countCalls");
+    await page.mouse.move((name.left + name.right) / 2, name.y);
+    await press("v");
+    await shown.waitForElementState("hidden");
+    await peek.waitFor();
+    await frames(page);
+    assert.ok(await under());
+    assert.deepEqual(await targets(), all(line), `${start}, then a second Peek`);
+    // The keyboard goes back to the reader until the pointer moves again.
+    await page.mouse.move(x, y);
+    await toEnd();
+    assert.deepEqual(await targets(), all(await active()), `${start}, then the keys`);
+    await press("Escape");
+    await peek.waitFor({ state: "hidden" });
+  }
+  await page.unroute(editor);
 }
 
 async function peekLists(page, review) {

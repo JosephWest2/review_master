@@ -310,7 +310,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 
 - Point at a line, in the reader or in Peek, or select text and press `c` to comment. You can also comment on a file or the review.
 - In Peek, start and end the selection inside the code. Stopping at the start of the next line
-  leaves it out. Both `c` and `p` use the excerpt's file, side, lines and snapshot. Check the location
+  leaves it out. Both `c` and `p` use the excerpt's file, side, lines and snapshot.
+  When Peek opens under a resting pointer, these keys stay with the reader's line until the
+  pointer moves. Check the location
   at the top of the editor before sending.
 - In a review or while exploring, `p` opens the same box with **Push** checked. A new comment with
   `c` starts unchecked. You can change the toggle in the box. In a review's custom comparison,

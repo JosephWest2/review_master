@@ -1912,7 +1912,15 @@ export function renderCode(
       // A highlight survives moving the pointer away from it.
       if (selection && highlighted(selection))
         return { selection, peek, highlighted: true };
-      const row = visible(active) ? active : heights.row(host.scrollTop);
+      // Peek takes its room from the bottom of the code. A line behind it is
+      // still the reader's, unlike one that was scrolled away.
+      const behind = document.querySelector<HTMLElement>(".peek");
+      const bottom =
+        host.scrollTop + host.clientHeight + (behind?.offsetHeight ?? 0);
+      const here =
+        heights.top(active + 1) > host.scrollTop &&
+        heights.top(active) < bottom;
+      const row = here ? active : heights.row(host.scrollTop);
       const data = rows.data.get(row);
       const point: Point = {
         row,

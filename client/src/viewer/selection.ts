@@ -1,5 +1,4 @@
 import {
-  type Comparison,
   type Interval,
   type Revision,
   request,
@@ -7,6 +6,7 @@ import {
   type View,
 } from "../api";
 import { loadView } from "../explore";
+import type { Peeked } from "../Follow";
 import { Rows } from "./rows";
 import {
   coveredRows,
@@ -172,13 +172,14 @@ function selectedLines(root: Element, selector: string): Interval | undefined {
 
 type Marked = ReturnType<Viewer["referenceSelection"]>;
 
-// The line under the pointer in Peek. A command for a line acts on it, unless
-// code is marked in the reader.
-export function peekLine(source?: Pick<Marked, "highlighted">) {
+// The line that the pointer was moved to in Peek. A command for a line acts on
+// it, unless code is marked in the reader.
+export function peekLine(source?: Marked, peeked?: Peeked) {
+  if (!peeked?.pointed || source?.highlighted) return;
   const row = document.querySelector<HTMLElement>(".peek [data-line]:hover");
   const { path, side } = row?.closest<HTMLElement>(".peek")?.dataset ?? {};
   const line = Number(row?.dataset.line);
-  if (!line || !path || source?.highlighted) return;
+  if (!line || !path) return;
   return { path, side: side as Side, lines: [line, line] as Interval };
 }
 
@@ -186,7 +187,7 @@ async function sourceRangeForCopy(
   rows: Rows,
   source?: Marked,
   documentLine?: () => number | undefined,
-  peeked?: Comparison,
+  peeked?: Peeked,
 ) {
   const peek = document.querySelector<HTMLElement>(".peek");
   const selected =
@@ -196,10 +197,10 @@ async function sourceRangeForCopy(
       path: peek.dataset.path as string,
       side: peek.dataset.side as Side,
       lines: selected,
-      at: peeked,
+      at: peeked?.snapshot,
     };
-  const pointed = peekLine(source);
-  if (pointed) return { ...pointed, at: peeked };
+  const pointed = peekLine(source, peeked);
+  if (pointed) return { ...pointed, at: peeked?.snapshot };
   if (source) {
     const range = await selectedRange(rows, source.selection);
     if (!range) throw Error("No source lines selected on this side.");
@@ -222,8 +223,7 @@ export async function reference(
   rows: Rows,
   source?: Marked,
   documentLine?: () => number | undefined,
-  // What Peek shows can be from another comparison than the reader's.
-  peeked?: Comparison,
+  peeked?: Peeked,
 ) {
   const range = await sourceRangeForCopy(rows, source, documentLine, peeked);
   const at = "at" in range ? range.at : undefined;

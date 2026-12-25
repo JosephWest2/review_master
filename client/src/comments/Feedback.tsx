@@ -12,6 +12,7 @@ import { type Comparison, request, type Side, type View } from "../api";
 import { type Command, control } from "../commands";
 import { listening } from "../events";
 import type { Workspace } from "../explore";
+import type { Peeked } from "../Follow";
 import { interfaceScale, rowsInView } from "../look";
 import { fades } from "../motion";
 import { Keys } from "../Overlay";
@@ -73,8 +74,7 @@ export function feedback(
     anchor: NonNullable<Anchor>,
     show: () => void,
   ) => void,
-  // What Peek shows can be from another comparison than the reader's.
-  peeked: () => Comparison | undefined,
+  peeked: () => Peeked | undefined,
 ) {
   const [open, setOpen] = createSignal<Open>();
   const [push, setPush] = createSignal(false);
@@ -225,8 +225,9 @@ export function feedback(
     if (!v) return;
     const selection = v.selected();
     try {
-      const excerpt = peekAnchor(v);
-      if (excerpt) return create(excerpt, undefined, push, peeked());
+      const shown = peeked();
+      const excerpt = peekAnchor(v, shown);
+      if (excerpt) return create(excerpt, undefined, push, shown?.snapshot);
       const result = commentTarget(v, selection);
       if (!(result instanceof Promise)) {
         // Only c resumes a selection or reply just because it starts here.
