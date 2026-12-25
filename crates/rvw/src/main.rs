@@ -453,6 +453,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                     ensure!(revision > 0, "Expected a positive revision");
                     json!(revision)
                 }
+                "environment" => RequestJson::unique(s.as_bytes())?,
                 "revision" if op.action == Action::Status => RequestJson::unique(s.as_bytes())?,
                 "wait" => serde_json::from_str(s)
                     .ok()

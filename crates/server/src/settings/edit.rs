@@ -75,7 +75,7 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
         .chain(key.split('.'))
         .peekable();
     while let Some(part) = parts.next() {
-        let table = parent.as_table_like().ok_or_else(layout)?;
+        let table = parent.as_table_like().ok_or_else(|| layout(key))?;
         let child = table.get_key_value(part);
         // Carry quoted siblings down the path, even after finding the exact key.
         dotted = dotted
@@ -237,7 +237,7 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
             written.reverse();
         } else {
             let value = match restore["value"].as_str() {
-                Some(v) if inline && v.contains(['\n', '\r']) => return Err(layout()),
+                Some(v) if inline && v.contains(['\n', '\r']) => return Err(layout(key)),
                 Some(v) => v.to_owned(),
                 None if inline => inline_value(new)?,
                 None => new
@@ -303,8 +303,10 @@ fn relocate(text: &str, restore: &Value) -> Option<isize> {
     matches.next().is_none().then_some(shift)
 }
 
-fn layout() -> Error {
-    invalid("Cannot change this layout in place. Please edit config.toml directly.")
+fn layout(key: &str) -> Error {
+    invalid(format!(
+        "Cannot change {key} in place with this layout. Please edit config.toml by hand."
+    ))
 }
 
 fn conflict(name: &str) -> Error {
@@ -347,6 +349,8 @@ impl Staged {
             .map(|at| changes.remove(at));
         changes.retain(|c| c["key"] != SECRET);
         if !changes.is_empty() {
+            let keys: Vec<_> = changes.iter().filter_map(|c| c["key"].as_str()).collect();
+            let keys = keys.join(", ");
             let mut text = base.clone().unwrap_or_default();
             let mut undo = json!({"reverse": restore["reverse"] != true});
             if restore["reverse"] == true {
@@ -374,8 +378,8 @@ impl Staged {
             }
             put(&mut expected, "", SECRET, Value::Null);
             put(&mut expected, "", STYLESHEET, Value::Null);
-            if User::parse(dir, &text).map_err(|_| layout())?.0 != expected {
-                return Err(layout());
+            if User::parse(dir, &text).map_err(|_| layout(&keys))?.0 != expected {
+                return Err(layout(&keys));
             }
             staged.text = Some(text.clone());
             staged.undo = undo;

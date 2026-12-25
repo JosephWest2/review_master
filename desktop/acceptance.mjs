@@ -13,6 +13,7 @@ import {
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
 import { flags, installation, motion, saved } from "./installation.mjs";
 import { point } from "./navigation.mjs";
 import { liveBody } from "./responses.mjs";
@@ -641,8 +642,17 @@ test("The budgets page records both repository sizes", () => {
     row("Idle daemon memory"),
     /^\| Idle daemon memory \|[^|]+\| [\d.]+ MB \| [\d.]+ MB \|/,
   );
-  assert.match(
-    row("Client JavaScript at startup"),
-    /^\| Client JavaScript at startup[^|]*\|[^|]+\| [\d,]+ bytes\b/,
+  const [, recorded] = row("Client JavaScript at startup").match(/\| ([\d,]+) bytes\b/);
+  const page = readFileSync("client/dist/index.html", "utf8");
+  const scripts = [...page.matchAll(/(?:src|href)="(\/assets\/[^"]+\.js)"/g)];
+  assert.ok(scripts.length);
+  const bytes = scripts
+    .map(([, path]) => gzipSync(readFileSync(`client/dist${path}`), { level: 9 }).length)
+    .reduce((sum, size) => sum + size);
+  assert.ok(bytes < 200_000, `Client JavaScript at startup is ${bytes} bytes`);
+  // Small changes to the client leave the row alone.
+  assert.ok(
+    Math.abs(bytes - recorded.replaceAll(",", "")) < bytes / 10,
+    `docs/budgets.md records ${recorded} bytes of client JavaScript at startup, and it is ${bytes}`,
   );
 });

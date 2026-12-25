@@ -239,7 +239,9 @@ fn field(name: &str) -> Value {
         "mode" => {
             json!({"enum":["blocking","non_blocking"],"description":"blocking: the reader will answer, and you wait for that before you go on. Right when someone asks for a review or says they will review it. non_blocking: you go on, and no answer is needed."})
         }
-        "compare" => json!({"enum":["direct","merge_base"]}),
+        "compare" => {
+            json!({"enum":["direct","merge_base"],"description":"merge_base (default): compare head against the commit where it left base, so later commits on base do not show. direct: against base itself."})
+        }
         "head" => {
             json!({"type":"string","description":"Commit, branch or tag to read, or WORKTREE for the working tree as it is now, uncommitted changes included."})
         }
@@ -251,7 +253,7 @@ fn field(name: &str) -> Value {
         }
         "status" => json!({"enum":["pending","responded","withdrawn","closed"]}),
         "until" => {
-            json!({"enum":["any","actionable","response","push"],"description":"What ends the wait. actionable (default): events the caller may need to act on, leaving out the caller's own actions and what they caused. push: only unanswered pushed selections, plus review closure or withdrawal when watching reviews. response: only an answer, a close or a withdrawal. any: every event."})
+            json!({"enum":["any","actionable","response","push"],"description":"What ends the wait. actionable (default): events the caller may need to act on, leaving out the caller's own actions and what they caused. push: only unanswered pushed selections, plus review closure or withdrawal when watching reviews. response: only an answer, or a review that was closed, withdrawn or removed. any: every event."})
         }
         "state" => json!({"enum":["addressed","declined","resolved","open"]}),
         "release" => {
@@ -259,7 +261,7 @@ fn field(name: &str) -> Value {
         }
         "review_id" | "follows" => json!({"type":"string","pattern":"^rv_[0-9a-f]+$"}),
         "exploration_id" => {
-            json!({"type":"string","pattern":"^[0-9a-f]{64}$","description":"Saved standalone snapshot from get_context."})
+            json!({"type":"string","pattern":"^[0-9a-f]{64}$","description":"Saved standalone snapshot, from rvw context or get_context."})
         }
         "anchor" => {
             let pair = json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}});
@@ -422,7 +424,7 @@ impl Operation {
         }
         if self.action == Action::Amend {
             // The tool's description says what a submission's own fields do here.
-            for name in ["head", "base", "options"] {
+            for name in ["head", "base", "compare", "options"] {
                 schema["properties"][name]
                     .as_object_mut()
                     .unwrap()
@@ -440,6 +442,9 @@ impl Operation {
             );
             schema["properties"]["base"]["description"] = json!(
                 "Commit, branch or tag to compare head against. Omit to keep the previous revision's base; null removes the comparison."
+            );
+            schema["properties"]["compare"]["description"] = json!(
+                "merge_base: compare head against the commit where it left base, so later commits on base do not show. direct: against base itself. Omit to keep the previous revision's."
             );
         }
         if matches!(self.action, Action::AttachIndex | Action::DetachIndex) {
@@ -767,6 +772,9 @@ mod tests {
         }
         assert!(description(Action::Show, "at").contains("working-tree"));
         assert!(description(Action::Submit, "base").contains("Omit for a reading of head alone"));
+        assert!(description(Action::Submit, "compare").contains("merge_base (default)"));
+        assert!(description(Action::Revise, "compare").contains("Omit to keep"));
+        assert!(description(Action::StartThread, "exploration_id").contains("rvw context"));
         let revise = description(Action::Revise, "base");
         assert!(revise.contains("Omit to keep the previous revision's base"));
         assert!(revise.contains("null removes"));
@@ -779,7 +787,7 @@ mod tests {
             "actionable (default)",
             "leaving out the caller's own actions and what they caused",
             "push: only unanswered pushed selections",
-            "response: only an answer, a close or a withdrawal",
+            "response: only an answer, or a review that was closed, withdrawn or removed",
             "any: every event",
         ] {
             assert!(until.contains(meaning), "{meaning}");

@@ -186,12 +186,8 @@ impl Api {
         file: Option<std::path::PathBuf>,
         only: (Option<&'static str>, Option<String>),
     ) -> Result<Value> {
-        let permit = self
-            .viewer
-            .importing
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| invalid("Another SCIP import is in progress"))?;
+        let permit = self.viewer.importing.clone().acquire_owned().await;
+        let permit = permit.map_err(|_| Error::Panic)?;
         self.import(permit, scope, at, file, only, None).await
     }
 

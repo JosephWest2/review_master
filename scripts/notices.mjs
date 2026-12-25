@@ -169,12 +169,15 @@ console.log(read("scripts/licenses/symbols"));
 
 console.log("\nProduction client packages and the Vite/Rolldown modulepreload polyfill");
 const { packages } = JSON.parse(read("client/package-lock.json"));
+// These fonts carry a copyright in their name table that their LICENSE lacks.
+const fonts = {
+  "node_modules/@fontsource/commit-mono":
+    "Copyright 2023 Commit Mono authors (https://github.com/eigilnikolajsen/commit-mono)",
+  "node_modules/@fontsource/source-code-pro":
+    "© 2023 Adobe (http://www.adobe.com/), with Reserved Font Name ‘Source’",
+};
 for (const [path, pkg] of Object.entries(packages)) {
   if (path && (!pkg.dev || path === "node_modules/vite" || path === "node_modules/rolldown")) {
-    if (path === "node_modules/@fontsource/commit-mono") {
-      // The font carries this copyright in its name table, separate from LICENSE.
-      console.log("Copyright 2023 Commit Mono authors (https://github.com/eigilnikolajsen/commit-mono)");
-    }
     notice(
       join("client", path),
       path.split("node_modules/").at(-1),
@@ -182,6 +185,7 @@ for (const [path, pkg] of Object.entries(packages)) {
       pkg.license,
       pkg.resolved,
     );
+    if (fonts[path]) console.log(`\n${fonts[path]}`);
   }
 }
 

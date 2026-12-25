@@ -646,7 +646,7 @@ impl crate::Api {
                 Some(build) => json!({"build":build}),
                 None => {
                     return Err(invalid(
-                        "No index build is running for this repository".into(),
+                        "No index build is running for this repository. rvw index list, or list_indexers, shows one that finished.".into(),
                     ));
                 }
             },

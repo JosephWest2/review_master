@@ -1092,7 +1092,8 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
         mcp.call("remove_indexer", json!({"language":"rust"}))["removed"],
         true
     );
-    assert_eq!(index(&["install", "rust"])["indexer"]["installed"], true);
+    let install = ["install", "rust", "--environment", r#"{"PATH":"/usr/bin"}"#];
+    assert_eq!(index(&install)["indexer"]["installed"], true);
     assert_eq!(index(&["remove", "rust"])["removed"], true);
     assert_eq!(
         mcp.call("install_indexer", json!({"language":"rust"}))["indexer"]["installed"],
