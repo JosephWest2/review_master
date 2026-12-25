@@ -146,6 +146,45 @@ fn verified_over_budget_entries_compare_by_content() {
 }
 
 #[test]
+fn the_index_decides_the_executable_bit_without_file_modes() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    let set = |name: &str, mode| {
+        fs::set_permissions(root.join(name), fs::Permissions::from_mode(mode)).unwrap()
+    };
+    for (name, mode) in [("plain", 0o644), ("run", 0o755)] {
+        fs::write(root.join(name), name).unwrap();
+        set(name, mode);
+    }
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "initial"]);
+    set("plain", 0o755);
+    set("run", 0o644);
+    let store = Arc::new(DirectoryStore::new(tmp.path().join("store")).unwrap());
+    let reader = Reader::new(&root, store).unwrap();
+    // Everything counts as old enough for the verification cache.
+    let capture = || {
+        let mut op = reader.operation();
+        op.capture_at(None, MAX_BYTES, (i64::MAX, 0)).unwrap()
+    };
+    let head = reader.snapshot("HEAD").unwrap();
+    assert_ne!(capture().tree(), head.tree());
+    git(&root, &["config", "core.fileMode", "false"]);
+    assert_eq!(capture().tree(), head.tree());
+    fs::write(root.join("new"), "new").unwrap();
+    set("new", 0o755);
+    fs::write(root.join("run"), "edited").unwrap();
+    let edited = capture();
+    let modes = ["new", "plain", "run"].map(|name| edited.files[name].mode);
+    assert_eq!(modes, [0o100644, 0o100644, 0o100755]);
+    git(&root, &["config", "core.fileMode", "true"]);
+    assert_eq!(capture().files["plain"].mode, 0o100755);
+}
+
+#[test]
 fn untracked_limit_keeps_eligible_paths_and_counts_the_tail() {
     let mut data = b"? nested/\0? first\0".to_vec();
     for _ in 0..40 {
