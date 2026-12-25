@@ -303,6 +303,22 @@ fn relocate(text: &str, restore: &Value) -> Option<isize> {
     matches.next().is_none().then_some(shift)
 }
 
+/// Repeats the changes of a batch to name the first one that the file cannot take.
+fn refused(dir: &Path, base: Option<String>, changes: &[Value], restore: &Value) -> Error {
+    let mut text = base.unwrap_or_default();
+    let mut expected = User::parse(dir, &text).map_or_else(|_| User::default(), |user| user.0);
+    for c in changes {
+        let [scope, key] = ["scope", "key"].map(|name| c[name].as_str().unwrap());
+        apply_changes(&mut expected, std::slice::from_ref(c));
+        if edit(&mut text, scope, key, &c["new"], &restore[scope][key]).is_err()
+            || !User::parse(dir, &text).is_ok_and(|user| user.0 == expected)
+        {
+            return layout(key);
+        }
+    }
+    layout("these settings")
+}
+
 fn layout(key: &str) -> Error {
     invalid(format!(
         "Cannot change {key} in place with this layout. Please edit config.toml by hand."
@@ -349,14 +365,12 @@ impl Staged {
             .map(|at| changes.remove(at));
         changes.retain(|c| c["key"] != SECRET);
         if !changes.is_empty() {
-            let keys: Vec<_> = changes.iter().filter_map(|c| c["key"].as_str()).collect();
-            let keys = keys.join(", ");
             let mut text = base.clone().unwrap_or_default();
             let mut undo = json!({"reverse": restore["reverse"] != true});
             if restore["reverse"] == true {
                 changes.reverse();
             }
-            for c in changes {
+            for c in &changes {
                 let scope = c["scope"].as_str().unwrap();
                 let key = c["key"].as_str().unwrap();
                 let old = edit(&mut text, scope, key, &c["new"], &restore[scope][key])?;
@@ -378,8 +392,8 @@ impl Staged {
             }
             put(&mut expected, "", SECRET, Value::Null);
             put(&mut expected, "", STYLESHEET, Value::Null);
-            if User::parse(dir, &text).map_err(|_| layout(&keys))?.0 != expected {
-                return Err(layout(&keys));
+            if !User::parse(dir, &text).is_ok_and(|user| user.0 == expected) {
+                return Err(refused(dir, base, &changes, restore));
             }
             staged.text = Some(text.clone());
             staged.undo = undo;
