@@ -1,8 +1,10 @@
 //! Review state and behaviour shared by all kinds of review.
 //!
 //! Open one [Store] per daemon and clone it into request handlers. A single
-//! worker owns SQLite and runs deadlines even if there are no requests.
+//! worker does all the writing and runs deadlines even if there are no requests.
 //! All public operations complete after commit. A wait never occupies the worker.
+//! What a window reads has a connection of its own, so that it does not wait for
+//! the disk behind a write. [Store::read] decides which of the two answers.
 mod browsers;
 pub use browsers::*;
 mod effects;
@@ -27,9 +29,11 @@ use std::{
     collections::BTreeMap,
     ffi::CString,
     io,
+    ops::ControlFlow,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
+    thread::JoinHandle,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -200,6 +204,7 @@ fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 }
 
 type Job = Box<dyn FnOnce(&mut Db) + Send>;
+type Look = Box<dyn FnOnce(&Reader) + Send>;
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tokio::task::spawn_blocking(f)
@@ -351,6 +356,27 @@ fn connect(path: &Path) -> Result<Connection> {
         "CREATE TEMP TABLE waiting(session TEXT PRIMARY KEY, count INTEGER NOT NULL)",
     )?;
     Ok(sql)
+}
+
+/// A second connection, for reading beside the writer. Only WAL allows that.
+/// Without one, the worker answers everything. It is opened once and beside the
+/// writer's, so that both stay with the same file if another one replaces it.
+fn connect_reader(path: &Path, writer: &Connection) -> Option<Connection> {
+    let mode: String = writer
+        .pragma_query_value(None, "journal_mode", |r| r.get(0))
+        .ok()?;
+    if mode != "wal" {
+        return None;
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let sql = Connection::open_with_flags(path, flags).ok()?;
+    sql.busy_timeout(BUSY_TIMEOUT).ok()?;
+    // This also opens the log.
+    sql.table_exists(Some("main"), "reviews")
+        .ok()?
+        .then_some(sql)
 }
 
 // A VFS without shared-memory methods reports CANTOPEN. Other VFSes
@@ -539,17 +565,24 @@ fn prefer_wal(sql: &Connection) -> rusqlite::Result<()> {
 pub struct Store {
     path: Arc<Path>,
     jobs: Arc<mpsc::Sender<Job>>,
+    looks: Option<mpsc::Sender<Look>>,
     changed: watch::Receiver<u64>,
     listeners: Arc<Listeners>,
+}
+
+/// All that a read has at hand, on either connection. The rest of the state is
+/// the worker's own, as is the temporary table `waiting`.
+struct Reader {
+    sql: Connection,
+    kinds: Vec<Arc<dyn Kind>>,
+    now: Time,
 }
 
 struct Db {
     started: u64,
     effects: effects::Queue,
-    sql: Connection,
-    kinds: Vec<Arc<dyn Kind>>,
+    reader: Reader,
     settings: Settings,
-    now: Time,
     deliveries: BTreeMap<Id, Backoff>,
     claim_retry: Backoff,
     browser_retry: Backoff,
@@ -557,6 +590,52 @@ struct Db {
     changed: Cell<bool>,
     #[cfg(test)]
     panic_on_expire: Cell<bool>,
+}
+
+impl std::ops::Deref for Db {
+    type Target = Reader;
+    fn deref(&self) -> &Reader {
+        &self.reader
+    }
+}
+
+impl std::ops::DerefMut for Db {
+    fn deref_mut(&mut self) -> &mut Reader {
+        &mut self.reader
+    }
+}
+
+impl Reader {
+    fn kind(&self, name: &str) -> Result<Arc<dyn Kind>> {
+        self.kinds
+            .iter()
+            .find(|k| k.name() == name)
+            .cloned()
+            .ok_or(Error::Missing(Missing::Kind))
+    }
+
+    /// Whether the worker has a deadline to act on before anything is read.
+    fn due(&self) -> Result<bool> {
+        Ok(self
+            .sql
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM responses WHERE due<=?1)
+                 OR EXISTS(SELECT 1 FROM threads WHERE expires<=?1)
+                 OR EXISTS(SELECT 1 FROM browsers WHERE expires<=?1)",
+            )?
+            .query_row([self.now], |r| r.get(0))?)
+    }
+
+    /// Answer from one state of the database, or hand the question back if it is
+    /// the worker's to answer.
+    fn look<T, F: FnOnce(&Self) -> Result<T>>(&self, f: F) -> Result<ControlFlow<T, F>> {
+        // Ends with the closure. An open one would keep the log from being reused.
+        let _state = self.sql.unchecked_transaction()?;
+        if self.due()? {
+            return Ok(ControlFlow::Continue(f));
+        }
+        f(self).map(ControlFlow::Break)
+    }
 }
 
 fn read_settings(sql: &Connection, after: Id, notices: bool) -> Result<Vec<Value>> {
@@ -592,6 +671,7 @@ impl Store {
     /// Release the daemon's last handle and wait for SQLite to checkpoint and
     /// close. The worker drops its notification sender after the connection.
     pub async fn shutdown(mut self) {
+        drop(self.looks);
         drop(self.jobs);
         while self.changed.changed().await.is_ok() {}
     }
@@ -634,9 +714,11 @@ impl Store {
                     let db = Db {
                         started,
                         effects: effects::Queue::load(&sql, callbacks, settings.effect_timeout_ms)?,
-                        sql,
-                        kinds,
-                        now: (settings.clock)(),
+                        reader: Reader {
+                            sql,
+                            kinds,
+                            now: (settings.clock)(),
+                        },
                         deliveries: BTreeMap::new(),
                         claim_retry: Backoff::default(),
                         browser_retry: Backoff::default(),
@@ -655,13 +737,21 @@ impl Store {
                         return;
                     }
                 };
-                let _ = ready.send(Ok(restored));
+                let reader = db.start_reader(&file);
+                let (looks, reading) = reader.unzip();
+                let _ = ready.send(Ok((restored, looks)));
                 db.serve(rx);
+                // The last connection to close clears the log away, and the
+                // one that only reads cannot.
+                if let Some(thread) = reading {
+                    let _ = thread.join();
+                }
             })?;
-        let restored = start.await.map_err(|_| Error::Stopped)??;
+        let (restored, looks) = start.await.map_err(|_| Error::Stopped)??;
         let store = Self {
             path,
             jobs,
+            looks,
             changed,
             listeners: Default::default(),
         };
@@ -692,8 +782,42 @@ impl Store {
         self.dispatch(move |db| db.transaction(f)).await
     }
 
+    /// Read without waiting for a write to reach the disk. A write is in the
+    /// answer once it has been answered itself, or its event was seen. The worker
+    /// answers where there is no second connection, and when a deadline has
+    /// passed, because its effect belongs in the answer.
+    async fn read<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Reader) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let f = if let Some(looks) = &self.looks {
+            let (send, recv) = oneshot::channel();
+            looks
+                .send(Box::new(move |reader| {
+                    let _ = send.send(guarded(|| reader.look(f)));
+                }))
+                .map_err(|_| Error::Stopped)?;
+            let answer = recv.await.map_err(|_| Error::Stopped)?;
+            match answer.map_err(name_database(&self.path))? {
+                ControlFlow::Break(answer) => return Ok(answer),
+                ControlFlow::Continue(f) => f,
+            }
+        } else {
+            f
+        };
+        self.run(move |db| f(db)).await
+    }
+
     /// Remember scopes even when the first operation just reads policy.
     pub async fn register_scope(&self, scope: String) -> Result<()> {
+        let name = scope.clone();
+        let known = self.read(move |db| {
+            let mut found = db.sql.prepare("SELECT 1 FROM scopes WHERE name=?")?;
+            Ok(found.exists([name])?)
+        });
+        if known.await? {
+            return Ok(());
+        }
         self.run(move |db| {
             db.sql
                 .execute("INSERT OR IGNORE INTO scopes VALUES(?)", [scope])?;
@@ -1066,12 +1190,24 @@ impl Call {
 }
 
 impl Db {
-    fn kind(&self, name: &str) -> Result<Arc<dyn Kind>> {
-        self.kinds
-            .iter()
-            .find(|k| k.name() == name)
-            .cloned()
-            .ok_or(Error::Missing(Missing::Kind))
+    /// None leaves everything to the worker.
+    fn start_reader(&self, file: &Path) -> Option<(mpsc::Sender<Look>, JoinHandle<()>)> {
+        let mut reader = Reader {
+            sql: connect_reader(file, &self.sql)?,
+            kinds: self.kinds.clone(),
+            now: self.now,
+        };
+        let clock = self.settings.clock.clone();
+        let (looks, rx) = mpsc::channel::<Look>();
+        let thread = std::thread::Builder::new()
+            .name("review-reader".into())
+            .spawn(move || {
+                for look in rx {
+                    reader.now = clock();
+                    look(&reader);
+                }
+            });
+        Some((looks, thread.ok()?))
     }
 
     fn transaction<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
@@ -1227,7 +1363,7 @@ impl Db {
                         eprintln!("Delivery failed for review {id}, retrying: {error}");
                         Backoff::default()
                     });
-                    retry.fail(self.now);
+                    retry.fail(self.reader.now);
                 }
             }
         }
