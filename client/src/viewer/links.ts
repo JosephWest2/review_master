@@ -477,6 +477,10 @@ export class FileLinks {
     return this.answers?.[side]?.left_out;
   }
 
+  loaded(side: Side) {
+    return !!this.answers?.[side];
+  }
+
   attached(side: Side) {
     return !!this.answers?.[side]?.scip;
   }

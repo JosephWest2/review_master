@@ -19,6 +19,7 @@ import {
 import type { Place } from "./navigation";
 import { Keys } from "./Overlay";
 import { openReference, reference } from "./reference";
+import { sameIndex } from "./viewer/index-id";
 import {
   attachedDefinition,
   type Badge,
@@ -26,7 +27,6 @@ import {
   type Destination,
   type Lookup,
 } from "./viewer/links";
-import { sameIndex } from "./viewer/index-id";
 import { highlight } from "./viewer/paint";
 import type { Cell, Page, Rows } from "./viewer/rows";
 import { codeRange } from "./viewer/selection";
@@ -411,8 +411,9 @@ export function followCode(
         if (signal.aborted || sameIndex(result.attachment, after))
           return result;
         if (before === after) {
-          // The page did not hear of the new index. Read its links again.
-          if (before !== undefined) links.invalidate();
+          // The page did not hear of the new index, or it is reading its links
+          // again already.
+          if (links.loaded(side)) links.invalidate();
           return result;
         }
       }
