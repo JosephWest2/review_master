@@ -226,23 +226,26 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
     fs::write(repo.join("first"), "two\nthree\n").unwrap();
     fs::write(repo.join("last"), "one\ntwo\n").unwrap();
     let receipt = h.rvw(&["submit", "--head", "WORKTREE", "--base", "HEAD"]);
-    let page = |path: &str, expanded: &[usize], extra: Value| {
+    // Runs are named by their first old line, in the old file that has it.
+    let page = |path: &str, runs: &[usize], extra: Value| {
         let mut request = json!({
             "review_id":receipt["review_id"],"revision":1,"path":path,
-            "layout":"new","expanded":expanded,"marks":true
+            "layout":"new","marks":true
         });
+        let base = h.owner("file_rows", request.clone())["before"]["id"].take();
+        request["expanded"] = json!({"base":base,"runs":runs});
         request
             .as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         h.owner("file_rows", request)
     };
-    // The rows with removed lines, as text, old line, run, before and after.
+    // The rows with removed lines, as text, old line, before and after.
     let removed = |page: &Value| {
         let offset = page["offset"].as_u64().unwrap() as usize;
         let rows = page["rows"].as_array().unwrap().iter().enumerate();
         rows.filter(|(_, r)| {
-            !r["base"].is_null() || r["removed_before"].is_u64() || r["removed_after"].is_u64()
+            !r["base"].is_null() || r["removed_before"].is_array() || r["removed_after"].is_array()
         })
         .map(|(i, r)| {
             let cell = if r["head"].is_null() { "base" } else { "head" };
@@ -250,7 +253,6 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
                 offset + i,
                 r[cell]["text"],
                 r["base"]["line"],
-                r["run"],
                 r["removed_before"],
                 r["removed_after"]
             ])
@@ -261,9 +263,9 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
     assert_eq!(folded["total"], 40);
     assert!(folded.get("removed").is_none());
     let marks = [
-        json!([0, "kept 1", null, null, 2, null]),
-        json!([20, "kept 21", null, null, 3, null]),
-        json!([39, "kept 40", null, null, 1, 2]),
+        json!([0, "kept 1", null, [1, 2], null]),
+        json!([20, "kept 21", null, [23, 25], null]),
+        json!([39, "kept 40", null, [45, 45], [47, 48]]),
     ];
     assert_eq!(removed(&folded), marks);
     // Only the row that counts a run is marked in the overview.
@@ -273,12 +275,21 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
         assert_eq!(page["marks"]["sign"], 2);
     }
     // Other layouts have no runs to open.
-    let unified = page("runs", &[20], json!({"layout":"unified"}));
+    let unified = page("runs", &[23], json!({"layout":"unified"}));
     assert_eq!(unified["total"], 48);
-    assert!(removed(&unified).iter().all(|row| row[3].is_null()));
+    assert!(
+        removed(&unified)
+            .iter()
+            .all(|row| row[3].is_null() && row[4].is_null())
+    );
     // A run that is not there changes nothing.
-    assert_eq!(removed(&page("runs", &[7], json!({}))), marks);
-    let middle = page("runs", &[20], json!({}));
+    assert_eq!(removed(&page("runs", &[7, 24], json!({}))), marks);
+    // Nor do the runs of another old file.
+    let other = json!({"expanded":{"base":"0000","runs":[23]}});
+    assert_eq!(removed(&page("runs", &[], other)), marks);
+    // An unchanged line has its old number too.
+    assert_eq!(folded["rows"][20]["kept"], 26);
+    let middle = page("runs", &[23], json!({}));
     assert_eq!(middle["total"], 43);
     assert_eq!(middle["removed"], json!([[23, 25]]));
     // Only open old lines count for the width of the file.
@@ -293,44 +304,41 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
         removed(&middle),
         [
             marks[0].clone(),
-            json!([20, "middle a", 23, 20, 3, null]),
-            json!([21, "middle b", 24, 20, null, null]),
-            json!([22, "middle c", 25, 20, null, null]),
-            json!([42, "kept 40", null, null, 1, 2]),
+            json!([20, "middle a", 23, [23, 25], null]),
+            json!([21, "middle b", 24, null, null]),
+            json!([22, "middle c", 25, null, null]),
+            json!([42, "kept 40", null, [45, 45], [47, 48]]),
         ]
     );
     // Runs at either end, and both runs beside the last line.
-    let ends = page("runs", &[0, 39, 40], json!({}));
+    let ends = page("runs", &[1, 45, 47], json!({}));
     assert_eq!(ends["removed"], json!([[1, 2], [45, 45], [47, 48]]));
     assert_eq!(
         removed(&ends),
         [
-            json!([0, "start a", 1, 0, 2, null]),
-            json!([1, "start b", 2, 0, null, null]),
-            json!([22, "kept 21", null, null, 3, null]),
-            json!([41, "before", 45, 39, 1, null]),
-            json!([42, "kept 40", null, null, null, 2]),
-            json!([43, "end a", 47, 40, null, null]),
-            json!([44, "end b", 48, 40, null, null]),
+            json!([0, "start a", 1, [1, 2], null]),
+            json!([1, "start b", 2, null, null]),
+            json!([22, "kept 21", null, [23, 25], null]),
+            json!([41, "before", 45, [45, 45], null]),
+            json!([42, "kept 40", null, null, [47, 48]]),
+            json!([43, "end a", 47, null, null]),
+            json!([44, "end b", 48, null, null]),
         ]
     );
     // The rest of a run follows on the next page. An old line of an open run
     // can be found, and one of a folded run cannot.
-    let rest = page("runs", &[20], json!({"offset":21,"limit":1}));
-    assert_eq!(
-        removed(&rest),
-        [json!([21, "middle b", 24, 20, null, null])]
-    );
+    let rest = page("runs", &[23], json!({"offset":21,"limit":1}));
+    assert_eq!(removed(&rest), [json!([21, "middle b", 24, null, null])]);
     let find = |line| {
         let extra = json!({"base_lines":[[line,line]],"limit":1});
-        page("runs", &[20], extra)
+        page("runs", &[23], extra)
     };
     assert_eq!(find(25)["offset"], 22);
     assert_eq!(find(25)["rows"][0]["base"]["selected"], true);
     assert_ne!(find(1)["rows"][0]["base"]["selected"], true);
     // Many lines are found at once: kept, gone, in an open run and in no file.
     let locate = json!({"locate":{"head":[21,99],"base":[1,3,24,25,47,48]},"offset":0,"limit":1});
-    let located = page("runs", &[20], locate.clone())["located"].take();
+    let located = page("runs", &[23], locate.clone())["located"].take();
     assert_eq!(located["head"], json!([{"row":23}, null]));
     assert_eq!(
         located["base"],
@@ -345,28 +353,28 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
         page("runs", &[], unified)["located"]["base"],
         json!([{"row":0}, {"row":2}, {"row":23}, {"row":24}, {"row":46}, {"row":47}])
     );
-    let hunks = page("runs", &[20], json!({"changes_only":true}));
+    let hunks = page("runs", &[23], json!({"changes_only":true}));
     let shown = removed(&hunks);
     assert_eq!(shown.len(), 5);
     assert_eq!(shown[1][1], "middle a");
     assert_eq!(page("emptied", &[], json!({}))["total"], 0);
-    let emptied = page("emptied", &[0], json!({}));
+    let emptied = page("emptied", &[1], json!({}));
     assert_eq!(
         removed(&emptied),
         [
-            json!([0, "one", 1, 0, 2, null]),
-            json!([1, "two", 2, 0, null, null]),
+            json!([0, "one", 1, [1, 2], null]),
+            json!([1, "two", 2, null, null]),
         ]
     );
-    let all = (1..=500).collect::<Vec<_>>();
+    let all = (1..=500).map(|i| 2 * i).collect::<Vec<_>>();
     let many = page("many", &all, json!({"offset":998,"limit":2}));
     assert_eq!(many["total"], 1000);
     assert_eq!(many["removed"].as_array().unwrap().len(), 500);
     assert_eq!(
         removed(&many),
         [
-            json!([998, "line 998", null, null, null, 1]),
-            json!([999, "line 999", 1000, 500, null, null]),
+            json!([998, "line 998", null, null, [1000, 1000]]),
+            json!([999, "line 999", 1000, null, null]),
         ]
     );
 }

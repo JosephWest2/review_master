@@ -38,14 +38,22 @@ pub(super) struct Request {
     base_lines: Vec<[usize; 2]>,
     #[serde(default)]
     marks: bool,
-    // Runs of removed lines to show in the new-only layout. Each is named
-    // by the new line before it, or 0 at the start of the file.
+    // Runs of removed lines to show in the new-only layout.
     #[serde(default)]
-    expanded: Vec<usize>,
+    expanded: Expanded,
     // Lines to give the rows of, wherever the page is.
     locate: Option<Lines>,
     offset: Option<usize>,
     limit: Option<usize>,
+}
+
+/// Each run is named by its first old line, so that its name holds while the new
+/// file changes around it. In another old file the names mean nothing.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Expanded {
+    base: String,
+    runs: Vec<usize>,
 }
 
 #[derive(Deserialize)]
@@ -374,41 +382,45 @@ impl Cache {
         // The rows that count the lines left out.
         let mut counted = Vec::new();
         if new_only {
-            let (mut kept, mut line, mut run) = (0, 0, 0);
+            let opened = match &data.before {
+                Some(before) if before.id == req.expanded.base => &req.expanded.runs[..],
+                _ => &[],
+            };
+            let mut kept = 0;
+            // The run being read, its old lines so far and whether it is open.
+            let mut run: Option<([usize; 2], bool)> = None;
             let mut last = None;
             let mut folded = Vec::new();
             layout.retain(|row| {
-                if let Some(head) = row.right.and_then(|v| v.head) {
+                if row.right.is_some() {
                     counted.extend(folded.drain(..).map(|n| (n, kept)));
-                    if run > 0 && !req.expanded.contains(&line) {
-                        removed_before.insert(kept, run);
+                    if let Some((lines, false)) = run.take() {
+                        removed_before.insert(kept, lines);
                     }
-                    (line, run, last) = (head, 0, Some(kept));
+                    last = Some(kept);
                     kept += 1;
                     return true;
                 }
-                run += 1;
-                let open = req.expanded.contains(&line);
                 let base = row.left.and_then(|v| v.base).unwrap();
-                if !open {
+                let (lines, open) = run.get_or_insert(([base; 2], opened.contains(&base)));
+                lines[1] = base;
+                if !*open {
                     folded.push(base);
-                } else {
-                    // The count stays where it was, now on the first line
-                    // of the open run.
-                    removed_before.insert(kept + 1 - run, run);
-                    mark(&mut shown, base);
-                    kept += 1;
+                    return false;
                 }
-                open
+                // The count stays where it was, now on the first line of the
+                // open run.
+                removed_before.insert(kept + lines[0] - base, *lines);
+                mark(&mut shown, base);
+                kept += 1;
+                true
             });
             if let Some(row) = last {
                 counted.extend(folded.drain(..).map(|n| (n, row)));
             }
-            if run > 0
-                && let Some(row) = last
-            {
+            if let Some(((lines, _), row)) = run.zip(last) {
                 removed_before.remove(&(row + 1));
-                removed_after = Some((row, run));
+                removed_after = Some((row, lines));
             }
         }
         let total = layout.len();
@@ -470,8 +482,13 @@ impl Cache {
                 if let Some(v) = row.right {
                     widen(&mut marks.columns.head, &v.text);
                 }
-                let count = removed_before.get(&i).copied().unwrap_or(0)
-                    + removed_after.map_or(0, |(row, run)| if row == i { run } else { 0 });
+                let before = removed_before.get(&i);
+                let after = removed_after.as_ref().filter(|(row, _)| *row == i);
+                let count = before
+                    .into_iter()
+                    .chain(after.map(|(_, lines)| lines))
+                    .map(|[first, last]| last - first + 1)
+                    .sum::<usize>();
                 if count > 0 {
                     let added = row.right.is_some() && changed(row);
                     let sign = format!("{}−{count}", if added { "+" } else { "" });
@@ -518,11 +535,14 @@ impl Cache {
                 changed: changed(r),
                 head_anchor: (r.right.is_none() && head.lines > 0)
                     .then_some((last_head + 1).min(head.lines)),
-                run: (new_only && r.right.is_none()).then_some(last_head),
+                kept: r
+                    .left
+                    .filter(|v| new_only && v.head.is_some())
+                    .and_then(|v| v.base),
                 removed_before: removed_before.get(&i).copied(),
                 removed_after: removed_after
                     .filter(|(row, _)| *row == i)
-                    .map(|(_, count)| count),
+                    .map(|(_, lines)| lines),
                 base: left.map(|v| base.cell(v, v.base.unwrap(), a)),
                 head: r.right.map(|v| head.cell(v, v.head.unwrap(), b)),
             });
@@ -758,13 +778,14 @@ struct DisplayRow<'a> {
     changed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     head_anchor: Option<usize>,
-    // The open run a removed line belongs to, named as in the request.
+    // The old line of an unchanged line, whose old side New only leaves out.
     #[serde(skip_serializing_if = "Option::is_none")]
-    run: Option<usize>,
+    kept: Option<usize>,
+    // The first and last old line of a run that is counted on this row.
     #[serde(skip_serializing_if = "Option::is_none")]
-    removed_before: Option<usize>,
+    removed_before: Option<[usize; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    removed_after: Option<usize>,
+    removed_after: Option<[usize; 2]>,
     base: Option<Cell<'a>>,
     head: Option<Cell<'a>>,
 }

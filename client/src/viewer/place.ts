@@ -1,0 +1,40 @@
+import type { Position } from "../navigation";
+import type { Page, Rows } from "./rows";
+
+// A place in an earlier version of the new file, as a place in this one. Lines
+// can be added or removed above it. The old file is still the same, so an
+// unchanged line on that screen is found again by its old number.
+export async function followed(
+  rows: Rows,
+  page: Page,
+  pos: Position,
+): Promise<Position> {
+  const { same, active, baseId, headId } = pos;
+  if (!same || headId === page.after?.id || baseId !== page.before?.id)
+    return pos;
+  const cell = async (line: number) => {
+    const [found] = await rows.find([{ side: "base", line }]);
+    if (!found) return;
+    await rows.ensure(found.row, found.row + 1);
+    const row = rows.data.get(found.row);
+    if (row?.head) return { side: "head" as const, line: row.head.line };
+    if (row?.base) return { side: "base" as const, line: row.base.line };
+  };
+  const top = await cell(same.old);
+  if (!top) return pos;
+  const shift = top.side === "head" ? top.line - same.line : 0;
+  const headLine = active?.headLine && active.headLine + shift;
+  // An old line that is still on screen keeps its number.
+  const stays =
+    pos.side === "base" && (await rows.locate("base", pos.line)) !== undefined;
+  const at = active?.old && (await cell(active.old));
+  return {
+    ...pos,
+    ...(!stays && { ...top, offset: same.offset }),
+    active: active && {
+      ...active,
+      headLine,
+      ...(at || (active.side === "head" && { line: active.line + shift })),
+    },
+  };
+}

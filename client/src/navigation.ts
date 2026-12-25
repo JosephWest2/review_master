@@ -9,6 +9,9 @@ export interface Position {
   left?: Partial<Record<Side, number>>;
   passive?: boolean;
   baseId?: string;
+  headId?: string;
+  // The first line on screen that is in both files, with its old number.
+  same?: { old: number; line: number; offset: number };
   headAnchor?: number;
   headOffset?: number;
   active?: {
@@ -18,6 +21,8 @@ export interface Position {
     lastColumn?: number;
     offset: number;
     headLine?: number;
+    // Its old number, if the line is unchanged.
+    old?: number;
     marker?: boolean;
   };
 }

@@ -13,6 +13,7 @@ import { Divider, splitWidth } from "./Divider";
 import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
 import { subject } from "./viewer/links";
+import { followed } from "./viewer/place";
 import { renderCode } from "./viewer/render";
 import { type Page, type Query, type Row, Rows } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
@@ -390,7 +391,7 @@ export function Code(props: {
       let pos: Position | undefined =
         droppedRange && page.head.lines
           ? { side: "head", line: 1 }
-          : place.position;
+          : place.position && (await followed(file, page, place.position));
       // An explicit jump already names a line in the destination snapshot.
       // Only positions captured from a previous base need translation.
       if (
@@ -563,7 +564,7 @@ export function Code(props: {
                 ref={(button) => {
                   if (props.takeFocus()) queueMicrotask(() => button.focus());
                 }}
-                onClick={() => props.expand([0])}
+                onClick={() => props.expand([1])}
               >
                 Show {allRemoved()} removed{" "}
                 {allRemoved() === 1 ? "line" : "lines"}

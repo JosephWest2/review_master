@@ -902,12 +902,14 @@ export function searchTools(
     const room = code.scrollTop + height + code.clientHeight - end;
     block.style.paddingBottom = `${Math.max(0, room)}px`;
     code.scrollTop += height;
-    onCleanup(() =>
+    onCleanup(() => {
+      // Read before the bar goes, when the end of the file can move the code.
+      const top = code.scrollTop - height;
       queueMicrotask(() => {
         block.style.paddingBottom = "";
-        code.scrollTop -= height;
-      }),
-    );
+        code.scrollTop = top;
+      });
+    });
   }
   const Bar = () => (
     <Show when={mode()}>
