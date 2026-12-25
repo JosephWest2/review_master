@@ -940,11 +940,9 @@ export function App() {
       review_id &&
       base_revision !== undefined
     ) {
-      void open({
-        ...itemPlace({ review_id, revision }, item),
-        itemJump,
-        ...at,
-      });
+      const next = itemPlace({ review_id, revision }, item);
+      // An exploration gives the threads other places.
+      void open({ ...next, itemJump, ...at }, shot() ? undefined : "shown");
       return;
     }
     move({ ...itemPlace(snapshot(), item), itemJump, ...at });
@@ -1076,13 +1074,16 @@ export function App() {
     else changeSnapshot(submitted);
   }
   let interrupted: { seq: number; id: number; failures: number } | undefined;
-  function open(route: Partial<Place>, mode?: "restore" | "startup") {
+  // "shown" is another comparison of the revision on screen, which events keep
+  // current.
+  type Opening = "restore" | "startup" | "shown";
+  function open(route: Partial<Place>, mode?: Opening) {
     drop(mode === "restore" || route.review_id !== review()?.id);
     return load(route, mode);
   }
   async function load(
     route: Partial<Place>,
-    mode?: "replace" | "restore" | "startup" | { show: number },
+    mode?: Opening | "replace" | { show: number },
     late?: Promise<void>,
   ) {
     const restore = mode === "restore";
@@ -1129,7 +1130,10 @@ export function App() {
         return;
       }
       let observed = refreshId;
-      let { view: data, shot: exploration } = await read(() => loadView(route));
+      const shown = mode === "shown" ? view() : undefined;
+      let { view: data, shot: exploration } = shown
+        ? { view: shown, shot: undefined }
+        : await read(() => loadView(route));
       await late;
       if (navigation !== id) return;
       if (late && route.position)

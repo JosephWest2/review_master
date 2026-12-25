@@ -370,11 +370,11 @@ impl Store {
     }
 
     pub async fn reading_list(&self, scope: String) -> Result<ReadingList> {
-        self.run(move |db| db.reading_list(&scope)).await
+        self.read(move |db| db.reading_list(&scope)).await
     }
 
     pub async fn list_view(&self, scope: String) -> Result<ListView> {
-        self.run(move |db| {
+        self.read(move |db| {
             Ok(ListView {
                 list: db.reading_list(&scope)?,
                 checks: db.list_checks(&scope)?,
@@ -565,7 +565,9 @@ impl Db {
         }
         Ok(summary)
     }
+}
 
+impl Reader {
     fn reading_list(&self, scope: &str) -> Result<ReadingList> {
         let value = self
             .sql
@@ -578,7 +580,9 @@ impl Db {
             .ok_or(Error::Missing(Missing::ReadingList))?;
         Ok(from_value(value)?)
     }
+}
 
+impl Db {
     fn append_list(&self, scope: &str, kind: &str, reader: bool) -> Result<ReadingList> {
         match self.reading_list(scope) {
             Err(Error::Missing(Missing::ReadingList)) if reader => Ok(ReadingList {
@@ -599,7 +603,9 @@ impl Db {
         }
         Ok(list)
     }
+}
 
+impl Reader {
     fn list_checks(&self, scope: &str) -> Result<BTreeMap<String, CheckOff>> {
         Ok(from_value(self.sql.query_row(
             "SELECT checks FROM reading_lists WHERE scope=?",
@@ -615,7 +621,9 @@ impl Db {
             |r| r.get(0),
         )?)?)
     }
+}
 
+impl Db {
     fn list_event(&self, list: &ReadingList, actor: &str, name: &str, data: Value) -> Result<()> {
         self.sql.execute(
             "INSERT INTO events(scope,kind,actor,at,name,data) VALUES(?,?,?,?,?,?)",

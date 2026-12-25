@@ -2812,7 +2812,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await compared(false);
     await page.locator('[data-item="last"].current').waitFor();
     const only = (value) => layout(page, value ? "Changes only" : "Whole file").waitFor();
-    await during(() => page.locator('[data-item="many"] .itemLink').click(), "z");
+    await page.locator('[data-item="many"] .itemLink').click();
+    await page.keyboard.press("z");
     await compared(true);
     await only(true);
     await page.keyboard.press("z");

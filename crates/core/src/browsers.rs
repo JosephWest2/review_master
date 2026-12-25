@@ -6,6 +6,10 @@ use super::*;
 // A use in the future was recorded before the clock was set back.
 const RENEW_MS: Time = 10 * 60_000;
 
+fn stale(now: Time, last_used: Time) -> bool {
+    !(0..RENEW_MS).contains(&(now - last_used))
+}
+
 pub struct Browser(i64);
 impl Browser {
     pub fn id(&self) -> i64 {
@@ -49,7 +53,7 @@ impl Store {
         digest: [u8; 32],
         renew: bool,
     ) -> Result<Option<Browser>> {
-        self.run(move |db| {
+        let found = self.read(move |db| {
             let found: Option<(Vec<u8>, Time)> = db
                 .sql
                 .query_row(
@@ -58,20 +62,44 @@ impl Store {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            let Some((_, last_used)) =
-                found.filter(|(d, _)| constant_time_eq::constant_time_eq(&digest, d))
-            else {
-                return Ok(None);
-            };
-            if renew && !(0..RENEW_MS).contains(&(db.now - last_used)) {
+            Ok(found
+                .filter(|(d, _)| constant_time_eq::constant_time_eq(&digest, d))
+                .map(|(_, last_used)| (db.now, stale(db.now, last_used))))
+        });
+        let Some((now, stale)) = found.await? else {
+            return Ok(None);
+        };
+        if renew && stale {
+            self.renew_browser(id, now)?;
+        }
+        Ok(Some(Browser(id)))
+    }
+
+    /// Queue the write without waiting for it. Several requests can ask for the
+    /// same one, and only the first still finds it to do. What counts is when the
+    /// session was used, not when the write has its turn.
+    fn renew_browser(&self, id: i64, now: Time) -> Result<()> {
+        let renew = move |db: &Db| -> Result<()> {
+            let used = db
+                .sql
+                .query_row("SELECT last_used FROM browsers WHERE id=?", [id], |r| {
+                    r.get(0)
+                });
+            if used.optional()?.is_some_and(|used| stale(now, used)) {
                 db.sql.execute(
                     "UPDATE browsers SET last_used=?,expires=? WHERE id=?",
-                    params![db.now, db.now + db.settings.browser_idle_ms, id],
+                    params![now, now + db.settings.browser_idle_ms, id],
                 )?;
             }
-            Ok(Some(Browser(id)))
-        })
-        .await
+            Ok(())
+        };
+        self.jobs
+            .send(Box::new(move |db| {
+                if let Err(error) = guarded(|| db.transaction(renew)) {
+                    eprintln!("Could not record the use of a browser session: {error}");
+                }
+            }))
+            .map_err(|_| Error::Stopped)
     }
 
     pub async fn browsers(&self) -> Result<Vec<Value>> {
@@ -199,6 +227,8 @@ mod tests {
             now.store(at, Ordering::SeqCst);
             let found = store.authenticate_browser(id, [1; 32], true).await.unwrap();
             assert_eq!(found.is_some(), valid, "at {at}");
+            // The renewal was queued before this.
+            store.heartbeat("s".into()).await.unwrap();
         }
     }
 

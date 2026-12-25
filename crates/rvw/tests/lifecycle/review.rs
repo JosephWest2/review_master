@@ -87,15 +87,20 @@ impl Home {
         stream.read_to_string(&mut response).unwrap();
         response
     }
-    fn pair(&self) -> String {
-        let (mut socket, addr) = self.connect();
+    fn ticket(&self) -> (PathBuf, String) {
+        let mut socket = self.connect().0;
         socket.write_all(b"pair \n").unwrap();
         let mut file = String::new();
         socket.read_to_string(&mut file).unwrap();
         let path = self.data().join(file.trim());
         let text = fs::read_to_string(&path).unwrap();
         let ticket = text.split_once('#').unwrap().1.split('/').next().unwrap();
-        let reply = self.post("pair", &format!("Origin: http://{addr}\r\n"), ticket);
+        (path.clone(), ticket.to_owned())
+    }
+    fn pair(&self) -> String {
+        let (path, ticket) = self.ticket();
+        let origin = format!("Origin: http://{}\r\n", self.connect().1);
+        let reply = self.post("pair", &origin, &ticket);
         assert!(!reply.to_ascii_lowercase().contains("set-cookie"));
         assert!(!path.exists());
         parse(reply.split_once("\r\n\r\n").unwrap().1)["session"]
@@ -4639,6 +4644,71 @@ fn a_broken_settings_file_beside_an_empty_store_starts_with_the_defaults() {
         refused["message"].as_str().unwrap(),
         "review.undo_mss is not",
     );
+}
+
+// A lock stands for a disk that takes its time. Each pairing waits 5 s for it on
+// its own, and a request behind them would come after them all.
+#[test]
+fn a_window_reads_while_other_requests_wait_to_write() {
+    let h = Home::repo();
+    let id = h.rvw(&["submit", "--base", "HEAD~1", "--head", "HEAD"])["review_id"].clone();
+    let (address, session) = (h.connect().1, h.pair());
+    let origin = format!("Host: {address}\r\nOrigin: http://{address}\r\n");
+    let auth = format!("Origin: http://{address}\r\nX-Rvw-Browser: {session}\r\n");
+    let read = |action: &str, args: Value| {
+        let reply = h.post(&format!("owner/{action}"), &auth, &args.to_string());
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{action}: {reply}");
+        reply
+    };
+    let repo = h.root.path().join("repo");
+    let explored = read("explore", json!({"repo":repo}));
+    let explored = parse(explored.split_once("\r\n\r\n").unwrap().1);
+    let tickets = [(); 3].map(|_| h.ticket().1);
+    let holder = rusqlite::Connection::open(h.data().join("reviews.sqlite")).unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let writes = tickets.map(|ticket| {
+        let mut stream = TcpStream::connect(address).unwrap();
+        let length = format!("Content-Length: {}\r\nConnection: close", ticket.len());
+        write!(
+            stream,
+            "POST /pair HTTP/1.1\r\n{origin}{length}\r\n\r\n{ticket}"
+        )
+        .unwrap();
+        stream
+    });
+    let inbox = get(address, "/owner/inbox/%20", &address.to_string(), &auth);
+    assert!(inbox.starts_with("HTTP/1.1 200 "), "{inbox}");
+    let review = json!({"review_id":id,"revision":1});
+    let file = json!({"review_id":id,"revision":1,"path":"f"});
+    let exploration = json!({"exploration_id":explored["exploration_id"]});
+    for (action, args) in [
+        ("get_review", review.clone()),
+        ("file_tree", review.clone()),
+        ("file_rows", file),
+        ("viewer_notes", json!({"snapshot":review})),
+        ("markdown", json!({"text":"*text*"})),
+        (
+            "find_settings",
+            json!({"keys":["viewer.markdown"],"repo":repo}),
+        ),
+        ("explore", json!({"repo":repo})),
+        ("get_exploration", exploration.clone()),
+        ("file_tree", exploration),
+        ("events", json!({})),
+    ] {
+        read(action, args);
+    }
+    let mut waiting = writes.into_iter().filter(|stream| {
+        stream.set_nonblocking(true).unwrap();
+        let answered = stream.peek(&mut [0]).is_ok();
+        stream.set_nonblocking(false).unwrap();
+        !answered
+    });
+    let mut write = waiting.next().expect("a write that is not answered yet");
+    drop(holder);
+    let mut reply = String::new();
+    write.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
 }
 
 #[test]
