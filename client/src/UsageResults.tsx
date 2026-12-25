@@ -83,6 +83,7 @@ export function UsageResults(props: { locations: Locations }) {
   // A file can start thousands of results above this window. Include its
   // sticky label without walking through every earlier page on scroll.
   const { drawn, setFocused } = drawnRows(
+    () => scroller,
     first,
     end,
     () => rows().slots.length,

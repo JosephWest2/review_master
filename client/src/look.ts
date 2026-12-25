@@ -198,6 +198,7 @@ export function compactWindow() {
 // `end`, and the one with the keyboard focus, which scrolling would otherwise
 // take away. The rows beside it let Tab go on from there, also over a heading.
 export function drawnRows(
+  list: () => HTMLElement | undefined,
   first: () => number,
   end: () => number,
   total: () => number,
@@ -205,9 +206,11 @@ export function drawnRows(
   const [focused, setFocused] = createSignal(-1);
   const drawn = createMemo(() => {
     const rows = new Set<number>();
+    const row = focused();
+    const kept = list()?.contains(document.activeElement);
     for (const [from, to] of [
       [first(), end()],
-      [focused() - 2, focused() + 3],
+      kept ? [row - 2, row + 3] : [0, 0],
     ])
       for (let i = Math.max(0, from); i < Math.min(to, total()); i++)
         rows.add(i);

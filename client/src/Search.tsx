@@ -293,6 +293,7 @@ function LocationPanel(props: PanelProps) {
   const first = () => Math.max(0, offset() - 4);
   const rows = () => l.list()?.locations ?? [];
   const { drawn, setFocused } = drawnRows(
+    () => scroller,
     first,
     () => first() + 48,
     () => rows().length,
