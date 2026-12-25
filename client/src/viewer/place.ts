@@ -12,6 +12,8 @@ export async function followed(
   const { same, active, baseId, headId } = pos;
   if (!same || headId === page.after?.id || baseId !== page.before?.id)
     return pos;
+  // Without new lines there is nothing to carry over.
+  if (!page.head.lines) return pos;
   const cell = async (line: number) => {
     const [found] = await rows.find([{ side: "base", line }]);
     if (!found) return;
