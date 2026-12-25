@@ -461,10 +461,12 @@ export function searchTools(
     seen = at;
     setMatch();
   }
-  // That match, unless the reader has gone elsewhere since.
-  function still(v: Viewer) {
+  // That match, unless the reader has gone elsewhere since. Scrolling it out of
+  // view leaves it the target, but the reader is at another row.
+  function still(v: Viewer, row: number) {
     const at = v.target();
     if (
+      at?.row !== row ||
       at?.side !== seen?.side ||
       at?.cell.line !== seen?.line ||
       at?.column !== seen?.column
@@ -693,7 +695,7 @@ export function searchTools(
     const start = v.referenceSelection().selection?.anchor;
     if (moved && !match() && start) {
       const next = hits().findIndex((hit) => follows(v.rows, start, hit));
-      from = still(v);
+      from = still(v, start.row);
       if (from < 0) from = (next < 0 ? n : next) - (delta > 0 ? 1 : 0);
     }
     const hit = hits()[(from + delta + n) % n];

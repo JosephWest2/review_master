@@ -575,6 +575,24 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   await match("0 / 8");
   await query.press("Enter");
   await match("4 / 8");
+  // Scrolling is going elsewhere too, once the match is out of view. Its row is
+  // still there, a few lines above.
+  await page.locator('.file[data-path="long.js"]').click();
+  await shown("keep1");
+  await query.fill("");
+  await query.fill("pick");
+  await match("0 / 610");
+  for (let i = 0; i < 3; i++) await query.press("Enter");
+  await match("3 / 610");
+  await page.locator('.file[data-path="runs.js"]').click();
+  await page.goBack();
+  await shown("keep3");
+  await match("0 / 610");
+  await code.evaluate((el) => {
+    el.scrollTop = 7 * parseFloat(getComputedStyle(el).lineHeight);
+  });
+  await query.press("Enter");
+  await match("8 / 610");
   await code.focus();
   await press("Escape");
   await button("New only").click();
