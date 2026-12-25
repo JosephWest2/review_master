@@ -331,6 +331,130 @@ async function refusedStart(t, root, env, executablePath, install) {
   );
 }
 
+// Another build takes the place of the daemon under an open window.
+async function updatedWhileOpen(launch, { root, env, rvw, data, origin, folder }) {
+  const { port } = new URL(origin);
+  const start = (binary, port) =>
+    execFileSync(binary, ["desktop"], { env: { ...env, RVW_PORT: port }, encoding: "utf8" });
+  const cli = (...args) => execFileSync(rvw, args, { env, encoding: "utf8" });
+  // The same version with other bytes is another build.
+  const newer = join(root, "newer");
+  writeFileSync(newer, Buffer.concat([readFileSync(rvw), Buffer.from("newer")]), { mode: 0o700 });
+  if (mac) execFileSync("codesign", ["--force", "--sign", "-", newer]);
+  const opened = async () => {
+    const { app, page } = await launch({ RVW_PORT: port });
+    let said = "";
+    app.process().stderr.on("data", (text) => {
+      said += text;
+    });
+    const closed = app.waitForEvent("close", { timeout: 0 }).then(() => said);
+    return { app, page, closed };
+  };
+
+  const { app, page, closed } = await opened();
+  assert.match(cli(folder), /window/);
+  await page.locator(".source").filter({ hasText: "Plain directory" }).first().waitFor();
+  await page.keyboard.press("c");
+  const comment = page.locator(".blurb textarea");
+  await comment.pressSequentially("Written ");
+  await page.evaluate(() => {
+    window.before = true;
+  });
+  const goesOn = async (text) => {
+    await comment.pressSequentially(text);
+    await page.waitForFunction(async () => {
+      const { owner } = await import("/session.js");
+      return (await owner("inbox", { after: 0 }).catch(() => ({ ok: false }))).ok;
+    });
+    assert.equal(await page.evaluate(() => window.before), true);
+  };
+  start(newer, port);
+  await goesOn("during ");
+  assert.equal(await comment.inputValue(), "Written during ");
+
+  // Whoever takes the port before the next daemon is there gets nothing.
+  const mark = join(data, "replacing");
+  assert.ok(!existsSync(mark));
+  writeFileSync(mark, "");
+  cli("stop");
+  const asked = [];
+  const stranger = createPages((request, response) => {
+    asked.push(request.url);
+    response.end();
+  });
+  await new Promise((done) => stranger.listen(port, "127.0.0.1", done));
+  try {
+    for (let i = 0; i < 3; i++) await page.waitForEvent("requestfailed");
+    await page.locator(".messages").getByText("Reconnecting").waitFor();
+  } finally {
+    stranger.closeAllConnections();
+    await new Promise((done) => stranger.close(done));
+    assert.deepEqual(asked, []);
+  }
+  start(rvw, port);
+  await goesOn("two updates");
+  assert.equal(await comment.inputValue(), "Written during two updates");
+  assert.match(cli(join(folder, "example.txt")), /window/);
+
+  // A link that is opened meanwhile waits for the next daemon.
+  writeFileSync(mark, "");
+  cli("stop");
+  await app.evaluate(({ app }, link) => {
+    app.emit("second-instance", {}, [], "", { link });
+  }, `${origin}/r/rv_1`);
+  start(newer, port);
+  await page.waitForURL(`${origin}/r/rv_1`);
+
+  cli("stop");
+  assert.doesNotMatch(await closed, /Could not open/);
+
+  // Where the window cannot go on, it says why.
+  const socket = join(data, "daemon.sock");
+  const givesUp = () => {
+    const daemon = createServer((window) => {
+      window.destroy();
+      daemon.close();
+      rmSync(mark);
+    }).listen(socket);
+  };
+  const refuses = async () => {
+    const pages = createPages((_request, response) => {
+      response.statusCode = 503;
+      response.end('{"error":{"code":"internal","message":"The database is locked"}}');
+    });
+    await new Promise((done) => pages.listen(port, "127.0.0.1", done));
+    const daemon = createServer((window) => {
+      window.on("error", () => {});
+      window.write(`greeting\n${JSON.stringify({ origin, ticket: "rvwt_" })}\n`);
+    }).listen(socket);
+    return () => {
+      pages.closeAllConnections();
+      pages.close();
+      daemon.close();
+    };
+  };
+  for (const [reason, next] of [
+    ["The database is locked", refuses],
+    [`rvw serve stopped. See ${join(data, "daemon.log")} and try again.`, givesUp],
+    [
+      "Review Master was updated and has another address now. Open it again.",
+      () => void start(rvw, "0"),
+    ],
+  ]) {
+    const { closed } = await opened();
+    writeFileSync(mark, "");
+    cli("stop");
+    const end = await next();
+    try {
+      assert.ok((await closed).includes(`Could not open Review Master. ${reason}`), await closed);
+    } finally {
+      end?.();
+    }
+  }
+  cli("stop");
+  start(rvw, port);
+}
+
 async function installed(t, phase) {
   const { root, prefix, env, runtime, executablePath, resources, rvw } = installation();
   const plain = join(root, "plain");
@@ -1521,6 +1645,13 @@ async function installed(t, phase) {
   app = null;
 
   installMain(original);
+  phase("app updated while open");
+  const relaunch = async (extra) => {
+    const page = await launch(false, extra);
+    return { app, page };
+  };
+  await updatedWhileOpen(relaunch, { root, env, rvw, data, origin, folder: plain });
+  app = null;
   phase("browser review");
   // With the window closed the link and the CLI work in the browser alone.
   await tab.clearPageErrors();
