@@ -86,7 +86,45 @@ async function liveTree(page, { dir, put, some, config }) {
   await page.keyboard.press("c");
   await page.locator(".blurbTitle").filter({ hasText: "runs.js · base line 59" }).waitFor();
   await page.keyboard.press("Escape");
+  // Also when the end of the file is gone, and with it the line.
+  await scroll(60);
+  await row("keep55").locator("[data-side=head] .source").click(name);
+  put("runs.js", kept.slice(0, 12));
+  await reload("const keep10 = pick(10);12const keep10");
+  await code.locator(".row.active[data-active=head]").waitFor();
+  await page.keyboard.press("c");
+  await page.locator(".blurbTitle").filter({ hasText: "runs.js · head line 12" }).waitFor();
+  await page.keyboard.press("Escape");
+
+  // Reload says that it works, once. What is opened meanwhile stops it, and
+  // all of the typing goes there.
   put("runs.js", kept);
+  await button.waitFor({ timeout: 12000 });
+  const held = [];
+  const hold = (route) => held.push(route);
+  await page.route("**/owner/explore", hold);
+  await routesApply(page);
+  const asked = page.waitForRequest("**/owner/explore");
+  await button.click();
+  await asked;
+  const works = page.getByRole("button", { name: "Reloading…", exact: true });
+  await works.click({ force: true });
+  await row("keep5").locator("[data-side=head] .source").click(name);
+  await page.keyboard.press("c");
+  await page.keyboard.type("Is this");
+  await button.waitFor();
+  assert.equal(held.length, 1, "a second click asked again");
+  const answer = page.waitForResponse("**/owner/explore");
+  await held[0].continue();
+  await (await answer).finished();
+  await page.unroute("**/owner/explore", hold);
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
+  await page.keyboard.type(" still used?");
+  assert.equal(await page.locator(".blurb textarea").inputValue(), "Is this still used?");
+  await page.keyboard.press("Escape");
+  await reload("const keep12 = pick(12);14const keep12");
   config("unset", "viewer.refresh_ms");
   unlinkSync(join(dir, "other.js"));
 }
