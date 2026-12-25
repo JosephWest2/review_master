@@ -437,6 +437,11 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   const draft = "Written during two updates";
   assert.equal(await comment.inputValue(), draft);
   await notice.waitFor();
+  // The page of an earlier build kept its drafts here.
+  await page.evaluate(() => {
+    sessionStorage.setItem("rvw.drafts", localStorage.getItem("rvw.drafts"));
+    localStorage.removeItem("rvw.drafts");
+  });
   const file = join(folder, "example.txt");
   assert.match(execFileSync(newer, [file], { env, encoding: "utf8" }), /window/);
 

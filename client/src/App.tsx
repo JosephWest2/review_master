@@ -383,16 +383,18 @@ export function App() {
   function notify(text: string, action?: string, run?: () => void) {
     setMessages((messages) => [...messages, { text, action, run }]);
   }
-  // Another build of the app has taken the place of the daemon. The shell of the
-  // window tells of it at each load, until the person has dismissed the notice.
-  const told = "rvw.updated";
+  // Another build of the app has taken the place of the daemon. Each page says so
+  // once. The shell of the window stays the old one through a load, so there it is
+  // said again until the person has dismissed it.
+  let told = desktop && !!sessionStorage.getItem("rvw.updated");
   function updated() {
-    if (sessionStorage.getItem(told) || messages().some((m) => m.dismissed))
-      return;
+    if (told) return;
+    told = true;
     const text = desktop
-      ? "Review Master was updated. Close this window and open it again to use the new version. Your drafts are kept."
-      : "Review Master was updated. Reload this page to use the new version. Your drafts are kept.";
-    const dismissed = () => desktop && sessionStorage.setItem(told, "yes");
+      ? "Review Master was updated. Close this window and open it again to use the new version. Comment drafts are kept."
+      : "Review Master was updated. Reload this page to use the new version. Comment drafts are kept.";
+    const dismissed = () =>
+      desktop && sessionStorage.setItem("rvw.updated", "told");
     setMessages((messages) => [...messages, { text, dismissed }]);
   }
   // Every read fails for the same reason in a browser that is not paired.
