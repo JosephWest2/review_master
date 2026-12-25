@@ -14,13 +14,7 @@ import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
 import { subject } from "./viewer/links";
 import { renderCode } from "./viewer/render";
-import {
-  type FileInfo,
-  type Page,
-  type Query,
-  type Row,
-  Rows,
-} from "./viewer/rows";
+import { type Page, type Query, type Row, Rows } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
 
 const cache = new Map<string, Rows>();
@@ -111,6 +105,8 @@ export interface Display {
     side: Side;
     first?: number;
     line: () => number | undefined;
+    // Where the reader scrolled to.
+    scrolled: () => Place["scrolled"];
     rows: Rows;
   };
 }
@@ -119,13 +115,15 @@ export function Code(props: {
   children: JSX.Element;
   place: Place;
   badge?: string;
+  // How many comments and notes are on its old lines.
+  oldComments: string;
   input: Query | undefined;
   offline: boolean;
   wrap: boolean;
   rendered?: boolean;
   viewer: (viewer?: Viewer) => void;
   editorPath: (path?: string) => void;
-  source: (info?: FileInfo) => void;
+  source: (page?: Page) => void;
   report: (status: string, side?: Side, indexed?: boolean) => void;
   display: (display?: Display) => void;
   expand: (
@@ -144,7 +142,40 @@ export function Code(props: {
   let host!: HTMLDivElement, marks!: HTMLDivElement;
   let surface!: HTMLDivElement;
   let pointed: HTMLElement | null = null;
-  function documentLine() {
+  // Where the document opened, until the reader scrolls it.
+  let openedTop = 0;
+  const topBlock = (doc: Element, line: number) =>
+    [...(doc.querySelector("article")?.children ?? [])].find(
+      (node) =>
+        Number((node as HTMLElement).dataset.lines?.split("-")[1]) >= line,
+    );
+  // How far the document is scrolled past the start of this line's block.
+  const scrolledInto = (doc: Element, line = 0) =>
+    doc.getBoundingClientRect().top -
+    (topBlock(doc, line) ?? doc).getBoundingClientRect().top;
+  // Blocks take their real height once they are drawn, so place it again in
+  // the next few frames, unless the reader has scrolled it.
+  function openDocument(
+    at: Place["scrolled"],
+    signal: AbortSignal,
+    frames = 4,
+  ) {
+    const doc = surface.querySelector(".document");
+    if (!doc || signal.aborted) return;
+    if (frames < 4 && doc.scrollTop !== openedTop) return;
+    if (at) doc.scrollTop += at.into - scrolledInto(doc, at.line);
+    openedTop = doc.scrollTop;
+    if (at && frames)
+      requestAnimationFrame(() => openDocument(at, signal, frames - 1));
+  }
+  function documentScrolled() {
+    const doc = surface.querySelector(".document");
+    if (!doc || doc.scrollTop === openedTop) return;
+    const line = documentLine(false);
+    if (!line) return;
+    return { line, into: scrolledInto(doc, line) };
+  }
+  function documentLine(pointing = true) {
     const doc = surface.querySelector(".document");
     if (!doc) return;
     const { top, bottom } = doc.getBoundingClientRect();
@@ -153,7 +184,7 @@ export function Code(props: {
       return box.bottom > top && box.top < bottom;
     };
     // Moving to the toolbar leaves the last visible block as the target.
-    if (pointed && doc.contains(pointed) && visible(pointed))
+    if (pointing && pointed && doc.contains(pointed) && visible(pointed))
       return Number(pointed.dataset.lines?.split("-")[0]);
     // Skip whole offscreen subtrees. A list or table can span the
     // viewport even though its first visible row is far from its start.
@@ -183,7 +214,6 @@ export function Code(props: {
   const [notices, setNotices] = createSignal("");
   const banner = () => [props.badge, notices()].filter(Boolean).join(" · ");
   const [doc, setDoc] = createSignal<MarkdownEvent[]>();
-  const [line, setLine] = createSignal<number>();
   const [visible, setVisible] = createSignal(false);
   const [allRemoved, setAllRemoved] = createSignal(0);
   const fileKey = createMemo(() =>
@@ -281,7 +311,13 @@ export function Code(props: {
         ...shown,
         opening: page.rows[0],
         document: asDocument
-          ? { side, first, line: documentLine, rows: file }
+          ? {
+              side,
+              first,
+              line: documentLine,
+              scrolled: documentScrolled,
+              rows: file,
+            }
           : undefined,
       };
       props.display(display);
@@ -293,8 +329,12 @@ export function Code(props: {
             abort.signal,
           );
           if (abort.signal.aborted) return;
-          setLine(place.position?.line ?? first);
+          const from = place.scrolled?.line ?? place.position?.line ?? first;
           setDoc(events);
+          openDocument(
+            place.scrolled ?? (from ? { line: from, into: 0 } : undefined),
+            abort.signal,
+          );
           setMessage("");
           props.report("Markdown");
           props.ready();
@@ -317,6 +357,15 @@ export function Code(props: {
           },
           () => {},
         );
+      // Without a place of its own, the item opens at the first one shown.
+      else if (
+        shown.ranges.length &&
+        !page.marks?.head.length &&
+        !page.marks?.base.length
+      ) {
+        display = { ...display, hidden: true };
+        props.display(display);
+      }
       props.source(page);
       props.ready();
       if (!page.total) {
@@ -511,11 +560,13 @@ export function Code(props: {
                 Show {allRemoved()} removed{" "}
                 {allRemoved() === 1 ? "line" : "lines"}
               </button>
+              {props.oldComments &&
+                ` ${props.oldComments} on the removed lines`}
             </Show>
           </div>
         </Show>
         <Show when={doc()}>
-          {(events) => <Markdown document events={events()} line={line()} />}
+          {(events) => <Markdown document events={events()} />}
         </Show>
         <div class="canvas" data-area="code-view" hidden={!visible()}>
           <div

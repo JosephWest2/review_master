@@ -8,7 +8,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { type Comparison, request, type View } from "../api";
+import { type Comparison, request, type Side, type View } from "../api";
 import { type Command, control } from "../commands";
 import { listening } from "../events";
 import type { Workspace } from "../explore";
@@ -16,7 +16,7 @@ import { interfaceScale, rowsInView } from "../look";
 import { fades } from "../motion";
 import { Keys } from "../Overlay";
 import type { Marker } from "../viewer/markers";
-import type { FileInfo } from "../viewer/rows";
+import type { Page } from "../viewer/rows";
 import type { Viewer } from "../viewer/target";
 import { Blurb } from "./Blurb";
 import {
@@ -64,7 +64,7 @@ export function feedback(
   view: () => Workspace | undefined,
   snapshot: () => Comparison,
   viewer: () => Viewer | undefined,
-  source: () => FileInfo | undefined,
+  source: () => Page | undefined,
   active: () => boolean,
   refresh: () => Promise<void>,
   fail: (error: unknown) => void,
@@ -382,9 +382,8 @@ export function feedback(
     update(request("publish", { review_id: snapshot().review_id }));
 
   const marks = createMemo(() => {
-    const v = viewer(),
-      page = v?.rows.page;
-    if (!v || !page) return [];
+    const page = source();
+    if (!page) return [];
     const { base_revision, revision, review_id } = snapshot();
     const matches = (anchor: Anchor) =>
       anchor?.path === page.path || anchor?.path === page.previous;
@@ -456,11 +455,15 @@ export function feedback(
 
   function atTarget() {
     const v = viewer(),
+      page = source(),
       t = v?.target();
+    // New only has no line left to point at.
+    if (!v && page && !page.total && !page.head.lines)
+      return marks()[0]?.open(0);
     if (!v || !t) return;
-    const mark = marks().find(
-      (m) => m.line === t.cell.line && m.side === t.side,
-    );
+    const on = (side: Side, lines: number[]) =>
+      marks().find((m) => m.side === side && lines.includes(m.line));
+    const mark = on(t.side, [t.cell.line]) ?? on("base", v.oldLines(t.row));
     if (mark) mark.open(t.row);
     else fail("No comment on this line.");
   }

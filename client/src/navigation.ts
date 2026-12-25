@@ -39,6 +39,10 @@ export interface Place extends Comparison {
   // it. A new one shows its old lines.
   baseVisit?: boolean;
   badge?: string;
+  // Whether a document was shown rendered or as source, and how far it was
+  // scrolled past the start of the top-level block with this line.
+  rendered?: boolean;
+  scrolled?: { line: number; into: number };
 }
 
 export function itemPlace(snapshot: Comparison, item: Item): Place {
@@ -80,8 +84,8 @@ export function returned(place: Place) {
   entry = history.state?.entry;
   if (!entry) remember(place, true);
 }
-// Only a reload goes back to what was on screen. A link to the same address
-// opens the place it names.
+// Leaving the page saves what was on screen beside the entry's own place. A
+// reload, Back and Forward return to it.
 export function leave(place: Place) {
   if (isCurrent()) history.replaceState({ ...history.state, left: place }, "");
 }

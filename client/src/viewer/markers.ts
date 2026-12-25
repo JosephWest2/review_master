@@ -1,6 +1,6 @@
 import type { Side } from "../api";
 import { element } from "./paint";
-import type { Rows } from "./rows";
+import type { Found, Rows } from "./rows";
 
 export interface Marker {
   side: Side;
@@ -13,6 +13,12 @@ export interface Marker {
   kind: "comment" | "draft" | "resolved" | "annotation";
   unread?: boolean;
   open(row: number, stripLines?: Partial<Record<Side, number>>): void;
+}
+
+export function howMany(marks: Marker[]) {
+  const n = marks.length;
+  const notes = marks.every((mark) => mark.kind === "annotation");
+  return `${n} ${notes ? "note" : "comment"}${n === 1 ? "" : "s"}`;
 }
 
 // Both the gutter and the overview use display offsets for this layout.
@@ -35,12 +41,10 @@ export function markerLayer(
   const layer = element("div", "threadMarks");
   root.append(layer);
   let byLine = new Map<string, Marker[]>();
-  let generation = 0;
-  const offsets = new Map<string, Promise<number | undefined>>();
-  const located = new Map<string, number | undefined>();
-  // Old lines that New only leaves out, by the row that stands for them. The
-  // count of removed lines is marked, as no mark is about the line beside it.
-  const hidden = new Map<string, { row?: number; counted: boolean }>();
+  const located = new Map<string, Found | undefined>();
+  // Those of old lines that New only leaves out. The count of removed lines
+  // is marked, as no mark is about the line beside it.
+  const hidden = new Map<string, Found>();
   type Located = { mark: Marker; row: number };
   let overview: Located[] = [];
   // The button opens the mark it opened longest ago, so marks can come and go
@@ -197,7 +201,7 @@ export function markerLayer(
       if (at.row !== row) continue;
       const marks = byLine.get(key) ?? [];
       const box = node.children[0];
-      if (at.counted) unseen.push(...marks);
+      if (at.old === "removed") unseen.push(...marks);
       else groups.set(box, [...(groups.get(box) ?? []), ...marks]);
     }
     // Nothing looks for it in the other layouts, or without such a comment.
@@ -205,8 +209,7 @@ export function markerLayer(
       hidden.size > 0 && node.querySelector<HTMLElement>(".removed");
     if (count) {
       const n = unseen.length;
-      const notes = unseen.every((mark) => mark.kind === "annotation");
-      const label = `${n} ${notes ? "note" : "comment"}${n === 1 ? "" : "s"}`;
+      const label = howMany(unseen);
       if (n) count.dataset.comments = label;
       else delete count.dataset.comments;
       count.classList.toggle(
@@ -221,14 +224,46 @@ export function markerLayer(
   // Marks whose rows are known stay on the strip while others are located.
   function place() {
     overview = Array.from(byLine).flatMap(([key, group]) => {
-      const row = located.get(key);
+      const row = located.get(key)?.row;
       return row === undefined ? [] : group.map((mark) => ({ mark, row }));
     });
     overview.sort((a, b) => a.row - b.row);
     layout();
   }
+  // One request finds them all. One that fails is made again a few times, and
+  // then with the next update.
+  let locating = false;
+  async function locate() {
+    if (locating) return;
+    locating = true;
+    for (let failures = 0; !signal.aborted; ) {
+      const missing = [...byLine].flatMap(([key, [{ side, line }]]) =>
+        located.has(key) ? [] : [{ key, side, line }],
+      );
+      if (!missing.length) break;
+      try {
+        const found = await rows.find(missing);
+        missing.forEach(({ key }, i) => {
+          located.set(key, found[i]);
+          if (found[i]?.old) hidden.set(key, found[i]);
+        });
+        if (signal.aborted) break;
+        place();
+        if (hidden.size) for (const [i, node] of lines) decorate(node, i);
+      } catch (error) {
+        if (signal.aborted) break;
+        if (++failures > 3) {
+          fail(error);
+          break;
+        }
+        await new Promise((resolve) =>
+          setTimeout(resolve, 250 * 2 ** (failures - 1)),
+        );
+      }
+    }
+    locating = false;
+  }
   function update(marks: Marker[]) {
-    const id = ++generation;
     byLine = new Map();
     for (const mark of marks) {
       const key = `${mark.side}:${mark.line}`;
@@ -238,40 +273,19 @@ export function markerLayer(
     for (const [i, node] of lines)
       decorate(node, i, node.querySelectorAll(".marker"));
     place();
-    const missing = [...byLine].filter(([key]) => !located.has(key));
-    if (!missing.length) return;
-    const locations = missing.map(async ([key, [{ side, line }]]) => {
-      try {
-        let position = offsets.get(key);
-        if (!position) {
-          position = rows.locate(side, line);
-          offsets.set(key, position);
-        }
-        let row = await position;
-        if (
-          row === undefined &&
-          side === "base" &&
-          rows.input.layout === "new"
-        ) {
-          const at = await rows.replaced(line);
-          if (at) hidden.set(key, at);
-          row = at?.row;
-        }
-        located.set(key, row);
-      } catch (error) {
-        offsets.delete(key);
-        if (!signal.aborted && id === generation) fail(error);
-      }
-    });
-    Promise.all(locations).then(() => {
-      if (signal.aborted || id !== generation) return;
-      place();
-      if (hidden.size) for (const [i, node] of lines) decorate(node, i);
+    locate();
+  }
+  // Old lines whose marks are on this row in New only.
+  function oldLines(row: number) {
+    return [...hidden].flatMap(([key, at]) => {
+      const mark = at.row === row && byLine.get(key)?.[0];
+      return mark ? [mark.line] : [];
     });
   }
   return {
     update,
     decorate,
+    oldLines,
     hide: () => {
       preview.hidden = true;
     },

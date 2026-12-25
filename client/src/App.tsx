@@ -98,7 +98,8 @@ import { Keys, Overlay } from "./Overlay";
 import { Palette } from "./Palette";
 import { AddItem, Note, Reading } from "./Reading";
 import { records } from "./viewer/links";
-import { type FileInfo, query, type Rows } from "./viewer/rows";
+import { howMany } from "./viewer/markers";
+import { type Page, query, type Rows } from "./viewer/rows";
 import { fullPath, reference, writeClipboard } from "./viewer/selection";
 import type { Viewer } from "./viewer/target";
 
@@ -150,7 +151,7 @@ export function App() {
       setOpenedAt(next);
     });
   }
-  const [source, setSource] = createSignal<FileInfo>();
+  const [source, setSource] = createSignal<Page>();
   const [viewer, setViewer] = createSignal<Viewer>();
   const [inbox, setInbox] = createSignal<Inbox>({
     queue: [],
@@ -321,6 +322,7 @@ export function App() {
     )
       setChanges(false);
     session.leave();
+    search.arrive();
     setPlace(next);
   }
   const layout = () => ({
@@ -697,6 +699,10 @@ export function App() {
     setChoice(option);
     modal("respond");
   }
+  const scrolled = (here: Place) => {
+    const doc = display()?.document;
+    if (doc || !display()) return doc?.scrolled() ?? here.scrolled;
+  };
   function state(here: Place, column?: number): Place {
     const position = viewer()?.position() ?? here.position;
     const active = position?.active;
@@ -718,6 +724,8 @@ export function App() {
       split: split(),
       newOnly: newOnly(),
       baseVisit: baseVisit(),
+      rendered: rendered() ?? (display() ? documentMode() : undefined),
+      scrolled: scrolled(here),
     };
   }
   // A selection can supply a different name than the pointer. Capture it
@@ -1079,6 +1087,8 @@ export function App() {
               split: route.split,
               newOnly: route.newOnly,
               baseVisit: route.baseVisit,
+              rendered: route.rendered,
+              scrolled: route.scrolled,
             }
           : target
             ? {
@@ -1123,9 +1133,10 @@ export function App() {
         setView(data);
         openMarkdown = markdownSetting;
         setRendered(
-          initial?.lines || initial?.base_lines || next.range
-            ? false
-            : startRendered(next.target),
+          next.rendered ??
+            (initial?.lines || initial?.base_lines || next.range
+              ? false
+              : startRendered(next.target)),
         );
         setExpanded(behaviour("viewer.expand_notes"));
         setReady(false);
@@ -1206,6 +1217,7 @@ export function App() {
         range: here.range,
         kept: here.kept,
         baseVisit: baseVisit(),
+        scrolled: scrolled(here),
         target,
         position: viewer()?.position() ?? here.position ?? landed,
       },
@@ -1402,6 +1414,7 @@ export function App() {
     checkedId,
     () => current()?.note,
     viewer,
+    source,
     explorer,
     locations,
     search.stop,
@@ -1421,9 +1434,12 @@ export function App() {
     },
     fail,
   );
-  createEffect(() =>
-    viewer()?.markers([...comments.marks(), ...session.marks()]),
-  );
+  const marks = () => [...comments.marks(), ...session.marks()];
+  createEffect(() => viewer()?.markers(marks()));
+  const oldComments = () => {
+    const old = marks().filter((mark) => mark.side === "base");
+    return old.length ? howMany(old) : "";
+  };
   function switchTo(n: number) {
     const item = place()?.item;
     open({ review_id: review()?.id, revision: n, item });
@@ -1431,7 +1447,9 @@ export function App() {
   const ranges = () => (current() ? (display()?.ranges ?? []) : []);
   function rangeLabel() {
     const { current: chosen, hidden, gone } = display() ?? {};
-    const range = chosen ?? (hidden ? rangeHere() : undefined);
+    // An item that opened with none of its ranges in view is at its first.
+    const at = () => (readerRange() ? rangeHere() : ranges()[0]);
+    const range = chosen ?? (hidden ? at() : undefined);
     const label = [];
     if (range && current()) {
       const { index, side, first, last } = range;
@@ -1973,7 +1991,8 @@ export function App() {
       return;
     if (!launcher() && view()) dispatch(commands(), e);
   }
-  const back = (e: PopStateEvent) => open(e.state ?? link(), "restore");
+  const back = (e: PopStateEvent) =>
+    open(e.state?.left ?? e.state ?? link(), "restore");
   function leaving() {
     const here = place();
     if (here) leave(state(here));
@@ -2013,8 +2032,10 @@ export function App() {
       refreshIndexes(viewer(), affected);
       if (affected) setIndexChange((n) => n + 1);
     });
+    // A link to the same address opens the place it names. The browser can give
+    // it the state of the entry it replaces.
     const { left, ...named } = history.state ?? link();
-    open(left && pageLoad?.type === "reload" ? left : named, "startup");
+    open(left && pageLoad?.type !== "navigate" ? left : named, "startup");
     onCleanup(() => {
       navigation++;
       controller.abort();
@@ -2511,6 +2532,7 @@ export function App() {
                   ]
                     .filter(Boolean)
                     .join(" · ")}
+                  oldComments={oldComments()}
                   input={input()}
                   offline={!!offline()}
                   wrap={wrap()}

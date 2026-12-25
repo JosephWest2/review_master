@@ -65,6 +65,7 @@ export interface Viewer {
   revealBetween(top: number, bottom: number): void;
   signatureDelay(ms: number | undefined): void;
   markers(marks: Marker[]): void;
+  oldLines(row: number): number[];
   // Shows other listed ranges in the same rows.
   ranges(marks: Page["marks"], current?: Place["range"]): void;
   matches(hits: Hit[], selected?: Hit): void;

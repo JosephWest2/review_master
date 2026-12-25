@@ -71,7 +71,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   shows its number above the code. `Alt-Down` and `Alt-Up` still move between changes.
   The line above the code also says when the layout hides the range you are at, and how many
   ranges a shortened file no longer has. A reload keeps the range, the layout and the scroll
-  position in code.
+  position.
 - An item with several ranges lists them below its name once you open it; `1/3` folds and unfolds
   them and marks the one you are at. Tick each range as you read it: `Shift-x` ticks the marked
   one, and a box ticks or clears its own. The last one checks the item off, and the item's own box ticks or clears them
