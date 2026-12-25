@@ -409,10 +409,10 @@ function follows(rows: Rows, at: Point, { side, line, before }: Hit) {
   const old = base && (!head || (changed && at.side === "base"));
   if (side === "base")
     return old ? line >= base.line : (before ?? 0) > (head?.line ?? 0);
-  if (!old || !head) return line >= (head?.line ?? head_anchor);
-  let first = head.line;
-  for (let row = at.row - 1; rows.data.get(row)?.changed; row--)
-    first = rows.data.get(row)?.head?.line ?? first;
+  let first = head?.line ?? head_anchor;
+  if (old && rows.input.layout === "split")
+    for (let row = at.row - 1; rows.data.get(row)?.changed; row--)
+      first = rows.data.get(row)?.head?.line ?? first;
   return line >= first;
 }
 
@@ -454,12 +454,26 @@ export function searchTools(
   const index = createMemo(() => hits().indexOf(match() as Hit));
   // Another place is on screen. Find goes on from there.
   let moved = false;
+  // The match that the reader was at in that place, if any.
+  let seen: Place["match"];
   function arrive(at?: Place["match"]) {
     moved = true;
+    seen = at;
     setMatch();
-    current = at;
-    // Another file or comparison is searched first, and then picks it.
-    queueMicrotask(pick);
+  }
+  // That match, unless the reader has gone elsewhere since.
+  function still(v: Viewer) {
+    const at = v.target();
+    if (
+      at?.side !== seen?.side ||
+      at?.cell.line !== seen?.line ||
+      at?.column !== seen?.column
+    )
+      return -1;
+    return hits().findIndex(
+      ({ side, line, start }) =>
+        side === seen?.side && line === seen.line && start + 1 === seen.column,
+    );
   }
   const [status, setStatus] = createSignal("");
   let field: HTMLInputElement | undefined;
@@ -468,7 +482,6 @@ export function searchTools(
   let pendingStep = 0;
   // The occurrence `f` was pressed on becomes the current match.
   let current: Place["match"];
-  // The match to be at again after Back or a change of comparison.
   function place(): Place["match"] {
     const hit = match();
     return hit && { side: hit.side, line: hit.line, column: hit.start + 1 };
@@ -561,8 +574,8 @@ export function searchTools(
   onCleanup(() => document.removeEventListener("click", selectName));
   function pick() {
     const at = current;
-    if (!at || !hits().length) return;
     current = undefined;
+    if (!at) return;
     const i = hits().findIndex(
       (hit) =>
         hit.side === at.side &&
@@ -680,8 +693,8 @@ export function searchTools(
     const start = v.referenceSelection().selection?.anchor;
     if (moved && !match() && start) {
       const next = hits().findIndex((hit) => follows(v.rows, start, hit));
-      from = next < 0 ? n : next;
-      if (delta > 0) from--;
+      from = still(v);
+      if (from < 0) from = (next < 0 ? n : next) - (delta > 0 ? 1 : 0);
     }
     const hit = hits()[(from + delta + n) % n];
     setMatch(hit);
@@ -953,7 +966,6 @@ export function searchTools(
           onFocus={resume}
           onInput={(e) => {
             moved = false;
-            current = undefined;
             setNamed(false);
             setText(e.currentTarget.value);
           }}

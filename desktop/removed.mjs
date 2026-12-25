@@ -26,7 +26,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   ];
   put("runs.js", before);
   put("emptied.js", some("empty", 1, 2));
-  put("pairs.js", some("was", 1, 3));
+  put("pairs.js", [...some("was", 1, 4), ...some("now", 9, 9)]);
   put("long.js", [...some("keep", 1, 380), ...some("old", 1, 10), ...some("keep", 381, 600)]);
   put("tail.js", [...some("keep", 1, 200), ...some("cut", 1, 20)]);
   put("only.js", [...some("cut", 1, 2), "keep();", ...some("cut", 3, 3)]);
@@ -37,7 +37,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   git("-C", dir, "commit", "-qm", "Before");
   put("runs.js", ["pick(0);", pick, ...some("keep", 1, 60)]);
   put("emptied.js", []);
-  put("pairs.js", some("now", 1, 3));
+  put("pairs.js", [...some("now", 1, 3), ...some("now", 9, 9)]);
   put("long.js", some("keep", 1, 600));
   put("tail.js", some("keep", 1, 200));
   put("only.js", ["keep();"]);
@@ -509,11 +509,11 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   assert.equal(await code.locator(".base").count(), 0);
 
   // Find goes on from an old line in Split to those after it, and then to the
-  // new ones. Back and another comparison return to the match it was at.
+  // first new one, which an old line without a new version has above it.
   const pairs = page.locator('.file[data-path="pairs.js"]');
   await pairs.click();
   await button("Split").click();
-  await shown("was3");
+  await shown("was4");
   await press("Control+f");
   const query = page.getByLabel("Search in the file");
   const match = (text) => page.locator(".findBar").getByText(text, { exact: true }).waitFor();
@@ -521,37 +521,61 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
     await page.locator('.file[data-path="runs.js"]').click();
     await shown("keep1");
     await page.goBack();
-    await shown("was3");
+    await shown("was4");
     await match(text);
   };
-  await query.fill("now");
-  await match("0 / 3");
-  await row("now2").locator(".head .source").click();
-  await back("0 / 3");
-  await query.press("Enter");
-  await match("2 / 3");
-  await query.fill("");
-  await query.fill("now");
-  await match("0 / 3");
-  await row("was3").locator(".base .source").click();
-  await back("0 / 3");
-  await query.press("Enter");
-  await match("1 / 3");
+  for (const [name, side, text] of [
+    ["now2", "head", "2 / 4"],
+    ["was3", "base", "1 / 4"],
+    ["was4", "base", "1 / 4"],
+  ]) {
+    await query.fill("");
+    await query.fill("now");
+    await match("0 / 4");
+    await row(name).locator(`.${side} .source`).click();
+    await back("0 / 4");
+    await query.press("Enter");
+    await match(text);
+  }
   await query.fill("pick");
-  await match("0 / 6");
+  await match("0 / 8");
   await row("was2").locator(".base .source").click();
-  await back("0 / 6");
+  await back("0 / 8");
   await query.press("Enter");
-  await match("2 / 6");
+  await match("2 / 8");
+  // After Back and after another comparison it goes on from the match that the
+  // reader is still at.
+  await back("0 / 8");
   await query.press("Enter");
-  await query.press("Enter");
-  await match("4 / 6");
-  await back("4 / 6");
+  await match("3 / 8");
+  for (let i = 0; i < 2; i++) await query.press("Enter");
+  await match("5 / 8");
   await code.focus();
   await press("d");
-  await match("1 / 3");
+  await match("0 / 4");
+  await query.press("Enter");
+  await match("2 / 4");
+  await code.focus();
   await press("d");
-  await match("4 / 6");
+  await match("0 / 8");
+  // A reader who has gone elsewhere since goes on from there, also with Find
+  // closed meanwhile.
+  await back("0 / 8");
+  await row("was2").locator(".base .source").click();
+  await query.press("Enter");
+  await match("2 / 8");
+  await page.locator('.file[data-path="runs.js"]').click();
+  await shown("keep1");
+  await code.focus();
+  await press("Escape");
+  await page.goBack();
+  await shown("was4");
+  await row("was4").locator(".base .source").click();
+  await press("Control+f");
+  await match("0 / 8");
+  await query.press("Enter");
+  await match("4 / 8");
+  await code.focus();
   await press("Escape");
   await button("New only").click();
 
