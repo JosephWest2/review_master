@@ -2268,6 +2268,17 @@ export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
   gate.resolve();
   await page.locator("footer").getByText("head line 310").waitFor();
   await page.unrouteAll({ behavior: "wait" });
+  // Back leads out of this page, and can fail. The keys go on.
+  await page.goto(url);
+  await page.locator(".code .row").first().waitFor();
+  await page.route(/\/r\/rv_/, (route) => route.abort("aborted"));
+  await routesApply(page);
+  const failed = page.waitForEvent("requestfailed");
+  await press("Alt+ArrowLeft");
+  await failed;
+  await press("d");
+  await comparison(page).getByText("None").waitFor();
+  await page.unrouteAll({ behavior: "wait" });
   agent("withdraw", { review_id });
 }
 
