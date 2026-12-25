@@ -437,40 +437,69 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   const draft = "Written during two updates";
   assert.equal(await comment.inputValue(), draft);
   await notice.waitFor();
-  // The page of an earlier build kept its drafts here.
+  // The page of an earlier build kept its drafts in the session storage. The other one
+  // is damaged and full, and there is something in the first that is not a draft.
   await page.evaluate(() => {
-    sessionStorage.setItem("rvw.drafts", localStorage.getItem("rvw.drafts"));
-    localStorage.removeItem("rvw.drafts");
+    const drafts = { broken: null, ...JSON.parse(localStorage.getItem("rvw.drafts")) };
+    sessionStorage.setItem("rvw.drafts", JSON.stringify(drafts));
+    localStorage.setItem("rvw.drafts", "{");
+    for (let size = 2 ** 23, n = 0; size >= 1; n++) {
+      try {
+        localStorage.setItem(`full${n}`, "x".repeat(size));
+      } catch {
+        size /= 2;
+      }
+    }
   });
   const file = join(folder, "example.txt");
   assert.match(execFileSync(newer, [file], { env, encoding: "utf8" }), /window/);
+  await page.locator(".source").filter({ hasText: "Plain directory" }).first().waitFor();
+  await page.evaluate(() => {
+    for (const name of Object.keys(localStorage))
+      if (name.startsWith("full")) localStorage.removeItem(name);
+  });
 
   phase("link opened during an update");
   // A page that a link or a command asks for meanwhile waits for the next daemon. The
   // hardest moment is the one at which the window learns of the end: the load begins
-  // before it, and its request comes after it.
+  // before it, and its request comes after it. Or the request leaves just before it, and
+  // nobody is there any more.
   // The first page also loses its script, as when the daemon ends during a load.
   await page.route("**/assets/index-*.js", (route) => route.abort(), { times: 1 });
   for (const [path, way] of [
     ["/r/rv_1", "link"],
     ["/r/rv_2", "command"],
+    ["/r/rv_3", "refused link"],
   ]) {
     const sockets = await app.evaluate(
-      ({ app }, { path, link }) => {
+      ({ app }, { path, way, origin }) => {
         const open = process
           ._getActiveHandles()
           .filter((it) => it.constructor.name === "Socket" && it.readable && it.writable);
-        for (const socket of open)
-          socket.prependOnceListener("end", () => {
-            if (link) app.emit("second-instance", {}, [], "", { link });
-            else socket.emit("data", Buffer.from(`${path}\n`));
-          });
+        const link = () => app.emit("second-instance", {}, [], "", { link: origin + path });
+        for (const socket of open) {
+          if (way === "link") socket.prependOnceListener("end", link);
+          else if (way === "command")
+            socket.prependOnceListener("end", () => socket.emit("data", Buffer.from(`${path}\n`)));
+          else {
+            // The window does not learn of the end until its request has failed.
+            socket.pause();
+            globalThis.refused = (contents) => {
+              contents.once("did-fail-load", () => socket.resume());
+              link();
+            };
+          }
+        }
         return open.length;
       },
-      { path, link: way === "link" && origin + path },
+      { path, way, origin },
     );
     assert.equal(sockets, 1, "not only the socket to the daemon is open");
     await ends();
+    if (way === "refused link")
+      await app.evaluate(({ BrowserWindow }) =>
+        globalThis.refused(BrowserWindow.getAllWindows()[0].webContents),
+      );
     start(newer, port);
     await page.waitForURL(origin + path);
     await page.locator("#root > *").first().waitFor();
@@ -485,63 +514,69 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   cli("stop");
   assert.doesNotMatch(await closed, /Could not open/);
 
-  // Where the window cannot go on, it says why.
-  const failsToStart = () => {
-    const short = 'ulimit -n 64 && exec "$0" desktop';
-    const options = { env: { ...env, RVW_PORT: port }, stdio: "pipe" };
-    assert.throws(() => execFileSync("sh", ["-c", short, newer], options), /open files/);
-  };
-  const refuses = async () => {
-    await ends();
-    const pages = createPages((_request, response) => {
-      response.statusCode = 503;
-      response.end('{"error":{"code":"internal","message":"The database is locked"}}');
-    });
-    await listen(pages);
-    const daemon = createServer((window) => {
-      window.on("error", () => {}).resume();
-      window.write(`greeting\n${JSON.stringify({ origin, ticket: "rvwt_" })}\n`);
-    }).listen(socket);
-    return () => {
-      pages.closeAllConnections();
-      pages.close();
-      daemon.close();
-    };
-  };
-  for (const [name, reason, next] of [
-    ["update that refuses the window", "The database is locked", refuses],
-    [
-      "update that never comes",
-      `rvw serve stopped. See ${join(data, "daemon.log")} and try again.`,
-      failsToStart,
-    ],
-    [
-      "update at another address",
-      "Review Master was updated and has another address now. Open it again.",
-      async () => {
-        await ends();
-        start(rvw, "0");
-      },
-    ],
-  ]) {
-    phase(name);
-    const { page, closed } = await opened();
-    // Each time, the last window took the draft along.
+  // Each time, the last window took the draft along.
+  const resumed = async () => {
+    const window = await opened();
     cli(folder);
-    await page.locator(".source").first().waitFor();
-    await page.keyboard.press("c");
-    assert.equal(await page.locator(".blurb textarea").inputValue(), draft);
-    const began = performance.now();
-    const end = await next();
-    try {
-      const said = await closed;
-      assert.ok(performance.now() - began < 10_000, "the window waited for nothing");
-      const wanted = `Could not open Review Master. ${reason}`;
-      assert.ok(said.includes(wanted), `instead of "${wanted}" the app printed: ${said}`);
-    } finally {
-      end?.();
-    }
-  }
+    await window.page.locator(".source").first().waitFor();
+    await window.page.keyboard.press("c");
+    assert.equal(await window.page.locator(".blurb textarea").inputValue(), draft);
+    return window;
+  };
+
+  phase("update that does not start");
+  const { app: last, page: waiting } = await resumed();
+  const short = 'ulimit -n 64 && exec "$0" desktop';
+  const options = { env: { ...env, RVW_PORT: port }, stdio: "pipe" };
+  assert.throws(() => execFileSync("sh", ["-c", short, newer], options), /open files/);
+  const missing = waiting.locator(".messages").getByText("The update did not start");
+  await missing.waitFor();
+  // It goes on with the next daemon, whoever starts it.
+  start(rvw, port);
+  await missing.waitFor({ state: "detached" });
+  assert.equal(await waiting.locator(".blurb textarea").inputValue(), draft);
+
+  phase("page that never loads");
+  await waiting.route("**/assets/index-*.js", (route) => route.abort());
+  let loads = 0;
+  waiting.on("request", (request) => {
+    if (request.isNavigationRequest()) loads++;
+  });
+  const gaveUp = last.evaluate(
+    ({ BrowserWindow }) =>
+      new Promise((done) => {
+        BrowserWindow.getAllWindows()[0].webContents.once("gave-up", () => done());
+      }),
+  );
+  cli(folder);
+  await gaveUp;
+  assert.equal(loads, 6);
+  await waiting.unroute("**/assets/index-*.js");
+  cli(folder);
+  await waiting.locator(".source").first().waitFor();
+
+  phase("update that refuses the window");
+  await ends();
+  const pages = createPages((_request, response) => {
+    response.statusCode = 401;
+    response.end('{"error":{"code":"unauthorized","message":"Authentication required"}}');
+  });
+  await listen(pages);
+  const daemon = createServer((window) => {
+    window.on("error", () => {}).resume();
+    window.write(`greeting\n${JSON.stringify({ origin, ticket: "rvwt_" })}\n`);
+  }).listen(socket);
+  await waiting.locator(".messages").getByText("Close it and open it again").first().waitFor();
+  await last.close();
+  pages.closeAllConnections();
+  pages.close();
+  daemon.close();
+
+  phase("update at another address");
+  const { closed: moved } = await resumed();
+  await ends();
+  start(rvw, "0");
+  assert.match(await moved, /Could not open Review Master. .* has another address now. Open it/);
   cli("stop");
   start(rvw, port);
 }

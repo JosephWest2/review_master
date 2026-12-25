@@ -72,18 +72,32 @@ const storage = desktop ? localStorage : sessionStorage;
 // Replies had a key for each snapshot, so a discussion can have several.
 function stored(): Drafts {
   const all: Drafts = {};
-  const read = (from: Storage): Drafts =>
-    JSON.parse(from.getItem("rvw.drafts") ?? "{}");
+  const read = (from: Storage): Drafts => {
+    try {
+      return JSON.parse(from.getItem("rvw.drafts") ?? "{}");
+    } catch {
+      from.removeItem("rvw.drafts");
+      return {};
+    }
+  };
   // The page of an earlier build kept those of the window like those of a tab.
   const old = { ...read(sessionStorage), ...read(storage) };
   for (const d of Object.values(old)) {
-    const other = all[key(d)];
-    const body = [other?.body, d.body].filter(Boolean).join("\n\n");
-    all[key(d)] = { ...d, body };
+    try {
+      const other = all[key(d)];
+      const body = [other?.body, d.body].filter(Boolean).join("\n\n");
+      all[key(d)] = { ...d, body };
+    } catch {
+      // Not a draft. The others can still be read.
+    }
   }
-  if (desktop && sessionStorage.getItem("rvw.drafts")) {
-    storage.setItem("rvw.drafts", JSON.stringify(all));
-    sessionStorage.removeItem("rvw.drafts");
+  try {
+    if (desktop && sessionStorage.getItem("rvw.drafts")) {
+      storage.setItem("rvw.drafts", JSON.stringify(all));
+      sessionStorage.removeItem("rvw.drafts");
+    }
+  } catch {
+    // Storage can be full. They stay where they are.
   }
   return all;
 }
