@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { motion, saved } from "./installation.mjs";
 import { frames, point } from "./navigation.mjs";
 import { removedLines } from "./removed.mjs";
+import { routesApply } from "./responses.mjs";
 import { repositoryIndexes } from "./scip.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
 import { textAndParts } from "./text.mjs";
@@ -3040,6 +3041,50 @@ export async function copyReferences(page, { repo, put, commit, agent }) {
   await check("price.ts", 1, head);
   await page.locator(".head .word").filter({ hasText: "6" }).dblclick();
   await check("price.ts", 1, "WORKTREE");
+
+  // A list recalled in another repository still shows its own code in Peek.
+  const other = join(repo, "../other-prices");
+  mkdirSync(other);
+  writeFileSync(join(other, "pear.ts"), "const pear = 1;\n");
+  const git = (...args) => execFileSync("git", ["-C", other, ...args]);
+  git("init", "-q");
+  git("add", ".");
+  const author = ["-c", "user.name=Example", "-c", "user.email=test@example.invalid"];
+  git(...author, "commit", "-qm", "Pears");
+  const title = "Prices elsewhere";
+  const elsewhere = agent("submit", {
+    repo: other,
+    head: "HEAD",
+    title,
+    mode: "non_blocking",
+    items: [{ path: "pear.ts" }],
+  });
+  await page.goto(review.items[0].url);
+  await point(page, "price();", "price");
+  await page.keyboard.press("w");
+  const row = page.locator(".navigationResults .results button").first();
+  await row.waitFor();
+  await page.mouse.move(5, 5);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Launcher", exact: true }).click();
+  await page.locator(".entry").filter({ hasText: title }).locator("button").first().click();
+  await page.locator('.code[aria-label="pear.ts"] .source').first().waitFor();
+  await page.locator(".commandsButton").click();
+  await page.getByLabel("Find a command").fill("Recall last");
+  await page.locator("dialog .option").first().waitFor();
+  await page.keyboard.press("Enter");
+  await row.hover();
+  await page.keyboard.press("v");
+  await peek.filter({ hasText: "price();" }).hover({ position: { x: 20, y: 8 } });
+  await check("call.ts", 4, "WORKTREE");
+  await page.route("**/owner/open_editor", (route) => route.fulfill({ body: "" }));
+  await routesApply(page);
+  const edited = page.waitForRequest("**/owner/open_editor");
+  await page.keyboard.press("o");
+  const { review_id, path, line } = (await edited).postDataJSON();
+  assert.deepEqual([review_id, path, line], [review.review_id, "call.ts", 4]);
+  await page.unroute("**/owner/open_editor");
+  agent("withdraw", { review_id: elsewhere.review_id });
 }
 
 // Each heading's bar collapses its section, up to the buttons at its right end.

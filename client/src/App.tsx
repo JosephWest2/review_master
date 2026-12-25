@@ -1826,9 +1826,11 @@ export function App() {
       position?.active?.line ??
       position?.line ??
       display()?.document?.line();
-    const path = (excerpt ?? pointed)?.path ?? editorPath();
+    const peeked = excerpt ?? pointed;
+    const path = peeked?.path ?? editorPath();
     const file = basename(path ?? "");
-    const input = { ...snapshot(), path, line };
+    const at = peeked && follow.peeked();
+    const input = { ...(at ?? snapshot()), path, line };
     const control = new AbortController();
     let started = false;
     toast(`Opening ${file}…`);

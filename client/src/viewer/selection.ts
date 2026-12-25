@@ -230,6 +230,7 @@ export async function reference(
   if (at) {
     const { view, shot } = await loadView(at);
     payload = (shot ?? view).revision.payload;
+    root = shot?.repo ?? view.entry?.review.scope ?? root;
   }
   const {
     side,
