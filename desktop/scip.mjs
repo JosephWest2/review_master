@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { stallFileLinks } from "./documentation.mjs";
 import { atTheName, moveToName, point, rowKeys } from "./navigation.mjs";
-import { liveBody } from "./responses.mjs";
+import { liveBody, routesApply } from "./responses.mjs";
 
 // Small wire fixture independent of the reader's decoder. The two identically
 // named exports are deliberately impossible to distinguish from obj's type.
@@ -938,6 +938,7 @@ export async function repositoryIndexes(page, fixture) {
       await retried.promise;
       return route.continue();
     });
+    await routesApply(page);
     await press("Shift+i");
     await show(panel, "Try again");
     assert.equal(await panel.locator("button:focus").count(), 1);

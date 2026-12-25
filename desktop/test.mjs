@@ -52,7 +52,7 @@ import {
   startupDocumentation,
   visibleDestinations,
 } from "./navigation.mjs";
-import { fileNotes, noteReview } from "./notes.mjs";
+import { fileNotes, noteFromAnotherComparison, noteReview } from "./notes.mjs";
 import { resizePanes } from "./panes.mjs";
 import { placementProbe } from "./probe-placement.mjs";
 import { attachedNavigation } from "./scip.mjs";
@@ -1559,6 +1559,7 @@ async function installed(t, phase) {
   phase("browser comments");
   await browserComments(tab, submission);
   await previousRevisionPush(tab, root, env, rvw, submission);
+  await noteFromAnotherComparison(tab, join(root, "thread-test"), submission);
   phase("browser actions");
   cli(join(root, "thread-test"));
   await pairBrowser();

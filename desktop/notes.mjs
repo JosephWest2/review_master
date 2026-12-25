@@ -324,3 +324,38 @@ export async function fileNotes(page, review, window) {
     await resize(...(window ? original : [original.width, original.height]));
   }
 }
+
+// An entry with old lines brings the review's own comparison. The review is
+// there already, so its note does not wait for another answer.
+export async function noteFromAnotherComparison(page, repo, { agent }) {
+  const path = "selection-changes.txt";
+  const { review_id, url } = agent("submit", {
+    repo,
+    base: "HEAD~1",
+    head: "HEAD",
+    mode: "non_blocking",
+    items: [
+      { id: "new", path, note: "New lines" },
+      { id: "old", path, base_lines: [[102, 102]], note: "Old lines" },
+    ],
+  });
+  agent("revise", { review_id, head: "HEAD", notes: "Again" });
+  const compared = page.getByRole("button", { name: "Compare with", exact: true });
+  const note = (text) => page.locator(".note").getByText(text).waitFor();
+  await page.goto(url);
+  await note("New lines");
+  await page.getByRole("button", { name: "Previous revision", exact: true }).click();
+  await compared.getByText("Revision 1").waitFor();
+  await page.locator(".code .source").first().waitFor();
+  const release = Promise.withResolvers();
+  await page.route("**/owner/get_review", (route) => release.promise.then(() => route.continue()));
+  try {
+    await page.locator('[data-item="old"] .itemLink').click();
+    await note("Old lines");
+    await compared.getByText("Revision 1").waitFor({ state: "detached" });
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  agent("withdraw", { review_id });
+}
