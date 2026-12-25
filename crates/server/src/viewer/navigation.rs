@@ -354,14 +354,17 @@ impl Subject {
             (base, files, read.unwrap_or_default())
         });
         for (base, files, read) in &read {
-            if read.is_empty() || self.replace(cache, *base, files, read, &stop) {
+            if read.is_empty() {
                 continue;
             }
-            // Stopped, it goes on right after what it made room for.
-            if !stop() {
-                for ((_, id), _) in read {
+            let used = self.replace(cache, *base, files, read, &stop);
+            for ((_, id), _) in read {
+                if used {
+                    cache.done(id);
+                } else if !stop() {
                     cache.put_off(id, clock());
                 }
+                // Stopped, it goes on right after what it made room for.
             }
         }
     }
@@ -1091,6 +1094,44 @@ mod tests {
         assert_eq!(at.events(), 1);
         at.job = first;
         assert_eq!(at.ask("use.ts", "links")["left_out"], Value::Null);
+    }
+
+    #[test]
+    fn a_file_whose_second_index_never_fits_costs_less_and_less() {
+        let mut at = Reading::new(&[LIB], Duration::ZERO);
+        at.step();
+        at.cache.set_limits(None, 1);
+        let blob = at.job.head.again.lock().unwrap()[0].1.clone();
+        let mut dues = HashSet::new();
+        let end = at.now + Duration::from_secs(600);
+        while at.now < end {
+            at.step();
+            dues.insert(at.cache.due(&blob));
+        }
+        assert!(dues.len() < 10, "{} tries", dues.len());
+        at.cache.set_limits(None, usize::MAX);
+        at.pass(240);
+        assert_eq!(at.ask(LIB.0, "links")["left_out"], Value::Null);
+        assert_eq!(at.cache.due(&blob), None);
+    }
+
+    #[test]
+    fn a_file_that_is_slow_only_in_the_base_comes_back() {
+        let mut at = Reading::open(&[LIB, USE], Duration::from_secs(3600), true);
+        fs::remove_file(at.dirs[0].path().join(USE.0)).unwrap();
+        at.reopen();
+        at.queue.lock().unwrap().truncate(1);
+        at.job.need_base.store(false, Ordering::Release);
+        at.step();
+        at.job.need_base.store(true, Ordering::Release);
+        at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
+        at.step();
+        let left_out = |at: &Reading| at.ask_side("base", USE.0, "links")["left_out"].clone();
+        assert_eq!(left_out(&at), "parse time limit");
+        assert!(at.job.head.again.lock().unwrap().is_empty());
+        at.cache.set_limits(None, usize::MAX);
+        at.pass(10);
+        assert_eq!(left_out(&at), Value::Null);
     }
 
     #[test]

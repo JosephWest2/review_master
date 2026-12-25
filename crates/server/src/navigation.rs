@@ -1051,9 +1051,15 @@ impl Blobs {
             .retain(|_, slow| slow.due + AGAIN[AGAIN.len() - 1] > now);
     }
 
+    /// Drops the note of a blob, because an index in use has it.
+    pub fn done(&mut self, id: &str) {
+        self.slow.remove(id);
+    }
+
     /// Reads those of `files` once more that are due, one at a time, and gives
     /// the ones that fit. They are in the cache for the next `build` while the
-    /// caller holds them.
+    /// caller holds them. Their notes stay, so that the waits go on growing if
+    /// that index cannot be used.
     pub fn retry(
         &mut self,
         reader: &Reader,
@@ -1087,7 +1093,6 @@ impl Blobs {
     }
 
     fn fits(&mut self, path: &str, id: &str, symbols: &Arc<Symbols>) {
-        self.slow.remove(id);
         self.parsed.insert(
             (id.into(), cache_language(path, symbols.grammar())),
             Arc::downgrade(symbols),
@@ -1108,7 +1113,8 @@ impl Blobs {
     }
 
     /// Like `build`, after `retry`. It leaves the files in `late` out without
-    /// trying them again.
+    /// trying them again, and all notes as they are, because the caller may
+    /// still turn the index down.
     pub(crate) fn rebuild(
         &mut self,
         late: &HashSet<&str>,
@@ -1118,7 +1124,10 @@ impl Blobs {
         index: &RwLock<Index>,
         cancel: impl Fn() -> bool + Sync,
     ) -> anyhow::Result<Stats> {
-        self.build_with(late, reader, snapshot, changed, index, cancel)
+        let slow = std::mem::take(&mut self.slow);
+        let stats = self.build_with(late, reader, snapshot, changed, index, cancel);
+        self.slow = slow;
+        stats
     }
 
     fn build_with(
@@ -1347,6 +1356,7 @@ impl Blobs {
                     return Ok(stats);
                 }
                 self.fits(path, id, &symbols);
+                self.done(id);
                 if symbols.grammar() == Grammar::Rust {
                     sources.has_rust = true;
                     sources
