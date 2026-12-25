@@ -164,7 +164,7 @@ fn position_units_typed_ranges_document_local_names_and_overrides() {
 fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
     // scip-python states no encoding. A name after "é" could be at UTF-8
     // byte 14 or UTF-16 unit 13; leave it to the parser, keep the rest.
-    let f = Fixture::new(&[("a.py", "x = 'é'; y = x\nz = x\ny\nA.b; q.A\n")]);
+    let f = Fixture::new(&[("a.py", "x = 'é'; y = x\nz = x\ny\n")]);
     let d = doc(
         "a.py",
         vec![
@@ -198,21 +198,15 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
         record("scip-python python p 1 a/y.", false, &[1, 0, 1]),
         record("scip-python python p 1 a/z.", true, &[1, 0, 1]),
         record("scip-python python p 1 a/z.", false, &[1, 0, 5]),
-        // With __slots__ in a class, it takes an attribute for the class.
-        record("scip-python python p 1 a/A#", false, &[3, 0, 1]),
-        record("scip-python python p 1 a/A#", false, &[3, 2, 3]),
-        record("scip-python python p 1 a/A#", false, &[3, 7, 8]),
     ]);
     fs::remove_file(&db.path).unwrap();
     assert_eq!(
-        f.export(std::slice::from_ref(&d), Some("scip-python"))
-            .unwrap()["occurrences"],
-        8
+        f.export(&[d], Some("scip-python")).unwrap()["occurrences"],
+        6
     );
     let db = f.open();
     let file = db.file("a.py", None).unwrap();
     assert!(!file.page(2, 5, true, 0).unwrap().3);
-    assert!(!file.page(4, 1, true, 0).unwrap().3);
     for line in [2, 3] {
         assert!(file.page(line, 1, true, 0).unwrap().3);
     }
@@ -220,12 +214,6 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
         file.lookup(3, 1, false, 0),
         Some((_, Answer::Jump { target, .. })) if target.span.columns == [10, 10]
     ));
-    // From another indexer that is a use under another name.
-    fs::remove_file(&db.path).unwrap();
-    f.attach(&[d]).unwrap();
-    let db = f.open();
-    let file = db.file("a.py", None).unwrap();
-    assert!(file.page(4, 1, true, 0).unwrap().3);
     // Read as UTF-8, the UTF-16 range of the second x is the first x.
     let f = Fixture::new(&[("b.py", "x = 1\néé x x\n")]);
     let d = doc(
@@ -310,6 +298,80 @@ new old
     assert_eq!(marked, [true, false, true, false]);
     assert!(file.lookup(10, 1, false, 0).is_none());
     assert!(file.page(10, 5, true, 0).unwrap().3);
+    Ok(())
+}
+
+#[test]
+fn an_attribute_that_scip_python_takes_for_its_class_sets_no_mark() -> Result<()> {
+    // A line has a name, and another word that the export has for it.
+    let uses = "\
+Slots v.n
+Bare Other
+func m.other
+api.Square shapes.Rect
+api.Gone m.Else
+Named api.Named
+";
+    // The definitions come in a later document. In real exports a class can
+    // be named after the alias that was read first, as Square is here.
+    let definitions = "\
+class Slots: pass
+class Bare: pass
+def func(): pass
+class Rect: pass
+
+class Named: pass
+";
+    let f = Fixture::new(&[("a.py", uses), ("z.py", definitions)]);
+    let keys = ["Slots#", "Bare#", "func().", "Square#", "Gone#", "Alias#"]
+        .map(|name| format!("scip-python python p 1 z/{name}"));
+    let at = |line: usize, start: usize, name: &str| [line, start, start + name.len()];
+    let site = |key: &str, def, at: [usize; 3]| record(key, def, &at.map(|n| n as i32));
+    let (mut used, mut defined) = (vec![], vec![]);
+    for (i, key) in keys.iter().enumerate() {
+        let mut end = 0;
+        let line = uses.lines().nth(i).unwrap();
+        for word in line.split(' ') {
+            let name = word.rsplit('.').next().unwrap();
+            end += word.len() + 1;
+            used.push(site(key, false, at(i, end - 1 - name.len(), name)));
+        }
+        let mut words = definitions.lines().nth(i).unwrap().split([' ', '(', ':']);
+        if let (Some(kind), Some(name)) = (words.next(), words.next()) {
+            defined.push(site(key, true, at(i, kind.len() + 1, name)));
+        }
+    }
+    let mut docs = [doc("a.py", used), doc("z.py", defined)];
+    docs[1].symbols.push(wire::Symbol {
+        symbol: keys[5].clone(),
+        display_name: "Named".into(),
+        ..Default::default()
+    });
+    let marks = |tool| -> Result<Vec<_>> {
+        f.change(&f.write_index(&docs, Some(tool), &[])?)?;
+        let db = f.open();
+        let file = db.file("a.py", None)?;
+        let pages = uses.lines().enumerate().map(|(i, line)| {
+            let column = line.split(' ').next().unwrap().len() as u32;
+            let (_, _, count, marked) = file.page(i as u32 + 1, column, true, 0).unwrap();
+            (count, marked)
+        });
+        let pages = pages.collect();
+        fs::remove_file(&db.path)?;
+        Ok(pages)
+    };
+    let mut expected = [
+        (2, false),
+        (2, true),
+        (2, true),
+        (1, true),
+        (1, true),
+        (3, false),
+    ];
+    assert_eq!(marks("scip-python")?, expected);
+    // From another indexer it is a use under another name.
+    expected[0].1 = true;
+    assert_eq!(marks("other")?, expected);
     Ok(())
 }
 
