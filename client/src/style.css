@@ -1772,6 +1772,13 @@ pre {
   width: var(--width);
   margin-inline: calc((100% - var(--width)) / 2);
 }
+.md-diagram.reserved pre {
+  position: sticky;
+  top: 0;
+  max-height: 100%;
+  margin: 0;
+  overflow: auto;
+}
 .diagram-view {
   overflow: auto;
   background: var(--panel);

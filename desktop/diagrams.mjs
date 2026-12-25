@@ -172,6 +172,149 @@ const file = [
   "~~~",
 ].join("\n");
 
+// A diagram higher and wider than the window, between two texts.
+const text = (name) =>
+  Array.from({ length: 8 }, (_, i) => `## ${name} ${i}\n\n${"Words. ".repeat(60)}`).join("\n\n");
+const tall = [
+  text("Before"),
+  "~~~mermaid\nflowchart TD",
+  ...Array.from({ length: 14 }, (_, i) => `A0 --> B${i}[A step to the side ${i}]`),
+  ...Array.from({ length: 11 }, (_, i) => `A${i} --> A${i + 1}`),
+  "~~~\n",
+  // Its source is higher than the drawing.
+  "~~~mermaid\nflowchart LR",
+  ...Array.from({ length: 20 }, () => "%% A comment"),
+  "C --> D\n~~~\n",
+  text("After"),
+].join("\n");
+
+// A return to a place inside a diagram, before and after it is drawn again.
+async function keepsPlace(page, url) {
+  await page.goto(url);
+  const doc = page.locator(".document");
+  await doc.locator("h2").first().waitFor();
+  const source = doc.locator("pre").filter({ hasText: "flowchart TD" });
+  // Either of the two can be drawn first.
+  const figure = doc
+    .locator(".md-diagram")
+    .filter({ has: page.locator("pre").filter({ hasText: "flowchart TD" }) });
+  await source.scrollIntoViewIfNeeded();
+  await figure.locator("canvas").waitFor({ timeout: 11_000 });
+  await figure.getByText("Fit width").click();
+  await figure.locator("summary").click();
+  const spot = () =>
+    figure.evaluate((el) => {
+      const top = el.closest(".document").getBoundingClientRect().top;
+      const flat = el.nextElementSibling;
+      return [el, flat, flat.nextElementSibling].map((n) => n.getBoundingClientRect().top - top);
+    });
+  const settled = () =>
+    page.evaluate(async () => {
+      for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+    });
+  const inside = () =>
+    figure.evaluate((el) => {
+      const doc = el.closest(".document");
+      doc.scrollTop += el.getBoundingClientRect().top - doc.getBoundingClientRect().top + 250;
+    });
+  await inside();
+  await doc.locator(".md-diagram canvas").nth(1).waitFor();
+  await settled();
+  const before = await spot();
+  const same = async (when) => {
+    const now = await spot();
+    for (const [i, y] of before.entries())
+      assert.ok(Math.abs(now[i] - y) <= 1, `${when}: from ${before} to ${now}`);
+  };
+  const drawing = Promise.withResolvers();
+  await page.route("**/diagram.html", async (route) => {
+    await drawing.promise;
+    await route.continue();
+  });
+  await page.reload();
+  await source.waitFor();
+  await settled();
+  await same("before the drawing");
+  // Meanwhile its source is in view.
+  assert.ok(
+    await source.evaluate((el) => {
+      const { top } = el.closest(".document").getBoundingClientRect();
+      return el.getBoundingClientRect().top >= top - 1;
+    }),
+  );
+  drawing.resolve();
+  await figure.locator("canvas").waitFor({ timeout: 11_000 });
+  await settled();
+  await same("after the drawing");
+  await figure.getByText("Enlarge").waitFor();
+  await page.unroute("**/diagram.html");
+  // Its room goes with what was in it. Sideways it stays as well.
+  await figure.locator("summary").click();
+  await settled();
+  assert.ok((await spot())[1] < before[1] - 50);
+  await figure.getByText("Enlarge").click();
+  const view = figure.locator(".diagram-view");
+  await view.evaluate((el) => {
+    el.scrollLeft = 90;
+  });
+  await page.reload();
+  await figure.locator("canvas").waitFor({ timeout: 11_000 });
+  assert.equal(await view.evaluate((el) => el.scrollLeft), 90);
+  // Once it is known that nothing will be drawn, the room goes and the source
+  // stays where the reader sees it. The old height is not kept.
+  const plain = doc.locator("article > pre");
+  const alone = () =>
+    source.evaluate((el) => {
+      const { top } = el.closest(".document").getBoundingClientRect();
+      const after = el.nextElementSibling.getBoundingClientRect().top;
+      const box = el.getBoundingClientRect();
+      return [box.top - top, after - box.bottom, box.bottom - top];
+    });
+  async function undrawn() {
+    const nothing = "<script>onmessage = (e) => e.ports[0].postMessage(null)</script>";
+    await page.route("**/diagram.html", (route) =>
+      route.fulfill({ contentType: "text/html", body: nothing }),
+    );
+    await page.reload();
+    await plain.filter({ hasText: "flowchart TD" }).waitFor({ timeout: 11_000 });
+    await settled();
+    return alone();
+  }
+  // Higher than what is in view of its room, it ends where the room did.
+  const end = await figure.evaluate((el) => {
+    const doc = el.closest(".document");
+    const { top, height } = doc.getBoundingClientRect();
+    doc.scrollTop += el.getBoundingClientRect().bottom - top - 0.6 * height;
+    return el.getBoundingClientRect().bottom - top;
+  });
+  await settled();
+  const [start, , bottom] = await undrawn();
+  assert.ok(start < 0, `the source starts in view, at ${start}`);
+  assert.ok(Math.abs(bottom - end) <= 4, `source ends at ${bottom}, not ${end}`);
+  // Lower than that, it is at the top edge and stays there.
+  await page.unroute("**/diagram.html");
+  await page.reload();
+  await figure.locator("canvas").waitFor({ timeout: 11_000 });
+  await inside();
+  const [top, gap] = await undrawn();
+  assert.ok(top > -1 && top < 100 && gap < 50, `source at ${top}, with ${gap} below`);
+  // A low window does not show the other room yet, and it is tried in view only.
+  await doc.locator("pre").filter({ hasText: "%% A comment" }).scrollIntoViewIfNeeded();
+  await plain.nth(1).waitFor({ timeout: 11_000 });
+  await settled();
+  const left = await alone();
+  await page.unroute("**/diagram.html");
+  await page.route("**/diagram.html", () => {});
+  await page.reload();
+  await source.waitFor();
+  await settled();
+  assert.equal(await figure.count(), 0);
+  const again = await alone();
+  for (const [i, y] of left.entries())
+    assert.ok(Math.abs(again[i] - y) <= 1, `without a room: from ${left} to ${again}`);
+  await page.unroute("**/diagram.html");
+}
+
 // Capture fixed milestones from the sandbox while testing. The source can
 // contain private text, including in parser errors, so do not log messages.
 function traceDiagram() {
@@ -202,10 +345,11 @@ function traceDiagram() {
   };
 }
 
-export async function diagrams(page, root, { agent, path: plain }) {
+export async function diagrams(page, root, { agent, path: plain }, places = true) {
   const repo = join(root, "thread-test");
   const path = "diagrams.md";
   writeFileSync(join(repo, path), file);
+  writeFileSync(join(repo, "tall.md"), tall);
   const review = agent("submit", {
     repo,
     mode: "non_blocking",
@@ -223,9 +367,13 @@ export async function diagrams(page, root, { agent, path: plain }) {
       "~~~mermaid\nstateDiagram-v2\n[*] --> Ready\n~~~",
       "~~~mermaid\nerDiagram\nREVIEW ||--o{ ITEM : contains\n~~~",
     ].join("\n\n"),
-    items: [{ path: plain, note: "~~~ts\nconst ready = true;\n~~~" }, { path }],
+    items: [
+      { path: plain, note: "~~~ts\nconst ready = true;\n~~~" },
+      { path },
+      { path: "tall.md" },
+    ],
   });
-  unlinkSync(join(repo, path));
+  for (const name of [path, "tall.md"]) unlinkSync(join(repo, name));
   const requests = [];
   const stages = [];
   let start = 0;
@@ -365,6 +513,7 @@ export async function diagrams(page, root, { agent, path: plain }) {
     assert.equal(await doc.locator("canvas").count(), 0);
     assert.equal(requests.filter((r) => r.pathname === "/diagram.html").length, 1);
     assert.ok(!requests.some((r) => r.hostname === "example.invalid"));
+    if (places) await keepsPlace(page, review.items[2].url);
   } finally {
     page.off("request", record);
     page.off("requestfinished", finished);

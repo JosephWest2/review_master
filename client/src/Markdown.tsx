@@ -6,6 +6,7 @@ import {
   Show,
 } from "solid-js";
 import { type Interval, request } from "./api";
+import { release } from "./drawings";
 import { element, highlight } from "./viewer/paint";
 import type { Token } from "./viewer/rows";
 
@@ -86,10 +87,11 @@ function build(events: MarkdownEvent[], signal: AbortSignal) {
         if (start?.destination) node.append(` (${start.destination})`);
         if (start?.language === "mermaid") {
           const pre = node;
+          pre.dataset.diagram = "";
           // The fence is already readable, including if the optional renderer fails.
           import("./diagram")
             .then(({ diagram }) => diagram(pre, signal))
-            .catch(() => {});
+            .catch(() => release(pre));
         }
         if (start?.tokens) {
           const lines = node.textContent?.split("\n") ?? [];

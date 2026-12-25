@@ -1598,7 +1598,8 @@ async function installed(t, phase) {
   phase("published discussions");
   await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);
   phase("browser diagrams");
-  await diagrams(tab, root, submission);
+  // The desktop window has shown that a return keeps the place.
+  await diagrams(tab, root, submission, false);
   phase("browser behaviour settings");
   await behaviourSettings(tab, root, env, rvw);
   phase("browser stylesheet");
