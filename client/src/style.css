@@ -1827,6 +1827,11 @@ pre {
   content-visibility: auto;
   contain-intrinsic-size: auto 2rem;
 }
+/* As high as above, where a block keeps the margins inside it. */
+.document article > .drawn {
+  content-visibility: visible;
+  contain: content;
+}
 dialog {
   width: min(40rem, 95vw);
   padding: 0;

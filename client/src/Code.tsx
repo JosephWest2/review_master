@@ -142,38 +142,43 @@ export function Code(props: {
   let host!: HTMLDivElement, marks!: HTMLDivElement;
   let surface!: HTMLDivElement;
   let pointed: HTMLElement | null = null;
-  // Where the document opened, until the reader scrolls it.
-  let openedTop = 0;
-  const topBlock = (doc: Element, line: number) =>
+  // The top-level block with this line, or the next one.
+  const blockAt = (doc: Element, line: number) =>
     [...(doc.querySelector("article")?.children ?? [])].find(
       (node) =>
         Number((node as HTMLElement).dataset.lines?.split("-")[1]) >= line,
     );
-  // How far the document is scrolled past the start of this line's block.
-  const scrolledInto = (doc: Element, line = 0) =>
-    doc.getBoundingClientRect().top -
-    (topBlock(doc, line) ?? doc).getBoundingClientRect().top;
-  // Blocks take their real height once they are drawn, so place it again in
-  // the next few frames, unless the reader has scrolled it.
-  function openDocument(
-    at: NonNullable<Place["scrolled"]>,
-    signal: AbortSignal,
-    frames = 4,
-  ) {
+  const topOf = (node: Element) => node.getBoundingClientRect().top;
+  // Blocks that are not drawn have an estimated height. Those around the place
+  // are drawn first, so that nothing on screen moves after the jump. Drawing
+  // all of a long document would take too long.
+  function openDocument({ line, into }: NonNullable<Place["scrolled"]>) {
     const doc = surface.querySelector(".document");
-    if (!doc || signal.aborted) return;
-    if (frames < 4 && doc.scrollTop !== openedTop) return;
-    doc.scrollTop += at.into - scrolledInto(doc, at.line);
-    openedTop = doc.scrollTop;
-    if (frames)
-      requestAnimationFrame(() => openDocument(at, signal, frames - 1));
+    const block = doc && blockAt(doc, line);
+    if (!block) return;
+    const room = 3 * doc.clientHeight;
+    function draw(next: "previousElementSibling" | "nextElementSibling") {
+      let last = block as Element;
+      for (let node: Element | null = last; node; ) {
+        for (let i = 0; node && i < 8; i++) {
+          last = node;
+          node.classList.add("drawn");
+          node = node[next];
+        }
+        const edge = last.getBoundingClientRect();
+        const place = topOf(block as Element) + into;
+        if (Math.max(place - edge.top, edge.bottom - place) > room) break;
+      }
+    }
+    draw("previousElementSibling");
+    draw("nextElementSibling");
+    doc.scrollTop += into - (topOf(doc) - topOf(block));
   }
   function documentScrolled() {
     const doc = surface.querySelector(".document");
-    if (!doc || doc.scrollTop === openedTop) return;
-    const line = documentLine(false);
-    if (!line) return;
-    return { line, into: scrolledInto(doc, line) };
+    const line = doc && documentLine(false);
+    const block = line && blockAt(doc, line);
+    if (block) return { line, into: topOf(doc) - topOf(block) };
   }
   function documentLine(pointing = true) {
     const doc = surface.querySelector(".document");
@@ -332,8 +337,7 @@ export function Code(props: {
           setDoc(events);
           const line = place.position?.line ?? first;
           const at = place.scrolled ?? (line ? { line, into: 0 } : undefined);
-          openedTop = 0;
-          if (at) openDocument(at, abort.signal);
+          if (at) openDocument(at);
           setMessage("");
           props.report("Markdown");
           props.ready();
