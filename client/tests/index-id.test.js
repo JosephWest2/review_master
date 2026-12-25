@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sameIndex } from "../src/viewer/index-id.ts";
+import { sameIndex, settled } from "../src/viewer/index-id.ts";
 
 test("an index that is still being built counts as a change only for its attached part", () => {
   for (const [a, b, same] of [
@@ -21,4 +21,16 @@ test("an index that is still being built counts as a change only for its attache
     assert.equal(sameIndex(a, b), same, `${a} and ${b}`);
     assert.equal(sameIndex(b, a), same, `${b} and ${a}`);
   }
+});
+
+test("whoever keeps the id of an index being built takes over the next one", () => {
+  for (const [kept, id, next] of [
+    ["x:pending", "x:without-0a", "x:without-0a"],
+    ["x:pending", "x", "x"],
+    ["pending", null, null],
+    ["x:pending", "x:pending", "x:pending"],
+    ["x:without-0a", "x:pending", "x:without-0a"],
+    [null, "pending", null],
+  ])
+    assert.equal(settled(kept, id), next, `${kept} and ${id}`);
 });

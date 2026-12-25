@@ -19,7 +19,7 @@ import {
 import type { Place } from "./navigation";
 import { Keys } from "./Overlay";
 import { openReference, reference } from "./reference";
-import { sameIndex } from "./viewer/index-id";
+import { sameIndex, settled } from "./viewer/index-id";
 import {
   attachedDefinition,
   type Badge,
@@ -179,16 +179,17 @@ export function followCode(
       links.attachmentChanged = (side, id) => {
         for (const pin of lists.pins()) {
           const list = pin.list();
-          if (
-            list?.source?.side === side &&
-            list.attachment !== undefined &&
-            !sameIndex(list.attachment, id)
-          )
-            lists.close(pin);
+          if (list?.source?.side !== side || list.attachment === undefined)
+            continue;
+          if (sameIndex(list.attachment, id))
+            list.attachment = settled(list.attachment, id);
+          else lists.close(pin);
         }
         const current = peek();
-        if (current?.side === side && !sameIndex(current.attachment, id))
-          setPeek();
+        if (current?.side !== side) return;
+        if (sameIndex(current.attachment, id))
+          current.attachment = settled(current.attachment, id);
+        else setPeek();
       };
       onCleanup(() => {
         links.attachmentChanged = undefined;
@@ -408,8 +409,11 @@ export function followCode(
           signal,
         );
         const after = links.attachment(side);
-        if (signal.aborted || sameIndex(result.attachment, after))
+        if (signal.aborted) return result;
+        if (sameIndex(result.attachment, after)) {
+          links.answered(side, result.attachment);
           return result;
+        }
         if (before === after) {
           // The page still holds links of an index it does not know to be old.
           // A read already under way is left to finish.
@@ -556,10 +560,11 @@ export function followCode(
               ...input,
               offset: list.locations.length,
             });
+            links.answered(side, result.attachment);
             if (
               result.pending ||
               result.answer.kind !== "matches" ||
-              !sameIndex(result.attachment, list.attachment) ||
+              !sameIndex(loading.attachment, result.attachment) ||
               (result.answer.badge !== pageBadge &&
                 !(
                   pageBadge === "scip_uses" &&
@@ -576,6 +581,7 @@ export function followCode(
               const cached = cachedRows();
               list = {
                 ...list,
+                attachment: settled(loading.attachment, result.attachment),
                 status: limited,
                 locations: list.locations.concat(
                   next.targets.map((t) => {

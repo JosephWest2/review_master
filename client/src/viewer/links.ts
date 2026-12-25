@@ -6,7 +6,7 @@ import {
   type Side,
   transient,
 } from "../api";
-import { sameIndex } from "./index-id";
+import { provisional, sameIndex, settled } from "./index-id";
 import type { Page, Query } from "./rows";
 import { type CodeTarget, ordered, units } from "./target";
 
@@ -154,34 +154,61 @@ export class FileLinks {
   private waiting = new Set<() => void>();
   private priority: Partial<Record<Side, () => void>> = {};
   private readonly published: Partial<Record<Side, string | null>> = {};
+  private input?: Query;
+  private checking?: AbortSignal;
   attachmentChanged?: (side: Side, id: string | null) => void;
 
   attachment(side: Side) {
     return this.published[side];
   }
 
-  async check(input: Query) {
-    const version = this.version;
+  // Reads the links again if they are from an old index. While that index is
+  // being built again this isn't known, and the server may no longer know which
+  // one the page holds. So ask until it is ready, but only for a visible page:
+  // the server keeps two comparisons, and more that ask would push each other
+  // out. A hidden page checks when it gets the focus.
+  async check() {
+    const { input, version } = this;
     const signal = this.active?.signal;
-    if (!signal || signal.aborted) return;
-    const ids = await request<Record<Side, string | null>>(
-      "navigation",
-      {
-        ...subject(input),
-        path: input.path,
-        side: "head",
-        action: "attachments",
-      },
-      signal,
-    );
-    if (signal.aborted || this.version !== version) return;
-    for (const side of ["head", "base"] as const) {
-      const id = this.published[side];
-      if (id !== undefined && !sameIndex(ids[side], id)) {
-        this.invalidate();
-        break;
+    if (!input || !signal || signal.aborted || this.checking === signal) return;
+    this.checking = signal;
+    try {
+      for (let delay = 250; ; delay = Math.min(1500, delay * 2)) {
+        const ids = await request<Record<Side, string | null>>(
+          "navigation",
+          {
+            ...subject(input),
+            path: input.path,
+            side: "head",
+            action: "attachments",
+          },
+          signal,
+        );
+        if (signal.aborted || this.version !== version) return;
+        const held = (["head", "base"] as const).filter(
+          (side) => this.published[side] !== undefined,
+        );
+        if (held.some((side) => !sameIndex(this.published[side], ids[side]))) {
+          this.invalidate();
+          return;
+        }
+        if (!held.some((side) => this.unsettled(side, ids[side]))) return;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (document.hidden) return;
       }
+    } finally {
+      if (this.checking === signal) this.checking = undefined;
     }
+  }
+
+  /** The page holds links of a finished index, and `id` can become another. */
+  private unsettled(side: Side, id: string | null) {
+    return provisional(id) && !provisional(this.published[side]);
+  }
+
+  /** Any other answer can be the first to show that the index was dropped. */
+  answered(side: Side, id: string | null) {
+    if (this.unsettled(side, id)) this.check().catch(() => {});
   }
 
   invalidate() {
@@ -199,9 +226,9 @@ export class FileLinks {
       const previous = this.published[side];
       const same =
         previous !== undefined && sameIndex(previous, batch.attachment);
-      // While an index is built again, keep the id to compare it with.
-      if (!same || !batch.pending) this.published[side] = batch.attachment;
-      if (refreshed === side || (previous !== undefined && !same))
+      const id = same ? settled(previous, batch.attachment) : batch.attachment;
+      this.published[side] = id;
+      if (refreshed === side || (previous !== undefined && previous !== id))
         this.attachmentChanged?.(side, batch.attachment);
     }
     for (const resume of this.waiting) resume();
@@ -261,6 +288,7 @@ export class FileLinks {
     signal: AbortSignal,
     fail: (error: unknown) => void,
   ) {
+    this.input = input;
     this.active?.abort();
     let controller: AbortController;
     const start = (refresh = false) => {
