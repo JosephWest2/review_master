@@ -118,14 +118,24 @@ fn key(text: &str) -> std::result::Result<String, String> {
 
 // Writes each key the one way, or says what is wrong with it.
 pub(super) fn tidy(setting: &str, value: &mut Value) -> Result<()> {
+    tidy_naming(setting, value, |_, text| format!("\"{text}\""))
+}
+
+/// `name` says which key is wrong, by its position or its text.
+pub(super) fn tidy_naming(
+    setting: &str,
+    value: &mut Value,
+    name: impl Fn(usize, &str) -> String,
+) -> Result<()> {
     if !setting.starts_with(PREFIX) || value.is_null() {
         return Ok(());
     }
     let expected = || invalid(format!("{setting} accepts {ACCEPTED}"));
     let mut keys: Vec<String> = vec![];
-    for item in value.as_array().ok_or_else(expected)? {
+    for (i, item) in value.as_array().ok_or_else(expected)?.iter().enumerate() {
         let text = item.as_str().ok_or_else(expected)?;
-        let key = key(text).map_err(|why| invalid(format!("{setting}: \"{text}\" {why}.")))?;
+        let key =
+            key(text).map_err(|why| invalid(format!("{setting}: {} {why}.", name(i, text))))?;
         if !keys.contains(&key) {
             keys.push(key);
         }

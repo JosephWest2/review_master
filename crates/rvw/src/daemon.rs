@@ -15,7 +15,7 @@ use tokio::{
 use crate::{
     control::{self, Build},
     data,
-    log::Log,
+    log::{self, Log},
 };
 
 /// Longer than the 5 s that the daemon waits for a lock on the database, so that
@@ -49,6 +49,8 @@ pub async fn start(repair: Option<u16>) -> Result<()> {
 
     let port = build.port(&dir)?;
     let log = dir.join("daemon.log");
+    // The daemon could not say this itself.
+    data::using("write", &log, log::open(&log))?;
     let before = fs::metadata(&log).map_or(0, |file| file.len() as usize);
     let mut command = crate::daemon_command(env::current_exe()?);
     command

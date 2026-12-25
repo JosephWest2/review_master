@@ -4,7 +4,7 @@
 //! shutdown (the original scaffold sent "." followed by EOF).
 use std::{env, fs::File, io, path::Path, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use semver::Version;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -17,6 +17,11 @@ use tokio::{
 pub const HANDSHAKES: usize = 16;
 pub const QUEUE: usize = 4;
 pub const TIMEOUT: Duration = Duration::from_secs(5);
+/// Longer than the 5 s that the store waits for a lock, so that the answer can
+/// still say so.
+const REPLY: Duration = Duration::from_secs(10);
+/// Begins an answer that is the reason of a refusal.
+const REFUSED: &str = "error ";
 
 pub struct Build {
     version: Version,
@@ -101,6 +106,12 @@ pub fn port_error(port: u16) -> String {
     )
 }
 
+fn unanswered() -> anyhow::Error {
+    anyhow!(
+        "rvw serve is running but did not answer. Try again, and if that does not help, end that process"
+    )
+}
+
 // Hold the startup lock across this exchange. None requests an explicit stop.
 pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
     timeout(TIMEOUT, async {
@@ -141,11 +152,7 @@ pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
         Ok(false)
     })
     .await
-    .map_err(|_| {
-        anyhow!(
-            "rvw serve is running but did not answer. Try again, and if that does not help, end that process"
-        )
-    })?
+    .map_err(|_| unanswered())?
 }
 
 async fn line(stream: &mut UnixStream) -> io::Result<String> {
@@ -181,7 +188,7 @@ async fn handle(
         let _ = api.desktop(stream).await;
         return None;
     }
-    timeout(TIMEOUT, async {
+    timeout(REPLY, async {
         match line.as_str() {
             "stop\n" => Some(stream.into_inner()),
             "http\n" => {
@@ -217,7 +224,7 @@ async fn handle(
                     }
                     _ => api.grant(command.strip_prefix("pair ")?),
                 }
-                .ok()?;
+                .unwrap_or_else(|e| format!("{REFUSED}{e:#}").replace('\n', " "));
                 stream
                     .write_all(format!("{result}\n").as_bytes())
                     .await
@@ -280,7 +287,7 @@ pub async fn http(dir: &Path) -> Result<(u16, UnixStream)> {
 }
 
 pub async fn endpoint(dir: &Path, command: &str) -> Result<String> {
-    timeout(TIMEOUT, async {
+    timeout(REPLY, async {
         let (_, mut stream) = connect(dir).await?;
         stream.write_all(format!("{command}\n").as_bytes()).await?;
         let mut response = String::new();
@@ -288,9 +295,14 @@ pub async fn endpoint(dir: &Path, command: &str) -> Result<String> {
             .read_line(&mut response)
             .await?;
         ensure!(response.ends_with('\n'), "Incomplete control socket reply");
-        Ok(response.trim_end().to_owned())
+        let response = response.trim_end();
+        match response.strip_prefix(REFUSED) {
+            Some(reason) => bail!("{reason}"),
+            None => Ok(response.to_owned()),
+        }
     })
-    .await?
+    .await
+    .map_err(|_| unanswered())?
 }
 
 #[tokio::test(start_paused = true)]
@@ -298,9 +310,12 @@ async fn a_daemon_that_does_not_answer_is_named() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let socket = dir.path().join("daemon.sock");
     let _silent = UnixListener::bind(&socket).unwrap();
-    let error = format!("{:#}", running(&socket, None).await.unwrap_err());
-    assert!(
-        error.contains("rvw serve is running") && !error.contains("deadline"),
-        "{error}"
-    );
+    let command = endpoint(dir.path(), "sessions").await.map(|_| true);
+    for result in [running(&socket, None).await, command] {
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(
+            error.contains("rvw serve is running") && !error.contains("deadline"),
+            "{error}"
+        );
+    }
 }

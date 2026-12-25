@@ -424,7 +424,8 @@ pub(super) fn put_back(
         Some(base) => Replacement::new(dir, name, Some(text), base)?.publish(dir),
         // Follows no link, so what goes is the file that was written here.
         None if layers::read(&dir.join(name)).is_ok_and(|now| now == text) => {
-            Ok(fs::remove_file(dir.join(name))?)
+            let path = dir.join(name);
+            fs::remove_file(&path).map_err(|e| Error::file("remove", &path, &e))
         }
         None => Err(conflict(name)),
     }
@@ -432,11 +433,15 @@ pub(super) fn put_back(
 
 impl Replacement {
     fn new(dir: &Path, name: &'static str, base: Option<String>, text: String) -> Result<Self> {
-        fs::create_dir_all(dir)?;
+        fs::create_dir_all(dir).map_err(|e| Error::file("create", dir, &e))?;
         let target = layers::target(dir, name)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
-        tmp.write_all(text.as_bytes())?;
-        tmp.as_file().sync_all()?;
+        let write = || {
+            let mut tmp = tempfile::NamedTempFile::new_in(target.parent().unwrap())?;
+            tmp.write_all(text.as_bytes())?;
+            tmp.as_file().sync_all()?;
+            Ok(tmp)
+        };
+        let tmp = write().map_err(|e| Error::file("save", &target, &e))?;
         Ok(Self {
             name,
             base,
@@ -450,7 +455,8 @@ impl Replacement {
         if layers::target(dir, self.name)? != self.target {
             return Err(conflict(self.name));
         }
-        if self.base.is_some() {
+        // The new file takes the place of the old one, so it needs the same.
+        let metadata = || -> std::io::Result<()> {
             let file = fs::File::options()
                 .read(true)
                 .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -469,11 +475,22 @@ impl Replacement {
                     tmp.set_xattr(name, &value)?;
                 }
             }
+            Ok(())
+        };
+        if self.base.is_some() {
+            metadata().map_err(|e| {
+                Error::File(format!(
+                    "Cannot save {}: its owner, permissions and extended attributes could not be copied to the new version ({}). Make the file writable, or edit it by hand",
+                    self.target.display(),
+                    e.kind()
+                ))
+            })?;
         }
         if layers::source(dir, self.name)? != self.base {
             return Err(conflict(self.name));
         }
-        self.tmp.persist(self.target).map_err(|e| e.error)?;
+        let saved = self.tmp.persist(&self.target);
+        saved.map_err(|e| Error::file("save", &self.target, &e.error))?;
         Ok(())
     }
 }

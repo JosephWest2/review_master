@@ -4586,11 +4586,29 @@ fn a_broken_settings_file_beside_an_empty_store_starts_with_the_defaults() {
     h.stop();
     fs::write(h.data().join("reviews.sqlite"), "").unwrap();
     fs::create_dir_all(h.config_file().parent().unwrap()).unwrap();
-    fs::write(h.config_file(), "review.undo_ms=bad").unwrap();
+    fs::write(h.config_file(), "review.undo_ms='bad'").unwrap();
     let found = h.rvw(&["config", "get", "review.undo_ms"]);
     assert_eq!(found["settings"][0]["layer"], "default");
     let error = found["file_error"].as_str().unwrap();
-    assert!(error.contains("Invalid settings file"), "{error}");
+    let file = h.config_file();
+    let named = |text: &str, part: &str| {
+        assert!(
+            text.contains(file.to_str().unwrap()) && text.contains(part),
+            "{text}"
+        );
+    };
+    named(error, "review.undo_ms accepts");
+    // The daemon's log has it too, and a refused change says the same.
+    named(
+        &fs::read_to_string(h.data().join("daemon.log")).unwrap(),
+        "review.undo_ms accepts",
+    );
+    fs::write(&file, "review.undo_mss=1").unwrap();
+    let refused = h.refused(&["config", "set", "review.undo_ms=3"]);
+    named(
+        refused["message"].as_str().unwrap(),
+        "review.undo_mss is not",
+    );
 }
 
 #[test]
@@ -4639,6 +4657,14 @@ fn a_database_locked_while_the_daemon_runs_is_named() {
             named(&parse(&success(log.output().unwrap()))["file_error"]);
             drop(holder);
             assert_eq!(value(&h), 77);
+        });
+        scope.spawn(|| {
+            let h = Home::repo();
+            let (_holder, named) = lock(&h);
+            let mut revoke = h.command();
+            let output = revoke.args(["sessions", "revoke", "all"]).output().unwrap();
+            assert!(!output.status.success());
+            named(&json!(String::from_utf8(output.stderr).unwrap()));
         });
     });
 }

@@ -904,7 +904,7 @@ fn settings_staging_rejects_stale_or_redirected_files() {
     fs::remove_file(&link).unwrap();
     fs::remove_file(&file).unwrap();
     fs::create_dir(&file).unwrap();
-    assert!(matches!(User::read(root), Err(Error::Invalid(_))));
+    assert!(matches!(User::read(root), Err(Error::File(_))));
     fs::remove_dir(&file).unwrap();
     fs::write(&file, text).unwrap();
     let target = root.join("other");
@@ -1999,8 +1999,7 @@ async fn window_edits_and_file_rejections_share_the_registry() {
     let reason = "review.require_read accepts true, false";
     assert_eq!(
         rows["settings"][0]["rejected"],
-        json!([{"scope":"","value":1,"reason":reason},
-            {"scope":"/example","value":2,"reason":reason}])
+        json!([{"scope":"","reason":reason}, {"scope":"/example","reason":reason}])
     );
     let rows = call(
         Action::Find,
@@ -2009,7 +2008,7 @@ async fn window_edits_and_file_rejections_share_the_registry() {
     .await
     .unwrap();
     let font = &rows["settings"][0];
-    assert_eq!(font["rejected"][0]["value"], " ");
+    assert!(font["rejected"][0]["reason"].is_string());
     assert_eq!(font["value"], font["default"]);
     assert!(
         font["accepted"]["choices"]
@@ -2020,20 +2019,17 @@ async fn window_edits_and_file_rejections_share_the_registry() {
     let rows = call(Action::Find, json!({"keys":["options.default.blocking"]}))
         .await
         .unwrap();
-    assert_eq!(
-        rows["settings"][0]["rejected"][0]["value"],
-        "does-not-exist"
-    );
+    assert!(rows["settings"][0]["rejected"][0]["reason"].is_string());
     let rows = call(Action::Find, json!({"keys":["viewer.usage_rows"]}))
         .await
         .unwrap();
-    assert_eq!(rows["settings"][0]["rejected"][0]["value"], 99);
+    assert!(rows["settings"][0]["rejected"][0]["reason"].is_string());
     assert_eq!(rows["settings"][0]["accepted"]["maximum"], 30);
     // An invalid user-defined set has no previous row in the registry.
     std::fs::write(&file, "options.sets.trial = { bad = 42 }").unwrap();
     let rows = call(Action::Find, json!({"query":"trial"})).await.unwrap();
     let custom = &rows["settings"][0];
-    assert_eq!(custom["rejected"][0]["value"], json!({"bad":42}));
+    assert!(custom["rejected"][0]["reason"].is_string());
     assert_ne!(custom["label"], REGISTRY["options.sets.seen"].label);
     assert!(rows["file_error"].is_string());
     std::fs::write(&file, "assistant.api_key = 'hidden-value'").unwrap();
@@ -2070,21 +2066,11 @@ async fn every_rejected_file_value_names_its_setting_and_reason() {
     "#,
     )
     .unwrap();
-    for (key, scope, value, reason) in [
-        (
-            "options.default.blocking",
-            "",
-            json!("missing"),
-            "available option set",
-        ),
-        (
-            GUIDELINES,
-            "",
-            json!({"markdown":"absent.md"}),
-            "Cannot read absent.md",
-        ),
-        ("review.undo_ms", "", json!(15), "set twice"),
-        ("viewer.usage_rows", "/example", json!(12), "one repository"),
+    for (key, scope, reason) in [
+        ("options.default.blocking", "", "available option set"),
+        (GUIDELINES, "", "absent.md: it does not exist"),
+        ("review.undo_ms", "", "set twice"),
+        ("viewer.usage_rows", "/example", "one repository"),
     ] {
         let rows = m
             .execute(
@@ -2098,13 +2084,171 @@ async fn every_rejected_file_value_names_its_setting_and_reason() {
         let rejected = &rows["settings"][0]["rejected"];
         assert_eq!(rejected.as_array().unwrap().len(), 1, "{key}");
         assert_eq!(rejected[0]["scope"], scope);
-        assert_eq!(rejected[0]["value"], value);
         assert!(rejected[0]["reason"].as_str().unwrap().contains(reason));
     }
     // By itself, and with a good path.
     std::fs::write(dir.path().join("config.toml"), "repo.\"/one\" = false").unwrap();
     let rows = m.execute(Action::Find, "browser:1".into(), None, json!({}));
     assert!(rows.await.unwrap()["file_error"].is_string());
+}
+
+// A text never holds a value from the file, because it can be a misplaced key.
+#[tokio::test]
+async fn a_refused_settings_file_names_itself_and_each_problem() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let ask = |action, input| m.execute(action, "cli".into(), None, input);
+    std::fs::write(&file, "review.undo_ms = 77").unwrap();
+    for (text, problems) in [
+        ("review.undo_mss = 'hidden'", vec!["review.undo_mss is not"]),
+        (
+            "aa = 'hidden'\n[repo.\"/one\"]\nviewer.zz = 'hidden'\nreview.undo_ms = 'hidden'",
+            vec![
+                "aa is not a setting",
+                "[repo.\"/one\"] viewer.zz is not a setting",
+                "[repo.\"/one\"] review.undo_ms",
+            ],
+        ),
+        ("\"a\\nb\" = 1", vec!["a\\nb is not a setting"]),
+        (
+            "review.undo_ms = 'hidden'",
+            vec!["review.undo_ms accepts 0"],
+        ),
+        (
+            "a.b = 1\na.c = 2\na.d = 3\na.e = 4\na.f = 5\na.g = 6\na.h = 7",
+            vec!["a.f is", "and 2 more"],
+        ),
+        (
+            "\nreview.undo_ms = hidden",
+            vec!["line 2 is not valid TOML"],
+        ),
+        (
+            "review.undo_ms = 1\n\nreview.undo_ms = 2",
+            vec!["line 3 sets a key"],
+        ),
+        (
+            "review.undo_ms = 1\n'review.undo_ms' = 2",
+            vec!["review.undo_ms is set twice"],
+        ),
+        (
+            "assistant.api_key = 'hidden'",
+            vec!["assistant.api_key is not allowed"],
+        ),
+        (
+            "shortcuts.settings = ['g', 'hidden-x']",
+            vec!["shortcuts.settings: key 2 is not a key"],
+        ),
+        (
+            "options.default.blocking = 'hidden'",
+            vec!["options.default.blocking needs"],
+        ),
+        (
+            "guidance.instructions = { markdown = 'no.md' }",
+            vec![
+                "guidance.instructions: Cannot read",
+                "no.md: it does not exist",
+            ],
+        ),
+        ("repo = 'hidden'", vec!["repo needs a table"]),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let read = ask(
+            Action::Find,
+            json!({"keys":["review.undo_ms", "shortcuts.settings"]}),
+        );
+        let read = read.await.unwrap();
+        assert!(!read.to_string().contains("hidden"), "{read}");
+        let shown = read["file_error"].as_str().unwrap();
+        let change = json!({"changes":[{"key":"review.claim_ms","value":99}]});
+        let refused = ask(Action::Change, change).await.unwrap_err().to_string();
+        assert_eq!(shown, refused);
+        for part in [file.to_str().unwrap(), "Correct the file"]
+            .iter()
+            .chain(&problems)
+        {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    }
+}
+
+// The window reads the settings again when it hears of a change.
+#[tokio::test]
+async fn correcting_one_of_two_unknown_settings_is_announced() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let mut seen = 0;
+    for text in ["aa = 1\nbb = 2", "bb = 2"] {
+        std::fs::write(&file, text).unwrap();
+        assert!(m.reload().await.is_err());
+        let events = m.store.settings_events(seen, Duration::ZERO).await.unwrap();
+        seen = events.last().expect(text)["id"].as_i64().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_settings_file_that_cannot_be_read_or_saved_is_named() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("settings");
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("config.toml");
+    let vault = Arc::new(MemoryVault::default());
+    let objects = Arc::new(rvw_git::DirectoryStore::new(root.path().join("objects")).unwrap());
+    let database = root.path().join("reviews.sqlite");
+    let code = Arc::new(Code::new(objects));
+    let m = Manager::open_with(
+        dir.clone(),
+        database,
+        code,
+        Default::default(),
+        vault,
+        Arc::new(Vec::new),
+    );
+    let m = m.await.unwrap();
+    let set = async || {
+        let input = json!({"changes":[{"key":"review.claim_ms","value":99}]});
+        let result = m.execute(Action::Change, "cli".into(), None, input).await;
+        result.unwrap_err().to_string()
+    };
+    let named = |text: &str, path: &Path, reason: &str| {
+        assert!(
+            text.contains(path.to_str().unwrap()) && text.contains(reason),
+            "{text}"
+        );
+    };
+    fs::write(&file, b"review.undo_ms = 7 # \xff").unwrap();
+    named(&set().await, &file, "not UTF-8");
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    named(&set().await, &file, "is a directory");
+    fs::remove_dir(&file).unwrap();
+    let mode =
+        |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    fs::write(&file, "review.undo_ms = 7").unwrap();
+    mode(&file, 0);
+    // Root can read it all the same.
+    if fs::read(&file).is_err() {
+        named(&set().await, &file, "Cannot read");
+        mode(&file, 0o600);
+        mode(&dir, 0o500);
+        named(&set().await, &file, "Cannot save");
+        mode(&dir, 0o700);
+        // Some file systems, such as older tmpfs, have no user attributes.
+        if cfg!(target_os = "linux") && xattr::set(&file, "user.example", b"1").is_ok() {
+            mode(&file, 0o400);
+            named(
+                &set().await,
+                &file,
+                "extended attributes could not be copied",
+            );
+        }
+    }
+    fs::remove_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(root.path().join("gone"), &dir).unwrap();
+    named(&set().await, &dir, "broken link");
 }
 
 #[tokio::test]

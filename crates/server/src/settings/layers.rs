@@ -14,18 +14,33 @@ pub(super) type Rejected = BTreeMap<String, Vec<Value>>;
 pub struct User(pub BTreeMap<String, Values>);
 
 pub(super) fn read(path: &Path) -> Result<String> {
+    load(path).map_err(|e| unreadable(path, e))
+}
+
+fn unreadable(path: &Path, error: Error) -> Error {
+    match error {
+        Error::Io(e) => Error::file("read", path, &e),
+        error => error,
+    }
+}
+
+fn load(path: &Path) -> Result<String> {
     let mut content = String::new();
     let file = fs::File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(invalid("Expected a regular settings file"));
+    let meta = file.metadata()?;
+    if meta.is_dir() {
+        return Err(std::io::Error::from(std::io::ErrorKind::IsADirectory).into());
     }
-    file.take((2 << 20) + 1).read_to_string(&mut content)?;
-    if content.len() > 2 << 20 {
-        return Err(invalid("Settings file exceeds 2 MiB"));
+    if !meta.is_file() {
+        return Err(invalid(format!("{} is not a regular file", path.display())));
     }
+    if meta.len() > 2 << 20 {
+        return Err(invalid(format!("{} exceeds 2 MiB", path.display())));
+    }
+    file.take(2 << 20).read_to_string(&mut content)?;
     Ok(content)
 }
 
@@ -44,7 +59,57 @@ pub(super) fn stylesheet(dir: &Path) -> Result<Value> {
 }
 
 fn table(text: &str) -> Result<Values> {
-    toml::from_str(text).map_err(|_| invalid("Invalid settings TOML"))
+    toml::from_str(text).map_err(|e: toml::de::Error| {
+        // Its message can quote the text.
+        let at = e.span().map_or(0, |span| span.start);
+        let line = text.as_bytes()[..at]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count()
+            + 1;
+        invalid(if e.message().starts_with("duplicate key") {
+            format!("line {line} sets a key or table that the file already has")
+        } else {
+            format!("line {line} is not valid TOML")
+        })
+    })
+}
+
+// A name from the file, on one line and of a bounded length.
+fn shown(name: &str) -> String {
+    name.chars()
+        .take(128)
+        .collect::<String>()
+        .escape_debug()
+        .to_string()
+}
+
+// Both problems, one on each line.
+fn both(first: Result<()>, second: Result<()>) -> Result<()> {
+    match (first, second) {
+        (Err(Error::Invalid(a)), Err(Error::Invalid(b))) => Err(invalid(format!("{a}\n{b}"))),
+        (first, second) => first.and(second),
+    }
+}
+
+/// What is wrong with config.toml and what to do, for the person.
+pub(super) fn refused(dir: &Path, error: Error) -> Error {
+    let Error::Invalid(problems) = error else {
+        return error;
+    };
+    let mut lines: Vec<_> = problems.lines().map(|l| l.trim_end_matches('.')).collect();
+    let more = lines.len().saturating_sub(5);
+    lines.truncate(5);
+    let more = if more == 0 {
+        String::new()
+    } else {
+        format!("; and {more} more")
+    };
+    invalid(format!(
+        "Cannot use {}: {}{more}. Correct the file. Until then the last valid settings, or the defaults, stay in effect.",
+        dir.join(CONFIG_FILE).display(),
+        lines.join("; ")
+    ))
 }
 
 // The value a file entry stands for, with its Markdown file read.
@@ -58,12 +123,11 @@ fn accept(d: &Declaration, dir: &Path, mut v: Value) -> Result<Value> {
             ));
         }
         // The read refuses a link.
-        let text =
-            read(&dir.join(file)).map_err(|e| invalid(format!("Cannot read {file}: {e}")))?;
+        let text = read(&dir.join(file)).map_err(|e| invalid(e.to_string()))?;
         v = json!(text);
     }
     rvw_core::normalize_saved_option_set(&d.key, &mut v);
-    shortcuts::tidy(&d.key, &mut v)?;
+    shortcuts::tidy_naming(&d.key, &mut v, |i, _| format!("key {}", i + 1))?;
     d.check(&v)?;
     Ok(v)
 }
@@ -77,6 +141,11 @@ fn flatten(
     rejected: &mut Rejected,
     retired: &mut BTreeSet<String>,
 ) -> Result<()> {
+    let place = if scope.is_empty() {
+        String::new()
+    } else {
+        format!("[repo.\"{}\"] ", shown(scope))
+    };
     let mut visit = |name: String, v: Value| {
         let key = if prefix.is_empty() {
             name
@@ -89,7 +158,9 @@ fn flatten(
         }
         if let Ok(d) = declaration(&key) {
             if d.secret {
-                return Err(invalid(format!("{key} is not allowed in this file")));
+                return Err(invalid(format!(
+                    "{place}{key} is not allowed in this file. Remove it and set it in Settings"
+                )));
             }
             let checked = if key == STYLESHEET {
                 Err(invalid("Put the CSS in style.css beside config.toml"))
@@ -98,16 +169,21 @@ fn flatten(
             } else if values.contains_key(&key) {
                 Err(invalid(format!("{key} is set twice")))
             } else {
-                accept(&d, dir, v.clone())
+                accept(&d, dir, v)
             };
             let v = match checked {
                 Ok(v) => v,
                 Err(error) => {
                     rejected
-                        .entry(key)
+                        .entry(key.clone())
                         .or_default()
-                        .push(json!({"scope":scope, "value":v, "reason":error.to_string()}));
-                    return Err(error);
+                        .push(json!({"scope":scope, "reason":error.to_string()}));
+                    let reason = error.to_string();
+                    return Err(invalid(if reason.starts_with(&key) {
+                        format!("{place}{reason}")
+                    } else {
+                        format!("{place}{key}: {reason}")
+                    }));
                 }
             };
             values.insert(key, v);
@@ -127,15 +203,16 @@ fn flatten(
                 retired,
             )?;
         } else {
-            return Err(invalid(
-                "Unknown setting. Look for it with find_settings (rvw config search).",
-            ));
+            return Err(invalid(format!(
+                "{place}{} is not a setting. Look for it with rvw config search",
+                shown(&key)
+            )));
         }
         Ok(())
     };
     let mut result = Ok(());
     for (name, v) in raw {
-        result = result.and(visit(name, v));
+        result = both(result, visit(name, v));
     }
     result
 }
@@ -189,7 +266,12 @@ impl User {
         if let Some(repos) = repos {
             let mut tables = |v| {
                 serde_json::from_value(v).unwrap_or_else(|_| {
-                    result = Err(invalid("Expected repository tables"));
+                    let mut first = Ok(());
+                    std::mem::swap(&mut first, &mut result);
+                    result = both(
+                        first,
+                        Err(invalid("repo needs a table for each repository path")),
+                    );
                     Values::new()
                 })
             };
@@ -199,11 +281,13 @@ impl User {
                 .collect();
             for (scope, values) in repos {
                 if !Path::new(&scope).is_absolute() {
-                    result = result.and(Err(invalid(
-                        "Use the absolute main worktree or bare repository path",
-                    )));
+                    let problem = format!(
+                        "[repo.\"{}\"] needs the absolute path of the main worktree or bare repository",
+                        shown(&scope)
+                    );
+                    result = both(result, Err(invalid(problem)));
                 }
-                result = result.and(flatten(
+                let next = flatten(
                     "",
                     values,
                     user.0.entry(scope.clone()).or_default(),
@@ -211,7 +295,8 @@ impl User {
                     &scope,
                     rejected,
                     &mut retired,
-                ));
+                );
+                result = both(result, next);
             }
         }
         user.0.retain(|_, values| !values.is_empty());
@@ -259,9 +344,10 @@ pub(super) fn target(dir: &Path, name: &str) -> Result<PathBuf> {
 }
 
 pub(super) fn source(dir: &Path, name: &str) -> Result<Option<String>> {
-    match read(&target(dir, name)?) {
+    let path = target(dir, name)?;
+    match load(&path) {
         Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        other => other.map(Some),
+        other => other.map(Some).map_err(|e| unreadable(&path, e)),
     }
 }
 
@@ -788,7 +874,7 @@ impl<'a> View<'a> {
                     rejected
                         .entry(key.into())
                         .or_default()
-                        .push(json!({"scope":self.scope,"value":name,"reason":reason}));
+                        .push(json!({"scope":self.scope,"reason":reason}));
                 }
                 Err(invalid(reason))
             }

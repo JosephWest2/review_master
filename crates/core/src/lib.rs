@@ -25,6 +25,7 @@ pub use wait::*;
 use std::{
     cell::Cell,
     collections::BTreeMap,
+    io,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
@@ -73,6 +74,9 @@ pub enum Error {
     #[error("Another program is holding a lock on {}. Try again when it has finished, or close it",
         .0.display())]
     Locked(PathBuf),
+    /// See [`Error::file`].
+    #[error("{0}")]
+    File(String),
     #[error("Store worker stopped")]
     Stopped,
     #[error(transparent)]
@@ -205,17 +209,65 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 const SCHEMA: i64 = 7;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Name the file when another process holds its lock. A snapshot that another
-/// process has made old is also "busy", but then nothing is held any more.
-fn name_lock(path: &Path) -> impl FnOnce(Error) -> Error {
-    move |error| match error {
-        Error::Sql(rusqlite::Error::SqliteFailure(e, _))
-            if e.code == ffi::ErrorCode::DatabaseBusy
-                && e.extended_code != ffi::SQLITE_BUSY_SNAPSHOT =>
-        {
-            Error::Locked(path.to_owned())
+impl Error {
+    /// Why a file could not be used and what to do about it. Every text about a
+    /// file comes from here, and none holds anything from inside the file.
+    pub fn file(action: &str, path: &Path, error: &io::Error) -> Self {
+        use io::ErrorKind::*;
+        let link = error.raw_os_error() == Some(libc::ELOOP);
+        let reason = match error.kind() {
+            _ if matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) => {
+                return Self::Descriptors;
+            }
+            _ if link => "it is a link. Put the file itself there",
+            NotFound => "it does not exist. Create it, or correct what names it",
+            PermissionDenied => {
+                "permission denied. Check the permissions of the file and its directory"
+            }
+            ReadOnlyFilesystem => "its file system is read-only. Make that writable",
+            StorageFull | QuotaExceeded => "the disk is full. Free some space and try again",
+            InvalidData => "it is not UTF-8 text. Save it as UTF-8",
+            IsADirectory => "it is a directory. Move that away",
+            AlreadyExists | NotADirectory => {
+                "a file or a broken link is in the way. Move it away or repair it"
+            }
+            _ => {
+                return Self::File(format!(
+                    "Cannot {action} {}: {error}. Check the file and its directory",
+                    path.display()
+                ));
+            }
+        };
+        Self::File(format!("Cannot {action} {}: {reason}", path.display()))
+    }
+}
+
+/// Name the database and what is wrong with it. A snapshot that another process
+/// has made old is also "busy", but then nothing holds a lock any more.
+fn name_database(path: &Path) -> impl FnOnce(Error) -> Error {
+    use ffi::ErrorCode::*;
+    move |error| {
+        let Error::Sql(rusqlite::Error::SqliteFailure(e, _)) = &error else {
+            return error;
+        };
+        let damaged = "it is damaged or not a database. Restore a backup, or move it away to start without your reviews";
+        match e.code {
+            DatabaseBusy if e.extended_code != ffi::SQLITE_BUSY_SNAPSHOT => {
+                Error::Locked(path.to_owned())
+            }
+            DiskFull => Error::file("write", path, &io::ErrorKind::StorageFull.into()),
+            // SQLite does not say why. If the file opens, it is the directory.
+            CannotOpen | ReadOnly | PermissionDenied => {
+                let opened = std::fs::File::options().read(true).write(true).open(path);
+                let error = opened.err().filter(|e| e.kind() != io::ErrorKind::NotFound);
+                let error = error.unwrap_or(io::ErrorKind::PermissionDenied.into());
+                Error::file("open", path, &error)
+            }
+            NotADatabase | DatabaseCorrupt => {
+                Error::File(format!("Cannot use {}: {damaged}", path.display()))
+            }
+            _ => error,
         }
-        error => error,
     }
 }
 
@@ -553,7 +605,7 @@ impl Store {
                     };
                     Ok((db, restored))
                 };
-                let (mut db, restored) = match init().map_err(name_lock(&file)) {
+                let (mut db, restored) = match init().map_err(name_database(&file)) {
                     Ok(pair) => pair,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -587,7 +639,7 @@ impl Store {
             .map_err(|_| Error::Stopped)?;
         recv.await
             .map_err(|_| Error::Stopped)?
-            .map_err(name_lock(&self.path))
+            .map_err(name_database(&self.path))
     }
 
     async fn run<T: Send + 'static>(
@@ -749,7 +801,7 @@ impl Store {
             }
             result => result,
         }
-        .map_err(|e| name_lock(path)(e.into()))?;
+        .map_err(|e| name_database(path)(e.into()))?;
         let mut saved = saved.unwrap_or_default();
         normalize_saved_option_set(key, &mut saved);
         Ok(saved)
@@ -980,6 +1032,12 @@ impl Db {
     }
 
     fn transaction<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        // The timers write their errors to the log.
+        let path = Path::new(self.sql.path().unwrap_or_default());
+        self.try_transaction(f).map_err(name_database(path))
+    }
+
+    fn try_transaction<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
         let tx = self.sql.unchecked_transaction()?;
         self.changed.set(false);
         let result = f(self)?;
@@ -1240,6 +1298,61 @@ mod tests {
         retry
             .execute("INSERT INTO scopes VALUES('two')", [])
             .unwrap();
+    }
+
+    #[test]
+    fn a_failure_of_a_file_names_it_and_a_remedy() {
+        use io::ErrorKind::*;
+        let path = Path::new("/one/config.toml");
+        let text = |error: io::Error| Error::file("save", path, &error).to_string();
+        for (kind, part) in [
+            (NotFound, "Create it"),
+            (PermissionDenied, "Check the permissions"),
+            (ReadOnlyFilesystem, "read-only"),
+            (StorageFull, "Free some space"),
+            (QuotaExceeded, "Free some space"),
+            (InvalidData, "Save it as UTF-8"),
+            (IsADirectory, "is a directory"),
+            (AlreadyExists, "in the way"),
+            (NotADirectory, "in the way"),
+            (Other, "Check the file"),
+        ] {
+            let text = text(kind.into());
+            assert!(
+                text.starts_with("Cannot save /one/config.toml: ") && text.contains(part),
+                "{text}"
+            );
+        }
+        assert!(text(io::Error::from_raw_os_error(libc::ELOOP)).contains("is a link"));
+        let error = Error::file("save", path, &io::Error::from_raw_os_error(libc::EMFILE));
+        assert!(matches!(error, Error::Descriptors));
+    }
+
+    #[tokio::test]
+    async fn a_database_that_cannot_be_used_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reviews.sqlite");
+        let open = || Store::open(&path, vec![], Settings::default());
+        let named = |error: Error, part: &str| {
+            let text = error.to_string();
+            assert!(
+                text.contains(path.to_str().unwrap()) && text.contains(part),
+                "{text}"
+            );
+        };
+        std::fs::write(&path, [b'x'; 8192]).unwrap();
+        named(open().await.err().unwrap(), "not a database");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        named(open().await.err().unwrap(), "is a directory");
+        std::fs::remove_dir(&path).unwrap();
+        let store = open().await.unwrap();
+        // SQLite reports this limit as it does a full disk.
+        let limit = |db: &mut Db| Ok(db.sql.pragma_update(None, "max_page_count", 1)?);
+        store.dispatch(limit).await.unwrap();
+        let error = store.register_scope("x".repeat(100_000)).await;
+        named(error.unwrap_err(), "Free some space");
+        store.shutdown().await;
     }
 
     #[test]
