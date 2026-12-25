@@ -78,14 +78,31 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
   await uses();
   await rows.nth(2).focus();
   await page.mouse.move(0, 0);
-  await rows.first().evaluate((row) => {
-    row.closest(".results").scrollTop = 400;
+  // No further than that. The list draws only the rows near its view, and a row
+  // that it takes away loses the focus.
+  await rows.nth(2).evaluate((row) => {
+    const { bottom, height } = row.getBoundingClientRect();
+    const list = row.closest(".results");
+    list.scrollTop += bottom - list.getBoundingClientRect().top + 2 * height;
   });
-  await page.waitForFunction(() => {
-    const row = document.activeElement;
-    const list = row?.closest(".results")?.getBoundingClientRect();
-    return list && row.getBoundingClientRect().bottom < list.top;
-  });
+  try {
+    await page.waitForFunction(() => {
+      const row = document.activeElement;
+      const list = document.querySelector(".usagePanel .results");
+      const { top, height } = list.getBoundingClientRect();
+      window.seen = {
+        focus: row.dataset.index ?? row.tagName,
+        below: row.getBoundingClientRect().bottom - top,
+        scrolled: list.scrollTop,
+        height,
+        drawn: Array.from(list.querySelectorAll("[data-index]"), (el) => el.dataset.index).join(),
+      };
+      return window.seen.focus === "2" && window.seen.below < 0;
+    });
+  } catch (error) {
+    error.message += ` The list was ${JSON.stringify(await page.evaluate(() => window.seen))}`;
+    throw error;
+  }
   await press("v");
   await peeks("line 1");
 
