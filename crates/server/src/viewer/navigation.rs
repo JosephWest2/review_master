@@ -1645,6 +1645,16 @@ mod tests {
             assert!(Arc::ptr_eq(&jobs[0].0, &commit));
             assert_eq!(jobs[1].0.revision.payload, versions[2]);
             assert_eq!(jobs.len(), if third.is_some() { 2 } else { 3 });
+            // It has none of these files, and a finished version needs none.
+            assert!(commit.parsed.lock().unwrap().is_empty());
+            let newest = jobs[1].0.clone();
+            assert!(newest.without_index().follows);
+            drop(jobs);
+            background.jobs.lock().unwrap().pop_front();
+            work(&background.jobs, &mut at.cache, &Instant::now);
+            assert!(!newest.unbuilt());
+            at.job.hand_on(&background.jobs);
+            assert!(newest.parsed.lock().unwrap().is_empty());
         }
     }
 
