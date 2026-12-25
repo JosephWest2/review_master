@@ -952,6 +952,14 @@ export async function feedbackList(page, root, { agent }) {
       .waitFor();
     await button("Resolve").click();
     await page.locator(".threadState strong").filter({ hasText: "resolved" }).waitFor();
+    // The list says where each comment is that the footer counts as held.
+    await field.fill("Is that per client?");
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+    await press("t");
+    await rows.nth(2).getByText("Answered · 1 held", { exact: true }).waitFor();
+    assert.equal(await rows.first().locator("strong").textContent(), "Held");
+    await button("Publish held comments (2)").waitFor();
     await press("Escape");
     for (const layout of ["Split", "New only", "Unified"]) {
       await button(layout).click();
