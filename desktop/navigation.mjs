@@ -4,7 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { examples, formattedExamples } from "./documentation.mjs";
 import { change, motion } from "./installation.mjs";
-import { routesApply } from "./responses.mjs";
+import { comparison, routesApply } from "./responses.mjs";
 
 export function codeFixture(root, env, rvw) {
   const repo = join(root, "follow");
@@ -1256,7 +1256,8 @@ export async function followExploration(page, { repo, review }) {
     const search = page.getByPlaceholder("Search…");
     await search.fill(ref);
     await search.press("Enter");
-    await picker.filter({ hasText: ref }).waitFor();
+    const landed = name === "At" ? picker : comparison(page);
+    await landed.filter({ hasText: ref }).waitFor();
   };
   const peek = async (side, n) => {
     await point(page, "math.compute", "compute", side);
@@ -1284,7 +1285,7 @@ export async function followExploration(page, { repo, review }) {
   );
   assert.match(id, /^[a-f0-9]{64}$/);
   await page.goto(`${new URL(page.url()).origin}/#explore=${id}`);
-  await page.getByRole("button", { name: "Compare with" }).filter({ hasText: "None" }).waitFor();
+  await comparison(page).filter({ hasText: "None" }).waitFor();
   await peek("head", 2);
   await at("Compare with", "earlier");
   await page.locator(".code .base").first().waitFor();
@@ -1300,7 +1301,7 @@ export async function followExploration(page, { repo, review }) {
   await press("z");
   await page.getByRole("button", { name: "Whole file", pressed: true }).waitFor();
   await press("d");
-  await page.getByRole("button", { name: "Compare with" }).filter({ hasText: "None" }).waitFor();
+  await comparison(page).filter({ hasText: "None" }).waitFor();
   await point(page, "math.compute", "compute");
   const previous = page.url();
   // A live change outside this file replaces its answers, too.

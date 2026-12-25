@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { routesApply } from "./responses.mjs";
+import { comparison, routesApply } from "./responses.mjs";
 
 // What a reader opened, and where they are, while an agent goes on in the
 // working tree.
@@ -109,10 +109,20 @@ async function liveTree(page, { dir, put, some, config }) {
   await asked;
   const works = page.getByRole("button", { name: "Reloading…", exact: true });
   await works.click({ force: true });
+  // A layout does not wait for it.
+  for (const state of ["detached", "attached"]) {
+    await page.keyboard.press("s");
+    await page.locator(".code.split").waitFor({ state });
+  }
+  // `d` waits for it, and goes with it.
+  const against = (name) => comparison(page).filter({ hasText: name });
+  await page.keyboard.press("d");
+  await against("HEAD").waitFor({ state: "detached" });
   await row("keep5").locator("[data-side=head] .source").click(name);
   await page.keyboard.press("c");
   await page.keyboard.type("Is this");
   await button.waitFor();
+  await against("HEAD").waitFor();
   assert.equal(held.length, 1, "a second click asked again");
   const answer = page.waitForResponse("**/owner/explore");
   await held[0].continue();
@@ -124,9 +134,40 @@ async function liveTree(page, { dir, put, some, config }) {
   await page.keyboard.type(" still used?");
   const field = page.locator(".blurb textarea");
   assert.equal(await field.inputValue(), "Is this still used?");
+  await page.keyboard.press("Escape");
+  const titled = (text) => page.locator(".blurbTitle").filter({ hasText: text }).waitFor();
+  const write = async (line) => {
+    await row(line).locator("[data-side=head] .source").click(name);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("c");
+  };
+  const keysWork = async () => {
+    for (const name of ["None", "HEAD"]) {
+      await page.keyboard.press("d");
+      await against(name).waitFor();
+    }
+  };
+  await keysWork();
+  await reload("const keep12 = pick(12);14const keep12");
+  // The draft that stopped the Reload is still on its code after another one.
+  await code.locator(".marker.draft").waitFor();
+  await write("keep5");
+  await titled("runs.js · head line 7");
+  assert.equal(await field.inputValue(), "Is this still used?");
+  await page.keyboard.press("Escape");
+  // The change is gone again when Reload looks.
+  put("runs.js", [...kept, "pick(61);"]);
+  await button.waitFor({ timeout: 12000 });
+  put("runs.js", kept);
+  await button.click();
+  await button.waitFor({ state: "detached" });
+  await works.waitFor({ state: "detached" });
+  await keysWork();
   // Reload closes the box. The draft is on the same code further down. A box
   // opened before the answer stays as it is.
   put("runs.js", [...some("more", 1, 2), ...kept]);
+  await button.waitFor({ timeout: 12000 });
+  await write("keep5");
   const answers = Promise.withResolvers();
   await page.route("**/owner/place_drafts", async (route) => {
     await answers.promise;
@@ -134,12 +175,6 @@ async function liveTree(page, { dir, put, some, config }) {
     await route.continue().catch(() => {});
   });
   await reload("const keep12 = pick(12);16const keep12");
-  const titled = (text) => page.locator(".blurbTitle").filter({ hasText: text }).waitFor();
-  const write = async (line) => {
-    await row(line).locator("[data-side=head] .source").click(name);
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("c");
-  };
   await write("keep5");
   await titled("runs.js · head line 9");
   assert.equal(await field.inputValue(), "");
@@ -204,6 +239,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   ];
   put("runs.js", before);
   put("emptied.js", some("empty", 1, 2));
+  put("pairs.js", [...some("was", 1, 4), ...some("now", 9, 9)]);
   put("long.js", [...some("keep", 1, 380), ...some("old", 1, 10), ...some("keep", 381, 600)]);
   put("tail.js", [...some("keep", 1, 200), ...some("cut", 1, 20)]);
   put("only.js", [...some("cut", 1, 2), "keep();", ...some("cut", 3, 3)]);
@@ -214,6 +250,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   git("-C", dir, "commit", "-qm", "Before");
   put("runs.js", ["pick(0);", pick, ...some("keep", 1, 60)]);
   put("emptied.js", []);
+  put("pairs.js", [...some("now", 1, 3), ...some("now", 9, 9)]);
   put("long.js", some("keep", 1, 600));
   put("tail.js", some("keep", 1, 200));
   put("only.js", ["keep();"]);
@@ -584,9 +621,14 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   // The places of all marks take one request, which is made again a few times.
   let located = 0;
   let failing = 1;
+  let unanswered = false;
   await page.route("**/owner/file_rows", (route) => {
     if (!route.request().postDataJSON().locate) return route.continue();
     located++;
+    if (unanswered) {
+      unanswered = false;
+      return;
+    }
     return failing-- > 0 ? route.abort() : route.continue();
   });
   const reopen = async () => {
@@ -612,9 +654,25 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   await code.locator('.removed.before[data-comments="1 note"]').waitFor();
   await holds.waitFor();
   assert.equal(located, 7);
+  const clear = async () => {
+    agent("annotate", { ...notes, notes: undefined, clear: true });
+    await code.locator('[data-comments="1 note"]').waitFor({ state: "detached" });
+  };
+  await clear();
+  // One that is not answered does not hold up a later mark.
+  unanswered = true;
+  const sent = page.waitForRequest(
+    (request) => request.url().endsWith("/owner/file_rows") && request.postDataJSON().locate,
+  );
+  await reopen();
+  await sent;
+  agent("annotate", notes);
+  await code.locator('.removed.before[data-comments="1 note"]').waitFor();
+  assert.equal(await holds.count(), 0);
+  await clear();
   await page.unroute("**/owner/file_rows");
-  agent("annotate", { ...notes, notes: undefined, clear: true });
-  await code.locator('[data-comments="1 note"]').waitFor({ state: "detached" });
+  await reopen();
+  await holds.waitFor();
 
   // The keyboard reaches the same action, and stays on the mark.
   await press("Home");
@@ -691,6 +749,95 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   await page.locator('.file[data-path="runs.js"]').click();
   await shown("keep1");
   assert.equal(await code.locator(".base").count(), 0);
+
+  // Find goes on from an old line in Split to those after it, and then to the
+  // first new one, which an old line without a new version has above it.
+  const pairs = page.locator('.file[data-path="pairs.js"]');
+  await pairs.click();
+  await button("Split").click();
+  await shown("was4");
+  await press("Control+f");
+  const query = page.getByLabel("Search in the file");
+  const match = (text) => page.locator(".findBar").getByText(text, { exact: true }).waitFor();
+  const back = async (text) => {
+    await page.locator('.file[data-path="runs.js"]').click();
+    await shown("keep1");
+    await page.goBack();
+    await shown("was4");
+    await match(text);
+  };
+  for (const [name, side, text] of [
+    ["now2", "head", "2 / 4"],
+    ["was3", "base", "1 / 4"],
+    ["was4", "base", "1 / 4"],
+  ]) {
+    await query.fill("");
+    await query.fill("now");
+    await match("0 / 4");
+    await row(name).locator(`.${side} .source`).click();
+    await back("0 / 4");
+    await query.press("Enter");
+    await match(text);
+  }
+  await query.fill("pick");
+  await match("0 / 8");
+  await row("was2").locator(".base .source").click();
+  await back("0 / 8");
+  await query.press("Enter");
+  await match("2 / 8");
+  // After Back and after another comparison it goes on from the match that the
+  // reader is still at.
+  await back("0 / 8");
+  await query.press("Enter");
+  await match("3 / 8");
+  for (let i = 0; i < 2; i++) await query.press("Enter");
+  await match("5 / 8");
+  await code.focus();
+  await press("d");
+  await match("0 / 4");
+  await query.press("Enter");
+  await match("2 / 4");
+  await code.focus();
+  await press("d");
+  await match("0 / 8");
+  // A reader who has gone elsewhere since goes on from there, also with Find
+  // closed meanwhile.
+  await back("0 / 8");
+  await row("was2").locator(".base .source").click();
+  await query.press("Enter");
+  await match("2 / 8");
+  await page.locator('.file[data-path="runs.js"]').click();
+  await shown("keep1");
+  await code.focus();
+  await press("Escape");
+  await page.goBack();
+  await shown("was4");
+  await row("was4").locator(".base .source").click();
+  await press("Control+f");
+  await match("0 / 8");
+  await query.press("Enter");
+  await match("4 / 8");
+  // Scrolling is going elsewhere too, once the match is out of view. Its row is
+  // still there, a few lines above.
+  await page.locator('.file[data-path="long.js"]').click();
+  await shown("keep1");
+  await query.fill("");
+  await query.fill("pick");
+  await match("0 / 610");
+  for (let i = 0; i < 3; i++) await query.press("Enter");
+  await match("3 / 610");
+  await page.locator('.file[data-path="runs.js"]').click();
+  await page.goBack();
+  await shown("keep3");
+  await match("0 / 610");
+  await code.evaluate((el) => {
+    el.scrollTop = 7 * parseFloat(getComputedStyle(el).lineHeight);
+  });
+  await query.press("Enter");
+  await match("8 / 610");
+  await code.focus();
+  await press("Escape");
+  await button("New only").click();
 
   // The code stays on screen in every frame while more of it loads.
   await page.locator('.file[data-path="long.js"]').click();

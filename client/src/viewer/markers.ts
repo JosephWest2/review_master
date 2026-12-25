@@ -231,25 +231,25 @@ export function markerLayer(
     layout();
   }
   // One request finds them all. One that fails is made again a few times, and
-  // then with the next update.
-  let locating = false;
+  // then with the next update. Later marks do not wait for its answer.
+  const asked = new Set<string>();
   async function locate() {
-    if (locating) return;
-    locating = true;
+    const missing = [...byLine].flatMap(([key, [{ side, line }]]) =>
+      located.has(key) || asked.has(key) ? [] : [{ key, side, line }],
+    );
+    if (!missing.length) return;
+    for (const { key } of missing) asked.add(key);
     for (let failures = 0; !signal.aborted; ) {
-      const missing = [...byLine].flatMap(([key, [{ side, line }]]) =>
-        located.has(key) ? [] : [{ key, side, line }],
-      );
-      if (!missing.length) break;
       try {
         const found = await rows.find(missing);
+        if (signal.aborted) break;
         missing.forEach(({ key }, i) => {
           located.set(key, found[i]);
           if (found[i]?.old) hidden.set(key, found[i]);
         });
-        if (signal.aborted) break;
         place();
         if (hidden.size) for (const [i, node] of lines) decorate(node, i);
+        break;
       } catch (error) {
         if (signal.aborted) break;
         if (++failures > 3) {
@@ -261,7 +261,7 @@ export function markerLayer(
         );
       }
     }
-    locating = false;
+    for (const { key } of missing) asked.delete(key);
   }
   function update(marks: Marker[]) {
     byLine = new Map();
