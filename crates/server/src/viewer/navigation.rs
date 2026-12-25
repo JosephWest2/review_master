@@ -28,8 +28,11 @@ const KEPT: usize = 2;
 /// waits asks at least every 1.5 s. Afterwards it is closed, or asks again.
 const PATIENCE: Duration = Duration::from_secs(3);
 
-/// What a page asks for. Only `Links` is repeated without a person.
-#[derive(Clone, Copy, PartialEq)]
+/// How long an index stays that no page asks for.
+const UNUSED: Duration = Duration::from_secs(60);
+
+/// What a page asks for. It waits for `Links` without a person.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Ask {
     Tree,
     Rows,
@@ -94,7 +97,9 @@ pub(super) struct Subject {
     base: Side,
     need_base: AtomicBool,
     // A person came to this comparison, and it is not being built yet.
-    called: Mutex<Option<Ask>>,
+    called: AtomicBool,
+    // By path, what a stopped build or the version before this one parsed.
+    parsed: Mutex<HashMap<String, Arc<Symbols>>>,
     known: Arc<Mutex<Known>>,
 }
 type Queue = VecDeque<(Arc<Subject>, Instant)>;
@@ -103,6 +108,15 @@ pub(super) struct Background {
     jobs: Arc<Mutex<Queue>>,
     known: Arc<Mutex<Known>>,
     wake: Mutex<Option<mpsc::SyncSender<()>>>,
+}
+
+/// What an index depends on in a payload.
+fn sides(payload: &Value) -> Value {
+    let base = payload["base"]["manifest"].as_str();
+    serde_json::json!({
+        "head": {"manifest": payload["head"]["manifest"]},
+        "base": base.map(|m| serde_json::json!({"manifest": m})),
+    })
 }
 
 impl Background {
@@ -122,6 +136,52 @@ impl Background {
         }
     }
 
+    /// The page that shows `old` found `new` in the working tree and goes on to
+    /// it. The new one takes over the files that are parsed, and the last turn:
+    /// what a person opened needs one build and is then at rest, and a tree that
+    /// changes again and again would always be in front of it. That holds for
+    /// the page in use too, until the person asks for a name there or comes back
+    /// to it.
+    pub(super) fn follow(
+        &self,
+        scope: &str,
+        reader: &Reader,
+        [old, new]: [&Value; 2],
+        directory: std::path::PathBuf,
+        viewer: Weak<Viewer>,
+    ) {
+        let [old, new] = [old, new].map(sides);
+        let same = |payload: &Value, job: &Subject| {
+            job.scope == scope
+                && job.revision.payload == *payload
+                && job.reader.budgets() == reader.budgets()
+        };
+        let mut jobs = self.jobs.lock().unwrap();
+        let left = jobs.iter().position(|(job, _)| same(&old, job));
+        let left = left.and_then(|i| jobs.remove(i)).map(|(job, _)| job);
+        drop(jobs);
+        let revision = Revision {
+            payload: new.clone(),
+            ..Default::default()
+        };
+        let known = self.known.clone();
+        let mut next = Subject::new(
+            viewer,
+            scope.into(),
+            directory,
+            reader.clone(),
+            revision,
+            known,
+        );
+        if let Some(left) = left {
+            next.take_over(&left);
+        }
+        let mut jobs = self.jobs.lock().unwrap();
+        if !jobs.iter().any(|(job, _)| same(&new, job)) {
+            jobs.push_back((next.into(), Instant::now()));
+        }
+    }
+
     pub(super) fn schedule(
         &self,
         scope: String,
@@ -132,39 +192,20 @@ impl Background {
         viewer: Weak<Viewer>,
     ) -> Result<Arc<Subject>> {
         let mut jobs = self.jobs.lock().unwrap();
-        let payload = serde_json::json!({"head":{"manifest":rev.payload["head"]["manifest"]},"base":rev.payload["base"]["manifest"].as_str().map(|m|serde_json::json!({"manifest":m}))});
-        let place = jobs.iter().position(|(job, _)| {
+        let payload = sides(&rev.payload);
+        let same = |job: &Subject| {
             job.scope == scope
                 && job.revision.payload == payload
                 && job.reader.budgets() == reader.budgets()
-        });
-        let now = Instant::now();
-        let (subject, returns) = if let Some(i) = place {
-            let (job, asked) = jobs.remove(i).unwrap();
-            (job, now - asked >= PATIENCE)
-        } else {
+        };
+        let subject = asked(&mut jobs, ask, Instant::now(), same, || {
             let revision = Revision {
-                payload,
+                payload: payload.clone(),
                 ..Default::default()
             };
-            let known = self.known.clone();
-            let job = Subject::new(viewer, scope, directory, reader.clone(), revision, known);
-            (Arc::new(job), true)
-        };
-        if ask != Ask::Tree && !subject.revision.payload["base"].is_null() {
-            subject.need_base.store(true, Ordering::Release)
-        }
-        if ask == Ask::Links {
-            // The page only waits, so it keeps its turn or takes the last one.
-            let i = place.unwrap_or(jobs.len());
-            jobs.insert(i, (subject.clone(), now));
-        } else {
-            // Repeating the question must not stop the others again.
-            if subject.unbuilt() && (returns || ask != Ask::Point) {
-                *subject.called.lock().unwrap() = Some(ask);
-            }
-            jobs.push_front((subject.clone(), now));
-        }
+            let (scope, known) = (scope.clone(), self.known.clone());
+            Subject::new(viewer, scope, directory, reader.clone(), revision, known)
+        });
         drop(jobs);
         let mut wake = self.wake.lock().unwrap();
         if wake.is_none() {
@@ -182,6 +223,38 @@ impl Background {
         }
         Ok(subject)
     }
+}
+
+/// Gives the comparison that a page asks for its place in the queue, and stops
+/// the build under way for one that a person opens or returns to.
+fn asked(
+    jobs: &mut Queue,
+    ask: Ask,
+    now: Instant,
+    same: impl Fn(&Subject) -> bool,
+    new: impl FnOnce() -> Subject,
+) -> Arc<Subject> {
+    let place = jobs.iter().position(|(job, _)| same(job));
+    let (job, comes) = match place.and_then(|i| jobs.remove(i)) {
+        Some((job, before)) => (job, now.saturating_duration_since(before) >= PATIENCE),
+        None => (Arc::new(new()), true),
+    };
+    if ask != Ask::Tree && !job.revision.payload["base"].is_null() {
+        job.need_base.store(true, Ordering::Release)
+    }
+    // Only for one that was not asked for lately, or two pages that both ask
+    // again and again would stop each other's builds.
+    if comes && ask != Ask::Links && job.unbuilt() {
+        job.called.store(true, Ordering::Relaxed);
+    }
+    let first = ask == Ask::Point || comes && ask != Ask::Links;
+    let i = if first {
+        0
+    } else {
+        place.unwrap_or(jobs.len())
+    };
+    jobs.insert(i, (job.clone(), now));
+    job
 }
 
 // The unit tests check answers. A pause of the machine while a file is read
@@ -219,15 +292,13 @@ fn next(jobs: &Queue, now: Instant) -> Option<Arc<Subject>> {
 
 /// Makes room for the index of `job`, and gives what it dropped. An index that
 /// a page still waits to read stays, or two pages could take turns in dropping
-/// each other's. Then the error says when to try again. Only a person who opens
-/// a comparison does not wait for that. One that lacks files goes last, because
-/// its repair is what tells the open pages that the files fit now.
+/// each other's. Then the error says when to try again. One that lacks files
+/// goes last, because its repair is what tells the open pages that they fit now.
 fn make_room(
     jobs: &mut Queue,
     job: &Arc<Subject>,
     now: Instant,
 ) -> std::result::Result<Queue, Duration> {
-    let opened = matches!(*job.called.lock().unwrap(), Some(Ask::Tree | Ask::Rows));
     let mut dropped = Queue::new();
     loop {
         let held = |(other, _): &&(Arc<Subject>, _)| !Arc::ptr_eq(other, job) && other.has_index();
@@ -235,7 +306,7 @@ fn make_room(
             return Ok(dropped);
         }
         let left = |(other, asked): &(Arc<Subject>, Instant)| {
-            if opened || other.unbuilt() || other.read() {
+            if other.unbuilt() || other.read() {
                 return Duration::ZERO;
             }
             PATIENCE.saturating_sub(now.saturating_duration_since(*asked))
@@ -261,8 +332,12 @@ fn make_room(
 fn work(queue: &Mutex<Queue>, cache: &mut Blobs, clock: &(dyn Fn() -> Instant + Sync)) -> Duration {
     let now = clock();
     let mut jobs = queue.lock().unwrap();
-    let used = |asked: Instant| now.saturating_duration_since(asked) < Duration::from_secs(60);
-    let (used, mut dropped): (Queue, Queue) = jobs.drain(..).partition(|(_, asked)| used(*asked));
+    // Without a finished index there is nothing to keep for a page that left.
+    let (used, mut dropped): (Queue, Queue) = jobs.drain(..).partition(|(job, asked)| {
+        let done = job.head.done.load(Ordering::Acquire);
+        let time = if done { UNUSED } else { PATIENCE };
+        now.saturating_duration_since(*asked) < time
+    });
     *jobs = used;
     let next = next(&jobs, now);
     let mut wait = None;
@@ -270,7 +345,7 @@ fn work(queue: &Mutex<Queue>, cache: &mut Blobs, clock: &(dyn Fn() -> Instant + 
         match make_room(&mut jobs, job, now) {
             Ok(old) => {
                 dropped.extend(old);
-                job.called.lock().unwrap().take();
+                job.called.store(false, Ordering::Relaxed);
             }
             Err(time) => wait = Some(time),
         }
@@ -346,13 +421,15 @@ impl Subject {
             base: Side::default(),
             need_base: false.into(),
             called: Default::default(),
+            parsed: Default::default(),
             known,
         }
     }
 
-    fn without_index(&self) -> Self {
+    /// The same comparison without an index, or another one beside it.
+    fn with_payload(&self, payload: Value) -> Self {
         let revision = Revision {
-            payload: self.revision.payload.clone(),
+            payload,
             ..Default::default()
         };
         Self {
@@ -366,6 +443,10 @@ impl Subject {
                 self.known.clone(),
             )
         }
+    }
+
+    fn without_index(&self) -> Self {
+        self.with_payload(self.revision.payload.clone())
     }
 
     fn sides(&self) -> impl Iterator<Item = &Side> {
@@ -388,9 +469,27 @@ impl Subject {
             .any(|side| !side.again.lock().unwrap().is_empty())
     }
 
-    /// Also when the build was stopped, because its files are kept for later.
+    /// Also when it only has parsed files, because they take the most memory.
     fn has_index(&self) -> bool {
-        self.head.done.load(Ordering::Acquire) || self.head.index.read().unwrap().file_count() > 0
+        self.head.done.load(Ordering::Acquire) || !self.parsed.lock().unwrap().is_empty()
+    }
+
+    fn take_over(&mut self, old: &Self) {
+        *self.need_base.get_mut() = old.need_base.load(Ordering::Acquire);
+        *self.parsed.get_mut().unwrap() = old.all_parsed();
+    }
+
+    fn all_parsed(&self) -> HashMap<String, Arc<Symbols>> {
+        let mut all = self.parsed.lock().unwrap().clone();
+        for side in [&self.base, &self.head] {
+            let index = side.index.read().unwrap();
+            all.extend(
+                index
+                    .parsed()
+                    .map(|(p, symbols)| (p.into(), symbols.clone())),
+            );
+        }
+        all
     }
 
     /// Builds the first index of one side. It stops for a comparison that a
@@ -404,21 +503,24 @@ impl Subject {
     ) {
         let base = self.head.done.load(Ordering::Acquire);
         let side = self.side(base);
-        // These files stay in the cache while the index is built again.
-        let parsed = std::mem::take(&mut *side.index.write().unwrap());
+        *side.index.write().unwrap() = Index::default();
         let stopped = AtomicBool::new(false);
         let stop = || {
-            // What a person came to last is at the front.
-            let next = next(&queue.lock().unwrap(), clock());
-            if next
-                .is_some_and(|job| !Arc::ptr_eq(&job, self) && job.called.lock().unwrap().is_some())
+            let jobs = queue.lock().unwrap();
+            // The page went on to the next version, or a person came to another
+            // comparison.
+            let left = !jobs.iter().any(|(job, _)| Arc::ptr_eq(job, self));
+            let next = next(&jobs, clock());
+            if left
+                || next.is_some_and(|job| {
+                    !Arc::ptr_eq(&job, self) && job.called.load(Ordering::Relaxed)
+                })
             {
                 stopped.store(true, Ordering::Relaxed);
             }
             stopped.load(Ordering::Relaxed)
         };
         let built = self.build(cache, &side.index, base, None, &stop);
-        drop(parsed);
         let finished = !stopped.load(Ordering::Relaxed);
         if finished {
             let id = match built {
@@ -441,6 +543,12 @@ impl Subject {
             *side.id.lock().unwrap() = id.clone();
             side.done.store(true, Ordering::Release);
             self.publish(base, id);
+            if !self.unbuilt() {
+                self.parsed.lock().unwrap().clear();
+            }
+        } else {
+            let all = self.all_parsed();
+            *self.parsed.lock().unwrap() = all;
         }
         let mut jobs = queue.lock().unwrap();
         let entry = jobs.iter_mut().find(|(job, _)| Arc::ptr_eq(job, self));
@@ -1344,21 +1452,176 @@ mod tests {
     }
 
     #[test]
+    fn a_question_gives_a_comparison_its_place() {
+        let at = Reading::new(&[LIB], Duration::ZERO);
+        let old = at.job.reader.clone();
+        let make = || {
+            let revision = Revision {
+                payload: json!({"head":{"manifest":"m"},"base":{"manifest":"b"}}),
+                ..Default::default()
+            };
+            Subject::new(
+                Weak::new(),
+                "s".into(),
+                "".into(),
+                old.clone(),
+                revision,
+                Default::default(),
+            )
+        };
+        // How long ago the middle one was asked for, if it is there at all. Then
+        // where it goes, and whether it stops the build under way.
+        let (recent, long) = (Some(Duration::from_secs(2)), Some(PATIENCE));
+        for (ask, before, place, stops) in [
+            (Ask::Links, None, 2, false),
+            (Ask::Links, recent, 1, false),
+            (Ask::Links, long, 1, false),
+            (Ask::Rows, None, 0, true),
+            (Ask::Rows, recent, 1, false),
+            (Ask::Rows, long, 0, true),
+            (Ask::Tree, None, 0, true),
+            (Ask::Tree, recent, 1, false),
+            (Ask::Point, None, 0, true),
+            (Ask::Point, recent, 0, false),
+            (Ask::Point, long, 0, true),
+        ] {
+            let now = at.now + PATIENCE;
+            let mut jobs: Queue = [(make().into(), now), (make().into(), now)].into();
+            let job = Arc::new(make());
+            if let Some(ago) = before {
+                jobs.insert(1, (job.clone(), now - ago));
+            }
+            let is = |other: &Subject| std::ptr::eq(other, &*job);
+            let found = asked(&mut jobs, ask, now, is, make);
+            let i = jobs.iter().position(|(job, _)| Arc::ptr_eq(job, &found));
+            let called = found.called.load(Ordering::Relaxed);
+            let case = format!("{ask:?} after {before:?}");
+            assert_eq!((i, called), (Some(place), stops), "{case}");
+            assert_eq!(jobs[place].1, now, "{case}");
+            let base = found.need_base.load(Ordering::Relaxed);
+            assert_eq!(base, ask != Ask::Tree, "{case}");
+        }
+    }
+
+    // A person opens a commit beside a window whose tree changes all the time.
+    #[test]
+    fn a_tree_that_changes_waits_for_what_a_person_opened() {
+        let mut at = Reading::new(&[LIB, USE], Duration::from_secs(3600));
+        let background = Background::default();
+        let reader = at.job.reader.clone();
+        let directory = at.dirs[1].path().to_owned();
+        let viewer = at.viewer.clone();
+        let live = |text: &str| {
+            fs::write(at.dirs[0].path().join("new.ts"), text).unwrap();
+            sides(&json!({"head":reader.capture("WORKTREE").unwrap(),"base":null}))
+        };
+        let ask = |payload: &Value, ask| {
+            let mut jobs = background.jobs.lock().unwrap();
+            let same = |job: &Subject| job.revision.payload == *payload;
+            let make = || panic!("{ask:?} for a version that is not there");
+            asked(&mut jobs, ask, Instant::now(), same, make)
+        };
+        let mut shown = live("export const v = 0;\n");
+        let opened = sides(&at.job.revision.payload);
+        at.job = at.job.with_payload(opened.clone()).into();
+        let first = Arc::new(at.job.with_payload(shown.clone()));
+        let entries = [(at.job.clone(), at.now), (first, at.now)];
+        background.jobs.lock().unwrap().extend(entries);
+        for version in 1..5 {
+            let next = live(&format!("export const v = {version};\n"));
+            let owner = Arc::downgrade(&viewer);
+            background.follow("test", &reader, [&shown, &next], directory.clone(), owner);
+            // The page shows it, which is no more than the refresh.
+            ask(&next, Ask::Rows);
+            ask(&next, Ask::Tree);
+            ask(&opened, Ask::Links);
+            shown = next;
+            let mut built = |payload| {
+                let before = at.job.head.done.load(Ordering::Acquire);
+                work(&background.jobs, &mut at.cache, &Instant::now);
+                (before, ask(payload, Ask::Links).unbuilt())
+            };
+            if version == 1 {
+                assert_eq!(built(&opened), (false, false));
+                // Only what changed has to be parsed from here on.
+                at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
+                assert!(ask(&shown, Ask::Links).unbuilt());
+            }
+            work(&background.jobs, &mut at.cache, &Instant::now);
+            let job = ask(&shown, Ask::Links);
+            assert!(!job.unbuilt(), "version {version}");
+            let index = job.head.index.read().unwrap();
+            assert_eq!(index.left_out(USE.0), None);
+            assert_eq!(index.left_out("new.ts"), Some("parse time limit"));
+            // The one that a person opened keeps its index, and nothing piles up.
+            let jobs = background.jobs.lock().unwrap();
+            assert_eq!(jobs.len(), 2);
+            assert!(jobs.iter().any(|(job, _)| Arc::ptr_eq(job, &at.job)));
+        }
+    }
+
+    // Three pages, each with a file that fits only while nothing else is read.
+    #[test]
+    fn a_file_that_fitted_once_is_not_lost_again() {
+        let mut at = Reading::new(&[LIB], Duration::ZERO);
+        let pages: Vec<_> = (0..3)
+            .map(|i| {
+                fs::write(at.dirs[0].path().join("lib.ts"), format!("let a = {i};\n")).unwrap();
+                at.reopen();
+                at.job.clone()
+            })
+            .collect();
+        at.queue.lock().unwrap().clear();
+        let mut heard = u64::MAX;
+        let mut builds = 0;
+        let mut waits = [false; 3];
+        for _ in 0..200 {
+            if heard != at.events() {
+                heard = at.events();
+                waits = [true; 3];
+            }
+            for (page, waits) in pages.iter().zip(&mut waits) {
+                if *waits {
+                    let mut jobs = at.queue.lock().unwrap();
+                    let same = |job: &Subject| job.revision.payload == page.revision.payload;
+                    let job = asked(&mut jobs, Ask::Links, at.now, same, || page.without_index());
+                    drop(jobs);
+                    at.job = job;
+                    *waits = at.ask(LIB.0, "links")["pending"] == true;
+                }
+            }
+            let first = next(&at.queue.lock().unwrap(), at.now).is_some();
+            builds += u32::from(first);
+            let limit = if first { Duration::ZERO } else { PATIENCE };
+            at.cache.set_limits(Some(limit), usize::MAX);
+            at.now += work(&at.queue, &mut at.cache, &|| at.now).min(PATIENCE / 2);
+        }
+        assert!(waits == [false; 3] && builds < 12, "{builds} builds");
+        for page in pages {
+            let jobs = at.queue.lock().unwrap();
+            let kept = jobs
+                .iter()
+                .find(|(job, _)| job.revision.payload == page.revision.payload);
+            assert!(kept.is_none_or(|(job, _)| !job.lacks_files()));
+        }
+    }
+
+    #[test]
     fn only_a_person_stops_a_build_under_way() {
-        for (called, first) in [(Some(Ask::Rows), "new"), (None, "old")] {
+        for (called, first) in [(true, "new"), (false, "old")] {
             let mut at = Reading::new(&[LIB, USE], Duration::from_secs(3600));
             let old = at.job.clone();
-            *old.called.lock().unwrap() = Some(Ask::Rows);
+            old.called.store(true, Ordering::Relaxed);
             at.change("new");
             let new = at.queue.lock().unwrap().pop_front().unwrap();
-            *new.0.called.lock().unwrap() = called;
+            new.0.called.store(called, Ordering::Relaxed);
             // The build cannot go on until this is released.
             let held = old.head.index.read().unwrap();
             let (queue, now) = (&at.queue, at.now);
             std::thread::scope(|s| {
                 let cache = &mut at.cache;
                 s.spawn(move || work(queue, cache, &|| now));
-                while old.called.lock().unwrap().is_some() {
+                while old.called.load(Ordering::Relaxed) {
                     std::thread::yield_now();
                 }
                 queue.lock().unwrap().push_front(new);
@@ -1400,6 +1663,7 @@ mod tests {
         let index = &at.job.head.index;
         let stopped = at.job.build(&mut at.cache, index, false, None, &|| false);
         assert_eq!(stopped.unwrap().skipped, 0);
+        *at.job.parsed.lock().unwrap() = at.job.all_parsed();
         assert!(at.job.has_index() && at.job.unbuilt());
         // No file can be parsed again.
         at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
@@ -1418,6 +1682,7 @@ mod tests {
         let stopped = at.job.clone();
         let index = &stopped.head.index;
         let stats = stopped.build(&mut at.cache, index, false, None, &|| false);
+        *stopped.parsed.lock().unwrap() = stopped.all_parsed();
         assert!(stats.is_ok() && stopped.has_index());
         for text in ["second", "third"] {
             at.change(text);
@@ -1471,20 +1736,12 @@ mod tests {
         // A build that nobody waits for any more does not start, and does not
         // stop another one, even if a person asked for it.
         wait(&at, 4);
-        *pages[4].called.lock().unwrap() = Some(Ask::Rows);
+        pages[4].called.store(true, Ordering::Relaxed);
         at.now += PATIENCE;
         assert_eq!(built(&mut at), (IDLE, vec![2, 3]));
         wait(&at, 5);
         assert_eq!(built(&mut at), (Duration::ZERO, vec![3, 5]));
         assert!(!pages[5].unbuilt());
-        // A person who opens a comparison waits for neither.
-        for (_, asked) in at.queue.lock().unwrap().iter_mut() {
-            *asked = at.now;
-        }
-        let called = pages[4].called.lock().unwrap().take();
-        assert_eq!(built(&mut at), (PATIENCE, vec![3, 5]));
-        *pages[4].called.lock().unwrap() = called;
-        assert_eq!(built(&mut at), (Duration::ZERO, vec![4, 5]));
     }
 
     #[test]

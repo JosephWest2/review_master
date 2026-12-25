@@ -38,9 +38,13 @@ impl Default for Blobs {
 }
 
 /// A blob that ran out of time.
+#[derive(Clone)]
 struct Slow {
     times: usize,
     due: Instant,
+    /// It fitted later. From then on it has no limit, or it could be lost and
+    /// found again without end on a busy machine.
+    fitted: bool,
 }
 
 /// How long to wait before a blob is read again, by how often it ran out of
@@ -1016,6 +1020,10 @@ impl<'a> CargoManifests<'a> {
     }
 }
 
+fn time_for(slow: &HashMap<String, Slow>, id: &str, limit: Option<Duration>) -> Option<Duration> {
+    limit.filter(|_| !slow.get(id).is_some_and(|slow| slow.fitted))
+}
+
 impl Blobs {
     /// Parses with no time limit, so that the result does not depend on how
     /// busy the machine is. For tests and developer tools, not for readers.
@@ -1037,23 +1045,27 @@ impl Blobs {
         let times = self.slow.get(id).map_or(0, |slow| slow.times);
         let due = now + AGAIN[times.min(AGAIN.len() - 1)];
         let times = times + 1;
-        self.slow.insert(id.into(), Slow { times, due });
+        let fitted = false;
+        self.slow.insert(id.into(), Slow { times, due, fitted });
     }
 
     /// When a blob that was left out may be read again. None is at once.
     pub fn due(&self, id: &str) -> Option<Instant> {
-        self.slow.get(id).map(|slow| slow.due)
+        let slow = self.slow.get(id).filter(|slow| !slow.fitted);
+        slow.map(|slow| slow.due)
     }
 
     /// Drops the notes of blobs that no open comparison tried for long.
     pub fn forget(&mut self, now: Instant) {
         self.slow
-            .retain(|_, slow| slow.due + AGAIN[AGAIN.len() - 1] > now);
+            .retain(|_, slow| slow.fitted || slow.due + AGAIN[AGAIN.len() - 1] > now);
     }
 
-    /// Drops the note of a blob, because an index in use has it.
+    /// Notes that an index in use has the blob now.
     pub fn done(&mut self, id: &str) {
-        self.slow.remove(id);
+        if let Some(slow) = self.slow.get_mut(id) {
+            slow.fitted = true;
+        }
     }
 
     /// Reads those of `files` once more that are due, one at a time, and gives
@@ -1077,11 +1089,10 @@ impl Blobs {
             if self.due(id).is_some_and(|due| due > clock()) {
                 continue;
             }
+            let time = time_for(&self.slow, id, self.parse_time);
             let bytes = reader.contents(snapshot, &[path]).ok();
             let bytes = bytes.and_then(|mut bytes| bytes.pop().flatten());
-            if let Ok(Some(symbols)) =
-                parse(path, bytes.as_deref(), &self.parsed, id, self.parse_time)
-            {
+            if let Ok(Some(symbols)) = parse(path, bytes.as_deref(), &self.parsed, id, time) {
                 self.fits(path, id, &symbols);
                 read.push(((path.clone(), id.clone()), symbols));
             } else {
@@ -1124,7 +1135,7 @@ impl Blobs {
         index: &RwLock<Index>,
         cancel: impl Fn() -> bool + Sync,
     ) -> anyhow::Result<Stats> {
-        let slow = std::mem::take(&mut self.slow);
+        let slow = self.slow.clone();
         let stats = self.build_with(late, reader, snapshot, changed, index, cancel);
         self.slow = slow;
         stats
@@ -1284,7 +1295,7 @@ impl Blobs {
                 }
             }
             let cache = &self.parsed;
-            let parse_time = self.parse_time;
+            let (slow, parse_time) = (&self.slow, self.parse_time);
             let process = |i: usize| {
                 let (path, id) = batch[i];
                 if cancel() {
@@ -1293,7 +1304,8 @@ impl Blobs {
                 if late.contains(path) {
                     return Err(TIME_LIMIT);
                 }
-                parse(path, data[i].as_deref(), cache, id, parse_time)
+                let time = time_for(slow, id, parse_time);
+                parse(path, data[i].as_deref(), cache, id, time)
             };
             let next = std::sync::atomic::AtomicUsize::new(0);
             let work = || {
