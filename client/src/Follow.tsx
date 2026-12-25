@@ -411,8 +411,8 @@ export function followCode(
         if (signal.aborted || sameIndex(result.attachment, after))
           return result;
         if (before === after) {
-          // The page did not hear of the new index, or it is reading its links
-          // again already.
+          // The page still holds links of an index it does not know to be old.
+          // A read already under way is left to finish.
           if (links.loaded(side)) links.invalidate();
           return result;
         }
