@@ -4,7 +4,7 @@
 //! shutdown (the original scaffold sent "." followed by EOF).
 use std::{env, fs::File, io, path::Path, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use semver::Version;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -141,7 +141,11 @@ pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
         Ok(false)
     })
     .await
-    .context("daemon did not respond")?
+    .map_err(|_| {
+        anyhow!(
+            "rvw serve is running but did not answer. Try again, and if that does not help, end that process"
+        )
+    })?
 }
 
 async fn line(stream: &mut UnixStream) -> io::Result<String> {
@@ -287,4 +291,16 @@ pub async fn endpoint(dir: &Path, command: &str) -> Result<String> {
         Ok(response.trim_end().to_owned())
     })
     .await?
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_daemon_that_does_not_answer_is_named() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let _silent = UnixListener::bind(&socket).unwrap();
+    let error = format!("{:#}", running(&socket, None).await.unwrap_err());
+    assert!(
+        error.contains("rvw serve is running") && !error.contains("deadline"),
+        "{error}"
+    );
 }

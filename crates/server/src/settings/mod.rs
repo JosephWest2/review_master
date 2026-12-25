@@ -685,6 +685,11 @@ impl Manager {
         if changes.is_empty() {
             return Ok(json!({"id":0,"changes":[],"restart":false}));
         }
+        // The file and the keyring come first below. Do not leave a change in
+        // them that the caller hears was refused.
+        if by != "file" {
+            self.store.check_writable().await?;
+        }
         // A vault operation reserves just its batch and dependent keys.
         // Never hold the settings writer while waiting on the system service.
         let mut reserved = changes
@@ -1183,8 +1188,14 @@ impl Manager {
         }
         if error.is_some() && !matches!(action, Guidance | Guidelines | Change | Unset) {
             result["file_error"] = json!(match error {
-                Some(Error::SettingsConflict(message)) => message,
-                _ => "Invalid settings file. Keeping the last valid settings.".into(),
+                Some(Error::Invalid(_) | Error::Io(_)) => {
+                    "Invalid settings file. Keeping the last valid settings.".into()
+                }
+                Some(
+                    error @ (Error::SettingsConflict(_) | Error::Locked(_) | Error::Descriptors),
+                ) => error.to_string(),
+                // The file was read, and the store did not take it.
+                _ => "The store could not complete the request".into(),
             })
         }
         Ok(result)
