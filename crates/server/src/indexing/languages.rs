@@ -116,15 +116,21 @@ pub(super) const GO: Recipe = Recipe {
             missing: "the Go version required by go.mod",
             supply: "Put that Go toolchain on PATH and build again.",
         },
+        UNLISTED,
         Cause {
-            text: "does not contain modules listed in go.work",
-            missing: "a Go module in this directory. Its go.work lists only modules in others",
-            supply: "Build without naming a project to index each module, or name the directory of one.",
+            text: "listed in go.work file: open",
+            missing: "the go.mod of a directory that go.work lists",
+            supply: "Restore it, or remove that directory from go.work, and build again.",
         },
         Cause {
+            text: "inconsistent vendoring",
+            missing: "a vendor directory that matches go.work or go.mod",
+            supply: "Run go work vendor in the workspace, or go mod vendor in a module without one. If it is current, build with GOFLAGS=-mod=readonly, which reads Go's module cache instead.",
+        },
+        NO_MODULE,
+        Cause {
             text: "go.mod file not found",
-            missing: "go.mod",
-            supply: "Build from the Go module root.",
+            ..NO_MODULE
         },
     ],
     warnings: &[],
@@ -145,6 +151,29 @@ pub(super) const GO: Recipe = Recipe {
         ),
     ],
 };
+
+/// Go says the same when there is no module at all. See `placed`.
+const UNLISTED: Cause = Cause {
+    text: "does not contain modules listed in go.work",
+    missing: "a line for this Go module in go.work",
+    supply: "Run go work use . in the module's directory, or build it alone with GOWORK=off.",
+};
+
+const NO_MODULE: Cause = Cause {
+    text: "does not contain main module",
+    missing: "a Go module in this directory",
+    supply: "Name a directory with a go.mod as the project, or create one with go mod init.",
+};
+
+/// The cause that fits what is on disk, where Go's message leaves it open.
+pub(super) fn placed(cause: &'static Cause, root: &Path, repo: &Path) -> &'static Cause {
+    let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
+    if cause.text == UNLISTED.text && !above.any(|d| d.join("go.mod").is_file()) {
+        &NO_MODULE
+    } else {
+        cause
+    }
+}
 
 const fn embedded(text: &'static str) -> Cause {
     Cause {

@@ -18,8 +18,9 @@ impl SnapshotStore for Unsaved {
     fn get(&self, id: &str, limit: usize) -> Result<Vec<u8>> {
         self.0.get(id, limit)
     }
-    fn contains(&self, id: &str) -> bool {
-        self.0.contains(id)
+    /// Nothing has to be fetched only to be saved.
+    fn contains(&self, _: &str) -> bool {
+        true
     }
     fn verification(&self, root: &Path) -> Option<Vec<u8>> {
         self.0.verification(root)

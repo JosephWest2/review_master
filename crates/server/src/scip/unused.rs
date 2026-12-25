@@ -44,7 +44,8 @@ pub(crate) fn remove_unused(
     for path in files(directory) {
         // Only a build records its inputs.
         let tree = open(&path).and_then(|conn| {
-            conn.query_row("SELECT tree FROM inputs", [], |r| r.get::<_, String>(0))
+            let own = "SELECT tree FROM inputs WHERE repo=?";
+            conn.query_row(own, [scope], |r| r.get::<_, String>(0))
         });
         let Some(tree) = tree.ok().filter(|t| !shown.contains(t)) else {
             continue;
