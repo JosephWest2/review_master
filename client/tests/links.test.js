@@ -71,7 +71,7 @@ test("links read while an index was being built are read again", async (t) => {
   assert.deepEqual(told, [["head", "x:without-0b"]]);
 });
 
-// Three pages that ask at a time push each other's index out of the server.
+// The server builds first for a page that asks this.
 test("a page without the focus asks once", async (t) => {
   const ids = ["x:pending", "x:pending", "x:without-0b"];
   const { requests, told } = await check(t, ids, { focus: false });
