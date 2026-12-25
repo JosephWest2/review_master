@@ -518,6 +518,30 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await press("w");
     await results.locator("button").nth(1).waitFor();
     await atTheName(page, panel);
+    // Closing the list while a chosen row is checked again gives up on the row.
+    const checks = (req) =>
+      req.url().endsWith("/owner/navigation") && req.postDataJSON().action === "references";
+    const never = (route) => !checks(route.request()) && route.continue();
+    for (const key of ["Enter", "v"]) {
+      await page.route("**/owner/navigation", never);
+      const row = results.locator("button").first();
+      await row.hover();
+      await row.focus();
+      const asked = page.waitForRequest(checks);
+      await press(key);
+      await asked;
+      const stopped = page.waitForEvent("requestfailed", checks);
+      await press("Escape");
+      await stopped;
+      await panel.waitFor({ state: "hidden" });
+      await page.unroute("**/owner/navigation", never);
+      assert.equal(await page.locator('.code[aria-label="main.ts"]').count(), 1);
+      assert.equal(await page.locator(".peek").count(), 0);
+      await point(page, "obj.find", "find");
+      await card.filter({ hasText: "more.ts · 1" }).waitFor();
+      await press("w");
+      await results.locator("button").nth(1).waitFor();
+    }
     await rowKeys(
       page,
       results.locator("button").first(),

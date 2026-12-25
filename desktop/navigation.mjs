@@ -620,6 +620,20 @@ export async function clickedNames(page, review) {
       await page.keyboard.up(mod);
     }
     await page.locator(".code .row.active").filter({ hasText: "const local" }).waitFor();
+    // In Peek too, where a press beside the names says so.
+    const direct = await peekTwice();
+    await page.keyboard.down(mod);
+    try {
+      const beside = await textBox(direct, ";");
+      await page.mouse.click(beside.right - 1, beside.y);
+      await page.getByText("Point at a name in Peek.", { exact: true }).waitFor();
+      const name = await textBox(direct, "local");
+      await page.mouse.click((name.left + name.right) / 2, name.y);
+    } finally {
+      await page.keyboard.up(mod);
+    }
+    await page.locator(".code .row.active").filter({ hasText: "const local" }).waitFor();
+    await page.locator(".peek").waitFor({ state: "hidden" });
 
     const line = await peekTwice();
     const end = await textBox(line, ";");
@@ -1062,6 +1076,20 @@ export async function followNames(page) {
       .locator(".followMessage")
       .filter({ hasText: "Defined outside this repository" })
       .waitFor();
+    // The hints on a card follow the keys.
+    await change(page, "shortcuts.definition", ["Alt-g"]);
+    await change(page, "shortcuts.uses", ["Alt-w"]);
+    for (const [line, name, text] of [
+      ["obj.only", "only", "Alt-g Pin list"],
+      ["a.b(c)", "b", "No definition found · Alt-w Where used"],
+    ]) {
+      await moveToName(page, line, name, "head");
+      await card.getByText(text).waitFor();
+    }
+    await change(page, "shortcuts.definition", ["g"]);
+    await change(page, "shortcuts.uses", ["w"]);
+    // The notices of these changes would cover the lists.
+    await page.reload();
     const closeList = page.getByRole("button", { name: "Close locations" });
     const checkOverlay = async (before) => {
       assert.deepEqual(await readingPosition(page), before);
@@ -1079,12 +1107,13 @@ export async function followNames(page) {
       await card.locator(".candidateRow").first().waitFor();
       assert.equal(await card.locator(".candidateRow").count(), Math.min(5, n));
       if (n > 5) assert.match(await card.textContent(), /Showing 5 of 7/);
-      assert.match(await card.textContent(), /Possible definitions/);
+      const heading = n > 1 ? "Possible definitions" : "Possible definition";
+      assert.equal(await card.locator(".provenance").textContent(), heading);
       const paths = await card.locator(".candidatePath bdi").allTextContents();
       const before = await readingPosition(page);
       await press(key);
       const definitions = page.locator(".locations.definitionPanel");
-      await definitions.filter({ hasText: "Possible definitions" }).waitFor();
+      await definitions.locator(".provenance").getByText(heading, { exact: true }).waitFor();
       const choices = definitions.locator(".results button.candidateRow");
       assert.equal(await choices.count(), n);
       const files = await choices.locator(".candidatePath bdi").allTextContents();
@@ -5016,6 +5045,21 @@ export async function peekNames(page, review) {
   await frames(page);
   const line = "subtotal(order.net)";
   const box = await word(line, "subtotal");
+  // With nothing selected, a command for a line takes the one pointed at here.
+  await page.mouse.move(...center(box));
+  await press("c");
+  const comment = page.locator(".blurb");
+  await comment.locator(".blurbTitle b").getByText("receipt.ts · base line 4").waitFor();
+  await press("Escape");
+  await comment.waitFor({ state: "detached" });
+  const editor = "**/owner/open_editor";
+  await page.route(editor, (route) => route.fulfill({ body: "" }));
+  await routesApply(page);
+  const edited = page.waitForRequest(editor);
+  await press("o");
+  const { path: file, line: row4 } = (await edited).postDataJSON();
+  assert.deepEqual([file, row4], ["receipt.ts", 4]);
+  await page.unroute(editor);
   const selection = () => page.evaluate(() => String(getSelection()));
   await page.mouse.move(box.left + 1, box.y);
   await page.mouse.down();
@@ -5116,13 +5160,13 @@ async function peekLists(page, review) {
     if (!(await page.locator(".code.split").count())) await press("s");
     await page.locator(".code.split").waitFor();
   };
-  const earlier = async () => {
+  const read = async (ref) => {
     const at = page.getByRole("button", { name: "At", exact: true });
     await at.click();
     const search = page.getByPlaceholder("Search…");
-    await search.fill("earlier");
+    await search.fill(ref);
     await search.press("Enter");
-    await at.filter({ hasText: "earlier" }).waitFor();
+    await at.filter({ hasText: ref }).waitFor();
   };
   const recall = async (name, index = 0) => {
     const select = panels.last().getByLabel("Earlier lists");
@@ -5163,7 +5207,7 @@ async function peekLists(page, review) {
   await ready();
   await away();
   for (let i = 0; i < 3; i++) await press("Escape");
-  await earlier();
+  await read("earlier");
   await uses("const cost = order.itemPrice", "itemPrice");
   await firstRow();
   await inPeek("const sum", "itemPrice");
@@ -5183,13 +5227,51 @@ async function peekLists(page, review) {
 
   // A first page from another snapshot cannot use this reader’s cached source lines.
   await open("main.ts");
+  await page.evaluate(() => {
+    navigator.clipboard.write = async ([item]) => {
+      window.copied = await (await item.getType("text/plain")).text();
+    };
+  });
+  const copied = async () => {
+    await page.evaluate(() => {
+      window.copied = undefined;
+    });
+    await press("l");
+    await page.waitForFunction(() => window.copied);
+    return page.evaluate(() => window.copied);
+  };
+  await change(page, "viewer.reference_format", "with_text");
   await uses("math.compute", "compute");
+  await moveToName(page, "math.compute", "compute", "head");
+  const source = await copied();
+  assert.match(source, /main\.ts:5 @ .*local \+ 2/s);
   await away();
   await press("Escape");
-  await earlier();
+  await read("earlier");
   await uses("local + 1", "compute");
   await recall("compute");
   await firstRow();
+  await inPeek("local + 2", "compute");
+  // A line here is copied and commented on where it comes from.
+  assert.equal(await copied(), source);
+  await change(page, "viewer.reference_format", "location");
+  const field = page.locator(".blurb textarea");
+  await press("c");
+  await field.fill("Why two?");
+  const post = "**/owner/comment";
+  await page.route(post, (route) => route.abort());
+  await routesApply(page);
+  const posted = page.waitForRequest(post);
+  await press("Control+Enter");
+  const { revision, exploration_id, anchor } = (await posted).postDataJSON();
+  assert.deepEqual(
+    [revision, exploration_id, anchor],
+    [1, undefined, { path: "main.ts", side: "head", lines: [5, 5] }],
+  );
+  await page.unroute(post);
+  await field.fill("");
+  await press("Escape");
+  await field.waitFor({ state: "detached" });
   await inPeek("local + 2", "compute");
   await press("w");
   await ready();
@@ -5197,6 +5279,56 @@ async function peekLists(page, review) {
   assert.doesNotMatch(await row.textContent(), /local \+ 1/);
   // The same name in two snapshots and in Peek has three distinct pins.
   assert.equal(await panels.count(), 3);
+
+  // Over a list, w shows the uses of its name, also when the reader has another
+  // file or comparison open.
+  const definitions = async () => {
+    await open("main.ts");
+    await read("main");
+    await point(page, "obj.find", "find");
+    await press("g");
+    await ready();
+  };
+  const usesOfList = async () => {
+    await panels.last().locator(".candidateHeading").hover();
+    const asked = page.waitForRequest(
+      (r) => r.url().endsWith("/owner/navigation") && r.postDataJSON().action === "references",
+    );
+    await press("w");
+    const { path, line, exploration_id } = (await asked).postDataJSON();
+    await panels
+      .last()
+      .getByText(/Where used · find/)
+      .waitFor();
+    return [path, line, exploration_id];
+  };
+  await definitions();
+  await row.click();
+  await page.locator('.code[aria-label="extra.ts"] .source').first().waitFor();
+  await frames(page);
+  const asked = await usesOfList();
+  assert.deepEqual(asked.slice(0, 2), ["main.ts", 6]);
+  await definitions();
+  await away();
+  await press("Escape");
+  await read("earlier");
+  await uses("math.compute", "compute");
+  await recall("Definitions · find");
+  assert.deepEqual(await usesOfList(), asked);
+
+  // A sideways swipe over the results leaves the code where it is.
+  await open("receipt.ts");
+  await uses("subtotal(order.net)", "subtotal");
+  const across = () =>
+    page.locator(".code .row .ink").evaluateAll((all) => all.some((el) => el.style.transform));
+  await row.hover();
+  await page.mouse.wheel(75, 2);
+  await frames(page);
+  assert.equal(await across(), false);
+  await moveToName(page, "function subtotal", "function", "head");
+  await page.mouse.wheel(75, 2);
+  await frames(page);
+  assert.ok(await across());
 
   // A replacement Peek reuses the origin but mounts a new scrollable excerpt.
   await open("print.ts");
@@ -5222,7 +5354,7 @@ async function peekLists(page, review) {
     el.scrollTo(0, 0);
   });
   await frames(page);
-  const read = async () => {
+  const boxes = async () => {
     const name = await call();
     await away();
     return {
@@ -5234,16 +5366,16 @@ async function peekLists(page, review) {
       code: await page.locator(".code").evaluate((el) => el.scrollTop),
     };
   };
-  const before = await read();
+  const before = await boxes();
   await excerpt.evaluate((el) => el.scrollTo(70, 15));
   await frames(page);
-  const after = await read();
+  const after = await boxes();
   const seen = JSON.stringify({ before, after });
   assert.ok(await panels.getAttribute("data-arrow"), seen);
   assert.ok(Math.abs(before.list.y - after.list.y - 15) < 1, seen);
   assert.ok(Math.abs(before.name.y - after.name.y - 15) < 1, seen);
-  const across = before.name.left - after.name.left;
-  assert.ok(Math.abs(before.list.x - after.list.x - across) < 1, seen);
+  const moved = before.name.left - after.name.left;
+  assert.ok(Math.abs(before.list.x - after.list.x - moved) < 1, seen);
 
   // The list under the pointer closes first, even with a list pinned inside Peek.
   await open("print.ts");

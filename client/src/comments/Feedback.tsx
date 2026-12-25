@@ -73,6 +73,8 @@ export function feedback(
     anchor: NonNullable<Anchor>,
     show: () => void,
   ) => void,
+  // What Peek shows can be from another comparison than the reader's.
+  peeked: () => Comparison | undefined,
 ) {
   const [open, setOpen] = createSignal<Open>();
   const [push, setPush] = createSignal(false);
@@ -87,10 +89,10 @@ export function feedback(
   // Keep the editor out of the marker update path. A keystroke writes
   // its tab-local draft. Closing the box refreshes the markers once.
   let saved = drafts();
-  const destination = (): Comparison => ({
-    review_id: snapshot().review_id,
-    revision: snapshot().revision,
-    exploration_id: snapshot().exploration_id,
+  const destination = (at = snapshot()): Comparison => ({
+    review_id: at.review_id,
+    revision: at.revision,
+    exploration_id: at.exploration_id,
   });
   const hold = () => !!view()?.entry?.hold_comments;
   const count = () => view()?.held_comments ?? 0;
@@ -207,9 +209,9 @@ export function feedback(
       d.anchor?.side === "head"
     );
   }
-  function create(anchor: Anchor, row?: number, push = false) {
-    let dest = destination();
-    const previous = snapshot().base_revision;
+  function create(anchor: Anchor, row?: number, push = false, at = snapshot()) {
+    let dest = destination(at);
+    const previous = at.base_revision;
     // When comparing two revisions the left pane is the older head.
     if (anchor?.side === "base" && previous) {
       dest = { review_id: dest.review_id, revision: previous };
@@ -223,8 +225,8 @@ export function feedback(
     if (!v) return;
     const selection = v.selected();
     try {
-      const excerpt = peekAnchor(v.commandTarget().peek);
-      if (excerpt) return create(excerpt, undefined, push);
+      const excerpt = peekAnchor(v);
+      if (excerpt) return create(excerpt, undefined, push, peeked());
       const result = commentTarget(v, selection);
       if (!(result instanceof Promise)) {
         // Only c resumes a selection or reply just because it starts here.

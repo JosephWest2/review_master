@@ -176,7 +176,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
   or `f` to search the open file. In Peek you can select a name the same way, and its list opens
   in the excerpt. A right click keeps its browser action.
-- Shift-click extends a selection. Ctrl-click (Cmd-click on macOS) follows a name directly.
+- Shift-click extends a selection. Ctrl-click (Cmd-click on macOS) follows a name directly, in Peek too.
   Alt+Left goes back. A pointer resting on a list stays inactive until it moves, even when a
   zoom uncovers code under it.
 - Pointing at a resolved name shows its signature, how it was found, owner, path and comment
@@ -302,9 +302,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 
 ## Commenting
 
-- Point at a line or select text and press `c` to comment. You can also comment on a file or the review.
+- Point at a line, in the reader or in Peek, or select text and press `c` to comment. You can also comment on a file or the review.
 - In Peek, start and end the selection inside the code. Stopping at the start of the next line
-  leaves it out. Both `c` and `p` use the excerpt's file, side and lines. Check the location
+  leaves it out. Both `c` and `p` use the excerpt's file, side, lines and snapshot. Check the location
   at the top of the editor before sending.
 - In a review or while exploring, `p` opens the same box with **Push** checked. A new comment with
   `c` starts unchecked. You can change the toggle in the box. In a review's custom comparison,

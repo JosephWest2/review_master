@@ -29,6 +29,7 @@ import type { Place } from "./navigation";
 import { Keys } from "./Overlay";
 import { type Hit, search } from "./searchStream";
 import { UsageResults } from "./UsageResults";
+import { choicesTitle } from "./viewer/candidate";
 import type { Rows } from "./viewer/rows";
 import { codeRange, wordAt } from "./viewer/selection";
 import { ordered, type Point, type Source, type Viewer } from "./viewer/target";
@@ -177,9 +178,10 @@ function NavigationPanel(
               {l.list()?.definition}
             </code>
             <span class="provenance">
-              {l.list()?.badge
-                ? "Possible definitions"
-                : "Multiple definitions"}
+              {choicesTitle(
+                l.list()?.badge ? "Possible" : "Multiple",
+                l.list()?.locations.length ?? 0,
+              )}
             </span>
           </div>
           <DefinitionResults locations={l} />

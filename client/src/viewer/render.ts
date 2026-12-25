@@ -1012,9 +1012,15 @@ export function renderCode(
     (e) => {
       if (
         e.target instanceof Element &&
-        e.target.closest(".peek .excerpt > [data-line] > code")
-      )
-        beginCodePress(e);
+        e.target.closest(".peek .excerpt > [data-line] > code") &&
+        beginCodePress(e) &&
+        (e.metaKey || e.ctrlKey)
+      ) {
+        e.preventDefault();
+        // The name that is pressed counts, not a row that has the focus.
+        focus();
+        options.follow();
+      }
     },
     { signal },
   );

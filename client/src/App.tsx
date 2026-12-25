@@ -100,7 +100,12 @@ import { AddItem, Note, Reading } from "./Reading";
 import { records } from "./viewer/links";
 import { howMany } from "./viewer/markers";
 import { type Opened, type Page, query, type Rows } from "./viewer/rows";
-import { fullPath, reference, writeClipboard } from "./viewer/selection";
+import {
+  fullPath,
+  peekLine,
+  reference,
+  writeClipboard,
+} from "./viewer/selection";
 import type { Viewer } from "./viewer/target";
 
 type Panel =
@@ -443,6 +448,7 @@ export function App() {
       });
       discussion = { id: navigation, show };
     },
+    () => follow.peeked(),
   );
   function setting(event: Notice) {
     if (event.file_diagnostics) {
@@ -1756,7 +1762,14 @@ export function App() {
       const doc = display()?.document;
       const rows = v?.rows ?? doc?.rows;
       if (!rows || !data) return;
-      text = reference(scope(), data, rows, v?.referenceSelection(), doc?.line);
+      text = reference(
+        scope(),
+        data,
+        rows,
+        v?.referenceSelection(),
+        doc?.line,
+        follow.peeked(),
+      );
     } else text = Promise.resolve(fullPath(scope(), file));
     writeClipboard(text)
       .then(() => text)
@@ -1805,13 +1818,15 @@ export function App() {
     const aim = v?.commandTarget();
     const excerpt =
       aim?.clicked && aim.peek ? search.peekWord(aim)?.source : undefined;
+    const pointed = excerpt ? undefined : peekLine(v?.referenceSelection());
     const line =
       excerpt?.line ??
+      pointed?.lines[0] ??
       v?.target()?.cell.line ??
       position?.active?.line ??
       position?.line ??
       display()?.document?.line();
-    const path = excerpt?.path ?? editorPath();
+    const path = (excerpt ?? pointed)?.path ?? editorPath();
     const file = basename(path ?? "");
     const input = { ...snapshot(), path, line };
     const control = new AbortController();

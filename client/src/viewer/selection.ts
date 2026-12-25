@@ -1,10 +1,12 @@
 import {
+  type Comparison,
   type Interval,
   type Revision,
   request,
   type Side,
   type View,
 } from "../api";
+import { loadView } from "../explore";
 import { Rows } from "./rows";
 import {
   coveredRows,
@@ -168,22 +170,36 @@ function selectedLines(root: Element, selector: string): Interval | undefined {
   ];
 }
 
+type Marked = ReturnType<Viewer["referenceSelection"]>;
+
+// The line under the pointer in Peek. A command for a line acts on it, unless
+// code is marked in the reader.
+export function peekLine(source?: Pick<Marked, "highlighted">) {
+  const row = document.querySelector<HTMLElement>(".peek [data-line]:hover");
+  const { path, side } = row?.closest<HTMLElement>(".peek")?.dataset ?? {};
+  const line = Number(row?.dataset.line);
+  if (!line || !path || source?.highlighted) return;
+  return { path, side: side as Side, lines: [line, line] as Interval };
+}
+
 async function sourceRangeForCopy(
   rows: Rows,
-  source?: ReturnType<Viewer["referenceSelection"]>,
+  source?: Marked,
   documentLine?: () => number | undefined,
+  peeked?: Comparison,
 ) {
   const peek = document.querySelector<HTMLElement>(".peek");
-  if (peek) {
-    const selected = source?.peek && selectedLines(peek, "[data-line] > code");
-    const line = Number(
-      peek.querySelector<HTMLElement>("[data-line]:hover")?.dataset.line,
-    );
-    const side = peek.dataset.side as Side;
-    const path = peek.dataset.path;
-    if (path && (selected || (line && !source?.highlighted)))
-      return { path, side, lines: selected ?? ([line, line] as Interval) };
-  }
+  const selected =
+    peek && source?.peek && selectedLines(peek, "[data-line] > code");
+  if (selected)
+    return {
+      path: peek.dataset.path as string,
+      side: peek.dataset.side as Side,
+      lines: selected,
+      at: peeked,
+    };
+  const pointed = peekLine(source);
+  if (pointed) return { ...pointed, at: peeked };
   if (source) {
     const range = await selectedRange(rows, source.selection);
     if (!range) throw Error("No source lines selected on this side.");
@@ -204,16 +220,24 @@ export async function reference(
   root: string,
   payload: Revision["payload"],
   rows: Rows,
-  source?: ReturnType<Viewer["referenceSelection"]>,
+  source?: Marked,
   documentLine?: () => number | undefined,
+  // What Peek shows can be from another comparison than the reader's.
+  peeked?: Comparison,
 ) {
-  const range = await sourceRangeForCopy(rows, source, documentLine);
+  const range = await sourceRangeForCopy(rows, source, documentLine, peeked);
+  const at = "at" in range ? range.at : undefined;
+  if (at) {
+    const { view, shot } = await loadView(at);
+    payload = (shot ?? view).revision.payload;
+  }
   const {
     side,
     path,
     lines: [first, last],
   } = range;
-  const { review_id, base_revision, exploration_id } = rows.input;
+  const { review_id, revision, base_revision, exploration_id } =
+    at ?? rows.input;
   let snapshot = payload[side];
   if (side === "base" && base_revision && !exploration_id) {
     const view = await request<View>("get_review", {
@@ -232,6 +256,10 @@ export async function reference(
   if (!("start" in range)) {
     rows = new Rows({
       ...rows.input,
+      review_id,
+      revision,
+      base_revision,
+      exploration_id,
       path,
       layout: "unified",
       changes_only: false,

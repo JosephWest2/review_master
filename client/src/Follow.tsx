@@ -284,13 +284,14 @@ export function followCode(
     action: Action = "definition",
     pointed?: PeekWord,
     prior?: Omit<LocationList, "locations">,
+    stop?: AbortSignal,
   ): Promise<boolean | undefined> {
     const aim = viewer()?.commandTarget(!prior && action !== "references");
     const chosen = chosenRow(aim?.row);
     if (chosen) {
       const { list, index, found } = chosen;
       if (action === "definition") return chosen.pin.select(index);
-      if (list.confirm && !(await list.confirm())) return;
+      if (!(await chosen.pin.holds())) return;
       moved();
       const controller = new AbortController();
       task = controller;
@@ -322,22 +323,30 @@ export function followCode(
       !aim?.clicked &&
       !lists.pointed() &&
       document.querySelector(".peek .excerpt:hover")
-    )
+    ) {
+      moved();
+      setMessage("Point at a name in Peek.");
       return;
+    }
     const v = viewer();
     // The pointer can cross other names on its way to the card. A command
     // issued over the card still belongs to the name that opened it.
     const list = excerpt || aim?.clicked ? undefined : lists.command()?.list();
-    if (list?.source?.excerpt) excerpt = list.source;
-    else if (list?.source) {
+    if (list?.source) {
       const { side, line, columns } = list.source;
-      if (!anchor(list)) return;
-      if (!v?.nameRect(list.source) || !v.restoreName(side, line, columns[0]))
-        return;
+      // Its name can be in Peek, in another comparison or out of view. The
+      // list still knows which one it is.
+      if (
+        list.source.excerpt ||
+        !anchor(list) ||
+        !v?.nameRect(list.source) ||
+        !v.restoreName(side, line, columns[0])
+      )
+        excerpt = list.source;
     }
     // A Peek can be in another file, even on the other side of the comparison.
     // Only the main viewer's target can use its cached links and preview.
-    const saved = prior ?? (list?.source?.excerpt ? list : undefined);
+    const saved = prior ?? (excerpt && list);
     const shown = peek();
     const point = excerpt ? undefined : v?.target();
     const target = excerpt ?? point;
@@ -388,7 +397,9 @@ export function followCode(
     };
     const controller = new AbortController();
     task = controller;
-    const { signal } = controller;
+    const signal = stop
+      ? AbortSignal.any([controller.signal, stop])
+      : controller.signal;
     const input = {
       ...at,
       path,
@@ -487,11 +498,13 @@ export function followCode(
       const { attachment } = result;
       const confirm =
         attachment && "badge" in answer && answer.badge.startsWith("scip")
-          ? () =>
-              follow(uses ? "references" : "definition", undefined, {
-                ...description,
-                attachment,
-              })
+          ? (stop?: AbortSignal) =>
+              follow(
+                uses ? "references" : "definition",
+                undefined,
+                { ...description, attachment },
+                stop,
+              )
           : undefined;
       if (uses && answer.kind !== "matches") {
         if (opening)
@@ -747,6 +760,7 @@ export function followCode(
   return {
     commands,
     anchor,
+    peeked: () => peek()?.snapshot,
     Panel,
     follow,
     moved,
