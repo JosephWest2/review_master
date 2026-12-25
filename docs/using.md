@@ -320,6 +320,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   a comment on selected text. If several drafts share a marker, click it to cycle through them.
   A new selection targets that selection. `p` leaves replies and held comments alone. If the
   exact line or selection already has a comment draft, either key keeps its saved toggle.
+- A draft stays with the code it was written on. After **Reload**, in another comparison or in a
+  newer revision it is on the same lines, also when they moved. If they are gone, **Feedback**
+  lists it as **Outdated**, where you can read, send or discard it. Closing the tab or the app
+  loses drafts.
 - Posting or holding clears the draft. To discard it, turn off **Push**, erase the text and press Esc.
 - **Send now** (Ctrl or Cmd + Enter) publishes just the selection and any question immediately,
   even while you hold other comments. The discussion stays open for the reply. Ask a coding

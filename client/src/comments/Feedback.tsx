@@ -43,6 +43,9 @@ interface Draft {
 }
 interface Open extends Draft {
   rect?: DOMRect;
+  // Where the box was opened. A draft's code can be at another line here.
+  now?: Anchor;
+  gone?: boolean;
   // Opened from the left pane, which shows the previous revision.
   left?: boolean;
 }
@@ -51,13 +54,27 @@ function columnsOf({ lines, columns }: NonNullable<Anchor>): Marker["columns"] {
   if (!columns || lines?.[0] === lines?.[1]) return columns;
   return [columns[0]];
 }
+// A comment keeps the snapshot it was written on, and a reply its discussion.
 function key(d: Draft) {
+  if (d.thread) return d.thread;
   return JSON.stringify([
     d.destination.review_id,
     d.destination.revision,
     ...(d.destination.exploration_id ? [d.destination.exploration_id] : []),
-    d.thread ?? d.anchor,
+    d.anchor,
   ]);
+}
+type Drafts = Record<string, Draft & { body: string }>;
+// Replies had a key for each snapshot, so a discussion can have several.
+function stored(): Drafts {
+  const all: Drafts = {};
+  const old: Drafts = JSON.parse(sessionStorage.getItem("rvw.drafts") ?? "{}");
+  for (const d of Object.values(old)) {
+    const other = all[key(d)];
+    const body = [other?.body, d.body].filter(Boolean).join("\n\n");
+    all[key(d)] = { ...d, body };
+  }
+  return all;
 }
 
 export function feedback(
@@ -78,9 +95,7 @@ export function feedback(
   const [push, setPush] = createSignal(false);
   const [pending, setPending] = createSignal(false);
   const [menu, setMenu] = createSignal(false);
-  const [drafts, setDrafts] = createSignal<
-    Record<string, Draft & { body: string }>
-  >(JSON.parse(sessionStorage.getItem("rvw.drafts") ?? "{}"));
+  const [drafts, setDrafts] = createSignal(stored());
   const [seen, setSeen] = createSignal<Record<string, number>>(
     JSON.parse(sessionStorage.getItem("rvw.seen") ?? "{}"),
   );
@@ -189,7 +204,7 @@ export function feedback(
       sessionStorage.setItem("rvw.seen", JSON.stringify(next));
     }
   });
-  function show(d: Draft & Pick<Open, "left">, row?: number) {
+  function show(d: Omit<Open, "rect">, row?: number) {
     setMenu(false);
     setDrafts(saved);
     setPush(!!d.push);
@@ -207,8 +222,85 @@ export function feedback(
       d.anchor?.side === "head"
     );
   }
-  function create(anchor: Anchor, row?: number, push = false) {
+  // Whether the draft was written on the snapshot on screen, on a side it shows.
+  const native = (d: Draft) => {
+    const { base_revision, revision, exploration_id } = snapshot();
+    return (
+      d.destination.exploration_id === exploration_id &&
+      d.destination.revision === revision &&
+      (d.anchor?.side !== "base" || base_revision === undefined)
+    );
+  };
+  // The other drafts of this review or repository, and where their code is here.
+  const [places, setPlaces] = createSignal<
+    Record<string, { anchor?: Anchor; gone?: boolean } | null>
+  >({});
+  createEffect(on(snapshot, () => setPlaces({})));
+  createEffect(() => {
+    const at = snapshot();
+    view();
+    const away = Object.values(drafts()).filter(
+      (d) =>
+        !d.thread && d.destination.review_id === at.review_id && !native(d),
+    );
+    if (!away.length) {
+      setPlaces({});
+      return;
+    }
+    const stop = new AbortController();
+    const found = (at: (i: number) => ReturnType<typeof places>[string]) => {
+      if (!stop.signal.aborted)
+        setPlaces(Object.fromEntries(away.map((d, i) => [key(d), at(i)])));
+    };
+    const asked = away.map((d) => ({ ...d.destination, anchor: d.anchor }));
+    request<ReturnType<typeof places>[string][]>(
+      "place_drafts",
+      { ...at, drafts: asked },
+      stop.signal,
+    )
+      .then((all) => found((i) => all[i]))
+      // Their text can still be read.
+      .catch(() => found(() => ({ gone: true })));
+    onCleanup(() => stop.abort());
+  });
+  // Where the code of a comment draft is on screen. The left pane can show the
+  // revision it was written on, and the other side can have the code too.
+  function spots(d: Draft): Anchor[] {
+    if (d.thread || d.destination.review_id !== snapshot().review_id) return [];
+    const at = places()[key(d)];
+    const found = at && !at.gone ? [at.anchor ?? null] : [];
+    if (native(d)) return [d.anchor];
+    if (d.anchor && previousPane(d))
+      return [{ ...d.anchor, side: "base" }, ...found];
+    return found;
+  }
+  // The others have no line to be marked on, so Feedback lists them.
+  const lost = createMemo(() =>
+    Object.values(drafts())
+      .filter((d) => places()[key(d)]?.gone && !spots(d).length)
+      .map((draft, i) => ({ id: `draft-${i}`, draft })),
+  );
+  const rows = createMemo<({ id: string; draft: Drafts[string] } | Thread)[]>(
+    () => [...lost(), ...threads()],
+  );
+  const pick = (row: ReturnType<typeof rows>[number]) =>
+    "draft" in row ? resume(row.draft) : select(row);
+  function openDraft(d: Draft) {
+    if (!d.anchor) return;
+    close(false);
+    const { lines, side } = d.anchor;
+    visit(d.destination, d.anchor, () =>
+      resume(
+        d,
+        lines ? viewer()?.rows.loaded(side ?? "head", lines[0]) : undefined,
+      ),
+    );
+  }
+  const same = (a: Anchor, b: Anchor) =>
+    describe(a) === describe(b) && (a?.side ?? "head") === (b?.side ?? "head");
+  function create(at: Anchor, row?: number, push = false) {
     let dest = destination();
+    let anchor = at;
     const previous = snapshot().base_revision;
     // When comparing two revisions the left pane is the older head.
     if (anchor?.side === "base" && previous) {
@@ -216,7 +308,13 @@ export function feedback(
       anchor = { ...anchor, side: "head" };
     }
     const draft = { destination: dest, anchor, push };
-    show(saved[key(draft)] ?? draft, row);
+    const found =
+      saved[key(draft)] ??
+      Object.values(saved).find((d) => spots(d).some((a) => same(a, at)));
+    resume(found ?? draft, row, at);
+  }
+  function resume(d: Draft, row?: number, now?: Anchor) {
+    show({ ...d, now, gone: !now && places()[key(d)]?.gone }, row);
   }
   async function comment(push = false) {
     const v = viewer();
@@ -229,13 +327,8 @@ export function feedback(
       if (!(result instanceof Promise)) {
         // Only c resumes a selection or reply just because it starts here.
         // p targets the code, leaving other drafts on the line alone.
-        const draftsHere = marks().filter(
-          (m) =>
-            m.localDraft &&
-            m.side === result.anchor?.side &&
-            m.line === result.anchor.lines?.[0],
-        );
-        if (!push && draftsHere.length === 1) draftsHere[0].open(result.row);
+        const draftsHere = draftsOn(result.anchor);
+        if (!push && draftsHere.length === 1) draftsHere[0](result.row);
         else create(result.anchor, result.row, push);
         return;
       }
@@ -358,6 +451,8 @@ export function feedback(
           destination: destination(),
           thread: result.thread_id,
           push: false,
+          now: undefined,
+          gone: false,
           left: previousPane(d),
         });
       }
@@ -381,16 +476,16 @@ export function feedback(
   const publish = () =>
     update(request("publish", { review_id: snapshot().review_id }));
 
+  const onPage = (anchor: Anchor) =>
+    !!anchor && [source()?.path, source()?.previous].includes(anchor.path);
   const marks = createMemo(() => {
     const page = source();
     if (!page) return [];
-    const { base_revision, revision, review_id } = snapshot();
-    const matches = (anchor: Anchor) =>
-      anchor?.path === page.path || anchor?.path === page.previous;
+    const { base_revision } = snapshot();
     const result: (Marker & { localDraft?: boolean })[] = [];
     function append(t: Thread, left = false) {
       const a = t.anchor.data;
-      if (t.outdated || !a?.lines || !matches(a)) return;
+      if (t.outdated || !a?.lines || !onPage(a)) return;
       const side = a.side ?? "head";
       if (
         left
@@ -399,8 +494,7 @@ export function feedback(
       )
         return;
       const last = t.comments.at(-1);
-      const draft =
-        drafts()[key({ destination: destination(), thread: t.id, anchor: a })];
+      const draft = drafts()[t.id];
       result.push({
         side: left ? "base" : side,
         line: a.lines[0],
@@ -421,37 +515,42 @@ export function feedback(
       });
     }
     for (const d of Object.values(drafts())) {
-      const a = d.anchor;
-      if (
-        d.destination.review_id !== review_id ||
-        d.thread ||
-        !a?.lines ||
-        !matches(a)
-      )
-        continue;
-      const left = previousPane(d);
-      if (
-        !left &&
-        (d.destination.exploration_id !== snapshot().exploration_id ||
-          d.destination.revision !== revision ||
-          (a.side === "base" && (!page?.comparison || !!base_revision)))
-      )
-        continue;
+      const [a] = spots(d);
+      if (!a?.lines || !onPage(a)) continue;
+      if (a.side === "base" && !page.comparison) continue;
       result.push({
-        side: left ? "base" : a.side,
+        side: a.side,
         line: a.lines[0],
         columns: columnsOf(a),
         kind: "draft",
         id: key(d),
         localDraft: true,
         title: `Draft${d.push ? " push" : ""} · ${d.body.split("\n")[0]}`,
-        open: (row) => show(d, row),
+        open: (row) => resume(d, row, a),
       });
     }
     for (const t of threads()) append(t);
     if (base_revision) for (const t of before()) append(t, true);
     return result;
   });
+
+  // What opens each draft that starts on this line, replies included.
+  function draftsOn(at: Anchor) {
+    const starts = (side?: Side, line?: number) =>
+      side === at?.side && line === at?.lines?.[0];
+    const replies = marks().filter(
+      (m) => m.localDraft && drafts()[m.id ?? ""]?.thread,
+    );
+    return [
+      ...Object.values(drafts()).flatMap((d) => {
+        const a = spots(d).find(
+          (a) => onPage(a) && starts(a?.side, a?.lines?.[0]),
+        );
+        return a ? [(row?: number) => resume(d, row, a)] : [];
+      }),
+      ...replies.filter((m) => starts(m.side, m.line)).map((m) => m.open),
+    ];
+  }
 
   // New only has no line left to point at in a file without new lines.
   const emptied = () =>
@@ -501,12 +600,12 @@ export function feedback(
     {
       choose_next: () => choose(1),
       choose_previous: () => choose(-1),
-      open: () => select(threads()[selected()]),
+      open: () => pick(rows()[selected()]),
     },
-    () => !!threads()[selected()],
+    () => !!rows()[selected()],
   );
   function choose(step: number) {
-    const i = Math.max(0, Math.min(threads().length - 1, selected() + step));
+    const i = Math.max(0, Math.min(rows().length - 1, selected() + step));
     setSelected(i);
     const top = i * height();
     if (top < list.scrollTop) list.scrollTop = top;
@@ -596,11 +695,13 @@ export function feedback(
       >
         Feedback{hold() ? " · Holding" : ""}
         {count() ? ` · ${count()} held` : ""}
+        {lost().length ? ` · ${lost().length} outdated draft` : ""}
+        {lost().length > 1 ? "s" : ""}
       </button>
       <Show when={menu()}>
         <div class="feedbackMenu" data-area="comments" ref={fades}>
           <div class="feedbackHeading">
-            <b>Feedback · {threads().length}</b>
+            <b>Feedback · {rows().length}</b>
             <small>
               <Keys id="choose_previous" first />
               <Keys id="choose_next" first />
@@ -615,13 +716,32 @@ export function feedback(
             aria-label="Feedback"
             tabindex="0"
             ref={list}
-            aria-activedescendant={threads()[selected()]?.id}
+            aria-activedescendant={rows()[selected()]?.id}
             onKeyDown={listKey}
             onScroll={scrolled}
           >
-            <div style={{ height: `${threads().length * height()}px` }}>
-              <Index each={threads().slice(start(), start() + 12)}>
-                {(t, i) => {
+            <div style={{ height: `${rows().length * height()}px` }}>
+              <Index each={rows().slice(start(), start() + 12)}>
+                {(row, i) => {
+                  // A draft reads as an outdated discussion.
+                  const t = createMemo((): Thread => {
+                    const at = row();
+                    if (!("draft" in at)) return at;
+                    const { anchor, body, push } = at.draft;
+                    const location = { data: anchor, summary: "" };
+                    const text = { by: "human", at: 0, draft: true } as const;
+                    return {
+                      id: at.id,
+                      revision: null,
+                      state: "open",
+                      claimed_by: null,
+                      addressed_in: null,
+                      outdated: true,
+                      original: location,
+                      anchor: location,
+                      comments: [{ ...text, body, push: !!push }],
+                    };
+                  });
                   const first = () => t().comments[0];
                   const answered = createMemo(() => answer(t()) >= 0);
                   const label = () => describe(place(t()));
@@ -642,7 +762,7 @@ export function feedback(
                         height: `${height()}px`,
                         top: `${(start() + i) * height()}px`,
                       }}
-                      onClick={() => select(t())}
+                      onClick={() => pick(row())}
                     >
                       <b>
                         {first().push
@@ -662,13 +782,15 @@ export function feedback(
                         {label()}
                       </small>
                       <strong>
-                        {first().draft
-                          ? "Held"
-                          : answered()
-                            ? "Answered"
-                            : first().push
-                              ? "Waiting"
-                              : "No answer"}
+                        {"draft" in row()
+                          ? "Draft"
+                          : first().draft
+                            ? "Held"
+                            : answered()
+                              ? "Answered"
+                              : first().push
+                                ? "Waiting"
+                                : "No answer"}
                         {held() > (first().draft ? 1 : 0)
                           ? ` · ${held()} held`
                           : ""}
@@ -681,7 +803,7 @@ export function feedback(
                 }}
               </Index>
             </div>
-            <Show when={!threads().length}>
+            <Show when={!rows().length}>
               <div class="hint">No comments</div>
             </Show>
           </div>
@@ -720,13 +842,14 @@ export function feedback(
       {(d) => (
         <Blurb
           anchor={
-            d.anchor && (d.left || previousPane(d))
+            d.anchor && d.left
               ? { ...d.anchor, side: "base" }
-              : d.anchor
+              : (d.now ?? d.anchor)
           }
+          lost={d.gone}
           rect={d.rect}
           thread={current()}
-          original={openOriginal()}
+          original={d.gone ? () => openDraft(d) : openOriginal()}
           pending={pending()}
           active={active()}
           hold={hold()}
