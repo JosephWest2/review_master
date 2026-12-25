@@ -518,6 +518,30 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await press("w");
     await results.locator("button").nth(1).waitFor();
     await atTheName(page, panel);
+    // Closing the list while a chosen row is checked again gives up on the row.
+    const checks = (req) =>
+      req.url().endsWith("/owner/navigation") && req.postDataJSON().action === "references";
+    const never = (route) => !checks(route.request()) && route.continue();
+    for (const key of ["Enter", "v"]) {
+      await page.route("**/owner/navigation", never);
+      const row = results.locator("button").first();
+      await row.hover();
+      await row.focus();
+      const asked = page.waitForRequest(checks);
+      await press(key);
+      await asked;
+      const stopped = page.waitForEvent("requestfailed", checks);
+      await press("Escape");
+      await stopped;
+      await panel.waitFor({ state: "hidden" });
+      await page.unroute("**/owner/navigation", never);
+      assert.equal(await page.locator('.code[aria-label="main.ts"]').count(), 1);
+      assert.equal(await page.locator(".peek").count(), 0);
+      await point(page, "obj.find", "find");
+      await card.filter({ hasText: "more.ts · 1" }).waitFor();
+      await press("w");
+      await results.locator("button").nth(1).waitFor();
+    }
     await rowKeys(
       page,
       results.locator("button").first(),
@@ -555,6 +579,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await attachmentChanges(page, review, path, run);
     await earlyGo(page, attach);
     await staleActions(page, review, run, attach);
+    await otherIndexes(page, review, run, attach);
   } finally {
     page.off("request", watch);
     run("detach", "HEAD");
@@ -562,6 +587,79 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     rmSync(path, { force: true });
     await page.unroute("**/owner/navigation", early);
   }
+}
+
+// A list from another comparison answers from that one's index. It stays, on
+// whichever side the index is, while the reader's own lists follow its index.
+async function otherIndexes(page, review, run, attach) {
+  const press = (key) => page.keyboard.press(key);
+  const panels = page.locator(".usagePanel");
+  const attached = page.locator("footer").getByRole("button", { name: "SCIP", exact: true });
+  const read = async (ref) => {
+    const at = page.getByRole("button", { name: "At", exact: true });
+    await at.click();
+    const search = page.getByPlaceholder("Search…");
+    await search.fill(ref);
+    await search.press("Enter");
+    await at.filter({ hasText: ref }).waitFor();
+    await point(page, "obj.find", "find");
+    await attached.waitFor({ state: ref === "main" ? "visible" : "hidden" });
+  };
+  const uses = async () => {
+    await point(page, "obj.find", "find");
+    await press("w");
+    await panels.last().locator(".results button").first().waitFor();
+  };
+  run("detach", "earlier");
+  attach("HEAD", "more.ts");
+  for (const [from, to] of [
+    ["main", "earlier"],
+    ["earlier", "main"],
+  ]) {
+    await page.goto(review.items[0].url);
+    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    await read(from);
+    await uses();
+    const files = await panels.locator(".usageFile").allTextContents();
+    await page.mouse.move(8, 8);
+    await press("Escape");
+    await panels.waitFor({ state: "hidden" });
+    await read(to);
+    await page.locator(".commandsButton").click();
+    await page.getByLabel("Find a command").fill("Recall last");
+    await page.locator("dialog .option").first().waitFor();
+    await press("Enter");
+    await panels.locator(".locationHeader strong").hover();
+    const again = [];
+    const watch = (req) => {
+      if (req.url().endsWith("/owner/navigation")) again.push(req.postDataJSON().action);
+    };
+    page.on("request", watch);
+    const answered = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/owner/navigation") &&
+        res.request().postDataJSON().action === "references",
+    );
+    await press("w");
+    await (await answered).finished();
+    await paint(page);
+    page.off("request", watch);
+    assert.deepEqual(again, ["references"], "the reader's index was read again");
+    assert.equal(await panels.count(), 1);
+    assert.deepEqual(await panels.locator(".usageFile").allTextContents(), files);
+  }
+  await uses();
+  assert.equal(await panels.count(), 2);
+  run("detach", "HEAD");
+  await attached.waitFor({ state: "hidden" });
+  await page.waitForFunction(() => document.querySelectorAll(".usagePanel").length === 1);
+  // What follows starts from the submitted comparison.
+  await page.mouse.move(8, 8);
+  await press("Escape");
+  await page.getByRole("button", { name: "Submitted", exact: true }).click();
+  await page.getByRole("button", { name: "At", exact: true }).filter({ hasText: "HEAD" }).waitFor();
+  if (!(await page.locator(".code.split").count())) await press("s");
+  await page.locator(".code.split .source").first().waitFor();
 }
 
 // Model an input change with a detached fixture and hold the event so the

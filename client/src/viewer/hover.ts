@@ -1,6 +1,7 @@
 import type { Side } from "../api";
+import { keys, shown, tip } from "../commands";
 import { reference } from "../reference";
-import { candidateContent } from "./candidate";
+import { candidateContent, choicesTitle } from "./candidate";
 import { type Answer, badges, type Link } from "./links";
 import { element } from "./paint";
 import { inkEdge, paneOf, placeCard, visibleInk } from "./popover";
@@ -131,13 +132,13 @@ function alternatives(
 ) {
   const card = element("div", "candidateCard");
   const header = element("div", "candidateHeading");
-  const count = answer.total ?? answer.targets.length;
+  const count = `${answer.total ?? answer.targets.length}${answer.truncated ? "+" : ""}`;
   header.append(
     element("code", "cut", name),
     element(
       "span",
       "provenance",
-      answer.badge === "scip" ? "Multiple definitions" : "Possible definitions",
+      choicesTitle(answer.badge === "scip" ? "Multiple" : "Possible", count),
     ),
   );
   const choices = element("div", "candidateRows");
@@ -155,10 +156,11 @@ function alternatives(
   const footer = element("div", "candidateFoot");
   const summary = element("span", "");
   if (pending) summary.textContent = "Searching snapshot…";
-  else summary.dataset.total = `${count}${answer.truncated ? "+" : ""}`;
+  else summary.dataset.total = count;
   footer.append(summary);
   const open = element("span", "candidateOpen");
-  open.append(element("kbd", "", "g"), " Pin list");
+  const [key] = keys("definition");
+  if (key) open.append(element("kbd", "", shown(key)), " Pin list");
   footer.append(open);
   card.append(header, choices, footer);
   return card;
@@ -216,7 +218,7 @@ function preview(link: Link, name: string, path: string, language?: string) {
           tag: "Unresolved",
           origin: link.incomplete
             ? "Index incomplete · No definition found"
-            : "No definition found · w Where used",
+            : tip("No definition found", "uses", " · ", " Where used"),
           language,
         });
       break;

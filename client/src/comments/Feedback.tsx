@@ -12,6 +12,8 @@ import { type Comparison, request, type Side, type View } from "../api";
 import { type Command, control } from "../commands";
 import { listening } from "../events";
 import type { Workspace } from "../explore";
+import type { Peeked } from "../Follow";
+import { sameSnapshot } from "../locations";
 import { interfaceScale, rowsInView } from "../look";
 import { fades } from "../motion";
 import { Keys } from "../Overlay";
@@ -90,6 +92,7 @@ export function feedback(
     anchor: NonNullable<Anchor>,
     show: () => void,
   ) => void,
+  peeked: () => Peeked | undefined,
 ) {
   const [open, setOpen] = createSignal<Open>();
   const [push, setPush] = createSignal(false);
@@ -102,10 +105,10 @@ export function feedback(
   // Keep the editor out of the marker update path. A keystroke writes
   // its tab-local draft. Closing the box refreshes the markers once.
   let saved = drafts();
-  const destination = (): Comparison => ({
-    review_id: snapshot().review_id,
-    revision: snapshot().revision,
-    exploration_id: snapshot().exploration_id,
+  const destination = (at = snapshot()): Comparison => ({
+    review_id: at.review_id,
+    revision: at.revision,
+    exploration_id: at.exploration_id,
   });
   const hold = () => !!view()?.entry?.hold_comments;
   const count = () => view()?.held_comments ?? 0;
@@ -298,19 +301,23 @@ export function feedback(
   }
   const same = (a: Anchor, b: Anchor) =>
     describe(a) === describe(b) && (a?.side ?? "head") === (b?.side ?? "head");
-  function create(at: Anchor, row?: number, push = false) {
-    let dest = destination();
+  // Peek can show code of another snapshot than the reader.
+  function create(at: Anchor, row?: number, push = false, shown = snapshot()) {
+    let dest = destination(shown);
     let anchor = at;
-    const previous = snapshot().base_revision;
+    const previous = shown.base_revision;
     // When comparing two revisions the left pane is the older head.
     if (anchor?.side === "base" && previous) {
       dest = { review_id: dest.review_id, revision: previous };
       anchor = { ...anchor, side: "head" };
     }
     const draft = { destination: dest, anchor, push };
+    // The places of the other drafts are those in the reader.
     const found =
       saved[key(draft)] ??
-      Object.values(saved).find((d) => spots(d).some((a) => same(a, at)));
+      (sameSnapshot(shown, snapshot())
+        ? Object.values(saved).find((d) => spots(d).some((a) => same(a, at)))
+        : undefined);
     resume(found ?? draft, row, at);
   }
   function resume(d: Draft, row?: number, now?: Anchor) {
@@ -321,8 +328,9 @@ export function feedback(
     if (!v) return;
     const selection = v.selected();
     try {
-      const excerpt = peekAnchor(v.commandTarget().peek);
-      if (excerpt) return create(excerpt, undefined, push);
+      const shown = peeked();
+      const excerpt = peekAnchor(v, shown);
+      if (excerpt) return create(excerpt, undefined, push, shown?.snapshot);
       const result = commentTarget(v, selection);
       if (!(result instanceof Promise)) {
         // Only c resumes a selection or reply just because it starts here.
