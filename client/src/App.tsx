@@ -1074,6 +1074,18 @@ export function App() {
     drop(mode === "restore" || route.review_id !== review()?.id);
     return load(route, mode);
   }
+  // The revision on screen, which events keep current. Another comparison of
+  // it needs nothing new. An exploration gives its threads other places.
+  function shownView(route: Partial<Place>) {
+    const { review_id, revision, exploration_id } = snapshot();
+    const same =
+      revision &&
+      route.review_id === review_id &&
+      route.revision === revision &&
+      !route.exploration_id &&
+      !exploration_id;
+    return same ? view() : undefined;
+  }
   async function load(
     route: Partial<Place>,
     mode?: "replace" | "restore" | "startup" | { show: number },
@@ -1123,7 +1135,10 @@ export function App() {
         return;
       }
       let observed = refreshId;
-      let { view: data, shot: exploration } = await read(() => loadView(route));
+      const open = mode ? undefined : shownView(route);
+      let { view: data, shot: exploration } = open
+        ? { view: open, shot: undefined }
+        : await read(() => loadView(route));
       await late;
       if (navigation !== id) return;
       if (late && route.position)
