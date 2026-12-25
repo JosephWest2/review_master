@@ -116,7 +116,7 @@ function display(
     view.scrollLeft = kept?.left ?? 0;
     reserved.delete(figure);
     figure.classList.remove("reserved");
-    figure.style.minHeight = "";
+    figure.style.height = "";
   }
 }
 

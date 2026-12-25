@@ -13,7 +13,8 @@ export interface Drawing {
 }
 
 // Diagrams that are not drawn again yet. Until then, or if that fails, the
-// source stays in view in a room as high as the drawing was.
+// source stays in view in a room as high as the drawing was. A longer source
+// scrolls in it.
 export const reserved = new WeakMap<Element, Drawing>();
 
 const lineOf = (node: HTMLElement) => Number(node.dataset.lines?.split("-")[0]);
@@ -41,7 +42,7 @@ export function reserve(doc: Element, { drawings }: Place["scrolled"] & {}) {
     if (!drawing) continue;
     const figure = element("figure", "md-diagram reserved");
     figure.dataset.lines = pre.dataset.lines;
-    figure.style.minHeight = `${drawing.height}px`;
+    figure.style.height = `${drawing.height}px`;
     reserved.set(figure, drawing);
     pre.replaceWith(figure);
     figure.append(pre);

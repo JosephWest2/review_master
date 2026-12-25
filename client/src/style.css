@@ -1775,7 +1775,9 @@ pre {
 .md-diagram.reserved pre {
   position: sticky;
   top: 0;
+  max-height: 100%;
   margin: 0;
+  overflow: auto;
 }
 .diagram-view {
   overflow: auto;

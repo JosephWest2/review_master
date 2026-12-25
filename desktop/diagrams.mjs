@@ -181,6 +181,10 @@ const tall = [
   ...Array.from({ length: 14 }, (_, i) => `A0 --> B${i}[A step to the side ${i}]`),
   ...Array.from({ length: 11 }, (_, i) => `A${i} --> A${i + 1}`),
   "~~~\n",
+  // Its source is higher than the drawing.
+  "~~~mermaid\nflowchart LR",
+  ...Array.from({ length: 20 }, () => "%% A comment"),
+  "C --> D\n~~~\n",
   text("After"),
 ].join("\n");
 
@@ -189,7 +193,7 @@ async function keepsPlace(page, url) {
   await page.goto(url);
   const doc = page.locator(".document");
   await doc.locator("h2").first().waitFor();
-  const figure = doc.locator(".md-diagram");
+  const figure = doc.locator(".md-diagram").first();
   const source = doc.locator("pre").filter({ hasText: "flowchart TD" });
   await source.scrollIntoViewIfNeeded();
   await figure.locator("canvas").waitFor({ timeout: 11_000 });
@@ -198,7 +202,8 @@ async function keepsPlace(page, url) {
   const spot = () =>
     figure.evaluate((el) => {
       const top = el.closest(".document").getBoundingClientRect().top;
-      return [el, el.nextElementSibling].map((node) => node.getBoundingClientRect().top - top);
+      const flat = el.nextElementSibling;
+      return [el, flat, flat.nextElementSibling].map((n) => n.getBoundingClientRect().top - top);
     });
   const settled = () =>
     page.evaluate(async () => {
@@ -208,6 +213,7 @@ async function keepsPlace(page, url) {
     const doc = el.closest(".document");
     doc.scrollTop += el.getBoundingClientRect().top - doc.getBoundingClientRect().top + 250;
   });
+  await doc.locator(".md-diagram canvas").nth(1).waitFor();
   await settled();
   const before = await spot();
   const same = async (when) => {
