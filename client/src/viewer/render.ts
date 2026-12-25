@@ -1281,9 +1281,16 @@ export function renderCode(
         next instanceof Element &&
         next.closest(".peek")
       ) {
-        if (!selectionAt(active))
-          ({ row: active, side, column } = selectionBounds(selection).first);
         pinned = "jump";
+        if (!selected()) {
+          // The start can be scrolled away. With all of it away, no line counts.
+          const { first, end } = selectionBounds(selection);
+          ({ row: active, side, column } = first);
+          const top = heights.row(host.scrollTop);
+          if (active < top) [active, column] = [top, 1];
+          blank = active > end || !visible(active);
+          if (blank) pinned = false;
+        }
         announce();
       }
     }

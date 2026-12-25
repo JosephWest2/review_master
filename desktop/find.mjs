@@ -151,6 +151,25 @@ const css = \`
   await press("w");
   await page.getByText("Point at a name in Peek.", { exact: true }).waitFor();
   assert.ok(await peek.isVisible());
+  // The marked lines count while a part of them can be seen, also without the first.
+  await page.mouse.click(...(await moveToName(page, "chain(3)", "chain", "head")));
+  await page.keyboard.down("Shift");
+  await page.mouse.click(...(await moveToName(page, "chain(9)", "chain", "head")));
+  await page.keyboard.up("Shift");
+  for (const [top, says] of [
+    ["chain(7)", /head lines 4–10 /],
+    ["chain(11)", "Point at a line or jump to one first."],
+  ])
+    for (const key of ["c", "p"]) {
+      await moveToName(page, "chain(12)", "chain", "head");
+      const row = page.locator(".code .row").filter({ hasText: top });
+      await row.evaluate((row) => row.scrollIntoView({ block: "start" }));
+      await frames(page);
+      await page.mouse.move(heading.x + heading.width / 2, heading.y + 4, { steps: 9 });
+      await press(key);
+      await page.getByText(says).waitFor();
+      await press("Escape");
+    }
 
   // `f` has its own options, and gives back the ones from before.
   await open(items[0]);
