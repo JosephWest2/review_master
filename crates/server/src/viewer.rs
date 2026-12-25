@@ -343,9 +343,15 @@ impl Api {
                     .map(reply);
             }
             let owner = Arc::downgrade(&viewer);
+            let ask = match input["action"].as_str() {
+                _ if tree => navigation::Ask::Tree,
+                _ if !lookup => navigation::Ask::Rows,
+                Some("links") => navigation::Ask::Links,
+                _ => navigation::Ask::Point,
+            };
             let job = viewer
                 .background
-                .schedule(scope, &reader, &revision, !tree, directory, owner)?;
+                .schedule(scope, &reader, &revision, ask, directory, owner)?;
             if lookup {
                 let _permit = permit;
                 job.request(decode(input)?).map(reply)

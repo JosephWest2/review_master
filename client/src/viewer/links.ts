@@ -165,9 +165,9 @@ export class FileLinks {
   // Reads the links again if they are from an old index. While that index is
   // being built again this isn't known, and the server may no longer know which
   // one the page holds. So ask until it is ready, but only while the page has
-  // the focus, which one page at most can have. The server keeps two
-  // comparisons, and three pages that go on asking cancel each other's builds
-  // without end. A page that loses the focus checks when it has it again.
+  // the focus, which one page at most can have. The server takes this as a
+  // question of the person and builds the index for it first. A page that
+  // loses the focus checks when it has it again.
   async check() {
     const { input, version } = this;
     const signal = this.active?.signal;
