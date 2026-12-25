@@ -893,7 +893,7 @@ mod tests {
                 "test".into(),
                 &reader,
                 &revision,
-                true,
+                navigation::Ask::Rows,
                 objects.path().into(),
                 Default::default(),
             )
