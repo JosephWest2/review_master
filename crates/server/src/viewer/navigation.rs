@@ -220,7 +220,8 @@ fn next(jobs: &Queue, now: Instant) -> Option<Arc<Subject>> {
 /// Makes room for the index of `job`, and gives what it dropped. An index that
 /// a page still waits to read stays, or two pages could take turns in dropping
 /// each other's. Then the error says when to try again. Only a person who opens
-/// a comparison does not wait for that.
+/// a comparison does not wait for that. One that lacks files goes last, because
+/// its repair is what tells the open pages that the files fit now.
 fn make_room(
     jobs: &mut Queue,
     job: &Arc<Subject>,
@@ -241,7 +242,7 @@ fn make_room(
         };
         let oldest = jobs.iter().enumerate().filter(|(_, entry)| held(entry));
         let (i, entry) = oldest
-            .min_by_key(|(_, entry)| (left(entry), entry.1))
+            .min_by_key(|(_, entry)| (left(entry), entry.0.lacks_files(), entry.1))
             .unwrap();
         if !left(entry).is_zero() {
             return Err(left(entry));
@@ -379,6 +380,12 @@ impl Subject {
 
     fn read(&self) -> bool {
         self.sides().all(|side| side.read.load(Ordering::Acquire))
+    }
+
+    /// Files ran out of time, and are still to be read again.
+    fn lacks_files(&self) -> bool {
+        self.sides()
+            .any(|side| !side.again.lock().unwrap().is_empty())
     }
 
     /// Also when the build was stopped, because its files are kept for later.
@@ -1365,6 +1372,27 @@ mod tests {
             let done = if *key == old.key(false) { "old" } else { "new" };
             assert_eq!((done, known.len()), (first, 2));
         }
+    }
+
+    #[test]
+    fn an_index_that_lacks_a_file_is_dropped_last() {
+        let mut at = Reading::new(&[LIB, USE], Duration::ZERO);
+        let late = at.job.clone();
+        at.step();
+        assert!(late.lacks_files());
+        at.cache
+            .set_limits(Some(Duration::from_secs(3600)), usize::MAX);
+        let ask = |at: &Reading| assert_eq!(at.ask("use.ts", "links")["pending"], false);
+        ask(&at);
+        for text in ["second", "third"] {
+            at.now += Duration::from_millis(1);
+            at.change(text);
+            work(&at.queue, &mut at.cache, &|| at.now);
+            ask(&at);
+        }
+        let jobs = at.queue.lock().unwrap();
+        let kept: Vec<_> = jobs.iter().map(|(job, _)| job.lacks_files()).collect();
+        assert_eq!(kept, [false, true]);
     }
 
     // A person can open one change after another in less time than a build.
