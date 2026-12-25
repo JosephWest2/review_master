@@ -5388,9 +5388,9 @@ async function peekLists(page, review) {
   await page.reload();
   await page.getByRole("button", { name: "Submitted", exact: true }).click();
   const draft = (text) => page.locator(`.code .marker.draft[aria-label*="${text}"]`);
-  await draft("Why two?").waitFor();
-  assert.equal(await draft("Why two?").count(), 1);
-  assert.equal(await draft("Why one?").count(), 1);
+  // The server says where the one from the other comparison is.
+  for (const text of ["Why one?", "Why two?"]) await draft(text).waitFor();
+  for (const text of ["Why one?", "Why two?"]) assert.equal(await draft(text).count(), 1);
   await uses("local + 2", "compute");
   await away();
   await press("Escape");
