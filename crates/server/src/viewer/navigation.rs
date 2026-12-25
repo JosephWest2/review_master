@@ -443,7 +443,6 @@ impl Subject {
             self.publish(base, id);
         }
         let mut jobs = queue.lock().unwrap();
-        self.called.lock().unwrap().take();
         let entry = jobs.iter_mut().find(|(job, _)| Arc::ptr_eq(job, self));
         // The page gets its time to read it, however long the build took.
         if let Some((_, asked)) = entry
@@ -582,7 +581,6 @@ impl Subject {
             let mut current = side.index.write().unwrap();
             std::mem::swap(&mut *current, &mut index);
             *side.id.lock().unwrap() = id.clone();
-            side.read.store(false, Ordering::Release);
         }
         *side.again.lock().unwrap() = stats.again;
         drop(index);
@@ -1405,9 +1403,30 @@ mod tests {
         assert!(at.job.has_index() && at.job.unbuilt());
         // No file can be parsed again.
         at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
-        at.step();
+        // The build takes longer than a page has to read an index.
+        let (start, calls) = (at.now, std::sync::atomic::AtomicU32::new(0));
+        let clock = || start + 2 * PATIENCE * calls.fetch_add(1, Ordering::Relaxed).min(1);
+        work(&at.queue, &mut at.cache, &clock);
         assert!(!at.job.unbuilt());
         assert_eq!(at.ask("use.ts", "links")["left_out"], Value::Null);
+        assert_eq!(at.queue.lock().unwrap()[0].1, start + 2 * PATIENCE);
+    }
+
+    #[test]
+    fn a_stopped_build_gives_its_room_to_the_ones_after_it() {
+        let mut at = Reading::new(&[LIB, USE], Duration::from_secs(3600));
+        let stopped = at.job.clone();
+        let index = &stopped.head.index;
+        let stats = stopped.build(&mut at.cache, index, false, None, &|| false);
+        assert!(stats.is_ok() && stopped.has_index());
+        for text in ["second", "third"] {
+            at.change(text);
+            work(&at.queue, &mut at.cache, &|| at.now);
+        }
+        let jobs = at.queue.lock().unwrap();
+        let built: Vec<_> = jobs.iter().map(|(job, _)| job.has_index()).collect();
+        // It still has its turn.
+        assert_eq!(built, [true, true, false]);
     }
 
     #[test]
