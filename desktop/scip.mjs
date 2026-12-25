@@ -246,6 +246,7 @@ async function attachmentChanges(page, review, path, run) {
   const panel = page.locator(".usagePanel");
   const more = panel.getByRole("button", { name: "More uses" });
   const count = panel.locator(".locationCount");
+  await oneIndex(page, more, panel);
   for (const change of ["none", "replace", "detach"]) {
     await point(page, "math.compute", "compute");
     await page.locator(".signature .provenance").getByText("Definition", { exact: true }).waitFor();
@@ -297,6 +298,35 @@ async function attachmentChanges(page, review, path, run) {
     await page.keyboard.press("Escape");
   }
   await partialUses(page, path, run);
+}
+
+// A list opened while the parser's index was being built takes its next page
+// from the first index after that, and none from another one.
+async function oneIndex(page, more, panel) {
+  const pattern = "**/owner/navigation";
+  const parser = { 0: "pending", 64: "without-0a", 69: "without-0b" };
+  const answer = async (route) => {
+    const { action, offset } = route.request().postDataJSON();
+    if (action !== "references") return route.continue();
+    const response = await route.fetch();
+    const json = await response.json();
+    json.attachment += `:${parser[offset]}`;
+    json.answer.truncated = true;
+    await route.fulfill({ response, json });
+  };
+  await page.route(pattern, answer);
+  try {
+    await point(page, "math.compute", "compute");
+    await page.locator(".signature .provenance").getByText("Definition", { exact: true }).waitFor();
+    await page.keyboard.press("w");
+    await more.click();
+    await panel.locator(".locationCount").getByText("69", { exact: true }).waitFor();
+    await more.click();
+    await panel.getByText("Index changed. Run Where used again.").waitFor();
+  } finally {
+    await page.unroute(pattern, answer);
+    await page.keyboard.press("Escape");
+  }
 }
 
 // The parser's uses in files an export omits stay marked as possible, row by

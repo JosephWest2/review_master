@@ -2016,8 +2016,9 @@ export function App() {
       () => {
         setIndexChange((n) => n + 1);
         // A stale index can become current again while the parser is answering.
-        const rows = viewer()?.rows;
-        rows?.links.check(rows.input).catch(() => {});
+        viewer()
+          ?.rows.links.check()
+          .catch(() => {});
       },
       { signal: controller.signal },
     );

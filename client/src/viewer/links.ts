@@ -6,6 +6,7 @@ import {
   type Side,
   transient,
 } from "../api";
+import { provisional, sameIndex, settled } from "./index-id";
 import type { Page, Query } from "./rows";
 import { type CodeTarget, ordered, units } from "./target";
 
@@ -153,34 +154,68 @@ export class FileLinks {
   private waiting = new Set<() => void>();
   private priority: Partial<Record<Side, () => void>> = {};
   private readonly published: Partial<Record<Side, string | null>> = {};
+  private input?: Query;
+  private checking?: AbortSignal;
   attachmentChanged?: (side: Side, id: string | null) => void;
 
   attachment(side: Side) {
     return this.published[side];
   }
 
-  async check(input: Query) {
-    const version = this.version;
+  // Reads the links again if they are from an old index. While that index is
+  // being built again this isn't known, and the server may no longer know which
+  // one the page holds. So ask until it is ready, but only while the page has
+  // the focus, which one page at most can have. The server keeps two
+  // comparisons, and three pages that go on asking cancel each other's builds
+  // without end. A page that loses the focus checks when it has it again.
+  async check() {
+    const { input, version } = this;
     const signal = this.active?.signal;
-    if (!signal || signal.aborted) return;
-    const ids = await request<Record<Side, string | null>>(
-      "navigation",
-      {
-        ...subject(input),
-        path: input.path,
-        side: "head",
-        action: "attachments",
-      },
-      signal,
-    );
-    if (signal.aborted || this.version !== version) return;
-    for (const side of ["head", "base"] as const) {
-      const id = this.published[side];
-      if (id !== undefined && ids[side] !== id) {
-        this.invalidate();
-        break;
+    if (!input || !signal || signal.aborted || this.checking === signal) return;
+    this.checking = signal;
+    try {
+      for (let delay = 250; ; delay = Math.min(1500, delay * 2)) {
+        const ids = await request<Record<Side, string | null>>(
+          "navigation",
+          {
+            ...subject(input),
+            path: input.path,
+            side: "head",
+            action: "attachments",
+          },
+          signal,
+        );
+        if (signal.aborted || this.version !== version) return;
+        let wait = false;
+        for (const side of ["head", "base"] as const) {
+          const held = this.published[side];
+          const id = ids[side];
+          if (held === undefined) continue;
+          // Links of an index that was being built can be old too, if reading
+          // them failed before it was ready.
+          if (!sameIndex(held, id) || settled(held, id) !== held) {
+            this.invalidate();
+            return;
+          }
+          wait ||= this.unsettled(side, id);
+        }
+        if (!wait) return;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (!document.hasFocus()) return;
       }
+    } finally {
+      if (this.checking === signal) this.checking = undefined;
     }
+  }
+
+  /** The page holds links of a finished index, and `id` can become another. */
+  private unsettled(side: Side, id: string | null) {
+    return provisional(id) && !provisional(this.published[side]);
+  }
+
+  /** Any other answer can be the first to show that the index was dropped. */
+  answered(side: Side, id: string | null) {
+    if (this.unsettled(side, id)) this.check().catch(() => {});
   }
 
   invalidate() {
@@ -196,11 +231,11 @@ export class FileLinks {
       const batch = this.answers?.[side];
       if (!batch) continue;
       const previous = this.published[side];
-      this.published[side] = batch.attachment;
-      if (
-        refreshed === side ||
-        (previous !== undefined && previous !== batch.attachment)
-      )
+      const same =
+        previous !== undefined && sameIndex(previous, batch.attachment);
+      const id = same ? settled(previous, batch.attachment) : batch.attachment;
+      this.published[side] = id;
+      if (refreshed === side || (previous !== undefined && previous !== id))
         this.attachmentChanged?.(side, batch.attachment);
     }
     for (const resume of this.waiting) resume();
@@ -260,6 +295,7 @@ export class FileLinks {
     signal: AbortSignal,
     fail: (error: unknown) => void,
   ) {
+    this.input = input;
     this.active?.abort();
     let controller: AbortController;
     const start = (refresh = false) => {
@@ -474,6 +510,10 @@ export class FileLinks {
   /** The limit that kept the names of this file out of the index. */
   leftOut(side: Side) {
     return this.answers?.[side]?.left_out;
+  }
+
+  loaded(side: Side) {
+    return !!this.answers?.[side];
   }
 
   attached(side: Side) {

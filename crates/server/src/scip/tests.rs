@@ -1384,7 +1384,9 @@ async fn partial_index_keeps_local_definitions_and_exact_references_on_each_side
         assert_eq!(external["answer"]["origin"], "library::Service::calculate");
         let stream = open().await?;
         for batch in [&first[side], &refreshed, &stream[side]] {
-            assert_eq!(&batch["attachment"], id);
+            // The parser can still be at work behind the first answer.
+            let attached = batch["attachment"].as_str().unwrap();
+            assert_eq!(attached.strip_suffix(":pending").unwrap_or(attached), id);
             assert_eq!(batch["scip"], true);
             assert_eq!(link(batch, 4, 7)["answer"], external["answer"]);
             if batch["pending"] == false {
