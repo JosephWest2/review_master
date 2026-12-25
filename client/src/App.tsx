@@ -312,7 +312,13 @@ export function App() {
   const [baseVisit, setBaseVisit] = createSignal(false);
   const showingNew = () => newOnly() && !baseVisit();
   const splits = (now: Shown) => (now.newOnly ? now.baseVisit : now.split);
-  const showingSplit = () => (newOnly() ? baseVisit() : split());
+  const layoutNow = () => ({
+    newOnly: newOnly(),
+    split: split(),
+    changes: changes(),
+    baseVisit: baseVisit(),
+  });
+  const showingSplit = () => splits(layoutNow());
   function arrive(next: Place) {
     const range = next.range ?? next.kept;
     const base = range
@@ -763,6 +769,8 @@ export function App() {
     kind: "layout" | "comparison" | "step";
     run: () => void;
     look?: (now: Look) => Partial<Look>;
+    // A button says which layout, and that also holds for the next comparison.
+    button?: boolean;
   }
   // `on` is undefined where only a load can bring a comparison.
   type Look = Required<Shown> & { on?: boolean; against?: string };
@@ -772,18 +780,13 @@ export function App() {
   // What a load that starts now goes on with. Any other one is a new choice.
   let acting: { key?: Key } | undefined;
   const busy = () => !!loading || keys().length > 0;
-  const layoutNow = () => ({
-    newOnly: newOnly(),
-    split: split(),
-    changes: changes(),
-    baseVisit: baseVisit(),
+  const lookNow = (): Look => ({
+    ...layoutNow(),
+    on: compared() || undefined,
+    against: base(),
   });
-  const ahead = createMemo(() => {
-    const on = compared() || undefined;
-    let now: Look = { ...layoutNow(), on, against: base() };
-    for (const key of keys()) now = { ...now, ...key.look?.(now) };
-    return now;
-  });
+  const after = (now: Look, key: Key) => ({ ...now, ...key.look?.(now) });
+  const ahead = createMemo(() => keys().reduce(after, lookNow()));
   const awaits = (kind: Key["kind"]) => keys().some((key) => key.kind === kind);
   function press(key: Key) {
     setKeys((keys) => [...keys, key]);
@@ -795,8 +798,11 @@ export function App() {
     if (launcher()) setKeys([]);
     while (!loading && keys().length) {
       const [key] = keys();
-      goOn({ key }, key.run);
-      if (!isFor(key)) done(key);
+      try {
+        goOn({ key }, key.run);
+      } finally {
+        if (!isFor(key)) done(key);
+      }
     }
   }
   const isFor = (key: Key) => loading?.key === key;
@@ -833,29 +839,39 @@ export function App() {
     loading = load;
     return load;
   }
-  // A comparison chosen by name wins over the keys from the first one that has
-  // to do with it. A place with a layout of its own wins over all.
+  // A comparison chosen by name takes the place of those before it. A layout
+  // stays, unless it came where they had left none to choose. A place with a
+  // layout of its own takes the place of all.
   function drop(all = false) {
     if (acting) return;
-    setKeys((keys) => {
-      const from = keys.findIndex((key) => key.kind === "comparison");
-      return all ? [] : from < 0 ? keys : keys.slice(0, from);
-    });
+    let now = lookNow();
+    setKeys((keys) =>
+      keys.filter((key) => {
+        const { on } = now;
+        now = after(now, key);
+        if (all || key.kind === "comparison") return false;
+        return key.button || on !== false;
+      }),
+    );
   }
-  // A key turns a layout on or off, where there is a comparison. A button says
-  // which one, and that also holds for the next comparison.
-  function setLayout(on: boolean | undefined, next: (now: Shown) => Shown) {
+  // A key turns a layout on or off, where there is a comparison.
+  function setLayout(button: boolean, next: (now: Shown) => Shown) {
     press({
       kind: "layout",
-      look: (now) => (on === undefined && now.on === false ? {} : next(now)),
+      button,
+      look: (now) => (button || now.on !== false ? next(now) : {}),
       run: () => {
         const choice = next(layoutNow());
         if (compared()) preserve(() => show(choice));
-        else if (on !== undefined) show(choice);
+        else if (button) show(choice);
       },
     });
   }
-  function compareWith(name: string | undefined, run: () => void) {
+  interface Named {
+    name?: string;
+    run: () => void;
+  }
+  function compareWith({ name, run }: Named) {
     drop();
     moveOn();
     press({
@@ -944,16 +960,19 @@ export function App() {
   }
   // Without a value, these turn it on or off.
   function showSplit(on?: boolean) {
-    setLayout(on, (now) => ({ newOnly: false, split: on ?? !splits(now) }));
+    setLayout(on !== undefined, (now) => ({
+      newOnly: false,
+      split: on ?? !splits(now),
+    }));
   }
   function showNew(on?: boolean) {
-    setLayout(on, (now) => ({
+    setLayout(on !== undefined, (now) => ({
       newOnly: on ?? !(now.newOnly && !now.baseVisit),
       baseVisit: false,
     }));
   }
   function showChanges(on?: boolean) {
-    setLayout(on, (now) => ({ changes: on ?? !now.changes }));
+    setLayout(on !== undefined, (now) => ({ changes: on ?? !now.changes }));
   }
   function preserve(
     action: () => void,
@@ -1088,6 +1107,8 @@ export function App() {
       let { view: data, shot: exploration } = await read(() => loadView(route));
       await late;
       if (navigation !== id) return;
+      if (late && route.position)
+        route.position = { baseId: "", ...route.position };
       if (late) route.position = viewer()?.position() ?? route.position;
       const git = exploration?.git !== false;
       let layoutSetting = git ? undefined : "unified";
@@ -1302,14 +1323,16 @@ export function App() {
       ? { path: source()?.path ?? here.target.path }
       : here.target;
     const position = viewer()?.position() ?? here.position;
+    const { checked, lines, base_lines } = here.target ?? {};
     // Only the rows say which new line an old one leads to. Without them it is
     // the one of its number.
     const old = position
-      ? position.side === "base" && position.baseId === undefined
-      : here.target?.base_lines?.length;
-    const { checked, lines, base_lines } = here.target ?? {};
-    const line = checked && (lines ?? base_lines)?.[0]?.[0];
-    const shown = line ? { side: checked.side, line, baseId: "" } : undefined;
+      ? [position.side, position.active?.side].includes("base") &&
+        (position.baseId === undefined || !compared())
+      : base_lines?.length;
+    const side = checked?.side ?? (lines?.length ? undefined : "base");
+    const line = side && (side === "base" ? base_lines : lines)?.[0]?.[0];
+    const shown = line ? { side, line, baseId: "" } : undefined;
     return load(
       {
         ...next,
@@ -1362,10 +1385,17 @@ export function App() {
       failed(load.id, e);
     }
   }
+  const submittedBase = (): Named => ({
+    name: rev()?.payload.base?.requested,
+    run: () => comparison(),
+  });
+  const earlier = (n: number): Named => ({
+    name: `Revision ${n}`,
+    run: () => comparison(n),
+  });
   // The comparison that `d` turns on.
-  function nextComparison(): { name?: string; run: () => void } {
+  function nextComparison(): Named {
     const last = lastComparison;
-    const submitted = rev()?.payload.base;
     if (
       last &&
       lastScope === scope() &&
@@ -1379,13 +1409,8 @@ export function App() {
           else changeSnapshot(last);
         },
       };
-    if (review() && !shot() && submitted)
-      return { name: submitted.requested, run: () => comparison() };
-    if (review() && !shot() && num() > 1)
-      return {
-        name: `Revision ${num() - 1}`,
-        run: () => comparison(num() - 1),
-      };
+    if (review() && !shot() && rev()?.payload.base) return submittedBase();
+    if (review() && !shot() && num() > 1) return earlier(num() - 1);
     return { name: "HEAD", run: () => choose({ compare: "HEAD" }) };
   }
   function swapComparison() {
@@ -2497,10 +2522,7 @@ export function App() {
                       <Show when={num() > 1}>
                         <button
                           type="button"
-                          onClick={() => {
-                            const n = num() - 1;
-                            compareWith(`Revision ${n}`, () => comparison(n));
-                          }}
+                          onClick={() => compareWith(earlier(num() - 1))}
                         >
                           Previous revision
                         </button>
@@ -2515,15 +2537,11 @@ export function App() {
                       busy={awaits("comparison")}
                       choose={(selection) => {
                         const { at, compare } = selection;
-                        if (at !== undefined) choose(selection);
-                        else
-                          compareWith(compare ?? undefined, () =>
-                            choose(selection),
-                          );
+                        const run = () => void choose(selection);
+                        if (at !== undefined) run();
+                        else compareWith({ name: compare ?? undefined, run });
                       }}
-                      revision={(n) =>
-                        compareWith(`Revision ${n}`, () => comparison(n))
-                      }
+                      revision={(n) => compareWith(earlier(n))}
                       focus={() => viewer()?.focus()}
                       bind={(fn) => {
                         compare = fn;
@@ -2538,11 +2556,7 @@ export function App() {
                       <button
                         type="button"
                         class="link"
-                        onClick={() =>
-                          compareWith(rev()?.payload.base?.requested, () =>
-                            comparison(),
-                          )
-                        }
+                        onClick={() => compareWith(submittedBase())}
                       >
                         Submitted
                       </button>

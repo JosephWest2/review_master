@@ -1189,11 +1189,17 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   // The button says what was chosen before it has loaded.
   await press("d");
   await stays("None", 2);
+  // A layout chosen in between stays when the comparison is chosen again.
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const previous = () => button("Previous revision").click();
   await during(
-    () => page.getByRole("button", { name: "Previous revision", exact: true }).click(),
+    previous,
     () => compare.filter({ hasText: "Revision 1" }).waitFor(),
+    () => button("New only").click(),
+    asks(previous),
   );
   await stays("Revision 1", 2);
+  await page.locator('.segment [aria-pressed="true"]').getByText("New only").waitFor();
   await end();
   const threads = agent("wait", { reviews: [review_id] })
     .events.filter((e) => e.type === "thread.created")
@@ -2240,8 +2246,18 @@ export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
   await page.locator(".code .row").first().waitFor();
   await on("New only");
   await on("Changes only");
+  // The comparison on screen can be chosen again while it is about to go.
+  await loads.during("d", async () => {
+    await against.click();
+    await page.locator(".picker .choices button").filter({ hasText: "HEAD~1" }).click();
+    await compared(true);
+  });
+  await loads.quiet();
+  await compared(true);
   await loads.end();
   // Only the rows of an old line say which new one it leads to.
+  await page.goto(url);
+  await page.locator(".code .row").first().waitFor();
   gate = Promise.withResolvers();
   await page.route("**/owner/file_rows", async (route) => {
     await gate.promise;

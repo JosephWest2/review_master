@@ -205,7 +205,8 @@ export function Selectors(props: {
   });
   function choose(name: Choice) {
     const side = picker();
-    const same = name === selected();
+    // Another one can be on its way.
+    const same = name === selected() && !(side === "compare" && props.busy);
     setPicker();
     if (same) return props.focus();
     if (typeof name === "number") return props.revision(name);
