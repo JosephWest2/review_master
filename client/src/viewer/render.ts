@@ -1035,9 +1035,9 @@ export function renderCode(
     },
     { signal },
   );
-  // The browser lets go of the name when Peek is pressed beside the code. One
-  // that was clicked in the reader stays. A double click selects a word only
-  // when nothing is selected.
+  // The browser lets go of the name when a line number or the heading of Peek is
+  // pressed. One that was clicked in the reader stays. A double click selects a
+  // word only when nothing is selected.
   document.addEventListener(
     "mousedown",
     (e) => {
@@ -1055,7 +1055,9 @@ export function renderCode(
         peekClick &&
         e.detail === 1 &&
         e.target instanceof Element &&
-        e.target.closest(".peek") &&
+        e.target.closest(
+          ".peek > .locationHeader, .peek .excerpt > [data-line] > span",
+        ) &&
         getSelection()?.isCollapsed
       )
         selectPeek(peekClick);

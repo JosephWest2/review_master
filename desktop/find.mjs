@@ -176,17 +176,25 @@ const css = \`
   await press("w");
   await page.getByText("Point at a name in Peek.", { exact: true }).waitFor();
   assert.ok(await peek.isVisible());
-  // A name that was clicked in Peek stays when Peek is pressed beside the code.
+  // A name that was clicked in Peek stays when a line number or the heading is
+  // pressed, and goes on a press on blank space.
   const bar = page.locator(".findBar");
   const field = bar.getByLabel("Search in the file");
-  await peek.locator(".excerpt code").getByText("function", { exact: true }).click();
-  await peek.locator(".excerpt > [data-line] > span").first().click();
-  await page.mouse.click(heading.x + heading.width / 2, heading.y + 4);
-  await moveToName(page, "chain(12)", "chain", "head");
-  await press("f");
-  await field.waitFor();
-  assert.equal(await field.inputValue(), "function");
-  await press("Escape");
+  const lineOfPeek = peek.locator(".excerpt > [data-line]").first();
+  const { width } = await lineOfPeek.boundingBox();
+  for (const [name, x] of [
+    ["function", 9],
+    ["chain", width - 30],
+  ]) {
+    await lineOfPeek.getByText("function", { exact: true }).click();
+    await lineOfPeek.click({ position: { x, y: 9 } });
+    if (name === "function") await page.mouse.click(heading.x + heading.width / 2, heading.y + 4);
+    await moveToName(page, "chain(12)", "chain", "head");
+    await press("f");
+    await field.waitFor();
+    assert.equal(await field.inputValue(), name);
+    await press("Escape");
+  }
   // The marked lines count while a part of them can be seen, also without the first.
   await page.mouse.click(...(await moveToName(page, "chain(3)", "chain", "head")));
   await page.keyboard.down("Shift");
