@@ -109,6 +109,10 @@ impl Build {
     }
 }
 
+/// Tells the window that the daemon ends for another one. Without it the window
+/// goes with the daemon.
+pub const REPLACING: &str = "replacing";
+
 pub fn port_error(port: u16) -> String {
     format!(
         "Cannot listen on {}. Choose a free port with rvw config set server.port=<port>.",
@@ -142,7 +146,8 @@ pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
             if build.can_reuse(&daemon) {
                 return Ok(true);
             }
-            let port = build.port(socket.parent().context("Missing daemon directory")?)?;
+            let dir = socket.parent().context("Missing daemon directory")?;
+            let port = build.port(dir)?;
             let bound = daemon
                 .build
                 .as_str()
@@ -153,6 +158,7 @@ pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
                     .await
                     .with_context(|| port_error(port))?;
             }
+            std::fs::write(dir.join(REPLACING), "")?;
         }
         stream.write_all(b"stop\n").await?;
         ensure!(

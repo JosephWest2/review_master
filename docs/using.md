@@ -18,6 +18,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - `rvw open [review]` opens the queue or a review in the running window, otherwise in a paired
   browser (`--browser` always uses the browser). A review link in a paired browser opens in the
   window. Closing the window leaves the daemon running.
+  An update that replaces the daemon keeps the window open, with what you are writing in it.
 - If the browser does not open, open the printed pairing file by hand; a Snap or Flatpak browser
   may not be able to read it. Pair again after revoking a session or after a long idle spell.
   `rvw sessions` lists and revokes sessions.

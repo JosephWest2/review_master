@@ -209,6 +209,8 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
     let control = UnixListener::bind(&socket)?;
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+    // The window looks for this and then connects, so it goes after the socket is there.
+    let _ = fs::remove_file(dir.join(control::REPLACING));
     drop(lock);
     note!("Review Master listening at http://{address}");
 
