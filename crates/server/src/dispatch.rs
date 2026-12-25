@@ -60,7 +60,9 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
                         }
                 }),
                 Some("array") => value.is_array(),
-                Some("object") => value.is_object(),
+                Some("object") => value.as_object().is_some_and(|fields| {
+                    name != "environment" || fields.values().all(Value::is_string)
+                }),
                 Some("boolean") => value.is_boolean(),
                 _ if name == "wait" => value.is_boolean() || value.is_u64(),
                 _ => {
@@ -79,6 +81,8 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
             if let Some(values) = rule["enum"].as_array() {
                 let values: Vec<_> = values.iter().filter_map(Value::as_str).collect();
                 message += &format!(". Expected one of {}.", values.join(", "));
+            } else if name == "environment" {
+                message += r#". Expected an object of texts, such as {"PATH":"/usr/bin"}."#;
             }
             return Err(invalid(message));
         }
