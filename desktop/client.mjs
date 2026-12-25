@@ -3073,7 +3073,8 @@ export async function copyReferences(page, { repo, put, commit, agent }) {
   await page.getByLabel("Find a command").fill("Recall last");
   await page.locator("dialog .option").first().waitFor();
   await page.keyboard.press("Enter");
-  await row.hover();
+  // The keyboard reaches the row, which notices can cover.
+  await row.focus();
   await page.keyboard.press("v");
   await peek.filter({ hasText: "price();" }).hover({ position: { x: 20, y: 8 } });
   await check("call.ts", 4, "WORKTREE");
