@@ -122,8 +122,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   the full width to the side with text when the other is empty. **New only** (`u`) keeps the
   new side. A rule counts removed lines even with signs off. Point at the rule or its count to
   see the lines. Click it, or press `Shift+U` on its line, to show them in place, and again to
-  fold them. They fold when you open another file or comparison. The count is amber when there
-  is a comment on one of its lines. Press `u` again to return. Set
+  fold them. They stay open while the new side changes, and fold when you open another file or
+  compare with another old version of this one. The count is amber when there is a comment on one
+  of its lines. Press `u` again to return. Set
   `viewer.default_layout` to `new` to open comparisons this way. Following an old-side
   target switches to **Split** for that visit without changing the default. `u` hides it again.
 - Switch between **Whole file** and **Changes only** with `z`. Press `y` to wrap lines.

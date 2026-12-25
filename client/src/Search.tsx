@@ -905,9 +905,11 @@ export function searchTools(
     onCleanup(() => {
       // Read before the bar goes, when the end of the file can move the code.
       const top = code.scrollTop - height;
+      const open = code.querySelector(".block");
       queueMicrotask(() => {
         block.style.paddingBottom = "";
-        code.scrollTop = top;
+        // Another file that opens with this has a place of its own.
+        if (open?.isConnected) code.scrollTop = top;
       });
     });
   }

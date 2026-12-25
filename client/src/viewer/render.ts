@@ -1608,8 +1608,8 @@ export function renderCode(
   )
     openingScroll = host.scrollTop;
   draw();
-  const placed = options.snippet || options.position?.offset !== undefined;
-  if (!wrap && placed) {
+  const placed = options.position?.offset !== undefined;
+  if (!wrap && (placed || options.snippet)) {
     // The first draw can add a sideways scroll bar.
     const before = host.scrollTop;
     host.scrollTop = openingTop();

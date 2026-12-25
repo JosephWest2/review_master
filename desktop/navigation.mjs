@@ -1883,6 +1883,10 @@ export async function visibleDestinations(page, review, phase, window) {
     await press("Control+f");
     await page.getByLabel("Search in the file", { exact: true }).fill(query);
     await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
+    // The bar covers the first lines, because the code stays where it was.
+    await file.evaluate((el) => {
+      el.scrollTop = 0;
+    });
     await uses();
   }
   async function showPick(width, height, block = "center") {
