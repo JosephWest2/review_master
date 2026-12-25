@@ -2971,9 +2971,13 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const against = page.locator('.selector[aria-label="Compare with"]');
   await against.getByText("HEAD").waitFor();
   const loads = await heldLoads(page);
+  let sent = 0;
+  const twice = page.waitForRequest(
+    (r) => r.url().endsWith("/owner/explore") && !r.postDataJSON().refresh && ++sent === 2,
+  );
   await loads.during("d", "d");
-  await loads.quiet();
-  assert.equal((await against.textContent()).trim(), "HEAD");
+  await twice;
+  await against.getByText("HEAD").waitFor();
   // A list can name the comparison that `d` is about to take away.
   await saved(() => Number(agent("context", { repo }).compare === "HEAD"), 1);
   const places = [1, 2].map((n) => ({ path, lines: [n, n], quote: `stable ${n}` }));
