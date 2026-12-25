@@ -193,8 +193,11 @@ async function keepsPlace(page, url) {
   await page.goto(url);
   const doc = page.locator(".document");
   await doc.locator("h2").first().waitFor();
-  const figure = doc.locator(".md-diagram").first();
   const source = doc.locator("pre").filter({ hasText: "flowchart TD" });
+  // Either of the two can be drawn first.
+  const figure = doc
+    .locator(".md-diagram")
+    .filter({ has: page.locator("pre").filter({ hasText: "flowchart TD" }) });
   await source.scrollIntoViewIfNeeded();
   await figure.locator("canvas").waitFor({ timeout: 11_000 });
   await figure.getByText("Fit width").click();
