@@ -36,16 +36,20 @@ async function liveTree(page, { dir, put, some, config }) {
       `${what}: ${now} and ${before}`,
     );
   };
+  const button = page.getByRole("button", { name: "Reload", exact: true });
   const reload = async (text) => {
-    await page.getByRole("button", { name: "Reload", exact: true }).click({ timeout: 12000 });
+    await button.click({ timeout: 12000 });
     await code.locator(".row").filter({ hasText: text }).waitFor({ state: "attached" });
   };
   put("other.js", some("other", 1, 1));
   await page.locator('.file[data-path="other.js"]').waitFor({ timeout: 12000 });
   await row("old2").waitFor();
   await holds("another file changed");
-  // The same block, further down in the file.
+  // The same block, further down in the file. Reload shows the file as it is
+  // now, also when the button came while it was half written.
   const kept = ["pick(0);", "function pick(n) { return n; }", ...some("keep", 1, 60)];
+  put("runs.js", []);
+  await button.waitFor({ timeout: 12000 });
   put("runs.js", [...some("more", 1, 3), ...kept]);
   await reload("24const keep19");
   await row("old2").waitFor();
@@ -54,8 +58,27 @@ async function liveTree(page, { dir, put, some, config }) {
   put("runs.js", [...kept.slice(0, 21), ...some("old", 8, 8), ...kept.slice(21)]);
   await reload("22const old8");
   await holds("the block changed", 1);
-  config("unset", "viewer.refresh_ms");
+  // With the cursor out of view, an unchanged line at the top holds the place.
+  await code.evaluate((el) => {
+    el.scrollTop = 34 * parseFloat(getComputedStyle(el).lineHeight);
+  });
+  assert.ok((await y("old1")) + 20 < (await code.boundingBox()).y, "the cursor is in view");
+  const still = await y("keep40");
+  put("runs.js", [...some("more", 1, 9), ...kept]);
+  await reload("51const keep40");
+  assert.ok(Math.abs((await y("keep40")) - still) < 1, "an unchanged line at the top moved");
+  // The cursor stays on the side it was put on.
+  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await page.locator(".code.split").waitFor();
+  const cell = row("keep40").locator("[data-side=base] .source");
+  await cell.click({ position: { x: 11, y: 5 } });
   put("runs.js", kept);
+  await reload("const keep40 = pick(40);42const keep40");
+  await code.locator(".row.active[data-active=base]").filter({ hasText: "keep40" }).waitFor();
+  await page.keyboard.press("c");
+  await page.locator(".blurbTitle").filter({ hasText: "runs.js · base line 59" }).waitFor();
+  await page.keyboard.press("Escape");
+  config("unset", "viewer.refresh_ms");
   unlinkSync(join(dir, "other.js"));
 }
 
