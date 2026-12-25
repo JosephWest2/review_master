@@ -22,6 +22,10 @@ pub struct Blobs {
     parse_time: Option<Duration>,
     // The blobs that ran out of that time and did not fit since.
     slow: HashMap<String, Slow>,
+    // These were in an index once and have no limit any more. Otherwise a busy
+    // machine could take their names away again, or make a file come and go
+    // without end.
+    fitted: HashSet<String>,
     /// Estimated retained bytes per side, including the reverse index.
     max_cost: usize,
 }
@@ -32,6 +36,7 @@ impl Default for Blobs {
             parsed: Cache::default(),
             parse_time: Some(Duration::from_millis(500)),
             slow: HashMap::new(),
+            fitted: HashSet::new(),
             max_cost: 1024 << 20,
         }
     }
@@ -42,10 +47,10 @@ impl Default for Blobs {
 struct Slow {
     times: usize,
     due: Instant,
-    /// It fitted later. From then on it has no limit, or it could be lost and
-    /// found again without end on a busy machine.
-    fitted: bool,
 }
+
+/// Files from this size on can need longer than the limit on a busy machine.
+const LARGE: usize = 32 << 10;
 
 /// How long to wait before a blob is read again, by how often it ran out of
 /// time. Busy spells of any length end, so there is always another try. A blob
@@ -1020,10 +1025,6 @@ impl<'a> CargoManifests<'a> {
     }
 }
 
-fn time_for(slow: &HashMap<String, Slow>, id: &str, limit: Option<Duration>) -> Option<Duration> {
-    limit.filter(|_| !slow.get(id).is_some_and(|slow| slow.fitted))
-}
-
 impl Blobs {
     /// Parses with no time limit, so that the result does not depend on how
     /// busy the machine is. For tests and developer tools, not for readers.
@@ -1045,27 +1046,40 @@ impl Blobs {
         let times = self.slow.get(id).map_or(0, |slow| slow.times);
         let due = now + AGAIN[times.min(AGAIN.len() - 1)];
         let times = times + 1;
-        let fitted = false;
-        self.slow.insert(id.into(), Slow { times, due, fitted });
+        self.slow.insert(id.into(), Slow { times, due });
     }
 
     /// When a blob that was left out may be read again. None is at once.
     pub fn due(&self, id: &str) -> Option<Instant> {
-        let slow = self.slow.get(id).filter(|slow| !slow.fitted);
-        slow.map(|slow| slow.due)
+        self.slow.get(id).map(|slow| slow.due)
     }
 
     /// Drops the notes of blobs that no open comparison tried for long.
     pub fn forget(&mut self, now: Instant) {
         self.slow
-            .retain(|_, slow| slow.fitted || slow.due + AGAIN[AGAIN.len() - 1] > now);
+            .retain(|_, slow| slow.due + AGAIN[AGAIN.len() - 1] > now);
     }
 
-    /// Notes that an index in use has the blob now.
+    /// Drops the note of a blob, because an index in use has it.
     pub fn done(&mut self, id: &str) {
-        if let Some(slow) = self.slow.get_mut(id) {
-            slow.fitted = true;
+        if self.slow.remove(id).is_some() {
+            self.fits_always(id);
         }
+    }
+
+    fn fits_always(&mut self, id: &str) {
+        // A tree that changes for days adds a few bytes for each version.
+        if self.fitted.len() >= 10_000 {
+            self.fitted.clear();
+        }
+        self.fitted.insert(id.into());
+    }
+
+    /// Drops all that an index is built from. Which files fitted stays known,
+    /// because their pages can still be open.
+    pub fn clear(&mut self) {
+        self.parsed = Cache::default();
+        self.slow.clear();
     }
 
     /// Reads those of `files` once more that are due, one at a time, and gives
@@ -1089,7 +1103,7 @@ impl Blobs {
             if self.due(id).is_some_and(|due| due > clock()) {
                 continue;
             }
-            let time = time_for(&self.slow, id, self.parse_time);
+            let time = self.parse_time.filter(|_| !self.fitted.contains(id));
             let bytes = reader.contents(snapshot, &[path]).ok();
             let bytes = bytes.and_then(|mut bytes| bytes.pop().flatten());
             if let Ok(Some(symbols)) = parse(path, bytes.as_deref(), &self.parsed, id, time) {
@@ -1295,7 +1309,7 @@ impl Blobs {
                 }
             }
             let cache = &self.parsed;
-            let (slow, parse_time) = (&self.slow, self.parse_time);
+            let (fitted, parse_time) = (&self.fitted, self.parse_time);
             let process = |i: usize| {
                 let (path, id) = batch[i];
                 if cancel() {
@@ -1304,7 +1318,7 @@ impl Blobs {
                 if late.contains(path) {
                     return Err(TIME_LIMIT);
                 }
-                let time = time_for(slow, id, parse_time);
+                let time = parse_time.filter(|_| !fitted.contains(id));
                 parse(path, data[i].as_deref(), cache, id, time)
             };
             let next = std::sync::atomic::AtomicUsize::new(0);
@@ -1369,6 +1383,9 @@ impl Blobs {
                 }
                 self.fits(path, id, &symbols);
                 self.done(id);
+                if data[i].as_ref().is_some_and(|bytes| bytes.len() >= LARGE) {
+                    self.fits_always(id);
+                }
                 if symbols.grammar() == Grammar::Rust {
                     sources.has_rust = true;
                     sources

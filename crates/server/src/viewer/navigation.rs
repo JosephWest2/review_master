@@ -357,7 +357,7 @@ fn work(queue: &Mutex<Queue>, cache: &mut Blobs, clock: &(dyn Fn() -> Instant + 
         .min_by_key(|(due, _)| *due)
         .map(|(due, job)| (due, job.clone()));
     if jobs.is_empty() {
-        *cache = blobs()
+        cache.clear();
     }
     drop(jobs);
     if !dropped.is_empty() {
@@ -1589,49 +1589,52 @@ mod tests {
         }
     }
 
-    // Three pages, each with a file that fits only while nothing else is read.
+    // Three pages, each with a file that does not fit in a first build beside
+    // others. It comes back later, or it was there before the machine was busy.
     #[test]
     fn a_file_that_fitted_once_is_not_lost_again() {
-        let mut at = Reading::new(&[LIB], Duration::ZERO);
-        let pages: Vec<_> = (0..3)
-            .map(|i| {
-                fs::write(at.dirs[0].path().join("lib.ts"), format!("let a = {i};\n")).unwrap();
-                at.reopen();
-                at.job.clone()
-            })
-            .collect();
-        at.queue.lock().unwrap().clear();
-        let mut heard = u64::MAX;
-        let mut builds = 0;
-        let mut waits = [false; 3];
-        for _ in 0..200 {
-            if heard != at.events() {
-                heard = at.events();
-                waits = [true; 3];
-            }
-            for (page, waits) in pages.iter().zip(&mut waits) {
-                if *waits {
-                    let mut jobs = at.queue.lock().unwrap();
-                    let same = |job: &Subject| job.revision.payload == page.revision.payload;
-                    let job = asked(&mut jobs, Ask::Links, at.now, same, || page.without_index());
-                    drop(jobs);
-                    at.job = job;
-                    *waits = at.ask(LIB.0, "links")["pending"] == true;
+        for before in [false, true] {
+            let mut at = Reading::new(&[LIB], Duration::ZERO);
+            let lines = if before { 4_000 } else { 1 };
+            let pages: Vec<_> = (0..3)
+                .map(|i| {
+                    let text = format!("let a = {i};\n").repeat(lines);
+                    fs::write(at.dirs[0].path().join(LIB.0), text).unwrap();
+                    at.reopen();
+                    at.job.clone()
+                })
+                .collect();
+            at.queue.lock().unwrap().clear();
+            let (mut heard, mut builds, mut waits) = (0, 0, [true; 3]);
+            for round in 0..200 {
+                // Another window's news makes every page read again.
+                if heard != at.events() || round == 50 {
+                    heard = at.events();
+                    waits = [true; 3];
                 }
+                for (page, waits) in pages.iter().zip(&mut waits) {
+                    if *waits {
+                        let mut jobs = at.queue.lock().unwrap();
+                        let same = |job: &Subject| job.revision.payload == page.revision.payload;
+                        let new = || page.without_index();
+                        let job = asked(&mut jobs, Ask::Links, at.now, same, new);
+                        drop(jobs);
+                        at.job = job;
+                        let answer = at.ask(LIB.0, "links");
+                        *waits = answer["pending"] == true;
+                        assert!(!before || *waits || answer["left_out"].is_null());
+                    }
+                }
+                let first = next(&at.queue.lock().unwrap(), at.now).is_some();
+                let busy = first && !(before && round < 20);
+                let limit = Duration::from_secs(if busy { 0 } else { 3600 });
+                at.cache.set_limits(Some(limit), usize::MAX);
+                builds += u32::from(first);
+                at.now += work(&at.queue, &mut at.cache, &|| at.now).min(PATIENCE / 2);
             }
-            let first = next(&at.queue.lock().unwrap(), at.now).is_some();
-            builds += u32::from(first);
-            let limit = if first { Duration::ZERO } else { PATIENCE };
-            at.cache.set_limits(Some(limit), usize::MAX);
-            at.now += work(&at.queue, &mut at.cache, &|| at.now).min(PATIENCE / 2);
-        }
-        assert!(waits == [false; 3] && builds < 12, "{builds} builds");
-        for page in pages {
+            assert!(waits == [false; 3] && builds < 20, "{builds} builds");
             let jobs = at.queue.lock().unwrap();
-            let kept = jobs
-                .iter()
-                .find(|(job, _)| job.revision.payload == page.revision.payload);
-            assert!(kept.is_none_or(|(job, _)| !job.lacks_files()));
+            assert!(!jobs.iter().any(|(job, _)| job.lacks_files()));
         }
     }
 
@@ -1878,8 +1881,10 @@ mod tests {
         assert_eq!(at.ask("use.ts", "links")["attachment"], all);
         assert_eq!(at.viewer.indexes.borrow().0, 1);
 
-        // A page that holds the complete index hears that this one is not.
+        // A page that holds the complete index hears that this one is not. The
+        // worker does not know any more that the files fitted.
         expire(&mut at);
+        at.cache = Blobs::default();
         at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
         at.step();
         assert_eq!(at.ask("use.ts", "links")["attachment"], late);
@@ -1915,6 +1920,7 @@ mod tests {
             at.now += Duration::from_secs(61);
             at.step_until_empty();
             at.reopen();
+            at.cache = Blobs::default();
             at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
             // The first index stops at the limit as well.
             at.step();
