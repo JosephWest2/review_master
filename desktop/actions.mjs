@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { saved } from "./installation.mjs";
+import { routesApply } from "./responses.mjs";
 
 function toolCall(name, args) {
   return {
@@ -45,6 +46,8 @@ function tools(root, env, rvw, session = "author") {
 // between steps: a request can slip past one that comes and goes.
 async function heldLoads(page) {
   const read = /\/owner\/(get_review|get_exploration|explore)$/;
+  // A look for changes on disk is no answer to a step.
+  const loads = (request) => read.test(request.url()) && !request.postDataJSON().refresh;
   const through = (route) => route.continue();
   let answer = through;
   let started = 0;
@@ -58,15 +61,17 @@ async function heldLoads(page) {
     await response?.finished();
     running--;
   });
+  await routesApply(page);
   const take = (step) => (typeof step === "string" ? page.keyboard.press(step) : step());
   // A step that asks for something, until it has asked.
   const asks = (step) => async () => {
-    const asked = page.waitForRequest(read);
+    const asked = page.waitForRequest(loads);
     await take(step);
     await asked;
   };
   return {
     asks,
+    loads,
     // The first step starts a load, and the others come before it lands.
     async during(first, ...steps) {
       const done = Promise.withResolvers();
@@ -2973,7 +2978,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const loads = await heldLoads(page);
   let sent = 0;
   const twice = page.waitForRequest(
-    (r) => r.url().endsWith("/owner/explore") && !r.postDataJSON().refresh && ++sent === 2,
+    (r) => loads.loads(r) && r.url().endsWith("explore") && ++sent === 2,
   );
   await loads.during("d", "d");
   await twice;
