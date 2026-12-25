@@ -49,6 +49,8 @@ export function release(pre: HTMLElement) {
     (room.bottom < view.top + view.height / 2 && last.nextElementSibling) ||
     pre;
   const { top } = held.getBoundingClientRect();
+  // An estimated height would move what is held once it is drawn.
+  pre.classList.add("drawn");
   figure.replaceWith(pre);
   // A room that starts in view has text above it, which stays by itself.
   if (room.top < view.top)

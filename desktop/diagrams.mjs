@@ -262,23 +262,41 @@ async function keepsPlace(page, url) {
   assert.equal(await view.evaluate((el) => el.scrollLeft), 90);
   // Once it is known that nothing will be drawn, the room goes and the source
   // stays where the reader sees it. The old height is not kept.
-  await inside();
-  const nothing = "<script>onmessage = (e) => e.ports[0].postMessage(null)</script>";
-  await page.route("**/diagram.html", (route) =>
-    route.fulfill({ contentType: "text/html", body: nothing }),
-  );
-  await page.reload();
   const plain = doc.locator("article > pre");
-  await plain.filter({ hasText: "flowchart TD" }).waitFor({ timeout: 11_000 });
-  await settled();
   const alone = () =>
     source.evaluate((el) => {
       const { top } = el.closest(".document").getBoundingClientRect();
       const after = el.nextElementSibling.getBoundingClientRect().top;
       const box = el.getBoundingClientRect();
-      return [box.top - top, after - box.bottom];
+      return [box.top - top, after - box.bottom, box.bottom - top];
     });
-  const [top, gap] = await alone();
+  async function undrawn() {
+    const nothing = "<script>onmessage = (e) => e.ports[0].postMessage(null)</script>";
+    await page.route("**/diagram.html", (route) =>
+      route.fulfill({ contentType: "text/html", body: nothing }),
+    );
+    await page.reload();
+    await plain.filter({ hasText: "flowchart TD" }).waitFor({ timeout: 11_000 });
+    await settled();
+    return alone();
+  }
+  // Higher than what is in view of its room, it ends where the room did.
+  const end = await figure.evaluate((el) => {
+    const doc = el.closest(".document");
+    const { top, height } = doc.getBoundingClientRect();
+    doc.scrollTop += el.getBoundingClientRect().bottom - top - 0.6 * height;
+    return el.getBoundingClientRect().bottom - top;
+  });
+  await settled();
+  const [start, , bottom] = await undrawn();
+  assert.ok(start < 0, `the source starts in view, at ${start}`);
+  assert.ok(Math.abs(bottom - end) <= 4, `source ends at ${bottom}, not ${end}`);
+  // Lower than that, it is at the top edge and stays there.
+  await page.unroute("**/diagram.html");
+  await page.reload();
+  await figure.locator("canvas").waitFor({ timeout: 11_000 });
+  await inside();
+  const [top, gap] = await undrawn();
   assert.ok(top > -1 && top < 100 && gap < 50, `source at ${top}, with ${gap} below`);
   // A low window does not show the other room yet, and it is tried in view only.
   await doc.locator("pre").filter({ hasText: "%% A comment" }).scrollIntoViewIfNeeded();
