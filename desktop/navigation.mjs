@@ -5369,8 +5369,41 @@ async function peekLists(page, review) {
   assert.equal(await copied(), source);
   await change(page, "viewer.reference_format", "location");
   const field = page.locator(".blurb textarea");
+  const write = async (text) => {
+    await press("c");
+    const found = await field.inputValue();
+    await field.fill(text);
+    await press("Escape");
+    await field.waitFor({ state: "detached" });
+    return found;
+  };
+  // A draft on the line with this number in the reader is about other code.
+  await moveToName(page, "local + 1", "compute", "head");
+  assert.equal(await write("Why one?"), "");
+  await page.locator(".code .marker.draft").waitFor();
+  await inPeek("local + 2", "compute");
+  assert.equal(await write("Why two?"), "");
+  await page.locator(".feedbackButton").filter({ hasText: "1 outdated draft" }).waitFor();
+  // Each is found again on its own code, also after the page has been loaded again.
+  await page.reload();
+  await page.getByRole("button", { name: "Submitted", exact: true }).click();
+  const draft = (text) => page.locator(`.code .marker.draft[aria-label*="${text}"]`);
+  await draft("Why two?").waitFor();
+  assert.equal(await draft("Why two?").count(), 1);
+  assert.equal(await draft("Why one?").count(), 1);
+  await uses("local + 2", "compute");
+  await away();
+  await press("Escape");
+  await read("earlier");
+  await uses("local + 1", "compute");
+  await recall("compute");
+  await firstRow();
+  await inPeek("local + 2", "compute");
+  assert.equal(await write("Why two?"), "Why two?");
+  await moveToName(page, "local + 1", "compute", "head");
+  assert.equal(await write(""), "Why one?");
+  await inPeek("local + 2", "compute");
   await press("c");
-  await field.fill("Why two?");
   const post = "**/owner/comment";
   await page.route(post, (route) => route.abort());
   await routesApply(page);

@@ -1043,6 +1043,20 @@ export async function feedbackList(page, root, { agent }) {
       await press("Escape");
     }
     await button("Unified").click();
+    // Unsent text goes along to a newer revision, a reply as well.
+    await press("t");
+    await rows.nth(2).click();
+    await topic.filter({ hasText: "head line 4" }).waitFor();
+    await field.fill("Unsent reply");
+    await press("Escape");
+    await source("function delay").hover();
+    await press("c");
+    await field.fill("Unsent comment");
+    await press("Escape");
+    await press("t");
+    await button("Comment on file").click();
+    await field.fill("Unsent on file");
+    await press("Escape");
     writeFileSync(file, `// Retry policy\n${code}`);
     agent("revise", { review_id, head: "WORKTREE", notes: "Label the policy" });
     await page.locator(".top .link").filter({ hasText: "newer revision 2" }).click();
@@ -1059,6 +1073,61 @@ export async function feedbackList(page, root, { agent }) {
     await rows.nth(2).filter({ hasText: "Moved" }).click();
     await topic.filter({ hasText: "head line 5" }).waitFor();
     await source("Math.min").waitFor();
+    assert.equal(await field.inputValue(), "Unsent reply");
+    await field.fill("");
+    await press("Escape");
+    await source("function delay").hover();
+    await press("c");
+    assert.equal(await field.inputValue(), "Unsent comment");
+    await press("Escape");
+    // A refresh leaves an open box on the lines it was opened on.
+    await source("function delay").click({ position: { x: 200, y: 5 } });
+    await press("Shift+ArrowDown");
+    await press("c");
+    await topic.filter({ hasText: "head lines 2–3" }).waitFor();
+    const placed = page.waitForResponse("**/owner/place_drafts");
+    agent("add-items", { review_id, revision: 2, items: [{ path }] });
+    await (await placed).finished();
+    await page.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    );
+    await topic.filter({ hasText: "head lines 2–3" }).waitFor();
+    assert.equal(await field.inputValue(), "");
+    await press("Escape");
+    await press("Escape");
+    // Compared with the revision they were written on, they open on the new
+    // side too. On the old side the draft is at its own line.
+    await button("Compare with").click();
+    await page.locator(".picker button").filter({ hasText: "Revision 1" }).first().click();
+    await button("Submitted").waitFor();
+    await button("Split").click();
+    const pane = (side) =>
+      page.locator(`.code.split [data-side=${side}] .source`).filter({ hasText: "function delay" });
+    for (const [side, line] of [
+      ["head", 2],
+      ["base", 1],
+    ])
+      for (const key of ["c", "p"]) {
+        await pane(side).hover();
+        await press(key);
+        await topic.filter({ hasText: `${side} line ${line}` }).waitFor();
+        assert.equal(await field.inputValue(), "Unsent comment", `${key} on the ${side} side`);
+        await press("Escape");
+      }
+    await pane("head").hover();
+    await press("c");
+    await field.fill("");
+    await press("Escape");
+    await press("t");
+    await button("Comment on file").click();
+    assert.equal(await field.inputValue(), "Unsent on file");
+    await field.fill("");
+    await press("Escape");
+    await button("Unified").click();
+    await button("Submitted").click();
+    await button("Submitted").waitFor({ state: "detached" });
+    await press("t");
+    await rows.nth(2).click();
     await button("Open original").click();
     await topic.filter({ hasText: "head line 4" }).waitFor();
     await press("Escape");

@@ -457,6 +457,58 @@ impl Api {
         .map_err(|_| Error::Panic)?
     }
 
+    /// Where the code of each draft is in the snapshot on screen. A draft keeps
+    /// the snapshot it was written on. It is found by the rule for posted
+    /// comments, so it never moves to other code. `gone` is a draft whose code is
+    /// not here, and null one of another repository.
+    pub(crate) async fn place_drafts(&self, mut v: Value) -> Result<Value> {
+        let drafts: Vec<Map<String, Value>> = decode(v["drafts"].take())?;
+        let fields = v
+            .as_object_mut()
+            .ok_or_else(|| invalid("Expected a JSON object"))?;
+        let (repo, to) = self.viewer_subject(fields).await?;
+        let mut work = vec![];
+        for mut draft in drafts {
+            let anchor = draft.remove("anchor").unwrap_or_default();
+            // What cannot be read any more is not here either.
+            work.push(match self.viewer_subject(&mut draft).await {
+                Ok((scope, _)) if scope != repo => None,
+                Ok((_, from)) => Some(Some((from, anchor))),
+                Err(_) => Some(None),
+            });
+        }
+        let code = self.code.clone();
+        let permit = self
+            .viewer
+            .capacity
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("viewer remains open");
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let place = |(from, data)| -> Result<_> {
+                let Ok(anchor) = code.anchor(&repo, Some(&from), data) else {
+                    return Ok(None);
+                };
+                relocate(&code, &repo, &from, &to, &anchor)
+            };
+            let mut places = vec![];
+            for draft in work {
+                places.push(match draft {
+                    None => Value::Null,
+                    Some(draft) => match draft.map(place).transpose()?.flatten() {
+                        Some(anchor) => json!({"anchor":anchor.data}),
+                        None => json!({"gone":true}),
+                    },
+                });
+            }
+            Ok(json!(places))
+        })
+        .await
+        .map_err(|_| Error::Panic)?
+    }
+
     pub(crate) async fn exploration_comment(&self, mut v: Value) -> Result<Value> {
         let id: String = decode(v["exploration_id"].take())?;
         let shot = self.exploration(&id).await?;
