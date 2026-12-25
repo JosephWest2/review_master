@@ -1480,6 +1480,16 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
     fs::remove_dir_all(sub.join("build")).unwrap();
     submodule(&other, &["update", "--init"]);
 
+    // Git's reason names the line, in the settings shared with the main checkout.
+    let config = outer.join(".git/config");
+    let valid = fs::read_to_string(&config).unwrap();
+    fs::write(&config, "[oops\n").unwrap();
+    let error = open(&other).unwrap().is_worktree_root().unwrap_err();
+    let reason = rvw_git::refusal(&error).unwrap().to_string();
+    let line = format!("line 1 of {} is", config.display());
+    assert!(reason.contains(&line), "{reason}");
+    fs::write(&config, valid).unwrap();
+
     // Its scope is the Git directory, never the place core.worktree names.
     git(
         &sub,
@@ -1601,6 +1611,21 @@ fn a_submodule_is_its_own_repository_in_every_checkout() {
         assert!(!unfilled("embedded"));
     }
 
+    // The message names the place, which may no longer be the working tree.
+    modules(&["embedded/"]);
+    fs::write(other.join(".gitmodules"), "").unwrap();
+    let reader = open(&other).unwrap();
+    let error = reader.in_empty_submodule(&other.join("embedded"));
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains(".gitmodules in the index"), "{error}");
+    // Nor does an entry count that .gitmodules includes from another file.
+    let included = tmp.join("included");
+    fs::write(&included, "[submodule \"e\"]\npath = embedded\n").unwrap();
+    let include = format!("[include]\npath = {}\n", included.display());
+    fs::write(other.join(".gitmodules"), include).unwrap();
+    git(&other, &["add", ".gitmodules"]);
+    assert!(!unfilled("embedded"));
+
     // A conflict counts even after .gitmodules lost the entry, as when one
     // side removed the submodule.
     modules(&[":(top)odd"]);
@@ -1670,7 +1695,7 @@ fn a_directory_without_a_valid_repository_is_plain() {
     // Nor may one lead to another repository, here the sibling "other".
     use std::os::unix::fs::symlink;
     type Damage = fn(&Path, &Path);
-    let cases: [(&str, Damage); 16] = [
+    let cases: [(&str, Damage); 17] = [
         ("does not lead to a repository", |dot, _| {
             fs::remove_dir_all(dot).unwrap();
             fs::write(dot, "gitdir: /nowhere\n").unwrap();
@@ -1754,6 +1779,13 @@ fn a_directory_without_a_valid_repository_is_plain() {
             fs::remove_dir_all(dot).unwrap();
             fs::write(root.join("commondir"), "../..").unwrap();
             fs::write(root.join("gitdir"), "/checkout/.git").unwrap();
+        }),
+        // Git's reason, for the repository that a .git file leads to.
+        ("not valid. Run git status", |dot, _| {
+            let own = dot.with_file_name("own");
+            fs::rename(dot, &own).unwrap();
+            fs::write(own.join("config"), "[core\n").unwrap();
+            fs::write(dot, "gitdir: own\n").unwrap();
         }),
         // It leads back, but the other repository does not register it.
         ("does not lead back", |dot, other| {

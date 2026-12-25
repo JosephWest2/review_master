@@ -408,19 +408,22 @@ impl Reader {
         // Git reads the first of these that exists. Any of them will do here,
         // because the others may already lack a submodule that is still there.
         let head = "HEAD:.gitmodules";
-        for (exists, option, source) in [
+        for (exists, option, source, origin) in [
             (
                 repository::entry(&self.root.join(".gitmodules"))?,
                 "--file",
                 ".gitmodules",
+                "the working tree",
             ),
-            (listed, "--blob", ":.gitmodules"),
-            (true, "--blob", head),
+            (listed, "--blob", ":.gitmodules", "the index"),
+            (true, "--blob", head, "HEAD"),
         ] {
             if !exists {
                 continue;
             }
-            match op.git(&["config", option, source, "--list", "-z"], &[], MAX_FILE) {
+            // A committed file could include any other, which Git ignores here.
+            let args = ["config", "--no-includes", option, source, "--list", "-z"];
+            match op.git(&args, &[], MAX_FILE) {
                 Ok(modules) => {
                     let listed: Vec<_> = modules
                         .split(|b| *b == 0)
@@ -437,7 +440,7 @@ impl Reader {
                         let text = |path| diagnostic(&String::from_utf8_lossy(path));
                         let (listed, link) = (text(listed), text(&link));
                         bail!(Refusal(format!(
-                            "{} is in a submodule that Git cannot fill, because .gitmodules lists its path as \"{listed}\". Write \"{link}\" there and run git submodule update --init, or choose a directory of {}.",
+                            "{} is in a submodule that Git cannot fill, because .gitmodules in {origin} lists its path as \"{listed}\". Correct it to \"{link}\" there and run git submodule update --init, or choose a directory of {}.",
                             directory.display(),
                             self.root.display()
                         )));
