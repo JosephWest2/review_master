@@ -271,6 +271,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   A hand edit inside an unexported installed package or the Go module cache that leaves names,
   versions and install markers unchanged can go unnoticed until the next build.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.
+- The keys for the comparison, the layout, the next and previous item, Back and Forward wait
+  for what is loading and then act in the order you pressed them. A click does not wait.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.
 

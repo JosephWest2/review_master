@@ -1000,24 +1000,34 @@ async function viewerVisits(page, agent, url, review_id, path) {
     assert.deepEqual(context.files, {});
     assert.equal(await page.locator(".agentBanner").count(), 0);
   }
-  // A daemon that starts again has lost a show whose read failed. A key pressed
-  // since then goes on without it.
+  // A key pressed after a show whose read failed counts once the show is sent again,
+  // or once a daemon that has started again and lost it answers.
   held = undefined;
-  const failed = page.waitForResponse((r) => r.status() === 503);
-  const refuse = (route) => {
-    lost = true;
-    return route.fulfill({ status: 503, body: "{}" });
-  };
-  await page.route("**/owner/get_review", refuse, { times: 1 });
-  const location = { path: "selection-changes.txt", lines: [1, 1], quote: "row 1\n" };
-  agent("show", { review_id, view, locations: [location] });
-  await failed;
-  const against = reported(({ context: c }) => c.snapshot.base_revision === 1);
-  await page.keyboard.press("d");
-  await against;
+  const location = { path, lines: [2, 2], quote: "shared line" };
+  const compared = (on) =>
+    reported(
+      ({ context: c }) =>
+        c.target?.text === location.quote && (c.snapshot.base_revision === 1) === on,
+    );
+  for (const [compare, loses, then] of [
+    [1, false, false],
+    [undefined, true, true],
+  ]) {
+    const failed = page.waitForResponse((r) => r.status() === 503);
+    const refuse = (route) => {
+      lost = loses;
+      return route.fulfill({ status: 503, body: "{}" });
+    };
+    await page.route("**/owner/get_review", refuse, { times: 1 });
+    agent("show", { review_id, view, compare, locations: [location] });
+    await failed;
+    const settled = compared(then);
+    await page.keyboard.press("d");
+    await settled;
+  }
   lost = false;
   await page.unrouteAll({ behavior: "wait" });
-  const alone = reported(({ context: c }) => c.snapshot.base_revision === null);
+  const alone = compared(false);
   await page.keyboard.press("d");
   await alone;
 }
@@ -1382,46 +1392,44 @@ export async function openingShow(browser, root, env, rvw, { agent }) {
   }
 }
 
-// The list of the show that opened the window comes just after the code. A key that
-// the reader pressed in between still counts.
+// What the show that opened the window points at comes just after the code. A key
+// that the reader pressed in between still counts.
 async function openingKey(browser, root, env, agent) {
-  const { repo } = openingFixture(root, "key first");
-  const git = (...args) => execFileSync("git", args, { cwd: repo, env });
-  git("init", "-q");
-  git("add", ".");
-  git("-c", "user.name=Example", "-c", "user.email=e@example.invalid", "commit", "-qm", "Start");
-  writeFileSync(join(repo, "a.txt"), "Changed file\n");
-  const locations = ["Changed file", "First line"].map((quote, i) => ({
-    path: ["a.txt", "z.txt"][i],
-    lines: [1, 1],
-    quote,
-  }));
-  agent("show", { repo, compare: "HEAD", title: "Both", locations });
-  const page = await browser.newPage();
-  page.setDefaultTimeout(5000);
-  const list = Promise.withResolvers();
-  let delivered = false;
-  try {
-    await page.route("**/owner/events", async (route) => {
-      if (delivered) return route.continue();
-      const response = await route.fetch();
-      delivered = !!(await response.json()).show;
-      if (delivered) await list.promise;
-      await route.fulfill({ response });
-    });
-    const loads = await heldLoads(page);
-    const file = readFileSync(join(env.HOME, "launch"), "utf8");
-    await page.goto(pathToFileURL(file).href, { waitUntil: "commit" });
-    await page.locator(".code .row").first().waitFor();
-    await loads.during("d", async () => {
-      list.resolve();
-      await page.locator(".agentPlace").first().waitFor();
-    });
-    await page.locator('.selector[aria-label="Compare with"]').getByText("None").waitFor();
-    assert.equal(await page.locator(".agentPlace").count(), 2);
-  } finally {
-    list.resolve();
-    await page.close();
+  const old = { path: "a.txt", side: "base", lines: [1, 1], quote: "Default file" };
+  for (const locations of [[old], [old, { path: "z.txt", lines: [1, 1], quote: "First line" }]]) {
+    const { repo } = openingFixture(root, `key first ${locations.length}`);
+    const git = (...args) => execFileSync("git", args, { cwd: repo, env });
+    git("init", "-q");
+    git("add", ".");
+    git("-c", "user.name=Example", "-c", "user.email=e@example.invalid", "commit", "-qm", "Start");
+    writeFileSync(join(repo, "a.txt"), "Changed file\n");
+    agent("show", { repo, compare: "HEAD", locations });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const code = Promise.withResolvers();
+    let delivered = false;
+    try {
+      await page.route("**/owner/events", async (route) => {
+        if (delivered) return route.continue();
+        const response = await route.fetch();
+        delivered = !!(await response.json()).show;
+        if (delivered) await code.promise;
+        await route.fulfill({ response });
+      });
+      const loads = await heldLoads(page);
+      const file = readFileSync(join(env.HOME, "launch"), "utf8");
+      await page.goto(pathToFileURL(file).href, { waitUntil: "commit" });
+      await page.locator(".code .row").first().waitFor();
+      const list = async () => {
+        code.resolve();
+        await page.locator(".agentPlace").first().waitFor();
+      };
+      await loads.during("d", locations.length > 1 ? list : loads.asks(code.resolve));
+      await page.locator('.selector[aria-label="Compare with"]').getByText("None").waitFor();
+    } finally {
+      code.resolve();
+      await page.close();
+    }
   }
 }
 
@@ -2483,7 +2491,15 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     // Quick keys end where slow ones do: each acts on what those before it lead to.
     const loads = await heldLoads(page);
     const { during, asks } = loads;
-    await during("Alt+ArrowRight", "s");
+    // The second key also waits for the browser to say where the first one leads.
+    await during(() =>
+      page.evaluate(() => {
+        const press = (init) =>
+          document.dispatchEvent(new KeyboardEvent("keydown", { ...init, cancelable: true }));
+        press({ key: "ArrowRight", altKey: true });
+        press({ key: "s" });
+      }),
+    );
     for (const again of [true, false]) {
       await page.locator("footer").getByText("head line 300").waitFor();
       assert.equal(page.url(), last);
@@ -2530,9 +2546,11 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await again;
     await compared(true);
     await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
-    // Going elsewhere meanwhile keeps the comparison off. An item with old lines needs it.
+    // Going elsewhere meanwhile keeps the comparison off, and drops a step. An item with
+    // old lines needs the comparison.
     await during(
       "d",
+      "k",
       asks(() => page.locator('[data-item="last"] .itemLink').click()),
     );
     await compared(false);
