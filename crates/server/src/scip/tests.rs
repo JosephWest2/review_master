@@ -751,8 +751,9 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
     )?;
     // No definition of the second file is in its place, so it does not count
     // as held, and a list of uses is not complete without the parser's.
-    let reason = "c.py: line 1: SCIP definition differs from the snapshot";
-    assert_eq!(result["skipped_files"], json!([reason]));
+    let reasons = ["c.py", "ca.py"]
+        .map(|file| format!("{file}: line 1: SCIP definition differs from the snapshot"));
+    assert_eq!(result["skipped_files"], json!(reasons));
     // The derive macro is where it should be, under another name.
     let misplaced = result["misplaced"].as_array().unwrap();
     assert_eq!(
@@ -2128,10 +2129,11 @@ fn what_cargo_writes_during_a_build_is_allowed_but_then_part_of_the_index() {
     .unwrap();
     let mut db = Database::open(f.dir.path(), scope, &after, None).unwrap();
     assert!(db.reusable(scope, &f.snapshot));
-    // An index from before generated code was recorded is built again.
-    db.built.as_mut().unwrap().generated = false;
+    // An older index still answers, but a build request builds again.
+    let format = std::mem::take(&mut db.built.as_mut().unwrap().format);
     assert!(!db.reusable(scope, &f.snapshot));
-    db.built.as_mut().unwrap().generated = true;
+    assert_eq!(db.changed(scope, &mut Default::default()), None);
+    db.built.as_mut().unwrap().format = format;
     fs::write(out.join("generated.rs"), "fn choose() {}").unwrap();
     let reason = db.changed(scope, &mut Default::default()).unwrap();
     assert!(reason.contains("fruit-1/out/generated.rs"), "{reason}");

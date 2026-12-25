@@ -81,10 +81,14 @@ pub(crate) struct Built {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub resolution: crate::indexing::Resolution,
-    /// It has a record of the Rust code that build scripts wrote.
+    /// What an index of this build holds. Zero in those from before a count.
     #[serde(default)]
-    pub generated: bool,
+    pub format: u32,
 }
+
+/// Count up when an import finds more or other answers in the same export. A
+/// build request then builds again. Until that an older index still answers.
+const FORMAT: u32 = 1;
 
 pub(crate) struct Inputs {
     saved: Snapshot,
@@ -285,7 +289,7 @@ impl Inputs {
             built: Built {
                 language: language.to_owned(),
                 project: ".".into(),
-                generated: true,
+                format: FORMAT,
                 resolution,
                 ..Default::default()
             },
@@ -513,7 +517,8 @@ impl Database {
     }
 
     pub(crate) fn reusable(&self, scope: &str, snapshot: &Snapshot) -> bool {
-        if self.extra.is_none() || self.changed(scope, &mut Seen::new()).is_some() {
+        let current = self.built.as_ref().is_some_and(|b| b.format == FORMAT);
+        if !current || self.extra.is_none() || self.changed(scope, &mut Seen::new()).is_some() {
             return false;
         }
         let Some(language) = self
@@ -522,7 +527,7 @@ impl Database {
             .map(|b| b.language.as_str())
             .filter(|l| *l != "rust")
         else {
-            return self.built.as_ref().is_none_or(|b| b.generated);
+            return true;
         };
         // Recheck the complete dependency tree on a build request. Reading
         // it on every hover would cost more than the navigation itself.
