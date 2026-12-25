@@ -254,6 +254,48 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
 }
 
 #[test]
+fn a_list_of_uses_says_when_it_lacks_one_that_is_not_written_as_a_name() -> Result<()> {
+    let source = "\
+fn add_assign() {}
+fn blank() {}
+fn wide() {}
+fn module() {}
+add_assign() blank() wide() module()
+x += 1;
+(
+    wide
+)
+";
+    let f = Fixture::new(&[("a.rs", source)]);
+    let names = ["add_assign", "blank", "wide", "module"];
+    let keys = names.map(|name| format!("rust-analyzer cargo a 1 {name}()."));
+    let [add_assign, blank, wide, module] = keys.each_ref().map(String::as_str);
+    let mut sites = vec![
+        record(add_assign, false, &[5, 2, 4]),
+        // rust-analyzer puts the operator on the spaces around it too.
+        record(add_assign, false, &[5, 1, 2]),
+        record(blank, false, &[5, 4, 5]),
+        record(blank, false, &[7, 8, 8, 0]),
+        record(wide, false, &[6, 0, 8, 1]),
+        // The definition of a module is its whole file.
+        record(module, true, &[0, 0, 8, 1]),
+    ];
+    let uses = source.lines().nth(4).unwrap();
+    for (line, (name, key)) in names.iter().zip(&keys).enumerate() {
+        let ends = |start: usize| [start, start + name.len()].map(|n| n as i32);
+        let ([a, b], [c, d]) = (ends(3), ends(uses.find(name).unwrap()));
+        sites.push(record(key, true, &[line as i32, a, b]));
+        sites.push(record(key, false, &[4, c, d]));
+    }
+    f.attach(&[doc("a.rs", sites)])?;
+    let db = f.open();
+    let file = db.file("a.rs", None)?;
+    let marked = [1, 2, 3, 4].map(|line| file.page(line, 4, true, 0).unwrap().3);
+    assert_eq!(marked, [true, false, true, false]);
+    Ok(())
+}
+
+#[test]
 fn a_definition_is_no_jump_when_a_library_has_one_too() -> Result<()> {
     let here = "\
 namespace std { template <> struct hash<A> {}; template <> struct tuple_size<A> {}; using size_t = int; }

@@ -436,19 +436,29 @@ impl Import {
                 }
                 continue;
             };
-            if end != line || first >= last || j - i > 512 {
-                continue;
-            }
-            let word = &source.lines[line][i..j];
-            if !word.chars().any(|c| c.is_alphanumeric() || c == '_') {
-                continue;
-            }
-            if word.chars().any(char::is_whitespace) {
-                // Such as "Style as S" in an import.
-                missing.execute(params![id, self.intern(site.symbol)?])?;
-                continue;
-            }
             let def = site.roles & 1 != 0;
+            let blank = |text: &str| text.trim().is_empty();
+            let (word, written) = if end == line {
+                let word = &source.lines[line][i..j];
+                (word, !blank(word))
+            } else {
+                let (from, to) = (&source.lines[line][i..], &source.lines[end][..j]);
+                let between = &source.lines[line + 1..end];
+                let empty = blank(from) && blank(to) && between.iter().all(|l| blank(l));
+                ("", !empty)
+            };
+            if word.len() > 512
+                || word.chars().any(char::is_whitespace)
+                || !word.chars().any(|c| c.is_alphanumeric() || c == '_')
+            {
+                // An operator, or "Style as S" in an import. rust-analyzer
+                // also puts an operator on the spaces around it, and a module
+                // on its whole file. Those are no uses.
+                if written && !def {
+                    missing.execute(params![id, self.intern(site.symbol)?])?;
+                }
+                continue;
+            }
             let property = self.typescript && site.symbol.ends_with(':');
             let derive = site.symbol.starts_with("rust-analyzer ") && site.symbol.ends_with(':');
             let sym = self.intern(site.symbol)?;
