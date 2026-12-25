@@ -260,7 +260,13 @@ async function run() {
   const data = start();
   log = join(data, "daemon.log");
   const profile = join(data, "desktop");
-  mkdirSync(profile, { recursive: true, mode: 0o700 });
+  try {
+    mkdirSync(profile, { recursive: true, mode: 0o700 });
+  } catch ({ code }) {
+    throw new Reason(
+      `Cannot create ${profile} (${code}). Check the permissions of its directory and the free space, and try again.`,
+    );
+  }
   app.setPath("userData", profile);
   app.setPath("sessionData", profile);
   const link = process.argv.find((arg) => arg.startsWith("http://"));
@@ -314,7 +320,7 @@ async function run() {
     () =>
       fail(
         new Reason(
-          "rvw serve is running but did not answer. Try again, and if that does not help, end that process",
+          `rvw serve is running but did not answer in time. See ${log} and try again. If that does not help, end that process.`,
         ),
       ),
     30_000,
@@ -357,15 +363,20 @@ async function run() {
   window.webContents.on("did-change-theme-color", (_event, color) => {
     if (color) window.setBackgroundColor(color);
   });
-  if (!mac) {
-    windowButtons(window);
-    offerClose(window);
-  }
+  if (!mac) windowButtons(window);
+  // Nobody sees this page yet, so there is nothing to reload or to wait for.
+  const died = (_event, { reason }) => {
+    if (reason !== "clean-exit")
+      fail(new Reason("The page of the window stopped working. Try again."));
+  };
+  window.webContents.on("render-process-gone", died);
   await pair(window.webContents, origin, ticket);
   initialized.resolve({ window, origin });
   await first;
   started = true;
   clearTimeout(limit);
+  window.webContents.off("render-process-gone", died);
+  if (!mac) offerClose(window);
   for await (const path of lines) {
     await show({ path });
     socket.write("+");

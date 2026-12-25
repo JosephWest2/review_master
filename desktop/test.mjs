@@ -229,9 +229,9 @@ async function refusedStart(t, root, env, executablePath, install) {
   const data = join(root, "refused-data");
   mkdirSync(data);
   install(rvw);
-  const says = async (reason) => {
+  const says = async (reason, extra = {}) => {
     const { code, stdout, stderr } = await promisify(execFile)(executablePath, flags, {
-      env,
+      env: { ...env, ...extra },
       timeout: 10000,
     }).then(
       () => assert.fail("the app opened"),
@@ -276,6 +276,12 @@ async function refusedStart(t, root, env, executablePath, install) {
     [status, answer] = [code, text];
     await says(reason);
   }
+  await says("The page of the window stopped working. Try again.", { RVW_TEST_CRASH: "1" });
+  rmSync(join(data, "desktop"), { recursive: true });
+  writeFileSync(join(data, "desktop"), "");
+  await says(
+    `Cannot create ${join(data, "desktop")} (EEXIST). Check the permissions of its directory and the free space, and try again.`,
+  );
 }
 
 async function installed(t, phase) {
@@ -1569,6 +1575,9 @@ async function installed(t, phase) {
   await refusedStart(t, root, env, executablePath, (rvw) =>
     installMain(
       `require("electron").dialog.showErrorBox = (...box) => console.log(JSON.stringify(box));
+       if (process.env.RVW_TEST_CRASH)
+         require("electron").app.on("web-contents-created", (_event, contents) =>
+           contents.once("did-finish-load", () => contents.forcefullyCrashRenderer()));
        ${original.replace('join(process.resourcesPath, "rvw")', JSON.stringify(rvw))}`,
     ),
   );

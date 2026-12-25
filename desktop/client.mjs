@@ -109,7 +109,7 @@ async function generatedSettings(page) {
     aliases: "unfamiliar",
   }));
   settings[6].color_hex = "#101010ff";
-  settings[2].rejected = [{ scope: "", value: 999, reason: "Example 2 accepts 0–9" }];
+  settings[2].rejected = [{ scope: "", reason: "Example 2 accepts 0–9" }];
   settings[2].overrides = 1;
   settings[1].separate_reset = "Keeps the assistant connection and provider key.";
   const extra = Array.from({ length: 300 }, (_, i) => ({
@@ -209,7 +209,7 @@ async function generatedSettings(page) {
     assert.equal(await dialog.locator(".setting").count(), 0);
     await search.fill("EXAMPLE special unfamiliar");
     assert.equal(await dialog.locator(".setting").count(), declarations.length);
-    await dialog.getByText(/Rejected 999.*accepts 0–9/).waitFor();
+    await dialog.getByText(/Rejected\..*accepts 0–9/).waitFor();
     await dialog.getByText("1 repository overrides this.").waitFor();
     // A group narrows the matches, and the next search starts from all of them.
     await group("Other 1").check();
@@ -715,7 +715,7 @@ async function outsideEdits(page, env, config) {
   const invalid = original.replace(/(usage_rows\s*=\s*)16/, (_, key) => `${key}99`);
   assert.notEqual(invalid, original);
   try {
-    const warning = dialog.getByText(/Rejected 99.*2–30/);
+    const warning = dialog.getByText(/Rejected\..*2–30/);
     writeFileSync(file, invalid);
     await warning.waitFor();
     assert.equal(await dialog.getByLabel("Usage rows", { exact: true }).inputValue(), "16");
@@ -724,7 +724,7 @@ async function outsideEdits(page, env, config) {
     // A pane's size has no field here, but its mistake is told.
     writeFileSync(file, `viewer.panel_width = -20\n${original}`);
     await dialog.getByRole("button", { name: "viewer.panel_width" }).click();
-    await dialog.getByText(/Rejected -20.*0–2000/).waitFor();
+    await dialog.getByText(/Rejected\..*0–2000/).waitFor();
     writeFileSync(file, original);
     await dialog.getByText("0 matching settings").waitFor();
     await search.fill("viewer.usage_rows");
