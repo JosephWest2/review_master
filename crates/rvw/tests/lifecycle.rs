@@ -202,6 +202,53 @@ fn occupied_port_does_not_prevent_help_or_isolated_startup() {
     assert!(text.contains(log.to_str().unwrap()), "{text}");
 }
 
+/// The person has to learn which file is in the way. The launcher reads the
+/// database itself only when the configuration file is broken.
+#[test]
+fn a_locked_database_is_named_and_the_next_start_works() {
+    let check = |lock: &str, broken: bool| {
+        let home = Home::new();
+        let run = || {
+            let mut command = home.command();
+            command.env("XDG_CONFIG_HOME", home.root.path().join("config"));
+            command.args(["config", "log"]).output().unwrap()
+        };
+        success(run());
+        home.stop();
+        if broken {
+            let base = if cfg!(target_os = "macos") {
+                "Library/Application Support/review-master"
+            } else {
+                "config/review-master"
+            };
+            let dir = home.root.path().join(base);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("config.toml"), "server.port=bad").unwrap();
+        }
+        let store = home.data().join("reviews.sqlite");
+        let holder = rusqlite::Connection::open(&store).unwrap();
+        holder.execute_batch(lock).unwrap();
+        let output = run();
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success());
+        assert!(
+            text.contains("lock on") && text.contains(store.to_str().unwrap()),
+            "{text}"
+        );
+        // Nobody holds the startup lock, so no daemon is left half started.
+        let startup = fs::File::open(home.data().join("startup.lock")).unwrap();
+        startup.try_lock().unwrap();
+        assert!(!home.data().join("daemon.sock").exists());
+        drop((startup, holder));
+        success(run());
+    };
+    // Each waits out SQLite's 5 s.
+    std::thread::scope(|scope| {
+        scope.spawn(|| check("BEGIN IMMEDIATE", false));
+        scope.spawn(|| check("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE", true));
+    });
+}
+
 /// Command help reads each field's text from the operation schema, so MCP and
 /// the command line cannot drift apart.
 #[test]

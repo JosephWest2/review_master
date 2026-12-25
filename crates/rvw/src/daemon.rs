@@ -13,10 +13,14 @@ use tokio::{
 };
 
 use crate::{
-    control::{self, Build, TIMEOUT},
+    control::{self, Build},
     data,
     log::Log,
 };
+
+/// Longer than the 5 s that the daemon waits for a lock on the database, so that
+/// it can still say what held it up.
+const START: Duration = Duration::from_secs(10);
 
 /// What the log has before the reason that the daemon ended.
 const FAILED: &str = "rvw serve: ";
@@ -58,7 +62,7 @@ pub async fn start(repair: Option<u16>) -> Result<()> {
     // SAFETY: setsid is async-signal-safe and the only call before exec.
     unsafe { command.pre_exec(|| rustix::process::setsid().map(|_| ()).map_err(Into::into)) };
     let mut child = command.spawn().context("starting rvw serve")?;
-    let ready = timeout(TIMEOUT, async {
+    let ready = timeout(START, async {
         loop {
             if let Some(status) = child.try_wait()? {
                 match failure(&log, before) {
@@ -244,6 +248,7 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::TIMEOUT;
     use tokio::{
         io::{AsyncBufReadExt, BufReader},
         net::UnixStream,

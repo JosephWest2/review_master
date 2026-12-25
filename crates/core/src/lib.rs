@@ -26,7 +26,7 @@ use std::{
     cell::Cell,
     collections::BTreeMap,
     panic::{AssertUnwindSafe, catch_unwind},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, mpsc},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -70,6 +70,9 @@ pub enum Error {
     Missing(Missing),
     #[error("Database schema is missing table {0}")]
     MissingTable(&'static str),
+    #[error("Another program is holding a lock on {}. Try again when it has finished, or close it",
+        .0.display())]
+    Locked(PathBuf),
     #[error("Store worker stopped")]
     Stopped,
     #[error(transparent)]
@@ -201,6 +204,16 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 
 const SCHEMA: i64 = 7;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Name the file when another process held its lock for all of `BUSY_TIMEOUT`.
+fn name_lock(path: &Path) -> impl FnOnce(Error) -> Error {
+    move |error| match error {
+        Error::Sql(e) if e.sqlite_error_code() == Some(ffi::ErrorCode::DatabaseBusy) => {
+            Error::Locked(path.to_owned())
+        }
+        error => error,
+    }
+}
 
 fn open_database(path: &Path) -> Result<Connection> {
     let sql = Connection::open(path)?;
@@ -534,7 +547,7 @@ impl Store {
                     };
                     Ok((db, restored))
                 };
-                let (mut db, restored) = match init() {
+                let (mut db, restored) = match init().map_err(name_lock(&path)) {
                     Ok(pair) => pair,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -707,10 +720,11 @@ impl Store {
                 sql.busy_timeout(BUSY_TIMEOUT)?;
                 sql.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
                 sql.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA query_only=ON")?;
-                read(&sql)?
+                read(&sql)
             }
-            result => result?,
-        };
+            result => result,
+        }
+        .map_err(|e| name_lock(path)(e.into()))?;
         let mut saved = saved.unwrap_or_default();
         normalize_saved_option_set(key, &mut saved);
         Ok(saved)
