@@ -441,7 +441,7 @@ async function run() {
   zoomShortcuts(window.webContents);
   // Fill the window with the page's own colour while it is being resized.
   window.webContents.on("did-change-theme-color", (_event, color) => {
-    if (color) window.setBackgroundColor(color);
+    if (color && !window.isDestroyed()) window.setBackgroundColor(color);
   });
   if (!mac) windowButtons(window);
   // Nobody sees this page yet, so there is nothing to reload or to wait for.
