@@ -235,8 +235,9 @@ function troublePage(when) {
     if (ms !== 30_000) return later(run, ms, ...rest);
     limit = run;
   };
+  const moment = { empty: "did-start-loading", loading: "did-navigate" }[when];
   app.on("web-contents-created", (_event, contents) =>
-    contents.once(when === "loading" ? "did-navigate" : "did-finish-load", () => {
+    contents.once(moment ?? "did-finish-load", () => {
       if (when.startsWith("load")) return process.kill(contents.getOSProcessId(), "SIGKILL");
       if (when === "hung") contents.mainFrame.executeJavaScript("for (;;);");
       limit();
@@ -278,8 +279,9 @@ async function refusedStart(t, root, env, executablePath, install) {
   await says(`rvw serve stopped. See ${log} and try again.`);
   // Or it refuses to pair the window. A person sees its reason, but never a key.
   let status, answer;
+  let health = (response) => response.end("ok\n");
   const pages = createPages((request, response) => {
-    if (request.url !== "/pair") return response.end("ok\n");
+    if (request.url !== "/pair") return health(response);
     response.statusCode = status;
     if (answer) response.end(answer);
   });
@@ -304,10 +306,22 @@ async function refusedStart(t, root, env, executablePath, install) {
   answer = null;
   for (const when of ["loading", "loaded", "hung"])
     await says("The page of the window stopped working. Try again.", { RVW_TEST_PAGE: when });
-  await says(
-    `rvw serve is running but did not answer in time. See ${log} and try again. If that does not help, end that process.`,
-    { RVW_TEST_PAGE: "waiting" },
-  );
+  const silent = `rvw serve is running but did not answer in time. See ${log} and try again. If that does not help, end that process.`;
+  await says(silent, { RVW_TEST_PAGE: "waiting" });
+  // An empty page is not a dead one.
+  health = () => {};
+  await says(silent, { RVW_TEST_PAGE: "empty" });
+  let window;
+  const pairing = greet;
+  greet = (socket) => {
+    window = socket;
+    pairing(socket);
+  };
+  health = (response) => {
+    window.destroy();
+    response.destroy();
+  };
+  await says(`rvw serve stopped. See ${log} and try again.`);
   rmSync(join(data, "desktop"), { recursive: true });
   writeFileSync(join(data, "desktop"), "");
   await says(
