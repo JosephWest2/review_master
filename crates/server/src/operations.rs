@@ -220,10 +220,13 @@ fn field(name: &str) -> Value {
         }
         "keys" => json!({"type":"array","items":{"type":"string"}}),
         "language" => {
-            json!({"enum":crate::indexing::RECIPES.iter().map(|r| r.language).chain(["javascript"]).collect::<Vec<_>>(),"description":"Indexer language. A build or detach defaults to all, attach infers the producer."})
+            json!({"enum":crate::indexing::RECIPES.iter().map(|r| r.language).chain(["javascript"]).collect::<Vec<_>>(),"description":"Indexer language. A build defaults to all."})
         }
         "project" => {
             json!({"type":"string","description":"Project directory relative to the repository, or . for its root."})
+        }
+        "cursor" => {
+            json!({"type":["string","null"],"description":"The cursor your last wait returned, for the same filter. Omitted or null, as before the first event, starts from the beginning."})
         }
         "wait" => {
             json!({"type":["boolean","integer"],"minimum":0,"description":"Hold until no build is running, for this many seconds, or 60 when true. 60 is the most."})
@@ -439,6 +442,18 @@ impl Operation {
                 "Commit, branch or tag to compare head against. Omit to keep the previous revision's base; null removes the comparison."
             );
         }
+        if matches!(self.action, Action::AttachIndex | Action::DetachIndex) {
+            let language = &mut schema["properties"]["language"];
+            language["enum"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(crate::indexing::PREBUILT));
+            language["description"] = json!(if self.action == Action::AttachIndex {
+                "Omit to infer it from the producer. prebuilt is the slot for a producer that is not known."
+            } else {
+                "Omit for all. prebuilt is the slot of files from a producer that is not known."
+            });
+        }
         if self.action == Action::Wait {
             schema["properties"]["session"]["description"] = json!(
                 "Watch the reviews this session submitted. It names that session, not the caller."
@@ -482,14 +497,59 @@ impl Operation {
         schema
     }
 
+    /// Result fields that a reply can leave out.
+    fn sometimes(&self) -> &'static [&'static str] {
+        match self.action {
+            Action::AttachIndex => &["language", "project"],
+            Action::BuildIndex => &["note"],
+            Action::Find | Action::SettingsList => {
+                &["settings", "groups", "rejected", "warnings", "file_error"]
+            }
+            Action::GetSetting | Action::Schema | Action::Log => &["warnings", "file_error"],
+            Action::Change | Action::Unset | Action::Undo => {
+                &["restart", "message", "undo_of", "warnings"]
+            }
+            Action::Guidelines => &["descriptions", "repository", "warnings"],
+            Action::Submit => &["repository", "standing_instructions"],
+            Action::Amend => &["repository", "why", "notes_why"],
+            Action::Revise => &["repository"],
+            Action::Wait => &["retry_after_ms"],
+            Action::Context | Action::Show | Action::Annotate => &[
+                "repo",
+                "opening",
+                "snapshot",
+                "at",
+                "compare",
+                "head_commit",
+                "base_commit",
+                "files",
+                "file",
+                "note",
+                "visible",
+                "selection",
+                "target",
+                "standing_instructions",
+            ],
+            _ => &[],
+        }
+    }
+
     pub fn output(&self) -> Value {
         let mut schema = json!({"type":"object","required":self.result,"properties":{}});
-        for key in self.result {
+        for key in self.result.iter().chain(self.sometimes()) {
             let ty = match (*key, self.action) {
                 ("locations" | "notes", _) => json!("array"),
                 ("files" | "snapshot", _) => json!("object"),
-                ("compare", Action::Context) => json!(["string", "integer"]),
-                ("id" | "documents" | "occurrences" | "skipped", _) => json!("integer"),
+                ("compare", _) => json!(["string", "integer"]),
+                ("file" | "head_commit" | "base_commit", _) => json!(["string", "null"]),
+                ("note", _) if self.viewer() => json!(["string", "null"]),
+                ("visible" | "selection" | "target", _) => json!(["object", "null"]),
+                ("undo_of", _) => json!(["integer", "null"]),
+                ("id" | "documents" | "occurrences" | "skipped" | "retry_after_ms", _) => {
+                    json!("integer")
+                }
+                ("groups" | "descriptions" | "repository", _) => json!("object"),
+                ("rejected", _) => json!("array"),
                 ("settings" | "changes", _) => json!("array"),
                 ("tools" | "guidelines" | "build" | "indexer", _) => json!("object"),
                 ("indexers" | "builds" | "parser" | "left_out", _) => json!("array"),
@@ -498,9 +558,11 @@ impl Operation {
                 ("revision", Action::Status) | ("reviews", Action::Wait) => json!("object"),
                 ("revision" | "suggested_note_words", _) => json!("integer"),
                 ("removed", Action::RemoveList | Action::DetachIndex | Action::RemoveIndexer)
-                | ("allowed" | "withdrawn" | "pin_pending" | "more" | "timed_out", _) => {
-                    json!("boolean")
-                }
+                | (
+                    "allowed" | "withdrawn" | "pin_pending" | "more" | "timed_out" | "restart"
+                    | "opening",
+                    _,
+                ) => json!("boolean"),
                 (
                     "reviews" | "options" | "items" | "warnings" | "carried" | "threads" | "events"
                     | "removed",
@@ -516,26 +578,23 @@ impl Operation {
         if self.viewer() {
             schema["properties"]["navigation"] = json!({"type":"array","items":{"type":"object"}});
         }
-        if self.viewer() || self.action == Action::Submit {
-            schema["properties"]["standing_instructions"] = json!({"type":"string"});
-        }
-        if self.action == Action::Amend {
-            for name in ["why", "notes_why"] {
-                schema["properties"][name] = json!({"type":"string"});
-            }
-        }
-        if self.action == Action::BuildIndex {
-            schema["properties"]["note"] = json!({"type":"string"});
-        }
         if self.action == Action::AttachIndex {
             schema["properties"]["skipped_files"] =
                 json!({"type":"array","items":{"type":"string"}});
         }
         if matches!(self.action, Action::Find | Action::SettingsList) {
-            schema["properties"] = json!({
-                "settings":{"type":"array","description":"value_start replaces a long value, withheld says why a value is left out, and layer is left out for a default. Name a setting in keys for the rest."},
-                "groups":{"type":"object","description":"With no input: settings per group. A group's name as a query finds these and any others that mention it."}
-            });
+            for (name, text) in [
+                (
+                    "settings",
+                    "value_start replaces a long value, withheld says why a value is left out, and layer is left out for a default. Name a setting in keys for the rest.",
+                ),
+                (
+                    "groups",
+                    "With no input: settings per group. A group's name as a query finds these and any others that mention it.",
+                ),
+            ] {
+                schema["properties"][name]["description"] = json!(text);
+            }
         }
         if self.result == RECEIPT || self.action == Action::Status {
             schema["properties"]["next"] =
@@ -599,11 +658,22 @@ impl Operation {
         schema
     }
 
-    /// Where a result breaks the declared format. Clients that validate
-    /// structured results reject the whole reply, so debug builds check
-    /// every result they return.
+    /// Where a result breaks the declared format, or has a field that the
+    /// format leaves out. Clients that validate structured results reject the
+    /// whole reply, and an agent learns the fields from the schema, so debug
+    /// builds check every result they return.
     pub fn mismatch(&self, result: &Value) -> Option<String> {
-        mismatch(&self.output(), result, "")
+        let schema = self.output();
+        let declared = &schema["properties"];
+        let fields = result.as_object().into_iter().flatten();
+        let extra: Vec<_> = fields
+            .map(|(key, _)| key.as_str())
+            .filter(|key| declared.get(key).is_none())
+            .collect();
+        if !extra.is_empty() {
+            return Some(format!("{} is not declared", extra.join(", ")));
+        }
+        mismatch(&schema, result, "")
     }
 
     pub fn tool(&self) -> Value {
@@ -669,6 +739,18 @@ mod tests {
             .as_str()
             .unwrap_or_default()
             .to_owned()
+    }
+
+    /// Any test that calls an operation in a debug build fails on such a field.
+    #[test]
+    fn a_result_field_the_schema_lacks_is_a_mismatch() {
+        let op = OPERATIONS.iter().find(|op| op.action == Action::RemoveList);
+        let check = |result| op.unwrap().mismatch(&result);
+        assert_eq!(check(json!({"removed":true})), None);
+        assert_eq!(
+            check(json!({"removed":true,"left":1})).unwrap(),
+            "left is not declared"
+        );
     }
 
     /// An agent learns these from the schema alone, so losing one is a wrong call.

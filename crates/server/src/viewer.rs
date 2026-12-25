@@ -130,12 +130,7 @@ impl Api {
         let target = IndexTarget::Saved(Box::new(revision), side);
         if action == crate::operations::Action::DetachIndex {
             let language = match input["language"].as_str() {
-                Some("prebuilt") => "prebuilt",
-                Some(name) => {
-                    crate::indexing::recipe(name)
-                        .ok_or_else(|| invalid("Unknown language"))?
-                        .language
-                }
+                Some(name) => crate::indexing::slot(name)?,
                 None => return Err(invalid("Choose an index to detach")),
             };
             return self

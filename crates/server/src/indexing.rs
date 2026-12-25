@@ -200,6 +200,19 @@ pub(crate) fn recipe(language: &str) -> Option<&'static Recipe> {
     RECIPES.iter().find(|r| r.language == language)
 }
 
+/// The language of an index from a producer that is not known.
+pub(crate) const PREBUILT: &str = "prebuilt";
+
+/// The language an index is attached under, as replies name it.
+pub(crate) fn slot(language: &str) -> rvw_core::Result<&'static str> {
+    if language == PREBUILT {
+        return Ok(PREBUILT);
+    }
+    recipe(language)
+        .map(|r| r.language)
+        .ok_or_else(|| rvw_core::Error::Invalid("Unknown language".into()))
+}
+
 impl Recipe {
     pub(crate) fn setting(&self) -> String {
         format!("index.{}", self.language)

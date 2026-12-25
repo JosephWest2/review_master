@@ -45,7 +45,7 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
     for (name, value) in obj {
         let rule = &schema["properties"][name];
         if rule.is_null() {
-            return Err(invalid(format!("Unknown field for {}", op.name)));
+            return Err(invalid(format!("Unknown field {name:?} for {}", op.name)));
         }
         let valid = if let Some(values) = rule["enum"].as_array() {
             values.contains(value)
@@ -69,13 +69,18 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
                             && name == "files"
                             && (value.is_object() || value.is_null()))
                         || (op.action == Action::Show && name == "compare" && value.is_u64())
-                        || (name == "base" && value.is_null())
+                        || (matches!(name.as_str(), "base" | "cursor") && value.is_null())
                         || (name == "options" && value.is_array())
                 }
             }
         };
         if !valid {
-            return Err(invalid(format!("Invalid {name} for {}", op.name)));
+            let mut message = format!("Invalid {name} for {}", op.name);
+            if let Some(values) = rule["enum"].as_array() {
+                let values: Vec<_> = values.iter().filter_map(Value::as_str).collect();
+                message += &format!(". Expected one of {}.", values.join(", "));
+            }
+            return Err(invalid(message));
         }
     }
     if op.action == Action::List && obj.contains_key("repo") == (v["all_repositories"] == true) {
@@ -411,14 +416,8 @@ impl Api {
                 } else {
                     None
                 };
-                let language = v["language"]
-                    .as_str()
-                    .map(|l| {
-                        crate::indexing::recipe(l)
-                            .map(|r| r.language)
-                            .ok_or_else(|| rvw_core::Error::Invalid("Unknown language".into()))
-                    })
-                    .transpose()?;
+                let language = v["language"].as_str();
+                let language = language.map(crate::indexing::slot).transpose()?;
                 let project = v["project"].as_str();
                 let project = project.map(crate::indexing::spelled).transpose()?;
                 self.change_index(

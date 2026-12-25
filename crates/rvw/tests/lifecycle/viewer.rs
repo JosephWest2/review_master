@@ -667,7 +667,15 @@ fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacem
         ))
     };
     let revision = attached["commit"].as_str().unwrap();
-    assert_eq!(index(&["attach", revision, "../index.scip"]), attached);
+    let same = [
+        "attach",
+        revision,
+        "../index.scip",
+        "--language",
+        "prebuilt",
+    ];
+    assert_eq!(index(&same[..3]), attached);
+    assert_eq!(index(&same), attached);
     h.rvw(&["config", "set", "index.max_occurrences=1"]);
     let refused = h.refused(&["index", "attach", revision, "../index.scip"]);
     assert!(
@@ -717,10 +725,10 @@ fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacem
         mcp: Some(Mcp::new(&h)),
         pending: None,
     };
-    assert_eq!(
-        agent.call("detach_index", json!({"repo":repo,"commit":revision}))["removed"],
-        true
-    );
+    // No known producer, so the reply names the shared slot, and takes it back.
+    assert_eq!(attached["language"], "prebuilt");
+    let slot = json!({"repo":repo,"commit":revision,"language":attached["language"]});
+    assert_eq!(agent.call("detach_index", slot)["removed"], true);
     assert_ne!(query(&clean["review_id"], "head")["badge"], "scip");
     assert_eq!(index(&["detach", revision])["removed"], false);
 }

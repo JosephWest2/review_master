@@ -295,6 +295,10 @@ impl Api {
                     .any(|k| v.get(*k).is_some())
             {
                 vec![]
+            } else if tour {
+                return Err(invalid(
+                    "A tour needs locations: its stops in order, each with path, lines, quote and narration",
+                ));
             } else {
                 return Err(invalid("Give locations or change the snapshot or filters"));
             };
