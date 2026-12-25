@@ -45,7 +45,7 @@ const names: Record<string, string> = {
 };
 
 // An action can outlive the panel that started it. Refresh whichever panel is open.
-const [pending, setPending] = createSignal("");
+const [pending, setPending] = createSignal<string[]>([]);
 const [failure, setFailure] = createSignal("");
 const [generation, setGeneration] = createSignal(0);
 const refresh = () => setGeneration((n) => n + 1);
@@ -95,7 +95,7 @@ export function Indexes(props: {
 
   async function act(action: string, language?: string, project?: string) {
     setFailure("");
-    setPending(action);
+    setPending((all) => [...all, action]);
     try {
       await request(action, {
         ...props.snapshot,
@@ -106,7 +106,7 @@ export function Indexes(props: {
     } catch (error) {
       setFailure((error as Error).message);
     } finally {
-      setPending("");
+      setPending((all) => all.filter((a) => a !== action));
       refresh();
     }
   }
@@ -117,7 +117,7 @@ export function Indexes(props: {
     ];
   };
 
-  const busy = () => !!pending() || running();
+  const busy = () => !!pending().length || running();
 
   // Projects often lack the same thing. Say that once, above them.
   const shared = (language: string) => {
@@ -216,7 +216,7 @@ export function Indexes(props: {
             <button
               type="button"
               class="link"
-              disabled={!!pending()}
+              disabled={!!pending().length}
               onClick={() => act("detach_index", language, project)}
             >
               Detach
@@ -348,16 +348,20 @@ export function Indexes(props: {
                 <button
                   type="button"
                   class="btn"
-                  disabled={!!pending()}
+                  disabled={
+                    running()
+                      ? pending().includes("cancel_index_build")
+                      : !!pending().length
+                  }
                   onClick={() =>
                     act(running() ? "cancel_index_build" : "build_index")
                   }
                 >
                   {running() ? "Cancel build" : "Build all projects"}
                 </button>
-                <Show when={pending()}>
+                <Show when={pending().length}>
                   <small role="status">
-                    {pending() === "install_indexer"
+                    {pending().includes("install_indexer")
                       ? "Installing…"
                       : "Working…"}
                   </small>

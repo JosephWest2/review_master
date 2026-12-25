@@ -1622,17 +1622,17 @@ async fn settings_undo_that_would_move_another_key_names_its_own() {
     std::fs::write(&file, "[review]\n[review.rubric]\na=\"x\"").unwrap();
     let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
     let call = |action, input| m.execute(action, "cli".into(), None, input);
-    let set = |key, value| {
-        call(
-            Action::Change,
-            json!({"changes":[{"key":key,"value":value}]}),
-        )
-    };
-    let first = set(RUBRIC, json!({"new":"yes"})).await.unwrap()["id"].clone();
-    set("review.claim_ms", json!(93)).await.unwrap();
+    let set = |changes| call(Action::Change, json!({"changes":changes}));
+    let other = "review.undo_ms";
+    let batch = json!([{"key":RUBRIC,"value":{"new":"yes"}}, {"key":other,"value":42}]);
+    let first = set(batch).await.unwrap()["id"].clone();
+    set(json!([{"key":"review.claim_ms","value":93}]))
+        .await
+        .unwrap();
     let text = std::fs::read_to_string(&file).unwrap();
     let err = call(Action::Undo, json!({"id":first})).await.unwrap_err();
-    assert!(err.to_string().contains(RUBRIC), "{err}");
+    let err = err.to_string();
+    assert!(err.contains(RUBRIC) && !err.contains(other), "{err}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 }
 

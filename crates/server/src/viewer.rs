@@ -186,7 +186,12 @@ impl Api {
         file: Option<std::path::PathBuf>,
         only: (Option<&'static str>, Option<String>),
     ) -> Result<Value> {
-        let permit = self.viewer.importing.clone().acquire_owned().await;
+        // The rest of the request's budget is for the change itself.
+        let limit = std::time::Duration::from_secs(60);
+        let permit = self.viewer.importing.clone().acquire_owned();
+        let permit = tokio::time::timeout(limit, permit).await.map_err(|_| {
+            invalid("Another index is still being imported after 60 seconds, so nothing changed. Try again when it has ended.")
+        })?;
         let permit = permit.map_err(|_| Error::Panic)?;
         self.import(permit, scope, at, file, only, None).await
     }

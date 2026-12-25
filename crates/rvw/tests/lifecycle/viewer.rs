@@ -1094,6 +1094,17 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     );
     let install = ["install", "rust", "--environment", r#"{"PATH":"/usr/bin"}"#];
     assert_eq!(index(&install)["indexer"]["installed"], true);
+    let list = |flag, value| {
+        let args = ["index", "list", flag, value];
+        let output = h.agent().args(args).output().unwrap();
+        assert!(!output.status.success());
+        String::from_utf8([output.stdout, output.stderr].concat()).unwrap()
+    };
+    assert!(list("--environment", "PATH=/x").contains("object of texts after --environment"));
+    assert!(list("--environment", r#"{"PATH":5}"#).contains("object of texts"));
+    let twice = h.root.path().join("twice.json");
+    fs::write(&twice, r#"{"environment":{"PATH":"/a","PATH":"/b"}}"#).unwrap();
+    assert!(list("--input", twice.to_str().unwrap()).contains("Duplicate field"));
     assert_eq!(index(&["remove", "rust"])["removed"], true);
     assert_eq!(
         mcp.call("install_indexer", json!({"language":"rust"}))["indexer"]["installed"],
