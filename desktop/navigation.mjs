@@ -5278,17 +5278,19 @@ async function restingPointer(page, review) {
   await press("w");
   const panel = page.locator(".usagePanel");
   await panel.locator(".results button").first().waitFor();
+  // The reader has gone to another line since.
+  await moveToName(page, "countCalls(2)", "countCalls", "head");
+  await page.mouse.move(8, 8);
   await code.evaluate((el) => {
-    el.scrollTop = el.scrollHeight / 2;
+    // Not so far that its line is no longer loaded.
+    el.scrollTop = 60 * Number.parseFloat(getComputedStyle(el).lineHeight);
   });
   await frames(page);
-  await panel.locator(".locationHeader strong").hover();
   const asked = page.waitForRequest(
     (r) => r.url().endsWith("/owner/navigation") && r.postDataJSON().action === "references",
   );
   await press("w");
   assert.equal((await asked).postDataJSON().line, 2);
-  await page.mouse.move(8, 8);
   await press("Escape");
 }
 
@@ -5469,22 +5471,27 @@ async function peekLists(page, review) {
   // comes first.
   const settings = "**/owner/find_settings";
   const reads = (request) => request.postDataJSON().keys?.includes("viewer.pin_limit");
-  const late = Promise.withResolvers();
+  const [read1, late, arrived] = Array.from({ length: 3 }, () => Promise.withResolvers());
   let first = true;
   await page.route(settings, async (route) => {
     if (!reads(route.request()) || !first) return route.continue();
     first = false;
     const response = await route.fetch();
+    read1.resolve();
     await late.promise;
-    // A reader can have cancelled it.
+    // The reader can have cancelled it.
     await route.fulfill({ response }).catch(() => {});
+    arrived.resolve();
   });
-  for (const limit of [1, 3]) {
-    const read = page.waitForRequest((r) => r.url().endsWith("/owner/find_settings") && reads(r));
-    await change(page, "viewer.pin_limit", limit);
-    await read;
-  }
+  await change(page, "viewer.pin_limit", 1);
+  await read1.promise;
+  const read3 = page.waitForResponse(
+    (r) => r.url().endsWith("/owner/find_settings") && reads(r.request()),
+  );
+  await change(page, "viewer.pin_limit", 3);
+  await (await read3).finished();
   late.resolve();
+  await arrived.promise;
   await page.unroute(settings);
   await frames(page);
   assert.equal(await panels.count(), 3);

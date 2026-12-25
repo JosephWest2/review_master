@@ -304,7 +304,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - *Filter* narrows the tree by Include and Exclude (regular expressions on the path), Contains
   and Lacks (text in the file) and, in a comparison, Changed only.
 - The location list shows definitions, uses, search results and agents' lists without moving the
-  code; you step through it, and *Earlier lists* recalls the last eight.
+  code; you step through it, and *Earlier lists* recalls the last eight. A list of
+  definitions or uses closes when its index has changed, and says so.
 
 ## Commenting
 
