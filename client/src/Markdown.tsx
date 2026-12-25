@@ -131,7 +131,6 @@ function build(events: MarkdownEvent[], signal: AbortSignal) {
 }
 export function Markdown(props: {
   text?: string;
-  line?: number;
   document?: boolean;
   events?: MarkdownEvent[];
 }) {
@@ -139,8 +138,7 @@ export function Markdown(props: {
   const [error, setError] = createSignal("");
   const source = createMemo(() => props.text);
   createEffect(() => {
-    const text = source(),
-      line = props.line;
+    const text = source();
     const abort = new AbortController();
     onCleanup(() => abort.abort());
     setError("");
@@ -149,13 +147,6 @@ export function Markdown(props: {
     if (events) {
       const doc = build(events, abort.signal);
       host.replaceChildren(doc);
-      if (line) {
-        const current = Array.from(doc.children).find(
-          (node) =>
-            Number((node as HTMLElement).dataset.lines?.split("-")[1]) >= line,
-        );
-        current?.scrollIntoView({ block: "start" });
-      }
     }
     // A note arrives with its list, before anything has coloured its code or,
     // past the list's allowance, parsed it.

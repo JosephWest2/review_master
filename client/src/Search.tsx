@@ -28,6 +28,7 @@ import { Markdown } from "./Markdown";
 import { Keys } from "./Overlay";
 import { type Hit, search } from "./searchStream";
 import { UsageResults } from "./UsageResults";
+import type { Rows } from "./viewer/rows";
 import { codeRange, wordAt } from "./viewer/selection";
 import { ordered, type Source, type Viewer } from "./viewer/target";
 import { placeNavigation } from "./viewer/usage";
@@ -398,6 +399,14 @@ function LocationPanel(props: PanelProps) {
   );
 }
 
+// Whether a match is on this row or after it. The row of the match itself is
+// often not loaded.
+function follows(rows: Rows, row: number, { side, line, before }: Hit) {
+  const { head, base, head_anchor = 1 } = rows.data.get(row) ?? {};
+  if (side === "head") return line >= (head?.line ?? head_anchor);
+  return head ? (before ?? 0) > head.line : line >= (base?.line ?? 1);
+}
+
 type Mode = "file" | "all";
 export function searchTools(
   snapshot: () => Comparison,
@@ -434,6 +443,12 @@ export function searchTools(
   // Opening or folding lines keeps the current match.
   const [match, setMatch] = createSignal<Hit>();
   const index = createMemo(() => hits().indexOf(match() as Hit));
+  // Another place is on screen. Find goes on from there.
+  let moved = false;
+  function arrive() {
+    moved = true;
+    setMatch();
+  }
   const [status, setStatus] = createSignal("");
   let field: HTMLInputElement | undefined;
   let version = 0;
@@ -644,8 +659,15 @@ export function searchTools(
     const v = viewer(),
       n = hits().length;
     if (!v || !n) return;
-    const i = ((index() < 0 && delta < 0 ? 0 : index()) + delta + n) % n;
-    const hit = hits()[i];
+    let from = index() < 0 && delta < 0 ? 0 : index();
+    const start = v.referenceSelection().selection?.anchor;
+    if (moved && !match() && start) {
+      const next = hits().findIndex((hit) => follows(v.rows, start.row, hit));
+      from = next < 0 ? n : next;
+      if (delta > 0) from--;
+    }
+    moved = false;
+    const hit = hits()[(from + delta + n) % n];
     setMatch(hit);
     // A newer jump can leave both the viewer and the Find cursor intact.
     const before = locations.jumped();
@@ -914,6 +936,7 @@ export function searchTools(
           value={text()}
           onFocus={resume}
           onInput={(e) => {
+            moved = false;
             setNamed(false);
             setText(e.currentTarget.value);
           }}
@@ -1018,6 +1041,7 @@ export function searchTools(
     Bar,
     Panel,
     key,
+    arrive,
     stop: () => setMode(),
   };
 }

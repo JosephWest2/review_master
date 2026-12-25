@@ -42,8 +42,17 @@ pub(super) struct Request {
     // by the new line before it, or 0 at the start of the file.
     #[serde(default)]
     expanded: Vec<usize>,
+    // Lines to give the rows of, wherever the page is.
+    locate: Option<Lines>,
     offset: Option<usize>,
     limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lines {
+    head: Vec<usize>,
+    base: Vec<usize>,
 }
 
 #[derive(PartialEq)]
@@ -362,11 +371,15 @@ impl Cache {
         let mut removed_before = HashMap::new();
         let mut removed_after = None;
         let mut shown = Vec::new();
+        // The rows that count the lines left out.
+        let mut counted = Vec::new();
         if new_only {
             let (mut kept, mut line, mut run) = (0, 0, 0);
             let mut last = None;
+            let mut folded = Vec::new();
             layout.retain(|row| {
                 if let Some(head) = row.right.and_then(|v| v.head) {
+                    counted.extend(folded.drain(..).map(|n| (n, kept)));
                     if run > 0 && !req.expanded.contains(&line) {
                         removed_before.insert(kept, run);
                     }
@@ -376,15 +389,21 @@ impl Cache {
                 }
                 run += 1;
                 let open = req.expanded.contains(&line);
-                if open {
+                let base = row.left.and_then(|v| v.base).unwrap();
+                if !open {
+                    folded.push(base);
+                } else {
                     // The count stays where it was, now on the first line
                     // of the open run.
                     removed_before.insert(kept + 1 - run, run);
-                    mark(&mut shown, row.left.and_then(|v| v.base).unwrap());
+                    mark(&mut shown, base);
                     kept += 1;
                 }
                 open
             });
+            if let Some(row) = last {
+                counted.extend(folded.drain(..).map(|n| (n, row)));
+            }
             if run > 0
                 && let Some(row) = last
             {
@@ -393,6 +412,37 @@ impl Cache {
             }
         }
         let total = layout.len();
+        let located = req.locate.map(|lines| {
+            let mut rows = Located {
+                head: vec![None; head.lines + 1],
+                base: vec![None; base.lines + 1],
+            };
+            for (line, row) in counted {
+                rows.base[line] = Some(Found {
+                    row,
+                    old: Some(Old::Removed),
+                });
+            }
+            for (row, r) in layout.iter().enumerate() {
+                if let Some(line) = r.right.and_then(|v| v.head) {
+                    rows.head[line] = Some(Found { row, old: None });
+                }
+                if let Some(line) = r.left.and_then(|v| v.base) {
+                    let old = (new_only && r.right.is_some()).then_some(Old::Replaced);
+                    rows.base[line] = Some(Found { row, old });
+                }
+            }
+            let find = |lines: Vec<usize>, rows: &[Option<Found>]| {
+                lines
+                    .iter()
+                    .map(|&n| rows.get(n).copied().flatten())
+                    .collect()
+            };
+            Located {
+                head: find(lines.head, &rows.head),
+                base: find(lines.base, &rows.base),
+            }
+        });
         let selected = |r: &SplitRow| {
             (
                 !(new_only && r.right.is_some())
@@ -499,6 +549,7 @@ impl Cache {
             next: (next < total).then_some(next),
             rows,
             marks,
+            located,
             removed: shown,
         })?;
         Ok((
@@ -579,6 +630,30 @@ fn mark(ranges: &mut Vec<[usize; 2]>, i: usize) {
     } else {
         ranges.push([i, i]);
     }
+}
+
+/// Where the layout has each line asked for, in the same order.
+#[derive(Serialize)]
+struct Located {
+    head: Vec<Option<Found>>,
+    base: Vec<Option<Found>>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Found {
+    row: usize,
+    /// Why New only has another line on the row of an old one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    old: Option<Old>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Old {
+    /// The row has its new version.
+    Replaced,
+    /// The row counts it with the other removed lines.
+    Removed,
 }
 
 #[derive(Serialize, Default)]
@@ -713,6 +788,8 @@ struct Page<'a> {
     // Old line numbers of the open runs in the new-only layout.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     removed: Vec<[usize; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    located: Option<Located>,
 }
 
 #[cfg(test)]

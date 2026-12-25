@@ -22,6 +22,7 @@ import type { Location, Locations } from "./locations";
 import { Markdown, type MarkdownEvent } from "./Markdown";
 import { Keys, Overlay } from "./Overlay";
 import type { Marker } from "./viewer/markers";
+import type { Page } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
 import "./agents.css";
 
@@ -94,6 +95,7 @@ export function agents(
   checkedId: () => string | undefined,
   itemNote: () => string | undefined,
   viewer: () => Viewer | undefined,
+  source: () => Page | undefined,
   explorer: () => ExplorerActions | undefined,
   locations: Locations,
   stopSearch: () => void,
@@ -416,7 +418,7 @@ export function agents(
   );
   const marks = createMemo<Marker[]>(() => {
     if (!shown()) return [];
-    const page = viewer()?.rows.page;
+    const page = source();
     const here = notes().filter(
       ({ note }) =>
         note.status !== "unverified" &&

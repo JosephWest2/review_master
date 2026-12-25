@@ -262,6 +262,9 @@ fn file_matches(rows: &[rvw_git::Row], path: &str, pattern: Pattern, tx: &Sender
         line: usize,
         start: usize,
         end: usize,
+        // The new line that an old one comes before.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        before: Option<usize>,
     }
     #[derive(Serialize)]
     struct Batch<'a> {
@@ -270,12 +273,16 @@ fn file_matches(rows: &[rvw_git::Row], path: &str, pattern: Pattern, tx: &Sender
     let mut batch = Batch { hits: Vec::new() };
     let mut remaining = 100_000;
     let deadline = Instant::now() + Duration::from_secs(30);
+    let mut next = 1;
     'scan: for row in rows {
         if tx.is_closed() || Instant::now() > deadline {
             return Err(invalid("Search stopped. Narrow the query."));
         }
         let (side, line) = match (row.head, row.base) {
-            (Some(n), _) => ("head", n),
+            (Some(n), _) => {
+                next = n + 1;
+                ("head", n)
+            }
             (_, Some(n)) => ("base", n),
             _ => continue,
         };
@@ -293,6 +300,7 @@ fn file_matches(rows: &[rvw_git::Row], path: &str, pattern: Pattern, tx: &Sender
                 line,
                 start: column,
                 end,
+                before: row.head.is_none().then_some(next),
             });
             remaining -= 1;
             if remaining == 0 {
@@ -439,6 +447,7 @@ mod tests {
                     let hits = batch["hits"].as_array().unwrap();
                     assert_eq!(hits.len(), (total - seen).min(4096));
                     assert_eq!(hits[0]["side"], "base");
+                    assert_eq!(hits[0]["before"], 1);
                     assert_eq!(hits[0]["start"], seen + 1);
                     seen += hits.len();
                     assert_eq!(hits.last().unwrap()["end"], seen + 1);

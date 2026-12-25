@@ -1049,7 +1049,7 @@ main {
   color: var(--muted);
 }
 .removedAll {
-  margin-left: 0.7rem;
+  margin-inline: 0.7rem;
 }
 .divider {
   margin: 0;
@@ -1826,6 +1826,11 @@ pre {
 .document article > * {
   content-visibility: auto;
   contain-intrinsic-size: auto 2rem;
+}
+/* As high as above, where a block keeps the margins inside it. */
+.document article > .drawn {
+  content-visibility: visible;
+  contain: content;
 }
 dialog {
   width: min(40rem, 95vw);

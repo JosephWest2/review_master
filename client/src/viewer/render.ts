@@ -1858,6 +1858,7 @@ export function renderCode(
     commands,
     signatureDelay: hint.setDelay,
     markers: markers.update,
+    oldLines: markers.oldLines,
     ranges(next, current) {
       listed = next;
       range = current;

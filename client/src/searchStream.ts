@@ -8,6 +8,8 @@ export interface Hit {
   start: number;
   end: number;
   preview?: string;
+  // For an old line, the new line it comes before.
+  before?: number;
 }
 export async function search<T>(
   input: object,

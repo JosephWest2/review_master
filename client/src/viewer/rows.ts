@@ -41,6 +41,12 @@ export interface Run {
   count: number;
   open: boolean;
 }
+// Where a line is. New only has another line on the row of an old one it
+// leaves out: the new version, or the line that counts the removed ones.
+export interface Found {
+  row: number;
+  old?: "replaced" | "removed";
+}
 interface Meta {
   language: string | null;
   lines: number;
@@ -62,6 +68,7 @@ export interface Page extends FileInfo {
   rows: Row[];
   marks?: Marks;
   removed?: Interval[];
+  located?: Record<Side, (Found | null)[]>;
   head: Meta;
   base: Meta;
   notices: string[];
@@ -217,21 +224,28 @@ export class Rows {
       await this.ensure(row - Rows.pageSize / 2, row + 1);
     return row;
   }
-  // The new line that has the count of an old line that New only leaves out,
-  // or its new version.
-  async replaced(line: number) {
-    const page = await request<Page>("file_rows", {
-      ...this.input,
-      layout: "split",
-      expanded: undefined,
-      lines: undefined,
-      base_lines: [[line, line]],
-      limit: 1,
+  // Where all of these lines are, with one request for those not loaded.
+  async find(lines: { side: Side; line: number }[]) {
+    const wanted: Record<Side, number[]> = { head: [], base: [] };
+    for (const { side, line } of lines)
+      if (this.loaded(side, line) === undefined) wanted[side].push(line);
+    const { located } =
+      wanted.head.length || wanted.base.length
+        ? await request<Page>("file_rows", {
+            ...this.input,
+            lines: undefined,
+            base_lines: undefined,
+            locate: wanted,
+            offset: 0,
+            limit: 1,
+          })
+        : {};
+    return lines.map(({ side, line }): Found | undefined => {
+      const at = wanted[side].indexOf(line);
+      if (at >= 0) return located?.[side][at] ?? undefined;
+      const row = this.loaded(side, line);
+      return row === undefined ? undefined : { row };
     });
-    const [row] = page.rows;
-    const at = row?.head?.line ?? row?.head_anchor;
-    if (!row?.base?.selected || !at) return;
-    return { row: await this.locate("head", at), counted: !row.head };
   }
   // The first of these lines that the layout shows.
   async locate(side: Side, line: number, last = line) {

@@ -328,6 +328,23 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
     assert_eq!(find(25)["offset"], 22);
     assert_eq!(find(25)["rows"][0]["base"]["selected"], true);
     assert_ne!(find(1)["rows"][0]["base"]["selected"], true);
+    // Many lines are found at once: kept, gone, in an open run and in no file.
+    let locate = json!({"locate":{"head":[21,99],"base":[1,3,24,25,47,48]},"offset":0,"limit":1});
+    let located = page("runs", &[20], locate.clone())["located"].take();
+    assert_eq!(located["head"], json!([{"row":23}, null]));
+    assert_eq!(
+        located["base"],
+        json!([
+            {"row":0,"old":"removed"}, {"row":0,"old":"replaced"}, {"row":21}, {"row":22},
+            {"row":42,"old":"removed"}, {"row":42,"old":"removed"}
+        ])
+    );
+    let mut unified = locate;
+    unified["layout"] = json!("unified");
+    assert_eq!(
+        page("runs", &[], unified)["located"]["base"],
+        json!([{"row":0}, {"row":2}, {"row":23}, {"row":24}, {"row":46}, {"row":47}])
+    );
     let hunks = page("runs", &[20], json!({"changes_only":true}));
     let shown = removed(&hunks);
     assert_eq!(shown.len(), 5);
