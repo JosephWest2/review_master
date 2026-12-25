@@ -934,11 +934,13 @@ export async function viewerActions(
 async function viewerVisits(page, agent, url, review_id, path) {
   // Hold the daemon's actual response while navigation and reports continue.
   let held = Promise.withResolvers();
+  let lost = false;
   const events = "**/owner/events";
   const intercept = async (route) => {
-    if (!held) return route.continue();
+    if (!held && !lost) return route.continue();
     const response = await route.fetch();
-    const { show } = await response.json();
+    const { show, ...json } = await response.json();
+    if (lost) return route.fulfill({ response, json });
     if (show) {
       const gate = Promise.withResolvers();
       held.resolve({ seq: show.seq, release: gate.resolve });
@@ -998,7 +1000,26 @@ async function viewerVisits(page, agent, url, review_id, path) {
     assert.deepEqual(context.files, {});
     assert.equal(await page.locator(".agentBanner").count(), 0);
   }
-  await page.unroute(events, intercept);
+  // A daemon that starts again has lost a show whose read failed. A key pressed
+  // since then goes on without it.
+  held = undefined;
+  const failed = page.waitForResponse((r) => r.status() === 503);
+  const refuse = (route) => {
+    lost = true;
+    return route.fulfill({ status: 503, body: "{}" });
+  };
+  await page.route("**/owner/get_review", refuse, { times: 1 });
+  const location = { path: "selection-changes.txt", lines: [1, 1], quote: "row 1\n" };
+  agent("show", { review_id, view, locations: [location] });
+  await failed;
+  const against = reported(({ context: c }) => c.snapshot.base_revision === 1);
+  await page.keyboard.press("d");
+  await against;
+  lost = false;
+  await page.unrouteAll({ behavior: "wait" });
+  const alone = reported(({ context: c }) => c.snapshot.base_revision === null);
+  await page.keyboard.press("d");
+  await alone;
 }
 
 export async function viewerComparison(page, root, env, rvw, { agent, path }) {
@@ -1280,6 +1301,7 @@ export async function openingShow(browser, root, env, rvw, { agent }) {
   const { mcp } = tools(root, env, rvw);
   await overlappingLaunches(browser, root, env, agent, mcp);
   await openingDelivery(browser, root, env, agent, mcp);
+  await openingKey(browser, root, env, agent);
   for (const order of ["tree first", "open first", "reader click"]) {
     const { repo, location } = openingFixture(root, order);
     const files = { include: "txt$" };
@@ -1357,6 +1379,49 @@ export async function openingShow(browser, root, env, rvw, { agent }) {
       open.resolve();
       await page.close();
     }
+  }
+}
+
+// The list of the show that opened the window comes just after the code. A key that
+// the reader pressed in between still counts.
+async function openingKey(browser, root, env, agent) {
+  const { repo } = openingFixture(root, "key first");
+  const git = (...args) => execFileSync("git", args, { cwd: repo, env });
+  git("init", "-q");
+  git("add", ".");
+  git("-c", "user.name=Example", "-c", "user.email=e@example.invalid", "commit", "-qm", "Start");
+  writeFileSync(join(repo, "a.txt"), "Changed file\n");
+  const locations = ["Changed file", "First line"].map((quote, i) => ({
+    path: ["a.txt", "z.txt"][i],
+    lines: [1, 1],
+    quote,
+  }));
+  agent("show", { repo, compare: "HEAD", title: "Both", locations });
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const list = Promise.withResolvers();
+  let delivered = false;
+  try {
+    await page.route("**/owner/events", async (route) => {
+      if (delivered) return route.continue();
+      const response = await route.fetch();
+      delivered = !!(await response.json()).show;
+      if (delivered) await list.promise;
+      await route.fulfill({ response });
+    });
+    const loads = await heldLoads(page);
+    const file = readFileSync(join(env.HOME, "launch"), "utf8");
+    await page.goto(pathToFileURL(file).href, { waitUntil: "commit" });
+    await page.locator(".code .row").first().waitFor();
+    await loads.during("d", async () => {
+      list.resolve();
+      await page.locator(".agentPlace").first().waitFor();
+    });
+    await page.locator('.selector[aria-label="Compare with"]').getByText("None").waitFor();
+    assert.equal(await page.locator(".agentPlace").count(), 2);
+  } finally {
+    list.resolve();
+    await page.close();
   }
 }
 
@@ -2628,18 +2693,18 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
       if (wait) await late.promise;
       await route.fulfill({ response });
     });
-    await page.route("**/owner/check_range", (route) => {
+    // The title comes with the list that the page reads after that tick. It comes
+    // no other way: what waits for news also waits for the list above.
+    await page.route("**/owner/check_range", async (route) => {
       holding = false;
-      return route.continue();
+      const response = await route.fetch();
+      agent("amend", { review_id, revision: 1, title: "Later" });
+      await route.fulfill({ response });
     });
     const check = page.waitForResponse("**/owner/check_item");
     await whole(page).click();
     await check;
-    const tick = page.waitForResponse("**/owner/check_range");
     await box(page, "1").click();
-    await tick;
-    // The title comes with a list read after that tick.
-    agent("amend", { review_id, revision: 1, title: "Later" });
     await page.locator(".toolbar h1").filter({ hasText: "Later" }).waitFor();
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
     assert.equal(await page.locator(".items .fold").textContent(), "2/3");

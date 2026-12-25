@@ -627,6 +627,9 @@ async function installed(t, phase) {
   assert.match(cli(join(other, "b.txt")), /window/);
   assert.match(cli("."), /window/);
   await source("Plain directory");
+  // Each one can stop the page of the one before it.
+  for (let i = 0; i < 10; i++) assert.match(cli(i % 2 ? "." : other), /window/);
+  await source("Plain directory");
   assert.match(cli("open"), /window/);
   await page.locator(".launcher .queue h2").waitFor();
   assert.equal(app.windows().length, 1);

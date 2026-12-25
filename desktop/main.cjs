@@ -114,6 +114,33 @@ async function pair(contents, origin, ticket) {
   });
 }
 
+// Resolves once the page is there. `loadURL` also settles on what the page before
+// it does: that one can still finish, or be stopped by this one.
+function open(contents, { href }) {
+  return new Promise((resolve, reject) => {
+    let arrived = false;
+    const listeners = {
+      "did-navigate": () => {
+        arrived = true;
+      },
+      "did-finish-load": () => arrived && settle(),
+      "did-fail-load": (_event, code, description, url, isMainFrame) => {
+        if (!isMainFrame || url !== href) return;
+        // Something else that the person opened took its place.
+        const aborted = code === -3;
+        settle(aborted ? undefined : Error(description));
+      },
+    };
+    function settle(error) {
+      for (const [event, listener] of Object.entries(listeners)) contents.off(event, listener);
+      if (error) reject(error);
+      else resolve();
+    }
+    for (const [event, listener] of Object.entries(listeners)) contents.on(event, listener);
+    contents.loadURL(href).catch(() => {});
+  });
+}
+
 // The installed reader has no application menu. Use native page zoom so
 // the whole window, including text fields and dialogs, scales together.
 const levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
@@ -283,8 +310,9 @@ async function run() {
       }
       if (first) path ??= "/";
       if (path) {
-        if (!path.startsWith("/") || webURL(origin + path)?.origin !== origin) throw Error();
-        await window.loadURL(origin + path);
+        const page = webURL(origin + path);
+        if (!path.startsWith("/") || page?.origin !== origin) throw Error();
+        await open(window.webContents, page);
         // The hidden pairing page precedes the reader's own jump history.
         if (first) {
           const history = window.webContents.navigationHistory;
