@@ -393,9 +393,7 @@ async function run() {
   function follow(next) {
     daemon = next;
     next.socket.once("close", () => {
-      if (daemon !== next) return;
-      daemon = null;
-      if (!started) fail(stopped());
+      if (daemon === next && !started) fail(stopped());
     });
   }
   const limited = () =>
@@ -439,7 +437,7 @@ async function run() {
       }),
     },
   });
-  restrict(window.webContents, origin, () => !!daemon);
+  restrict(window.webContents, origin, () => daemon && !daemon.socket.destroyed);
   zoomShortcuts(window.webContents);
   // Fill the window with the page's own colour while it is being resized.
   window.webContents.on("did-change-theme-color", (_event, color) => {

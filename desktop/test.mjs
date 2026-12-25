@@ -379,7 +379,8 @@ async function updatedWhileOpen(launch, { root, env, rvw, data, origin, folder }
   cli("stop");
   const asked = [];
   const stranger = createPages((request, response) => {
-    asked.push(request.url);
+    // The browser of the other checks is open too.
+    if (/Electron/.test(request.headers["user-agent"])) asked.push(request.url);
     response.end();
   });
   await new Promise((done) => stranger.listen(port, "127.0.0.1", done));
@@ -713,7 +714,7 @@ async function installed(t, phase) {
   phase("desktop startup overlap");
   const main = join(resources, "app/main.cjs");
   const original = readFileSync(main, "utf8");
-  const pair = "await pair(window.webContents, origin, ticket);";
+  const pair = "await pair(page, first.ticket);";
   assert.ok(original.includes(pair));
   const installMain = (source) => {
     writeFileSync(main, source);
@@ -723,7 +724,7 @@ async function installed(t, phase) {
   installMain(
     original.replace(
       pair,
-      `const request = new Promise(resolve => socket.once("data", resolve)); ${pair} await request;`,
+      `const request = new Promise(resolve => first.socket.once("data", resolve)); ${pair} await request;`,
     ),
   );
   // A stand-in for a GNOME desktop with Close on the left.
