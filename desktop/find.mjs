@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { moveToName, point } from "./navigation.mjs";
+import { frames, moveToName, point } from "./navigation.mjs";
+import { routesApply } from "./responses.mjs";
 
 // What a person reads in a list and what the keys act on there, and how `f`
 // leaves the Find bar.
@@ -13,12 +14,28 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
   const calls = Array.from({ length: 40 }, (_, i) => `chain(${i + 1});`);
   put("chain.ts", `function chain(a: number) {}\n${calls.join("\n")}\nobj.handler(1);\n`);
   put("run.sh", 'x=1\necho "$x-$x"\nqemu="$qemu$QEMU_SUFFIX"\n');
+  put(
+    "cost.ts",
+    `class A {
+  #cost = 1;
+  set(cost: number) { this.#cost = cost; }
+  has(x: object) { return #cost in x; }
+  text() { return \`cost: \${this.#cost}\`; }
+}
+document.querySelector("#sidebar");
+open("/docs#intro");
+// fixes #1234
+const css = \`
+  #facade { color: red }
+\`;
+`,
+  );
   commit();
   const { review_id, items } = agent("submit", {
     repo,
     head: "HEAD",
     mode: "non_blocking",
-    items: [{ path: "chain.ts" }, { path: "run.sh" }],
+    items: [{ path: "chain.ts" }, { path: "run.sh" }, { path: "cost.ts" }],
   });
   const press = (key) => page.keyboard.press(key);
   const open = async ({ url, path }) => {
@@ -28,6 +45,32 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
   const rows = page.locator(".usagePanel button[data-index]");
   const peek = page.locator(".peek");
   const peeks = (line) => peek.locator(".locationHeader").filter({ hasText: line }).waitFor();
+  // The list draws only the rows near its view, and those around the focus. None
+  // of them may be moved in the page, which would take the focus away.
+  const scrollOn = async (rows) => {
+    await rows.nth(14).focus();
+    await page.mouse.move(0, 0);
+    await page.evaluate(() => {
+      const row = document.activeElement;
+      const list = row.closest(".results");
+      const early = list.querySelector("button");
+      Object.assign(window, { row, next: row.nextElementSibling, list, early });
+    });
+    for (const top of [2000, 300, 2000]) {
+      await page.evaluate((top) => window.list.scrollTo(0, top), top);
+      await frames(page);
+    }
+    const seen = await page.evaluate(() => ({
+      focus: document.activeElement === window.row,
+      next: window.next.isConnected,
+      early: window.early.isConnected,
+    }));
+    assert.deepEqual(seen, { focus: true, next: true, early: false });
+  };
+  const tabsOn = async () => {
+    await press("Tab");
+    assert.ok(await page.evaluate(() => document.activeElement === window.next));
+  };
   const uses = async () => {
     await open(items[0]);
     await point(page, "chain(1)", "chain");
@@ -35,11 +78,15 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
     await rows.first().waitFor();
   };
 
+  const choices = async () => {
+    await open(items[0]);
+    await page.locator(".code").focus();
+    await press("End");
+    await point(page, "obj.handler", "handler");
+  };
+
   // The end of a long path stays: the name of the file.
-  await open(items[0]);
-  await page.locator(".code").focus();
-  await press("End");
-  await point(page, "obj.handler", "handler");
+  await choices();
   const names = (list) =>
     list.locator(".candidatePath .cut").evaluateAll((paths) =>
       paths.map((path) => {
@@ -76,48 +123,66 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
   await press("v");
   await peeks("line 4");
   await uses();
-  await rows.nth(2).focus();
-  await page.mouse.move(0, 0);
-  // No further than that. The list draws only the rows near its view, and a row
-  // that it takes away loses the focus.
-  await rows.nth(2).evaluate((row) => {
-    const { bottom, height } = row.getBoundingClientRect();
-    const list = row.closest(".results");
-    list.scrollTop += bottom - list.getBoundingClientRect().top + 2 * height;
-  });
-  try {
-    await page.waitForFunction(() => {
-      const row = document.activeElement;
-      const list = document.querySelector(".usagePanel .results");
-      const { top, height } = list.getBoundingClientRect();
-      window.seen = {
-        focus: row.dataset.index ?? row.tagName,
-        below: row.getBoundingClientRect().bottom - top,
-        scrolled: list.scrollTop,
-        height,
-        drawn: Array.from(list.querySelectorAll("[data-index]"), (el) => el.dataset.index).join(),
-      };
-      return window.seen.focus === "2" && window.seen.below < 0;
-    });
-  } catch (error) {
-    error.message += ` The list was ${JSON.stringify(await page.evaluate(() => window.seen))}`;
-    throw error;
-  }
+  await scrollOn(rows);
   await press("v");
   await peeks("line 1");
+  await uses();
+  await scrollOn(rows);
+  await tabsOn();
+
+  // A line on the way to Peek does not count while code is marked in the reader.
+  await open(items[0]);
+  await point(page, "chain(9)", "chain");
+  await press("v");
+  await peek.locator(".excerpt").waitFor();
+  await page.mouse.dblclick(...(await moveToName(page, "chain(3)", "chain", "head")));
+  const heading = await peek.locator(".locationHeader").boundingBox();
+  await page.mouse.move(heading.x + heading.width / 2, heading.y + 4, { steps: 9 });
+  await press("c");
+  await page.locator(".blurbTitle b").getByText("head line 4 · 1–5").waitFor();
+  await press("Escape");
+  await page.route("**/owner/open_editor", (route) => route.fulfill({ body: "" }));
+  await routesApply(page);
+  const edited = page.waitForRequest("**/owner/open_editor");
+  await press("o");
+  assert.equal((await edited).postDataJSON().line, 4);
+  await page.unroute("**/owner/open_editor");
+  // Over the heading there is no name to act on.
+  await press("w");
+  await page.getByText("Point at a name in Peek.", { exact: true }).waitFor();
+  assert.ok(await peek.isVisible());
+  // The marked lines count while a part of them can be seen, also without the first.
+  await page.mouse.click(...(await moveToName(page, "chain(3)", "chain", "head")));
+  await page.keyboard.down("Shift");
+  await page.mouse.click(...(await moveToName(page, "chain(9)", "chain", "head")));
+  await page.keyboard.up("Shift");
+  for (const [top, says] of [
+    ["chain(7)", /head lines 4–10 /],
+    ["chain(11)", "Point at a line or jump to one first."],
+  ])
+    for (const key of ["c", "p"]) {
+      await moveToName(page, "chain(12)", "chain", "head");
+      const row = page.locator(".code .row").filter({ hasText: top });
+      await row.evaluate((row) => row.scrollIntoView({ block: "start" }));
+      await frames(page);
+      await page.mouse.move(heading.x + heading.width / 2, heading.y + 4, { steps: 9 });
+      await press(key);
+      await page.getByText(says).waitFor();
+      await press("Escape");
+    }
 
   // `f` has its own options, and gives back the ones from before.
   await open(items[0]);
   const bar = page.locator(".findBar");
-  const query = bar.getByLabel("Search in the file");
+  const field = bar.getByLabel("Search in the file");
   const finds = async (text, ...on) => {
     await bar.getByText(/[1-9]\d* \/ [1-9]|0 \/ [1-9]/).waitFor();
-    assert.equal(await query.inputValue(), text);
+    assert.equal(await field.inputValue(), text);
     assert.deepEqual(await bar.locator("[aria-label][aria-pressed=true]").allTextContents(), on);
   };
   const regex = bar.getByLabel("Regular expression");
   await press("Control+f");
-  await query.fill("CHAIN.[12]0");
+  await field.fill("CHAIN.[12]0");
   await regex.click();
   await finds("CHAIN.[12]0", ".*");
   // A button of the bar has the focus and the pointer.
@@ -137,7 +202,7 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
   await finds("chain", "Aa", "ab");
   await bar.getByLabel("Match case").click();
   await bar.getByLabel("Match case").click();
-  await query.fill("chain.[12]0");
+  await field.fill("chain.[12]0");
   await finds("chain.[12]0", "Aa", ".*");
   await press("Escape");
 
@@ -152,7 +217,7 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
     await open(items[0]);
     if (typed) {
       await press("Control+f");
-      await query.fill(typed);
+      await field.fill(typed);
       await finds(typed);
       await press("Escape");
     }
@@ -169,26 +234,54 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
     assert.equal(await all.inputValue(), typed);
   }
   await all.fill("chain");
-  await found.locator(".results button").first().waitFor();
+  await found.locator(".results button").nth(20).waitFor();
+  await scrollOn(found.locator(".results button"));
+  await tabsOn();
   await all.fill("");
   await found.waitFor({ state: "detached" });
   await press("Escape");
 
   // In a shell, `$` reads the name after it, for the pointer and for a click.
-  await open(items[1]);
-  for (const [line, name, count] of [
-    ['echo "$x', "x", 3],
-    ['qemu="$qemu', "QEMU_SUFFIX", 1],
+  for (const [item, line, name, query, count] of [
+    [1, 'echo "$x', "x", "x", 3],
+    [1, 'qemu="$qemu', "QEMU_SUFFIX", "QEMU_SUFFIX", 1],
   ])
     for (const click of [false, true]) {
+      await open(items[item]);
       const at = await moveToName(page, line, name, "head");
       if (click) await page.mouse.click(...at);
       await press("f");
       await bar.getByText(new RegExp(`[1-9] / ${count}$`)).waitFor();
-      assert.equal(await query.inputValue(), name);
-      await press("Escape");
-      await press("Escape");
-      await bar.waitFor({ state: "detached" });
+      assert.equal(await field.inputValue(), query);
     }
+  // The `#` belongs to a private name, and not to a word in text.
+  await open(items[2]);
+  for (const [line, name, count] of [
+    ["#cost = 1", "#cost", 4],
+    ["this.#cost = cost", "#cost", 4],
+    ["#cost in x", "#cost", 4],
+    [`\${this.#cost}`, "#cost", 4],
+    ["#sidebar", "sidebar", 1],
+    ["/docs#intro", "intro", 1],
+    ["fixes #1234", "1234", 1],
+    ["#facade {", "facade", 1],
+  ]) {
+    await (name === "#cost" ? point : moveToName)(page, line, name, "head");
+    await press("f");
+    await bar.getByText(new RegExp(`[1-9] / ${count}$`)).waitFor();
+    assert.equal(await field.inputValue(), name);
+    await press("Escape");
+  }
+
+  // The list goes with the code of a file that cannot be read. F8 still works.
+  await choices();
+  await press("g");
+  await page.locator(".definitionPanel button.candidateRow").first().waitFor();
+  const read = "**/owner/file_rows";
+  await page.route(read, (route) => route.fulfill({ status: 500, body: "{}" }));
+  await routesApply(page);
+  await press("F8");
+  await page.locator(".empty").getByText("F8 goes on to the next result.").waitFor();
+  await page.unroute(read);
   agent("withdraw", { review_id });
 }

@@ -1272,6 +1272,27 @@ export function renderCode(
       // The keyboard destination is still the active name.
       dismiss(!!pinned);
       options.moved();
+      // In Peek, text that is marked here counts and not a line on the way. A
+      // clicked name does only while it is in view.
+      if (
+        selection &&
+        !selection.clicked &&
+        highlighted(selection) &&
+        next instanceof Element &&
+        next.closest(".peek")
+      ) {
+        pinned = "jump";
+        if (!selected()) {
+          // The start can be scrolled away. With all of it away, no line counts.
+          const { first, end } = selectionBounds(selection);
+          ({ row: active, side, column } = first);
+          const top = heights.row(host.scrollTop);
+          if (active < top) [active, column] = [top, 1];
+          blank = active > end || !visible(active);
+          if (blank) pinned = false;
+        }
+        announce();
+      }
     }
   }
   host.addEventListener("pointerleave", (e) => leave(e), { signal });

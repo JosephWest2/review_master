@@ -23,7 +23,7 @@ import {
   type Locations,
   sameSource,
 } from "./locations";
-import { interfaceScale, rowsInView } from "./look";
+import { drawnRows, interfaceScale, rowsInView, steadyRows } from "./look";
 import { Markdown } from "./Markdown";
 import type { Place } from "./navigation";
 import { Keys } from "./Overlay";
@@ -292,7 +292,13 @@ function LocationPanel(props: PanelProps) {
   );
   const first = () => Math.max(0, offset() - 4);
   const rows = () => l.list()?.locations ?? [];
-  const visible = createMemo(() => rows().slice(first(), first() + 48));
+  const { drawn, setFocused } = drawnRows(
+    () => scroller,
+    first,
+    () => first() + 48,
+    () => rows().length,
+  );
+  const visible = createMemo(() => drawn().map((row) => rows()[row]));
   function reveal(index: number) {
     if (!scroller) return;
     if (index < 0) {
@@ -337,10 +343,11 @@ function LocationPanel(props: PanelProps) {
         )}
       </Show>
       <div class="results" ref={scroller} onScroll={scroll}>
-        <div style={{ height: `${rows().length * size()}px` }}>
-          <For each={visible()}>
-            {(hit, i) => {
-              const index = () => first() + i();
+        <div
+          style={{ height: `${rows().length * size()}px` }}
+          ref={(list) =>
+            steadyRows(list, visible, (hit, i) => {
+              const index = () => drawn()[i()];
               const range = hit.target.lines?.[0] ?? hit.target.base_lines?.[0];
               const group = () => hit.group ?? hit.target.path;
               const showGroup = () =>
@@ -360,6 +367,7 @@ function LocationPanel(props: PanelProps) {
                     agentPlace: !!hit.status,
                   }}
                   style={{ top: `${index() * size()}px` }}
+                  onFocus={() => setFocused(index())}
                   onClick={() => l.select(index())}
                 >
                   <span class="cut">
@@ -394,9 +402,9 @@ function LocationPanel(props: PanelProps) {
                   </Show>
                 </button>
               );
-            }}
-          </For>
-        </div>
+            })
+          }
+        />
       </div>
     </section>
   );
@@ -670,7 +678,10 @@ export function searchTools(
           false,
           viewer()?.rows.page?.[target.side].language,
         );
-        name = found?.word;
+        // Only the index can tell the `#` of a private name from one in text.
+        const span = viewer()?.rows.links.occurrence(target)?.columns;
+        const link = span && chars.slice(span[0] - 1, span[1]).join("");
+        name = found && link === `#${found.word}` ? link : found?.word;
         picked = !!found;
         at = found ? { side, line, column: target.column } : undefined;
       }

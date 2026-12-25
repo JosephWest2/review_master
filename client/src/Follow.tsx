@@ -137,7 +137,7 @@ export function followCode(
   // Peek. What moves under a pointer at rest is not pointed at.
   let pointedAfter: number | undefined;
   function track({ target }: PointerEvent) {
-    const inPeek = target instanceof Element && target.closest(".excerpt");
+    const inPeek = target instanceof Element && target.closest(".peek");
     pointedAfter = inPeek ? lists.jumped() : undefined;
   }
   document.addEventListener("pointermove", track, true);
@@ -377,7 +377,7 @@ export function followCode(
       !excerpt &&
       !aim?.clicked &&
       !lists.pointed() &&
-      document.querySelector(".peek .excerpt:hover")
+      (peeked()?.pointed || document.querySelector(".peek .excerpt:hover"))
     ) {
       moved();
       setMessage("Point at a name in Peek.");
