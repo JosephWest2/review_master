@@ -1049,7 +1049,7 @@ main {
   color: var(--muted);
 }
 .removedAll {
-  margin-left: 0.7rem;
+  margin-inline: 0.7rem;
 }
 .divider {
   margin: 0;
