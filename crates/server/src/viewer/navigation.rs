@@ -33,8 +33,8 @@ const PATIENCE: Duration = Duration::from_secs(3);
 pub(super) enum Ask {
     Tree,
     Rows,
-    /// One name, or whether the index changed. A page repeats both only for
-    /// what a person did there.
+    /// One name, or whether the index changed. A page repeats these too, but
+    /// only for what a person did there.
     Point,
     Links,
 }
@@ -257,7 +257,7 @@ fn make_room(
 }
 
 /// Builds or repairs one index, and says how long to sleep then.
-fn work(queue: &Mutex<Queue>, cache: &mut Blobs, clock: &dyn Fn() -> Instant) -> Duration {
+fn work(queue: &Mutex<Queue>, cache: &mut Blobs, clock: &(dyn Fn() -> Instant + Sync)) -> Duration {
     let now = clock();
     let mut jobs = queue.lock().unwrap();
     let used = |asked: Instant| now.saturating_duration_since(asked) < Duration::from_secs(60);
@@ -393,7 +393,7 @@ impl Subject {
         self: &Arc<Self>,
         queue: &Mutex<Queue>,
         cache: &mut Blobs,
-        clock: &dyn Fn() -> Instant,
+        clock: &(dyn Fn() -> Instant + Sync),
     ) {
         let base = self.head.done.load(Ordering::Acquire);
         let side = self.side(base);
@@ -401,10 +401,11 @@ impl Subject {
         let parsed = std::mem::take(&mut *side.index.write().unwrap());
         let stopped = AtomicBool::new(false);
         let stop = || {
-            let jobs = queue.lock().unwrap();
             // What a person came to last is at the front.
-            let mut ahead = jobs.iter().take_while(|(job, _)| !Arc::ptr_eq(job, self));
-            if ahead.any(|(job, _)| job.unbuilt() && job.called.lock().unwrap().is_some()) {
+            let next = next(&queue.lock().unwrap(), clock());
+            if next
+                .is_some_and(|job| !Arc::ptr_eq(&job, self) && job.called.lock().unwrap().is_some())
+            {
                 stopped.store(true, Ordering::Relaxed);
             }
             stopped.load(Ordering::Relaxed)
@@ -1258,16 +1259,20 @@ mod tests {
         at.change("new");
         let second = at.queue.lock().unwrap().pop_front().unwrap();
         // The first file is read. Then someone opens the other comparison.
-        let asked = std::cell::Cell::new(0);
+        let asked = std::sync::atomic::AtomicU32::new(0);
         let clock = || {
-            asked.set(asked.get() + 1);
-            if asked.get() == 3 {
+            if asked.fetch_add(1, Ordering::Relaxed) == 2 {
                 at.queue.lock().unwrap().push_front(second.clone());
             }
             at.now
         };
         work(&at.queue, &mut at.cache, &clock);
-        assert_eq!(at.queue.lock().unwrap().len(), 2, "asked {}", asked.get());
+        assert_eq!(
+            at.queue.lock().unwrap().len(),
+            2,
+            "asked {}",
+            asked.into_inner()
+        );
         assert_eq!(at.events(), 0);
         work(&at.queue, &mut at.cache, &|| at.now);
         assert!(at.job.head.done.load(Ordering::Acquire));
@@ -1362,10 +1367,25 @@ mod tests {
         }
     }
 
+    // A person can open one change after another in less time than a build.
+    #[test]
+    fn a_stopped_build_goes_on_with_the_files_it_has() {
+        let mut at = Reading::new(&[LIB, USE], Duration::from_secs(3600));
+        let index = &at.job.head.index;
+        let stopped = at.job.build(&mut at.cache, index, false, None, &|| false);
+        assert_eq!(stopped.unwrap().skipped, 0);
+        assert!(at.job.has_index() && at.job.unbuilt());
+        // No file can be parsed again.
+        at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
+        at.step();
+        assert!(!at.job.unbuilt());
+        assert_eq!(at.ask("use.ts", "links")["left_out"], Value::Null);
+    }
+
     #[test]
     fn an_index_stays_until_its_page_has_read_it() {
         let mut at = Reading::new(&[LIB, USE], Duration::from_secs(3600));
-        let pages: Vec<_> = (0..5)
+        let pages: Vec<_> = (0..6)
             .map(|i| {
                 at.change(&i.to_string());
                 at.job.clone()
@@ -1383,7 +1403,7 @@ mod tests {
                 jobs.iter()
                     .any(|(job, _)| Arc::ptr_eq(job, page) && job.has_index())
             };
-            let built: Vec<_> = (0..5).filter(|i| has(&pages[*i])).collect();
+            let built: Vec<_> = (0..6).filter(|i| has(&pages[*i])).collect();
             (wait, built)
         };
         for i in 0..3 {
@@ -1401,17 +1421,23 @@ mod tests {
         at.now += PATIENCE;
         at.queue.lock().unwrap().back_mut().unwrap().1 = at.now;
         assert_eq!(built(&mut at), (Duration::ZERO, vec![2, 3]));
-        // A build that nobody waits for any more does not start.
+        // A build that nobody waits for any more does not start, and does not
+        // stop another one, even if a person asked for it.
         wait(&at, 4);
+        *pages[4].called.lock().unwrap() = Some(Ask::Rows);
         at.now += PATIENCE;
         assert_eq!(built(&mut at), (IDLE, vec![2, 3]));
+        wait(&at, 5);
+        assert_eq!(built(&mut at), (Duration::ZERO, vec![3, 5]));
+        assert!(!pages[5].unbuilt());
         // A person who opens a comparison waits for neither.
         for (_, asked) in at.queue.lock().unwrap().iter_mut() {
             *asked = at.now;
         }
-        assert_eq!(built(&mut at), (PATIENCE, vec![2, 3]));
-        *pages[4].called.lock().unwrap() = Some(Ask::Rows);
-        assert_eq!(built(&mut at), (Duration::ZERO, vec![3, 4]));
+        let called = pages[4].called.lock().unwrap().take();
+        assert_eq!(built(&mut at), (PATIENCE, vec![3, 5]));
+        *pages[4].called.lock().unwrap() = called;
+        assert_eq!(built(&mut at), (Duration::ZERO, vec![4, 5]));
     }
 
     #[test]
