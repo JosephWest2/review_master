@@ -589,9 +589,50 @@ export function searchTools(
     );
     if (i >= 0) setMatch(hits()[i]);
   }
+  // The query and the options from before `f`, which has its own. They come back
+  // for the next search, with the options that the person changed meanwhile.
+  let before:
+    | { text: string; sensitive: boolean; word: boolean; regex: boolean }
+    | undefined;
+  function restore(query?: string) {
+    const saved = before;
+    before = undefined;
+    batch(() => {
+      if (saved) {
+        setSensitive(saved.sensitive);
+        setWord(saved.word);
+        setRegex(saved.regex);
+      }
+      setNamed(false);
+      setText(query ?? saved?.text ?? text());
+    });
+  }
+  const options = {
+    sensitive: [sensitive, setSensitive],
+    word: [word, setWord],
+    regex: [regex, setRegex],
+  } as const;
+  function toggle(option: keyof typeof options) {
+    const [get, set] = options[option];
+    const on = !get();
+    if (before) before[option] = on;
+    set(on);
+  }
+  function stop() {
+    batch(() => {
+      setMode();
+      restore();
+    });
+  }
   // Like `*` in Vim: the name under the pointer, a focused name or a
   // one-line selection, as a whole word with its case.
   function findName() {
+    // A button of the bar has the focus, and nothing else is pointed at.
+    if (
+      document.activeElement?.closest(".findBar") &&
+      !document.querySelector(":is(.code, .peek, .navigationResults):hover")
+    )
+      return;
     const aim = viewer()?.commandTarget();
     const peeked = peekWord(aim);
     const pin = aim?.clicked ? undefined : locations.command()?.list();
@@ -626,6 +667,8 @@ export function searchTools(
         const found = wordAt(
           cell.text,
           chars.slice(0, target.column - 1).join("").length,
+          false,
+          viewer()?.rows.page?.[target.side].language,
         );
         name = found?.word;
         picked = !!found;
@@ -642,6 +685,12 @@ export function searchTools(
       !regex() &&
       named() === picked;
     if (same) return pick();
+    before ??= {
+      text: text(),
+      sensitive: sensitive(),
+      word: word(),
+      regex: regex(),
+    };
     batch(() => {
       setMode("file");
       setSensitive(true);
@@ -666,7 +715,7 @@ export function searchTools(
     });
   }
   function close() {
-    setMode();
+    stop();
     viewer()?.focus();
   }
   function dismissPin(pin: Locations) {
@@ -810,7 +859,8 @@ export function searchTools(
       clearTimeout(timer);
       stop.abort();
       if (local || list !== locations.list()) return;
-      if (!text()) locations.show();
+      // The text was cleared. Closing the bar can empty it too, after `f`.
+      if (mode() && !text()) locations.show();
       else if (list.status === "Searching…")
         locations.update(
           list.locations.length
@@ -974,8 +1024,7 @@ export function searchTools(
           onFocus={resume}
           onInput={(e) => {
             moved = false;
-            setNamed(false);
-            setText(e.currentTarget.value);
+            restore(e.currentTarget.value);
           }}
         />
         <button
@@ -983,7 +1032,7 @@ export function searchTools(
           aria-label="Match case"
           title="Match case"
           aria-pressed={sensitive()}
-          onClick={() => setSensitive(!sensitive())}
+          onClick={() => toggle("sensitive")}
         >
           Aa
         </button>
@@ -992,7 +1041,7 @@ export function searchTools(
           aria-label="Whole word"
           title="Whole word"
           aria-pressed={word()}
-          onClick={() => setWord(!word())}
+          onClick={() => toggle("word")}
         >
           ab
         </button>
@@ -1001,7 +1050,7 @@ export function searchTools(
           aria-label="Regular expression"
           title="Regular expression"
           aria-pressed={regex()}
-          onClick={() => setRegex(!regex())}
+          onClick={() => toggle("regex")}
         >
           .*
         </button>
@@ -1080,6 +1129,6 @@ export function searchTools(
     key,
     arrive,
     place,
-    stop: () => setMode(),
+    stop,
   };
 }

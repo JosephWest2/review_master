@@ -291,7 +291,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Search the open file, or every file of the snapshot, checked out or not, optionally only changed
   files or one directory. Both ignore case by default and offer whole word and regular expressions.
 - `f` on a name (or a one-line selection) searches the open file for it, whole word and with its
-  case, starting from that occurrence, without moving the code.
+  case, starting from that occurrence, without moving the code. Your own query and options come
+  back when you close the bar, and the options also when you type another query.
 - Find a file with Ctrl+P by typing words in any order, skipping letters as needed.
   A capital makes that word case-sensitive, `'word` matches consecutive letters,
   `^word` and `word$` anchor the path and `!word` excludes it.
