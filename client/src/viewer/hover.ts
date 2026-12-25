@@ -85,6 +85,7 @@ function sameHover(a: Link, b: Link) {
   if (
     a.unavailable !== b.unavailable ||
     a.provisional !== b.provisional ||
+    a.incomplete !== b.incomplete ||
     a.documentation !== b.documentation
   )
     return false;
@@ -213,7 +214,9 @@ function preview(link: Link, name: string, path: string, language?: string) {
         return signatureCard({
           form: name,
           tag: "Unresolved",
-          origin: "No definition found · w Where used",
+          origin: link.incomplete
+            ? "Index incomplete · No definition found"
+            : "No definition found · w Where used",
           language,
         });
       break;

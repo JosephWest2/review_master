@@ -231,6 +231,12 @@ impl Index {
         unread.whole |= total + unread.names.len() - before > MAX_NAMES;
     }
 
+    /// A source file the index skipped, and the limit that skipped it.
+    pub fn leave_out(&mut self, file: UnreadFile, reason: &'static str) {
+        self.left_out.insert(file.path.clone(), reason);
+        self.add_unread(file);
+    }
+
     /// A qualified lookup may drop an intermediate module or type even
     /// when the file declaring the last component was indexed.
     pub(super) fn depends_on(&self, g: Grammar, path: &str) -> bool {

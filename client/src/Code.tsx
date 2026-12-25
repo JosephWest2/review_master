@@ -407,12 +407,17 @@ export function Code(props: {
         beginJump: props.beginJump,
         expand: props.expand,
         fail: props.fail,
-        report: (line, side) =>
+        report: (line, side) => {
+          const { links } = file;
+          const attached = links.attached(side);
+          const limit = !attached && links.leftOut(side);
+          const text = `${language} · ${side} line ${line}`;
           props.report(
-            `${language} · ${side} line ${line}`,
+            limit ? `${text} · Index incomplete: ${limit}` : text,
             side,
-            file.links.attached(side),
-          ),
+            attached,
+          );
+        },
       });
       props.viewer(viewer);
     }
