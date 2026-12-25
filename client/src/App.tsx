@@ -1330,6 +1330,29 @@ export function App() {
       clearInterval(timer);
     });
   });
+  // What was found when the button came can be old by now, or a file that was
+  // only half written. Look again.
+  async function reload() {
+    const from = snapshot(),
+      id = ++navigation;
+    loading = { id, layout: {} };
+    try {
+      const { unchanged, exploration_id } = await capture({
+        from,
+        refresh: true,
+      });
+      if (id !== navigation || snapshot() !== from) return;
+      if (unchanged) {
+        setPending();
+        settle();
+      } else
+        keepWanted(() =>
+          changeSnapshot({ ...from, exploration_id }, "replace"),
+        );
+    } catch (e) {
+      failed(id, e);
+    }
+  }
   function visit(at: Comparison, location: Location, from?: Place) {
     const { target, column = 1, lastColumn, badge } = location;
     const side = target.base_lines ? "base" : "head";
@@ -2517,18 +2540,7 @@ export function App() {
                 <Show when={pending()}>
                   <div class="banner">
                     Changed on disk{" "}
-                    <button
-                      type="button"
-                      class="link"
-                      onClick={() =>
-                        keepWanted(() =>
-                          changeSnapshot(
-                            { ...snapshot(), exploration_id: pending() },
-                            "replace",
-                          ),
-                        )
-                      }
-                    >
+                    <button type="button" class="link" onClick={reload}>
                       Reload
                     </button>
                   </div>
