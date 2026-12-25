@@ -59,25 +59,34 @@ async function liveTree(page, { dir, put, some, config }) {
   await reload("22const old8");
   await holds("the block changed", 1);
   // With the cursor out of view, an unchanged line at the top holds the place.
-  await code.evaluate((el) => {
-    el.scrollTop = 34 * parseFloat(getComputedStyle(el).lineHeight);
-  });
+  const scroll = (rows) =>
+    code.evaluate((el, rows) => {
+      el.scrollTop = rows * parseFloat(getComputedStyle(el).lineHeight);
+    }, rows);
+  await scroll(34);
   assert.ok((await y("old1")) + 20 < (await code.boundingBox()).y, "the cursor is in view");
   const still = await y("keep40");
   put("runs.js", [...some("more", 1, 9), ...kept]);
   await reload("51const keep40");
   assert.ok(Math.abs((await y("keep40")) - still) < 1, "an unchanged line at the top moved");
+  // The lines at the cursor and all before it are gone.
+  await scroll(0);
+  const name = { position: { x: 11, y: 5 } };
+  await row("more2").locator(".source").click(name);
+  put("runs.js", kept);
+  await reload("22const keep20");
   // The cursor stays on the side it was put on.
   await page.getByRole("button", { name: "Split", exact: true }).click();
   await page.locator(".code.split").waitFor();
-  const cell = row("keep40").locator("[data-side=base] .source");
-  await cell.click({ position: { x: 11, y: 5 } });
-  put("runs.js", kept);
-  await reload("const keep40 = pick(40);42const keep40");
+  await scroll(40);
+  await row("keep40").locator("[data-side=base] .source").click(name);
+  put("runs.js", [...some("more", 1, 2), ...kept]);
+  await reload("const keep40 = pick(40);44const keep40");
   await code.locator(".row.active[data-active=base]").filter({ hasText: "keep40" }).waitFor();
   await page.keyboard.press("c");
   await page.locator(".blurbTitle").filter({ hasText: "runs.js · base line 59" }).waitFor();
   await page.keyboard.press("Escape");
+  put("runs.js", kept);
   config("unset", "viewer.refresh_ms");
   unlinkSync(join(dir, "other.js"));
 }
