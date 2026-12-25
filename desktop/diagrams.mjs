@@ -172,6 +172,85 @@ const file = [
   "~~~",
 ].join("\n");
 
+// A diagram higher and wider than the window, between two texts.
+const text = (name) =>
+  Array.from({ length: 8 }, (_, i) => `## ${name} ${i}\n\n${"Words. ".repeat(60)}`).join("\n\n");
+const tall = [
+  text("Before"),
+  "~~~mermaid\nflowchart TD",
+  ...Array.from({ length: 14 }, (_, i) => `A0 --> B${i}[A step to the side ${i}]`),
+  ...Array.from({ length: 11 }, (_, i) => `A${i} --> A${i + 1}`),
+  "~~~\n",
+  text("After"),
+].join("\n");
+
+// A return to a place inside a diagram, before and after it is drawn again.
+async function keepsPlace(page, url) {
+  await page.goto(url);
+  const doc = page.locator(".document");
+  await doc.locator("h2").first().waitFor();
+  const figure = doc.locator(".md-diagram");
+  const source = doc.locator("pre").filter({ hasText: "flowchart TD" });
+  await source.scrollIntoViewIfNeeded();
+  await figure.locator("canvas").waitFor({ timeout: 11_000 });
+  await figure.getByText("Fit width").click();
+  await figure.locator("summary").click();
+  const spot = () =>
+    figure.evaluate((el) => {
+      const top = el.closest(".document").getBoundingClientRect().top;
+      return [el, el.nextElementSibling].map((node) => node.getBoundingClientRect().top - top);
+    });
+  const settled = () =>
+    page.evaluate(async () => {
+      for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+    });
+  await figure.evaluate((el) => {
+    const doc = el.closest(".document");
+    doc.scrollTop += el.getBoundingClientRect().top - doc.getBoundingClientRect().top + 250;
+  });
+  await settled();
+  const before = await spot();
+  const same = async (when) => {
+    const now = await spot();
+    for (const [i, y] of before.entries())
+      assert.ok(Math.abs(now[i] - y) <= 1, `${when}: from ${before} to ${now}`);
+  };
+  const drawing = Promise.withResolvers();
+  await page.route("**/diagram.html", async (route) => {
+    await drawing.promise;
+    await route.continue();
+  });
+  await page.reload();
+  await source.waitFor();
+  await settled();
+  await same("before the drawing");
+  // Meanwhile its source is in view.
+  assert.ok(
+    await source.evaluate((el) => {
+      const { top } = el.closest(".document").getBoundingClientRect();
+      return el.getBoundingClientRect().top >= top - 1;
+    }),
+  );
+  drawing.resolve();
+  await figure.locator("canvas").waitFor({ timeout: 11_000 });
+  await settled();
+  await same("after the drawing");
+  await figure.getByText("Enlarge").waitFor();
+  await page.unroute("**/diagram.html");
+  // Its room goes with what was in it. Sideways it stays as well.
+  await figure.locator("summary").click();
+  await settled();
+  assert.ok((await spot())[1] < before[1] - 50);
+  await figure.getByText("Enlarge").click();
+  const view = figure.locator(".diagram-view");
+  await view.evaluate((el) => {
+    el.scrollLeft = 90;
+  });
+  await page.reload();
+  await figure.locator("canvas").waitFor({ timeout: 11_000 });
+  assert.equal(await view.evaluate((el) => el.scrollLeft), 90);
+}
+
 // Capture fixed milestones from the sandbox while testing. The source can
 // contain private text, including in parser errors, so do not log messages.
 function traceDiagram() {
@@ -206,6 +285,7 @@ export async function diagrams(page, root, { agent, path: plain }) {
   const repo = join(root, "thread-test");
   const path = "diagrams.md";
   writeFileSync(join(repo, path), file);
+  writeFileSync(join(repo, "tall.md"), tall);
   const review = agent("submit", {
     repo,
     mode: "non_blocking",
@@ -223,9 +303,13 @@ export async function diagrams(page, root, { agent, path: plain }) {
       "~~~mermaid\nstateDiagram-v2\n[*] --> Ready\n~~~",
       "~~~mermaid\nerDiagram\nREVIEW ||--o{ ITEM : contains\n~~~",
     ].join("\n\n"),
-    items: [{ path: plain, note: "~~~ts\nconst ready = true;\n~~~" }, { path }],
+    items: [
+      { path: plain, note: "~~~ts\nconst ready = true;\n~~~" },
+      { path },
+      { path: "tall.md" },
+    ],
   });
-  unlinkSync(join(repo, path));
+  for (const name of [path, "tall.md"]) unlinkSync(join(repo, name));
   const requests = [];
   const stages = [];
   let start = 0;
@@ -365,6 +449,7 @@ export async function diagrams(page, root, { agent, path: plain }) {
     assert.equal(await doc.locator("canvas").count(), 0);
     assert.equal(requests.filter((r) => r.pathname === "/diagram.html").length, 1);
     assert.ok(!requests.some((r) => r.hostname === "example.invalid"));
+    await keepsPlace(page, review.items[2].url);
   } finally {
     page.off("request", record);
     page.off("requestfinished", finished);
