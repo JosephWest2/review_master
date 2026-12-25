@@ -2655,7 +2655,18 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
 
   // An amendment leaves a rendered document where the reader scrolled it.
   for (const name of ["guide.md", "other.md"])
-    writeFileSync(join(repo, name), `${"A paragraph. ".repeat(40)}\n\n`.repeat(200));
+    writeFileSync(join(repo, name), "A paragraph.\n\n".repeat(200));
+  // Blocks from one line to several times the height of the window.
+  const blocks = (i) => [
+    `## Part ${i}`,
+    "Words of a paragraph. ".repeat(i === 7 ? 900 : 9 * i),
+    Array.from({ length: i === 9 ? 150 : i }, (_, n) => `- point ${n}`).join("\n"),
+    `\`\`\`js\n${"call();\n".repeat(i === 1 ? 150 : i)}\`\`\``,
+    "---",
+  ];
+  const parts = Array.from({ length: 14 }, (_, i) => blocks(i + 1).join("\n\n"));
+  const small = `${"Two lines of text. ".repeat(8)}\n\n- point\n\n`;
+  writeFileSync(join(repo, "mixed.md"), `${parts.join("\n\n")}\n\n${small.repeat(20)}`);
   const guide = { id: "guide", path: "guide.md", lines: [[201, 203]] };
   const written = agent("submit", { repo, base: "HEAD", head: "WORKTREE", items: [guide] });
   const amended = (change) =>
@@ -2665,12 +2676,16 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
       items: [{ ...guide, ...change }],
     });
   await page.goto(written.url);
-  const place = await page.locator(".document").evaluateHandle((document) => {
+  const place = await page.locator(".document").evaluateHandle(async (document) => {
     document.scrollTop = 1000;
-    return { document, block: document.querySelector("p") };
+    // The browser moves it while it draws the blocks there.
+    for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+    return { document, block: document.querySelector("p"), top: document.scrollTop };
   });
   const stays = async () =>
-    assert.ok(await place.evaluate((at) => at.block.isConnected && at.document.scrollTop === 1000));
+    assert.ok(
+      await place.evaluate((at) => at.block.isConnected && at.document.scrollTop === at.top),
+    );
   const more = [
     [1, 3],
     [201, 203],
@@ -2689,31 +2704,97 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await page.keyboard.press("m");
   await page.locator("footer").getByText("head line 201").waitFor();
   await marked("201–203");
-  // A reload and Back leave it there too.
-  await page.locator('[data-item="guide"] .itemLink').click();
-  const seen = (wanted) => {
-    const doc = document.querySelector(".document");
-    if (!doc) return;
-    const { top } = doc.getBoundingClientRect();
-    const shown = [...doc.querySelectorAll("p")].find((p) => p.getBoundingClientRect().top >= top);
-    return wanted ? shown.dataset.lines === wanted : shown.dataset.lines;
+  // A reload and Back leave it there too, whatever is above and in view.
+  const mixed = page.locator('.file[data-path="mixed.md"]');
+  await mixed.click();
+  await page.locator(".document h2").first().waitFor();
+  // Which block is at the top, and how far into it. Scrolling draws blocks, which
+  // can move others, so go on until the place holds for a few frames.
+  const top = (lines) => {
+    const { top } = document.querySelector(".document").getBoundingClientRect();
+    const blocks = [...document.querySelectorAll(".document article > *")];
+    const block = blocks.find((b) =>
+      lines ? b.dataset.lines === lines : b.getBoundingClientRect().bottom > top,
+    );
+    return [block.dataset.lines, top - block.getBoundingClientRect().top];
   };
-  await page.locator(".document").evaluate((el) => {
-    el.scrollTop = 2000;
-  });
-  await page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
-  const block = await page.evaluate(seen);
-  // The second one finds it where it opened.
-  for (let i = 0; i < 2; i++) {
-    await page.reload();
-    await page.waitForFunction(seen, block);
+  const scrollTo = (tag) =>
+    page.evaluate(async (tag) => {
+      const doc = document.querySelector(".document");
+      for (let still = 0; still < 5; still++) {
+        const [longest] = [...document.querySelectorAll(`.document article > ${tag}`)].sort(
+          (a, b) => b.textContent.length - a.textContent.length,
+        );
+        const block = longest?.getBoundingClientRect();
+        const by = block
+          ? (tag === "pre" ? block.bottom - 200 : block.top + block.height / 2) -
+            doc.getBoundingClientRect().top
+          : doc.scrollHeight - doc.clientHeight - doc.scrollTop;
+        if (Math.abs(by) >= 1) still = 0;
+        doc.scrollTop += by;
+        await new Promise(requestAnimationFrame);
+      }
+    }, tag);
+  // Blocks around the place are drawn in the first frames, and then it must hold.
+  const same = async (place, what, by = 0) => {
+    await page.locator(".document h2").first().waitFor({ state: "attached" });
+    await page.evaluate(async () => {
+      for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+    });
+    const [, into] = await page.evaluate(top, place[0]);
+    assert.ok(Math.abs(into - place[1] - by) <= 1, `${what}: from ${place[1] + by} to ${into}`);
+  };
+  let last;
+  // The middle of a long paragraph and list, the end of long code with what comes
+  // after it, and the end of the document.
+  for (const tag of ["p", "ul", "pre", "end"]) {
+    await scrollTo(tag);
+    last = await page.evaluate(top);
+    for (let i = 0; i < 2; i++) {
+      await page.reload();
+      await same(last, `${tag}, reload ${i + 1}`);
+    }
   }
-  await page.locator('.file[data-path="other.md"]').click();
-  await page.waitForFunction(() => document.querySelector(".document")?.scrollTop === 0);
+  // Nor do another wrap setting and another comparison move it.
+  for (const key of ["y", "d", "y", "d"]) {
+    const heading = await page.locator(".document h2").first().elementHandle();
+    await page.keyboard.press(key);
+    await heading.waitForElementState("hidden");
+    await same(last, key);
+  }
+  const leave = async () => {
+    await page.locator('.file[data-path="other.md"]').click();
+    await page.locator(".document h2").waitFor({ state: "detached" });
+  };
+  await leave();
   await page.goBack();
-  await page.waitForFunction(seen, block);
+  await page.locator(".document h2").first().waitFor({ state: "attached" });
+  await same(last, "Back");
+  // It does not pull back a reader who scrolls in the first frame.
+  await leave();
+  await page.evaluate(
+    () =>
+      new Promise((done) => {
+        new MutationObserver((_, watch) => {
+          if (!document.querySelector(".document h2")) return;
+          watch.disconnect();
+          requestAnimationFrame(() => {
+            document.querySelector(".document").scrollTop -= 50;
+            done();
+          });
+        }).observe(document.body, { childList: true, subtree: true });
+        history.back();
+      }),
+  );
+  await same(last, "scrolled first", -50);
+  // An item with lines stays rendered.
+  await page.locator('[data-item="guide"] .itemLink').click();
+  await page.locator(".document h2").waitFor({ state: "detached" });
+  await page.locator(".document p").first().waitFor();
+  await page.reload();
+  await page.locator(".document p").first().waitFor();
   agent("withdraw", { review_id: written.review_id });
-  for (const name of ["guide.md", "other.md"]) unlinkSync(join(repo, name));
+  for (const name of ["guide.md", "other.md", "mixed.md"]) unlinkSync(join(repo, name));
 
   // A response waits for the checks made before it, so required reading sees them.
   const policy = (command, value) =>
