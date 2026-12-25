@@ -4,6 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { examples, formattedExamples } from "./documentation.mjs";
 import { change, motion } from "./installation.mjs";
+import { routesApply } from "./responses.mjs";
 
 export function codeFixture(root, env, rvw) {
   const repo = join(root, "follow");
@@ -2225,6 +2226,7 @@ export async function visibleDestinations(page, review, phase, window) {
     await results.locator("button").first().waitFor();
     await page.route("**/owner/file_rows", hold);
     try {
+      await routesApply(page);
       await press("F8");
       await page.waitForFunction(() => !document.querySelector(".code")?.clientHeight);
       await painted();
@@ -4376,6 +4378,7 @@ async function fixedLists(page, review) {
   };
   await page.route("**/owner/navigation", hold);
   try {
+    await routesApply(page);
     await point(page, "countCalls(36)", "countCalls");
     await press("w");
     await panels.getByText("Finding uses…").waitFor();

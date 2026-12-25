@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { routesApply } from "./responses.mjs";
 
 // The marks in New only for removed lines: the card, opening and folding by
 // pointer and keyboard, and the open lines as ordinary code.
@@ -110,6 +111,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   }
   await row("keep10").locator(".source").hover();
   await page.route("**/owner/file_rows", hold);
+  await routesApply(page);
   await late(
     () => mark(15).hover(),
     () => row("keep10").locator(".source").hover(),

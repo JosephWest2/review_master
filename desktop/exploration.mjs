@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reviewComparison } from "./comparison.mjs";
+import { routesApply } from "./responses.mjs";
 
 async function confirmSelection(page, side, expected) {
   await page.getByRole("button", { name: side, exact: true }).click();
@@ -262,20 +263,6 @@ export async function explorationPush(page, repo, agent, listens) {
     .filter({ hasText: "From the saved file" })
     .waitFor();
   await page.keyboard.press("Escape");
-}
-
-// Right after a page's first route is set, Chrome can still send a request past
-// it. Once one is caught, all later ones are.
-async function routesApply(page) {
-  const probe = "**/route-probe";
-  let caught = false;
-  const catches = (route) => {
-    caught = true;
-    return route.abort();
-  };
-  await page.route(probe, catches);
-  while (!caught) await page.evaluate(() => fetch("/route-probe").catch(() => {}));
-  await page.unroute(probe, catches);
 }
 
 // Enter in Find a file while the files from one position on are held back. The
