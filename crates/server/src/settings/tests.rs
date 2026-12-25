@@ -1999,7 +1999,8 @@ async fn window_edits_and_file_rejections_share_the_registry() {
     let reason = "review.require_read accepts true, false";
     assert_eq!(
         rows["settings"][0]["rejected"],
-        json!([{"scope":"","reason":reason}, {"scope":"/example","reason":reason}])
+        json!([{"scope":"","value":1,"reason":reason},
+            {"scope":"/example","value":2,"reason":reason}])
     );
     let rows = call(
         Action::Find,
@@ -2008,7 +2009,7 @@ async fn window_edits_and_file_rejections_share_the_registry() {
     .await
     .unwrap();
     let font = &rows["settings"][0];
-    assert!(font["rejected"][0]["reason"].is_string());
+    assert_eq!(font["rejected"][0]["value"], " ");
     assert_eq!(font["value"], font["default"]);
     assert!(
         font["accepted"]["choices"]
@@ -2019,17 +2020,20 @@ async fn window_edits_and_file_rejections_share_the_registry() {
     let rows = call(Action::Find, json!({"keys":["options.default.blocking"]}))
         .await
         .unwrap();
-    assert!(rows["settings"][0]["rejected"][0]["reason"].is_string());
+    assert_eq!(
+        rows["settings"][0]["rejected"][0]["value"],
+        "does-not-exist"
+    );
     let rows = call(Action::Find, json!({"keys":["viewer.usage_rows"]}))
         .await
         .unwrap();
-    assert!(rows["settings"][0]["rejected"][0]["reason"].is_string());
+    assert_eq!(rows["settings"][0]["rejected"][0]["value"], 99);
     assert_eq!(rows["settings"][0]["accepted"]["maximum"], 30);
     // An invalid user-defined set has no previous row in the registry.
     std::fs::write(&file, "options.sets.trial = { bad = 42 }").unwrap();
     let rows = call(Action::Find, json!({"query":"trial"})).await.unwrap();
     let custom = &rows["settings"][0];
-    assert!(custom["rejected"][0]["reason"].is_string());
+    assert_eq!(custom["rejected"][0]["value"], json!({"bad":42}));
     assert_ne!(custom["label"], REGISTRY["options.sets.seen"].label);
     assert!(rows["file_error"].is_string());
     std::fs::write(&file, "assistant.api_key = 'hidden-value'").unwrap();
@@ -2066,11 +2070,21 @@ async fn every_rejected_file_value_names_its_setting_and_reason() {
     "#,
     )
     .unwrap();
-    for (key, scope, reason) in [
-        ("options.default.blocking", "", "available option set"),
-        (GUIDELINES, "", "absent.md: it does not exist"),
-        ("review.undo_ms", "", "set twice"),
-        ("viewer.usage_rows", "/example", "one repository"),
+    for (key, scope, value, reason) in [
+        (
+            "options.default.blocking",
+            "",
+            json!("missing"),
+            "available option set",
+        ),
+        (
+            GUIDELINES,
+            "",
+            json!({"markdown":"absent.md"}),
+            "absent.md: it does not exist",
+        ),
+        ("review.undo_ms", "", json!(15), "set twice"),
+        ("viewer.usage_rows", "/example", json!(12), "one repository"),
     ] {
         let rows = m
             .execute(
@@ -2084,6 +2098,7 @@ async fn every_rejected_file_value_names_its_setting_and_reason() {
         let rejected = &rows["settings"][0]["rejected"];
         assert_eq!(rejected.as_array().unwrap().len(), 1, "{key}");
         assert_eq!(rejected[0]["scope"], scope);
+        assert_eq!(rejected[0]["value"], value);
         assert!(rejected[0]["reason"].as_str().unwrap().contains(reason));
     }
     // By itself, and with a good path.
@@ -2092,7 +2107,8 @@ async fn every_rejected_file_value_names_its_setting_and_reason() {
     assert!(rows.await.unwrap()["file_error"].is_string());
 }
 
-// A text never holds a value from the file, because it can be a misplaced key.
+// The line names no value, but for a shortcut's key. Only the row of a setting
+// that is declared and not secret has the value that was refused.
 #[tokio::test]
 async fn a_refused_settings_file_names_itself_and_each_problem() {
     let dir = tempfile::tempdir().unwrap();
@@ -2136,8 +2152,8 @@ async fn a_refused_settings_file_names_itself_and_each_problem() {
             vec!["assistant.api_key is not allowed"],
         ),
         (
-            "shortcuts.settings = ['g', 'hidden-x']",
-            vec!["shortcuts.settings: key 2 is not a key"],
+            "shortcuts.settings = ['g', 'wrong-x']",
+            vec!["shortcuts.settings: \"wrong-x\" is not a key"],
         ),
         (
             "options.default.blocking = 'hidden'",
@@ -2158,8 +2174,13 @@ async fn a_refused_settings_file_names_itself_and_each_problem() {
             json!({"keys":["review.undo_ms", "shortcuts.settings"]}),
         );
         let read = read.await.unwrap();
-        assert!(!read.to_string().contains("hidden"), "{read}");
         let shown = read["file_error"].as_str().unwrap();
+        assert!(!shown.contains("hidden"), "{shown}");
+        assert_eq!(
+            read.to_string().contains("hidden"),
+            text.contains("review.undo_ms = 'hidden'"),
+            "{read}"
+        );
         let change = json!({"changes":[{"key":"review.claim_ms","value":99}]});
         let refused = ask(Action::Change, change).await.unwrap_err().to_string();
         assert_eq!(shown, refused);

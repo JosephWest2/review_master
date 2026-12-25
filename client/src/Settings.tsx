@@ -61,6 +61,7 @@ export interface Setting {
     scope?: string;
     // Not config.toml.
     file?: string;
+    value?: unknown;
     reason: string;
   }[];
   // How many repositories have a value of their own.
@@ -580,7 +581,7 @@ export function settingsWindow(
                 <div class="warning">
                   {issue.file
                     ? `Cannot read ${issue.file}. The last text is in use.`
-                    : `config.toml ${issue.scope} · Rejected.`}{" "}
+                    : `config.toml ${issue.scope} · Rejected ${JSON.stringify(issue.value)}.`}{" "}
                   {issue.reason}
                 </div>
               )}

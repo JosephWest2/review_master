@@ -389,8 +389,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   edits apply at once. Review Master changes only the settings you ask it to change. One unknown
   key, wrong value or line that is not valid TOML refuses the whole file. The last valid settings
   then stay in effect, and nothing can be saved until you correct it. Settings, `rvw config` and
-  the daemon's log name the file and the key or line. If the file changes during a save, check
-  your edits and retry. The directory and file can be symlinks. A file link must
+  the daemon's log name the file and the key or line, and Settings shows the refused value. If the
+  file changes during a save, check your edits and retry. The directory and file can be symlinks. A file link must
   point to an existing regular file. Review Master saves the target and keeps the link.
 - Give each setting its own line under a table header or use a dotted or quoted key at the
   top level. Inline tables work on one line, with newlines in values escaped. For a nested

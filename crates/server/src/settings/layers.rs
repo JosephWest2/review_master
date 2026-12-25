@@ -127,7 +127,7 @@ fn accept(d: &Declaration, dir: &Path, mut v: Value) -> Result<Value> {
         v = json!(text);
     }
     rvw_core::normalize_saved_option_set(&d.key, &mut v);
-    shortcuts::tidy_naming(&d.key, &mut v, |i, _| format!("key {}", i + 1))?;
+    shortcuts::tidy(&d.key, &mut v)?;
     d.check(&v)?;
     Ok(v)
 }
@@ -169,7 +169,7 @@ fn flatten(
             } else if values.contains_key(&key) {
                 Err(invalid(format!("{key} is set twice")))
             } else {
-                accept(&d, dir, v)
+                accept(&d, dir, v.clone())
             };
             let v = match checked {
                 Ok(v) => v,
@@ -177,7 +177,7 @@ fn flatten(
                     rejected
                         .entry(key.clone())
                         .or_default()
-                        .push(json!({"scope":scope, "reason":error.to_string()}));
+                        .push(json!({"scope":scope, "value":v, "reason":error.to_string()}));
                     let reason = error.to_string();
                     return Err(invalid(if reason.starts_with(&key) {
                         format!("{place}{reason}")
@@ -874,7 +874,7 @@ impl<'a> View<'a> {
                     rejected
                         .entry(key.into())
                         .or_default()
-                        .push(json!({"scope":self.scope,"reason":reason}));
+                        .push(json!({"scope":self.scope,"value":name,"reason":reason}));
                 }
                 Err(invalid(reason))
             }
