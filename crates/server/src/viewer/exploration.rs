@@ -34,7 +34,7 @@ impl Exploration {
     }
 }
 
-/// How long an exploration counts as shown after a page last read it. An open
+/// How long an exploration counts as shown after a page last read it. A visible
 /// page reads its own every few seconds. Going back to an older one offers the
 /// current working tree at once.
 const SHOWN: Duration = Duration::from_secs(24 * 60 * 60);
