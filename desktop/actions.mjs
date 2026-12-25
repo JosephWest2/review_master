@@ -2361,6 +2361,20 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
       return [top, now];
     });
     assert.ok(top > 0 && now >= top, `the list went from ${top} to ${now}`);
+    // Find goes on from another item, also to a line that is not loaded.
+    await page.getByRole("button", { name: "Unified", exact: true }).click();
+    await find.getByLabel("Search in the file").fill("stable 80");
+    await find.getByText("0 / 11", { exact: true }).waitFor();
+    await page.locator('[data-item="last"] .itemLink').click();
+    await page.locator("footer").getByText("head line 300").waitFor();
+    await find.getByLabel("Search in the file").press("Enter");
+    await page.locator("footer").getByText("base line 800").waitFor();
+    await page.locator('[data-item="last"] .itemLink').click();
+    await page.locator("footer").getByText("head line 300").waitFor();
+    await find.getByText("0 / 11", { exact: true }).waitFor();
+    await find.getByLabel("Search in the file").press("Shift+Enter");
+    await page.locator("footer").getByText("head line 81").waitFor();
+    await page.locator('[data-item="many"] .itemLink').click();
     await page.keyboard.press("Escape");
     // A place that an agent shows in this file is in front of an open note. What
     // it says goes when the reader moves on.
@@ -2412,6 +2426,13 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.keyboard.press("z");
     await at(page, "Range 1 of 1 · head line 300 · hidden");
     await page.reload();
+    await at(page, "Range 1 of 1 · head line 300 · hidden");
+    // So does an item that opens like that.
+    await page.locator('[data-item="many"] .itemLink').click();
+    await page.locator('[aria-pressed="true"]').getByText("Whole file").waitFor();
+    await page.locator(".code .row").first().waitFor();
+    await page.keyboard.press("z");
+    await page.locator('[data-item="last"] .itemLink').click();
     await at(page, "Range 1 of 1 · head line 300 · hidden");
     await code.focus();
     await page.keyboard.press("z");
@@ -2497,13 +2518,24 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.keyboard.press("u");
     // A reload keeps the range and what is on screen.
     await page.locator(".code .number + .number").first().waitFor();
-    const far = await code.evaluate((el) => {
+    let far = await code.evaluate((el) => {
       el.scrollTop = 200 * parseFloat(getComputedStyle(el).lineHeight) + 5;
       return el.scrollTop;
     });
     await page.locator("#row-200 .source").first().waitFor();
     await page.reload();
-    await page.waitForFunction((far) => document.querySelector(".code")?.scrollTop === far, far);
+    const stays = () =>
+      page.waitForFunction((far) => document.querySelector(".code")?.scrollTop === far, far);
+    await stays();
+    await marked("100–101");
+    // So do leaving the page and coming back, at the last place and not at the reload's.
+    far = await code.evaluate((el) => {
+      el.scrollTop += 1000;
+      return el.scrollTop;
+    });
+    await page.goto("about:blank");
+    await page.goBack();
+    await stays();
     await marked("100–101");
     await page.keyboard.press("Shift+X");
     await count(page, "1/4");
@@ -2639,6 +2671,26 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await page.keyboard.press("m");
   await page.locator("footer").getByText("head line 201").waitFor();
   await marked("201–203");
+  // A reload and Back leave it there too.
+  await page.locator('[data-item="guide"] .itemLink').click();
+  const seen = (wanted) => {
+    const doc = document.querySelector(".document");
+    if (!doc) return;
+    const { top } = doc.getBoundingClientRect();
+    const shown = [...doc.querySelectorAll("p")].find((p) => p.getBoundingClientRect().top >= top);
+    return wanted ? shown.dataset.lines === wanted : shown.dataset.lines;
+  };
+  await page.locator(".document").evaluate((el) => {
+    el.scrollTop = 2000;
+  });
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
+  const block = await page.evaluate(seen);
+  await page.reload();
+  await page.waitForFunction(seen, block);
+  await page.locator('.file[data-path="other.md"]').click();
+  await page.waitForFunction(() => document.querySelector(".document")?.scrollTop === 0);
+  await page.goBack();
+  await page.waitForFunction(seen, block);
   agent("withdraw", { review_id: written.review_id });
   for (const name of ["guide.md", "other.md"]) unlinkSync(join(repo, name));
 

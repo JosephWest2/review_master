@@ -363,11 +363,47 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   await about("head line 22");
   await field.press("Escape");
   await field.waitFor({ state: "detached" });
+  // The key opens what is counted on the line.
+  const thread = async () => {
+    await page.locator(".commandsButton").click();
+    await page.getByLabel("Find a command").fill("Open thread");
+    await press("Enter");
+  };
+  await thread();
+  await about("base line 26");
+  await field.press("Escape");
+  // The places of all marks take one request, which is made again a few times.
+  let located = 0;
+  let failing = 1;
+  await page.route("**/owner/file_rows", (route) => {
+    if (!route.request().postDataJSON().locate) return route.continue();
+    located++;
+    return failing-- > 0 ? route.abort() : route.continue();
+  });
+  const reopen = async () => {
+    await button("Unified").click();
+    await shown("old15");
+    await button("New only").click();
+    await gone("old15");
+  };
+  await reopen();
+  await holds.waitFor();
+  assert.equal(located, 2);
+  failing = Infinity;
+  await reopen();
+  await page.locator(".messages").getByText("Failed to fetch").waitFor();
+  assert.equal(located, 6);
+  assert.equal(await holds.count(), 0);
+  await page.locator(".messages").getByLabel("Dismiss").first().click();
+  failing = 0;
   const note = { path: "runs.js", side: "base", lines: [2, 2], quote: "start2", body: "Unused" };
   const notes = { review_id: review.review_id, set: "Old", notes: [note] };
   agent("annotate", notes);
   await press("Home");
   await code.locator('.removed.before[data-comments="1 note"]').waitFor();
+  await holds.waitFor();
+  assert.equal(located, 7);
+  await page.unroute("**/owner/file_rows");
   agent("annotate", { ...notes, notes: undefined, clear: true });
   await code.locator('[data-comments="1 note"]').waitFor({ state: "detached" });
 
@@ -430,9 +466,19 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   await page.locator('.file[data-path="emptied.js"]').click();
   await show.click();
   await shown("empty2");
+  await row("empty2").locator(".source").click();
+  await press("c");
+  await field.fill("Is this file used?");
+  await field.press("Control+Enter");
+  await row("empty2").locator(".marker.comment").waitFor();
   await press("Shift+U");
   await show.waitFor();
   assert.ok(await show.evaluate((el) => el === document.activeElement));
+  // It says that a comment is in there, and the key opens it.
+  await page.locator(".empty").getByText("1 comment on the removed lines").waitFor();
+  await thread();
+  await about("base line 2");
+  await field.press("Escape");
   await page.locator('.file[data-path="runs.js"]').click();
   await shown("keep1");
   assert.equal(await code.locator(".base").count(), 0);
