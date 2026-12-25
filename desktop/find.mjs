@@ -141,6 +141,39 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
   await finds("chain.[12]0", "Aa", ".*");
   await press("Escape");
 
+  // The results of *All files* stay when the bar closes, with nothing or something
+  // in it before `f`, and go when the text is cleared.
+  const found = page.locator(".locations").filter({ hasText: "Search · chain" });
+  const all = bar.getByLabel("Search in all files");
+  for (const [typed, close] of [
+    ["", () => press("Escape")],
+    ["obj", () => bar.getByLabel("Close search").click()],
+  ]) {
+    await open(items[0]);
+    if (typed) {
+      await press("Control+f");
+      await query.fill(typed);
+      await finds(typed);
+      await press("Escape");
+    }
+    await point(page, "chain(9)", "chain");
+    await press("f");
+    await bar.getByRole("button", { name: "All files", exact: true }).click();
+    await found.locator(".results button").first().waitFor();
+    await close();
+    await bar.waitFor({ state: "detached" });
+    await press("F8");
+    await page.locator(".code .row.active").filter({ hasText: "function chain" }).waitFor();
+    assert.ok(await found.isVisible());
+    await press("Control+Shift+F");
+    assert.equal(await all.inputValue(), typed);
+  }
+  await all.fill("chain");
+  await found.locator(".results button").first().waitFor();
+  await all.fill("");
+  await found.waitFor({ state: "detached" });
+  await press("Escape");
+
   // In a shell, `$` reads the name after it, for the pointer and for a click.
   await open(items[1]);
   for (const [line, name, count] of [

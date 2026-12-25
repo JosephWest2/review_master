@@ -859,7 +859,8 @@ export function searchTools(
       clearTimeout(timer);
       stop.abort();
       if (local || list !== locations.list()) return;
-      if (!text()) locations.show();
+      // The text was cleared. Closing the bar can empty it too, after `f`.
+      if (mode() && !text()) locations.show();
       else if (list.status === "Searching…")
         locations.update(
           list.locations.length
