@@ -57,6 +57,13 @@ impl Viewer {
             *repo = scope.into();
         });
     }
+
+    /// Forgets the files read last. Their many small blocks also keep the
+    /// freed memory between them from going back to the system.
+    fn rest(&self) {
+        self.cache.clear();
+        self.quotes.clear();
+    }
 }
 
 impl Default for Viewer {

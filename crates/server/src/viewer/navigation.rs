@@ -286,6 +286,12 @@ fn work(queue: &Mutex<Queue>, cache: &mut Blobs, clock: &(dyn Fn() -> Instant + 
     }
     drop(jobs);
     if !dropped.is_empty() {
+        // Nobody has read anything for a minute.
+        if queue.lock().unwrap().is_empty()
+            && let Some(viewer) = dropped.iter().find_map(|(job, _)| job.viewer.upgrade())
+        {
+            viewer.rest();
+        }
         drop(dropped);
         super::trim();
     }
@@ -1603,6 +1609,22 @@ mod tests {
         let mut other = Reading::new(&[LIB], Duration::ZERO);
         other.step();
         assert_ne!(other.ask("lib.ts", "links")["attachment"], late);
+    }
+
+    #[test]
+    fn the_files_read_last_are_forgotten_with_the_last_index() {
+        let mut at = Reading::new(&[LIB], Duration::from_secs(3600));
+        work(&at.queue, &mut at.cache, &|| at.now);
+        let (reader, revision) = (&at.job.reader, &at.job.revision);
+        let read = |_: &[rvw_git::Row]| Ok(());
+        let cache = &at.viewer.cache;
+        cache.with_rows(reader, revision, "lib.ts", read).unwrap();
+        at.now += Duration::from_secs(59);
+        work(&at.queue, &mut at.cache, &|| at.now);
+        assert!(!at.viewer.cache.is_empty());
+        at.now += Duration::from_secs(2);
+        at.step_until_empty();
+        assert!(at.viewer.cache.is_empty());
     }
 
     #[test]

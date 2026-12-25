@@ -74,7 +74,12 @@ milliseconds unless a row says otherwise.
 - The location list is the viewer's share of the assistant's budget, run over MCP `show` with no
   model. The provider's time before the tool call is outside the budget.
 - Idle memory is the daemon alone after 75 s without activity, during which the in-memory index
-  is released; the next navigation request rebuilds it.
+  and the files read last are released; the next request reads them again.
+- Idle memory after more use, on another machine (4-core cloud Linux, glibc 2.39, 2026-12-25,
+  `2e88b36b`), median / max of five runs in MB, before that commit and with it: a review of three
+  files 24.7 / 24.9 and 24.8 / 25.2, 2,000 indexed Rust files 117.1 / 119.2 and 27.5 / 28.0,
+  8,000 files 102.7 / 200.9 and 27.7 / 28.7, 60 TypeScript files of 400 lines read heavily
+  45.7 / 46.6 and 34.9 / 36.5. The first page after the rest took 12 to 40 ms, before 5 to 6.
 
 ## Other budgets
 
