@@ -11,6 +11,8 @@ const initial = {
   "viewer.open_summary": false,
   "viewer.hover_cards": true,
   "viewer.peek_lines": 18,
+  "viewer.pin_limit": 3,
+  "viewer.usage_rows": 8,
   "viewer.earlier_lists": 8,
   "viewer.refresh_ms": 2500,
   "review.after_check": "next_with_x" as "next_with_x" | "always_next" | "stay",

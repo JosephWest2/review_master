@@ -482,8 +482,6 @@ export function App() {
       return;
     if (event.changes?.some((c) => look.includes(c.key))) void look.load();
     if (event.changes?.length) void look.refresh();
-    if (event.changes?.some((c) => follow.keys.includes(c.key)))
-      follow.limits().catch(fail);
     if (event.changes?.some((c) => c.key === follow.setting))
       follow.settings().catch(fail);
     if (event.changes?.some((c) => behaves(c.key))) void loadBehaviour();
@@ -2314,7 +2312,6 @@ export function App() {
   }
   onMount(() => {
     void look.load();
-    follow.limits().catch(fail);
     window.addEventListener("resize", resize);
     window.addEventListener("keydown", resize, true);
     window.addEventListener("keydown", firstKey, true);
@@ -2349,6 +2346,7 @@ export function App() {
     stream(controller.signal, refresh, setting, connection, session, (repo) => {
       const affected = !repo || repo === scope();
       refreshIndexes(viewer(), affected);
+      follow.check();
       if (affected) setIndexChange((n) => n + 1);
     });
     // A link to the same address opens the place it names. The browser can give

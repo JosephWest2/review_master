@@ -620,8 +620,17 @@ export async function clickedNames(page, review) {
       await page.keyboard.up(mod);
     }
     await page.locator(".code .row.active").filter({ hasText: "const local" }).waitFor();
-    // In Peek too, where a press beside the names says so.
-    const direct = await peekTwice();
+    // In Peek too, where a press beside the names says so. A row of a list
+    // that has the focus does not take the click.
+    await selectTwice();
+    await press("w");
+    const focused = page.locator(".navigationResults .results button").first();
+    await focused.waitFor();
+    await page.locator(".code").focus();
+    await press("v");
+    const direct = page.locator(".peek .excerpt code").filter({ hasText: "twice(local)" });
+    await direct.waitFor();
+    await focused.focus();
     await page.keyboard.down(mod);
     try {
       const beside = await textBox(direct, ";");
@@ -5251,7 +5260,38 @@ async function restingPointer(page, review) {
     await press("Escape");
     await peek.waitFor({ state: "hidden" });
   }
+  // A press counts as well, without a move before it.
+  const { width } = await code.boundingBox();
+  await page.mouse.move(x + width / 2, y);
+  await toEnd();
+  await open();
+  await page.mouse.down();
+  await page.mouse.up();
+  assert.deepEqual(await targets(), all(await under()), "a press at rest");
+  await press("Escape");
+  await peek.waitFor({ state: "hidden" });
   await page.unroute(editor);
+
+  // A list goes on with its own name when that is scrolled away.
+  await press("Home");
+  await point(page, "countCalls(1)", "countCalls");
+  await press("w");
+  const panel = page.locator(".usagePanel");
+  await panel.locator(".results button").first().waitFor();
+  // The reader has gone to another line since.
+  await moveToName(page, "countCalls(2)", "countCalls", "head");
+  await page.mouse.move(8, 8);
+  await code.evaluate((el) => {
+    // Not so far that its line is no longer loaded.
+    el.scrollTop = 60 * Number.parseFloat(getComputedStyle(el).lineHeight);
+  });
+  await frames(page);
+  const asked = page.waitForRequest(
+    (r) => r.url().endsWith("/owner/navigation") && r.postDataJSON().action === "references",
+  );
+  await press("w");
+  assert.equal((await asked).postDataJSON().line, 2);
+  await press("Escape");
 }
 
 async function peekLists(page, review) {
@@ -5426,6 +5466,34 @@ async function peekLists(page, review) {
   assert.match(await row.textContent(), /compute/);
   assert.doesNotMatch(await row.textContent(), /local \+ 1/);
   // The same name in two snapshots and in Peek has three distinct pins.
+  assert.equal(await panels.count(), 3);
+  // Of two quick changes of the limit the last one counts, whichever answer
+  // comes first.
+  const settings = "**/owner/find_settings";
+  const reads = (request) => request.postDataJSON().keys?.includes("viewer.pin_limit");
+  const [read1, late, arrived] = Array.from({ length: 3 }, () => Promise.withResolvers());
+  let first = true;
+  await page.route(settings, async (route) => {
+    if (!reads(route.request()) || !first) return route.continue();
+    first = false;
+    const response = await route.fetch();
+    read1.resolve();
+    await late.promise;
+    // The reader can have cancelled it.
+    await route.fulfill({ response }).catch(() => {});
+    arrived.resolve();
+  });
+  await change(page, "viewer.pin_limit", 1);
+  await read1.promise;
+  const read3 = page.waitForResponse(
+    (r) => r.url().endsWith("/owner/find_settings") && reads(r.request()),
+  );
+  await change(page, "viewer.pin_limit", 3);
+  await (await read3).finished();
+  late.resolve();
+  await arrived.promise;
+  await page.unroute(settings);
+  await frames(page);
   assert.equal(await panels.count(), 3);
 
   // Over a list, w shows the uses of its name, also when the reader has another

@@ -346,6 +346,18 @@ impl Api {
                     .map(reply);
             }
             let owner = Arc::downgrade(&viewer);
+            if lookup && input["action"] == "attached" {
+                let _permit = permit;
+                let job = navigation::Subject::new(
+                    owner,
+                    scope,
+                    directory,
+                    reader,
+                    revision,
+                    Arc::default(),
+                );
+                return job.attached_ids().map(reply);
+            }
             let ask = match input["action"].as_str() {
                 _ if tree => navigation::Ask::Tree,
                 _ if !lookup => navigation::Ask::Rows,

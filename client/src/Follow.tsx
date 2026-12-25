@@ -19,7 +19,7 @@ import {
 import type { Place } from "./navigation";
 import { Keys } from "./Overlay";
 import { openReference, reference } from "./reference";
-import { sameIndex, settled } from "./viewer/index-id";
+import { sameAttached, sameIndex, settled } from "./viewer/index-id";
 import {
   attachedDefinition,
   type Badge,
@@ -133,15 +133,12 @@ export function followCode(
   fail: (error: unknown) => void,
 ) {
   const [peek, setPeek] = createSignal<Peek>();
-  // Where the pointer last went, and the last jump before that if it was in
+  // The last jump before the pointer last moved or pressed, if that was in
   // Peek. What moves under a pointer at rest is not pointed at.
-  let last: { x: number; y: number; after?: number } | undefined;
-  function track(e: PointerEvent) {
-    const { clientX: x, clientY: y, target } = e;
-    if (e.type === "pointermove" && last?.x === x && last.y === y) return;
-    const inPeek =
-      target instanceof Element && !!target.closest(".peek .excerpt");
-    last = { x, y, after: inPeek ? lists.jumped() : undefined };
+  let pointedAfter: number | undefined;
+  function track({ target }: PointerEvent) {
+    const inPeek = target instanceof Element && target.closest(".excerpt");
+    pointedAfter = inPeek ? lists.jumped() : undefined;
   }
   document.addEventListener("pointermove", track, true);
   document.addEventListener("pointerdown", track, true);
@@ -154,7 +151,7 @@ export function followCode(
     return (
       shown && {
         snapshot: shown.snapshot,
-        pointed: last?.after === lists.jumped(),
+        pointed: pointedAfter === lists.jumped(),
       }
     );
   }
@@ -170,16 +167,6 @@ export function followCode(
   let generation = 0;
   let previousDelay = 0;
   const setting = "viewer.signature_delay_ms";
-  const keys = ["viewer.pin_limit", "viewer.usage_rows"];
-  async function limits() {
-    const { settings } = await request<{
-      settings: { key: string; value: number }[];
-    }>("find_settings", { keys });
-    for (const { key, value } of settings) {
-      if (key === keys[0]) lists.setLimit(value);
-      if (key === keys[1]) lists.setRows(value);
-    }
-  }
   async function settings() {
     const current = ++generation;
     setDelay(undefined);
@@ -204,31 +191,61 @@ export function followCode(
     moved();
     setPeek();
   }
+  // The reader's links, if this is what the reader shows. The indexes of
+  // another comparison say nothing about it.
+  function linksOf(at: Comparison) {
+    const rows = viewer()?.rows;
+    return rows && sameSnapshot(at, subject(rows.input))
+      ? rows.links
+      : undefined;
+  }
+  // The rows of an index that is gone are not shown as current. What the
+  // parser left out can change at any time, and closes nothing.
+  function compare(list: LocationList, id: string | null) {
+    const pin = lists.find(list);
+    if (!pin || list.attachment === undefined) return;
+    if (sameAttached(list.attachment, id)) return;
+    lists.close(pin);
+    setMessage(
+      `The index changed. Look up ${list.usage ?? list.definition} again.`,
+    );
+  }
+  // The reader's links tell of the changes in its own comparison while a list
+  // is open. Ask about the others, and about one from history.
+  function check() {
+    for (const pin of lists.pins()) {
+      const list = pin.list();
+      if (!list?.source || list.attachment === undefined) continue;
+      const { path, side } = list.source;
+      request<Record<Side, string>>("navigation", {
+        ...list.snapshot,
+        path,
+        side,
+        action: "attached",
+      })
+        .then((ids) => compare(list, ids[side]))
+        .catch(() => {}); // Each use of a row checks again.
+    }
+  }
+  createEffect(on(lists.recalled, check, { defer: true }));
   createEffect(
     on(viewer, (v) => {
       close();
       if (!v) return;
       const links = v.rows.links;
-      // The indexes of another comparison say nothing about these.
-      const own = (at: Comparison) => sameSnapshot(at, subject(v.rows.input));
       links.attachmentChanged = (side, id) => {
         for (const pin of lists.pins()) {
           const list = pin.list();
-          if (
-            list?.source?.side !== side ||
-            list.attachment === undefined ||
-            !own(list.snapshot)
-          )
+          if (list?.source?.side !== side || linksOf(list.snapshot) !== links)
             continue;
           if (sameIndex(list.attachment, id))
             list.attachment = settled(list.attachment, id);
-          else lists.close(pin);
+          else compare(list, id);
         }
         const current = peek();
-        if (current?.side !== side || !own(current.snapshot)) return;
-        if (sameIndex(current.attachment, id))
-          current.attachment = settled(current.attachment, id);
-        else setPeek();
+        if (current?.side !== side || linksOf(current.snapshot) !== links)
+          return;
+        if (!sameAttached(current.attachment, id)) setPeek();
       };
       onCleanup(() => {
         links.attachmentChanged = undefined;
@@ -265,11 +282,9 @@ export function followCode(
       },
       signal,
     );
-    const links = viewer()?.rows.links;
-    if (
-      signal.aborted ||
-      (links && !sameIndex(links.attachment(side), attachment))
-    )
+    // The links of a file say nothing before they load, or on a side it lacks.
+    const id = linksOf(at)?.attachment(side);
+    if (signal.aborted || (id !== undefined && !sameAttached(id, attachment)))
       return;
     const cells = page.rows.flatMap((row) => {
       const cell = row[side];
@@ -277,7 +292,7 @@ export function followCode(
       const same = side === "base" && row.head && !row.changed;
       return [{ ...cell, head: same ? row.head?.line : undefined }];
     });
-    if (last) last.after = undefined;
+    pointedAfter = undefined;
     setPeek({
       snapshot: at,
       location: found,
@@ -448,10 +463,7 @@ export function followCode(
       column,
       action: uses ? "references" : "definition",
     };
-    // The reader's links, if the answer is for what the reader shows.
-    const links = sameSnapshot(at, subject(v.rows.input))
-      ? v.rows.links
-      : undefined;
+    const links = linksOf(at);
     const lookup = async () => {
       // A new attachment can reach the file before a previous request's
       // first page arrives. Retry that page against the new index.
@@ -531,7 +543,8 @@ export function followCode(
         result = await lookup();
       }
       if (signal.aborted) return;
-      if (prior && sameIndex(prior.attachment, result.attachment)) return true;
+      if (prior && sameAttached(prior.attachment, result.attachment))
+        return true;
       setMessage("");
       const description = describe(
         result.columns ??
@@ -813,9 +826,8 @@ export function followCode(
     follow,
     moved,
     close,
+    check,
     settings,
     setting,
-    keys,
-    limits,
   };
 }

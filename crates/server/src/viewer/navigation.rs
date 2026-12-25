@@ -333,7 +333,7 @@ pub(super) struct Request {
     offset: usize,
 }
 impl Subject {
-    fn new(
+    pub(super) fn new(
         viewer: Weak<Viewer>,
         scope: String,
         directory: std::path::PathBuf,
@@ -621,6 +621,25 @@ impl Subject {
                 })
             })
             .clone()
+    }
+
+    /// The attached indexes that `identity` starts with. For lists of a
+    /// comparison that no page shows, so it builds and announces nothing.
+    pub(super) fn attached_ids(&self) -> Result<Vec<u8>> {
+        // Without its files it is not known what is attached.
+        self.reader
+            .saved(&self.revision)
+            .map_err(super::read_error)?;
+        let attached = self.attached();
+        let mut seen = crate::indexing::Seen::new();
+        let [head, base] = [&attached.head, &attached.base].map(|all| {
+            let current = all
+                .iter()
+                .filter(|db| db.changed(&self.scope, &mut seen).is_none());
+            let ids: Vec<_> = current.map(|db| db.id.as_str()).collect();
+            ids.join(":")
+        });
+        json(serde_json::json!({"head": head, "base": base}))
     }
 
     fn current<'a>(&self, all: &'a [scip::Database]) -> Vec<&'a scip::Database> {
@@ -1177,6 +1196,10 @@ mod tests {
         assert_eq!(page["pending"], false);
         assert_eq!(page["incomplete"], true);
         assert_eq!(page["left_out"], "parse time limit");
+        assert!(page["attachment"].as_str().unwrap().starts_with("without-"));
+        // No index is attached, so an open list has nothing to hear of.
+        let attached = at.job.attached_ids().unwrap();
+        assert_eq!(attached, br#"{"base":"","head":""}"#);
         for action in ["definition", "references"] {
             let answer = at.ask("use.ts", action);
             assert_eq!(answer["answer"]["kind"], "none", "{action}");
