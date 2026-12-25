@@ -1272,6 +1272,18 @@ export function renderCode(
       // The keyboard destination is still the active name.
       dismiss(!!pinned);
       options.moved();
+      // In Peek, code that is marked here counts and not a line on the way.
+      if (
+        selection &&
+        highlighted(selection) &&
+        next instanceof Element &&
+        next.closest(".peek")
+      ) {
+        if (!selectionAt(active))
+          ({ row: active, side, column } = selectionBounds(selection).first);
+        pinned = "jump";
+        announce();
+      }
     }
   }
   host.addEventListener("pointerleave", (e) => leave(e), { signal });

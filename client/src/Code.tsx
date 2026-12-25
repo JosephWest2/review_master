@@ -121,6 +121,8 @@ export function Code(props: {
   oldComments: string;
   input: Query | undefined;
   offline: boolean;
+  // How to go on from a file that cannot be read.
+  onward: () => string;
   wrap: boolean;
   rendered?: boolean;
   viewer: (viewer?: Viewer) => void;
@@ -515,7 +517,7 @@ export function Code(props: {
       .then(show)
       .catch((error) => {
         if (!abort.signal.aborted) {
-          setMessage(String(error));
+          setMessage(String(error) + props.onward());
           props.ready();
         }
       })

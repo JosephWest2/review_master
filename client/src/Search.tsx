@@ -23,7 +23,7 @@ import {
   type Locations,
   sameSource,
 } from "./locations";
-import { interfaceScale, rowsInView } from "./look";
+import { drawnRows, interfaceScale, rowsInView, steadyRows } from "./look";
 import { Markdown } from "./Markdown";
 import type { Place } from "./navigation";
 import { Keys } from "./Overlay";
@@ -292,7 +292,12 @@ function LocationPanel(props: PanelProps) {
   );
   const first = () => Math.max(0, offset() - 4);
   const rows = () => l.list()?.locations ?? [];
-  const visible = createMemo(() => rows().slice(first(), first() + 48));
+  const { drawn, setFocused } = drawnRows(
+    first,
+    () => first() + 48,
+    () => rows().length,
+  );
+  const visible = createMemo(() => drawn().map((row) => rows()[row]));
   function reveal(index: number) {
     if (!scroller) return;
     if (index < 0) {
@@ -337,10 +342,11 @@ function LocationPanel(props: PanelProps) {
         )}
       </Show>
       <div class="results" ref={scroller} onScroll={scroll}>
-        <div style={{ height: `${rows().length * size()}px` }}>
-          <For each={visible()}>
-            {(hit, i) => {
-              const index = () => first() + i();
+        <div
+          style={{ height: `${rows().length * size()}px` }}
+          ref={(list) =>
+            steadyRows(list, visible, (hit, i) => {
+              const index = () => drawn()[i()];
               const range = hit.target.lines?.[0] ?? hit.target.base_lines?.[0];
               const group = () => hit.group ?? hit.target.path;
               const showGroup = () =>
@@ -360,6 +366,7 @@ function LocationPanel(props: PanelProps) {
                     agentPlace: !!hit.status,
                   }}
                   style={{ top: `${index() * size()}px` }}
+                  onFocus={() => setFocused(index())}
                   onClick={() => l.select(index())}
                 >
                   <span class="cut">
@@ -394,9 +401,9 @@ function LocationPanel(props: PanelProps) {
                   </Show>
                 </button>
               );
-            }}
-          </For>
-        </div>
+            })
+          }
+        />
       </div>
     </section>
   );
@@ -515,9 +522,10 @@ export function searchTools(
     range.setStart(code, 0);
     range.setEnd(caret.offsetNode, caret.offset);
     const before = range.toString().length;
-    const found = wordAt(code.textContent ?? "", before, true);
-    if (!found) return;
     const peek = code.closest<HTMLElement>(".peek");
+    const kind = peek?.dataset.path?.split(".").pop();
+    const found = wordAt(code.textContent ?? "", before, true, kind);
+    if (!found) return;
     const row = code.closest<HTMLElement>("[data-line]")?.dataset;
     const line = Number(row?.line);
     const head = Number(row?.head);

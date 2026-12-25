@@ -2,13 +2,12 @@ import {
   createEffect,
   createMemo,
   createSignal,
-  For,
   on,
   onCleanup,
   Show,
 } from "solid-js";
 import type { Location, Locations } from "./locations";
-import { interfaceScale, rowsInView } from "./look";
+import { drawnRows, interfaceScale, rowsInView, steadyRows } from "./look";
 import "./usage-results.css";
 
 // The same as --usage-height in usage-results.css.
@@ -83,8 +82,13 @@ export function UsageResults(props: { locations: Locations }) {
   const end = () => first() + depth() + 2 * overscan;
   // A file can start thousands of results above this window. Include its
   // sticky label without walking through every earlier page on scroll.
+  const { drawn, setFocused } = drawnRows(
+    first,
+    end,
+    () => rows().slots.length,
+  );
   const visible = createMemo(() =>
-    Array.from(new Set(rows().slots.slice(first(), end()))),
+    Array.from(new Set(drawn().map((slot) => rows().slots[slot]))),
   );
   const { scroll, placed, settle } = rowsInView(
     () => scroller,
@@ -156,67 +160,71 @@ export function UsageResults(props: { locations: Locations }) {
       }}
       onScroll={scroll}
     >
-      <div style={{ height: `${rows().slots.length * height()}px` }}>
-        <For each={visible()}>
-          {(file) => (
+      <div
+        style={{ height: `${rows().slots.length * height()}px` }}
+        ref={(list) =>
+          steadyRows(list, visible, (file) => (
             <div
               class="usageGroup"
               style={{
                 top: `${file.top * height()}px`,
                 height: `${(file.hits.length + 1) * height()}px`,
               }}
+              ref={(group) =>
+                steadyRows(
+                  group,
+                  () =>
+                    drawn().flatMap(
+                      (slot) => file.hits[slot - file.top - 1] ?? [],
+                    ),
+                  ({ hit, line, index }) => {
+                    const label = [
+                      file.path,
+                      `line ${line}`,
+                      hit.preview,
+                      hit.reason,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ");
+                    return (
+                      <button
+                        type="button"
+                        data-index={index}
+                        aria-label={label}
+                        title={label}
+                        aria-current={
+                          index === locations.index() ? "true" : undefined
+                        }
+                        classList={{ chosen: index === locations.index() }}
+                        style={{
+                          top: `${(rows().offsets[index] - file.top) * height()}px`,
+                        }}
+                        onFocus={() => setFocused(rows().offsets[index])}
+                        onClick={() => locations.select(index)}
+                      >
+                        <small>{line}</small>
+                        <code class="cut">
+                          {preview(
+                            hit.preview ?? "",
+                            locations.list()?.usage ?? "",
+                          )}
+                        </code>
+                        <Show when={hit.reason}>
+                          <span class="cut">{hit.reason}</span>
+                        </Show>
+                      </button>
+                    );
+                  },
+                )
+              }
             >
               <h3 class="usageFile cut" title={file.path}>
                 <bdi dir="ltr">{file.path}</bdi>
               </h3>
-              <For
-                each={file.hits.slice(
-                  Math.max(0, first() - file.top - 1),
-                  end() - file.top - 1,
-                )}
-              >
-                {({ hit, line, index }) => {
-                  const label = [
-                    file.path,
-                    `line ${line}`,
-                    hit.preview,
-                    hit.reason,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ");
-                  return (
-                    <button
-                      type="button"
-                      data-index={index}
-                      aria-label={label}
-                      title={label}
-                      aria-current={
-                        index === locations.index() ? "true" : undefined
-                      }
-                      classList={{ chosen: index === locations.index() }}
-                      style={{
-                        top: `${(rows().offsets[index] - file.top) * height()}px`,
-                      }}
-                      onClick={() => locations.select(index)}
-                    >
-                      <small>{line}</small>
-                      <code class="cut">
-                        {preview(
-                          hit.preview ?? "",
-                          locations.list()?.usage ?? "",
-                        )}
-                      </code>
-                      <Show when={hit.reason}>
-                        <span class="cut">{hit.reason}</span>
-                      </Show>
-                    </button>
-                  );
-                }}
-              </For>
             </div>
-          )}
-        </For>
-      </div>
+          ))
+        }
+      />
     </div>
   );
 }

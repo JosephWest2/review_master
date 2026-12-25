@@ -1,4 +1,13 @@
-import { createEffect, createSignal, on, onCleanup } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createRenderEffect,
+  createSignal,
+  type JSX,
+  mapArray,
+  on,
+  onCleanup,
+} from "solid-js";
 
 // The settings' own values and then a person's stylesheet, which come after
 // everything in the app's style sheets. Those are in the layer `app`, and the
@@ -183,6 +192,49 @@ export function compactWindow() {
   const root = document.documentElement;
   const rem = Number.parseFloat(getComputedStyle(root).fontSize);
   return root.getBoundingClientRect().width <= 70.16 * rem;
+}
+
+// What a list draws that has only the rows near its view: those from `first` to
+// `end`, and the one with the keyboard focus, which scrolling would otherwise
+// take away. The rows beside it let Tab go on from there, also over a heading.
+export function drawnRows(
+  first: () => number,
+  end: () => number,
+  total: () => number,
+) {
+  const [focused, setFocused] = createSignal(-1);
+  const drawn = createMemo(() => {
+    const rows = new Set<number>();
+    for (const [from, to] of [
+      [first(), end()],
+      [focused() - 2, focused() + 3],
+    ])
+      for (let i = Math.max(0, from); i < Math.min(to, total()); i++)
+        rows.add(i);
+    return Array.from(rows).sort((a, b) => a - b);
+  });
+  return { drawn, setFocused };
+}
+
+// Draws rows at the end of `host`. Unlike For, it never moves a row that stays,
+// because an element that is moved loses the focus.
+export function steadyRows<T>(
+  host: HTMLElement,
+  each: () => T[],
+  draw: (item: T, index: () => number) => JSX.Element,
+) {
+  const rows = mapArray(each, draw) as unknown as () => HTMLElement[];
+  let before: HTMLElement[] = [];
+  createRenderEffect(() => {
+    const now = rows();
+    for (const row of before) if (!now.includes(row)) row.remove();
+    let next: HTMLElement | null = null;
+    for (let i = now.length - 1; i >= 0; i--) {
+      if (now[i].parentNode !== host) host.insertBefore(now[i], next);
+      next = now[i];
+    }
+    before = [...now];
+  });
 }
 
 // The rows of a list that draws only those in view, from the first one shown.

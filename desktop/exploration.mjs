@@ -184,9 +184,12 @@ export async function testEditor(page, root, env, run, repo, path) {
     await dialog.waitFor({ state: "detached" });
     await page.locator(".code .source").filter({ hasText: "new value" }).first().hover();
     await page.keyboard.press("o");
-    await page.getByText(/^Opening .*…$/).waitFor();
+    // What it waits for takes the place of the short message.
+    const waits = page.getByText(/^Opening .* once the settings are saved…$/);
+    await waits.waitFor();
     save.resolve();
     await page.getByText(/^Opening .* in VS Code$/).waitFor();
+    await waits.waitFor({ state: "detached" });
     await opened(`--goto ${join(repo, path)}:3`);
     // Opening again does not hide an earlier failure.
     const shell = (script) =>

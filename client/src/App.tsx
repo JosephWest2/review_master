@@ -2015,7 +2015,14 @@ export function App() {
     let started = false;
     toast(`Opening ${file}…`);
     // An editor chosen just now counts, even while the choice is being saved.
+    const waits = `Opening ${file} once the settings are saved…`;
+    const wait = window.setTimeout(
+      () => toast(waits, "kept"),
+      behaviour("notify.brief_ms"),
+    );
     await look.saved();
+    clearTimeout(wait);
+    setMessages((items) => items.filter((m) => m.text !== waits));
     try {
       const { body } = await response("open_editor", input, control.signal);
       // Each reply stays open while its editor may still fail. Watch the
@@ -2853,6 +2860,16 @@ export function App() {
                   oldComments={oldComments()}
                   input={input()}
                   offline={!!offline()}
+                  onward={() =>
+                    (locations.list()?.locations.length ?? 0) > 1
+                      ? tip(
+                          "",
+                          "next_location",
+                          ". ",
+                          " goes on to the next result.",
+                        )
+                      : ""
+                  }
                   wrap={wrap()}
                   rendered={rendered()}
                   editorPath={setEditorPath}
