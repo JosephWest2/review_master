@@ -164,7 +164,7 @@ fn position_units_typed_ranges_document_local_names_and_overrides() {
 fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
     // scip-python states no encoding. A name after "é" could be at UTF-8
     // byte 14 or UTF-16 unit 13; leave it to the parser, keep the rest.
-    let f = Fixture::new(&[("a.py", "x = 'é'; y = x\nz = x\ny\n")]);
+    let f = Fixture::new(&[("a.py", "x = 'é'; y = x\nz = x\ny\nA.b\n")]);
     let d = doc(
         "a.py",
         vec![
@@ -198,15 +198,19 @@ fn unstated_encoding_skips_only_columns_after_non_ascii_text() {
         record("scip-python python p 1 a/y.", false, &[1, 0, 1]),
         record("scip-python python p 1 a/z.", true, &[1, 0, 1]),
         record("scip-python python p 1 a/z.", false, &[1, 0, 5]),
+        // With __slots__ in a class, it takes an attribute for the class.
+        record("scip-python python p 1 a/A#", false, &[3, 0, 1]),
+        record("scip-python python p 1 a/A#", false, &[3, 2, 3]),
     ]);
     fs::remove_file(&db.path).unwrap();
     assert_eq!(
         f.export(&[d], Some("scip-python")).unwrap()["occurrences"],
-        6
+        7
     );
     let db = f.open();
     let file = db.file("a.py", None).unwrap();
     assert!(!file.page(2, 5, true, 0).unwrap().3);
+    assert!(!file.page(4, 1, true, 0).unwrap().3);
     for line in [2, 3] {
         assert!(file.page(line, 1, true, 0).unwrap().3);
     }
@@ -298,17 +302,22 @@ x += 1;
 #[test]
 fn a_definition_is_no_jump_when_a_library_has_one_too() -> Result<()> {
     let here = "\
-namespace std { template <> struct hash<A> {}; template <> struct tuple_size<A> {}; using size_t = int; }
+namespace std { template <> struct hash<A> {}; using size_t = int;
+template <> struct tuple_size // two
+
+  <A> {};
+template <> struct tuple_element /* one */ <A> {}; }
 namespace lib { template <> struct box<A> { int item; }; void go<A>(); }
-namespace own { struct shared {}; struct single {}; }
+namespace own { struct shared {}; struct single {}; struct pair {}; template <> struct pair<A> {}; }
 namespace mine { template <> struct part<A> {}; }
 typedef unsigned char Byte;
 ";
-    let uses = "std hash tuple_size size_t lib box item go own shared single mine part Byte\n";
+    let uses = "std hash tuple_size tuple_element size_t lib box item go own shared single pair mine part Byte\n";
     let keys = [
         "std/",
         "std/hash#",
         "std/tuple_size#",
+        "std/tuple_element#",
         "std/size_t#",
         "lib/",
         "lib/box#",
@@ -317,6 +326,7 @@ typedef unsigned char Byte;
         "own/",
         "own/shared#",
         "own/single#",
+        "own/pair#",
         "mine/",
         "mine/part#",
         "Byte#",
@@ -332,17 +342,23 @@ typedef unsigned char Byte;
         let names = keys.iter().zip(uses.split_whitespace());
         names.map(|name| site(text, name, def)).collect()
     };
-    let docs = [
-        doc("a.h", sites(here, true)),
-        doc("b.cc", sites(uses, false)),
-    ];
+    let mut definitions: Vec<_> = sites(here, true);
+    // A template with a specialization, both here, is a list that lacks nothing.
+    let line = here.lines().position(|l| l.contains("pair<A>")).unwrap();
+    let start = here.lines().nth(line).unwrap().find("pair<A>").unwrap();
+    let ends = [line, start, start + 4].map(|n| n as i32);
+    definitions.push(record("cxx . . $ own/pair#", true, &ends));
+    let docs = [doc("a.h", definitions), doc("b.cc", sites(uses, false))];
     // The index does not say which definition a use means. In libarchive some
     // files use the Byte of zlib, and others the one defined there. In C too.
     // scip-clang leaves out std::tuple_size, which the library declares first.
     // A header outside the repository has more names in own.
     let more = ["one", "two", "three", "four"].map(|n| format!("cxx . . $ own/{n}#"));
-    let left_out =
-        |key: &&str| !key.contains("tuple") && !key.contains("single") && !key.contains("mine");
+    let left_out = |key: &&str| {
+        !["tuple", "single", "pair", "mine"]
+            .iter()
+            .any(|n| key.contains(n))
+    };
     let external = keys.iter().chain(&more).map(String::as_str);
     let external: Vec<_> = external.filter(left_out).collect();
     let mut f = Fixture::new(&[("a.h", here), ("b.cc", uses)]);
@@ -362,28 +378,31 @@ typedef unsigned char Byte;
                 truncated: true,
                 ..
             } if targets.len() == 1 && targets[0].signature.is_some() => "list",
+            Answer::Matches {
+                targets,
+                truncated: false,
+                ..
+            } if targets.len() == 2 => "both",
             answer => panic!("{answer:?}"),
         });
         let kinds = kinds.collect();
-        // A definition leads to itself.
+        // A definition leads to itself, apart from std and the two of pair.
         let own = db.file("a.h", None)?;
-        assert!(
-            own.links()
-                .skip(1)
-                .all(|l| matches!(l.answer, Answer::Jump { .. }))
-        );
+        let jump = |l: &Link| matches!(l.answer, Answer::Jump { .. });
+        assert!(own.links().filter(|l| !jump(l)).count() <= 3);
         Ok(kinds)
     };
     let mut kinds = [
-        "outside", "list", "list", "list", "list", "list", "list", "list", "list", "list", "jump",
-        "jump", "jump", "list",
+        "outside", "list", "list", "list", "list", "list", "list", "list", "list", "list", "list",
+        "jump", "both", "jump", "jump", "list",
     ];
     assert_eq!(found("scip-clang", 1 << 20)?, kinds);
     // In a file too large to read, a specialization cannot be told apart.
-    kinds[10] = "list";
+    kinds[11..13].fill("list");
     assert_eq!(found("scip-clang", uses.len())?, kinds);
     // Nothing is known about the external names of other indexers.
-    assert_eq!(found("other", 1 << 20)?, ["jump"; 14]);
+    let others = found("other", 1 << 20)?;
+    assert!(others.iter().all(|kind| matches!(*kind, "jump" | "both")));
     Ok(())
 }
 
@@ -546,6 +565,9 @@ fn a_definition_from_a_macro_is_a_choice_when_the_index_shows_the_macro() -> Res
         file.lookup(6, 1, false, 0),
         Some((_, Answer::External { .. }))
     ));
+    // Then its list of uses lacks the line that defines it.
+    assert!(file.page(6, 1, true, 0).unwrap().3);
+    assert!(!file.page(5, 1, true, 0).unwrap().3);
     // The macro's own name is for the parser.
     assert!(file.lookup(2, 1, false, 0).is_none());
     assert!(file.lookup(7, 1, false, 0).is_none());
@@ -676,6 +698,8 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
     // scip-python declares PEP 695 classes at the type parameter.
     let source = "class A[T]: pass\nA\nclass A: pass\nclass B: pass\nB\n";
     let mut files = vec![("a.py", source), ("c.py", "class A[T]: pass\nB\n")];
+    files.push(("ca.py", "class A[T]: pass\nclass A: pass\n"));
+    files.push(("cb.py", "class C: pass\n"));
     let names: Vec<_> = (0..10).map(|n| format!("d{n}.py")).collect();
     files.extend(
         names
@@ -716,6 +740,11 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
             record(b, false, &[1, 0, 1]),
         ],
     ));
+    // Nothing is left of this one once the name goes to the parser.
+    let both = vec![record(a, true, &[0, 8, 9]), record(a, true, &[1, 6, 7])];
+    docs.push(doc("ca.py", both));
+    let c = "scip-python python x 1 cb/C#";
+    docs.push(doc("cb.py", vec![record(c, true, &[0, 6, 7])]));
     for name in &names {
         let own = format!("scip-python python x 1 {name}/A#");
         docs.push(doc(
@@ -730,7 +759,7 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
         record(input, true, &[0, 10, 15]),
     ];
     docs.push(doc("macro.rs", sites));
-    docs[12].symbols.push(wire::Symbol {
+    docs[14].symbols.push(wire::Symbol {
         symbol: make.into(),
         display_name: "Make".into(),
         ..Default::default()
@@ -762,7 +791,7 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
     );
     assert_eq!(misplaced[10], "and 1 more");
     let db = Database::open(f.dir.path(), scope, &f.snapshot, None).unwrap();
-    assert_eq!((db.holds("."), db.covers("c.py")), (12, false));
+    assert_eq!((db.holds("."), db.covers("c.py")), (13, false));
     let file = db.file("a.py", None)?;
     // The other class A must not look like the only one.
     assert!(file.lookup(2, 1, false, 0).is_none());

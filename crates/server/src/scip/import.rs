@@ -139,6 +139,28 @@ struct Symbol {
     /// A definition here is no specialization, which has "<" after the name.
     primary: bool,
     described: bool,
+    /// It has a place whose text was checked.
+    used: bool,
+    /// The text at a place can be another than the final name.
+    differs: bool,
+    /// It has a definition on the name of a macro.
+    expanded: bool,
+}
+impl Symbol {
+    /// Library references often have no display name or declaration. A
+    /// standard descriptor still provides an independent spelling.
+    fn name(&self) -> &str {
+        if self.name.is_empty() {
+            spelling(&self.display.terminal)
+        } else {
+            &self.name
+        }
+    }
+
+    fn rename(&mut self, name: String) {
+        self.differs |= self.used && self.name() != name;
+        self.name = name;
+    }
 }
 
 struct Macro {
@@ -264,6 +286,7 @@ struct Import {
     strings: Strings,
     typescript: bool,
     clang: bool,
+    python: bool,
     /// The columns of documents that do not state how they count.
     encoding: i32,
     globals: HashMap<String, usize>,
@@ -329,7 +352,8 @@ impl Import {
             }
             sym.conflicting |= !sym.name.is_empty() && sym.name != name;
             self.strings.charge(name.len())?;
-            sym.name = name.to_owned();
+            let name = name.to_owned();
+            sym.rename(name);
         }
         if let Some(signature) = info.signature {
             let form = clipped(signature.text.trim(), 1024);
@@ -437,15 +461,11 @@ impl Import {
                 continue;
             };
             let def = site.roles & 1 != 0;
-            let blank = |text: &str| text.trim().is_empty();
-            let (word, written) = if end == line {
-                let word = &source.lines[line][i..j];
-                (word, !blank(word))
+            // No name is on several lines.
+            let word = if end == line {
+                &source.lines[line][i..j]
             } else {
-                let (from, to) = (&source.lines[line][i..], &source.lines[end][..j]);
-                let between = &source.lines[line + 1..end];
-                let empty = blank(from) && blank(to) && between.iter().all(|l| blank(l));
-                ("", !empty)
+                ""
             };
             if word.len() > 512
                 || word.chars().any(char::is_whitespace)
@@ -454,9 +474,24 @@ impl Import {
                 // An operator, or "Style as S" in an import. rust-analyzer
                 // also puts an operator on the spaces around it, and a module
                 // on its whole file. Those are no uses.
+                let written = (line..=end).any(|row| {
+                    let text = source.lines[row];
+                    let from = if row == line { i } else { 0 };
+                    let to = if row == end { j } else { text.len() };
+                    !text[from..to].trim().is_empty()
+                });
                 if written && !def {
                     missing.execute(params![id, self.intern(site.symbol)?])?;
                 }
+                continue;
+            }
+            // scip-python takes an attribute of a class with __slots__, or its
+            // __doc__, for the class itself.
+            let class = self.python && !def && site.symbol.ends_with('#');
+            if class
+                && source.lines[line][..i].ends_with('.')
+                && display::name(&site.symbol).is_some_and(|n| n.terminal != word)
+            {
                 continue;
             }
             let property = self.typescript && site.symbol.ends_with(':');
@@ -545,16 +580,32 @@ impl Import {
                 previous = Some(line);
             }
             if def && !expanded {
-                evidence.primary |= !source.lines[line][j..].trim_start().starts_with('<');
+                if self.clang && !evidence.primary {
+                    // The "<" can be on a later line. After a comment inside
+                    // one, take the cautious answer.
+                    let more = source.lines[line + 1..].iter().copied();
+                    let after = std::iter::once(&source.lines[line][j..]).chain(more);
+                    let mut after = after.map(str::trim_start);
+                    let next = after.find(|text| !text.is_empty() && !text.starts_with("//"));
+                    let special = |text: &str| text.starts_with('<') || text.starts_with("/*");
+                    evidence.primary = !next.is_some_and(special);
+                }
                 if evidence.name.is_empty() {
                     self.strings.charge(name.len())?;
-                    evidence.name = name.to_owned();
+                    evidence.rename(name.to_owned());
                 }
                 if evidence.declaration.is_empty() {
                     let declaration = clipped(source.lines[line].trim(), 512);
                     self.strings.charge(declaration.len())?;
                     evidence.declaration = declaration.to_owned();
                 }
+            }
+            if expanded {
+                evidence.expanded = true;
+            } else if !supplied {
+                let known = evidence.name();
+                evidence.differs |= !known.is_empty() && known != name;
+                evidence.used = true;
             }
             // Empty: a macro's name, decided on once all definitions are in.
             let check = (!supplied).then_some(if expanded { "" } else { name });
@@ -686,6 +737,7 @@ pub(super) fn compile(
     let mut import = Import {
         typescript: index.tool == "scip-typescript",
         clang: index.tool == "scip-clang",
+        python: index.tool == "scip-python",
         // Clang counts bytes. scip-python is JavaScript and counts as that does.
         encoding: match index.tool.as_str() {
             "scip-clang" => 1,
@@ -774,6 +826,8 @@ pub(super) fn compile(
         transaction.execute("UPDATE sites SET def=0 WHERE sym=?", [sym])?;
         import.symbols[sym].declaration.clear();
     }
+    let mut differing = Vec::new();
+    let mut expanded = Vec::new();
     {
         // A size-limited export can retain uses but omit the declaring
         // document. Distinguish packages represented in the export from
@@ -817,6 +871,12 @@ pub(super) fn compile(
         let mut write =
             transaction.prepare("INSERT INTO symbols VALUES(?1,?2,?3,?4,?5,?6,?7,?8)")?;
         for (id, mut sym) in import.symbols.into_iter().enumerate() {
+            if sym.differs {
+                differing.push((id, sym.name().to_owned()));
+            }
+            if sym.expanded {
+                expanded.push(id);
+            }
             // A producer can reuse one symbol for multiple targets, such as
             // a library and a test crate. Never present the last one as fact.
             if sym.conflicting {
@@ -824,43 +884,49 @@ pub(super) fn compile(
                 sym.signature.clear();
             }
             let sig = if sym.signature.is_empty() {
-                sym.declaration
+                &sym.declaration
             } else {
-                sym.signature
-            };
-            // Library references often have no display_name or declaration.
-            // A standard descriptor still provides an independent spelling.
-            let name = if sym.name.is_empty() {
-                spelling(&sym.display.terminal)
-            } else {
-                &sym.name
+                &sym.signature
             };
             write.execute(params![
                 id,
                 sig,
                 sym.help,
                 sym.display.origin,
-                name,
+                sym.name(),
                 sym.display.owner,
-                (!sym.external).then_some(sym.display.file),
+                (!sym.external).then_some(&sym.display.file),
                 sym.elsewhere
             ])?;
         }
     }
-    // A rename or re-export may have a different spelling. Without embedded
-    // source text we cannot verify such a use, so leave it to the parser. The
-    // list of uses lacks it then.
-    // A definition from a macro is a choice beside one that has the name, so
-    // that the other does not look like the only one. It is no target alone.
-    transaction.execute_batch(
-        "INSERT OR IGNORE INTO sites SELECT file,0,1,1,sym,0,NULL,NULL FROM sites
-        WHERE word<>'' AND EXISTS (
-        SELECT 1 FROM symbols WHERE id=sites.sym AND name<>'' AND name<>sites.word);
-        DELETE FROM sites WHERE word<>'' AND EXISTS (
-        SELECT 1 FROM symbols WHERE id=sites.sym AND name<>'' AND name<>sites.word);
-        DELETE FROM sites WHERE word='' AND NOT EXISTS (
-        SELECT 1 FROM sites s WHERE s.sym=sites.sym AND s.def=1 AND s.word IS NOT '')",
-    )?;
+    {
+        // Every place left out here is one that a list of uses lacks.
+        let mut mark =
+            transaction.prepare("INSERT OR IGNORE INTO sites VALUES(?1,0,1,1,?2,0,NULL,NULL)")?;
+        // A rename or re-export may have a different spelling. Without embedded
+        // source text we cannot verify such a use, so leave it to the parser.
+        let mut leave = transaction
+            .prepare("DELETE FROM sites WHERE sym=?1 AND word<>'' AND word<>?2 RETURNING file")?;
+        for (sym, name) in &differing {
+            let files = leave.query_map(params![sym, name], |row| row.get(0))?;
+            for file in files.collect::<rusqlite::Result<HashSet<usize>>>()? {
+                mark.execute([file, *sym])?;
+            }
+        }
+        // A definition from a macro is a choice beside one that has the name, so
+        // that the other does not look like the only one. It is no target alone.
+        let mut leave = transaction.prepare(
+            "DELETE FROM sites WHERE sym=?1 AND word='' AND NOT EXISTS (
+            SELECT 1 FROM sites WHERE sym=?1 AND def=1 AND word IS NOT '') RETURNING file",
+        )?;
+        for sym in expanded {
+            let files = leave.query_map([sym], |row| row.get(0))?;
+            for file in files.collect::<rusqlite::Result<HashSet<usize>>>()? {
+                mark.execute([file, sym])?;
+            }
+        }
+    }
     // A file with a definition that differs can still hold choices for names
     // elsewhere. When none of its own has an answer, it is not covered.
     for (id, line) in import.withheld {
