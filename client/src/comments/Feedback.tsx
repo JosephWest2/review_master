@@ -43,7 +43,7 @@ interface Draft {
 }
 interface Open extends Draft {
   rect?: DOMRect;
-  // Where the box was opened, if its code is not at the draft's own place.
+  // Where the box was opened. A draft's code can be at another line here.
   now?: Anchor;
   gone?: boolean;
   // Opened from the left pane, which shows the previous revision.
