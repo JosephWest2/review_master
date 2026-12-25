@@ -1421,10 +1421,10 @@ async function openingKey(browser, root, env, agent) {
         if (delivered) await code.promise;
         await route.fulfill({ response });
       });
-      const loads = await heldLoads(page);
       const file = readFileSync(join(env.HOME, "launch"), "utf8");
       await page.goto(pathToFileURL(file).href, { waitUntil: "commit" });
       await page.locator(".code .row").first().waitFor();
+      const loads = await heldLoads(page);
       const list = async () => {
         code.resolve();
         await page.locator(".agentPlace").first().waitFor();
