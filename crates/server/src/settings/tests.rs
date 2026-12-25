@@ -1616,6 +1616,27 @@ async fn refuse_layout(text: &str) {
 }
 
 #[tokio::test]
+async fn settings_undo_that_would_move_another_key_names_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    std::fs::write(&file, "[review]\n[review.rubric]\na=\"x\"").unwrap();
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let call = |action, input| m.execute(action, "cli".into(), None, input);
+    let set = |key, value| {
+        call(
+            Action::Change,
+            json!({"changes":[{"key":key,"value":value}]}),
+        )
+    };
+    let first = set(RUBRIC, json!({"new":"yes"})).await.unwrap()["id"].clone();
+    set("review.claim_ms", json!(93)).await.unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let err = call(Action::Undo, json!({"id":first})).await.unwrap_err();
+    assert!(err.to_string().contains(RUBRIC), "{err}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}
+
+#[tokio::test]
 async fn settings_undo_requires_the_original_assignment_form() {
     use std::fs;
     let dir = tempfile::tempdir().unwrap();
@@ -1815,7 +1836,9 @@ fn settings_undo_cannot_expand_inline_tables_from_an_older_record() {
         &saved,
         expected,
     );
-    assert!(matches!(result, Err(Error::Invalid(msg)) if msg.contains("layout")));
+    assert!(
+        matches!(result, Err(Error::Invalid(msg)) if msg.contains("layout") && msg.contains(key))
+    );
 }
 
 #[tokio::test]
