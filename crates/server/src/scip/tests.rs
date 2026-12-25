@@ -302,8 +302,9 @@ namespace std { template <> struct hash<A> {}; template <> struct tuple_size<A> 
 namespace lib { template <> struct box<A> { int item; }; void go<A>(); }
 namespace own { struct shared {}; struct single {}; }
 namespace mine { template <> struct part<A> {}; }
+typedef unsigned char Byte;
 ";
-    let uses = "std hash tuple_size size_t lib box item go own shared single mine part\n";
+    let uses = "std hash tuple_size size_t lib box item go own shared single mine part Byte\n";
     let keys = [
         "std/",
         "std/hash#",
@@ -318,6 +319,7 @@ namespace mine { template <> struct part<A> {}; }
         "own/single#",
         "mine/",
         "mine/part#",
+        "Byte#",
     ];
     let keys = keys.map(|name| format!("cxx . . $ {name}"));
     let site = |text: &str, (key, name): (&String, &str), def| {
@@ -334,6 +336,8 @@ namespace mine { template <> struct part<A> {}; }
         doc("a.h", sites(here, true)),
         doc("b.cc", sites(uses, false)),
     ];
+    // The index does not say which definition a use means. In libarchive some
+    // files use the Byte of zlib, and others the one defined there. In C too.
     // scip-clang leaves out std::tuple_size, which the library declares first.
     // A header outside the repository has more names in own.
     let more = ["one", "two", "three", "four"].map(|n| format!("cxx . . $ own/{n}#"));
@@ -371,15 +375,15 @@ namespace mine { template <> struct part<A> {}; }
         Ok(kinds)
     };
     let mut kinds = [
-        "outside", "list", "list", "list", "list", "list", "list", "list", "list", "jump", "jump",
-        "jump", "jump",
+        "outside", "list", "list", "list", "list", "list", "list", "list", "list", "list", "jump",
+        "jump", "jump", "list",
     ];
     assert_eq!(found("scip-clang", 1 << 20)?, kinds);
     // In a file too large to read, a specialization cannot be told apart.
-    kinds[9..11].fill("list");
+    kinds[10] = "list";
     assert_eq!(found("scip-clang", uses.len())?, kinds);
     // Nothing is known about the external names of other indexers.
-    assert_eq!(found("other", 1 << 20)?, ["jump"; 13]);
+    assert_eq!(found("other", 1 << 20)?, ["jump"; 14]);
     Ok(())
 }
 

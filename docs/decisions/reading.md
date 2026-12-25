@@ -228,8 +228,9 @@ it could make the one definition left look like the only one. This does not cove
 its arguments or the rest of the file, so an index of other source can still give a wrong jump there.
 File times and the project path in an index are no evidence, since both survive a checkout of other
 source.
-A specialization of a library's template in C++, such as `std::hash`, is a list even with one definition
-here. So is a namespace with names outside the repository, except that `std` is external.
+A C or C++ name that is also defined outside the repository is a list even with one definition here, also
+where a library is compiled against an installed copy of itself: the index does not say which one a use
+means. Only the namespace `std` is external.
 
 **Status.** Proposed; built for Rust, TypeScript, JavaScript, Python and Go ([#491](https://github.com/JosephWest2/review_master/issues/491)).
 

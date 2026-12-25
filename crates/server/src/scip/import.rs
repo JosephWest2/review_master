@@ -349,31 +349,31 @@ impl Import {
     }
 
     /// Mark the names defined here that a library defines too, and return the
-    /// namespaces of the standard library that this source adds to. A listed
-    /// name can also be a library's own, compiled here and against an
-    /// installed copy. The definition here is then the right one, unless it is
-    /// a specialization.
+    /// namespaces of the standard library that this source adds to. The index
+    /// does not say which definition a use means.
     fn elsewhere(&mut self) -> Vec<usize> {
-        let symbol = |key: &str| self.globals.get(key).map(|&id| &self.symbols[id]);
-        let listed = |key: &str| symbol(key).is_some_and(|s| s.external);
-        let special = |key: &str| symbol(key).is_some_and(|s| !s.primary);
+        let listed = |key: &str| {
+            let id = self.globals.get(key);
+            id.is_some_and(|&id| self.symbols[id].external)
+        };
         let (mut std, mut others) = (Vec::new(), Vec::new());
         for (key, &id) in self.globals.iter().filter(|_| self.clang) {
             let Some((scheme, package)) = display::package(key) else {
                 continue;
             };
             let library = key[scheme.len() + package.len()..].starts_with("std/");
-            let namespace = key.ends_with('/');
             if listed(key) {
-                let mut types = key.match_indices('#').map(|(end, _)| &key[..=end]);
-                if library && namespace {
+                if library && key.ends_with('/') {
                     std.push(id);
-                } else if library || namespace || special(key) || types.any(special) {
+                } else {
                     others.push(id);
                 }
-            } else if special(key) && key.rfind('/').is_some_and(|end| listed(&key[..=end])) {
+            } else if !self.symbols[id].primary
+                && key.rfind('/').is_some_and(|end| listed(&key[..=end]))
+            {
                 // scip-clang does not list a template that the library
-                // declares before it defines it, such as std::tuple_size.
+                // declares before it defines it, such as std::tuple_size. Only
+                // the "<" of a specialization shows that there is one.
                 others.push(id);
             }
         }
