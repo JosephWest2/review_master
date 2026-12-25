@@ -142,9 +142,10 @@ const css = \`
   await press("w");
   await more.waitFor();
   await focused("[data-index='5']");
+  // A row that had the focus before the button does not get it back.
   await more.press("Enter");
   await count("70");
-  await focused("[data-index='5']");
+  await focused(".usageResults");
 
   // A line on the way to Peek does not count while code is marked in the reader.
   await open(items[0]);

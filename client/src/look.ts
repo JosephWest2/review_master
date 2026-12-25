@@ -204,7 +204,8 @@ export function focusList(list: HTMLElement) {
 // What a list draws that has only the rows near its view: those from `first` to
 // `end`, and the one with the keyboard focus, which scrolling would otherwise
 // take away. The rows beside it let Tab go on from there, also over a heading.
-// When other hits arrive, the focus stays on the same one, or else on the list.
+// When other hits arrive while a row has the focus, it stays on the same one, or
+// else on the list.
 export function drawnRows(
   list: () => HTMLElement | undefined,
   first: () => number,
@@ -223,6 +224,9 @@ export function drawnRows(
   }
   // This runs before the rows are drawn again, and the effect after it.
   let kept = false;
+  // The list has the focus for a row that went. A list can be empty before the
+  // same hits are there again.
+  let lost = false;
   const drawn = createMemo(() => {
     const rows = new Set<number>();
     const row = rowOf(focused());
@@ -238,9 +242,14 @@ export function drawnRows(
   createEffect(
     on(hits, () => {
       const el = list();
-      const at = document.activeElement;
-      if (!kept || !el || (at !== el && at !== document.body)) return;
-      focusList(el);
+      if (!kept || !el) return;
+      // Only a row that went leaves the focus on the page.
+      if (document.activeElement === document.body) {
+        focusList(el);
+        lost = true;
+        el.addEventListener("blur", () => (lost = false), { once: true });
+      }
+      if (!lost) return;
       const index = hits().findIndex((other) => place(other) === hit);
       if (index < 0) return;
       setFocused(index);
