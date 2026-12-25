@@ -478,7 +478,7 @@ async function run() {
   if (!mac) offerClose(window);
   // The shell stays the old one until the app is opened again, whatever the page is.
   let updated = false;
-  const tell = () => updated && window.webContents.send("updated");
+  const tell = () => updated && !window.isDestroyed() && window.webContents.send("updated");
   window.webContents.on("did-finish-load", tell);
   for (let next = first; next; ) {
     for await (const path of next.lines) {
