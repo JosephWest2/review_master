@@ -2271,6 +2271,123 @@ export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
   agent("withdraw", { review_id });
 }
 
+// A page that the browser keeps comes back as it was left. Whatever it waited for
+// then is over. Playwright turns that cache off, so `open` starts a browser with it.
+export async function pagesBroughtBack(open, root, env, rvw, { agent }) {
+  const { repo } = tools(root, env, rvw);
+  const path = "selection-peek.js";
+  const submit = (title, ...paths) =>
+    agent("submit", {
+      repo,
+      base: "HEAD~1",
+      head: "HEAD",
+      title,
+      items: paths.map((path) => ({ path })),
+    });
+  const first = submit("First page", path);
+  const second = submit("Second page", "selection-offset.txt", "selection-additions.txt");
+  const config = (...args) => execFileSync(rvw, ["config", ...args], { env, cwd: repo });
+  const text = readFileSync(join(repo, path), "utf8");
+  execFileSync(rvw, ["open", "--browser"], { env, cwd: repo });
+  const browser = await open({ ignoreDefaultArgs: ["--disable-back-forward-cache"] });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    await page.addInitScript(() =>
+      window.addEventListener("pageshow", (e) => {
+        window.broughtBack = e.persisted;
+      }),
+    );
+    const file = readFileSync(join(env.HOME, "launch"), "utf8");
+    await page.goto(pathToFileURL(file).href, { waitUntil: "commit" });
+    await page.locator(".launcher").waitFor();
+    const press = (key) => page.keyboard.press(key);
+    const rows = () => page.locator(".code .row").first().waitFor();
+    const visit = async ({ url }) => {
+      await page.goto(url);
+      await rows();
+    };
+    // Goes to the other page and back. It has to be the same page again.
+    const returns = async (key, title) => {
+      await press(key);
+      await page.waitForFunction(
+        (title) => window.broughtBack === true && document.title.startsWith(title),
+        title,
+      );
+    };
+    const against = (name) => comparison(page).filter({ hasText: name }).waitFor();
+    const current = (n) => page.locator(`.items .item.current:nth-child(${n})`).waitFor();
+    await visit(first);
+    await visit(second);
+    // The page was left with the key itself.
+    await returns("Alt+ArrowLeft", "First page");
+    await returns("Alt+ArrowRight", "Second page");
+    await press("s");
+    await layout(page, "Split").waitFor();
+    await page.locator(".code.split").waitFor();
+    assert.equal(await page.title(), "Second page · Review Master");
+    // With a comparison on its way, and keys behind it.
+    const loads = /\/owner\/(get_review|get_exploration|explore)$/;
+    const leaves = async (...keys) => {
+      const hold = (route) =>
+        route.request().postDataJSON().watching === undefined ? undefined : route.continue();
+      await page.route(loads, hold);
+      await routesApply(page);
+      const asked = page.waitForRequest(loads);
+      const [start, ...others] = keys;
+      await (typeof start === "string" ? press(start) : start());
+      await asked;
+      for (const key of others) await press(key);
+      await page.goto(first.url, { waitUntil: "commit" });
+      await page.unroute(loads, hold);
+      await rows();
+    };
+    await leaves("d", "j", "s");
+    await returns("Alt+ArrowLeft", "Second page");
+    await against("HEAD~1");
+    await layout(page, "Split").waitFor();
+    for (const name of ["None", "HEAD~1"]) {
+      await press("d");
+      await against(name);
+    }
+    // On its way back to an item of its own: the address already names that one.
+    await press("j");
+    await current(2);
+    await rows();
+    await leaves("Alt+ArrowLeft");
+    await returns("Alt+ArrowLeft", "Second page");
+    await current(1);
+    await press("j");
+    await current(2);
+    // With a Reload.
+    config("set", "viewer.refresh_ms=500");
+    const id = await page.evaluate(
+      async ([repo, path]) => {
+        const { owner } = await import("/session.js");
+        const input = { path: `${repo}/${path}`, at: "WORKTREE", compare: "HEAD" };
+        return (await (await owner("explore", input)).json()).exploration_id;
+      },
+      [repo, path],
+    );
+    await visit({ url: new URL(`/#explore=${id}`, second.url).href });
+    const title = await page.title();
+    writeFileSync(join(repo, path), `${text}// Changed\n`);
+    const reload = page.getByRole("button", { name: "Reload", exact: true });
+    await reload.waitFor({ timeout: 12000 });
+    await leaves(() => reload.click(), "d");
+    await returns("Alt+ArrowLeft", title);
+    await reload.waitFor();
+    await against("HEAD");
+    await press("d");
+    await against("None");
+  } finally {
+    await browser.close();
+    writeFileSync(join(repo, path), text);
+    config("unset", "viewer.refresh_ms");
+  }
+  for (const { review_id } of [first, second]) agent("withdraw", { review_id });
+}
+
 export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const { repo } = tools(root, env, rvw);
   const path = "selection-offset.txt";

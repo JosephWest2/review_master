@@ -69,7 +69,7 @@ export function link(): Partial<Place> {
 // The history entry of the place on screen. Another one is current on the
 // launcher, while Back is loading and after it has failed.
 let entry: string | undefined;
-const isCurrent = () => !!entry && history.state?.entry === entry;
+export const isCurrent = () => !!entry && history.state?.entry === entry;
 
 export function remember(place: Place, replace = false) {
   // Back and Forward deliberately return to the saved target.

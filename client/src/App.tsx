@@ -85,6 +85,7 @@ import { Launcher } from "./Launcher";
 import { readNotes } from "./Markdown";
 import { fades } from "./motion";
 import {
+  isCurrent,
   itemPlace,
   leave,
   link,
@@ -2265,9 +2266,25 @@ export function App() {
     if (loading?.travels) goOn(loading, restore);
     else restore();
   }
+  // Nothing that was asked for is on its way any more.
+  function stop() {
+    drop(true);
+    moveOn();
+    setReloading();
+  }
+  // The browser can bring a page back as it was when it was left. What it still
+  // waited for then belongs to that visit.
+  function comesBack(e: PageTransitionEvent) {
+    // One that has nothing to show yet goes on starting.
+    if (!e.persisted || (!view() && !launcher())) return;
+    // It can have been on its way to another of its own entries.
+    if (loading && !launcher() && !isCurrent())
+      open(history.state?.left ?? history.state ?? link(), "restore");
+    else stop();
+  }
   function leaving() {
-    // The browser can bring this page back as it was.
-    if (loading?.travels) loading = undefined;
+    // Back leads out of this page. It can also fail, and then the keys work.
+    if (loading?.travels) stop();
     const here = place();
     if (here) leave(state(here));
   }
@@ -2282,6 +2299,7 @@ export function App() {
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
     window.addEventListener("beforeunload", leaving);
+    window.addEventListener("pageshow", comesBack);
     window.addEventListener("focus", seenLauncher);
     document.addEventListener("visibilitychange", seenLauncher);
     const controller = new AbortController();
@@ -2322,6 +2340,7 @@ export function App() {
       document.removeEventListener("keydown", key);
       window.removeEventListener("popstate", back);
       window.removeEventListener("beforeunload", leaving);
+      window.removeEventListener("pageshow", comesBack);
       window.removeEventListener("focus", seenLauncher);
       document.removeEventListener("visibilitychange", seenLauncher);
     });

@@ -14,6 +14,7 @@ import {
   initialFeedback,
   layoutsWhileLoading,
   openingShow,
+  pagesBroughtBack,
   previousRevisionPush,
   publishedDiscussions,
   rangeTicks,
@@ -850,7 +851,9 @@ async function installed(t, phase) {
   // Draw the code in its own layer, as macOS does. It changes what the wheel
   // hits at an edge. The app above keeps the Linux default.
   const args = [...flags, "--enable-prefer-compositing-to-lcd-text"];
-  browser = await chromium.launch({ channel: "chrome", chromiumSandbox: true, env, args });
+  const openBrowser = (options) =>
+    chromium.launch({ channel: "chrome", chromiumSandbox: true, env, args, ...options });
+  browser = await openBrowser();
   const tab = await browser.newPage();
   tab.setDefaultTimeout(5000);
   const pairBrowser = async () => {
@@ -1589,6 +1592,8 @@ async function installed(t, phase) {
   await checkedRanges(tab, root, env, rvw, submission);
   phase("layouts while loading");
   await layoutsWhileLoading(tab, root, env, rvw, submission);
+  phase("pages brought back");
+  await pagesBroughtBack(openBrowser, root, env, rvw, submission);
   phase("range ticks");
   await rangeTicks(browser, tab, root, env, rvw, submission);
   submission.agent("withdraw", { review_id: submission.review.review_id });
