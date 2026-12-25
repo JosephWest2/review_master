@@ -305,7 +305,8 @@ impl Api {
             // reader and subsequent queued commands on the same snapshot.
             let from = if opening { &shot } else { from };
             let mut message = json!({"agent":agent,"session":session,"title":v["title"],"tour":tour,
-                "locations":checked,"from":from,"snapshot":shot,"files":v.get("files"),"filter":v.get("files").is_some()});
+                "locations":checked,"from":from,"snapshot":shot,"files":v.get("files"),"filter":v.get("files").is_some(),
+                "compare":v.get("compare").is_some()});
             // Make the first screen one delivery. Later rows use the same
             // Markdown renderer on demand when the list scrolls.
             command = Some(

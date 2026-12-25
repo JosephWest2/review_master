@@ -57,6 +57,8 @@ export interface ShowAction extends Author {
   snapshot: Comparison;
   filter: boolean;
   files: Filters | null;
+  // Whether it names a comparison, which can be the one on screen.
+  compare: boolean;
 }
 function by(author: Author) {
   return author.agent === author.session
@@ -77,7 +79,7 @@ function entry(p: Checked): Location {
     events: p.events,
   };
 }
-function same(a: Comparison, b: Comparison) {
+export function same(a: Comparison, b: Comparison) {
   return (
     a.review_id === b.review_id &&
     a.revision === b.revision &&
@@ -322,7 +324,7 @@ export function agents(
       !action.tour &&
       list[0].status !== "unverified";
     if (single && action.opening && openingJumpCancelled) return;
-    if (single || !same(snapshot(), action.snapshot)) {
+    if (single || action.compare || !same(snapshot(), action.snapshot)) {
       const target = single ? list[0].target : undefined;
       await change(action, target);
       if (action.visit !== visit || !same(action.snapshot, snapshot())) return;
