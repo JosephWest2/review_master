@@ -470,10 +470,14 @@ export function renderCode(
     const row = document.activeElement?.closest<HTMLElement>(
       ".navigationResults [data-index]",
     );
-    if (!row) return;
-    const { left, top, width, height } = row.getBoundingClientRect();
-    const shown = document.elementFromPoint(left + width / 2, top + height / 2);
-    if (row.contains(shown)) return row;
+    const list = row?.closest(".results");
+    if (!row || !list) return;
+    const { top, bottom } = row.getBoundingClientRect();
+    const box = list.getBoundingClientRect();
+    // A file's heading can cover the first rows.
+    const above = parseFloat(getComputedStyle(list).scrollPaddingTop) || 0;
+    const middle = (top + bottom) / 2;
+    if (box.top + above < middle && middle < box.bottom) return row;
   }
   function commandTarget(rows = false): CommandTarget {
     if (rows) {
