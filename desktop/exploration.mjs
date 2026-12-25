@@ -725,6 +725,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   const editor = button("Open in editor");
   assert.match(await editor.getAttribute("aria-description"), /reading a snapshot/);
   // Keyboard focus looks different from the outline of the side being read.
+  await page.locator(".code").hover();
   await reading.focus();
   await page.keyboard.press("Tab");
   const alike = await page.evaluate(() => {
