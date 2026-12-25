@@ -694,6 +694,12 @@ pub(super) fn compile(
             continue;
         };
         ensure!(
+            !path.starts_with("../"),
+            "The index has a file outside the repository, {}. Leave it out, such as by removing a \
+             reference to its project, or open a directory that holds both. Then build again.",
+            rvw_git::diagnostic(&path)
+        );
+        ensure!(
             !path.is_empty()
                 && path.len() <= 4096
                 && !path.contains(['\\', '\0'])
