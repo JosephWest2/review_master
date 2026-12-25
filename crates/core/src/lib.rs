@@ -1395,6 +1395,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicI64, Ordering};
 
     // The dot-file VFS can lock the database but has no shared-memory methods.
     fn moved_wal(interrupted: bool, version: i64) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -1818,5 +1819,167 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    /// A store in a file, and a clock that the test sets.
+    async fn stored() -> (tempfile::TempDir, Store, Arc<AtomicI64>) {
+        let dir = tempfile::tempdir().unwrap();
+        let time = Arc::new(AtomicI64::new(0));
+        let clock = time.clone();
+        let settings = Settings {
+            clock: Arc::new(move || clock.load(Ordering::SeqCst)),
+            ..Default::default()
+        };
+        let store = Store::open(dir.path().join("store"), vec![], settings)
+            .await
+            .unwrap();
+        (dir, store, time)
+    }
+
+    /// Two ends for a closure that stops on its way until the test goes on.
+    fn stop() -> (impl FnOnce(), oneshot::Receiver<()>, mpsc::Sender<()>) {
+        let (reached, there) = oneshot::channel();
+        let (go, wait) = mpsc::channel();
+        let stop = move || {
+            reached.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(30)).unwrap();
+        };
+        (stop, there, go)
+    }
+
+    fn new_scope(db: &Db) -> Result<usize> {
+        Ok(db.sql.execute("INSERT INTO scopes VALUES('new')", [])?)
+    }
+
+    fn scopes(db: &Reader) -> Result<i64> {
+        Ok(db
+            .sql
+            .query_row("SELECT count(*) FROM scopes", [], |r| r.get(0))?)
+    }
+
+    #[tokio::test]
+    async fn a_read_has_one_state_and_the_next_one_sees_the_write() {
+        let (_dir, store, _) = stored().await;
+        let (stop, there, go) = stop();
+        let reader = store.clone();
+        let read = tokio::spawn(async move {
+            let twice = move |db: &Reader| {
+                let before = scopes(db)?;
+                stop();
+                Ok((before, scopes(db)?))
+            };
+            reader.read(twice).await
+        });
+        there.await.unwrap();
+        // Answered while the read goes on.
+        store.run(new_scope).await.unwrap();
+        go.send(()).unwrap();
+        assert_eq!(read.await.unwrap().unwrap(), (0, 0));
+        assert_eq!(store.read(scopes).await.unwrap(), 1);
+        // A connection that only reads refuses the rest.
+        let write = |db: &Reader| Ok(db.sql.execute("DELETE FROM scopes", [])?);
+        assert!(store.read(write).await.is_err());
+        assert_eq!(store.read(scopes).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_is_recognized_and_renewed_beside_a_blocked_write() {
+        let (_dir, store, time) = stored().await;
+        let id = store.pair_browser([1; 32]).await.unwrap();
+        let (stop, there, go) = stop();
+        let writer = store.clone();
+        let write = tokio::spawn(async move {
+            writer
+                .run(move |_| {
+                    stop();
+                    Ok(())
+                })
+                .await
+        });
+        there.await.unwrap();
+        let day = 86_400_000;
+        time.store(day, Ordering::SeqCst);
+        for _ in 0..2 {
+            let found = store.authenticate_browser(id, [1; 32], true).await.unwrap();
+            assert!(found.is_some());
+        }
+        assert!(!write.is_finished());
+        go.send(()).unwrap();
+        write.await.unwrap().unwrap();
+        assert_eq!(store.browsers().await.unwrap()[0]["last_used"], day);
+    }
+
+    #[tokio::test]
+    async fn a_read_after_a_deadline_sees_its_effect() {
+        let (_dir, store, time) = stored().await;
+        store.pair_browser([1; 32]).await.unwrap();
+        let paired = |db: &Reader| Ok(db.sql.prepare("SELECT 1 FROM browsers")?.exists([])?);
+        assert!(store.read(paired).await.unwrap());
+        time.store(Time::MAX / 2, Ordering::SeqCst);
+        assert!(!store.read(paired).await.unwrap());
+    }
+
+    // Else the window waits for the next change to hear of this one.
+    #[tokio::test]
+    async fn an_answer_to_a_poll_never_claims_a_later_version() {
+        let (_dir, store, _) = stored().await;
+        let (stop, there, go) = stop();
+        let reader = store.clone();
+        let read = tokio::spawn(async move {
+            reader
+                .read(move |_| {
+                    stop();
+                    Ok(())
+                })
+                .await
+        });
+        there.await.unwrap();
+        let before = *store.changed.borrow();
+        let poller = store.clone();
+        let poll =
+            tokio::spawn(async move { poller.owner_events(None, None, Duration::ZERO).await });
+        // The poll runs until it waits for the read before it.
+        tokio::task::yield_now().await;
+        let change = |db: &Db| {
+            db.changed.set(true);
+            Ok(())
+        };
+        store.run(change).await.unwrap();
+        assert_ne!(*store.changed.borrow(), before);
+        go.send(()).unwrap();
+        assert_eq!(poll.await.unwrap().unwrap()["version"], before);
+        read.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn reading_does_not_keep_the_log_growing() {
+        let (dir, store, _) = stored().await;
+        let log = dir.path().join("store-wal");
+        for _ in 0..8 {
+            let write = |db: &Db| {
+                Ok(db
+                    .sql
+                    .execute("INSERT INTO scopes VALUES(hex(randomblob(2000000)))", [])?)
+            };
+            store.run(write).await.unwrap();
+            store.read(scopes).await.unwrap();
+        }
+        // Two of the eight, with what SQLite adds to a page.
+        assert!(std::fs::metadata(&log).unwrap().len() < 20_000_000);
+        store.shutdown().await;
+        assert!(!log.exists());
+    }
+
+    #[tokio::test]
+    async fn without_a_log_the_worker_answers_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = format!("file:{}/store?vfs=unix-dotfile", dir.path().display());
+        for path in [":memory:", &file] {
+            let store = Store::open(path, vec![], Settings::default())
+                .await
+                .unwrap();
+            assert!(store.looks.is_none());
+            assert_eq!(store.read(scopes).await.unwrap(), 0);
+        }
     }
 }
