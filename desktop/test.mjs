@@ -574,8 +574,9 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
 
   phase("update that refuses the window");
   await ends();
-  const pages = createPages((_request, response) => {
-    response.statusCode = 401;
+  const pages = createPages((request, response) => {
+    // The browser of the other checks would not ask again after a 401.
+    response.statusCode = /Electron/.test(request.headers["user-agent"]) ? 401 : 503;
     response.end('{"error":{"code":"unauthorized","message":"Authentication required"}}');
   });
   await listen(pages);
