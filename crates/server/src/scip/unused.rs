@@ -32,9 +32,9 @@ pub(crate) fn repositories(directory: &Path) -> BTreeSet<String> {
 /// and that nothing shows any more. `shown` holds the trees to keep.
 ///
 /// A file goes only when its name proves this: it was built in this repository
-/// with a commit of `visited` checked out, on another tree than that commit's. Whatever is in
-/// doubt stays, and so does every index attached by hand. The caller lets no
-/// import run meanwhile. A reader keeps what it has open.
+/// with a commit of `visited` checked out, on another tree than that commit's.
+/// Whatever is in doubt stays, and so does every index attached by hand. The
+/// caller lets no import run meanwhile. A reader keeps what it has open.
 pub(crate) fn remove_unused(
     directory: &Path,
     scope: &str,

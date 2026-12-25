@@ -1530,13 +1530,14 @@ async fn a_build_removes_indexes_of_working_trees_that_nothing_shows() -> anyhow
         api.code.reader(&fake.scope)?.snapshot("WORKTREE")
     };
     let explorations = fake.data.path().join("explorations");
-    // An open page last read this two days ago.
     let explore = async || -> anyhow::Result<String> {
         let shot = api.explore(json!({"path":root})).await?;
-        let id = shot["exploration_id"].as_str().unwrap().to_owned();
+        Ok(shot["exploration_id"].as_str().unwrap().to_owned())
+    };
+    // The last page to read it did so two days ago.
+    let leave = |id: &str| -> std::io::Result<()> {
         let time = std::time::SystemTime::now() - Duration::from_secs(48 * 3600);
-        fs::File::open(explorations.join(&id))?.set_modified(time)?;
-        Ok(id)
+        fs::File::open(explorations.join(id))?.set_modified(time)
     };
 
     let mut states = vec![];
@@ -1562,14 +1563,18 @@ async fn a_build_removes_indexes_of_working_trees_that_nothing_shows() -> anyhow
     edit("commented")?;
     states.push(("with a comment", build().await?, 2));
     let anchor = json!({"path":"a.py","side":"head","lines":[1,1]});
-    let comment = json!({"exploration_id":explore().await?,"anchor":anchor,"body":"Why?"});
+    let id = explore().await?;
+    let comment = json!({"exploration_id":id,"anchor":anchor,"body":"Why?"});
     api.exploration_comment(comment).await?;
+    leave(&id)?;
     edit("left")?;
     states.push(("on a page left long ago", build().await?, 0));
-    explore().await?;
+    leave(&explore().await?)?;
     edit("shown")?;
     states.push(("on a page in use", build().await?, 2));
-    api.exploration(&explore().await?).await?;
+    let id = explore().await?;
+    leave(&id)?;
+    api.exploration(&id).await?;
     edit("by hand")?;
     let (scope, index) = (fake.scope.clone(), root.join("index"));
     let only = (Some("python"), None);
