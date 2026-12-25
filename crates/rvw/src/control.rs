@@ -23,6 +23,16 @@ const REPLY: Duration = Duration::from_secs(10);
 /// Begins an answer that is the reason of a refusal.
 const REFUSED: &str = "error ";
 
+/// What the daemon writes for a command. A refusal has no final newline. A
+/// command from before there were refusals takes it for a reply that was cut
+/// off, and fails.
+fn answer(result: Result<String>) -> String {
+    match result {
+        Ok(text) => format!("{text}\n"),
+        Err(e) => format!("{REFUSED}{e:#}").replace('\n', " "),
+    }
+}
+
 pub struct Build {
     version: Version,
     hash: String,
@@ -223,12 +233,8 @@ async fn handle(
                         api.revoke(Some(command[7..].parse().ok()?)).await
                     }
                     _ => api.grant(command.strip_prefix("pair ")?),
-                }
-                .unwrap_or_else(|e| format!("{REFUSED}{e:#}").replace('\n', " "));
-                stream
-                    .write_all(format!("{result}\n").as_bytes())
-                    .await
-                    .ok()?;
+                };
+                stream.write_all(answer(result).as_bytes()).await.ok()?;
                 None
             }
         }
@@ -294,12 +300,11 @@ pub async fn endpoint(dir: &Path, command: &str) -> Result<String> {
         BufReader::new(stream.take(2 << 20))
             .read_line(&mut response)
             .await?;
-        ensure!(response.ends_with('\n'), "Incomplete control socket reply");
-        let response = response.trim_end();
-        match response.strip_prefix(REFUSED) {
-            Some(reason) => bail!("{reason}"),
-            None => Ok(response.to_owned()),
+        if let Some(reason) = response.strip_prefix(REFUSED) {
+            bail!("{reason}");
         }
+        ensure!(response.ends_with('\n'), "Incomplete control socket reply");
+        Ok(response.trim_end().to_owned())
     })
     .await
     .map_err(|_| unanswered())?
@@ -318,4 +323,24 @@ async fn a_daemon_that_does_not_answer_is_named() {
             "{error}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_refusal_fails_in_this_command_and_in_older_ones() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let listener = UnixListener::bind(dir.path().join("daemon.sock")).unwrap();
+    let reply = async |result| {
+        let daemon = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.write_all(b"0.1.0+hash.1\n").await.unwrap();
+            line(&mut stream).await.unwrap();
+            stream.write_all(answer(result).as_bytes()).await.unwrap();
+        };
+        tokio::join!(endpoint(dir.path(), "revoke all"), daemon).0
+    };
+    assert_eq!(reply(Ok("done".into())).await.unwrap(), "done");
+    let error = reply(Err(anyhow!("one\ntwo"))).await.unwrap_err();
+    assert_eq!(error.to_string(), "one two");
+    // Older commands accept any reply that ends with a newline.
+    assert!(!answer(Err(anyhow!("one\n"))).ends_with('\n'));
 }
