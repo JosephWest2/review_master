@@ -290,7 +290,7 @@ function traceDiagram() {
   };
 }
 
-export async function diagrams(page, root, { agent, path: plain }) {
+export async function diagrams(page, root, { agent, path: plain }, places = true) {
   const repo = join(root, "thread-test");
   const path = "diagrams.md";
   writeFileSync(join(repo, path), file);
@@ -458,7 +458,7 @@ export async function diagrams(page, root, { agent, path: plain }) {
     assert.equal(await doc.locator("canvas").count(), 0);
     assert.equal(requests.filter((r) => r.pathname === "/diagram.html").length, 1);
     assert.ok(!requests.some((r) => r.hostname === "example.invalid"));
-    await keepsPlace(page, review.items[2].url);
+    if (places) await keepsPlace(page, review.items[2].url);
   } finally {
     page.off("request", record);
     page.off("requestfinished", finished);
