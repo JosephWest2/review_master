@@ -3,7 +3,7 @@ use crate::operations::Action;
 use rvw_core::{Anchor, Kind, Target, Thread};
 use serde_json::{Map, json};
 use std::{
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -34,13 +34,71 @@ impl Exploration {
     }
 }
 
+/// How long an exploration counts as shown after a page last read it. An open
+/// page reads its own every few seconds. Going back to an older one offers the
+/// current working tree at once.
+const SHOWN: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Its time says when it was last read, to the hour.
+fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut file = std::fs::File::open(path)?;
+    if !recent(&file.metadata()?, Duration::from_secs(60 * 60)) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+    let mut bytes = vec![];
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn recent(file: &std::fs::Metadata, limit: Duration) -> bool {
+    // A time in the future counts as recent.
+    let age = file.modified().map(|t| t.elapsed().unwrap_or_default());
+    age.is_ok_and(|age| age < limit)
+}
+
+/// The saved trees on both sides of a review or an exploration.
+pub(super) fn trees(payload: &Value) -> impl Iterator<Item = String> {
+    ["head", "base"]
+        .map(|side| payload[side]["tree"].as_str().map(str::to_owned))
+        .into_iter()
+        .flatten()
+}
+
+/// Trees of this repository's explorations that were shown lately or that a
+/// comment was written on.
+pub(super) fn shown(
+    directory: &Path,
+    repo: &str,
+    commented: &HashSet<String>,
+) -> std::io::Result<HashSet<String>> {
+    let entries = match std::fs::read_dir(directory.join("explorations")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        entries => entries?,
+    };
+    let mut found = HashSet::new();
+    for entry in entries {
+        let entry = entry?;
+        let named = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| commented.contains(n));
+        if (named || recent(&entry.metadata()?, SHOWN))
+            && let Ok(shot) = serde_json::from_slice::<Exploration>(&std::fs::read(entry.path())?)
+            && shot.repo == repo
+        {
+            found.extend(trees(&shot.payload));
+        }
+    }
+    Ok(found)
+}
+
 impl Api {
     pub(crate) async fn exploration(&self, id: &str) -> Result<Exploration> {
         if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(invalid("Invalid exploration id"));
         }
         let path = self.directory.join("explorations").join(id);
-        let bytes = tokio::task::spawn_blocking(move || std::fs::read(path))
+        let bytes = tokio::task::spawn_blocking(move || read(&path))
             .await
             .map_err(|_| Error::Panic)?
             .map_err(|_| invalid("Reopen this directory with rvw"))?;

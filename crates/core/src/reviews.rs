@@ -928,6 +928,19 @@ impl Store {
         .await
     }
 
+    /// The payload of every revision of this scope's reviews, also of ended ones.
+    pub async fn payloads(&self, scope: String) -> Result<Vec<Value>> {
+        self.run(move |db| {
+            let mut stmt = db.sql.prepare(
+                "SELECT v.document->'payload' FROM revisions v JOIN reviews r ON r.id=v.review
+                 WHERE r.scope=?",
+            )?;
+            let rows = stmt.query_map([scope], |row| row.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
     /// Human view. None selects the latest revision.
     pub async fn view(&self, id: Id, number: Option<u32>) -> Result<View> {
         let (mut view, legacy) = self.run(move |db| {

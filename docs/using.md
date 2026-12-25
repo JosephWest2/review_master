@@ -268,6 +268,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   or cancelled attempt. A build attaches its index before it finishes and is listed once, as
   running, until then. Use `--repo` to check one working tree. Without it, list checks
   each repository with a saved index.
+- A build removes this working tree's indexes for earlier uncommitted states, except those that
+  a review, a comment or a page read in the last day shows. If you go back to a removed one, the
+  parser answers until you build again. Indexes of commits and those attached by hand stay until
+  you detach them.
   A hand edit inside an unexported installed package or the Go module cache that leaves names,
   versions and install markers unchanged can go unnoticed until the next build.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.

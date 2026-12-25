@@ -3305,6 +3305,8 @@ async fn reusing_a_go_tree_selects_its_settings_across_restart() -> Result<()> {
         Ok(saved)
     };
     let a = build(flags, "right.go").await?;
+    // A page keeps showing this tree.
+    api.explore(json!({"path":root})).await?;
     fs::write(root.join("main.go"), format!("{main}// tree B\n"))?;
     let b = build("", "left.go").await?;
     assert_ne!(a.tree(), b.tree());
@@ -3842,6 +3844,18 @@ fn limits() -> [Limit; 4] {
         value,
         ceiling,
     })
+}
+
+#[test]
+fn a_file_outside_the_repository_is_named_with_what_to_do() -> Result<()> {
+    let f = Fixture::new(&[("a.ts", "word")]);
+    let doc = doc("../shared/o.ts", vec![]);
+    let error = f.attach(&[doc]).unwrap_err().to_string();
+    assert!(
+        error.contains("../shared/o.ts") && error.contains("reference"),
+        "{error}"
+    );
+    Ok(())
 }
 
 #[test]

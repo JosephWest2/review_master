@@ -545,24 +545,3 @@ impl Database {
         matches!((serde_json::from_str::<Hashes>(&saved),ignored_files(Path::new(scope),snapshot,language)),(Ok(a),Ok(b)) if a==b)
     }
 }
-
-// Only discover repository names here. The current snapshot chooses the index.
-pub(crate) fn repositories(directory: &Path) -> std::collections::BTreeSet<String> {
-    fs::read_dir(directory.join("scip"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .flat_map(|p| match p.extension() {
-            Some(e) if e == "projects" => project_files(&p),
-            _ => vec![p],
-        })
-        .filter(|p| p.extension().is_some_and(|s| s == "sqlite"))
-        .filter_map(|path| {
-            let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-            conn.query_row("SELECT repo FROM publication", [], |r| r.get(0))
-                .or_else(|_| conn.query_row("SELECT repo FROM inputs", [], |r| r.get(0)))
-                .ok()
-        })
-        .collect()
-}

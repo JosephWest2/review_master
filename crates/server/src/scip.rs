@@ -4,8 +4,10 @@ mod display;
 mod import;
 mod inputs;
 mod packages;
-pub(crate) use inputs::{Built, Inputs, repositories};
+mod unused;
+pub(crate) use inputs::{Built, Inputs};
 pub(crate) use packages::navigation;
+pub(crate) use unused::{remove_unused, repositories};
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -29,20 +31,17 @@ const LIMIT: usize = 64;
 // Any change to the saved tree (including imports outside the file) breaks
 // the match. The same commit in a separate repository stays independent.
 pub(crate) fn path(root: &Path, scope: &str, snapshot: &Snapshot) -> PathBuf {
-    let mut key = blake3::Hasher::new();
-    key.update(scope.as_bytes())
-        .update(&[0])
-        .update(
-            snapshot
-                .commit()
-                .or(snapshot.checkout())
-                .unwrap_or("")
-                .as_bytes(),
-        )
-        .update(&[0])
-        .update(snapshot.tree().as_bytes());
+    let commit = snapshot.commit().or(snapshot.checkout()).unwrap_or("");
     root.join("scip")
-        .join(format!("v1-{}.sqlite", key.finalize().to_hex()))
+        .join(format!("{}.sqlite", name(scope, commit, snapshot.tree())))
+}
+
+fn name(scope: &str, commit: &str, tree: &str) -> String {
+    let mut key = blake3::Hasher::new();
+    for part in [scope, "\0", commit, "\0", tree] {
+        key.update(part.as_bytes());
+    }
+    format!("v1-{}", key.finalize().to_hex())
 }
 
 fn producer(tool: &str) -> &'static str {

@@ -219,6 +219,12 @@ put its cost on the reader.
 A prebuilt or older attachment without this evidence can still be read, but a build request
 builds afresh.
 
+An agent that edits and builds would leave one index for each state of the working tree, so a build
+[removes those nobody can expect](../using.md#pointing-and-navigating). A file goes only on proof
+that it is no commit's: its name matches a commit in the checkout's reflog with another tree than
+that commit's. In doubt it stays. An open window saves a snapshot for each change it notices, so
+a saved snapshot counts for a day after a page last read it, or always once it has a comment.
+
 A definition whose name is not the text at its place is how an index of other source shows, so
 the import leaves that file to the parser. In an index built here the sources were compared, and
 only that name goes to the parser. For an index attached by hand, the evidence has to be in the
@@ -244,7 +250,9 @@ nobody bounding it.
 
 **Alternatives.** Reading workspace members from each manifest format: four parsers, and still
 only a guess at what the indexer does. One index merged from all projects: a change in one would
-rebuild the others, and one failure would cost them all.
+rebuild the others, and one failure would cost them all. For old indexes: keeping the newest few would
+remove those of commits and open reviews; keeping every saved snapshot would remove nothing while
+a window is open; a size limit or an age needs a setting and removes indexes still in use.
 
 **What would change it.** An indexer the toolchain ships that release binaries cannot match, or
 measurements showing reviews need indexes of commits other than the one checked out.

@@ -472,6 +472,15 @@ impl Reader {
             op.commit(&id)
         }
     }
+    /// The commits this checkout was at, with their trees, as far as its reflog goes.
+    pub fn visited(&self) -> Result<BTreeSet<(String, String)>> {
+        let args = "rev-list --walk-reflogs --no-commit-header --format=%H%n%T HEAD";
+        let args: Vec<_> = args.split(' ').collect();
+        let text = String::from_utf8(self.operation().git(&args, &[], MAX_OUTPUT)?)?;
+        let ids: Vec<_> = text.lines().map(str::to_owned).collect();
+        let pairs = ids.chunks_exact(2);
+        Ok(pairs.map(|p| (p[0].clone(), p[1].clone())).collect())
+    }
     /// Batched immutable content for snapshot consumers. Only regular files in
     /// this manifest qualify, under the same object checks and limits as rows.
     pub fn contents(&self, snapshot: &Snapshot, paths: &[&str]) -> Result<Vec<Option<Arc<[u8]>>>> {
