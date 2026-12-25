@@ -2595,7 +2595,7 @@ export function App() {
                         !documentMode()
                       }
                     >
-                      <div class="segment">
+                      <div class="segment" aria-busy={awaits("layout")}>
                         <button
                           type="button"
                           aria-pressed={!ahead().newOnly && !ahead().split}
@@ -2619,7 +2619,7 @@ export function App() {
                           New only
                         </button>
                       </div>
-                      <div class="segment">
+                      <div class="segment" aria-busy={awaits("layout")}>
                         <button
                           type="button"
                           aria-pressed={!ahead().changes}

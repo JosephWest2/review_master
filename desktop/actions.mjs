@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { saved } from "./installation.mjs";
-import { routesApply } from "./responses.mjs";
+import { comparison, layout, routesApply } from "./responses.mjs";
 
 function toolCall(name, args) {
   return {
@@ -1168,7 +1168,7 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   const { during, asks, quiet, end } = await heldLoads(page);
   const stays = async (name, revision) => {
     await page.locator("footer").getByText(`Revision ${revision}`).waitFor();
-    await compare.filter({ hasText: name }).waitFor();
+    await comparison(page).filter({ hasText: name }).waitFor();
     await quiet();
     assert.equal((await compare.textContent()).trim(), name);
   };
@@ -1199,7 +1199,7 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
     asks(previous),
   );
   await stays("Revision 1", 2);
-  await page.locator('.segment [aria-pressed="true"]').getByText("New only").waitFor();
+  await layout(page, "New only").waitFor();
   await end();
   const threads = agent("wait", { reviews: [review_id] })
     .events.filter((e) => e.type === "thread.created")
@@ -1444,7 +1444,7 @@ async function openingKey(browser, root, env, agent) {
         await page.locator(".agentPlace").first().waitFor();
       };
       await loads.during("d", locations.length > 1 ? list : loads.asks(code.resolve));
-      await page.locator('.selector[aria-label="Compare with"]').getByText("None").waitFor();
+      await comparison(page).getByText("None").waitFor();
     } finally {
       code.resolve();
       await page.close();
@@ -2242,18 +2242,15 @@ export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
     "z",
     () => on("Changes only"),
   );
-  await loads.quiet();
-  await page.locator(".code .row").first().waitFor();
-  await on("New only");
-  await on("Changes only");
+  await layout(page, "New only").waitFor();
+  await layout(page, "Changes only").waitFor();
   // The comparison on screen can be chosen again while it is about to go.
   await loads.during("d", async () => {
     await against.click();
     await page.locator(".picker .choices button").filter({ hasText: "HEAD~1" }).click();
     await compared(true);
   });
-  await loads.quiet();
-  await compared(true);
+  await comparison(page).getByText("HEAD~1").waitFor();
   await loads.end();
   // Only the rows of an old line say which new one it leads to.
   await page.goto(url);
@@ -2362,7 +2359,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await pressed("Changes only");
   // Another comparison of the file leaves it hidden, and a step to it shows it.
   await page.keyboard.press("d");
-  await page.locator('.selector[aria-label="Compare with"]').getByText("None").waitFor();
+  await comparison(page).getByText("None").waitFor();
   await page.keyboard.press("d");
   await at(page, "Range 3 of 3 · base line 700 · hidden");
   await page.keyboard.press("Shift+K");
@@ -2631,7 +2628,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     for (const again of [true, false]) {
       await page.locator("footer").getByText("head line 300").waitFor();
       assert.equal(page.url(), last);
-      await page.locator('[aria-pressed="true"]').getByText("Split", { exact: true }).waitFor();
+      await layout(page, "Split").waitFor();
       if (!again) break;
       // The entry has it too.
       await page.goBack();
@@ -2664,8 +2661,10 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
       await page.locator(".code .row").first().waitFor();
       await marked("100–101");
     }
-    const against = page.locator('.selector[aria-label="Compare with"]');
-    const compared = (on) => against.filter({ [on ? "hasNotText" : "hasText"]: "None" }).waitFor();
+    const compared = (on) =>
+      comparison(page)
+        .filter({ [on ? "hasNotText" : "hasText"]: "None" })
+        .waitFor();
     let sent = 0;
     const again = page.waitForRequest(
       (request) => request.url().endsWith("/owner/get_review") && ++sent === 2,
@@ -2674,7 +2673,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await during("d", "u", "d", "u");
     await again;
     await compared(true);
-    await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
+    await layout(page, "New only").waitFor();
     // Going elsewhere meanwhile keeps the comparison off, and drops a step. An item with
     // old lines needs the comparison.
     await during(
@@ -2684,8 +2683,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     );
     await compared(false);
     await page.locator('[data-item="last"].current').waitFor();
-    const only = (value) =>
-      page.locator(`[aria-pressed="${value}"]`).getByText("Changes only").waitFor();
+    const only = (value) => layout(page, value ? "Changes only" : "Whole file").waitFor();
     await during(() => page.locator('[data-item="many"] .itemLink').click(), "z");
     await compared(true);
     await only(true);
@@ -3106,7 +3104,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   );
   await loads.during("d", "d");
   await twice;
-  await against.getByText("HEAD").waitFor();
+  await comparison(page).getByText("HEAD").waitFor();
   // A list can name the comparison that `d` is about to take away.
   await saved(() => Number(agent("context", { repo }).compare === "HEAD"), 1);
   const places = [1, 2].map((n) => ({ path, lines: [n, n], quote: `stable ${n}` }));

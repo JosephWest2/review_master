@@ -15,6 +15,15 @@ export async function liveBody(response) {
   }
 }
 
+// The toolbar shows a comparison or a layout as soon as it is chosen. These find
+// the button only once that is also what the code shows.
+export const comparison = (page) =>
+  page.locator('.selector[aria-label="Compare with"][aria-busy="false"]');
+export const layout = (page, name) =>
+  page
+    .locator('.segment[aria-busy="false"] [aria-pressed="true"]')
+    .getByText(name, { exact: true });
+
 // Right after a page's first route is set, Chrome can still send a request past
 // it. Once one is caught, all later ones are.
 export async function routesApply(page) {
