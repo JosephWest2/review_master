@@ -1,9 +1,11 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require("electron");
 const { execFileSync } = require("node:child_process");
-const { mkdirSync, readFileSync } = require("node:fs");
+const { existsSync, mkdirSync, readFileSync } = require("node:fs");
 const { connect } = require("node:net");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
+const { PassThrough } = require("node:stream");
+const { setTimeout: sleep } = require("node:timers/promises");
 
 const mac = process.platform === "darwin";
 app.setName("Review Master");
@@ -49,6 +51,8 @@ async function pageAnswers() {
   }
 }
 
+const stopped = () => new Reason(`rvw serve stopped. See ${log} and try again.`);
+
 // The data directory, once the daemon runs.
 function start() {
   const rvw = join(process.resourcesPath, "rvw");
@@ -69,7 +73,43 @@ function webURL(raw) {
   return url;
 }
 
-function restrict(contents, origin) {
+// The private control socket is only for this user and data directory. What it
+// says is the address of the daemon, or nothing where none answers.
+async function greet(data) {
+  const socket = connect(join(data, "daemon.sock"));
+  // An error of the socket ends the lines, and does not go on to who reads them.
+  const input = createInterface({ input: socket.pipe(new PassThrough()) });
+  socket.on("error", () => {});
+  socket.once("close", () => input.close());
+  const lines = input[Symbol.asyncIterator]();
+  socket.write("desktop\n");
+  await lines.next(); // the private socket's version greeting
+  const { value, done } = await lines.next();
+  if (done) return null;
+  const { origin, ticket } = JSON.parse(value);
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error();
+  return { socket, lines, origin, ticket };
+}
+
+// The daemon that takes the place of one that ended. `rvw` leaves a mark when it
+// starts another build. Without it the daemon was stopped, and there is none.
+async function successor(data) {
+  const mark = join(data, "replacing");
+  let coming = false;
+  for (const end = Date.now() + 15_000; Date.now() < end; await sleep(20)) {
+    // The mark goes once the new socket is there, so look at it first.
+    const marked = existsSync(mark);
+    coming ||= marked;
+    const daemon = await greet(data);
+    if (daemon || !coming) return daemon;
+    if (!marked) break;
+  }
+  throw stopped();
+}
+
+// Without a daemon nothing leaves the page: anyone could take its port meanwhile
+// and be sent the session.
+function restrict(contents, origin, connected) {
   const session = contents.session;
   // Async selection copy can span several pages. Permit plain clipboard
   // writes from the local viewer only. Reads keep the default denial.
@@ -84,7 +124,7 @@ function restrict(contents, origin) {
   session.setPermissionCheckHandler(() => false);
   session.on("will-download", (event) => event.preventDefault());
   session.webRequest.onBeforeRequest(({ url }, answer) => {
-    answer({ cancel: webURL(url)?.origin !== origin });
+    answer({ cancel: !connected() || webURL(url)?.origin !== origin });
   });
   session.webRequest.onBeforeSendHeaders(({ requestHeaders, resourceType }, answer) => {
     if (resourceType === "mainFrame") requestHeaders["X-Rvw-Window"] = "1";
@@ -111,12 +151,9 @@ function restrict(contents, origin) {
   });
 }
 
-async function pair(contents, origin, ticket) {
-  // Start on a script-free, same-origin document. Neither the URL nor the
-  // renderer command line carries the ticket. Nothing is exposed to the page.
-  const url = `${origin}/health`;
-  await contents.loadURL(url);
-  if (contents.getURL() !== url) throw Error();
+// Neither the URL nor the renderer command line carries the ticket. Nothing is
+// exposed to the page.
+async function pair(contents, ticket) {
   await new Promise((resolve, reject) => {
     // The limit on the whole start ends a wait for an answer that never comes.
     ipcMain.once("paired", (event, ok, reason) => {
@@ -319,6 +356,7 @@ async function run() {
   // Queue launches even while the first window is still pairing.
   const initialized = Promise.withResolvers();
   let queue = initialized.promise;
+  let connected = initialized.promise;
   function show({ link, path, first = false } = {}) {
     queue = queue.then(async ({ window, origin }) => {
       const url = webURL(link);
@@ -330,6 +368,7 @@ async function run() {
       }
       if (first) path ??= "/";
       if (path) {
+        await connected;
         const page = webURL(origin + path);
         if (!path.startsWith("/") || page?.origin !== origin) throw Error();
         await open(window.webContents, page);
@@ -344,37 +383,37 @@ async function run() {
     });
     return queue;
   }
-  const first = show({ link, first: true });
+  const opened = show({ link, first: true });
   app.on("second-instance", (_event, _argv, _cwd, data) => show({ link: data.link }).catch(fail));
   app.on("activate", () => show().catch(fail));
   app.on("window-all-closed", () => app.quit());
 
-  const socket = connect(join(data, "daemon.sock"));
   let started = false;
-  const ended = () => {
-    if (!started) return fail(new Reason(`rvw serve stopped. See ${log} and try again.`));
-    leaving = true;
-    app.quit();
-  };
-  socket.on("error", ended);
-  socket.once("close", ended);
-  const limit = setTimeout(async () => {
-    const answers = await pageAnswers();
-    if (started) return;
-    if (!answers) return fail(pageDied());
-    fail(
-      new Reason(
-        `rvw serve is running but did not answer in time. See ${log} and try again. If that does not help, end that process.`,
-      ),
-    );
-  }, 30_000);
-  const lines = createInterface({ input: socket })[Symbol.asyncIterator]();
-  socket.write("desktop\n");
-  await lines.next(); // the private socket's version greeting
-  const { value, done } = await lines.next();
-  if (done) return ended();
-  const { origin, ticket } = JSON.parse(value);
-  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error();
+  let daemon = null;
+  function follow(next) {
+    daemon = next;
+    next.socket.once("close", () => {
+      if (daemon !== next) return;
+      daemon = null;
+      if (!started) fail(stopped());
+    });
+  }
+  const limited = () =>
+    setTimeout(async () => {
+      const answers = await pageAnswers();
+      if (started) return;
+      if (!answers) return fail(pageDied());
+      fail(
+        new Reason(
+          `rvw serve is running but did not answer in time. See ${log} and try again. If that does not help, end that process.`,
+        ),
+      );
+    }, 30_000);
+  let limit = limited();
+  const first = await greet(data);
+  if (!first) throw stopped();
+  follow(first);
+  const { origin } = first;
 
   await app.whenReady();
   Menu.setApplicationMenu(null);
@@ -400,7 +439,7 @@ async function run() {
       }),
     },
   });
-  restrict(window.webContents, origin);
+  restrict(window.webContents, origin, () => !!daemon);
   zoomShortcuts(window.webContents);
   // Fill the window with the page's own colour while it is being resized.
   window.webContents.on("did-change-theme-color", (_event, color) => {
@@ -413,18 +452,41 @@ async function run() {
   };
   page = window.webContents;
   page.on("render-process-gone", died);
-  await pair(window.webContents, origin, ticket);
+  // Start on a script-free, same-origin document.
+  await page.loadURL(`${origin}/health`);
+  if (page.getURL() !== `${origin}/health`) throw Error();
+  await pair(page, first.ticket);
   initialized.resolve({ window, origin });
-  await first;
+  await opened;
   started = true;
   clearTimeout(limit);
   page.off("render-process-gone", died);
   page = null;
   if (!mac) offerClose(window);
-  for await (const path of lines) {
-    await show({ path });
-    socket.write("+");
+  for (let next = first; next; ) {
+    for await (const path of next.lines) {
+      await show({ path });
+      next.socket.write("+");
+    }
+    daemon = null;
+    started = false;
+    limit = limited();
+    const again = Promise.withResolvers();
+    connected = again.promise;
+    next = await successor(data);
+    if (!next) break;
+    if (next.origin !== origin)
+      throw new Reason("Review Master was updated and has another address now. Open it again.");
+    // The page is still there. It goes on by itself once it is let through and
+    // the new daemon takes its session.
+    follow(next);
+    await pair(window.webContents, next.ticket);
+    again.resolve();
+    started = true;
+    clearTimeout(limit);
   }
+  leaving = true;
+  app.quit();
 }
 
 // A load that fails can be the first sign of a dead page.

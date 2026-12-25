@@ -1,47 +1,46 @@
 const { ipcRenderer, webFrame } = require("electron");
 
-// Runs only in the isolated world. No bridge is exported to the client.
-if (location.pathname === "/health") {
-  ipcRenderer.once("pair", async (_event, ticket) => {
-    let session;
-    // Pass on what the daemon says is wrong, such as a locked database, but
-    // never a text with a key in it.
-    const refused = async (response) => {
-      const message =
-        response.status === 401
-          ? "rvw serve did not accept this window. Try again."
-          : (await response.json()).error.message;
-      const secret = [ticket, session].some((key) => key && message.includes(key));
-      ipcRenderer.send("paired", false, secret ? "" : message);
-    };
-    try {
-      const post = (path, body, headers) =>
-        fetch(path, {
-          method: "POST",
-          credentials: "omit",
-          mode: "same-origin",
-          redirect: "error",
-          body,
-          headers,
-        });
-      session = localStorage.getItem("rvw.browser");
-      if (session) {
-        const check = await post("/owner/get_setting", '{"setting":"review.default_mode"}', {
-          "X-Rvw-Browser": session,
-          "Content-Type": "application/json",
-        });
-        if (check.ok) return ipcRenderer.send("paired", true);
-        if (check.status !== 401) return await refused(check);
-      }
-      const response = await post("/pair", ticket);
-      if (!response.ok) return await refused(response);
-      localStorage.setItem("rvw.browser", (await response.json()).session);
-      ipcRenderer.send("paired", true);
-    } catch {
-      ipcRenderer.send("paired", false);
+// Runs only in the isolated world. No bridge is exported to the client. The window
+// asks again when another daemon has taken the place of the first.
+ipcRenderer.on("pair", async (_event, ticket) => {
+  let session;
+  // Pass on what the daemon says is wrong, such as a locked database, but
+  // never a text with a key in it.
+  const refused = async (response) => {
+    const message =
+      response.status === 401
+        ? "rvw serve did not accept this window. Try again."
+        : (await response.json()).error.message;
+    const secret = [ticket, session].some((key) => key && message.includes(key));
+    ipcRenderer.send("paired", false, secret ? "" : message);
+  };
+  try {
+    const post = (path, body, headers) =>
+      fetch(path, {
+        method: "POST",
+        credentials: "omit",
+        mode: "same-origin",
+        redirect: "error",
+        body,
+        headers,
+      });
+    session = localStorage.getItem("rvw.browser");
+    if (session) {
+      const check = await post("/owner/get_setting", '{"setting":"review.default_mode"}', {
+        "X-Rvw-Browser": session,
+        "Content-Type": "application/json",
+      });
+      if (check.ok) return ipcRenderer.send("paired", true);
+      if (check.status !== 401) return await refused(check);
     }
-  });
-}
+    const response = await post("/pair", ticket);
+    if (!response.ok) return await refused(response);
+    localStorage.setItem("rvw.browser", (await response.json()).session);
+    ipcRenderer.send("paired", true);
+  } catch {
+    ipcRenderer.send("paired", false);
+  }
+});
 
 // The page asks for zoom from its own shortcuts and commands.
 for (const way of ["in", "out", "reset"]) {
