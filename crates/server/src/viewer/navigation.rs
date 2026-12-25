@@ -1111,10 +1111,18 @@ mod tests {
         at.step();
         assert_eq!(left_out(&at), "parse time limit");
         assert!(!at.job.head.index.read().unwrap().stopped);
+        // Last, another file fits before this one does.
         at.cache.set_limits(None, usize::MAX);
-        at.pass(60);
+        let files = at.job.head.again.lock().unwrap().clone();
+        let (_, blob) = files.iter().find(|(path, _)| path == USE.0).unwrap();
+        at.cache.put_off(blob, at.now);
+        while at.events() == 0 {
+            at.step();
+        }
+        assert_eq!(left_out(&at), "parse time limit");
+        at.pass(120);
         assert_eq!(left_out(&at), Value::Null);
-        assert_eq!(at.events(), 1);
+        assert_eq!(at.events(), 2);
     }
 
     #[test]
