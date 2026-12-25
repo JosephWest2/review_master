@@ -1,6 +1,7 @@
 import { createSignal } from "solid-js";
+import { unpaired } from "../public/session.js";
 import type { ShowAction, ViewerSession } from "./agents";
-import { OwnerError, request, unpaired } from "./api";
+import { OwnerError, request } from "./api";
 
 export interface Notice {
   id: number;

@@ -1,5 +1,10 @@
 const storageKey = "rvw.browser";
 
+// What to do when the daemon does not know this page.
+export const unpaired = navigator.userAgent.includes("Electron")
+  ? "rvw serve did not accept this window. Close it and open it again."
+  : "Run rvw open --browser to pair this browser.";
+
 export async function pair() {
   const [ticket, target] = location.hash.slice(1).split("/");
   const [, review, search] = /^(.*?)(\?stylesheet=off)?$/.exec(target);
@@ -23,7 +28,7 @@ export async function pair() {
 
 export async function owner(action, input, signal) {
   const session = localStorage.getItem(storageKey);
-  if (!session) throw Error("Run rvw open --browser to pair this browser.");
+  if (!session) throw Error(unpaired);
   const inbox = action === "inbox";
   const path = inbox
     ? `inbox/${encodeURIComponent(input.after)}`
