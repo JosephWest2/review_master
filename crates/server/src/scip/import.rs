@@ -286,7 +286,6 @@ struct Import {
     strings: Strings,
     typescript: bool,
     clang: bool,
-    python: bool,
     /// The columns of documents that do not state how they count.
     encoding: i32,
     globals: HashMap<String, usize>,
@@ -486,11 +485,6 @@ impl Import {
                 }
                 continue;
             }
-            // scip-python takes an attribute of a class with __slots__, or its
-            // __doc__, for the class itself. The space before the word says
-            // so until the name and the definition of the class are known.
-            let attribute =
-                self.python && site.symbol.ends_with('#') && source.lines[line][..i].ends_with('.');
             let property = self.typescript && site.symbol.ends_with(':');
             let derive = site.symbol.starts_with("rust-analyzer ") && site.symbol.ends_with(':');
             let sym = self.intern(site.symbol)?;
@@ -605,9 +599,7 @@ impl Import {
                 evidence.used = true;
             }
             // Empty: a macro's name, decided on once all definitions are in.
-            let marked = attribute.then(|| format!(" {name}"));
-            let word = marked.as_deref().unwrap_or(name);
-            let check = (!supplied).then_some(if expanded { "" } else { word });
+            let check = (!supplied).then_some(if expanded { "" } else { name });
             let note = (!site.documentation.is_empty()).then(|| docs(&site.documentation));
             put.execute(params![
                 id,
@@ -736,7 +728,6 @@ pub(super) fn compile(
     let mut import = Import {
         typescript: index.tool == "scip-typescript",
         clang: index.tool == "scip-clang",
-        python: index.tool == "scip-python",
         // Clang counts bytes. scip-python is JavaScript and counts as that does.
         encoding: match index.tool.as_str() {
             "scip-clang" => 1,
@@ -871,8 +862,7 @@ pub(super) fn compile(
             transaction.prepare("INSERT INTO symbols VALUES(?1,?2,?3,?4,?5,?6,?7,?8)")?;
         for (id, mut sym) in import.symbols.into_iter().enumerate() {
             if sym.differs && !sym.name().is_empty() {
-                let declared = !sym.declaration.is_empty();
-                differing.push((id, sym.name().to_owned(), declared));
+                differing.push((id, sym.name().to_owned()));
             }
             if sym.expanded {
                 expanded.push(id);
@@ -901,24 +891,19 @@ pub(super) fn compile(
         }
     }
     {
-        // Every place left out here is one that a list of uses lacks, apart
-        // from attributes. Where scip-python names a class after an alias, no
-        // definition has that name, and "shapes.Rect" can be a use.
+        // Every place left out here is one that a list of uses lacks. Some are
+        // none: scip-python takes an attribute of a class with __slots__ for
+        // the class. Nothing in the export tells those from an alias.
         let mut mark =
             transaction.prepare("INSERT OR IGNORE INTO sites VALUES(?1,0,1,1,?2,0,NULL,NULL)")?;
         // A rename or re-export may have a different spelling. Without embedded
         // source text we cannot verify such a use, so leave it to the parser.
-        let mut leave = transaction.prepare(
-            "DELETE FROM sites WHERE sym=?1 AND word NOT IN ('',?2,' '||?2)
-            RETURNING file, word LIKE ' %'",
-        )?;
-        for (sym, name, declared) in &differing {
-            let places =
-                leave.query_map(params![sym, name], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            for (file, attribute) in places.collect::<rusqlite::Result<HashSet<(usize, bool)>>>()? {
-                if !(attribute && *declared) {
-                    mark.execute([file, *sym])?;
-                }
+        let mut leave = transaction
+            .prepare("DELETE FROM sites WHERE sym=?1 AND word<>'' AND word<>?2 RETURNING file")?;
+        for (sym, name) in &differing {
+            let files = leave.query_map(params![sym, name], |row| row.get(0))?;
+            for file in files.collect::<rusqlite::Result<HashSet<usize>>>()? {
+                mark.execute([file, *sym])?;
             }
         }
         // A definition from a macro is a choice beside one that has the name, so

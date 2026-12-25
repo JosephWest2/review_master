@@ -302,76 +302,30 @@ new old
 }
 
 #[test]
-fn an_attribute_that_scip_python_takes_for_its_class_sets_no_mark() -> Result<()> {
-    // A line has a name, and another word that the export has for it.
-    let uses = "\
-Slots v.n
-Bare Other
-func m.other
-api.Square shapes.Rect
-api.Gone m.Else
-Named api.Named
-";
-    // The definitions come in a later document. In real exports a class can
-    // be named after the alias that was read first, as Square is here.
-    let definitions = "\
-class Slots: pass
-class Bare: pass
-def func(): pass
-class Rect: pass
-
-class Named: pass
-";
-    let f = Fixture::new(&[("a.py", uses), ("z.py", definitions)]);
-    let keys = ["Slots#", "Bare#", "func().", "Square#", "Gone#", "Alias#"]
-        .map(|name| format!("scip-python python p 1 z/{name}"));
-    let at = |line: usize, start: usize, name: &str| [line, start, start + name.len()];
-    let site = |key: &str, def, at: [usize; 3]| record(key, def, &at.map(|n| n as i32));
-    let (mut used, mut defined) = (vec![], vec![]);
-    for (i, key) in keys.iter().enumerate() {
-        let mut end = 0;
-        let line = uses.lines().nth(i).unwrap();
-        for word in line.split(' ') {
-            let name = word.rsplit('.').next().unwrap();
-            end += word.len() + 1;
-            used.push(site(key, false, at(i, end - 1 - name.len(), name)));
-        }
-        let mut words = definitions.lines().nth(i).unwrap().split([' ', '(', ':']);
-        if let (Some(kind), Some(name)) = (words.next(), words.next()) {
-            defined.push(site(key, true, at(i, kind.len() + 1, name)));
-        }
-    }
-    let mut docs = [doc("a.py", used), doc("z.py", defined)];
-    docs[1].symbols.push(wire::Symbol {
-        symbol: keys[5].clone(),
-        display_name: "Named".into(),
-        ..Default::default()
-    });
-    let marks = |tool| -> Result<Vec<_>> {
-        f.change(&f.write_index(&docs, Some(tool), &[])?)?;
-        let db = f.open();
-        let file = db.file("a.py", None)?;
-        let pages = uses.lines().enumerate().map(|(i, line)| {
-            let column = line.split(' ').next().unwrap().len() as u32;
-            let (_, _, count, marked) = file.page(i as u32 + 1, column, true, 0).unwrap();
-            (count, marked)
-        });
-        let pages = pages.collect();
-        fs::remove_file(&db.path)?;
-        Ok(pages)
-    };
-    let mut expected = [
-        (2, false),
-        (2, true),
-        (2, true),
-        (1, true),
-        (1, true),
-        (3, false),
+fn a_python_list_that_lacks_a_use_through_an_alias_says_so() -> Result<()> {
+    // As scip-python 0.6.8 exports it: with "from a import Rect as Box" in
+    // lib.py, lib.Box is on the class that has its definition. When lib is an
+    // installed package, nothing else in the export has the word Box.
+    let f = Fixture::new(&[
+        ("a.py", "class Rect: pass\n"),
+        ("m.py", "import a, lib\na.Rect(1)\nlib.Box(2)\n"),
+    ]);
+    let rect = "scip-python python p 1 a/Rect#";
+    let docs = [
+        doc("a.py", vec![record(rect, true, &[0, 6, 10])]),
+        doc(
+            "m.py",
+            vec![
+                record(rect, false, &[1, 2, 6]),
+                record(rect, false, &[2, 4, 7]),
+            ],
+        ),
     ];
-    assert_eq!(marks("scip-python")?, expected);
-    // From another indexer it is a use under another name.
-    expected[0].1 = true;
-    assert_eq!(marks("other")?, expected);
+    f.change(&f.write_index(&docs, Some("scip-python"), &[])?)?;
+    let db = f.open();
+    let file = db.file("m.py", None)?;
+    let (_, _, count, marked) = file.page(2, 3, true, 0).unwrap();
+    assert_eq!((count, marked), (2, true));
     Ok(())
 }
 
