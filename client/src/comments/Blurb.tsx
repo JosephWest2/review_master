@@ -25,6 +25,8 @@ export function Blurb(props: {
   anchor: Anchor;
   rect?: DOMRect;
   thread?: Thread;
+  // The code of this draft is not in the snapshot on screen.
+  lost?: boolean;
   draft: string;
   hold: boolean;
   canPush: boolean;
@@ -130,6 +132,16 @@ export function Blurb(props: {
           <Icon name="close" />
         </button>
       </div>
+      <Show when={props.lost}>
+        <div class="threadState">
+          <span>Outdated</span>
+          <Show when={props.anchor}>
+            <button type="button" onClick={props.original}>
+              Open original
+            </button>
+          </Show>
+        </div>
+      </Show>
       <Show when={props.thread}>
         {(t) => (
           <>
