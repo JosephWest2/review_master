@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -218,6 +219,36 @@ async function windowButtons(app, page, window) {
     })
     .catch(() => {});
   await closed;
+}
+
+// A person who starts the app from an icon sees only the box. The stand-in for it
+// prints what it would show, because nobody is here to close it.
+async function refusedStart(t, root, env, executablePath, install) {
+  const rvw = join(root, "refused");
+  const data = join(root, "refused-data");
+  mkdirSync(data);
+  install(rvw);
+  const says = async (reason) => {
+    const { code, stdout, stderr } = await promisify(execFile)(executablePath, flags, {
+      env,
+      timeout: 10000,
+    }).then(
+      () => assert.fail("the app opened"),
+      (error) => error,
+    );
+    assert.equal(code, 1);
+    assert.deepEqual(JSON.parse(stdout), ["Could not open Review Master", reason]);
+    assert.ok(stderr.includes(`Could not open Review Master. ${reason}`), stderr);
+  };
+  await says(`Cannot run ${rvw}. Install Review Master again.`);
+  const script = (text) => writeFileSync(rvw, `#!/bin/sh\n${text}\n`, { mode: 0o700 });
+  script("echo 'rvw: The database is locked' >&2; exit 2");
+  await says("The database is locked");
+  // The daemon can also end after the command has found it.
+  script(`echo '${JSON.stringify(data)}'`);
+  const daemon = createServer((socket) => socket.destroy()).listen(join(data, "daemon.sock"));
+  t.after(() => daemon.close());
+  await says(`rvw serve stopped. See ${join(data, "daemon.log")} and try again.`);
 }
 
 async function installed(t, phase) {
@@ -1507,6 +1538,14 @@ async function installed(t, phase) {
   await app.close();
   app = null;
   env.RVW_PORT = "0";
+  phase("desktop refused start");
+  await refusedStart(t, root, env, executablePath, (rvw) =>
+    installMain(
+      `require("electron").dialog.showErrorBox = (...box) => console.log(JSON.stringify(box));
+       ${original.replace('join(process.resourcesPath, "rvw")', JSON.stringify(rvw))}`,
+    ),
+  );
+  installMain(original);
   phase("browser controls and motion");
   await controlsAndMotion(tab, root, env, rvw);
   phase("client");
