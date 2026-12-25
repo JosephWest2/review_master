@@ -1086,7 +1086,13 @@ async function schemeColors(page, config) {
     assert.ok(visits > 50);
     const size = settings.getByLabel("Code size", { exact: true });
     await size.click();
-    await size.press("End");
+    // Typing brings a field out from under the sample. End is not pressed
+    // before it: on a Mac that scrolls the list, for as long as it takes.
+    await size.evaluate((el) => {
+      const list = el.closest(".settings");
+      list.scrollTop += el.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    });
+    assert.ok(await covered(), `The sample at ${scale}%, ${width} px`);
     await size.press("0");
     assert.equal(await covered(), "", `Typing at ${scale}%, ${width} px`);
     await size.press("Backspace");
