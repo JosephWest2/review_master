@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer as createPages } from "node:http";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -332,25 +341,45 @@ async function refusedStart(t, root, env, executablePath, install) {
 }
 
 // Another build takes the place of the daemon under an open window.
-async function updatedWhileOpen(launch, { root, env, rvw, data, origin, folder }) {
+async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, folder }) {
   const { port } = new URL(origin);
   const start = (binary, port) =>
     execFileSync(binary, ["desktop"], { env: { ...env, RVW_PORT: port }, encoding: "utf8" });
   const cli = (...args) => execFileSync(rvw, args, { env, encoding: "utf8" });
-  // The same version with other bytes is another build.
+  phase("another build");
+  // The same version with other bytes is another build. The signature of a macOS
+  // program is part of its bytes, and nothing may follow it.
   const newer = join(root, "newer");
-  writeFileSync(newer, Buffer.concat([readFileSync(rvw), Buffer.from("newer")]), { mode: 0o700 });
-  if (mac) execFileSync("codesign", ["--force", "--sign", "-", newer]);
+  copyFileSync(rvw, newer);
+  if (mac) execFileSync("codesign", ["--force", "--sign", "-", "--identifier", "newer", newer]);
+  else appendFileSync(newer, "newer");
+  assert.ok(!readFileSync(newer).equals(readFileSync(rvw)));
+  // macOS looks a new program over at its first start, which takes a while.
+  execFileSync(newer, ["--version"], { env });
   const opened = async () => {
     const { app, page } = await launch({ RVW_PORT: port });
     let said = "";
     app.process().stderr.on("data", (text) => {
       said += text;
     });
-    const closed = app.waitForEvent("close", { timeout: 0 }).then(() => said);
+    // Once the process has ended and all of its output is here.
+    const closed = once(app.process(), "close").then(() => said);
     return { app, page, closed };
   };
 
+  // The port of a daemon that ended can take a moment to be free.
+  const listen = async (server) => {
+    for (const end = Date.now() + 10_000; ; await new Promise((done) => setTimeout(done, 50))) {
+      try {
+        server.listen(port, "127.0.0.1");
+        return await once(server, "listening");
+      } catch (error) {
+        if (error.code !== "EADDRINUSE" || Date.now() > end) throw error;
+      }
+    }
+  };
+
+  phase("app updated while open");
   const { app, page, closed } = await opened();
   assert.match(cli(folder), /window/);
   await page.locator(".source").filter({ hasText: "Plain directory" }).first().waitFor();
@@ -372,6 +401,7 @@ async function updatedWhileOpen(launch, { root, env, rvw, data, origin, folder }
   await goesOn("during ");
   assert.equal(await comment.inputValue(), "Written during ");
 
+  phase("port taken during an update");
   // Whoever takes the port before the next daemon is there gets nothing.
   const mark = join(data, "replacing");
   assert.ok(!existsSync(mark));
@@ -383,7 +413,7 @@ async function updatedWhileOpen(launch, { root, env, rvw, data, origin, folder }
     if (/Electron/.test(request.headers["user-agent"])) asked.push(request.url);
     response.end();
   });
-  await new Promise((done) => stranger.listen(port, "127.0.0.1", done));
+  await listen(stranger);
   try {
     for (let i = 0; i < 3; i++) await page.waitForEvent("requestfailed");
     await page.locator(".messages").getByText("Reconnecting").waitFor();
@@ -397,6 +427,7 @@ async function updatedWhileOpen(launch, { root, env, rvw, data, origin, folder }
   assert.equal(await comment.inputValue(), "Written during two updates");
   assert.match(cli(join(folder, "example.txt")), /window/);
 
+  phase("link opened during an update");
   // A link that is opened meanwhile waits for the next daemon.
   writeFileSync(mark, "");
   cli("stop");
@@ -406,6 +437,7 @@ async function updatedWhileOpen(launch, { root, env, rvw, data, origin, folder }
   start(newer, port);
   await page.waitForURL(`${origin}/r/rv_1`);
 
+  phase("daemon stopped under an open window");
   cli("stop");
   assert.doesNotMatch(await closed, /Could not open/);
 
@@ -415,7 +447,7 @@ async function updatedWhileOpen(launch, { root, env, rvw, data, origin, folder }
     const daemon = createServer((window) => {
       window.destroy();
       daemon.close();
-      rmSync(mark);
+      rmSync(mark, { force: true });
     }).listen(socket);
   };
   const refuses = async () => {
@@ -423,9 +455,9 @@ async function updatedWhileOpen(launch, { root, env, rvw, data, origin, folder }
       response.statusCode = 503;
       response.end('{"error":{"code":"internal","message":"The database is locked"}}');
     });
-    await new Promise((done) => pages.listen(port, "127.0.0.1", done));
+    await listen(pages);
     const daemon = createServer((window) => {
-      window.on("error", () => {});
+      window.on("error", () => {}).resume();
       window.write(`greeting\n${JSON.stringify({ origin, ticket: "rvwt_" })}\n`);
     }).listen(socket);
     return () => {
@@ -434,20 +466,28 @@ async function updatedWhileOpen(launch, { root, env, rvw, data, origin, folder }
       daemon.close();
     };
   };
-  for (const [reason, next] of [
-    ["The database is locked", refuses],
-    [`rvw serve stopped. See ${join(data, "daemon.log")} and try again.`, givesUp],
+  for (const [name, reason, next] of [
+    ["update that refuses the window", "The database is locked", refuses],
     [
+      "update that never comes",
+      `rvw serve stopped. See ${join(data, "daemon.log")} and try again.`,
+      givesUp,
+    ],
+    [
+      "update at another address",
       "Review Master was updated and has another address now. Open it again.",
       () => void start(rvw, "0"),
     ],
   ]) {
+    phase(name);
     const { closed } = await opened();
     writeFileSync(mark, "");
     cli("stop");
     const end = await next();
     try {
-      assert.ok((await closed).includes(`Could not open Review Master. ${reason}`), await closed);
+      const said = await closed;
+      const wanted = `Could not open Review Master. ${reason}`;
+      assert.ok(said.includes(wanted), `instead of "${wanted}" the app printed: ${said}`);
     } finally {
       end?.();
     }
@@ -1646,12 +1686,11 @@ async function installed(t, phase) {
   app = null;
 
   installMain(original);
-  phase("app updated while open");
   const relaunch = async (extra) => {
     const page = await launch(false, extra);
     return { app, page };
   };
-  await updatedWhileOpen(relaunch, { root, env, rvw, data, origin, folder: plain });
+  await updatedWhileOpen(phase, relaunch, { root, env, rvw, data, origin, folder: plain });
   app = null;
   phase("browser review");
   // With the window closed the link and the CLI work in the browser alone.
