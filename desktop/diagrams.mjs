@@ -268,23 +268,32 @@ async function keepsPlace(page, url) {
     route.fulfill({ contentType: "text/html", body: nothing }),
   );
   await page.reload();
-  await doc.locator("article > pre").nth(1).waitFor();
+  const plain = doc.locator("article > pre");
+  await plain.filter({ hasText: "flowchart TD" }).waitFor({ timeout: 11_000 });
   await settled();
   const alone = () =>
     source.evaluate((el) => {
       const { top } = el.closest(".document").getBoundingClientRect();
       const after = el.nextElementSibling.getBoundingClientRect().top;
       const box = el.getBoundingClientRect();
-      return [Math.round(box.top - top), Math.round(after - box.bottom)];
+      return [box.top - top, after - box.bottom];
     });
   const [top, gap] = await alone();
-  assert.ok(top >= 0 && top < 100 && gap < 50, `source at ${top}, with ${gap} below`);
+  assert.ok(top > -1 && top < 100 && gap < 50, `source at ${top}, with ${gap} below`);
+  // A low window does not show the other room yet, and it is tried in view only.
+  await doc.locator("pre").filter({ hasText: "%% A comment" }).scrollIntoViewIfNeeded();
+  await plain.nth(1).waitFor({ timeout: 11_000 });
+  await settled();
+  const left = await alone();
   await page.unroute("**/diagram.html");
   await page.route("**/diagram.html", () => {});
   await page.reload();
   await source.waitFor();
   await settled();
-  assert.deepEqual(await alone(), [top, gap]);
+  assert.equal(await figure.count(), 0);
+  const again = await alone();
+  for (const [i, y] of left.entries())
+    assert.ok(Math.abs(again[i] - y) <= 1, `without a room: from ${left} to ${again}`);
   await page.unroute("**/diagram.html");
 }
 
