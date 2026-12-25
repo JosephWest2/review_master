@@ -260,7 +260,8 @@ export function feedback(
       const left = anchor && previousPane(now);
       const on = left ? { ...anchor, side: "base" as const } : anchor;
       const [only, more] = now.push || on?.columns ? [] : draftsOn(on);
-      const d = draftAt(on) ?? (only && !more ? saved[only.id] : undefined);
+      const d =
+        draftAt(on) ?? (only && !more ? saved[only.id ?? ""] : undefined);
       if (d && !d.thread) resume(d, rect);
     };
     const asked = away.map((d) => ({ ...d.destination, anchor: d.anchor }));
