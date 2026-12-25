@@ -8,6 +8,11 @@ export const choicesTitle = (several: string, total: string | number) =>
 export function candidateContent(path: string, line: number, form: string) {
   const code = signatureCode(form, path.split(".").pop());
   const at = element("span", "candidatePath");
-  at.append(element("bdi", "cut", path), element("span", "", `:${line}`));
+  // Cut at the start, so that the name of the file stays.
+  const cut = element("bdi", "cut");
+  const text = element("bdi", "", path);
+  text.dir = "ltr";
+  cut.append(text);
+  at.append(cut, element("span", "", `:${line}`));
   return [code, at];
 }

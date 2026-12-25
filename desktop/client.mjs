@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { listsAndFind } from "./find.mjs";
 import { motion, saved } from "./installation.mjs";
 import { frames, point } from "./navigation.mjs";
 import { removedLines } from "./removed.mjs";
@@ -2772,6 +2773,8 @@ Count all three.`,
   assert.equal(await settings.count(), 0);
   await page.setViewportSize({ width: 1440, height: 900 });
   await copyReferences(page, { repo, put, commit, agent });
+  phase("lists and Find");
+  await listsAndFind(page, { repo, put, commit, agent });
   phase("files panel");
   await filesPanel(page, repo, agent);
   if (process.env.RVW_MEASURE_CLIENT) {

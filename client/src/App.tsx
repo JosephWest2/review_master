@@ -1612,6 +1612,7 @@ export function App() {
       const row = v.rows.loaded(side, line);
       if (row !== undefined) {
         moveOn();
+        follow.close();
         save(from);
         session.leave();
         // The first arrival banner takes height from the code viewport.

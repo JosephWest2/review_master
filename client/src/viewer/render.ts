@@ -465,15 +465,22 @@ export function renderCode(
       ink.top < Math.min(innerHeight, box.top + pane.clientHeight)
     );
   }
+  // A focused row can be scrolled out of view, and the keys act on what shows.
+  function focusedRow() {
+    const row = document.activeElement?.closest<HTMLElement>(
+      ".navigationResults [data-index]",
+    );
+    if (!row) return;
+    const { left, top, width, height } = row.getBoundingClientRect();
+    const shown = document.elementFromPoint(left + width / 2, top + height / 2);
+    if (row.contains(shown)) return row;
+  }
   function commandTarget(rows = false): CommandTarget {
     if (rows) {
       const row =
         document.querySelector<HTMLElement>(
           ".navigationResults [data-index]:hover",
-        ) ??
-        document.activeElement?.closest<HTMLElement>(
-          ".navigationResults [data-index]",
-        );
+        ) ?? focusedRow();
       if (row) return { row };
     }
     const text = getSelection();
@@ -1293,7 +1300,12 @@ export function renderCode(
       })?.columns;
       if (!span) {
         // Search also works before links arrive and on unindexed text.
-        const found = wordAt(cell.text, units(cell.text, p.column));
+        const found = wordAt(
+          cell.text,
+          units(cell.text, p.column),
+          false,
+          page[p.side].language,
+        );
         if (!found) return;
         const first = [...cell.text.slice(0, found.index)].length + 1;
         span = [first, first + [...found.word].length - 1];

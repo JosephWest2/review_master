@@ -126,7 +126,6 @@
 .candidatePath bdi {
   direction: rtl;
   text-align: left;
-  unicode-bidi: plaintext;
 }
 .candidateOpen {
   gap: 0.3rem;
