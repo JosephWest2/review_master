@@ -80,7 +80,7 @@ milliseconds unless a row says otherwise.
 
 | Budget | Target | Latest | Measured |
 | --- | --- | --- | --- |
-| Client JavaScript at startup, compressed | Under 200 KB | 65,537 bytes at gzip level 9 | 2026-12-15, 5d2ecaa5 |
+| Client JavaScript at startup, compressed | Under 200 KB | 130,075 bytes at gzip level 9 | 2026-12-25, 24da1eba |
 | Setup from install to first review | One command, `rvw install`, no configuration | Passes in every `make acceptance` run | — |
 
 The JavaScript figure counts the startup bundle. It leaves out Electron, CSS, separately loaded
