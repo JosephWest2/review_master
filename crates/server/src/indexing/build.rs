@@ -127,6 +127,14 @@ impl State {
         Ok(transfer)
     }
 
+    fn detached(&self, repo: &str, (language, project): &super::Key) -> bool {
+        self.detached.iter().any(|(r, l, p)| {
+            r == repo
+                && l.as_ref().is_none_or(|l| l == language)
+                && p.as_ref().is_none_or(|p| p == project)
+        })
+    }
+
     fn forget(&mut self, build: &Build) {
         self.builds.retain(|b| !b.same(build));
         self.reused.retain(|b| !b.same(build));
@@ -251,14 +259,10 @@ impl Builds {
         }
     }
 
-    pub(super) fn detached(&self, repo: &str, (language, project): &super::Key) -> bool {
-        self.state.lock().is_ok_and(|state| {
-            state.detached.iter().any(|(r, l, p)| {
-                r == repo
-                    && l.as_ref().is_none_or(|l| l == language)
-                    && p.as_ref().is_none_or(|p| p == project)
-            })
-        })
+    pub(super) fn detached(&self, repo: &str, key: &super::Key) -> bool {
+        self.state
+            .lock()
+            .is_ok_and(|state| state.detached(repo, key))
     }
 
     /// Wait until no build for these repositories is running, or the deadline.
@@ -370,14 +374,15 @@ impl Builds {
     }
 
     /// Cancel the running build for a repository. Returns it if there was one,
-    /// as attached if the cancel came too late to stop that.
+    /// as attached if the cancel came too late to stop that and nothing has
+    /// detached it since.
     pub(crate) fn cancel(&self, repo: &str) -> rvw_core::Result<Option<Build>> {
         let state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
         let (mut first, mut late) = (None, None);
         for (b, transfer) in state.running.iter().filter(|(b, _)| b.repo == repo) {
             if transfer.cancel() {
                 first.get_or_insert_with(|| b.clone());
-            } else {
+            } else if !state.detached(repo, &b.key()) {
                 late = Some(Build {
                     state: "attached",
                     ..b.clone()

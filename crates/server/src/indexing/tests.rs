@@ -428,6 +428,8 @@ fn a_cancel_after_the_index_attached_says_so() -> anyhow::Result<()> {
     let (build, transfer) = builds.start_one(request(0))?;
     attach(&transfer.unwrap())?;
     assert_eq!(cancel()?, Some((build.id, "attached")));
+    builds.detach("repo", None, None);
+    assert_eq!(cancel()?, None);
     builds.finish(build, vec![]);
     assert_eq!(cancel()?, None);
     // A build queued behind an attached one can still be stopped.
@@ -2312,6 +2314,15 @@ async fn every_index_attached_by_hand_is_listed() -> anyhow::Result<()> {
         let (changed, ()) = tokio::join!(change, async { drop(running) });
         changed?;
     }
+    let running = fake.api.viewer.importing.clone().acquire_owned().await?;
+    tokio::time::pause();
+    let detach = fake
+        .api
+        .change_index(fake.scope.clone(), "HEAD".into(), None, (None, None));
+    let late = detach.await.unwrap_err().to_string();
+    tokio::time::resume();
+    drop(running);
+    assert!(late.contains("still being imported"), "{late}");
     let list = fake.settled().await;
     let mut listed = names(&list["builds"]);
     listed.sort();

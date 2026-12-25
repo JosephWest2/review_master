@@ -253,7 +253,7 @@ fn field(name: &str) -> Value {
         }
         "status" => json!({"enum":["pending","responded","withdrawn","closed"]}),
         "until" => {
-            json!({"enum":["any","actionable","response","push"],"description":"What ends the wait. actionable (default): events the caller may need to act on, leaving out the caller's own actions and what they caused. push: only unanswered pushed selections, plus review closure or withdrawal when watching reviews. response: only an answer, or a review that was closed, withdrawn or removed. any: every event."})
+            json!({"enum":["any","actionable","response","push"],"description":"What ends the wait. actionable (default): events the caller may need to act on, leaving out the caller's own actions and what they caused. push: only unanswered pushed selections, plus review closure or withdrawal when watching reviews. response: when watching reviews, only an answer, or a review that was closed, withdrawn or removed; nothing with repo. any: every event."})
         }
         "state" => json!({"enum":["addressed","declined","resolved","open"]}),
         "release" => {
@@ -341,6 +341,8 @@ impl Operation {
                 | Action::DetachIndex
                 | Action::BuildIndex
                 | Action::CancelBuild
+                | Action::InstallIndexer
+                | Action::ListIndexers
                 | Action::Decide
                 | Action::Gate
                 | Action::Reply
@@ -787,7 +789,7 @@ mod tests {
             "actionable (default)",
             "leaving out the caller's own actions and what they caused",
             "push: only unanswered pushed selections",
-            "response: only an answer, or a review that was closed, withdrawn or removed",
+            "response: when watching reviews, only an answer, or a review that was closed, withdrawn or removed; nothing with repo",
             "any: every event",
         ] {
             assert!(until.contains(meaning), "{meaning}");
