@@ -1966,7 +1966,25 @@ mod tests {
         }
         // Two of the eight, with what SQLite adds to a page.
         assert!(std::fs::metadata(&log).unwrap().len() < 20_000_000);
-        store.shutdown().await;
+        // The connection that can clear the log away has to be the last one, also
+        // after a read that nobody waits for any more.
+        let (stop, there, go) = stop();
+        let reader = store.clone();
+        let read = tokio::spawn(async move {
+            let stopped = |_: &Reader| {
+                stop();
+                Ok(())
+            };
+            reader.read(stopped).await
+        });
+        there.await.unwrap();
+        read.abort();
+        assert!(read.await.is_err());
+        let mut end = std::pin::pin!(store.shutdown());
+        let early = tokio::time::timeout(Duration::from_millis(100), &mut end);
+        assert!(early.await.is_err());
+        go.send(()).unwrap();
+        end.await;
         assert!(!log.exists());
     }
 
