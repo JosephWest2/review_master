@@ -25,6 +25,7 @@ pub use wait::*;
 use std::{
     cell::Cell,
     collections::BTreeMap,
+    ffi::CString,
     io,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
@@ -242,6 +243,48 @@ impl Error {
     }
 }
 
+/// Whether this process can read and write a file or directory that is there.
+/// It asks without opening it, because closing a database file would drop the
+/// locks that SQLite holds on it.
+fn check_access(path: &Path) -> io::Result<()> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Ok(());
+    };
+    let name = CString::new(path.as_os_str().as_encoded_bytes())?;
+    let mode = libc::R_OK | libc::W_OK | if meta.is_dir() { libc::X_OK } else { 0 };
+    // SAFETY: the name is a valid C string for the whole call.
+    match unsafe { libc::access(name.as_ptr(), mode) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// The first of the database's files that is in SQLite's way, or its directory.
+fn obstacle(path: &Path) -> Option<Error> {
+    // SQLite keeps the others beside the file that a link leads to.
+    let target = path
+        .is_symlink()
+        .then(|| path.canonicalize().ok())
+        .flatten();
+    let path = target.as_deref().unwrap_or(path);
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let file = Path::new(&file);
+        let found = if file.is_dir() {
+            Err(io::ErrorKind::IsADirectory.into())
+        } else {
+            check_access(file)
+        };
+        if let Err(error) = found {
+            return Some(Error::file("open", file, &error));
+        }
+    }
+    let directory = path.parent()?;
+    let error = check_access(directory).err()?;
+    Some(Error::file("write to", directory, &error))
+}
+
 /// Name the database and what is wrong with it. A snapshot that another process
 /// has made old is also "busy", but then nothing holds a lock any more.
 fn name_database(path: &Path) -> impl FnOnce(Error) -> Error {
@@ -256,12 +299,9 @@ fn name_database(path: &Path) -> impl FnOnce(Error) -> Error {
                 Error::Locked(path.to_owned())
             }
             DiskFull => Error::file("write", path, &io::ErrorKind::StorageFull.into()),
-            // SQLite does not say why. If the file opens, it is the directory.
+            // SQLite does not say which file it means.
             CannotOpen | ReadOnly | PermissionDenied => {
-                let opened = std::fs::File::options().read(true).write(true).open(path);
-                let error = opened.err().filter(|e| e.kind() != io::ErrorKind::NotFound);
-                let error = error.unwrap_or(io::ErrorKind::PermissionDenied.into());
-                Error::file("open", path, &error)
+                obstacle(path).unwrap_or_else(|| Error::file("open", path, &io::Error::other(*e)))
             }
             NotADatabase | DatabaseCorrupt => {
                 Error::File(format!("Cannot use {}: {damaged}", path.display()))
@@ -281,6 +321,9 @@ fn open_database(path: &Path) -> Result<Connection> {
 }
 
 fn connect(path: &Path) -> Result<Connection> {
+    // SQLite would give the files beside a read-only database the same mode, and
+    // they would still be in the way once the database is writable again.
+    check_access(path).map_err(|e| Error::file("open", path, &e))?;
     let mut sql = open_database(path)?;
     let retry = match sql.transaction_with_behavior(TransactionBehavior::Immediate) {
         Ok(tx) => {
@@ -1326,6 +1369,66 @@ mod tests {
         assert!(text(io::Error::from_raw_os_error(libc::ELOOP)).contains("is a link"));
         let error = Error::file("save", path, &io::Error::from_raw_os_error(libc::EMFILE));
         assert!(matches!(error, Error::Descriptors));
+    }
+
+    #[tokio::test]
+    async fn the_file_in_the_way_of_the_database_is_named_and_the_remedy_works() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reviews.sqlite");
+        let beside = |suffix| dir.path().join(format!("reviews.sqlite{suffix}"));
+        let open = async || Store::open(&path, vec![], Settings::default()).await;
+        let refused = async |file: &Path, reason: &str| {
+            let text = open().await.err().unwrap().to_string();
+            let named = format!(" {}: {reason}", file.display());
+            assert!(text.contains(&named), "{text}");
+        };
+        let works = async || open().await.unwrap().shutdown().await;
+        works().await;
+        fs::create_dir(beside("-wal")).unwrap();
+        refused(&beside("-wal"), "it is a directory").await;
+        fs::remove_dir(beside("-wal")).unwrap();
+        works().await;
+
+        let mode = |file: &Path, mode| {
+            fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(&path, 0o400);
+        // Root can write to it all the same.
+        if check_access(&path).is_ok() {
+            return;
+        }
+        refused(&path, "permission denied").await;
+        // Nothing with that mode stays behind.
+        mode(&path, 0o600);
+        works().await;
+        fs::write(beside("-wal"), "").unwrap();
+        mode(&beside("-wal"), 0);
+        refused(&beside("-wal"), "permission denied").await;
+        mode(&beside("-wal"), 0o600);
+        works().await;
+        // What an earlier version left there, one after the other.
+        let sql = Connection::open(&path).unwrap();
+        sql.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+        sql.execute("INSERT INTO scopes VALUES('kept')", [])
+            .unwrap();
+        drop(sql);
+        for suffix in ["-wal", "-shm"] {
+            mode(&beside(suffix), 0o400);
+        }
+        for suffix in ["-wal", "-shm"] {
+            refused(&beside(suffix), "permission denied").await;
+            mode(&beside(suffix), 0o600);
+        }
+        works().await;
+        mode(dir.path(), 0o500);
+        refused(dir.path(), "permission denied").await;
+        mode(dir.path(), 0o700);
+        works().await;
+        let sql = Connection::open(&path).unwrap();
+        let kept = sql.query_row("SELECT name FROM scopes", [], |r| r.get::<_, String>(0));
+        assert_eq!(kept.unwrap(), "kept");
     }
 
     #[tokio::test]
