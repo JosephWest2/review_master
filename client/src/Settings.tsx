@@ -579,7 +579,7 @@ export function settingsWindow(
               {(issue) => (
                 <div class="warning">
                   {issue.file
-                    ? `The last text of ${issue.file} is in use.`
+                    ? `Cannot read ${issue.file}. The last text is in use.`
                     : `config.toml ${issue.scope} · Rejected.`}{" "}
                   {issue.reason}
                 </div>
