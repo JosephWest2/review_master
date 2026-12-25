@@ -124,8 +124,8 @@ async function liveTree(page, { dir, put, some, config }) {
   await page.keyboard.type(" still used?");
   const field = page.locator(".blurb textarea");
   assert.equal(await field.inputValue(), "Is this still used?");
-  // Reload closes the box. The draft is on the same code further down, also
-  // for a person who is there before the answer.
+  // Reload closes the box. The draft is on the same code further down. A box
+  // opened before the answer stays as it is.
   put("runs.js", [...some("more", 1, 2), ...kept]);
   const answers = Promise.withResolvers();
   await page.route("**/owner/place_drafts", async (route) => {
@@ -144,12 +144,10 @@ async function liveTree(page, { dir, put, some, config }) {
   await titled("runs.js · head line 9");
   assert.equal(await field.inputValue(), "");
   answers.resolve();
-  await page.waitForFunction(
-    () => document.querySelector(".blurb textarea")?.value === "Is this still used?",
-  );
+  await code.locator(".marker.draft").waitFor();
+  assert.equal(await field.inputValue(), "");
   await page.unroute("**/owner/place_drafts");
   await page.keyboard.press("Escape");
-  await code.locator(".marker.draft").waitFor();
   await write("keep5");
   await titled("runs.js · head line 9");
   assert.equal(await field.inputValue(), "Is this still used?");
