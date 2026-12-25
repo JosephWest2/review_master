@@ -369,16 +369,22 @@ impl Builds {
         Some(build)
     }
 
-    /// Cancel the running build for a repository. Returns it if there was one.
+    /// Cancel the running build for a repository. Returns it if there was one,
+    /// as attached if the cancel came too late to stop that.
     pub(crate) fn cancel(&self, repo: &str) -> rvw_core::Result<Option<Build>> {
         let state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
-        let mut first = None;
-        for (b, transfer) in &state.running {
-            if b.repo == repo && transfer.cancel() {
+        let (mut first, mut late) = (None, None);
+        for (b, transfer) in state.running.iter().filter(|(b, _)| b.repo == repo) {
+            if transfer.cancel() {
                 first.get_or_insert_with(|| b.clone());
+            } else {
+                late = Some(Build {
+                    state: "attached",
+                    ..b.clone()
+                });
             }
         }
-        Ok(first)
+        Ok(first.or(late))
     }
 
     #[cfg(test)]

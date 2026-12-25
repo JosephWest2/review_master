@@ -416,6 +416,29 @@ fn one_build_runs_at_a_time_and_a_repeat_request_joins_it() {
 }
 
 #[test]
+fn a_cancel_after_the_index_attached_says_so() -> anyhow::Result<()> {
+    let builds = Builds::default();
+    let request = |i: usize| Build::new("repo".into(), &RECIPES[i], "1".into());
+    let cancel = || builds.cancel("repo").map(|b| b.map(|b| (b.id, b.state)));
+    let dir = tempfile::tempdir()?;
+    let attach = |transfer: &Transfer| {
+        let file = tempfile::NamedTempFile::new_in(&dir)?;
+        transfer.attach(file, &dir.path().join("index"))
+    };
+    let (build, transfer) = builds.start_one(request(0))?;
+    attach(&transfer.unwrap())?;
+    assert_eq!(cancel()?, Some((build.id, "attached")));
+    builds.finish(build, vec![]);
+    assert_eq!(cancel()?, None);
+    // A build queued behind an attached one can still be stopped.
+    let mut batch = [request(0), request(1)];
+    let jobs = builds.start(&mut batch)?;
+    attach(&jobs[0].1)?;
+    assert_eq!(cancel()?, Some((batch[1].id, "queued")));
+    Ok(())
+}
+
+#[test]
 fn a_release_setting_needs_a_version_a_url_and_checksums() {
     let pinned = RECIPES[0].release();
     assert!(valid_release("rust", &pinned));
@@ -2284,7 +2307,10 @@ async fn every_index_attached_by_hand_is_listed() -> anyhow::Result<()> {
         let change = fake
             .api
             .change_index(scope, "WORKTREE".into(), Some(index), only);
-        change.await?;
+        // It waits for another import to end.
+        let running = fake.api.viewer.importing.clone().acquire_owned().await?;
+        let (changed, ()) = tokio::join!(change, async { drop(running) });
+        changed?;
     }
     let list = fake.settled().await;
     let mut listed = names(&list["builds"]);
