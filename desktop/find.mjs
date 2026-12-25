@@ -157,6 +157,14 @@ const css = \`
   await press("c");
   await page.locator(".blurbTitle b").getByText("head line 4 · 1–5").waitFor();
   await press("Escape");
+  // Nor on a way there through the sidebar.
+  const [, across] = await moveToName(page, "chain(6)", "chain", "head");
+  await page.mouse.move(60, across, { steps: 9 });
+  await page.mouse.move(60, heading.y + 4);
+  await page.mouse.move(heading.x + heading.width / 2, heading.y + 4, { steps: 9 });
+  await press("c");
+  await page.locator(".blurbTitle b").getByText("head line 4 · 1–5").waitFor();
+  await press("Escape");
   await page.route("**/owner/open_editor", (route) => route.fulfill({ body: "" }));
   await routesApply(page);
   const edited = page.waitForRequest("**/owner/open_editor");
@@ -167,6 +175,17 @@ const css = \`
   await press("w");
   await page.getByText("Point at a name in Peek.", { exact: true }).waitFor();
   assert.ok(await peek.isVisible());
+  // A name that was clicked in Peek stays when Peek is pressed beside the code.
+  const bar = page.locator(".findBar");
+  const field = bar.getByLabel("Search in the file");
+  await peek.locator(".excerpt code").getByText("function", { exact: true }).click();
+  await peek.locator(".excerpt > [data-line] > span").first().click();
+  await page.mouse.click(heading.x + heading.width / 2, heading.y + 4);
+  await moveToName(page, "chain(12)", "chain", "head");
+  await press("f");
+  await field.waitFor();
+  assert.equal(await field.inputValue(), "function");
+  await press("Escape");
   // The marked lines count while a part of them can be seen, also without the first.
   await page.mouse.click(...(await moveToName(page, "chain(3)", "chain", "head")));
   await page.keyboard.down("Shift");
@@ -189,8 +208,6 @@ const css = \`
 
   // `f` has its own options, and gives back the ones from before.
   await open(items[0]);
-  const bar = page.locator(".findBar");
-  const field = bar.getByLabel("Search in the file");
   const finds = async (text, ...on) => {
     await bar.getByText(/[1-9]\d* \/ [1-9]|0 \/ [1-9]/).waitFor();
     assert.equal(await field.inputValue(), text);

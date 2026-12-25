@@ -1035,6 +1035,33 @@ export function renderCode(
     },
     { signal },
   );
+  // The browser lets go of the name when Peek is pressed beside the code. One
+  // that was clicked in the reader stays. A double click selects a word only
+  // when nothing is selected.
+  document.addEventListener(
+    "mousedown",
+    (e) => {
+      const text = getSelection();
+      if (!text?.rangeCount || text.getRangeAt(0) !== peekClick)
+        peekClick = undefined;
+      else if (e.detail > 1) clearPeekSelection();
+    },
+    { signal },
+  );
+  document.addEventListener(
+    "click",
+    (e) => {
+      if (
+        peekClick &&
+        e.detail === 1 &&
+        e.target instanceof Element &&
+        e.target.closest(".peek") &&
+        getSelection()?.isCollapsed
+      )
+        selectPeek(peekClick);
+    },
+    { signal },
+  );
   function selectLines(anchor: Point, end: number) {
     clearPeekSelection();
     openingScroll = undefined;
@@ -1272,29 +1299,32 @@ export function renderCode(
       // The keyboard destination is still the active name.
       dismiss(!!pinned);
       options.moved();
-      // In Peek, text that is marked here counts and not a line on the way. A
-      // clicked name does only while it is in view.
-      if (
-        selection &&
-        !selection.clicked &&
-        highlighted(selection) &&
-        next instanceof Element &&
-        next.closest(".peek")
-      ) {
-        pinned = "jump";
-        if (!selected()) {
-          // The start can be scrolled away. With all of it away, no line counts.
-          const { first, end } = selectionBounds(selection);
-          ({ row: active, side, column } = first);
-          const top = heights.row(host.scrollTop);
-          if (active < top) [active, column] = [top, 1];
-          blank = active > end || !visible(active);
-          if (blank) pinned = false;
-        }
-        announce();
-      }
     }
   }
+  // In Peek, text that is marked here counts and not a line on the way there. A
+  // clicked name does only while it is in view.
+  document.addEventListener(
+    "pointerover",
+    (e) => {
+      const [from, to] = [e.relatedTarget, e.target].map(
+        (at) => at instanceof Element && at.closest(".peek"),
+      );
+      if (!to || from || drag) return;
+      if (!selection || selection.clicked || !highlighted(selection)) return;
+      pinned = "jump";
+      if (!selected()) {
+        // The start can be scrolled away. With all of it away, no line counts.
+        const { first, end } = selectionBounds(selection);
+        ({ row: active, side, column } = first);
+        const top = heights.row(host.scrollTop);
+        if (active < top) [active, column] = [top, 1];
+        blank = active > end || !visible(active);
+        if (blank) pinned = false;
+      }
+      announce();
+    },
+    { signal },
+  );
   host.addEventListener("pointerleave", (e) => leave(e), { signal });
   host.addEventListener(
     "pointerover",

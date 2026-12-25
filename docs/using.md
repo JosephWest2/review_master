@@ -172,7 +172,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Point at a name or click it to select it. The selected name stays marked while you hover
   over other names to read their documentation. Click another name in the viewer or
   Peek to move the selection. While the name is out of view, keys use the pointer again.
-  Scroll back to resume using the name. Click outside a name or press Esc to clear the
+  Scroll back to resume using the name. Click outside a name in the code or press Esc to clear the
   selection. Esc closes open panels first. So does `q`, except while you type in a text field.
   Drag to select text or double-click a word. Copy with Ctrl or Cmd + C.
 - Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
