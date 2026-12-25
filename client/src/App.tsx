@@ -934,11 +934,9 @@ export function App() {
       review_id &&
       base_revision !== undefined
     ) {
-      void open({
-        ...itemPlace({ review_id, revision }, item),
-        itemJump,
-        ...at,
-      });
+      const next = itemPlace({ review_id, revision }, item);
+      // An exploration gives the threads other places.
+      void open({ ...next, itemJump, ...at }, shot() ? undefined : "shown");
       return;
     }
     move({ ...itemPlace(snapshot(), item), itemJump, ...at });
@@ -1070,25 +1068,16 @@ export function App() {
     else changeSnapshot(submitted);
   }
   let interrupted: { seq: number; id: number; failures: number } | undefined;
-  function open(route: Partial<Place>, mode?: "restore" | "startup") {
+  // "shown" is another comparison of the revision on screen, which events keep
+  // current.
+  type Opening = "restore" | "startup" | "shown";
+  function open(route: Partial<Place>, mode?: Opening) {
     drop(mode === "restore" || route.review_id !== review()?.id);
     return load(route, mode);
   }
-  // The revision on screen, which events keep current. Another comparison of
-  // it needs nothing new. An exploration gives its threads other places.
-  function shownView(route: Partial<Place>) {
-    const { review_id, revision, exploration_id } = snapshot();
-    const same =
-      revision &&
-      route.review_id === review_id &&
-      route.revision === revision &&
-      !route.exploration_id &&
-      !exploration_id;
-    return same ? view() : undefined;
-  }
   async function load(
     route: Partial<Place>,
-    mode?: "replace" | "restore" | "startup" | { show: number },
+    mode?: Opening | "replace" | { show: number },
     late?: Promise<void>,
   ) {
     const restore = mode === "restore";
@@ -1135,9 +1124,9 @@ export function App() {
         return;
       }
       let observed = refreshId;
-      const open = mode ? undefined : shownView(route);
-      let { view: data, shot: exploration } = open
-        ? { view: open, shot: undefined }
+      const shown = mode === "shown" ? view() : undefined;
+      let { view: data, shot: exploration } = shown
+        ? { view: shown, shot: undefined }
         : await read(() => loadView(route));
       await late;
       if (navigation !== id) return;
