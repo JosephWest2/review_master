@@ -570,7 +570,7 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     fails.close();
     rmSync(mark, { force: true });
   });
-  await refused(last, "/r/rv_fff4", () => fails.listen(socket));
+  await refused(last, "/r/rv_fff4", () => fails.listen(socket).unref());
   // Asked through the app, because Playwright waits for the load that is held.
   const text = () =>
     last.evaluate(({ BrowserWindow }) =>
@@ -633,6 +633,9 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     window.on("error", () => {}).resume();
     window.write(`greeting\n${JSON.stringify({ origin, ticket: "rvwt_" })}\n`);
   }).listen(socket);
+  // A failure from here on ends the test, although both still listen.
+  pages.unref();
+  daemon.unref();
   await waiting.locator(".messages").getByText("Close it and open it again").first().waitFor();
   // What the person does next gives no other instruction.
   const said = () => globalThis.owner("inbox", { after: 0 }).catch((error) => error.message);
