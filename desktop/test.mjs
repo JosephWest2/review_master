@@ -458,6 +458,13 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     for (const name of Object.keys(localStorage))
       if (name.startsWith("full")) localStorage.removeItem(name);
   });
+  // With room again, a change of a draft leaves no older copy that could come back.
+  await page.keyboard.press("c");
+  await comment.press("End");
+  await comment.press("Backspace");
+  await comment.press("s");
+  assert.equal(await comment.inputValue(), draft);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("rvw.drafts")), null);
 
   phase("link opened during an update");
   // A page that a link or a command asks for meanwhile waits for the next daemon. The
@@ -584,6 +591,33 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   start(rvw, port);
   await waiting.waitForFunction(() => location.pathname === "/r/rv_fff4");
   await waiting.locator("#root > *").first().waitFor();
+  // A page that is still loading comes up, and says it itself. It says it once: the first
+  // build came back in between, which took back what there was to say before.
+  const held = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  await waiting.route(
+    "**/assets/index-*.js",
+    async (route) => {
+      const response = await route.fetch();
+      held.resolve();
+      await answer.promise;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await last.evaluate(({ app }, link) => {
+    app.emit("second-instance", {}, [], "", { link });
+  }, `${origin}/r/rv_fff7`);
+  await held.promise;
+  await waiting.evaluate(() => {
+    globalThis.told = new Promise((done) => document.addEventListener("rvw-stopped", done));
+  });
+  assert.throws(() => execFileSync("sh", ["-c", short, newer], options), /open files/);
+  await waiting.evaluate(() => globalThis.told.then(() => {}));
+  answer.resolve();
+  await missing.waitFor();
+  start(rvw, port);
+  await missing.waitFor({ state: "detached" });
 
   phase("page that never loads");
   await waiting.route("**/assets/index-*.js", (route) => route.abort());
