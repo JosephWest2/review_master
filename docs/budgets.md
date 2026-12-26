@@ -81,6 +81,34 @@ milliseconds unless a row says otherwise.
   8,000 files 102.7 / 200.9 and 27.7 / 28.7, 60 TypeScript files of 400 lines read heavily
   45.7 / 46.6 and 34.9 / 36.5. The first page after the rest took 12 to 40 ms, before 5 to 6.
 
+## Index size
+
+One side of a comparison is indexed up to an estimated 2.5 GiB, which is enough for the whole of
+Kubernetes. Files go in by the order of their paths, and those after the cap have no navigation
+([what a reader sees](parser-support/every-language.md#large-and-unreadable-files)). Indexing a
+project's own source before its tests was considered and not chosen (#559).
+
+| One side | Files indexed | Peak memory | Build |
+| --- | --- | --- | --- |
+| Kubernetes 1.34.0 | 16,133 | 1,442 MB | 18.3 s |
+| Go 1.24.0 | 10,504 | 891 MB | 10.4 s |
+| TypeScript 5.7.2 | 37,595 | 1,046 MB | 34.0 s |
+| CPython 3.13.1 | 3,014 | 514 MB | 7.3 s |
+| Django 5.1.4 | 2,898 | 183 MB | 2.1 s |
+
+Files that are the same on both sides are held once. The daemon keeps the indexes of two
+comparisons:
+
+| The whole daemon | Peak memory | Idle after 76 s |
+| --- | --- | --- |
+| Kubernetes 1.33.0 to 1.34.0 | 2,010 MB | 34 MB |
+| The same, and TypeScript in a second window | 2,955 MB | 40 MB |
+| Linux 6.6 to 6.12, both sides over the cap | 3,392 MB | 44 MB |
+| The same, and the Kubernetes comparison in a second window | 5,325 MB | 50 MB |
+
+Measured on a 4-core cloud Linux machine with 15 GB, 2026-12-26, 21c9bd27: one side as the median
+of three runs, the daemon in one run each.
+
 ## Other budgets
 
 | Budget | Target | Latest | Measured |
