@@ -811,6 +811,16 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
         };
         assert_eq!((got, target.span.line), (badge, 3), "{import}");
     }
+    // Named by its package clause, beside an import that lacks a file.
+    add(&mut index, "go-lib/lib.go", "package golib\n", false);
+    let source = "package app\n\nimport (\n\"go-lib\"\n\"gone\"\n)\n\nvar _ = golib.Make(gone.X)\n";
+    add(&mut index, "app/two.go", source, false);
+    index.add_unread(skipped("gone/more.go", b"package gone\n// golib\n"));
+    let answer = index.lookup("app/two.go", 8, 9);
+    assert!(
+        matches!(&answer, Answer::Jump { target, .. } if target.span.line == 4),
+        "{answer:?}"
+    );
 }
 
 #[test]

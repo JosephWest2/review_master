@@ -301,9 +301,13 @@ impl Index {
         });
         if go && receiver.is_none() {
             let (packages, unread) = unread::noting(|| imports.map(|(_, i)| i).collect::<Vec<_>>());
-            // No two imports of a file bind one name, so where one spells it,
-            // what an unread package is called does not matter.
-            self.note(unread && !matches!(packages[..], [i] if i.alias == name));
+            // No two imports of a file bind one name. Only the one that does
+            // can be in doubt, and not where it spells the name.
+            self.note(match packages[..] {
+                [i] if i.alias == name => false,
+                [i] => unread::noting(|| self.binds(f, i, name, renamed, spelled)).1,
+                _ => unread,
+            });
             return self.go_package_name(f, name, &packages);
         }
         self.resolve_imports(f, n, receiver, imports, Vec::new(), expand)
