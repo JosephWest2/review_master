@@ -37,7 +37,7 @@ impl Default for Blobs {
             parse_time: Some(Duration::from_millis(500)),
             slow: HashMap::new(),
             fitted: HashSet::new(),
-            max_cost: 1024 << 20,
+            max_cost: 2560 << 20,
         }
     }
 }
