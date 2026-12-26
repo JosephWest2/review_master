@@ -1093,6 +1093,9 @@ export function App() {
   type Opening = "restore" | "startup" | "shown";
   function open(route: Partial<Place>, mode?: Opening) {
     drop(mode === "restore" || route.review_id !== review()?.id);
+    // A person who goes to a place sees its line, whatever Find covers since.
+    if (route.position)
+      route = { ...route, position: { ...route.position, findBar: undefined } };
     return load(route, mode);
   }
   async function load(
