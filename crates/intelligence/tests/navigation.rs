@@ -5,7 +5,7 @@ use rvw_intelligence::{
 use std::time::{Duration, Instant};
 
 fn add(index: &mut Index, path: &str, source: &str, changed: bool) {
-    let grammar = Grammar::detect(path, "").unwrap();
+    let grammar = Grammar::indexed(path, "").unwrap();
     let symbols = grammar
         .symbols(source, Instant::now() + Duration::from_secs(5))
         .unwrap();
@@ -6816,4 +6816,133 @@ fn an_unread_kotlin_file_marks_only_java_imports() {
         Answer::Jump { .. }
     ));
     assert!(!index.unsure_at("Use.java", 1, next));
+}
+
+#[test]
+fn custom_properties_have_a_card_and_uses_across_stylesheets() {
+    let mut index = Index::default();
+    let tokens = ":root {\n  /* The brand\n   * colour. */\n  --brand: #06c;\n  --🍐é: 1; }\n";
+    let page = "a { color: var(--brand); order: var(--brand-dark); }\n";
+    add(&mut index, "tokens.css", tokens, false);
+    add(&mut index, "page.css", page, false);
+    add(&mut index, "print.less", "b { color: var(--brand) }", true);
+    let Answer::Jump { target, badge } = lookup(&index, "page.css", page, "--brand)") else {
+        panic!()
+    };
+    assert_eq!((badge, target.path), (Badge::Resolved, "tokens.css"));
+    assert_eq!(target.signature, Some("--brand: #06c;"));
+    assert_eq!(target.documentation, Some("The brand colour."));
+    let Answer::Matches { targets, .. } = index.references("tokens.css", 4, 3, 0) else {
+        panic!()
+    };
+    let uses = targets.iter().map(|t| (t.path, t.span.columns));
+    assert_eq!(
+        uses.collect::<Vec<_>>(),
+        [("print.less", [16, 22]), ("page.css", [16, 22])]
+    );
+    // Only a file with a custom property has a line that is too long.
+    let long = format!("a {{ background: url({}) }}", "x".repeat(16 << 10));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let read = |s: &str| Grammar::Css.symbols(s, deadline).is_ok();
+    assert!(read(&long));
+    assert!(!read(&format!("{long} b {{ --c: 1 }}")));
+}
+
+#[test]
+fn stylesheets_leave_the_answers_of_modules_alone() {
+    let modules = [
+        ("lib.ts", "export function f() {}\n"),
+        (
+            "main.ts",
+            "export * from './Page.vue';\nexport * from './lib';\n",
+        ),
+        (
+            "other.ts",
+            "export * from './App.vue';\nexport const g = 1;\n",
+        ),
+        (
+            "caller.ts",
+            "import { f } from './main';\nimport { g } from './other';\nf(g);\n",
+        ),
+        ("main.py", "import statistics\nstatistics.mean([1])\n"),
+    ];
+    let answers = |styles: bool| {
+        let mut index = Index::default();
+        for (path, source) in modules {
+            add(&mut index, path, source, false);
+        }
+        // A component's own exports stay unknown, whether it was read or not.
+        if styles {
+            add(&mut index, "Page.vue", "<style>p { --a: 1; }", false);
+            add(&mut index, "statistics/page.css", "p { --a: 1; }", false);
+            let skipped = UnreadFile::skipped("App.vue", Grammar::Css, None, || false);
+            index.add_unread(skipped);
+        }
+        ["caller.ts", "main.py"].map(|path| {
+            let links = index.links(path).collect::<Vec<_>>();
+            format!("{links:?}")
+        })
+    };
+    assert_eq!(answers(true), answers(false));
+}
+
+#[test]
+fn stylesheets_of_any_content_take_time_in_proportion_to_their_length() {
+    const SIZE: usize = 256 << 10;
+    let later = Instant::now() + Duration::from_secs(86_400);
+    let fill = |part: &str| part.repeat(SIZE / part.len());
+    // Compare with an ordinary stylesheet of the same length on the same
+    // machine, which takes longer than most of these. Reading a run of dashes
+    // again from each of them takes thousands of times as long.
+    let ordinary = fill(".a {\n  --b: 1px;\n  color: var(--b);\n}\n");
+    let time = || {
+        let start = Instant::now();
+        assert!(Grammar::Css.symbols(&ordinary, later).is_ok());
+        start.elapsed()
+    };
+    let allowed = 10 * (0..5).map(|_| time()).max().unwrap();
+    // A reader that takes too long is left behind on its thread.
+    let in_time = |source: &str| {
+        let source = source.to_owned();
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = Grammar::Css.symbols(&source, later);
+            let _ = done.send(());
+        });
+        wait.recv_timeout(allowed).is_ok()
+    };
+    let spaces = " ".repeat(16_000);
+    let parts = [
+        "-",
+        ",--a",
+        "--a ",
+        "var(",
+        "var(--",
+        "/*",
+        "/**/",
+        "//",
+        " ",
+        "@property",
+        "style=\"",
+        "#{",
+        "#{\"\\",
+        "#{$p}--a:",
+        "--a:1;",
+        &format!("{spaces}/**/\n--a:1;"),
+        &format!("var({spaces}"),
+    ];
+    for part in parts {
+        let line = part.repeat((16_000 / part.len()).max(1));
+        // In one line, and in lines short enough to be read after a name.
+        for source in [fill(part), format!("a{{--a:1;\n{}", fill(&(line + "\n")))] {
+            // A busy machine can delay one reading, not each of three.
+            assert!(
+                (0..3).any(|_| in_time(&source)),
+                "{:?} again and again",
+                part.trim()
+            );
+        }
+    }
+    let late = Grammar::Css.symbols(&ordinary, Instant::now());
+    assert!(matches!(late, Err(rvw_intelligence::Limit::Timeout)));
 }

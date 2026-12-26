@@ -479,6 +479,14 @@ impl Index {
         let g = f.symbols.grammar;
         let name = &*n.name;
         let known = self.declared(f, n, name);
+        // Which declaration of a custom property applies depends on the page.
+        if g == Css {
+            let mut hits = self.candidates(f, name);
+            return match (hits.next(), hits.next()) {
+                (Some(hit), None) => answer(vec![hit], Badge::Resolved),
+                _ => self.ranked(f, n, known, expand, None),
+            };
+        }
         // A namespace in a PHP name declares nothing. The first one can be
         // a `use` alias.
         if g == Php && n.qualified && n.receiver.as_deref().is_none_or(|r| !r.ends_with('\\')) {

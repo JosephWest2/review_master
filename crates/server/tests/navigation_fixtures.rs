@@ -325,7 +325,7 @@ fn parse(name: &str, files: Vec<(String, String)>) -> Fixture {
         }
         let first_line = text.lines().next().unwrap_or("");
         let marked = !checks.is_empty() || fixture.defs.values().any(|(f, ..)| f == file);
-        if marked && !Grammar::detect(file, first_line).is_some_and(|g| g.navigable()) {
+        if marked && Grammar::indexed(file, first_line).is_none() {
             let shown = if name.ends_with(file.as_str()) {
                 name.to_owned()
             } else {
@@ -830,10 +830,7 @@ fn check_skips(
         .iter()
         .enumerate()
         .filter_map(|(k, (path, text))| {
-            let grammar = Grammar::detect(path, text.lines().next().unwrap_or(""))?;
-            if !grammar.navigable() {
-                return None;
-            }
+            let grammar = Grammar::indexed(path, text.lines().next().unwrap_or(""))?;
             let deadline = Instant::now() + std::time::Duration::from_secs(60);
             let symbols = if path.ends_with(".h") {
                 Grammar::header_symbols(text, deadline)

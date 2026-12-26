@@ -1,0 +1,17 @@
+/* entry: css.def.property-rule */
+@property --angle {
+    /*      ^ def angle */
+    syntax: "<angle>";
+    inherits: false;
+    initial-value: 0deg;
+}
+@property --size { syntax: "*"; inherits: true; }
+/*          ^ def registered */
+.dial {
+    --size: 4rem;
+    /* ^ def set */
+    rotate: var(--angle);
+    /*            ^ jump angle */
+    width: var(--size);
+    /*           ^ list registered, set */
+}

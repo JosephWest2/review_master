@@ -49,6 +49,7 @@ import {
   clickedNames,
   closingLetter,
   codeFixture,
+  customProperties,
   followExploration,
   followNames,
   lateAnswers,
@@ -1433,6 +1434,7 @@ async function installed(t, phase) {
   await bundledReferences(page, code, window);
   phase("skipped file");
   await skippedNames(page, code.review);
+  await customProperties(page, code.review);
   phase("zoom with a filter or a source target");
   const oldSize = await window.evaluate((w) => w.getContentSize());
   // Closing a list after zooming must leave the command on its source

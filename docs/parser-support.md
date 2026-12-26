@@ -31,8 +31,9 @@ lexer instead.
 
 **A syntax definition**, the kind editors use, colours the languages below. A file with a grammar
 never gets one. The colours are less exact than a grammar's, they arrive after the text, and they
-come with no navigation. [The page on them](parser-support/highlight-only.md#without-a-grammar)
-says what a reader gets. The files each is for are in
+come with no navigation except for [CSS custom properties](parser-support/css.md).
+[The page on them](parser-support/highlight-only.md#without-a-grammar) says what a reader gets. The
+files each is for are in
 [`definitions.tsv`](../crates/intelligence/definitions.tsv).
 
 - **General purpose:** ActionScript, Ada, AppleScript, Clojure, COBOL, CoffeeScript, Crystal, D,
@@ -53,6 +54,7 @@ says what a reader gets. The files each is for are in
 - [C](parser-support/c.md)
 - [C++](parser-support/cpp.md)
 - [C#](parser-support/csharp.md)
+- [CSS](parser-support/css.md)
 - [Go](parser-support/go.md)
 - [Java](parser-support/java.md)
 - [JavaScript and TypeScript](parser-support/javascript-typescript.md)
