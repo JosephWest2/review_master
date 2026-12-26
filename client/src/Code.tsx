@@ -446,10 +446,13 @@ export function Code(props: {
         await file.ensure(start, start + 1);
       }
       // A key can choose a layout without the item's lines before there were
-      // rows to keep a place in. Open where these lines are left out.
+      // rows to keep a place in. Open where these lines are left out, or as
+      // without them when that cannot be told.
       const [missing] =
         !pos && left
-          ? await file.find([{ side: left.side, line: left.first }])
+          ? await file
+              .find([{ side: left.side, line: left.first }])
+              .catch(() => [])
           : [];
       if (missing) {
         start = missing.row;
