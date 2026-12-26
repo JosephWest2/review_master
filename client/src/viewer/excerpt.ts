@@ -38,6 +38,8 @@ export function renderExcerpt(
   const block = element("div", "excerptLines");
   let height = lineHeight(host);
   let pointed: Point | undefined;
+  // The first and last line in view when a press began.
+  let pressed: Interval | undefined;
   let loading = false;
   host.prepend(block);
 
@@ -49,12 +51,11 @@ export function renderExcerpt(
   // The start of a line stands for the end of the one before it.
   function chosen() {
     const text = getSelection();
-    return new Set(
-      [text?.anchorNode, text?.focusNode].flatMap((node) => {
-        const n = Number(lineOf(node ?? null)?.dataset.line);
-        return n ? [n - 1, n] : [];
-      }),
-    );
+    const ends = [text?.anchorNode, text?.focusNode].flatMap((node) => {
+      const n = Number(lineOf(node ?? null)?.dataset.line);
+      return n ? [n - 1, n] : [];
+    });
+    return new Set(ends.concat(pressed ?? []));
   }
 
   function paint(n: number) {
@@ -250,28 +251,67 @@ export function renderExcerpt(
     (e) => {
       // Holding Ctrl or Cmd to follow a name leaves its card open.
       if (!["Control", "Meta", "Alt", "Shift"].includes(e.key)) leave();
+      settle();
     },
     { capture: true, signal },
   );
-  // A drag that leaves Peek ends at the last line in view. The page has some
-  // lines beyond it.
+  function inView(): Interval {
+    const { top } = host.getBoundingClientRect();
+    const start = block.getBoundingClientRect().top;
+    const at = (y: number) =>
+      Math.max(1, Math.min(total, Math.ceil((y - start) / height)));
+    return [at(top + 1), at(top + host.clientHeight - 1)];
+  }
+  // The page has some lines beyond those in view, and other ones after a
+  // scroll. What is marked from or to a place outside Peek would take them too,
+  // so it starts and ends at the edges that were seen.
+  function settle() {
+    const text = getSelection();
+    if (!text?.rangeCount || text.isCollapsed) return;
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = text;
+    const range = text.getRangeAt(0);
+    // Text beside the code is left alone.
+    if (!anchorNode || !focusNode || !range.intersectsNode(block)) return;
+    if (lineOf(anchorNode) && lineOf(focusNode)) return;
+    const down =
+      range.startContainer === anchorNode && range.startOffset === anchorOffset;
+    function end(
+      node: Node,
+      offset: number,
+      [first, last]: Interval,
+      start: boolean,
+    ): [Node, number] | undefined {
+      if (lineOf(node)) return [node, offset];
+      const code = lines.get(start ? first : last)?.querySelector("code");
+      return code ? [code, start ? 0 : code.childNodes.length] : undefined;
+    }
+    const view = inView();
+    const anchor = end(anchorNode, anchorOffset, pressed ?? view, down);
+    const focus = end(focusNode, focusOffset, view, !down);
+    if (!anchor || !focus) return;
+    const seen = document.createRange();
+    seen.setStart(...(down ? anchor : focus));
+    // This moves the start too if it comes after the end.
+    seen.setEnd(...(down ? focus : anchor));
+    if (seen.toString()) text.setBaseAndExtent(...anchor, ...focus);
+    else if (!lineOf(anchorNode)) {
+      // None of the marked code was in view.
+      const at = [...host.childNodes].indexOf(block);
+      text.extend(host, down ? at : at + 1);
+    }
+  }
+  document.addEventListener(
+    "pointerdown",
+    (e) => {
+      pressed = e.shiftKey ? undefined : inView();
+    },
+    { capture: true, signal },
+  );
   document.addEventListener(
     "pointerup",
     () => {
-      const text = getSelection();
-      if (!text?.rangeCount || text.isCollapsed) return;
-      if (!lineOf(text.anchorNode) || lineOf(text.focusNode)) return;
-      const { startContainer, startOffset } = text.getRangeAt(0);
-      const down =
-        startContainer === text.anchorNode && startOffset === text.anchorOffset;
-      const { top } = block.getBoundingClientRect();
-      const pane = host.getBoundingClientRect();
-      const edge = down ? pane.top + host.clientHeight - 1 : pane.top + 1;
-      const n = Math.floor((edge - top) / height) + 1;
-      const code = lines
-        .get(Math.max(1, Math.min(total, n)))
-        ?.querySelector("code");
-      if (code) text.extend(code, down ? code.childNodes.length : 0);
+      settle();
+      pressed = undefined;
     },
     { signal },
   );
@@ -279,15 +319,14 @@ export function renderExcerpt(
   document.addEventListener(
     "copy",
     (e) => {
-      const text = getSelection();
-      const [top] = block.children;
-      if (!text?.rangeCount || !top) return;
-      const range = text.getRangeAt(0).cloneRange();
-      if (!range.intersectsNode(block)) return;
       if ((e.target as Element).matches?.("input,textarea")) return;
-      // A drag can leave Peek.
-      if (!lineOf(range.startContainer)) range.setStart(top, 0);
-      if (lineOf(range.startContainer) === lineOf(range.endContainer)) return;
+      settle();
+      const text = getSelection();
+      if (!text?.rangeCount) return;
+      const range = text.getRangeAt(0);
+      const start = lineOf(range.startContainer);
+      const end = lineOf(range.endContainer);
+      if (!start || !end || start === end) return;
       e.preventDefault();
       writeClipboard(marked(range)).catch(fail);
     },

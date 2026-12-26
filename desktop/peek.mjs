@@ -190,6 +190,35 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   );
   const seen = (await inView()).at(-1)[0];
   assert.ok(last - seen === 0 || last - seen === 1, `${last} after ${seen}`);
+  // One that starts in the heading starts with the first line in view. A scroll
+  // changes nothing, and a comment is on the same lines.
+  await show(101 * 20, 102);
+  const code = await excerpt.boundingBox();
+  const top = (await inView())[0][0];
+  const until = await box(top + 4, all.split("\n")[top + 3].trim());
+  await page.mouse.move(until.x, code.y - 2);
+  await page.mouse.down();
+  await page.mouse.move(until.right - 1, until.y, { steps: 4 });
+  await page.mouse.up();
+  let taken;
+  for (const at of [101 * 20, 1e9]) {
+    await show(at, at === 1e9 ? 4 * parts : 102);
+    await page.evaluate(() => {
+      window.copied = undefined;
+    });
+    await press("ControlOrMeta+c");
+    await page.waitForFunction(() => window.copied);
+    const text = await page.evaluate(() => window.copied);
+    assert.ok([5, 6].includes(text.split("\n").length), text);
+    taken ??= text;
+    assert.equal(text, taken);
+  }
+  const began = top + 5 - taken.split("\n").length;
+  await press("f");
+  await page.getByText("To find what is marked").waitFor();
+  await press("c");
+  await title.getByText(`counts.ts · head lines ${began}–${top + 4}`).waitFor();
+  await press("Escape");
   await press("Escape");
   agent("withdraw", { review_id: review.review_id });
 }

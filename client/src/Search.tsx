@@ -663,6 +663,12 @@ export function searchTools(
       return;
     const aim = viewer()?.commandTarget();
     const peeked = peekWord(aim);
+    const marked = aim?.peek?.startContainer.parentElement;
+    if (marked?.closest(".peek [data-line]") && !aim?.clicked)
+      if (!peeked?.selected)
+        return fail(
+          "To find what is marked, mark a name or text of one line that starts with one.",
+        );
     const pin = aim?.clicked ? undefined : locations.command()?.list();
     let name =
       peeked?.selected ?? peeked?.word ?? pin?.usage ?? pin?.definition;
