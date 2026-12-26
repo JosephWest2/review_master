@@ -2,6 +2,7 @@ import { createSignal } from "solid-js";
 import { unpaired } from "../public/session.js";
 import type { ShowAction, ViewerSession } from "./agents";
 import { OwnerError, request } from "./api";
+import { desktop } from "./commands";
 
 export interface Notice {
   id: number;
@@ -20,6 +21,8 @@ interface Update {
   annotations: number;
   registered: boolean;
   version: number;
+  /** Which run of the daemon answers. Missing from one older than this page. */
+  run?: number;
   after: number;
   events: Notice[];
   /** Missing from a daemon older than this page. */
@@ -30,6 +33,21 @@ interface Update {
 export const [listening, setListening] = createSignal<
   NonNullable<Update["listening"]>
 >([]);
+
+// A browser has six connections for all tabs of one address, and a request that
+// waits for news holds one. A tab that nobody sees asks without waiting, and
+// again before the daemon takes it for closed.
+const unseen = () => document.hidden && !desktop;
+const pause = (ms: number) =>
+  new Promise<void>((resolve) => {
+    const seen = new AbortController();
+    const end = () => {
+      seen.abort();
+      resolve();
+    };
+    document.addEventListener("visibilitychange", end, { signal: seen.signal });
+    setTimeout(end, ms);
+  });
 
 // No outstanding second poll, including while restoring state after a
 // disconnect. Advance both positions only after applying the update.
@@ -43,6 +61,7 @@ export async function stream(
 ) {
   let indexes = 0;
   let version: number | undefined;
+  let run: number | undefined;
   const cursor = sessionStorage.getItem("rvw.after");
   let after = cursor === null ? undefined : Number(cursor);
   let retry = 250;
@@ -59,10 +78,17 @@ export async function stream(
           annotations: session.epoch(),
           indexes,
           listening: listening(),
+          unseen: unseen(),
         },
         signal,
       );
       if (signal.aborted) return;
+      // Between two requests of a tab that nobody sees, the daemon can be
+      // replaced without one that fails. That is a lost connection all the same.
+      const replaced =
+        version !== undefined && retry === 250 && run !== data.run;
+      run = data.run;
+      if (replaced) throw Error("Another run of the daemon");
       setListening(data.listening ?? []);
       if (view !== session.view) continue;
       await session.receive(
@@ -81,13 +107,12 @@ export async function stream(
       sessionStorage.setItem("rvw.after", String(after));
       connection("");
       retry = 250;
-      if (
-        !data.show &&
-        version === data.version &&
-        performance.now() - started < 10
-      )
-        await new Promise((r) => setTimeout(r, 10));
+      const same = !data.show && version === data.version;
       version = data.version;
+      // A browser rounds this up to whole seconds in a tab that nobody sees.
+      if (unseen()) await pause(1900);
+      else if (same && performance.now() - started < 10)
+        await new Promise((r) => setTimeout(r, 10));
     } catch (error) {
       if (signal.aborted) return;
       if (

@@ -1,19 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { load } from "./load.js";
 
 // The page holds the links of one index. Then the server drops that index and
 // builds it again. `ids` are what it says about it, one request after another.
 async function check(t, ids, { held = "x:without-0a", focus = true } = {}) {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("..", import.meta.url)),
-    logLevel: "error",
-    server: { middlewareMode: true, ws: false },
-    optimizeDeps: { noDiscovery: true },
-  });
-  t.after(() => vite.close());
-  const { FileLinks } = await vite.ssrLoadModule("/src/viewer/links.ts");
+  const { FileLinks } = await load("viewer/links.ts");
   t.mock.method(globalThis, "fetch", async (_, { body }) => {
     const { action } = JSON.parse(body);
     requests.push(action);
