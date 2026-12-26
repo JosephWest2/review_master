@@ -9,15 +9,11 @@ use std::time::Instant;
 /// message (`name =`) or term (`-name =`) and no line has FreeMarker syntax,
 /// so a template for a properties file is still a template.
 pub(super) fn is_fluent(source: &str) -> bool {
-    let comment = |line: &&str| {
-        let text = line.trim_start_matches('#');
-        text.len() < line.len() && (text.is_empty() || text.starts_with(' '))
-    };
     let message = source
         .trim_start_matches('\u{feff}')
         .lines()
         .map(str::trim_end)
-        .find(|line| !line.is_empty() && !comment(line))
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
         .is_none_or(|line| {
             line.split_once('=').is_some_and(|(name, _)| {
                 let name = name.trim_end_matches(' ');
@@ -28,17 +24,43 @@ pub(super) fn is_fluent(source: &str) -> bool {
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
             })
         });
-    // `${ $price }` is a dollar sign before a Fluent variable.
-    let interpolation = || {
-        source.split("${").skip(1).any(|rest| {
-            rest.split_once('}')
-                .is_some_and(|(inside, _)| !inside.contains('$'))
-        })
+    // Fluent has `{ $price }`, also after a dollar sign, and by mistake
+    // `${price}`. A file with only the last is a template.
+    let variable = || {
+        let mut braces = source.split('{').skip(1);
+        braces.any(|rest| rest.trim_start_matches(' ').starts_with('$'))
     };
     let s = source.as_bytes();
     message
-        && !interpolation()
+        && (!source.contains("${") || variable())
         && !(0..s.len()).any(|i| tag(s, i, b'<').or_else(|| tag(s, i, b'[')).is_some())
+}
+
+/// The grammar cuts a reference such as `{ Command }` after its capitals, which
+/// it takes for a function. This gives them a small first letter, which keeps
+/// the offsets. None when there is no such reference.
+pub(super) fn references(source: &str) -> Option<String> {
+    let space = [' ', '\r', '\n'];
+    let capitals = source.match_indices('{').filter_map(|(brace, _)| {
+        let rest = source[brace + 1..].trim_start_matches(space);
+        let name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+        let function = || {
+            let after = rest.trim_start_matches(name);
+            after.trim_start_matches(space).starts_with('(')
+        };
+        (rest.starts_with(|c: char| c.is_ascii_uppercase()) && !function())
+            .then_some(source.len() - rest.len())
+    });
+    let mut s = String::new();
+    for at in capitals {
+        s.push_str(&source[s.len()..at]);
+        s.push(source.as_bytes()[at].to_ascii_lowercase().into());
+    }
+    if s.is_empty() {
+        return None;
+    }
+    s.push_str(&source[s.len()..]);
+    Some(s)
 }
 
 /// The offset after `<#`, `</#`, `<@` or `</@` when a tag or comment starts at
@@ -63,7 +85,7 @@ fn interpolation(s: &[u8], i: usize) -> bool {
 }
 
 fn word_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$' | b'@') || b >= 0x80
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'@') || b >= 0x80
 }
 
 /// The offset of `text` at or after `from`.
@@ -80,14 +102,18 @@ pub(super) fn highlight(source: &str, deadline: Instant) -> Result<Styles, Limit
     let n = s.len();
     let mut classes = vec![0; n];
     // The first directive sets the syntax for the whole template, as in
-    // FreeMarker, so `[#…]` in one that uses `<#…>` is text.
+    // FreeMarker, so `[#…]` in one that uses `<#…>` is text. In an
+    // interpolation it is part of a string.
+    let mut inside = false;
     let square = (0..n)
         .find(|&i| {
+            inside = interpolation(s, i) || inside && s[i] != b'}';
             let after = tag(s, i, b'<').or_else(|| tag(s, i, b'['));
-            after.is_some_and(|after| s[after - 1] == b'#')
+            !inside && after.is_some_and(|after| s[after - 1] == b'#')
         })
         .is_some_and(|i| s[i] == b'[');
     let (open, close) = if square { (b'[', b']') } else { (b'<', b'>') };
+    let mut unclosed = [false; 3];
     let mut i = 0;
     while i < n {
         let after = tag(s, i, open);
@@ -100,7 +126,7 @@ pub(super) fn highlight(source: &str, deadline: Instant) -> Result<Styles, Limit
         }
         // Text that never closes stays plain.
         let Some(after) = after else {
-            match expression(s, &mut classes, i + 2, open, b'}', false) {
+            match expression(s, &mut classes, i + 2, open, b'}', false, &mut unclosed) {
                 Ok(end) => {
                     classes[i..i + 2].fill(KEYWORD);
                     classes[end - 1] = KEYWORD;
@@ -114,7 +140,7 @@ pub(super) fn highlight(source: &str, deadline: Instant) -> Result<Styles, Limit
             continue;
         };
         if s[after..].starts_with(b"--") {
-            let end = find(s, after + 2, &[b'-', b'-', close]).map(|p| p + 3);
+            let end = comment_end(s, after + 2, close, &mut unclosed);
             if let Some(end) = end {
                 classes[i..end].fill(COMMENT);
             }
@@ -127,7 +153,7 @@ pub(super) fn highlight(source: &str, deadline: Instant) -> Result<Styles, Limit
             .map_or(n, |p| after + p);
         let directive = s[after - 1] == b'#';
         let declares = directive && matches!(&source[after..name], "macro" | "function");
-        let end = match expression(s, &mut classes, name, open, close, declares) {
+        let end = match expression(s, &mut classes, name, open, close, declares, &mut unclosed) {
             Ok(end) => end,
             Err(end) => {
                 classes[i..end].fill(0);
@@ -139,12 +165,26 @@ pub(super) fn highlight(source: &str, deadline: Instant) -> Result<Styles, Limit
         classes[i..name].fill(class);
         classes[end - 1] = class;
         i = end;
-        // The text in `<#noparse>` is not read as FreeMarker.
-        if s[after - 2] == open && directive && &source[after..name] == "noparse" {
-            i = find(s, i, &[open, b'/', b'#', b'n', b'o', b'p']).unwrap_or(n);
+        // The text in these two is not read as FreeMarker.
+        let name = &source[after..name];
+        let verbatim = matches!(name, "noparse" | "noParse" | "comment");
+        if s[after - 2] == open && directive && verbatim {
+            let start = [&[open], &b"/#"[..], name.as_bytes()].concat();
+            i = find(s, i, &start).unwrap_or(n);
+            if name == "comment" {
+                classes[end..i].fill(COMMENT);
+            }
         }
     }
     Ok(Styles::new(NAMES, classes, source))
+}
+
+/// The offset after a comment. `unclosed` remembers that none ends any more, so
+/// that the rest of the file is not searched for each.
+fn comment_end(s: &[u8], from: usize, close: u8, unclosed: &mut [bool; 3]) -> Option<usize> {
+    let end = (!unclosed[0]).then(|| find(s, from, &[b'-', b'-', close]))?;
+    unclosed[0] = end.is_none();
+    end.map(|end| end + 3)
 }
 
 /// Colour an expression up to the `close` that ends it. Ok is the offset after
@@ -157,6 +197,7 @@ fn expression(
     open: u8,
     close: u8,
     mut declares: bool,
+    unclosed: &mut [bool; 3],
 ) -> Result<usize, usize> {
     let n = s.len();
     let (mut i, mut depth) = (from, 0);
@@ -172,15 +213,18 @@ fn expression(
         }
         let run = |f: fn(u8) -> bool| s[i..].iter().position(|&b| !f(b)).map_or(n, |p| i + p);
         let (end, class) = if comment.is_some() {
-            let end = find(s, i, if open == b'[' { b"--]" } else { b"-->" });
-            (end.ok_or(i)? + 3, COMMENT)
+            let close = if open == b'[' { b']' } else { b'>' };
+            (comment_end(s, i, close, unclosed).ok_or(i)?, COMMENT)
         } else if matches!(b, b'"' | b'\'') {
             let raw = i > from && s[i - 1] == b'r' && !(i > from + 1 && word_byte(s[i - 2]));
-            let mut j = i + 1;
+            // As with comments, a quote that never ends is searched for once.
+            let never = &mut unclosed[if b == b'"' { 1 } else { 2 }];
+            let mut j = if *never && !raw { n } else { i + 1 };
             while j < n && s[j] != b {
                 j += if s[j] == b'\\' && !raw { 2 } else { 1 };
             }
             if j >= n {
+                *never = true;
                 return Err(i);
             }
             (j + 1, STRING)
@@ -198,11 +242,11 @@ fn expression(
             let end = run(word_byte);
             let before = &s[from..i];
             let class = if std::mem::take(&mut declares)
-                || (before.ends_with(b"?") && !before.ends_with(b"??"))
+                || before.ends_with(b"?")
                 || s.get(end) == Some(&b'(')
             {
                 FUNCTION
-            } else if before.ends_with(b".") && !before.ends_with(b"..") {
+            } else if before.ends_with(b".") {
                 0
             } else {
                 match &s[i..end] {
@@ -215,7 +259,6 @@ fn expression(
         } else {
             match b {
                 b'(' | b'[' | b'{' => depth += 1,
-                b')' | b']' | b'}' if depth == 0 => return Err(i),
                 b')' | b']' | b'}' => depth -= 1,
                 _ => {}
             }
@@ -236,6 +279,9 @@ mod tests {
     #[test]
     fn the_text_says_which_format() {
         for source in [
+            // By mistake, beside a right one.
+            "a = ${b} c\nd = { $e }\n",
+            "#Suit\na = b\n",
             "-brand = Firefox\nprice = ${ $amount }\n",
             "\u{feff}\r\n# Licence\r\n\r\n### Group\r\nab_c-1= x\r\n",
             "# Only a comment\n",
@@ -246,7 +292,7 @@ mod tests {
             "<#-- Licence -->\nname = x\n",
             "# Settings\nname = ${host}\n",
             "name = x\n[#if a]y = 1[/#if]\n",
-            "#define A 1\n",
+            "#define A ${b}\n",
             "##\n    # Settings\n",
             "Dear customer,\n",
         ] {
@@ -302,8 +348,90 @@ mod tests {
             [("<#noparse>", "keyword"), ("</#noparse>", "keyword")]
         );
         assert_eq!(
-            coloured("<#if 'a <b ${1 <#-- c <#t>[@id] [#if]"),
+            coloured("<#if 'a <b ${1 <#-- c <#if 1 <#t>[@id] [#if]"),
             [("<#t>", "keyword")]
         );
+        assert_eq!(
+            coloured("<#if 1 <#t> <#-- c -->"),
+            [("<#t>", "keyword"), ("<#-- c -->", "comment")]
+        );
+    }
+
+    #[test]
+    fn a_string_does_not_choose_the_syntax() {
+        assert_eq!(
+            coloured("${\"[#id]\"}<#t>"),
+            [
+                ("${", "keyword"),
+                ("\"[#id]\"", "string"),
+                ("}<#t>", "keyword"),
+            ]
+        );
+    }
+
+    #[test]
+    fn verbatim_text_and_comments() {
+        assert_eq!(
+            coloured("<#noParse>${a}</#noParse><#comment>b</#comment>"),
+            [
+                ("<#noParse>", "keyword"),
+                ("</#noParse><#comment>", "keyword"),
+                ("b", "comment"),
+                ("</#comment>", "keyword"),
+            ]
+        );
+    }
+
+    /// A part read wrongly here colours the text after it.
+    #[test]
+    fn strings_numbers_and_names() {
+        assert_eq!(
+            coloured(r#"<@_a.b-c d=r"\" e='\'' />#{1.5}</@>${1..f()}<#macro g h>"#),
+            [
+                ("<@_a.b-c", "function"),
+                ("=", "operator"),
+                (r#""\""#, "string"),
+                ("=", "operator"),
+                (r"'\''", "string"),
+                ("/", "operator"),
+                (">", "function"),
+                ("#{", "keyword"),
+                ("1.5", "number"),
+                ("}", "keyword"),
+                ("</@>", "function"),
+                ("${", "keyword"),
+                ("1", "number"),
+                ("f", "function"),
+                ("}<#macro", "keyword"),
+                ("g", "function"),
+                (">", "keyword"),
+            ]
+        );
+    }
+
+    #[test]
+    fn text_left_open_is_read_once() {
+        for text in ["<#-- a\n", "<#a <#-- b\n", "${\\\"\n", "${ a\n"] {
+            let source = text.repeat(200_000 / text.len());
+            highlight(&source, Instant::now() + Duration::from_secs(3)).unwrap();
+        }
+        let limit = |source: &str| highlight(source, Instant::now()).err();
+        assert_eq!(limit("${a}"), Some(Limit::Timeout));
+        assert_eq!(limit(&"a".repeat(17 << 10)), Some(Limit::Size));
+    }
+
+    #[test]
+    fn a_fluent_reference_can_start_with_a_capital() {
+        let source = "a = { Bb-Cc } { NUMBER($d) }\nnext = e\n";
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let styles = Grammar::Fluent.highlight(source, deadline).unwrap();
+        let line = source.lines().next().unwrap();
+        let tokens = styles.tokens(1, line).into_iter();
+        let words: Vec<_> = tokens.map(|(a, b, _)| &line[a - 1..b]).collect();
+        assert!(
+            words.contains(&"Bb-Cc") && words.contains(&"NUMBER"),
+            "{words:?}"
+        );
+        assert!(styles.tokens(2, "next = e").contains(&(1, 4, "property")));
     }
 }

@@ -87,7 +87,12 @@ function crate(pkg) {
     ? `${repository}/tree/${commit}`
     : `https://crates.io/crates/${name}/${version}`;
   if (name.startsWith("tree-sitter-") && name !== "tree-sitter-language") {
-    const sha1 = commit || JSON.parse(read(join(dir, ".cargo_vcs_info.json"))).git.sha1;
+    const packed = commit || JSON.parse(read(join(dir, ".cargo_vcs_info.json"))).git.sha1;
+    // That commit of fluent-tooling was never published. This one has the same files.
+    const sha1 =
+      packed === "b55e44de2dfc65a4e5149fa1aa827b98d1f85f1c"
+        ? "39b017d2ec7f72a91a9850c7d943990c4339120b"
+        : packed;
     const own = ["tree-sitter-hcl", "tree-sitter-graphql"].includes(name);
     const queries = own
       ? []
