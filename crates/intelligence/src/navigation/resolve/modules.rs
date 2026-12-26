@@ -299,7 +299,54 @@ impl Index {
                 && (i.global || i.visible_at(n))
                 && (i.alias == "*" || self.binds(f, i, name, renamed, spelled))
         });
+        if go && receiver.is_none() {
+            let (packages, unread) = unread::noting(|| imports.map(|(_, i)| i).collect::<Vec<_>>());
+            // No two imports of a file bind one name, so where one spells it,
+            // what an unread package is called does not matter.
+            self.note(unread && !matches!(packages[..], [i] if i.alias == name));
+            return self.go_package_name(f, name, &packages);
+        }
         self.resolve_imports(f, n, receiver, imports, Vec::new(), expand)
+    }
+
+    /// A Go package is a directory, so its name leads to the line in the same
+    /// file that imports it. It is said to be outside where a name from it is.
+    fn go_package_name<'a>(
+        &self,
+        f: &'a File,
+        name: &str,
+        imports: &[&'a Import],
+    ) -> Option<Answer<'a>> {
+        let line = |i: &&'a Import| Location {
+            span: Span {
+                line: i.line,
+                columns: [1, 0],
+            },
+            signature: Some(&i.statement),
+            ..f.start()
+        };
+        match imports {
+            [] => None,
+            [i] => {
+                // Doubt about where it is does not change the line.
+                let (outside, unread) = unread::noting(|| {
+                    self.unsure_import(Grammar::Go, name, i);
+                    *self.go_import(&f.path, &i.module) == Found::Outside
+                });
+                Some(Answer::Jump {
+                    badge: match outside && !unread {
+                        true => Badge::External,
+                        false => Badge::Resolved,
+                    },
+                    target: line(i),
+                })
+            }
+            several => Some(Answer::Matches {
+                badge: Badge::BestMatches,
+                targets: several.iter().map(line).collect(),
+                truncated: false,
+            }),
+        }
     }
 
     /// The module file that a Python `from pkg import sub` names, when the

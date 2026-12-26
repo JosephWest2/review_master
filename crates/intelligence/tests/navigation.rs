@@ -792,6 +792,33 @@ fn rust_struct_pattern_field_is_not_a_use_of_a_local() {
 
 // Where used for a variable leaves out a label spelled like it, and the reverse.
 #[test]
+fn references_of_a_go_package_name_stay_with_its_import() {
+    let source = "package shop\n\nimport tar \"ex.org/shop/archive\"\n\n\
+        func open() { tar.Open(); tar.Open() }\n\
+        func hide(tar *box) { tar.Open() }\n\
+        type box struct{ tar int }\n";
+    let mut index = Index::default();
+    add(&mut index, "shop/a.go", source, false);
+    let other = "package shop\n\nimport \"archive/tar\"\n\nvar _ = tar.New()\n";
+    add(&mut index, "shop/b.go", other, true);
+    let uses = |path, line, column| {
+        let Answer::Matches { targets, .. } = index.references(path, line, column, 0) else {
+            panic!()
+        };
+        (targets.iter())
+            .map(|t| (t.path, t.span.line, t.span.columns[0]))
+            .collect::<Vec<_>>()
+    };
+    let all = [3, 5, 5].into_iter().zip([8, 15, 27]);
+    let all: Vec<_> = all.map(|(l, c)| ("shop/a.go", l, c)).collect();
+    assert_eq!(uses("shop/a.go", 5, 15), all);
+    assert_eq!(uses("shop/a.go", 3, 8), all);
+    assert_eq!(uses("shop/b.go", 5, 9), [("shop/b.go", 5, 9)]);
+    // A name from the package is still looked for everywhere.
+    assert!(uses("shop/a.go", 5, 19).len() > 2);
+}
+
+#[test]
 fn references_keep_labels_and_variables_apart() {
     for (path, src, variable, label) in [
         (

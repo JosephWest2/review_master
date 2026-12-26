@@ -30,6 +30,7 @@ export const badges = {
   resolved: "Resolved",
   best_matches: "Best matches",
   syntactic: "Possible uses",
+  external: "External",
 };
 export type Badge = keyof typeof badges;
 export type Answer =

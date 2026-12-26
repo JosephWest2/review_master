@@ -9,7 +9,7 @@ import (
 
 // The alias v3 names the sibling module's package, never pb/v3.
 var cluster = v3.Cluster
-//            ^ nothing
+//            ^ jump server/config/check.go:7
 //               ^ jump cluster
 var bar = pb.New
 //           ^ outside

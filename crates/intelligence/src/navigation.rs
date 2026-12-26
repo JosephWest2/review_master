@@ -608,6 +608,8 @@ pub enum Badge {
     Syntactic,
     Scip,
     ScipUses,
+    /// The import of a package that is outside the repository.
+    External,
 }
 
 #[derive(Clone, Debug, Serialize)]
