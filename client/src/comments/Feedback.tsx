@@ -69,6 +69,12 @@ function key(d: Draft) {
 type Drafts = Record<string, Draft & { body: string }>;
 // The desktop app has one window, whose drafts outlast it. A tab has its own.
 const storage = desktop ? localStorage : sessionStorage;
+// The page of an earlier build kept those of the window like those of a tab. They must
+// not come back once they are discarded here.
+function keep(drafts: Drafts) {
+  storage.setItem("rvw.drafts", JSON.stringify(drafts));
+  if (desktop) sessionStorage.removeItem("rvw.drafts");
+}
 // Replies had a key for each snapshot, so a discussion can have several.
 function stored(): Drafts {
   const all: Drafts = {};
@@ -80,7 +86,6 @@ function stored(): Drafts {
       return {};
     }
   };
-  // The page of an earlier build kept those of the window like those of a tab.
   const old = { ...read(sessionStorage), ...read(storage) };
   for (const d of Object.values(old)) {
     try {
@@ -92,10 +97,7 @@ function stored(): Drafts {
     }
   }
   try {
-    if (desktop && sessionStorage.getItem("rvw.drafts")) {
-      storage.setItem("rvw.drafts", JSON.stringify(all));
-      sessionStorage.removeItem("rvw.drafts");
-    }
+    if (desktop && sessionStorage.getItem("rvw.drafts")) keep(all);
   } catch {
     // Storage can be full. They stay where they are.
   }
@@ -190,7 +192,7 @@ export function feedback(
     else delete next[key(d)];
     saved = next;
     try {
-      storage.setItem("rvw.drafts", JSON.stringify(next));
+      keep(next);
     } catch {
       fail("Drafts will only last until reload.");
     }
