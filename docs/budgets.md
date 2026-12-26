@@ -108,7 +108,8 @@ milliseconds unless a row says otherwise.
 ## Index size
 
 One side of a comparison is indexed up to an estimated 2.5 GiB, which is enough for the whole of
-Kubernetes. Files go in by the order of their paths, and those after the cap have no navigation
+Kubernetes. Files go in by the order of their paths, stylesheets last
+([their part](parser-support/css.md#custom-properties)), and those after the cap have no navigation
 ([what a reader sees](parser-support/every-language.md#large-and-unreadable-files)). Indexing a
 project's own source before its tests was considered and not chosen (#559).
 
