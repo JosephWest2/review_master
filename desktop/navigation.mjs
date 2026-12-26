@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { examples, formattedExamples } from "./documentation.mjs";
+import { examples, formattedExamples, openAfterPoll } from "./documentation.mjs";
 import { change, motion } from "./installation.mjs";
 import { comparison, routesApply } from "./responses.mjs";
 
@@ -1603,6 +1603,7 @@ async function refreshedDocumentation(tab, review) {
     if (action !== "links" || side !== "head" || path !== "main.ts") return route.continue();
     polls[index++].resolve(route);
   });
+  await openAfterPoll(page);
   try {
     await page.goto(review.items[0].url);
     const card = page.locator(".signature");

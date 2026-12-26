@@ -257,6 +257,22 @@ async function pointerPreviews(page, review, point, resize) {
   }
 }
 
+// The first poll of a page brings the state of the indexes. Links that were asked for
+// before the page has followed it are asked for again. It has once it polls again.
+export async function openAfterPoll(page) {
+  const poll = (first) =>
+    page.waitForRequest(
+      (r) =>
+        r.url().endsWith("/owner/events") && (r.postDataJSON().version === undefined) === first,
+    );
+  const followed = poll(true).then(() => poll(false));
+  const open = async (route) => {
+    await followed;
+    await route.continue();
+  };
+  await page.route("**/owner/get_review", open, { times: 1 });
+}
+
 // Leave real candidate lists in a partial index, lose a refresh, then
 // complete the shared lookup while Go is waiting on the same occurrence.
 async function interruptedPreview(page, review, point) {
@@ -284,19 +300,7 @@ async function interruptedPreview(page, review, point) {
   };
   await page.route(files, partial);
   await page.route(navigation, interrupt);
-  // The first poll of a page brings the state of the indexes. Links that were asked for
-  // before the page has followed it are asked for again. It has once it polls again.
-  const poll = (first) =>
-    page.waitForRequest(
-      (r) =>
-        r.url().endsWith("/owner/events") && (r.postDataJSON().version === undefined) === first,
-    );
-  const followed = poll(true).then(() => poll(false));
-  const open = async (route) => {
-    await followed;
-    await route.continue();
-  };
-  await page.route("**/owner/get_review", open, { times: 1 });
+  await openAfterPoll(page);
   try {
     await page.mouse.move(0, 0);
     await page.goto(review.items[0].url);
