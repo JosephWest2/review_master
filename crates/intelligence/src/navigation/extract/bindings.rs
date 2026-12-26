@@ -139,7 +139,8 @@ impl<'t, 's> Site<'_, 't, 's> {
             [.., case, _statements] if go_case(case.node.kind()) => Some(range(case.node)),
             _ => None,
         };
-        let defs = out.definitions.get(&n.name).into_iter().flatten().rev();
+        // Generated code can declare a name in tens of thousands of blocks.
+        let defs = (out.definitions.get(&n.name).into_iter().flatten().rev()).take(1000);
         let start = function.node.start_byte() as u32;
         defs.take_while(|d| out.names[d.pos as usize].byte >= start)
             .any(|d| match d.kind {
