@@ -352,7 +352,9 @@ fn parse(name: &str, files: Vec<(String, String)>) -> Fixture {
     for check in &fixture.checks {
         for want in check.want.iter().chain(check.gets.iter().flatten()) {
             for label in labels(want) {
-                if !fixture.defs.contains_key(label) && !files.iter().any(|(f, _)| f == label) {
+                if !fixture.defs.contains_key(label)
+                    && !files.iter().any(|(f, _)| f == file_line(label).0)
+                {
                     fixture.errors.push(format!(
                         "{name}/{}:{}: no `def {label}` marker and no file {label}",
                         check.file, check.line
@@ -368,7 +370,7 @@ fn parse(name: &str, files: Vec<(String, String)>) -> Fixture {
 fn word(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_-./".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || "_-./:".contains(c))
 }
 
 fn want_of(text: &str) -> Result<Vec<Want>, String> {
@@ -583,13 +585,19 @@ fn check_response(report: &mut Report, fixture: &Fixture, index: &Index) {
 }
 
 /// Whether a location is the definition marked with this label, or, for a
-/// label that names a file, the file itself: an empty span at its start,
-/// which no declaration inside the file can have.
+/// label that names a file, or a line of one as `main.go:4`, an empty span at
+/// its start, which no declaration inside the file can have.
 fn at(fixture: &Fixture, location: &Location, label: &str) -> bool {
     if fixture.defs.contains_key(label) {
         return at_def(fixture, location, label);
     }
-    location.path == label && location.span.line == 1 && location.span.columns == [1, 0]
+    (location.path, location.span.line) == file_line(label) && location.span.columns == [1, 0]
+}
+
+fn file_line(label: &str) -> (&str, u32) {
+    let line = label.rsplit_once(':');
+    line.and_then(|(file, line)| Some((file, line.parse().ok()?)))
+        .unwrap_or((label, 1))
 }
 
 fn at_def(fixture: &Fixture, location: &Location, label: &str) -> bool {
@@ -931,10 +939,14 @@ fn check_skips(
                 let point = || format!("{name} skipping {} at {path}:{l}:{c}", files[k].0);
                 let after = partial.lookup(path, *l, *c);
                 let marked = partial.unsure_at(path, *l, *c);
+                // Doubt can take the label of a Go package name away, but
+                // never add it.
+                let unlabelled = |s: &str| s.replace("badge: External", "badge: Resolved");
                 let wrong = |before: &str, after: &Answer, marked: bool| {
                     marked && matches!(after, Answer::Outside { .. })
                         || (!marked || matches!(after, Answer::Jump { .. }))
-                            && before != format!("{after:?}")
+                            && ![before.to_owned(), unlabelled(before)]
+                                .contains(&format!("{after:?}"))
                 };
                 if wrong(lookup, &after, marked) || wrong(link, &skipped.answer, skipped.incomplete)
                 {

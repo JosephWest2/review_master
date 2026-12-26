@@ -1,6 +1,6 @@
 use rvw_intelligence::{
     Grammar,
-    navigation::{Answer, Badge, Candidates, Index, RustIncludes, UnreadFile},
+    navigation::{Answer, Badge, Candidates, GoManifest, Index, RustIncludes, UnreadFile},
 };
 use std::time::{Duration, Instant};
 
@@ -791,6 +791,112 @@ fn rust_struct_pattern_field_is_not_a_use_of_a_local() {
 }
 
 // Where used for a variable leaves out a label spelled like it, and the reverse.
+#[test]
+fn a_go_package_name_is_external_only_where_that_is_certain() {
+    let mut index = Index::default();
+    add(&mut index, "lib/lib.go", "package lib\n", false);
+    let skipped = |path, text: &[u8]| UnreadFile::skipped(path, Grammar::Go, Some(text), || false);
+    // That it spells the name of another package says nothing about that one.
+    let text = b"package gone\nimport \"errors\"\nfunc Open() {}\n";
+    index.add_unread(skipped("gone/gone.go", text));
+    for (import, badge) in [
+        ("errors", Badge::External),
+        ("lib", Badge::Resolved),
+        // Only a skipped file is in it.
+        ("gone", Badge::Resolved),
+    ] {
+        let source = format!("package app\n\nimport \"{import}\"\n\nvar _ = {import}.Make()\n");
+        let path = format!("app/{import}.go");
+        add(&mut index, &path, &source, false);
+        let Answer::Jump { badge: got, target } = index.lookup(&path, 5, 9) else {
+            panic!("{import}: {:?}", index.lookup(&path, 5, 9))
+        };
+        assert_eq!((got, target.span.line), (badge, 3), "{import}");
+    }
+    // Before every file is in, or past the size limit, no package is.
+    index.incomplete = true;
+    let answer = index.lookup("app/errors.go", 5, 9);
+    let resolved = |a: &Answer| {
+        matches!(
+            a,
+            Answer::Jump {
+                badge: Badge::Resolved,
+                ..
+            }
+        )
+    };
+    assert!(resolved(&answer), "{answer:?}");
+    index.incomplete = false;
+    // Named by its package clause, beside an import that lacks a file.
+    add(&mut index, "go-lib/lib.go", "package golib\n", false);
+    let source = "package app\n\nimport (\n\"go-lib\"\n\"gone\"\n)\n\nvar _ = golib.Make(gone.X)\n";
+    add(&mut index, "app/two.go", source, false);
+    index.add_unread(skipped("gone/more.go", b"package gone\n// golib\n"));
+    let answer = index.lookup("app/two.go", 8, 9);
+    assert!(
+        matches!(&answer, Answer::Jump { target, .. } if target.span.line == 4),
+        "{answer:?}"
+    );
+    // Go builds a download, and a module here declares the path too.
+    for (path, text) in [
+        (
+            "own/go.mod",
+            "module ex.org/own\nrequire ex.org/log v1.0.0\n",
+        ),
+        ("log/go.mod", "module ex.org/log\n"),
+    ] {
+        index.add_go_manifest(GoManifest::parse(path, text));
+    }
+    add(&mut index, "log/log.go", "package log\n", false);
+    let source = "package own\n\nimport \"ex.org/log\"\n\nvar _ = log.Make()\n";
+    add(&mut index, "own/own.go", source, false);
+    let answer = index.lookup("own/own.go", 5, 9);
+    assert!(resolved(&answer), "{answer:?}");
+    // Go refuses two imports of one name, so neither is sure.
+    let source = "package app\n\nimport (\n\"a/tar\"\n\"b/tar\"\n)\n\nvar _ = tar.New()\n";
+    add(&mut index, "app/both.go", source, false);
+    let answer = index.lookup("app/both.go", 8, 9);
+    let Answer::Matches { targets, .. } = &answer else {
+        panic!("{answer:?}")
+    };
+    let lines = targets.iter().map(|t| t.span.line).collect::<Vec<_>>();
+    assert_eq!(lines, [4, 5]);
+    // A file whose text was not read is in its directory too.
+    let source = "package app\n\nimport \"shut\"\n\nvar _ = shut.Make()\n";
+    add(&mut index, "app/shut.go", source, false);
+    let unread = UnreadFile::skipped("shut/shut.go", Grammar::Go, None, || false);
+    index.add_unread(unread);
+    let answer = index.lookup("app/shut.go", 5, 9);
+    assert!(resolved(&answer), "{answer:?}");
+}
+
+#[test]
+fn references_of_a_go_package_name_stay_with_its_import() {
+    let source = "package shop\n\nimport tar \"ex.org/shop/archive\"\n\n\
+        func open() { tar.Open(); tar.Open() }\n\
+        func hide(tar *box) { tar.Open() }\n\
+        type box struct{ tar int }\n";
+    let mut index = Index::default();
+    add(&mut index, "shop/a.go", source, false);
+    let other = "package shop\n\nimport \"archive/tar\"\n\nvar _ = tar.New()\n";
+    add(&mut index, "shop/b.go", other, true);
+    let uses = |path, line, column| {
+        let Answer::Matches { targets, .. } = index.references(path, line, column, 0) else {
+            panic!()
+        };
+        (targets.iter())
+            .map(|t| (t.path, t.span.line, t.span.columns[0]))
+            .collect::<Vec<_>>()
+    };
+    let all = [3, 5, 5].into_iter().zip([8, 15, 27]);
+    let all: Vec<_> = all.map(|(l, c)| ("shop/a.go", l, c)).collect();
+    assert_eq!(uses("shop/a.go", 5, 15), all);
+    assert_eq!(uses("shop/a.go", 3, 8), all);
+    assert_eq!(uses("shop/b.go", 5, 9), [("shop/b.go", 5, 9)]);
+    // A name from the package is still looked for everywhere.
+    assert!(uses("shop/a.go", 5, 19).len() > 2);
+}
+
 #[test]
 fn references_keep_labels_and_variables_apart() {
     for (path, src, variable, label) in [

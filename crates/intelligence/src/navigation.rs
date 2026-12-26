@@ -610,6 +610,8 @@ pub enum Badge {
     Syntactic,
     Scip,
     ScipUses,
+    /// The import of a package that is outside the repository.
+    External,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -854,7 +856,8 @@ pub struct Index {
     // import path, and whether an unread manifest can change it. Built once,
     // after every file of the snapshot is in.
     go_found: HashMap<String, HashMap<String, (gomod::Found, bool)>>,
-    // The Go files of each directory, in the order they came in.
+    // The indexed Go files of each directory, in the order they came in. A
+    // directory whose files were all skipped has none.
     go_directories: BTreeMap<String, Vec<usize>>,
     // The package names declared in each directory, outside `_test.go` files.
     // Then each name that differs from its directory's last segment, or is

@@ -1415,9 +1415,9 @@ impl<'t, 's> Site<'_, 't, 's> {
             // A lexical binding shadows the whole block, including closures
             // written before its initializer. var is also hoisted.
             0..0
-        } else if kind == Variable
+        } else if (kind == Variable || g == Grammar::Go && k == "const_spec")
             && !matches!(g, Grammar::Python | Grammar::Php)
-            // A Go package variable is visible in the whole package.
+            // A Go package's variables and constants are visible in all of it.
             && (local || g != Grammar::Go)
             && !matches!(
                 k,
@@ -1425,6 +1425,9 @@ impl<'t, 's> Site<'_, 't, 's> {
             )
         {
             0..p.end_byte() as u32
+        } else if g == Grammar::Go && local && matches!(k, "type_spec" | "type_alias") {
+            // Unlike a constant, a type can name itself.
+            0..self.node.start_byte() as u32
         } else {
             0..0
         };
