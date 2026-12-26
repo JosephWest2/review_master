@@ -351,7 +351,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         s.claim_ms,
         0,
         86400000,
-        "How long a thread claim lasts without activity, in milliseconds.",
+        "How long a thread stays claimed without activity, in milliseconds.",
         false,
         Named("Claim length")
     );
@@ -555,7 +555,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         b.similarity,
         1,
         100,
-        "Minimum similarity percentage for a rename.",
+        "Minimum similarity percentage for a file to count as renamed.",
         false,
         Named("Rename similarity")
     );
@@ -1000,7 +1000,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         json!("unified"),
         json!(["unified", "changes_only", "split", "new"]),
         "How a changed file opens.",
-        "side by side diff view",
+        "side by side diff view unified split",
         BOTH,
         true,
         false,
@@ -1064,7 +1064,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         operations::rubric(),
         json!("an object of named guidance texts"),
         "Advice for authors of reading lists.",
-        "policy",
+        "repository policy",
         BOTH,
         true,
         false,
@@ -1158,7 +1158,10 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
                 }
                 _ => "Warning in a review result. An empty message keeps the warning details.",
             },
-            "",
+            match code {
+                "unlisted_changes" | "range_outside_change" => "coverage",
+                _ => "",
+            },
             "global",
             false,
             false,

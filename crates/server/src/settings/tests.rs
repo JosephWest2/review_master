@@ -2040,6 +2040,28 @@ async fn window_edits_and_file_rejections_share_the_registry() {
             .unwrap()
             .contains(&font["default"])
     );
+    // The words the window shows for these.
+    for (query, keys) in [
+        (
+            "coverage advice",
+            &[
+                "guidance.warnings.range_outside_change",
+                "guidance.warnings.unlisted_changes",
+            ][..],
+        ),
+        ("repository rubric", &[RUBRIC]),
+        ("renamed", &["git.similarity"]),
+        ("claimed", &["review.claim_ms"]),
+        ("changed file unified", &["viewer.default_layout"]),
+    ] {
+        let rows = call(Action::Find, json!({"query":query})).await.unwrap();
+        let rows = rows["settings"].as_array().unwrap();
+        let found: Vec<_> = rows
+            .iter()
+            .map(|row| row["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(found, keys, "{query}");
+    }
     let rows = call(Action::Find, json!({"keys":["options.default.blocking"]}))
         .await
         .unwrap();
