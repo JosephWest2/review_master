@@ -108,8 +108,10 @@ impl Index {
             };
         }
         // A struct declared under one build tag comes before a type another
-        // tag defines over something else, which is followed only after.
+        // tag defines over something else, and beside a field that one leads to
+        // in another package.
         let mut next = None;
+        let mut own = None;
         for (o, d) in types {
             // The fields owned by `t` are those of the struct at the end of
             // its hint, so a key matches them only at that struct's level.
@@ -117,13 +119,7 @@ impl Index {
             let inner = hint.trim_start_matches("[]");
             let depth = (hint.len() - inner.len()) / 2;
             match inner.split(' ').next().unwrap_or_default() {
-                "struct" if depth == steps => {
-                    let hits = fields();
-                    return match hits.is_empty() {
-                        true => Key::Struct(Some((o, d))),
-                        false => Key::Fields(hits),
-                    };
-                }
+                "struct" if depth == steps => own = own.or(Some((o, d))),
                 "struct" | "" => {}
                 _ if depth <= steps => {
                     next = next.or(Some((o, inner.to_owned() + &"[]".repeat(steps - depth))));
@@ -131,12 +127,22 @@ impl Index {
                 _ => {}
             }
         }
-        match next {
+        let followed = match next {
             Some((o, next)) if hops < 8 => {
                 let at = if std::ptr::eq(o, f) { at } else { u32::MAX };
                 self.go_key(o, at, &next, name, hops + 1)
             }
             _ => Key::Value,
+        };
+        let Some((o, d)) = own else { return followed };
+        let mut hits = fields();
+        if let Key::Fields(more) = followed {
+            let far = |h: &Hit<'a>| directory(&h.0.path) != directory(&o.path);
+            hits.extend(more.into_iter().filter(far));
+        }
+        match hits.is_empty() {
+            true => Key::Struct(Some((o, d))),
+            false => Key::Fields(hits),
         }
     }
 
