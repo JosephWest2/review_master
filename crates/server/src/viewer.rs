@@ -45,8 +45,9 @@ pub(super) struct Viewer {
     capacity: Arc<tokio::sync::Semaphore>,
     /// Text needs no snapshot, so it never holds up a file.
     text: Arc<tokio::sync::Semaphore>,
-    /// To start colouring. Colours that arrive later never hold up a file.
-    colours: Arc<tokio::sync::Semaphore>,
+    /// Helpers that colour. A few at once leave room to read other files.
+    quick: tokio::sync::Semaphore,
+    slow: tokio::sync::Semaphore,
     cache: rows::Cache,
     background: navigation::Background,
     pub(crate) importing: Arc<tokio::sync::Semaphore>,
@@ -72,12 +73,14 @@ impl Viewer {
 
 impl Default for Viewer {
     fn default() -> Self {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         Self {
             actions: Default::default(),
             searches: Arc::new(tokio::sync::Semaphore::new(2)),
             capacity: Arc::new(tokio::sync::Semaphore::new(2)),
             text: Arc::new(tokio::sync::Semaphore::new(1)),
-            colours: Arc::new(tokio::sync::Semaphore::new(2)),
+            quick: tokio::sync::Semaphore::new(2),
+            slow: tokio::sync::Semaphore::new((cores / 2).clamp(1, 4)),
             cache: Default::default(),
             background: Default::default(),
             importing: Arc::new(tokio::sync::Semaphore::new(1)),
