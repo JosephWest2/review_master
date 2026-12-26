@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 /// An update replaces the program under an agent that runs `rvw mcp`.
 #[test]
@@ -76,4 +77,39 @@ fn a_submission_gives_its_memory_back() {
     }
     h.stop();
     server.wait().unwrap();
+}
+
+/// The first call comes while an update still writes the file, or after it left
+/// one that cannot start.
+#[test]
+fn a_program_that_cannot_start_leaves_the_daemon_running() {
+    let h = Home::repo();
+    let program = h.bin.path().join("rvw");
+    h.rvw(&["list", "--all"]);
+    let socket = fs::metadata(h.data().join("daemon.sock")).unwrap();
+    let whole = fs::read(&program).unwrap();
+    for (part, mode) in [
+        (0, 0o755),
+        (whole.len() / 5, 0o755),
+        (whole.len() - 1, 0o644),
+    ] {
+        let mut mcp = Mcp::new(&h);
+        mcp.send("tools/call", json!({"name":"unknown"}));
+        mcp.output.read_line(&mut String::new()).unwrap();
+        fs::remove_file(&program).unwrap();
+        fs::write(&program, &whole[..part]).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(mode)).unwrap();
+        let list = json!({"name":"list_reviews","arguments":{"all_repositories":true}});
+        mcp.send("tools/call", list);
+        let result = mcp.receive();
+        assert_eq!(result["isError"], false, "{part} {result}");
+        fs::remove_file(&program).unwrap();
+        fs::write(&program, &whole).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let now = fs::metadata(h.data().join("daemon.sock")).unwrap();
+    assert_eq!(
+        (now.ino(), now.ctime_nsec()),
+        (socket.ino(), socket.ctime_nsec())
+    );
 }

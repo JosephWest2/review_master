@@ -161,11 +161,11 @@ pub async fn serve(detached: bool) -> Result<()> {
     }
     let dir = data::directory()?;
     if !detached {
-        return run(&dir, false, Build::current()?).await;
+        return run(&dir, false, Build::own()?).await;
     }
     let log = Log::start(&dir)?;
     let result = async {
-        let mut build = Build::current()?;
+        let mut build = Build::own()?;
         build.port = env::var("RVW_START_PORT")?.parse::<u16>()?.into();
         run(&dir, true, build).await
     }
