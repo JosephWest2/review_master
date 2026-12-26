@@ -2268,16 +2268,19 @@ export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
   await comparison(page).getByText("HEAD~1").waitFor();
   await loads.end();
   // Only the rows of an old line say which new one it leads to.
-  for (const [key, chosen] of [
-    ["d", () => compared(false)],
-    ["u", () => on("New only")],
+  // Without an answer to that, the file still opens.
+  for (const [key, chosen, line, status] of [
+    ["d", () => compared(false), 310],
+    ["u", () => on("New only"), 310],
+    ["u", () => on("New only"), 1, 500],
   ]) {
     await page.goto(url);
     await page.locator(".code .row").first().waitFor();
     gate = Promise.withResolvers();
     await page.route("**/owner/file_rows", async (route) => {
       await gate.promise;
-      await route.continue();
+      if (status && route.request().postDataJSON().locate) await route.fulfill({ status });
+      else await route.continue();
     });
     await routesApply(page);
     await page.locator('[data-item="old"] .itemLink').click();
@@ -2285,7 +2288,7 @@ export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
     await press(key);
     await chosen();
     gate.resolve();
-    await page.locator("footer").getByText("head line 310").waitFor();
+    await page.locator("footer").getByText(`head line ${line} `).waitFor();
     await page.unrouteAll({ behavior: "wait" });
   }
   // Back leads out of this page, and can fail. The keys go on.

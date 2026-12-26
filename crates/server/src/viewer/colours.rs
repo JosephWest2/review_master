@@ -172,12 +172,34 @@ impl Jobs {
     }
 }
 
+/// Ends a job however its task ends, also by a panic. Until it is told
+/// otherwise that is a failure. None is a job that `left` ended.
+struct End<'a> {
+    jobs: &'a Jobs,
+    key: &'a LateKey,
+    failed: Option<bool>,
+}
+
+impl Drop for End<'_> {
+    fn drop(&mut self) {
+        if let Some(failed) = self.failed {
+            self.jobs.end(self.key, failed);
+        }
+    }
+}
+
 /// Runs a job that `ask` started. Dropping what `run` gives ends its helper.
 async fn work<F: Future<Output = Option<Late>>>(
     viewer: &Viewer,
     key: LateKey,
     run: impl Fn() -> F,
 ) {
+    let jobs = &viewer.cache.jobs;
+    let mut end = End {
+        jobs,
+        key: &key,
+        failed: Some(true),
+    };
     let turns = async {
         let quick = viewer.quick.acquire().await;
         let mut first = Box::pin(run());
@@ -196,13 +218,15 @@ async fn work<F: Future<Output = Option<Late>>>(
     };
     let late = tokio::select! {
         late = turns => late,
-        () = viewer.cache.jobs.left(&key) => return,
+        () = jobs.left(&key) => {
+            end.failed = None;
+            return;
+        }
     };
-    let failed = late.is_none();
     if let Some(late) = late {
         viewer.cache.coloured(key.clone(), late);
+        end.failed = Some(false);
     }
-    viewer.cache.jobs.end(&key, failed);
 }
 
 impl Api {
@@ -342,13 +366,16 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_failure_is_tried_again_later() {
-        let all = Arc::new(Helpers::default());
-        all.open(key("a"), Duration::ZERO, || None);
-        tokio::time::sleep(HOLD).await;
-        let jobs = &all.viewer.cache.jobs;
-        assert!(!jobs.running(&key("a")) && !jobs.ask(&key("a")));
-        assert!(!jobs.running(&key("a")));
-        tokio::time::sleep(FAILED).await;
-        assert!(jobs.ask(&key("a")));
+        let failures: [fn() -> _; 2] = [|| None, || panic!("for this test")];
+        for failure in failures {
+            let all = Arc::new(Helpers::default());
+            all.open(key("a"), Duration::ZERO, failure);
+            tokio::time::sleep(HOLD).await;
+            let jobs = &all.viewer.cache.jobs;
+            assert!(!jobs.running(&key("a")) && !jobs.ask(&key("a")));
+            assert!(!jobs.running(&key("a")));
+            tokio::time::sleep(FAILED).await;
+            assert!(jobs.ask(&key("a")));
+        }
     }
 }

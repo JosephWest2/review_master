@@ -71,6 +71,11 @@ impl Grammar {
         let source = if self == Self::Markdown && !source.ends_with('\n') {
             padded = format!("{source}\n");
             &padded
+        } else if self == Self::Fluent
+            && let Some(changed) = ftl::references(source)
+        {
+            padded = changed;
+            &padded
         } else {
             source
         };

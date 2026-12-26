@@ -18,6 +18,7 @@ impl Store {
         // Taken first, so that a write which the answer lacks still wakes the
         // window's next poll.
         let version = *self.changed.borrow();
+        let run = self.run;
         self.read(move |db| {
             let start = if let Some(after) = after { after } else {
                 // A new window starts with current state. Include any batch still
@@ -26,7 +27,7 @@ impl Store {
             };
             let notices = read_settings(&db.sql,start,true)?;
             let last=notices.last().and_then(|n|n["id"].as_i64()).unwrap_or(start);
-            Ok(json!({"version":version,"after":last,"events":notices}))
+            Ok(json!({"version":version,"run":run,"after":last,"events":notices}))
         }).await
     }
 

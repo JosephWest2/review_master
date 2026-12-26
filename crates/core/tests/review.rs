@@ -1792,6 +1792,21 @@ async fn agent_release_returns_open_work_to_waiters_without_replaying_changes() 
 }
 
 #[tokio::test]
+async fn an_answer_to_a_poll_names_the_run_of_the_daemon() {
+    let file = DbFile::new().unwrap();
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let db = Clock::default().open(file.path()).await;
+        for _ in 0..2 {
+            let news = db.owner_events(None, None, Duration::ZERO).await.unwrap();
+            runs.push(news["run"].as_u64().unwrap());
+        }
+        db.shutdown().await;
+    }
+    assert!(runs[0] == runs[1] && runs[1] != runs[2] && runs[2] == runs[3]);
+}
+
+#[tokio::test]
 async fn thread_action_conflicts_leave_the_claim_comments_events_and_key_alone() {
     let file = DbFile::new().unwrap();
     let clock = Clock::default();
