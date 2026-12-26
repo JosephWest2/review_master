@@ -76,6 +76,14 @@ impl Repo {
         self.git(&["commit", "-qm", "example"]);
         self.git(&["rev-parse", "HEAD"])
     }
+    /// The default limits but the one on time, for a file of many MiB. A slow
+    /// machine can take longer than that to hash one.
+    fn unhurried(&self) -> Reader {
+        self.reader.clone().with_budgets(Budgets {
+            timeout_ms: 600_000,
+            ..Default::default()
+        })
+    }
     fn shot(&self, at: &str) -> Snapshot {
         self.reader.snapshot(at).unwrap()
     }
@@ -251,9 +259,9 @@ fn hostile_targets_and_bounded_reads() {
     assert!(start.elapsed() < Duration::from_secs(1));
     fs::File::create(r.path.join("tracked"))
         .unwrap()
-        .set_len(17 << 20)
+        .set_len((16 << 20) + 1)
         .unwrap();
-    let large = r.shot("WORKTREE");
+    let large = r.unhurried().snapshot("WORKTREE").unwrap();
     assert!(large.files()["tracked"].unavailable());
     assert_eq!(
         r.reader
@@ -276,7 +284,10 @@ impl Repo {
         self.path.to_str().unwrap()
     }
     fn prepare(&self, payload: Value, n: u32) -> core::Result<core::Revision> {
-        let prepared = self.code().prepare(core::Prepare {
+        self.prepare_with(self.code(), payload, n)
+    }
+    fn prepare_with(&self, code: Code, payload: Value, n: u32) -> core::Result<core::Revision> {
+        let prepared = code.prepare(core::Prepare {
             scope: self.scope(),
             number: n,
             payload,
@@ -995,12 +1006,33 @@ async fn policy_notice_follows_the_comparison_even_when_files_leave_the_director
     assert!(snapshot.revision.items.is_empty());
 }
 
+/// A small limit for each file, so that one over it takes no time to hash.
+struct SmallFiles;
+impl Configuration for SmallFiles {
+    fn budgets(&self) -> Budgets {
+        Budgets {
+            file_bytes: 64 << 10,
+            ..Default::default()
+        }
+    }
+    fn policy(&self, _: &Reader) -> core::Result<Policy> {
+        unreachable!("only the review store asks for it")
+    }
+}
+
 #[test]
 fn policy_notice_uses_the_fingerprint_of_omitted_worktree_content() {
     let r = Repo::new();
+    let prepare = |payload, n| {
+        r.prepare_with(
+            r.code().with_configuration(Arc::new(SmallFiles)),
+            payload,
+            n,
+        )
+    };
     let policy = ".review-master/guidance.md";
     fs::create_dir(r.path.join(".review-master")).unwrap();
-    let original = vec![b'a'; (16 << 20) + 1];
+    let original = vec![b'a'; SmallFiles.budgets().file_bytes + 1];
     r.file(policy, &original);
     let base = r.commit();
     r.file(policy, "temporary guidance");
@@ -1011,12 +1043,12 @@ fn policy_notice_uses_the_fingerprint_of_omitted_worktree_content() {
     r.file(policy, &original);
     let request = json!({"head":"WORKTREE","base":base});
     assert!(matches!(
-        r.prepare(request.clone(), 1),
+        prepare(request.clone(), 1),
         Err(core::Error::Invalid(message)) if message.contains("no changes between snapshots")
     ));
 
     r.file("other", "change");
-    let restored = r.prepare(request.clone(), 1).unwrap();
+    let restored = prepare(request.clone(), 1).unwrap();
     let (head, _) = r.code().snapshots(r.scope(), &restored).unwrap();
     assert!(head.files()[policy].unavailable());
     assert_eq!(restored.payload["stats"]["files"], 1);
@@ -1025,7 +1057,7 @@ fn policy_notice_uses_the_fingerprint_of_omitted_worktree_content() {
     let mut changed = original;
     changed[0] = b'b';
     r.file(policy, changed);
-    let edited = r.prepare(request, 2).unwrap();
+    let edited = prepare(request, 2).unwrap();
     assert_eq!(edited.payload["stats"]["files"], 2);
     assert_eq!(edited.payload["policy_notice"], json!({"paths":[policy]}));
 }
@@ -1311,7 +1343,8 @@ async fn whole_file_disappears_and_old_rename_paths_resolve_in_revisions() {
 #[test]
 fn large_clean_tree_only_copies_the_modified_file_and_reuses_store_objects() {
     use std::os::unix::fs::MetadataExt;
-    let r = Repo::new();
+    let mut r = Repo::new();
+    r.reader = r.unhurried();
     fs::File::create(r.path.join("large"))
         .unwrap()
         .set_len(20 << 20)

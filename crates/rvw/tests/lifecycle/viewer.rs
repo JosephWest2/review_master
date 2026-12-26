@@ -83,7 +83,11 @@ fn files_without_a_grammar_are_coloured_after_their_rows() {
     let read = |path: &str, colour: bool| {
         let id = &receipt["review_id"];
         let request = json!({"review_id":id,"revision":1,"path":path,"colour":colour});
-        let page = h.owner("file_rows", request);
+        let mut page = h.owner("file_rows", request.clone());
+        while colour && page["colouring"] == true {
+            std::thread::sleep(Duration::from_millis(20));
+            page = h.owner("file_rows", request.clone());
+        }
         let tokens = page["rows"][0]["head"]["tokens"].clone();
         (page["head"]["syntax"].clone(), tokens)
     };
@@ -124,67 +128,47 @@ fn a_file_keeps_the_colours_it_had_at_the_time_limit() {
     pipe.write_all(input.as_bytes()).unwrap();
     drop(pipe);
     let output = helper.wait_with_output().unwrap();
-    assert!(!output.status.success());
+    // The daemon reads this as colours that were cut.
+    assert_eq!(output.status.code(), Some(3));
     assert_eq!(output.stdout.len(), "$a: 1;\n".len());
 }
 
 #[test]
-fn slow_colours_hold_up_no_others_and_end_with_their_request() {
+fn a_request_leaves_a_slow_helper_to_the_daemon() {
     let h = Home::repo();
-    let repo = h.root.path().join("repo");
-    fs::write(repo.join("a.rb"), "def a\nend\n").unwrap();
-    for i in 0..3 {
-        fs::write(repo.join(format!("{i}.scss")), slow_scss() + &i.to_string()).unwrap();
-    }
+    fs::write(h.root.path().join("repo/a.scss"), slow_scss()).unwrap();
     let receipt = h.rvw(&["submit", "--head", "WORKTREE"]);
-    let browser = h.pair();
-    let address = h.connect().1;
-    let ask = |path: &str| {
+    let ask = || {
         let id = &receipt["review_id"];
-        let body = json!({"review_id":id,"revision":1,"path":path,"colour":true}).to_string();
-        let mut stream = TcpStream::connect(address).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        write!(stream, "POST /owner/file_rows HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nX-Rvw-Browser: {browser}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-        stream
-    };
-    let answer = |mut stream: TcpStream| {
-        let mut text = String::new();
-        stream.read_to_string(&mut text).unwrap();
-        let page = parse(text.split_once("\r\n\r\n").unwrap().1);
-        page["head"]["syntax"]["pending"].clone()
+        let request = json!({"review_id":id,"revision":1,"path":"a.scss","colour":true});
+        let page = h.owner("file_rows", request);
+        assert_eq!(page["head"]["syntax"]["pending"], true);
+        page["colouring"] == true
     };
     let program = h.bin.path().join("rvw");
-    let helpers = || -> Vec<i32> {
+    let helper = || -> Option<Pid> {
         let list = Command::new("ps").args(["-axo", "pid=,command="]).output();
-        success(list.unwrap())
+        let list = success(list.unwrap());
+        let line = list
             .lines()
-            .filter(|l| l.contains(program.to_str().unwrap()) && l.contains("--colour-helper"))
-            .map(|l| l.split_whitespace().next().unwrap().parse().unwrap())
-            .collect()
+            .find(|l| l.contains(program.to_str().unwrap()) && l.contains("--colour-helper"))?;
+        Pid::from_raw(line.split_whitespace().next()?.parse().ok()?)
     };
-    let wait = |count: usize| {
-        let start = Instant::now();
-        while helpers().len() != count {
-            assert!(start.elapsed() < Duration::from_secs(5), "{:?}", helpers());
-            std::thread::sleep(Duration::from_millis(20));
+    let start = Instant::now();
+    let first = loop {
+        assert!(ask() && start.elapsed() < Duration::from_secs(5));
+        if let Some(helper) = helper() {
+            break helper;
         }
     };
-    let failed = ask("0.scss");
-    wait(1);
-    let pid = Pid::from_raw(helpers()[0]).unwrap();
-    let slow = [ask("1.scss"), ask("2.scss")];
-    wait(3);
-    assert_eq!(answer(ask("a.rb")), false);
-    // A helper that was killed says nothing about the file. It is tried again.
-    kill_process(pid, Signal::KILL).unwrap();
-    assert_eq!(answer(failed), true);
-    drop(slow);
-    wait(0);
-    let again = ask("0.scss");
-    wait(1);
-    drop(again);
+    assert!(ask());
+    assert_eq!(helper(), Some(first));
+    // One that was killed says nothing about the file.
+    kill_process(first, Signal::KILL).unwrap();
+    let start = Instant::now();
+    while ask() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
 }
 
 #[test]

@@ -56,7 +56,7 @@ function difference(page, box, ...pictures) {
 
 // Sizes, fonts and hidden parts change while the code is open. Whatever
 // belongs to a place in it stays there, and pointing still finds its text.
-export async function textAndParts(page, { dir, git, agent, cli, copied }) {
+export async function textAndParts(page, { dir, git, agent, cli, copied }, phase) {
   // The largest code needs this much room for the names pointed at.
   await page.setViewportSize({ width: 1440, height: 900 });
   mkdirSync(dir);
@@ -356,6 +356,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
   }
 
   assert.deepEqual(problems, []);
+  phase("client parts and lists");
 
   await page.goto(review.items[0].url);
   await code.locator(".source").first().waitFor();

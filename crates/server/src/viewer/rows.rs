@@ -1,4 +1,4 @@
-use super::colours::Late;
+use super::colours::{Jobs, Late};
 use super::*;
 use crate::navigation::cache_language;
 use rvw_git::{Budgets, Entry, FileRows, Notice, Row, SplitRow, Status};
@@ -142,6 +142,7 @@ pub(super) struct Cache {
     // By blob, and by the language its path fixes: a `.h` file has none.
     tokens: Lru<(String, Option<Grammar>, u32), (Grammar, Styles)>,
     late: Lru<LateKey, Late>,
+    pub(super) jobs: Jobs,
     // How much longer a first paint may take to see that a header the index
     // does not have yet is C++. Past it the header is painted as C.
     extra: Duration,
@@ -153,6 +154,7 @@ impl Default for Cache {
             files: Default::default(),
             tokens: Default::default(),
             late: Default::default(),
+            jobs: Default::default(),
             extra: Duration::from_millis(75),
         }
     }
@@ -385,12 +387,16 @@ impl Cache {
             let Some(key) = side.waits(entry) else {
                 continue;
             };
-            if self.late.get(&key).is_none() && sides.iter().all(|(k, _)| *k != key) {
+            if !self.has(&key) && sides.iter().all(|(k, _)| *k != key) {
                 let rows = data.rows.iter().filter(|r| number(r).is_some());
                 sides.push((key, source(rows)));
             }
         }
         Ok(sides)
+    }
+
+    pub(super) fn has(&self, key: &LateKey) -> bool {
+        self.late.get(key).is_some()
     }
 
     pub(super) fn coloured(&self, key: LateKey, late: Late) {
@@ -413,11 +419,14 @@ impl Cache {
         let file = self.file(reader, revision, &req.path, Some(index))?;
         let data = &file.data;
         let (base, head) = (&file.base, &file.head);
+        let mut colouring = false;
         for (side, entry) in [(base, &data.before), (head, &data.after)] {
-            if let (Some(key), Some(syntax)) = (side.waits(entry), &side.syntax)
-                && let Some(late) = self.late.get(&key)
-            {
-                let _ = syntax.colours.set(late);
+            if let (Some(key), Some(syntax)) = (side.waits(entry), &side.syntax) {
+                // In this order, a job that ends in between is not a failure.
+                colouring |= self.jobs.running(&key);
+                if let Some(late) = self.late.get(&key) {
+                    let _ = syntax.colours.set(late);
+                }
             }
         }
         let before = selection(base.lines, req.base_lines)?;
@@ -636,6 +645,7 @@ impl Cache {
             previous: file.previous.as_deref(),
             status: file.status,
             comparison: file.comparison,
+            colouring,
             before: &data.before,
             after: &data.after,
             notices: &data.notices,
@@ -903,6 +913,9 @@ struct Page<'a> {
     previous: Option<&'a str>,
     status: Option<Status>,
     comparison: bool,
+    // Whether the colours that are pending will come soon.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    colouring: bool,
     before: &'a Option<Entry>,
     after: &'a Option<Entry>,
     notices: &'a [Notice],

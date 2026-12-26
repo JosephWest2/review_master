@@ -503,6 +503,14 @@ fn timed_out_hashing_retains_completed_files_and_rechecks_missing_blobs() {
     assert_eq!(store.get(id, 10).unwrap(), b"a");
 }
 
+/// An operation for a test that reads far more than a slow machine hashes
+/// within the usual limit, and is not about time.
+fn unhurried(reader: &Reader) -> Operation<'_> {
+    let mut op = reader.operation();
+    op.deadline += Duration::from_secs(600);
+    op
+}
+
 #[test]
 fn large_touched_file_matches_index_in_one_pass() {
     let tmp = tempfile::tempdir().unwrap();
@@ -521,7 +529,7 @@ fn large_touched_file_matches_index_in_one_pass() {
     )
     .unwrap();
     let head = reader.snapshot("HEAD").unwrap();
-    let mut op = reader.operation();
+    let mut op = unhurried(&reader);
     let mut time = std::time::UNIX_EPOCH + Duration::from_secs(1);
     file.set_modified(time).unwrap();
     op.on_read = Some(Box::new(move |_| {
@@ -549,7 +557,7 @@ fn large_file_touched_between_stat_and_open_can_still_be_verified() {
         Arc::new(DirectoryStore::new(tmp.path()).unwrap()),
     )
     .unwrap();
-    let mut op = reader.operation();
+    let mut op = unhurried(&reader);
     let mut content = Content::open(&parent, "log", &observed, false, &op).unwrap();
     let (id, len) = content
         .verify(&mut op, Kind::Sha1, Attributes::default(), None)

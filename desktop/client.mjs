@@ -2679,12 +2679,14 @@ Count all three.`,
   await wrappedAppearance(page, { repo, put, agent });
   await motion(page);
   const config = (...args) => run(rvw, ["config", ...args]);
-  await removedLines(page, { dir: join(root, "removed"), git, agent, config, copied });
+  phase("client removed lines");
+  await removedLines(page, { dir: join(root, "removed"), git, agent, config, copied }, phase);
+  phase("client scrolling");
   await latePage(page, { repo, put, agent });
   await stableWrap(page, { repo, base, head, agent });
-  phase("client text sizes and parts");
+  phase("client text sizes");
   const cli = (...args) => run(rvw, args);
-  await textAndParts(page, { dir: join(root, "sizes"), git, agent, cli, copied });
+  await textAndParts(page, { dir: join(root, "sizes"), git, agent, cli, copied }, phase);
   phase("client responses");
   // The reader asks the submitting agent to record the answer and finish.
   const delegated = agent("submit", {

@@ -258,7 +258,7 @@ async function liveTree(page, { dir, put, some, config }) {
 
 // The marks in New only for removed lines: the card, opening and folding by
 // pointer and keyboard, and the open lines as ordinary code.
-export async function removedLines(page, { dir, git, agent, config, copied }) {
+export async function removedLines(page, { dir, git, agent, config, copied }, phase) {
   const put = (name, lines) =>
     writeFileSync(join(dir, name), lines.map((line) => `${line}\n`).join(""));
   const some = (name, from, to) =>
@@ -1054,6 +1054,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   await active("cut7").waitFor();
   await open("Revision 2", 80);
   await active("more1").waitFor();
+  phase("client live tree");
   await liveTree(page, { dir, put, some, config });
   if ((await code.evaluate((el) => el.classList.contains("wrap"))) !== wrapped) await press("y");
 }

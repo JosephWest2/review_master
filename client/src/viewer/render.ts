@@ -711,16 +711,22 @@ export function renderCode(
   async function colour() {
     if (colouring) return;
     colouring = true;
-    let wait = 5000;
+    const wait = { soon: 100, failed: 5000 };
+    const most = { soon: 1000, failed: 300_000 };
     try {
       // This includes pages that load in the meantime.
       for (const page of rows.plain) {
-        while (!(await rows.colour(page, signal))) {
-          await new Promise((resolve) => setTimeout(resolve, wait));
+        // The requests are short, because a browser has few connections and
+        // the text of a file may need one.
+        for (;;) {
+          const state = await rows.colour(page, signal);
           if (signal.aborted) return;
-          wait = Math.min(2 * wait, 300_000);
+          if (state === "done") break;
+          await new Promise((resolve) => setTimeout(resolve, wait[state]));
+          if (signal.aborted) return;
+          const next = wait[state] * (state === "soon" ? 1.25 : 2);
+          wait[state] = Math.min(next, most[state]);
         }
-        if (signal.aborted) return;
         page.rows.forEach((row, i) => {
           const at = page.offset + i;
           const node = lines.get(at);

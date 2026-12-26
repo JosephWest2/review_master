@@ -2268,21 +2268,26 @@ export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
   await comparison(page).getByText("HEAD~1").waitFor();
   await loads.end();
   // Only the rows of an old line say which new one it leads to.
-  await page.goto(url);
-  await page.locator(".code .row").first().waitFor();
-  gate = Promise.withResolvers();
-  await page.route("**/owner/file_rows", async (route) => {
-    await gate.promise;
-    await route.continue();
-  });
-  await routesApply(page);
-  await page.locator('[data-item="old"] .itemLink').click();
-  await page.locator('[data-item="old"].current').waitFor();
-  await press("d");
-  await compared(false);
-  gate.resolve();
-  await page.locator("footer").getByText("head line 310").waitFor();
-  await page.unrouteAll({ behavior: "wait" });
+  for (const [key, chosen] of [
+    ["d", () => compared(false)],
+    ["u", () => on("New only")],
+  ]) {
+    await page.goto(url);
+    await page.locator(".code .row").first().waitFor();
+    gate = Promise.withResolvers();
+    await page.route("**/owner/file_rows", async (route) => {
+      await gate.promise;
+      await route.continue();
+    });
+    await routesApply(page);
+    await page.locator('[data-item="old"] .itemLink').click();
+    await page.locator('[data-item="old"].current').waitFor();
+    await press(key);
+    await chosen();
+    gate.resolve();
+    await page.locator("footer").getByText("head line 310").waitFor();
+    await page.unrouteAll({ behavior: "wait" });
+  }
   // Back leads out of this page, and can fail. The keys go on.
   await page.goto(url);
   await page.locator(".code .row").first().waitFor();

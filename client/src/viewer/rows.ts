@@ -78,6 +78,8 @@ export interface FileInfo {
 }
 export interface Page extends FileInfo {
   comparison: boolean;
+  // The daemon has the pending colours in hand.
+  colouring?: boolean;
   offset: number;
   next: number | null;
   total: number;
@@ -160,7 +162,7 @@ export class Rows {
       return value;
     });
   }
-  // Whether the colours came. The daemon can fail to get them for now.
+  // Whether the colours came, will soon, or cannot for now.
   async colour(page: Page, signal: AbortSignal) {
     const late = await request<Page>(
       "file_rows",
@@ -174,9 +176,10 @@ export class Rows {
     ).catch((error) => {
       if (!transient(error)) throw error;
     });
-    if (!late) return false;
+    if (!late) return "failed";
     const { rows, head, base } = late;
-    if (head.syntax?.pending || base.syntax?.pending) return false;
+    if (head.syntax?.pending || base.syntax?.pending)
+      return late.colouring ? "soon" : "failed";
     for (const to of [page, this.page]) {
       if (!to) continue;
       to.head.syntax = head.syntax;
@@ -187,7 +190,7 @@ export class Rows {
       if (row.base) row.base.tokens = rows[i]?.base?.tokens ?? [];
     });
     this.plain.delete(page);
-    return true;
+    return "done";
   }
   // The runs open here. None are, once the old file is another one.
   get open() {

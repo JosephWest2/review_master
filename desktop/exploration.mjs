@@ -364,10 +364,17 @@ export async function lateColours(page, root, env, rvw, pair) {
   const hold = async (route) => {
     const input = route.request().postDataJSON();
     if (!input.colour) return route.continue();
-    const n = asked++;
-    await colours[n].promise;
-    // The first answer has no colours yet, as when the helper could not start.
-    if (n < 2) return route.continue({ postData: { ...input, colour: n > 0 } });
+    const n = input.offset ? 3 : Math.min(asked, 2);
+    asked++;
+    // The first answer has no colours, as when the helper could not start. The
+    // second says that they come soon.
+    if (n < 2) {
+      await colours[0].promise;
+      const response = await route.fetch({ postData: { ...input, colour: false } });
+      return route.fulfill({ response, json: { ...(await response.json()), colouring: n > 0 } });
+    }
+    await colours[n - 1].promise;
+    if (n === 2) return route.continue();
     const response = await route.fetch();
     const page = await response.json();
     page.head.syntax.limit = "Timeout";
