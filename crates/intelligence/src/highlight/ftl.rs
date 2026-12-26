@@ -113,7 +113,7 @@ pub(super) fn highlight(source: &str, deadline: Instant) -> Result<Styles, Limit
         })
         .is_some_and(|i| s[i] == b'[');
     let (open, close) = if square { (b'[', b']') } else { (b'<', b'>') };
-    let mut unclosed = [false; 3];
+    let mut unclosed = [n; 3];
     let mut i = 0;
     while i < n {
         let after = tag(s, i, open);
@@ -179,11 +179,14 @@ pub(super) fn highlight(source: &str, deadline: Instant) -> Result<Styles, Limit
     Ok(Styles::new(NAMES, classes, source))
 }
 
-/// The offset after a comment. `unclosed` remembers that none ends any more, so
-/// that the rest of the file is not searched for each.
-fn comment_end(s: &[u8], from: usize, close: u8, unclosed: &mut [bool; 3]) -> Option<usize> {
-    let end = (!unclosed[0]).then(|| find(s, from, &[b'-', b'-', close]))?;
-    unclosed[0] = end.is_none();
+/// The offset after a comment. `unclosed` holds the offset from which none ends
+/// any more, so that the rest of the file is not searched for each. Before it one
+/// can end: after a tag that fails, the lexer goes back to the tag's start.
+fn comment_end(s: &[u8], from: usize, close: u8, unclosed: &mut [usize; 3]) -> Option<usize> {
+    let end = (from < unclosed[0]).then(|| find(s, from, &[b'-', b'-', close]))?;
+    if end.is_none() {
+        unclosed[0] = from;
+    }
     end.map(|end| end + 3)
 }
 
@@ -197,7 +200,7 @@ fn expression(
     open: u8,
     close: u8,
     mut declares: bool,
-    unclosed: &mut [bool; 3],
+    unclosed: &mut [usize; 3],
 ) -> Result<usize, usize> {
     let n = s.len();
     let (mut i, mut depth) = (from, 0);
@@ -219,12 +222,12 @@ fn expression(
             let raw = i > from && s[i - 1] == b'r' && !(i > from + 1 && word_byte(s[i - 2]));
             // As with comments, a quote that never ends is searched for once.
             let never = &mut unclosed[if b == b'"' { 1 } else { 2 }];
-            let mut j = if *never && !raw { n } else { i + 1 };
+            let mut j = if i >= *never && !raw { n } else { i + 1 };
             while j < n && s[j] != b {
                 j += if s[j] == b'\\' && !raw { 2 } else { 1 };
             }
             if j >= n {
-                *never = true;
+                *never = i.min(*never);
                 return Err(i);
             }
             (j + 1, STRING)
@@ -406,6 +409,30 @@ mod tests {
                 ("g", "function"),
                 (">", "keyword"),
             ]
+        );
+    }
+
+    /// The tags between a broken one and the last quote are whole.
+    #[test]
+    fn a_missing_quote_leaves_later_tags_alone() {
+        assert_eq!(
+            coloured("<#if \"x> <#if \"y\"> ${\"z\"}"),
+            [
+                ("<#if", "keyword"),
+                ("\"y\"", "string"),
+                (">", "keyword"),
+                ("${", "keyword"),
+                ("\"z\"", "string"),
+                ("}", "keyword"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_comment_in_a_broken_tag_is_whole() {
+        assert_eq!(
+            coloured("<#if a <#-- b --> c <#-- d"),
+            [("<#-- b -->", "comment")]
         );
     }
 
