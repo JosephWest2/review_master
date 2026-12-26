@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { load } from "./load.js";
 
 test("only a page made of other parts is another page", async (t) => {
   const page = (script, style) =>
@@ -16,13 +15,7 @@ test("only a page made of other parts is another page", async (t) => {
     ],
   };
   t.after(() => delete globalThis.document);
-  const vite = await createServer({
-    root: fileURLToPath(new URL("..", import.meta.url)),
-    logLevel: "error",
-    server: { middlewareMode: true, ws: false },
-  });
-  t.after(() => vite.close());
-  const { outdated } = await vite.ssrLoadModule("/src/outdated.ts");
+  const { outdated } = await load("outdated.ts");
   let answer;
   t.mock.method(globalThis, "fetch", async () => answer);
   for (const [expected, body, status] of [

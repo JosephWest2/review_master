@@ -1,17 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { createServer } from "vite";
+import { load } from "./load.js";
 
 // What the page asks for news, and what ends its wait.
 async function asks(t, { userAgent = "Chrome", hidden }) {
-  const vite = await createServer({
-    root: fileURLToPath(new URL("..", import.meta.url)),
-    logLevel: "error",
-    server: { middlewareMode: true, ws: false },
-    optimizeDeps: { noDiscovery: true },
-  });
-  t.after(() => vite.close());
   const storage = { getItem: () => "credential", setItem() {} };
   const globals = {
     document: Object.assign(new EventTarget(), { hidden }),
@@ -21,7 +13,7 @@ async function asks(t, { userAgent = "Chrome", hidden }) {
   };
   for (const [name, value] of Object.entries(globals))
     Object.defineProperty(globalThis, name, { value, configurable: true });
-  const { stream } = await vite.ssrLoadModule("/src/events.ts");
+  const { stream } = await load("events.ts");
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const asked = [];
   const closed = new AbortController();
