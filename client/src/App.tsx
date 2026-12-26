@@ -882,6 +882,7 @@ export function App() {
     let now = lookNow();
     setKeys((keys) =>
       keys.filter((key) => {
+      setAsked();
         const { on } = now;
         now = after(now, key);
         if (all || key.kind === "comparison") return false;
@@ -1723,7 +1724,10 @@ export function App() {
   };
   function switchTo(n: number) {
     const item = place()?.item;
-    open({ review_id: review()?.id, revision: n, item });
+    const opened = open({ review_id: review()?.id, revision: n, item });
+    const id = navigation;
+    setAsked(n);
+    opened.finally(() => id === navigation && setAsked());
   }
   const ranges = () => (current() ? (display()?.ranges ?? []) : []);
   function rangeLabel() {
@@ -1743,6 +1747,8 @@ export function App() {
         `${gone} ${gone === 1 ? "range" : "ranges"} no longer in the file`,
       );
     return label.join(" · ");
+  // The revision that is on its way, until it is there or something else is.
+  const [asked, setAsked] = createSignal<number>();
   }
   // Opening an item selects the first visible requested row, which
   // can be a later range (or none at all) in changes-only mode.
@@ -2683,7 +2689,7 @@ export function App() {
                             class="selector btn"
                             aria-label="Revision"
                             title={`Versions of this review the agent has sent. ${latest()} is the newest.`}
-                            value={num()}
+                            value={asked() ?? num()}
                             onChange={(e) =>
                               switchTo(Number(e.currentTarget.value))
                             }
@@ -2695,7 +2701,10 @@ export function App() {
                               )}
                             >
                               {(n) => (
-                                <option value={n} selected={n === num()}>
+                                <option
+                                  value={n}
+                                  selected={n === (asked() ?? num())}
+                                >
                                   Revision {n}
                                 </option>
                               )}

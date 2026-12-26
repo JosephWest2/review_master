@@ -2641,6 +2641,16 @@ Count all three.`,
   await find(".top .link").filter({ hasText: "newer revision 2" }).waitFor();
   assert.equal(await picker.inputValue(), "1");
   assert.equal(await picker.locator("option").count(), 2);
+  // A file that is opened first keeps the revision, and the picker says so.
+  const release = Promise.withResolvers();
+  const loads = "**/owner/get_review";
+  await page.route(loads, (route) => release.promise.then(() => route.continue()));
+  await picker.selectOption("2");
+  await find(".tree").getByText("compare.txt").click();
+  await page.waitForFunction((picker) => picker.value === "1", await picker.elementHandle());
+  release.resolve();
+  await page.unrouteAll({ behavior: "wait" });
+  assert.equal(await picker.inputValue(), "1");
   await button("Summary").click();
   assert.equal(await find(".summary .reviewMode").count(), 0);
   await press("Escape");
