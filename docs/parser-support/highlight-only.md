@@ -1,7 +1,7 @@
 # Highlight-only formats
 
 Markdown, JSON, TOML, YAML, HTML, CSS, Less, shell scripts, SQL, XML, Dockerfiles, Makefiles, Lua,
-HCL, Protocol Buffers, GraphQL and INI files are coloured but have no navigation.
+HCL, Protocol Buffers, GraphQL, INI, FreeMarker and Fluent files are coloured but have no navigation.
 Markdown source shows its block structure, but not emphasis or inline code. Rendered Markdown
 colours fenced code in any language the viewer knows.
 
@@ -30,3 +30,6 @@ On this page: [Highlighting](#highlighting).
 | Protocol Buffers | `message M { string name = 1; }` | Keywords, types, fields, options, package names, strings, numbers and comments in `.proto` files. | Works | `proto.hl.highlight-only` |
 | GraphQL | `query Q { user(id: "1") { name } }` | Keywords, types, fields, arguments, directives, strings, block strings and comments in `.graphql`, `.graphqls` and `.gql`. A backslash in a one-line string, as in `"\""`, leaves the rest of its line plain. | Works<br>Limit | `graphql.hl.highlight-only`<br>`graphql.hl.string-escapes` |
 | INI | `[core]` and `k = v ; note` | Section headers, keys and comments. Values are plain. Files `.ini`, `.editorconfig`, `.gitconfig`, `.gitmodules` and `setup.cfg`. | Works | `ini.hl.highlight-only` |
+| `.ftl` files | `<#if a>` or `quit = Quit` | Fluent when the first line that is neither blank nor a comment starts a message (`name =`) or term (`-name =`) and the file has no FreeMarker directive, macro call, comment or interpolation. A file of `#` comments only is Fluent too. Anything else is FreeMarker, as are `.ftlh` and `.ftlx` files by the same test. The reader shows `ftl` for both. | Works | `ftl.hl.told-apart-by-content` |
+| FreeMarker | `<#if a?size gt 1>${a[0]}</#if>` | Directives, macro calls, interpolations, comments, strings, numbers, operators, built-ins and called functions, in the `<#…>` or the `[#…]` syntax, whichever the first directive uses. The HTML or other text around them is plain, and so are `[=…]` interpolations and a tag that never closes. | Works | `ftl.hl.freemarker` |
+| Fluent | `quit = Quit { -brand }` | Message, attribute and variant names, terms, functions, strings, numbers and comments. Message text is plain. | Works | `ftl.hl.fluent` |
