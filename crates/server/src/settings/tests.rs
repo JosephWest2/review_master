@@ -2049,6 +2049,7 @@ async fn window_edits_and_file_rejections_share_the_registry() {
                 "guidance.warnings.unlisted_changes",
             ][..],
         ),
+        ("shows as large", &["git.diff_bytes", "git.diff_lines"]),
         ("repository rubric", &[RUBRIC]),
         ("renamed", &["git.similarity"]),
         ("claimed", &["review.claim_ms"]),

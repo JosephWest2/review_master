@@ -448,7 +448,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         b.diff_lines,
         1,
         b.diff_lines,
-        "Maximum lines per side in a text comparison.",
+        "Maximum lines per side in a text comparison. A longer file shows as Large.",
         false
     );
     number!(
@@ -501,7 +501,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         b.diff_bytes,
         1,
         b.diff_bytes,
-        "Maximum bytes per file for a text diff.",
+        "Maximum bytes per file for a text diff. A longer file shows as Large.",
         false,
         Named("Diff file size")
     );
