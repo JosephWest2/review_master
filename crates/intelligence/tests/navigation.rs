@@ -792,6 +792,28 @@ fn rust_struct_pattern_field_is_not_a_use_of_a_local() {
 
 // Where used for a variable leaves out a label spelled like it, and the reverse.
 #[test]
+fn a_go_package_name_is_external_only_where_that_is_certain() {
+    let mut index = Index::default();
+    add(&mut index, "lib/lib.go", "package lib\n", false);
+    let skipped = |path, text: &[u8]| UnreadFile::skipped(path, Grammar::Go, Some(text), || false);
+    index.add_unread(skipped("gone/gone.go", b"package gone\nfunc Open() {}\n"));
+    for (import, badge) in [
+        ("errors", Badge::External),
+        ("lib", Badge::Resolved),
+        // Only a skipped file is in it.
+        ("gone", Badge::Resolved),
+    ] {
+        let source = format!("package app\n\nimport \"{import}\"\n\nvar _ = {import}.Make()\n");
+        let path = format!("app/{import}.go");
+        add(&mut index, &path, &source, false);
+        let Answer::Jump { badge: got, target } = index.lookup(&path, 5, 9) else {
+            panic!("{import}: {:?}", index.lookup(&path, 5, 9))
+        };
+        assert_eq!((got, target.span.line), (badge, 3), "{import}");
+    }
+}
+
+#[test]
 fn references_of_a_go_package_name_stay_with_its_import() {
     let source = "package shop\n\nimport tar \"ex.org/shop/archive\"\n\n\
         func open() { tar.Open(); tar.Open() }\n\
