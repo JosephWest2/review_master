@@ -185,6 +185,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Pointing at a resolved name shows its signature, how it was found, owner, path and comment
   (`viewer.signature_delay_ms` delays it). **Scoped** and **Resolved** answers open directly;
   **Best matches** asks you to choose. A name from outside the repository shows its import.
+- `var(--name)` in a stylesheet or component leads to the declaration of the
+  [CSS custom property](parser-support/css.md), or lists all of them.
 - Choices and *Where used* open beside the name, in place of its card, with an
   arrow at the name. Parser and index answers look the same. The pop-up opens above or below
   the name when the lines leave no room beside it. It is fixed there: it scrolls with the code

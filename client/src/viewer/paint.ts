@@ -55,6 +55,16 @@ export function highlight(
     if (word && word[1] < column) w++;
   }
 }
+// Paints the text of a row again, for colours that came after it.
+export function repaint(line: HTMLElement, row: Row) {
+  for (const box of line.querySelectorAll<HTMLElement>(".cell")) {
+    const cell = row[box.dataset.side as Side];
+    const ink = box.querySelector<HTMLElement>(".ink");
+    if (!cell || !ink) continue;
+    ink.replaceChildren();
+    highlight(ink, cell.text, cell.tokens, cell.words);
+  }
+}
 export function paintRow(
   row: Row,
   index: number,

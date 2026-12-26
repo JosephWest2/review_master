@@ -118,7 +118,7 @@ fn navigable(path: &str, bytes: Option<&[u8]>) -> Option<Grammar> {
         .and_then(|b| b.split(|&c| c == b'\n').next())
         .and_then(|line| std::str::from_utf8(line).ok())
         .unwrap_or("");
-    Grammar::detect(path, first_line).filter(|g| g.navigable())
+    Grammar::indexed(path, first_line)
 }
 
 fn parse(
@@ -167,7 +167,12 @@ fn jvm_source(path: &str) -> bool {
 }
 
 fn go_manifest(path: &str) -> bool {
-    matches!(path.rsplit('/').next(), Some("go.mod" | "go.work"))
+    let mut parts = path.rsplit('/');
+    match parts.next() {
+        Some("go.mod" | "go.work") => true,
+        Some("modules.txt") => parts.next() == Some("vendor"),
+        _ => false,
+    }
 }
 
 fn cargo_file(path: &str) -> bool {

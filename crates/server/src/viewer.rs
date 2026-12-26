@@ -1,9 +1,11 @@
 //! Viewer reads resolve a saved review or exploration. Only explicit exploration
 //! actions capture new snapshots from paths or revision names.
 mod actions;
+mod colours;
 mod editor;
 mod exploration;
 mod markdown;
+pub use colours::{COLOUR_HELPER, colour_helper};
 pub(crate) use markdown::note_events;
 mod navigation;
 use axum::{
@@ -43,6 +45,8 @@ pub(super) struct Viewer {
     capacity: Arc<tokio::sync::Semaphore>,
     /// Text needs no snapshot, so it never holds up a file.
     text: Arc<tokio::sync::Semaphore>,
+    /// Colours that arrive later never hold up a file either.
+    colours: Arc<tokio::sync::Semaphore>,
     cache: rows::Cache,
     background: navigation::Background,
     pub(crate) importing: Arc<tokio::sync::Semaphore>,
@@ -73,6 +77,7 @@ impl Default for Viewer {
             searches: Arc::new(tokio::sync::Semaphore::new(2)),
             capacity: Arc::new(tokio::sync::Semaphore::new(2)),
             text: Arc::new(tokio::sync::Semaphore::new(1)),
+            colours: Arc::new(tokio::sync::Semaphore::new(2)),
             cache: Default::default(),
             background: Default::default(),
             importing: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -310,6 +315,8 @@ impl Api {
         // Keep the permit in the blocking task even on disconnect.
         let permit = if document && fields.contains_key("text") {
             &self.viewer.text
+        } else if name == "file_rows" && fields.get("colour") == Some(&Value::Bool(true)) {
+            &self.viewer.colours
         } else {
             &self.viewer.capacity
         };

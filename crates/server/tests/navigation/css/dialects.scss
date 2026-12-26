@@ -1,0 +1,26 @@
+// entry: css.def.dialects
+// a line comment; --gap: 0;
+$prefix: "app-";
+.grid {
+    --gap: #{$space}; // var(--gap)
+    // ^ def gap
+    --#{$prefix}gap: 1rem;
+    //           ^ plain text
+    gap: var(--gap);
+    //         ^ jump gap
+    margin: var(--gap-#{$side});
+    //            ^ plain text
+    @include wide { --wide: 1; }
+    //                ^ def wide
+    order: var(--wide);
+    //           ^ jump wide
+}
+// Bootstrap 6 passes such a map to a mixin.
+$tokens: (
+    --row: 1rem,
+    // ^ def row
+    --cell: var(--row)
+    //            ^ jump row
+);
+@container style(--cell: 1rem) {}
+//                 ^ plain text

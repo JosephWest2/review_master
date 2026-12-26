@@ -7,6 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Oniguruma, because the pure Rust engine is up to four times slower here.
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-onig"] }
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 tree-sitter = "0.26"
@@ -37,5 +39,10 @@ tree-sitter-proto = "0.6"
 # 0.3.0 does not build: its package omits the queries its source includes.
 tree-sitter-graphql = "=0.2.1"
 tree-sitter-ini = "1.4"
+tree-sitter-fluent = "0.1"
 unicode-ident = "1"
 unicode-normalization = "0.1"
+
+[build-dependencies]
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-onig"] }
+two-face = { version = "=0.5.3", default-features = false, features = ["syntect-onig"] }

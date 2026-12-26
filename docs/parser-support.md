@@ -23,12 +23,38 @@ run. Where a row has several entries, its statuses follow their order.
 | To be removed | The code for this case is to be removed, provided the reader then gets a list or nothing and never a wrong jump. |
 | Not supported | The language, file type or construct is not read. |
 
+## What colours a language
+
+**A grammar** colours the languages with a page of their own below and the
+[highlight-only formats](parser-support/highlight-only.md#highlighting). SQL and FreeMarker have a
+lexer instead.
+
+**A syntax definition**, the kind editors use, colours the languages below. A file with a grammar
+never gets one. The colours are less exact than a grammar's, they arrive after the text, and they
+come with no navigation except for [CSS custom properties](parser-support/css.md).
+[The page on them](parser-support/highlight-only.md#without-a-grammar) says what a reader gets. The
+files each is for are in
+[`definitions.tsv`](../crates/intelligence/definitions.tsv).
+
+- **General purpose:** ActionScript, Ada, AppleScript, Clojure, COBOL, CoffeeScript, Crystal, D,
+  Dart, Elixir, Elm, Erlang, GDScript, Groovy, Haskell, Idris, Julia, Kotlin, Lean, Lisp, MATLAB,
+  Objective-C and Objective-C++, OCaml, Odin, Pascal, Perl, PureScript, R, Ruby, Scala, Solidity,
+  Swift, Tcl, Vyper, Zig.
+- **Web and templates:** CFML, EEx, ERB, Haml, JSP, QML, Sass, SCSS, Slim, Stylus, Svelte, Twig,
+  Vue.
+- **Shells, builds and configuration:** Apache, AWK, Batch, Caddyfile, CMake, crontab, CUE,
+  `.env`, Fish, Go module files, Gradle, Java properties, jq, Jsonnet, nginx, Ninja, Nix, NSIS,
+  PowerShell, Protocol Buffers text, Puppet, Robot Framework, Vim script.
+- **Hardware and graphics:** GLSL, gnuplot, Graphviz, LLVM, SystemVerilog and Verilog, VHDL, WGSL.
+- **Documents:** AsciiDoc, BibTeX, LaTeX, MediaWiki, Org, reStructuredText, Textile, Typst.
+
 ## Languages
 
 - [Every language](parser-support/every-language.md)
 - [C](parser-support/c.md)
 - [C++](parser-support/cpp.md)
 - [C#](parser-support/csharp.md)
+- [CSS](parser-support/css.md)
 - [Go](parser-support/go.md)
 - [Java](parser-support/java.md)
 - [JavaScript and TypeScript](parser-support/javascript-typescript.md)

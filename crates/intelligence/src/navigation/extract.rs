@@ -1,5 +1,6 @@
 mod bindings;
 mod conditions;
+mod css;
 mod documentation;
 mod rust;
 use super::*;
@@ -322,7 +323,82 @@ fn cpp_syntax(tree: &Tree, deadline: Instant) -> Result<(bool, bool), Limit> {
     Ok((cpp_only, namespace_use))
 }
 
+impl Symbols {
+    fn empty(grammar: Grammar) -> Self {
+        Self {
+            grammar,
+            package: String::new(),
+            csharp: Default::default(),
+            names: vec![],
+            definitions: HashMap::new(),
+            containers: vec![],
+            cpp: Default::default(),
+            imports: vec![],
+            js_exports: vec![],
+            js_ambient: vec![],
+            js_exports_cut: false,
+            commonjs: HashMap::new(),
+            member_writes: Vec::new(),
+            unsafe_loader: false,
+            parse_error: false,
+            misread: false,
+            uncertain_bindings: false,
+            rust_uses: Vec::new(),
+            rust_unread: Vec::new(),
+            rust_open: 0,
+            rust_inline: Vec::new(),
+            rust_paths: Vec::new(),
+            rust_vague: Vec::new(),
+            rust_attributes: Vec::new(),
+            rust_module_paths: false,
+            rust_exports: RustScope::default(),
+            uncertain_names: HashSet::new(),
+            rust_methods: None,
+            written_members: HashSet::new(),
+            js_this: HashMap::new(),
+            js_derived: HashSet::new(),
+            java_derived: vec![],
+            java_cases: vec![],
+            java_excluded: vec![],
+            js_dynamic_methods: HashSet::new(),
+            js_writes: HashSet::new(),
+            class_deletions: HashMap::new(),
+            php_defines: HashMap::new(),
+            php_captures: HashSet::new(),
+            php_const_imports: HashSet::new(),
+            declared_imports: Vec::new(),
+            python_stars: Vec::new(),
+            python_all: None,
+            python_deleted: Vec::new(),
+            python_defaults: Vec::new(),
+        }
+    }
+}
+
+/// The source line that starts at `start`, which declares a name.
+fn signature<'s>(source: &'s str, start: usize, pool: &mut Pool<'s>) -> Name {
+    let line = source[start..].split('\n').next().unwrap_or("").trim();
+    if line.len() > 320 {
+        line.chars().take(160).collect::<String>().into()
+    } else {
+        intern(pool, line)
+    }
+}
+
 impl Grammar {
+    /// The grammar navigation reads a file with. Where only custom properties
+    /// are read, that is CSS, whatever colours the file.
+    pub fn indexed(path: &str, first_line: &str) -> Option<Self> {
+        const STYLES: [&str; 6] = ["css", "less", "scss", "vue", "svelte", "astro"];
+        let grammar = Self::detect(path, first_line).filter(|g| g.navigable());
+        grammar.or_else(|| {
+            let (_, extension) = path.rsplit_once('.')?;
+            let styles = STYLES.iter().any(|s| extension.eq_ignore_ascii_case(s));
+            styles.then_some(Self::Css)
+        })
+    }
+
+    /// Whether navigation reads the syntax tree of this grammar.
     pub fn navigable(self) -> bool {
         use Grammar::*;
         matches!(
@@ -342,6 +418,9 @@ impl Grammar {
     }
 
     pub fn symbols(self, source: &str, deadline: Instant) -> Result<Symbols, Limit> {
+        if self == Grammar::Css {
+            return css::symbols(source, deadline);
+        }
         let tree = self.parse(source, deadline)?;
         self.extract(source, &tree, deadline)
     }
@@ -464,54 +543,13 @@ impl Grammar {
     ) -> Result<Symbols, Limit> {
         let tree = alternate.as_ref().unwrap_or(tree);
         let mut out = Symbols {
-            grammar: self,
-            package: String::new(),
-            csharp: Default::default(),
-            names: vec![],
-            definitions: HashMap::new(),
-            containers: vec![],
-            cpp: Default::default(),
-            imports: vec![],
-            js_exports: vec![],
-            js_ambient: vec![],
-            js_exports_cut: false,
-            commonjs: HashMap::new(),
-            member_writes: Vec::new(),
-            unsafe_loader: false,
             parse_error: tree.root_node().has_error(),
-            misread: false,
             uncertain_bindings: tree.root_node().has_error(),
-            rust_uses: Vec::new(),
-            rust_unread: Vec::new(),
-            rust_open: 0,
-            rust_inline: Vec::new(),
-            rust_paths: Vec::new(),
-            rust_vague: Vec::new(),
-            rust_attributes: Vec::new(),
-            rust_module_paths: false,
-            rust_exports: RustScope::default(),
-            uncertain_names: HashSet::new(),
             // A caller can supply the imports for an included method call.
             rust_methods: (self == Grammar::Rust
                 && (source.contains("chars") || source.contains("include")))
             .then(Box::default),
-            written_members: HashSet::new(),
-            js_this: HashMap::new(),
-            js_derived: HashSet::new(),
-            java_derived: vec![],
-            java_cases: vec![],
-            java_excluded: vec![],
-            js_dynamic_methods: HashSet::new(),
-            js_writes: HashSet::new(),
-            class_deletions: HashMap::new(),
-            php_defines: HashMap::new(),
-            php_captures: HashSet::new(),
-            php_const_imports: HashSet::new(),
-            declared_imports: Vec::new(),
-            python_stars: Vec::new(),
-            python_all: None,
-            python_deleted: Vec::new(),
-            python_defaults: Vec::new(),
+            ..Symbols::empty(self)
         };
         if !self.navigable() {
             return Ok(out);

@@ -42,9 +42,41 @@ impl Index {
     /// belongs to the longest module path that prefixes it: one built here
     /// (unless the directory has a `go.mod` of its own), a replaced one or a
     /// required one. Without a `go.mod` that names a module, imports under the
-    /// root module's path, or naming a directory, are in the snapshot.
+    /// root module's path, or naming a directory, are in the snapshot. A copy
+    /// under `vendor/` that the go command builds comes before all of these.
     pub(in crate::navigation) fn go_find(&self, dir: &str, module: &str) -> Found {
-        let Some((main, Some(m))) = self.go_above(dir, "go.mod", &self.go_mods) else {
+        // A vendored file is built for what its `vendor/` is beside. Manifests
+        // that came with the copies say nothing.
+        let home = std::iter::successors(Some(dir), |d| (!d.is_empty()).then(|| directory(d)))
+            .filter(|d| d.rsplit('/').next() == Some("vendor"))
+            .map(directory)
+            .filter(|d| {
+                self.file_at(&join(d, "vendor/modules.txt"));
+                self.go_vendors.contains_key(*d)
+            })
+            .last();
+        let dir = home.unwrap_or(dir);
+        let main = self.go_above(dir, "go.mod", &self.go_mods);
+        let above = main.map_or(dir, |(d, _)| d);
+        let work = (self.go_above(above, "go.work", &self.go_works)).filter(|(d, w)| {
+            // A workspace need not use the directory it is in.
+            home == Some(d) || main.is_some_and(|(m, _)| w.uses.iter().any(|u| u == m))
+        });
+        if let Some((beside, manifest)) =
+            work.or_else(|| main.and_then(|(d, m)| Some((d, m.as_ref()?))))
+        {
+            let copy = join(beside, &format!("vendor/{module}"));
+            if manifest.vendors && self.go_directories.contains(&copy) {
+                self.file_at(&join(beside, "vendor/modules.txt"));
+                let vendor = self.go_vendors.get(beside);
+                if vendor
+                    .is_some_and(|v| v.workspace == work.is_some() && v.packages.contains(module))
+                {
+                    return Found::Dir(copy);
+                }
+            }
+        }
+        let Some((main, Some(m))) = main else {
             self.file_at("go.mod");
             let path = match &self.go_module {
                 Some(root) if root == module => Some(""),
@@ -53,8 +85,6 @@ impl Index {
             };
             return path.map_or(Found::Outside, |p| Found::Dir(p.to_owned()));
         };
-        let work = (self.go_above(main, "go.work", &self.go_works))
-            .filter(|(_, w)| w.uses.iter().any(|u| u == main));
         // Beside the `go.work` or `go.mod` that applies. With one, Go builds
         // the copy there of a replaced module, and never the directory.
         let vendor = join(work.map_or(main, |(d, _)| d), "vendor/");
@@ -195,12 +225,8 @@ impl Index {
         // Only an assumed name ends a path with a digit.
         } else if !i.module.ends_with(|c: char| c.is_ascii_digit())
             && !renamed.is_some_and(|keys| {
-                keys.iter().any(|k| {
-                    *k == *self
-                        .go_path(&f.path, &i.module)
-                        .as_deref()
-                        .unwrap_or(&i.module)
-                })
+                let dir = self.go_package_dir(&f.path, &i.module);
+                keys.iter().any(|k| **k == *dir)
             })
         {
             return false;
@@ -227,14 +253,17 @@ impl Index {
         }
     }
 
+    /// The directory whose `package` clause names an import: the one it is
+    /// built from, or its copy under the root `vendor/`.
+    fn go_package_dir(&self, from: &str, module: &str) -> Cow<'_, str> {
+        (self.go_path(from, module)).unwrap_or_else(|| format!("vendor/{module}").into())
+    }
+
     /// The package an imported Go directory in the snapshot declares, if it
     /// declares one. `package main` names no importable package, so it counts
     /// only alone.
     fn go_package(&self, from: &str, module: &str) -> Option<Option<&str>> {
-        let names = match self.go_path(from, module) {
-            Some(dir) => self.go_packages.get(&*dir),
-            None => self.go_vendored.get(module),
-        }?;
+        let names = self.go_packages.get(&*self.go_package_dir(from, module))?;
         let mut names = names.iter().filter(|p| *p != "main" || names.len() == 1);
         Some(
             names

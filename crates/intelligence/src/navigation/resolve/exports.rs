@@ -262,6 +262,7 @@ impl Index {
         let mut add = |path: &str| {
             unread |= self.unread_paths.contains(path);
             if let Some(&id) = self.paths.get(path)
+                && self.files[id].symbols.grammar != Grammar::Css
                 && !files.contains(&id)
             {
                 files.push(id);

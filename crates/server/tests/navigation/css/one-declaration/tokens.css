@@ -1,0 +1,11 @@
+/* entry: css.def.custom-property */
+:root {
+    --brand: #06c;
+    /* ^ def brand */
+    --brand-dark: color-mix(in srgb, var(--brand), black);
+    /*                                     ^ jump brand */
+    /* ^ def dark */
+    /* --brand: red; */
+    --Brand: teal;
+    /* ^ def capital */
+}

@@ -15,6 +15,7 @@ import {
   mostRows,
   paintRanges,
   paintRow,
+  repaint,
   strip,
 } from "./paint";
 import { visibleInk } from "./popover";
@@ -696,13 +697,41 @@ export function renderCode(
     fetching.then(
       () => {
         fetching = undefined;
-        if (!signal.aborted) draw();
+        if (signal.aborted) return;
+        draw();
+        colour();
       },
       (e) => {
         fetching = undefined;
         if (!signal.aborted) options.fail(e);
       },
     );
+  }
+  let colouring = false;
+  async function colour() {
+    if (colouring) return;
+    colouring = true;
+    try {
+      // This includes pages that load in the meantime.
+      for (const page of rows.plain) {
+        await rows.colour(page, signal);
+        if (signal.aborted) return;
+        page.rows.forEach((row, i) => {
+          const at = page.offset + i;
+          const node = lines.get(at);
+          if (!node) return;
+          repaint(node, row);
+          hits.set(at, rowHit(node, row, at, split, counted, heights.line));
+        });
+        // It holds on to the text that was replaced.
+        hint.clear();
+        draw(pinned && visible(active) ? active : heights.row(host.scrollTop));
+      }
+    } catch {
+      // The code stays plain. The next page or visit asks again.
+    } finally {
+      colouring = false;
+    }
   }
   function readAhead(edge: number, step: 1 | -1, lead: number) {
     // A jump can leave holes between cached pages. Find the nearest one.
@@ -1722,6 +1751,7 @@ export function renderCode(
     signal,
     options.fail,
   );
+  colour();
   window.addEventListener(
     "blur",
     () => {
