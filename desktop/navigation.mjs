@@ -110,6 +110,7 @@ export function codeFixture(root, env, rvw) {
     ).join("\n"),
   );
   file("lib.rs", "pub mod fmt { pub use foreign::Extension as Write; }\n");
+  file("stock.go", 'package stock\n\nimport "errors"\n\nvar errStock = errors.New("none")\n');
   file(
     "included.rs",
     "fn width_of_text(description: &str) -> usize {\n    description.chars().count()\n}\n",
@@ -4251,6 +4252,14 @@ export async function bundledReferences(page, { review, repo }, window) {
     if (!window) await changeDelay(page, 0);
     await point(page, ".chars()", "chars");
     await rustCard("chars", true);
+    if (!window) {
+      await explore("stock.go");
+      await point(page, "errors.New", "errors");
+      await card.locator(".provenance").filter({ hasText: "External" }).waitFor();
+      assert.match(await card.textContent(), /"errors".*stock\.go · 3/);
+      await press("g");
+      await page.locator(".row.active").filter({ hasText: 'import "errors"' }).waitFor();
+    }
     await formattedExamples(page, review, resize, point);
   } finally {
     page.off("request", listen);
