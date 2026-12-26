@@ -190,11 +190,11 @@ function open(contents, { href }) {
       "did-fail-load": (_event, code, _description, url, isMainFrame) => {
         if (isMainFrame && url === href && code === -3) settle();
       },
-      // A page that came without its script leaves the window as it is.
       // A crash also ends the load that was to take the place of the page.
       "open-again": () => contents.loadURL(href).catch(() => {}),
       // The next page that is opened takes the place of this one.
       "crashed-again": () => settle(),
+      // A page that came without its script leaves the window as it is.
       "gave-up": () => settle(arrived ? undefined : Error("The page did not load")),
     };
     function settle(error) {
