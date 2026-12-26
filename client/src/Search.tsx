@@ -1014,10 +1014,9 @@ export function searchTools(
     const block = shown();
     const height = bar.offsetHeight;
     if (block) {
-      const end = block.offsetTop + block.offsetHeight;
-      const room = code.scrollTop + height + code.clientHeight - end;
-      block.style.paddingBottom = `${Math.max(0, room)}px`;
-      code.scrollTop += height;
+      const top = code.scrollTop + height;
+      block.style.minHeight = `${top + code.clientHeight}px`;
+      code.scrollTop = top;
     }
     onCleanup(() => {
       // Read before the bar goes, when the end of the file can move the code.
@@ -1026,7 +1025,7 @@ export function searchTools(
       queueMicrotask(() => {
         // Another file that opens with this has a place of its own.
         if (!open?.isConnected) return;
-        open.style.paddingBottom = "";
+        open.style.minHeight = "";
         code.scrollTop = top;
       });
     });

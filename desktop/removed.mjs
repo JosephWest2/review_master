@@ -811,6 +811,16 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   await shown("was4");
   await press("Control+f");
   const query = page.getByLabel("Search in the file");
+  await query.waitFor();
+  // Another layout leaves the code of this short file where Find put it.
+  await code.focus();
+  const covered = await y("was1");
+  for (const state of ["detached", "attached"]) {
+    await press("s");
+    await page.locator(".code.split").waitFor({ state });
+    near(await y("was1"), covered, "a short file in another layout");
+  }
+  await press("Control+f");
   const match = (text) => page.locator(".findBar").getByText(text, { exact: true }).waitFor();
   const back = async (text) => {
     await page.locator('.file[data-path="runs.js"]').click();

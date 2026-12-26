@@ -1670,9 +1670,6 @@ export function renderCode(
   // Find can open or close while the file opens. The code moves by its height
   // then, as an open file does.
   const barGrew = findBar() - (options.position?.findBar ?? findBar());
-  // A short file needs room to move up behind the Find bar.
-  if (placed && barGrew > 0)
-    block.style.paddingBottom = `${Math.max(0, barGrew + host.clientHeight - heights.top(total))}px`;
   // A different base can insert or remove an entire hunk above the
   // visible target, even when both views show a comparison.
   function openingTop() {
@@ -1686,6 +1683,9 @@ export function renderCode(
     const span = heights.top(options.snippet.last + 1) - start;
     return start - Math.max(0, host.clientHeight / 3 - span / 2);
   }
+  // A short file needs room to move up behind the Find bar.
+  if (placed && findBar())
+    block.style.minHeight = `${host.clientHeight + Math.min(findBar(), openingTop())}px`;
   host.scrollTop = openingTop();
   // A saved offset can hit the same provisional file edge as a new
   // snippet. Reapply it once the surrounding rows have been measured.
