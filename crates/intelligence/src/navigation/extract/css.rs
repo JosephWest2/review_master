@@ -36,6 +36,10 @@ pub(super) fn symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit>
     // whether only white space came before on this line.
     let (mut last, mut first_on_line) = (0, true);
     let (mut line, mut line_start, mut column, mut counted) = (1, 0, 1, 0);
+    // What is open: `{` for a rule, `#` for an interpolation, and a quote for a
+    // string inside one, where braces are text. Then the end of the last
+    // `}` that closed no rule.
+    let (mut open, mut interpolated) = (Vec::new(), 0);
     // Declarations on one line share their signature.
     let mut signed: Option<(u32, Name)> = None;
     let mut i = 0;
@@ -46,13 +50,24 @@ pub(super) fn symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit>
         let Some(&byte) = bytes.get(i) else { break };
         if byte.is_ascii_whitespace() {
             first_on_line |= byte == b'\n';
+            // No string goes on past its line, so a lone quote ends there.
+            if byte == b'\n' && matches!(open.last(), Some(b'"' | b'\'' | b'`')) {
+                open.pop();
+            }
             i += 1;
+            continue;
+        }
+        let quote = open.last().copied().filter(|&b| !b"{#".contains(&b));
+        if quote.is_some() && byte == b'\\' {
+            i = (i + 2).min(bytes.len());
+            last = i;
             continue;
         }
         let rest = &bytes[i..];
         let before = i.checked_sub(1).map_or(b' ', |i| bytes[i]);
         // Not the `/*` of a path or a MIME type, as in `accept="image/*"`.
-        if rest.starts_with(b"/*")
+        if quote.is_none()
+            && rest.starts_with(b"/*")
             && i + 2 <= last_close
             && !before.is_ascii_alphanumeric()
             && !b"\"'`*./".contains(&before)
@@ -65,7 +80,7 @@ pub(super) fn symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit>
             i = end;
             continue;
         }
-        if rest.starts_with(b"//") && before.is_ascii_whitespace() {
+        if quote.is_none() && rest.starts_with(b"//") && before.is_ascii_whitespace() {
             i += rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
             continue;
         }
@@ -75,14 +90,30 @@ pub(super) fn symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit>
         let head = &bytes[..last];
         let starts_line = std::mem::replace(&mut first_on_line, false);
         (i, last) = (name.end, name.end);
+        match byte {
+            // `#{…}` in Sass, `@{…}` in Less, `${…}` in a script.
+            b'{' if matches!(before, b'#' | b'@' | b'$') => open.push(b'#'),
+            b'{' if quote.is_none() => open.push(b'{'),
+            b'}' if quote.is_some() || open.pop() != Some(b'{') => interpolated = last,
+            b'"' | b'\'' | b'`' if quote == Some(byte) => _ = open.pop(),
+            b'"' | b'\'' | b'`' if open.last() == Some(&b'#') => open.push(byte),
+            _ => {}
+        }
         // A longer name is not followed, as in every language.
         if !rest.starts_with(b"--") || !(3..=512).contains(&name.len()) {
             continue;
         }
         let next = bytes[i..].iter().find(|b| !b.is_ascii_whitespace());
+        // The braces of an interpolation neither open nor close a rule: the
+        // name goes on from what it writes.
+        let rule = match head {
+            [.., b'#' | b'@' | b'$', b'{'] => false,
+            [.., b'}'] => head.len() != interpolated,
+            _ => matches!(head.last(), Some(b'{' | b';')),
+        };
         let definition = head.ends_with(b"@property")
             || next == Some(&b':')
-                && (matches!(head.last(), Some(b'{' | b';' | b'}'))
+                && (rule
                     || head.ends_with(b"style=\"")
                     || head.ends_with(b"style='")
                     // A key on a line of its own in a Sass map, which a mixin
@@ -90,8 +121,9 @@ pub(super) fn symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit>
                     || starts_line && matches!(head.last(), Some(b'(' | b',')));
         // A name that goes on with an interpolation is not known.
         let used = matches!(next, Some(b',' | b')'))
-            && (head.strip_suffix(b"var("))
-                .is_some_and(|h| !h.last().is_some_and(|&b| name_byte(b)));
+            && (head.strip_suffix(b"var(")).is_some_and(|h| {
+                h.len() != interpolated && !h.last().is_some_and(|&b| name_byte(b))
+            });
         if !definition && !used {
             continue;
         }
