@@ -120,19 +120,23 @@ comparisons. Opening the second within a minute is enough for that, also in the 
 
 With 4 GB of memory left for the daemon, the system ends it in the last case, and the window closes.
 
-Links of large files in Kubernetes, in ms, median of three runs, each the best of five passes:
+All names of large files in Kubernetes, in ms, with the cap of 1 GiB and now. The budget above has been
+measured by resolving the names alone. The app also ranks the list of candidates of each name, and
+those lists are longer in a whole index, so its links take somewhat longer than before:
 
-| File | Lines | Cap of 1 GiB | Now |
-| --- | --- | --- | --- |
-| `kubelet_test.go` | 4,591 | 23 | 12 |
-| `apiserver_test.go` | 4,625 | 20 | 10 |
-| `core/validation/validation_test.go` | 29,429 | 138 | 89 |
+| File | Lines | Names alone | With their lists | All pages over HTTP |
+| --- | --- | --- | --- | --- |
+| `kubelet_test.go` | 4,591 | 22 → 12 | 51 → 57 | 89 → 115 |
+| `apiserver_test.go` | 4,625 | 18 → 11 | 50 → 60 | 96 → 135 |
+| `core/validation/validation_test.go` | 29,429 | 135 → 90 | 178 → 175 | 358 → 387 |
 
 This machine is about 1.5 times slower than the one of the budget, so 20 ms there are about 29 here.
-Of the 137 files with 2,000 lines or more that both have, 1 takes longer per 5,000 lines, before 24.
+Of the 139 files with 2,000 lines or more, 1 takes longer than that per 5,000 lines for the names
+alone (before 23), and 112 with their lists (before 124).
 
 Measured on a 4-core cloud Linux machine with 15 GB, 2026-12-26, 4e862eea: one side as the median
-of three runs, the daemon in one run each.
+of three runs, the daemon in one run each. The names are the median of three runs, each the best of
+five passes (cbe72329), and HTTP the mean of two runs.
 
 ## Other budgets
 
