@@ -3250,7 +3250,11 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await twice;
   await comparison(page).getByText("HEAD").waitFor();
   // A list can name the comparison that `d` is about to take away.
-  await saved(() => Number(agent("context", { repo }).compare === "HEAD"), 1);
+  // The daemon has to hear of the last step first, or the show loses to it.
+  const told = page.waitForRequest("**/owner/viewer_state");
+  await page.keyboard.press("ArrowDown");
+  await (await told).response();
+  assert.equal(agent("context", { repo }).compare, "HEAD");
   const places = [1, 2].map((n) => ({ path, lines: [n, n], quote: `stable ${n}` }));
   await loads.during(
     "d",
