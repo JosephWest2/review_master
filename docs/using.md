@@ -50,7 +50,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Answering takes a review out of the queue at once, with undo. A new revision brings it back;
   later agent replies only mark its history entry.
 - A new blocking review or revision shows a notice with **Open**, and a desktop notification if
-  the browser already has permission. The desktop window has none. `notify.blocking`,
+  the browser already has permission. The desktop window has none. The notice shows the title and
+  mode the review has now, and goes once it is answered or withdrawn. `notify.blocking`,
   `notify.non_blocking` and `notify.desktop_alerts` choose what you hear about, also per repository.
 
 ## Reviewing

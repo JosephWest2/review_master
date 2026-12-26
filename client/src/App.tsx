@@ -126,6 +126,8 @@ interface Message {
   unsaved?: string[];
   // The daemon could not be reached. It goes once the daemon answers again.
   unreached?: boolean;
+  // The review it is about. It goes once that no longer waits.
+  review?: string;
   dismissed?: () => void;
   action?: string;
   run?: () => void;
@@ -570,14 +572,29 @@ export function App() {
       // A review an agent waits on is worth a notice without its settings.
     }
     if (!told) return;
-    const title = `${blocking ? "Blocking review" : "New review"} · ${r.title}`;
-    notify(title, "Open", () => open({ review_id: r.id }));
+    const listed = () => inbox().queue.find((e) => e.review.id === r.id);
+    if (!listed()) return;
+    const title = () => {
+      const { mode, title } = listed()?.review ?? r;
+      return `${mode === "blocking" ? "Blocking review" : "New review"} · ${title}`;
+    };
+    setMessages((messages) => [
+      ...messages.filter((m) => m.review !== r.id),
+      {
+        review: r.id,
+        get text() {
+          return title();
+        },
+        action: "Open",
+        run: () => open({ review_id: r.id }),
+      },
+    ]);
     if (
       alerts &&
       "Notification" in window &&
       Notification.permission === "granted"
     ) {
-      const alert = new Notification(title, { body: r.scope, tag: r.id });
+      const alert = new Notification(title(), { body: r.scope, tag: r.id });
       alert.onclick = () => {
         window.focus();
         open({ review_id: r.id });
@@ -660,6 +677,11 @@ export function App() {
           void announce(item);
       }
     setInbox(next);
+    setMessages((messages) =>
+      messages.filter(
+        (m) => !m.review || next.queue.some((e) => e.review.id === m.review),
+      ),
+    );
     setInitialized(true);
     seenLauncher();
     if (
@@ -860,6 +882,7 @@ export function App() {
   function moveOn() {
     if (!acting) {
       loading = undefined;
+      setAsked();
       setReloading();
       setKeys((keys) => keys.filter((key) => key.kind !== "step"));
       queueMicrotask(settle);
@@ -882,7 +905,6 @@ export function App() {
     let now = lookNow();
     setKeys((keys) =>
       keys.filter((key) => {
-      setAsked();
         const { on } = now;
         now = after(now, key);
         if (all || key.kind === "comparison") return false;
@@ -1722,6 +1744,8 @@ export function App() {
     const old = marks().filter((mark) => mark.side === "base");
     return old.length ? howMany(old) : "";
   };
+  // The revision that is on its way, until it is there or something else is.
+  const [asked, setAsked] = createSignal<number>();
   function switchTo(n: number) {
     const item = place()?.item;
     const opened = open({ review_id: review()?.id, revision: n, item });
@@ -1747,8 +1771,6 @@ export function App() {
         `${gone} ${gone === 1 ? "range" : "ranges"} no longer in the file`,
       );
     return label.join(" · ");
-  // The revision that is on its way, until it is there or something else is.
-  const [asked, setAsked] = createSignal<number>();
   }
   // Opening an item selects the first visible requested row, which
   // can be a later range (or none at all) in changes-only mode.
