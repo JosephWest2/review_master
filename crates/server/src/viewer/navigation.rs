@@ -2020,7 +2020,7 @@ mod tests {
             if shown {
                 at.show();
             }
-            // The limit is 1.75 times this. Both sides have the same files, so
+            // The limit is twice this. Both sides have the same files, so
             // two unrelated comparisons take a bit more than twice the size.
             at.cache
                 .set_limits(Some(far), if small { 2 * size } else { size });

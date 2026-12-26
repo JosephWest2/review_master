@@ -1066,9 +1066,9 @@ impl Blobs {
     }
 
     /// How large all indexes may be together before those that nobody looks at
-    /// go. It fits two releases of Linux, and a review of one beside them.
+    /// go. It fits two releases of Kubernetes and a review of Elasticsearch.
     pub fn max_total(&self) -> usize {
-        (self.max_cost / 4).saturating_mul(7)
+        self.max_cost.saturating_mul(2)
     }
 
     /// Notes that a blob ran out of time, or could not be used otherwise.
