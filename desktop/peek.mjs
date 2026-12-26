@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { frames, point } from "./navigation.mjs";
 
 const parts = 400;
@@ -21,7 +21,7 @@ function source(side) {
 
 function fixture(root, env, rvw) {
   const repo = join(root, "peek");
-  const options = { cwd: repo, env: { ...env, RVW_SESSION: basename(root) }, encoding: "utf8" };
+  const options = { cwd: repo, env: { ...env, RVW_SESSION: "peek" }, encoding: "utf8" };
   const git = (...args) => execFileSync("git", args, options);
   // The desktop and the browser each read a review of their own.
   if (!existsSync(repo)) {
