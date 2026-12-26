@@ -813,14 +813,14 @@ export async function viewerActions(
       const requested = page.waitForRequest(
         (r) => r.url().endsWith("/owner/file_rows") && r.postDataJSON().offset > 4000,
       );
+      const empty = reported(page, undefined);
       await strip.click();
       await requested;
       await page.locator(".annotationBox").getByText(far.body).waitFor();
       assert.ok(held);
       await press("Escape");
       await page.locator(".annotationBox").waitFor({ state: "detached" });
-      // Let the last input report settle while the viewport is still empty.
-      await page.waitForTimeout(200);
+      await empty;
       assert.equal(agent("context", target).target, null);
       loaded = reported(page, far.quote);
     } finally {
