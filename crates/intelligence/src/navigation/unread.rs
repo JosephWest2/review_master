@@ -492,7 +492,7 @@ mod tests {
     fn a_skipped_go_file_declares_what_it_has_at_package_level() {
         let text = "// Copyright\npackage a\n\nimport \"os\"\n\n\
             var A, B = `\nvar no(` + \"}\\\"{\", '{' // no(\n\
-            var (\n\tC, /* no */ D int\n\tE = func(no int) {\n\t\tno()\n\t}\n)\n\
+            var (\n\tC, /* no */ D string = \"(\", \"\"\n\tE = func(no int) {\n\t\tno()\n\t}\n)\n\
             const (\n\tF = iota\n\tG\n)\n\
             type H[no any] struct {\n\tno int\n}\n\
             type (\n\tI = int; J struct{ no int }\n)\n\

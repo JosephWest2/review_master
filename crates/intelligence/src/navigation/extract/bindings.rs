@@ -136,7 +136,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             return false;
         };
         let case = match outer {
-            [.., case, _statements] if go_case(case.node.kind()) => Some(range(case.node)),
+            [.., case, _statements] if go_case(case.node.kind()) => Some(range(case.node).end),
             _ => None,
         };
         // Generated code can declare a name in tens of thousands of blocks.
@@ -145,11 +145,7 @@ impl<'t, 's> Site<'_, 't, 's> {
         defs.take_while(|d| out.names[d.pos as usize].byte >= start)
             .any(|d| match d.kind {
                 Kind::Parameter => d.hidden.end == scope.start,
-                Kind::Variable => {
-                    d.scope == *scope
-                        || (case.as_ref())
-                            .is_some_and(|c| c.start < d.scope.start && c.end == d.scope.end)
-                }
+                Kind::Variable => d.scope == *scope || case == Some(d.scope.end),
                 _ => false,
             })
     }

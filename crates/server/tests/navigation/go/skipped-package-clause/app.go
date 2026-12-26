@@ -30,6 +30,9 @@ func main() {
     _ = api.Pair{Left: nil}
     //           ^ jump left
     //                 ^ outside
+    _ = api.Wrap{Pair: api.Pair{}, Twin: nil}
+    //           ^ jump pair
+    //                             ^ list twin
     _ = api.Twin{key: 1}
     //      ^ list twin
     //           ^ list key

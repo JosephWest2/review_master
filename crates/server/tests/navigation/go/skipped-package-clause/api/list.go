@@ -7,8 +7,14 @@ type Twin map[string]int
 //   ^ def twin
 
 type Pair struct {
+//   ^ def pair
     Left []int
 //  ^ def left
+}
+
+type Wrap struct {
+    Pair
+    Twin
 }
 
 // more.go declares a type of the name, and mentions the others.
