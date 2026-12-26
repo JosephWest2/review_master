@@ -1427,18 +1427,24 @@ async function openingKey(browser, root, env, agent) {
     const page = await browser.newPage();
     page.setDefaultTimeout(5000);
     const code = Promise.withResolvers();
+    const sent = Promise.withResolvers();
     let delivered = false;
     try {
       await page.route("**/owner/events", async (route) => {
         if (delivered) return route.continue();
         const response = await route.fetch();
         delivered = !!(await response.json()).show;
-        if (delivered) await code.promise;
+        if (delivered) {
+          sent.resolve();
+          await code.promise;
+        }
         await route.fulfill({ response });
       });
       const file = readFileSync(join(env.HOME, "launch"), "utf8");
       await page.goto(pathToFileURL(file).href, { waitUntil: "commit" });
       await page.locator(".code .row").first().waitFor();
+      // A key that comes before the show has left the daemon ends it.
+      await sent.promise;
       const loads = await heldLoads(page);
       const list = async () => {
         code.resolve();
