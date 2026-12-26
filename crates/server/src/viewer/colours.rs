@@ -54,11 +54,12 @@ pub fn colour_helper(milliseconds: u64) -> bool {
     let Some((definition, source)) = input.split_once('\n') else {
         return false;
     };
-    let done = fallback::classes(definition, source, |line| {
+    // After an error in a definition the rest is plain. Trying again changes nothing.
+    let _ = fallback::classes(definition, source, |line| {
         ready.lock().unwrap().extend_from_slice(line);
     });
     let classes = ready.lock().unwrap();
-    let written = done.is_some() && std::io::stdout().write_all(&classes).is_ok();
+    let written = std::io::stdout().write_all(&classes).is_ok();
     // Only one of the two may write.
     std::mem::forget(classes);
     written
