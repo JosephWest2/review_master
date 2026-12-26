@@ -94,6 +94,10 @@ pub(super) fn symbols(source: &str) -> Result<Symbols, Limit> {
             i += 1;
             continue;
         };
+        // A file without a custom property is complete however long its lines are.
+        if out.names.is_empty() {
+            Grammar::check_size(source)?;
+        }
         for c in source[counted..name.start].chars() {
             column += 1;
             if c == '\n' {
@@ -141,10 +145,6 @@ pub(super) fn symbols(source: &str) -> Result<Symbols, Limit> {
     }
     if out.names.len() > 100_000 {
         return Err(Limit::Captures);
-    }
-    // A file without a custom property is complete however long its lines are.
-    if !out.names.is_empty() {
-        Grammar::check_size(source)?;
     }
     Ok(out)
 }

@@ -29,6 +29,7 @@ run. Where a row has several entries, its statuses follow their order.
 - [C](parser-support/c.md)
 - [C++](parser-support/cpp.md)
 - [C#](parser-support/csharp.md)
+- [CSS](parser-support/css.md)
 - [Go](parser-support/go.md)
 - [Java](parser-support/java.md)
 - [JavaScript and TypeScript](parser-support/javascript-typescript.md)

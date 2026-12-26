@@ -38,6 +38,11 @@ export function codeFixture(root, env, rvw) {
     "ledger_use.py",
     "from ledger import marked_total, clean_total\n\nmarked_total()\nclean_total()\n",
   );
+  file(
+    "tokens.css",
+    ":root {\n  /* The page. */\n  --paper: white;\n  --ink: black;\n}\n.dark { --ink: white; }\n",
+  );
+  file("page.scss", "body {\n  background: var(--paper);\n  color: var(--ink);\n}\n");
   file("print.ts", "import { receipt } from './receipt';\nreceipt(order);");
   file(
     "receipt.ts",
@@ -313,6 +318,7 @@ foreign = "1"
       { path: "included.rs" },
       ...examples.map(({ path }) => ({ path })),
       { path: "rn.ts" },
+      { path: "page.scss" },
       { path: "ledger_use.py" },
     ],
   };
@@ -1369,6 +1375,21 @@ export async function skippedNames(page, review) {
   await point(page, "clean_total()", "clean_total");
   await press("g");
   await page.locator('.code[aria-label="ledger.py"] .row.active[data-active=head]').waitFor();
+}
+
+// SCSS has no colours here, and its custom properties are links all the same.
+export async function customProperties(page, review) {
+  await page.goto(review.items.at(-2).url);
+  await page.locator('.code[aria-label="page.scss"] .source').first().waitFor();
+  await point(page, "color: var(--ink);", "--ink");
+  await page.keyboard.press("g");
+  const definitions = page.locator(".locations.definitionPanel");
+  await definitions.filter({ hasText: "--ink: black;" }).filter({ hasText: ".dark" }).waitFor();
+  await page.getByRole("button", { name: "Close locations" }).click();
+  await point(page, "background: var(--paper);", "--paper");
+  await page.locator(".signature .documentation").filter({ hasText: "The page." }).waitFor();
+  await page.keyboard.press("g");
+  await page.locator('.code[aria-label="tokens.css"] .row.active[data-active=head]').waitFor();
 }
 
 // Move the code sideways to x, as a trackpad does over the left pane, or
