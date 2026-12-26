@@ -988,6 +988,10 @@ mod tests {
         let row = &page["rows"][0];
         assert_eq!(row["base"]["tokens"][0], json!([1, 2, "keyword"]));
         assert_ne!(row["base"]["tokens"], row["head"]["tokens"]);
+        // A tab from before the update names the open runs in another way.
+        let old = json!({"exploration_id":id,"path":"new.py","expanded":[1]});
+        let error = api.viewer_request("file_rows", old).await.err().unwrap();
+        assert!(error.to_string().contains("Reload this page"), "{error}");
     }
 
     #[tokio::test]

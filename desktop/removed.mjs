@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { comparison, routesApply } from "./responses.mjs";
+import { comparison, layout, routesApply } from "./responses.mjs";
 
 // What a reader opened, and where they are, while an agent goes on in the
 // working tree.
@@ -69,6 +69,27 @@ async function liveTree(page, { dir, put, some, config }) {
   put("runs.js", [...some("more", 1, 9), ...kept]);
   await reload("51const keep40");
   assert.ok(Math.abs((await y("keep40")) - still) < 1, "an unchanged line at the top moved");
+  // Also when `d` comes before the new rows do.
+  const there = await y("keep40");
+  put("runs.js", [...some("more", 1, 12), ...kept]);
+  await button.waitFor({ timeout: 12000 });
+  const release = Promise.withResolvers();
+  await page.route("**/owner/file_rows", async (route) => {
+    await release.promise;
+    await route.continue().catch(() => {});
+  });
+  await routesApply(page);
+  const rows = page.waitForRequest("**/owner/file_rows");
+  await button.click();
+  await rows;
+  await page.keyboard.press("d");
+  release.resolve();
+  await comparison(page).filter({ hasText: "HEAD" }).waitFor({ state: "detached" });
+  await code.locator(".row").filter({ hasText: "54const keep40" }).waitFor();
+  assert.ok(Math.abs((await y("keep40")) - there) < 1, "the place went by its line number");
+  await page.unroute("**/owner/file_rows");
+  await page.keyboard.press("d");
+  await comparison(page).filter({ hasText: "HEAD" }).waitFor();
   // The lines at the cursor and all before it are gone.
   await scroll(0);
   const name = { position: { x: 11, y: 5 } };
@@ -148,6 +169,25 @@ async function liveTree(page, { dir, put, some, config }) {
     }
   };
   await keysWork();
+  // A comparison takes its place too, also one that cannot be opened.
+  const late = Promise.withResolvers();
+  await page.route("**/owner/explore", async (route) => {
+    const { refresh, watching } = route.request().postDataJSON();
+    if (refresh && !watching) await late.promise;
+    await route.continue().catch(() => {});
+  });
+  await routesApply(page);
+  await button.click();
+  await works.waitFor();
+  await page.getByRole("button", { name: "Compare with", exact: true }).click();
+  const picker = page.getByLabel("Search branches, tags or commits");
+  await picker.fill("no-such-branch");
+  await picker.press("Enter");
+  await page.locator(".messages").getByText("no-such-branch").waitFor();
+  await button.waitFor();
+  late.resolve();
+  await page.unroute("**/owner/explore");
+  await page.locator(".messages").getByLabel("Dismiss").first().click();
   await reload("const keep12 = pick(12);14const keep12");
   // The draft that stopped the Reload is still on its code after another one.
   await code.locator(".marker.draft").waitFor();
@@ -771,6 +811,24 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   await shown("was4");
   await press("Control+f");
   const query = page.getByLabel("Search in the file");
+  await query.waitFor();
+  // Another layout leaves the code of this short file where Find put it.
+  await code.focus();
+  const covered = await y("was1");
+  for (const state of ["detached", "attached"]) {
+    await press("s");
+    await page.locator(".code.split").waitFor({ state });
+    near(await y("was1"), covered, "a short file in another layout");
+  }
+  // Changes only shows its first change, which Find had covered.
+  await press("z");
+  await layout(page, "Changes only").waitFor();
+  await shown("was1");
+  const { y: edge } = await code.boundingBox();
+  assert.ok((await y("was1")) > edge - 1, "the first change is above the view");
+  await press("z");
+  await layout(page, "Whole file").waitFor();
+  await press("Control+f");
   const match = (text) => page.locator(".findBar").getByText(text, { exact: true }).waitFor();
   const back = async (text) => {
     await page.locator('.file[data-path="runs.js"]').click();

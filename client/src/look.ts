@@ -321,6 +321,11 @@ export function rowsInView(
     const el = list();
     // Without a box it has no scroll position to read.
     if (!el?.clientHeight) return;
+    if (el !== watched) {
+      resized.disconnect();
+      resized.observe(el);
+      watched = el;
+    }
     if (Math.abs(el.scrollTop - put) > 1) {
       // A row that the reader cut off may stay so while half of it shows.
       const part = visible(el);
@@ -362,6 +367,11 @@ export function rowsInView(
     place();
   });
   onCleanup(() => shown.disconnect());
+  // A shorter window can leave less room for the list. Observers are told in the
+  // order they were made, so a list that is shown again has its place by then.
+  let watched: HTMLElement | undefined;
+  const resized = new ResizeObserver(() => settle());
+  onCleanup(() => resized.disconnect());
   createEffect(on(height, () => place(), { defer: true }));
   // Each list brings a row into view when it is chosen.
   createEffect(

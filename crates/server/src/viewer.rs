@@ -88,6 +88,11 @@ fn invalid(message: impl Into<String>) -> Error {
 fn decode<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|e| invalid(e.to_string()))
 }
+/// Only the page asks for these, so what cannot be read comes from another version.
+fn from_page<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T> {
+    decode(v)
+        .map_err(|_| invalid("Review Master was updated. Reload this page to use the new version."))
+}
 fn json(value: impl Serialize) -> Result<Vec<u8>> {
     serde_json::to_vec(&value).map_err(|_| invalid("Cannot encode viewer data"))
 }
@@ -339,7 +344,7 @@ impl Api {
             let reader = code.reader(&scope).map_err(read_error)?;
             if editor {
                 let _permit = permit;
-                let request: editor::Request = decode(input)?;
+                let request: editor::Request = from_page(input)?;
                 let path = viewer.cache.file_path(&reader, &revision, &request.path)?;
                 return editor::handle(&scope, &path, request.line, command);
             }
@@ -347,7 +352,7 @@ impl Api {
                 let _permit = permit;
                 return viewer
                     .cache
-                    .document(&reader, &revision, decode(input)?)
+                    .document(&reader, &revision, from_page(input)?)
                     .map(reply);
             }
             let owner = Arc::downgrade(&viewer);
@@ -374,17 +379,17 @@ impl Api {
                 .schedule(scope, &reader, &revision, ask, directory, owner)?;
             if lookup {
                 let _permit = permit;
-                job.request(decode(input)?).map(reply)
+                job.request(from_page(input)?).map(reply)
             } else if tree {
                 let _permit = permit;
                 with_view(&reader, &revision, |view| {
-                    tree::page(view, &revision, decode(input)?).map(reply)
+                    tree::page(view, &revision, from_page(input)?).map(reply)
                 })
             } else {
                 let (mut bytes, head, base) =
                     viewer
                         .cache
-                        .page(&reader, &revision, decode(input)?, &job)?;
+                        .page(&reader, &revision, from_page(input)?, &job)?;
                 if !stream_rows {
                     return Ok(reply(bytes));
                 }

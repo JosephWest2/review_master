@@ -42,7 +42,7 @@
   inset: 0 0 auto !important;
   margin: 0 !important;
   border: 0 !important;
-  /* Its height is that of the lines. The search bar adds room below them. */
+  /* Its height is that of the lines. The search bar can ask for more. */
   box-sizing: content-box !important;
 }
 .block > .row {

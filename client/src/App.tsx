@@ -860,6 +860,7 @@ export function App() {
   function moveOn() {
     if (!acting) {
       loading = undefined;
+      setReloading();
       setKeys((keys) => keys.filter((key) => key.kind !== "step"));
       queueMicrotask(settle);
     }
@@ -914,6 +915,8 @@ export function App() {
   }
   // Whether the rows of the place are there, or none will come.
   let drawn = true;
+  // Whether the rows to come are those of a Reload.
+  let rereads = false;
   let drew = () => {};
   // Some rows never come.
   const drawing = () =>
@@ -1371,15 +1374,17 @@ export function App() {
       : here.target;
     const position = viewer()?.position() ?? here.position;
     const { checked, lines, base_lines } = here.target ?? {};
-    // Only the rows say which new line an old one leads to. Without them it is
-    // the one of its number.
+    // Only the rows say which new line an old one leads to, and where a Reload
+    // finds the line again. Without them it is the one of its number.
     const old = position
-      ? [position.side, position.active?.side].includes("base") &&
-        (position.baseId === undefined || !compared())
+      ? (rereads && position.same) ||
+        ([position.side, position.active?.side].includes("base") &&
+          (position.baseId === undefined || !compared()))
       : base_lines?.length;
     const side = checked?.side ?? (lines?.length ? undefined : "base");
     const line = side && (side === "base" ? base_lines : lines)?.[0]?.[0];
     const shown = line ? { side, line, baseId: "" } : undefined;
+    rereads = mode === "replace";
     return load(
       {
         ...next,
@@ -1565,8 +1570,8 @@ export function App() {
   }
   // What a person opens meanwhile would close when the new code comes, and the
   // rest of their typing would run as keys. It stops the Reload, and the button
-  // stays. So does going elsewhere. What still waits for the Reload would do the
-  // same, so it goes too, except for a layout, which closes only a comment.
+  // stays. What still waits for the Reload would do the same, so it goes too,
+  // except for a layout, which closes only a comment.
   createEffect(
     on(
       () => [
@@ -1576,20 +1581,13 @@ export function App() {
         session.open(),
         summary(),
         !!indexes(),
-        place(),
       ],
       (now, before) => {
-        const id = reloading();
-        if (id === undefined) return;
-        const last = now.length - 1;
-        if (
-          id === navigation &&
-          now.some((open, i) => i < last && open && !before?.[i])
-        ) {
+        if (reloading() === undefined) return;
+        if (now.some((open, i) => open && !before?.[i])) {
           drop(comments.visible());
           moveOn();
         }
-        if (id !== navigation) setReloading();
       },
     ),
   );
@@ -2319,7 +2317,6 @@ export function App() {
   function stop() {
     drop(true);
     moveOn();
-    setReloading();
   }
   // The browser can bring a page back as it was when it was left. What it still
   // waited for then belongs to that visit.
@@ -2939,6 +2936,7 @@ export function App() {
                   beginJump={locations.beginJump}
                   landed={() => {
                     drawn = true;
+                    rereads = false;
                     drew();
                     if (discussion?.id === navigation) discussion.show();
                     discussion = undefined;
