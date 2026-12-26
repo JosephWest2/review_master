@@ -946,7 +946,8 @@ async function viewerVisits(page, agent, url, review_id, path) {
     const response = await route.fetch();
     const { show, ...json } = await response.json();
     if (lost) return route.fulfill({ response, json });
-    if (show) {
+    // A poll that began while shows were lost can still bring one afterwards.
+    if (show && held) {
       const gate = Promise.withResolvers();
       held.resolve({ seq: show.seq, release: gate.resolve });
       await gate.promise;
