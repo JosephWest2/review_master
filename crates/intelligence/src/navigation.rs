@@ -846,18 +846,18 @@ pub struct Index {
     go_mods: HashMap<String, Option<gomod::Module>>,
     // Every go.work by directory.
     go_works: HashMap<String, gomod::Module>,
+    // Every vendor/modules.txt by the directory that `vendor/` is in.
+    go_vendors: HashMap<String, gomod::Vendor>,
     // Where each import of a Go file leads, by the file's directory and the
     // import path, and whether an unread manifest can change it. Built once,
     // after every file of the snapshot is in.
     go_found: HashMap<String, HashMap<String, (gomod::Found, bool)>>,
     go_directories: BTreeSet<String>,
-    // The package names declared in each directory, outside `_test.go` files,
-    // with those under the root `vendor/` by import path. Then each name that
-    // differs from its directory's last segment, or is declared at the root,
-    // with those directories (by import path under `vendor/`), and each last
-    // segment that is not its directory's package name.
+    // The package names declared in each directory, outside `_test.go` files.
+    // Then each name that differs from its directory's last segment, or is
+    // declared at the root, with those directories, and each last segment
+    // that is not its directory's package name.
     go_packages: HashMap<String, Vec<String>>,
-    go_vendored: HashMap<String, Vec<String>>,
     go_renamed: HashMap<String, Vec<String>>,
     go_moved: HashSet<String>,
     php_namespaces: HashSet<String>,
@@ -934,15 +934,17 @@ impl Index {
         }
     }
 
-    /// A `go.mod` or `go.work` in the snapshot. One that was not read goes to
-    /// `add_unread`.
+    /// A `go.mod`, `go.work` or `vendor/modules.txt` in the snapshot. One that
+    /// was not read goes to `add_unread`.
     pub fn add_go_manifest(&mut self, manifest: GoManifest) {
-        let GoManifest { dir, work, module } = manifest;
-        if work {
-            self.go_works.insert(dir, module);
-        } else {
-            let named = Some(module).filter(|m| !m.path.is_empty());
-            self.go_mods.insert(dir, named);
+        let GoManifest { dir, says } = manifest;
+        match says {
+            gomod::Says::Work(work) => drop(self.go_works.insert(dir, work)),
+            gomod::Says::Vendor(vendor) => drop(self.go_vendors.insert(dir, vendor)),
+            gomod::Says::Mod(module) => {
+                let named = Some(module).filter(|m| !m.path.is_empty());
+                self.go_mods.insert(dir, named);
+            }
         }
     }
 
@@ -1118,17 +1120,13 @@ impl Index {
             let name = &symbols.package;
             if !path.ends_with("_test.go") && !matches!(name.as_str(), "" | "?") {
                 let dir = resolve::directory(&path);
-                let (names, key) = match dir.strip_prefix("vendor/") {
-                    Some(module) => (self.go_vendored.entry(module.into()), module),
-                    None => (self.go_packages.entry(dir.into()), dir),
-                };
-                let names = names.or_default();
+                let names = self.go_packages.entry(dir.into()).or_default();
                 if !names.contains(name) {
                     names.push(name.clone());
                     let last = (!dir.is_empty()).then(|| dir.rsplit('/').next().unwrap_or(dir));
                     if last != Some(name) {
                         let keys = self.go_renamed.entry(name.clone()).or_default();
-                        keys.push(key.to_owned());
+                        keys.push(dir.to_owned());
                         self.go_moved.extend(last.map(str::to_owned));
                     }
                 }
