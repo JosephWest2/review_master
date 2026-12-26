@@ -38,6 +38,15 @@ fn blank(f: &File, n: &Occurrence) -> bool {
     f.cppm && f.symbols.cpp.directive_bytes.contains(&n.byte)
         || f.symbols.grammar == Grammar::Go && &*n.name == "_"
 }
+/// The line of the import that a Go package name leads to.
+fn go_import_line(f: &File, answer: &Answer) -> Option<u32> {
+    match answer {
+        Answer::Jump { target, .. } if target.kind.is_none() => {
+            (f.symbols.grammar == Grammar::Go).then_some(target.span.line)
+        }
+        _ => None,
+    }
+}
 fn compatible(a: &File, b: &File) -> bool {
     family(a.symbols.grammar) == family(b.symbols.grammar)
 }
@@ -1633,7 +1642,10 @@ impl Index {
         };
         // A local binding can only be used in its own lexical region.
         // Keep unknown receivers syntactic rather than treating them as locals.
-        let target = match self.resolve(file, at, Expansion::Names) {
+        let answer = self.resolve(file, at, Expansion::Names);
+        // The name an import binds is known only in its file.
+        let import = go_import_line(file, &answer);
+        let target = match answer {
             Answer::Jump { target, .. } => Some(target),
             _ => None,
         };
@@ -1679,6 +1691,12 @@ impl Index {
                     continue;
                 }
                 let site = &f.symbols.names[pos as usize];
+                if import.is_some()
+                    && (f.path != file.path
+                        || import != go_import_line(f, &self.resolve(f, site, Expansion::Names)))
+                {
+                    continue;
+                }
                 if local.is_none()
                     && !namespace
                     && target.as_ref().and_then(|t| t.kind).is_some_and(|kind| {
