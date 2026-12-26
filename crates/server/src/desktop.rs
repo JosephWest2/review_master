@@ -67,6 +67,9 @@ pub fn desktop_environment(command: &mut std::process::Command) {
 
 type Request = (String, oneshot::Sender<()>);
 
+// As many as can ask at the same time, which the slots of the control socket limit.
+const WAITING: usize = 16;
+
 #[derive(Default, Clone)]
 pub(crate) struct Desktop(Arc<Mutex<Option<mpsc::Sender<Request>>>>);
 
@@ -119,7 +122,7 @@ pub const WITHOUT_STYLESHEET: &str = "?stylesheet=off";
 
 impl Api {
     pub async fn desktop(&self, mut stream: BufReader<UnixStream>) -> Result<()> {
-        let (tx, rx) = mpsc::channel(8);
+        let (tx, rx) = mpsc::channel(WAITING);
         {
             let mut window = self.desktop.0.lock().unwrap();
             ensure!(
@@ -183,6 +186,22 @@ fn only_review_and_item_links() {
     ] {
         assert!(!review_link(link));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn opens_at_the_same_moment_all_reach_the_window() {
+    let (tx, rx) = mpsc::channel(WAITING);
+    let desktop = Desktop(Arc::new(Mutex::new(Some(tx))));
+    let (stream, mut window) = tokio::io::duplex(64);
+    tokio::spawn(hand_over(stream, rx));
+    tokio::spawn(async move {
+        let mut path = [0; 3];
+        while window.read_exact(&mut path).await.is_ok() {
+            window.write_all(b"+").await.unwrap();
+        }
+    });
+    let opens = (0..15).map(|_| desktop.show("/a"));
+    assert_eq!(futures_util::future::join_all(opens).await, [true; 15]);
 }
 
 #[tokio::test(start_paused = true)]
