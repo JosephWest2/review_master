@@ -3,7 +3,7 @@ import { rangeAnchor } from "../comments/model";
 import { rowHit } from "./geometry";
 import { hover } from "./hover";
 import { element, highlight, lineHeight, mostRows } from "./paint";
-import { colouring, type Page, type Row, type Rows } from "./rows";
+import { colouring, type Page, type Rows } from "./rows";
 import { codeRange, writeClipboard } from "./selection";
 import { uncovered } from "./sideways";
 import { type Point, rangeText } from "./target";
@@ -70,12 +70,19 @@ export function renderExcerpt(
     highlight(code, cell.text, cell.tokens);
     node.append(element("span", "", String(n)), code);
     lines.set(n, node);
-    put(n, node, row);
+    hits.set(n, rowHit(node, row, n, false, false, height));
     return node;
   }
-  function put(n: number, node: HTMLElement, row: Row) {
-    node.style.top = `${(n - 1) * height}px`;
-    hits.set(n, rowHit(node, row, n, false, false, height));
+  // The browser follows a drag out of Peek only from lines in the normal flow.
+  // So each leaves room for the ones that are not in the page before it.
+  function place() {
+    let before = 0;
+    for (const node of block.children as HTMLCollectionOf<HTMLElement>) {
+      const n = Number(node.dataset.line);
+      const room = n - before - 1;
+      node.style.marginTop = room ? `${room * height}px` : "";
+      before = n;
+    }
   }
 
   function load(n: number) {
@@ -125,6 +132,7 @@ export function renderExcerpt(
       }
       next = node;
     }
+    place();
     if (added) host.dispatchEvent(new Event("rvw-rows"));
     if (loading || !total) return;
     missing ||=
@@ -173,7 +181,7 @@ export function renderExcerpt(
       leave();
       for (const [n, node] of lines) {
         const row = rows.at(side, n);
-        if (row) put(n, node, row);
+        if (row) hits.set(n, rowHit(node, row, n, false, false, height));
       }
       block.style.height = `${total * height}px`;
       host.scrollTop = top;

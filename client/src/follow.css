@@ -297,12 +297,11 @@
 }
 /* Only the lines in view are in the page. They leave room for the widest. */
 .excerptLines {
-  position: relative;
+  display: flow-root;
   width: max-content;
   min-width: max(100%, calc(var(--widest) + var(--gutter)));
 }
 .excerptLines > [data-line] {
-  position: absolute;
   height: 1lh;
   width: max-content;
   min-width: 100%;
