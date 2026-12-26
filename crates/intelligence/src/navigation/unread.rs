@@ -75,8 +75,8 @@ fn go_declared(text: &str) -> HashSet<Box<str>> {
             }
         } else if rest.starts_with("//") {
             taken = rest.find('\n').unwrap_or(rest.len());
-        } else if rest.starts_with("/*") {
-            taken = rest[2..].find("*/").map_or(rest.len(), |end| end + 4);
+        } else if let Some(comment) = rest.strip_prefix("/*") {
+            taken = comment.find("*/").map_or(rest.len(), |end| end + 4);
         } else {
             match c {
                 '`' => taken = rest[1..].find('`').map_or(rest.len(), |end| end + 2),
@@ -483,5 +483,28 @@ impl Index {
     /// Whether some unread file of this family exists.
     pub(super) fn unread_family(&self, g: Grammar) -> bool {
         noted(self.incomplete || self.unread.contains_key(&resolve::family(g)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_skipped_go_file_declares_what_it_has_at_package_level() {
+        let text = "// Copyright\npackage a\n\nimport \"os\"\n\n\
+            var A, B = `\nvar no(` + \"}\\\"{\", '{' // no(\n\
+            var (\n\tC, /* no */ D int\n\tE = func(no int) {\n\t\tno()\n\t}\n)\n\
+            const (\n\tF = iota\n\tG\n)\n\
+            type H[no any] struct {\n\tno int\n}\n\
+            type (\n\tI = int; J struct{ no int }\n)\n\
+            func (no H) no() { no := nil; var no int }\n\
+            func K(no int) (no int) { return }\n\
+            func broken() {{\n\
+            func L() {}\n";
+        let mut names: Vec<_> = super::go_declared(text).into_iter().collect();
+        names.sort();
+        let names: Vec<_> = names.iter().map(|n| &**n).collect();
+        let all = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L"];
+        assert_eq!(names, [&all[..], &["broken"]].concat());
+        assert_eq!(super::go_package(text), Some("a"));
     }
 }
