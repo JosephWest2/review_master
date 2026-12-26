@@ -8,7 +8,10 @@ use rvw_intelligence::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, RwLock, Weak},
+    sync::{
+        Arc, RwLock, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -29,6 +32,8 @@ pub struct Blobs {
     fitted: HashSet<blake3::Hash>,
     /// Estimated retained bytes per side, including the reverse index.
     max_cost: usize,
+    /// Where `build` counts its estimated bytes, for who asks meanwhile.
+    pub size: Arc<AtomicUsize>,
 }
 
 impl Default for Blobs {
@@ -39,6 +44,7 @@ impl Default for Blobs {
             slow: HashMap::new(),
             fitted: HashSet::new(),
             max_cost: 2560 << 20,
+            size: Arc::default(),
         }
     }
 }
@@ -1051,6 +1057,14 @@ impl Blobs {
         self.max_cost = cost;
     }
 
+    /// How large all indexes may be together before those that nobody looks at
+    /// go: both sides of the largest comparison, and a small one beside it.
+    pub fn max_total(&self) -> usize {
+        self.max_cost
+            .saturating_mul(2)
+            .saturating_add(self.max_cost / 10)
+    }
+
     /// Notes that a blob ran out of time, or could not be used otherwise.
     pub fn put_off(&mut self, id: &str, now: Instant) {
         let times = self.slow.get(id).map_or(0, |slow| slow.times);
@@ -1382,6 +1396,8 @@ impl Blobs {
                 }
                 stats.estimated_bytes +=
                     symbols.estimated_bytes() + symbols.len() * 24 + path.len() * 2;
+                self.size
+                    .fetch_max(stats.estimated_bytes, Ordering::Relaxed);
                 if stats.estimated_bytes > self.max_cost {
                     stats.limited = true;
                     // The partial index still answers, so resolve its imports once.

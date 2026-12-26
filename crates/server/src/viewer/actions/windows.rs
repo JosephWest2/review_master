@@ -8,6 +8,12 @@ use tokio::{sync::watch, time::Instant};
 
 const ROUTING_AGE: Duration = Duration::from_secs(5);
 
+/// The names of a comparison, in the requests of a page and its context.
+pub(in crate::viewer) type Shot = [Value; 4];
+pub(in crate::viewer) fn shot(names: &Value) -> Shot {
+    ["review_id", "revision", "base_revision", "exploration_id"].map(|name| names[name].clone())
+}
+
 fn empty_context(shot: Value) -> Value {
     json!({"snapshot":shot,"files":{},"file":null,"note":null,"visible":null,"selection":null,"target":null})
 }
@@ -125,6 +131,17 @@ impl Windows {
             .filter(|w| w.seen.elapsed() < ROUTING_AGE)
             .max_by_key(|w| w.used)
             .cloned())
+    }
+    /// Whether a window that is still there shows one of these.
+    pub fn show(&self, shots: &[Shot]) -> bool {
+        self.entries().values().any(|w| {
+            w.seen.elapsed() < ROUTING_AGE && shots.contains(&shot(&w.context["snapshot"]))
+        })
+    }
+    #[cfg(test)]
+    pub fn open(&self, snapshot: Value) {
+        let window = Window::new("test".into(), snapshot).unwrap();
+        self.entries().insert(window.id.clone(), window);
     }
     pub fn notes_changed(&self) {
         self.wake.send_modify(|epoch| *epoch += 1);
@@ -410,6 +427,17 @@ mod tests {
                 .publish(selected, false, Some(json!({})), shot, json!({}))
                 .is_err()
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_window_that_is_silent_shows_nothing() {
+        let windows = Windows::default();
+        let snapshot = json!({"review_id":"rv_1","revision":2});
+        let shots = [shot(&snapshot)];
+        windows.open(snapshot);
+        assert!(windows.show(&shots) && !windows.show(&[shot(&json!({"review_id":"rv_1"}))]));
+        tokio::time::advance(ROUTING_AGE).await;
+        assert!(!windows.show(&shots));
     }
 
     #[tokio::test(start_paused = true)]

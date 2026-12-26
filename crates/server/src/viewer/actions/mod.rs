@@ -9,7 +9,7 @@ use locations::{Place, places};
 use serde_json::json;
 use std::{collections::BTreeMap, io::Write, path::PathBuf};
 use windows::Window;
-pub(super) use windows::Windows;
+pub(super) use windows::{Shot, Windows, shot};
 
 fn filters(previous: &Value, patch: Option<&Value>) -> Result<Value> {
     let mut next = previous.clone();
