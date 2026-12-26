@@ -1,28 +1,34 @@
 //! One public contract for the HTTP dispatcher, CLI parser and stdio discovery.
 use serde_json::{Value, json};
 
+/// A repeated field could silently select a different review, file or answer.
 /// Read the original JSON types before checking an operation or its request id.
 /// The installer needs serde_json's raw_value feature. Its Value deserializer
 /// can interpret a specially named object field as embedded JSON. Build maps
 /// directly so every object stays an object, including inside an array.
 pub struct RequestJson {
     pub value: Value,
-    pub repeated: bool,
+    /// The first field found twice in one object.
+    pub repeated: Option<String>,
+}
+
+pub fn duplicate(field: &str) -> String {
+    format!("Duplicate field {field:?} in request")
 }
 
 impl RequestJson {
     pub fn unique(input: &[u8]) -> serde_json::Result<Value> {
         let request: Self = serde_json::from_slice(input)?;
-        if request.repeated {
-            return Err(serde::de::Error::custom("Duplicate field in request"));
+        match request.repeated {
+            Some(field) => Err(serde::de::Error::custom(duplicate(&field))),
+            None => Ok(request.value),
         }
-        Ok(request.value)
     }
 
     fn new(value: Value) -> Self {
         Self {
             value,
-            repeated: false,
+            repeated: None,
         }
     }
 }
@@ -39,10 +45,13 @@ impl<'de> serde::Deserialize<'de> for RequestJson {
             }
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<RequestJson, M::Error> {
                 let mut fields = serde_json::Map::new();
-                let mut repeated = false;
+                let mut repeated = None;
                 while let Some((key, entry)) = map.next_entry::<String, RequestJson>()? {
-                    repeated |= entry.repeated;
-                    repeated |= fields.insert(key, entry.value).is_some();
+                    repeated = repeated.or(entry.repeated);
+                    if fields.contains_key(&key) {
+                        repeated.get_or_insert_with(|| key.clone());
+                    }
+                    fields.insert(key, entry.value);
                 }
                 Ok(RequestJson {
                     value: Value::Object(fields),
@@ -51,9 +60,9 @@ impl<'de> serde::Deserialize<'de> for RequestJson {
             }
             fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<RequestJson, S::Error> {
                 let mut items = vec![];
-                let mut repeated = false;
+                let mut repeated = None;
                 while let Some(entry) = seq.next_element::<RequestJson>()? {
-                    repeated |= entry.repeated;
+                    repeated = repeated.or(entry.repeated);
                     items.push(entry.value);
                 }
                 Ok(RequestJson {
@@ -330,26 +339,6 @@ impl Operation {
             && self
                 .fields()
                 .any(|f| matches!(f, "review_id" | "reviews" | "thread_id"))
-    }
-
-    /// Repeated JSON fields can silently select a different review or answer.
-    pub fn requires_unique_fields(&self) -> bool {
-        matches!(
-            self.action,
-            Action::Amend
-                | Action::AttachIndex
-                | Action::DetachIndex
-                | Action::BuildIndex
-                | Action::CancelBuild
-                | Action::InstallIndexer
-                | Action::ListIndexers
-                | Action::Decide
-                | Action::Gate
-                | Action::Reply
-                | Action::StartThread
-                | Action::Status
-                | Action::List
-        )
     }
 
     pub fn viewer(&self) -> bool {

@@ -372,21 +372,21 @@ async fn agent(
         );
     }
     if command_line && name == "explore" {
-        return match parse(&api, &body, false) {
+        return match parse(&api, &body) {
             Ok(input) => {
                 let mut result = api.explore(input).await;
                 api.instruct(&mut result);
                 api.respond(result)
             }
-            Err(message) => failure(StatusCode::BAD_REQUEST, "invalid", message),
+            Err(message) => failure(StatusCode::BAD_REQUEST, "invalid", &message),
         };
     }
     let Some(op) = operations::OPERATIONS.iter().find(|op| op.name == name) else {
         return failure(StatusCode::NOT_FOUND, "missing", "Unknown agent operation");
     };
-    let input = match parse(&api, &body, op.requires_unique_fields()) {
+    let input = match parse(&api, &body) {
         Ok(input) => input,
-        Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
+        Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", &message),
     };
     // Never park a wait in the slots reserved for short commands. At the
     // file budget, still check for events and return the usual poll cursor.
@@ -440,23 +440,19 @@ async fn agent(
 const CREDENTIAL: &str =
     "Input refused because it looks like it contains a Review Master credential";
 
-fn parse(api: &Api, body: &Bytes, unique: bool) -> Result<Value, &'static str> {
-    let value = if unique {
-        operations::RequestJson::unique(body).map_err(|error| {
-            if error.is_data() {
-                "Duplicate field in request"
-            } else {
-                "Expected a JSON object"
-            }
-        })?
-    } else {
-        serde_json::from_slice::<Value>(body).map_err(|_| "Expected a JSON object")?
-    };
+fn parse(api: &Api, body: &Bytes) -> Result<Value, String> {
+    let value = operations::RequestJson::unique(body).map_err(|error| {
+        if error.is_data() {
+            error.to_string()
+        } else {
+            "Expected a JSON object".to_owned()
+        }
+    })?;
     if !value.is_object() {
-        return Err("Expected a JSON object");
+        return Err("Expected a JSON object".into());
     }
     if api.sensitive(&value.to_string()) {
-        return Err(CREDENTIAL);
+        return Err(CREDENTIAL.into());
     }
     Ok(value)
 }
@@ -536,9 +532,9 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
         Ok(body) => body,
         Err(error) => return error.into_response(),
     };
-    let input = match parse(&api, &body, name == "amend_review") {
+    let input = match parse(&api, &body) {
         Ok(input) => input,
-        Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
+        Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", &message),
     };
     if name == "open_link" {
         let path = input["path"].as_str().unwrap_or_default();

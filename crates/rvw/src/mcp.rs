@@ -2,7 +2,7 @@
 //! clients negotiate once with initialize on the same stdio pipe.
 use crate::client;
 use anyhow::Result;
-use rvw_server::operations::{OPERATIONS, RequestJson};
+use rvw_server::operations::{OPERATIONS, RequestJson, duplicate};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use tokio::{
@@ -261,7 +261,7 @@ impl Requests {
             return Some(error(&Value::Null, -32600, "Invalid request"));
         }
         let Some(id) = msg.get("id").cloned() else {
-            if !repeated
+            if repeated.is_none()
                 && msg["method"] == "notifications/cancelled"
                 && let Some(call) = self.active.remove(&msg["params"]["requestId"])
             {
@@ -276,7 +276,7 @@ impl Requests {
                 "Invalid or duplicate request id",
             ));
         }
-        if repeated {
+        if let Some(field) = repeated {
             // The ID passed the type and active-call checks. Only a single
             // occurrence can identify the caller. A Value kept just the last.
             #[derive(serde::Deserialize)]
@@ -286,7 +286,7 @@ impl Requests {
             let id = serde_json::from_slice::<Envelope>(line)
                 .map(|request| request.id.value)
                 .unwrap_or(Value::Null);
-            return Some(error(&id, -32602, "Duplicate field in request"));
+            return Some(error(&id, -32602, &duplicate(&field)));
         }
         if self.active.len() >= 64 {
             return Some(error(&id, -32603, "Too many concurrent requests"));
