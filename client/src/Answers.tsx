@@ -196,7 +196,7 @@ export function Respond(props: {
           toggle={() => setFlag(!flagged())}
         />
         <Show when={props.view.held_comments > 0}>
-          <small>
+          <small id="held-hint">
             Agents can read your {props.view.held_comments} held{" "}
             {props.view.held_comments === 1 ? "comment" : "comments"} once this
             response is recorded.
@@ -206,6 +206,9 @@ export function Respond(props: {
         <button
           type="submit"
           class="btn primary"
+          aria-describedby={
+            props.view.held_comments > 0 ? "held-hint" : undefined
+          }
           disabled={busy() || !selected() || !!required(props.view)}
         >
           Record response
