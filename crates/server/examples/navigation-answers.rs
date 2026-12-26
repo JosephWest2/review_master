@@ -2,7 +2,7 @@
 //! builds can be compared with `diff`. See `tests/navigation/README.md`.
 //! Usage: navigation-answers <directory> [output file]
 use rvw_git::{DirectoryStore, Reader};
-use rvw_intelligence::navigation::{Answer, Index, Location};
+use rvw_intelligence::navigation::{Answer, Candidates, Index, Location};
 use rvw_server::navigation::Blobs;
 use std::{
     fs,
@@ -50,7 +50,12 @@ fn main() -> anyhow::Result<()> {
     for path in snapshot.files().keys() {
         let lines = fs::read(Path::new(&root).join(path)).unwrap_or_default();
         let lines = lines.split(|&b| b == b'\n').collect::<Vec<_>>();
-        for link in index.links(path) {
+        // Names of a page share lists, so its answers are compared too.
+        let mut lists = Candidates::default();
+        let links = (index.identifiers(path, 0))
+            .map(|id| id.preload(&mut lists))
+            .collect::<Vec<_>>();
+        for link in &links {
             let span = link.span;
             let [first, last] = span.columns;
             let name = lines
@@ -58,13 +63,19 @@ fn main() -> anyhow::Result<()> {
                 .and_then(|l| l.get(first as usize - 1..last as usize))
                 .map(String::from_utf8_lossy)
                 .unwrap_or_default();
-            let answer = index.lookup(path, span.line, first);
-            writeln!(
-                w,
-                "{path}:{}:{first}\t{name}\t{}",
-                span.line,
-                describe(&answer)
-            )?;
+            let answer = describe(&index.lookup(path, span.line, first));
+            write!(w, "{path}:{}:{first}\t{name}\t{answer}", span.line)?;
+            let paged = describe(match link.answer {
+                Answer::Candidates { id } => &lists.answers()[id],
+                ref answer => answer,
+            });
+            if paged != answer {
+                write!(w, "\tin a page {paged}")?;
+            }
+            if link.incomplete {
+                write!(w, "\tincomplete")?;
+            }
+            writeln!(w)?;
             names += 1;
         }
     }

@@ -677,7 +677,6 @@ struct RankKey<'a> {
     role: Role,
     receiver: Option<&'a str>,
     qualified: bool,
-    hint: Option<&'a str>,
     scope: Option<u32>,
 }
 
@@ -690,6 +689,7 @@ type JavaMembers<'a> =
 #[derive(Default)]
 struct Kept<'a> {
     go_bound: resolve::GoBound<'a>,
+    python_named: resolve::PythonNamed<'a>,
     java_members: JavaMembers<'a>,
     rust_exports: resolve::RustExports<'a>,
 }
@@ -698,7 +698,7 @@ struct Kept<'a> {
 #[derive(Default)]
 pub struct Candidates<'a> {
     kept: Kept<'a>,
-    ids: HashMap<RankKey<'a>, usize>,
+    ranked: HashMap<RankKey<'a>, resolve::Ranked<'a>>,
     answers: Vec<Answer<'a>>,
     ordered: HashMap<(usize, Vec<bool>), usize>,
 }
