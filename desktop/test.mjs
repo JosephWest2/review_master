@@ -41,7 +41,7 @@ import {
   zoomComments,
 } from "./comments.mjs";
 import { diagrams } from "./diagrams.mjs";
-import { exploration } from "./exploration.mjs";
+import { exploration, lateColours } from "./exploration.mjs";
 import { flags, installation, mac, motion } from "./installation.mjs";
 import { controlsAndMotion } from "./motion.mjs";
 import {
@@ -2080,6 +2080,8 @@ async function installed(t, phase) {
   assert.doesNotMatch(await tab.locator(".messages").textContent(), /needs a Git working tree/);
   phase("exploration");
   await exploration(tab, root, env, rvw, pairBrowser, submission, phase);
+  phase("late colours");
+  await lateColours(tab, root, env, rvw, pairBrowser);
   phase("viewer comparison");
   await viewerComparison(tab, root, env, rvw, submission);
   phase("checked ranges");

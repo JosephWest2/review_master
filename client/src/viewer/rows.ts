@@ -63,6 +63,9 @@ interface Meta {
   language: string | null;
   lines: number;
   limit: string | null;
+  // What colours a file that has no grammar. Its colours take longer than a
+  // first paint may, so its rows can come without them.
+  syntax?: { name: string; pending: boolean } | null;
 }
 export type FileStatus = "Added" | "Deleted" | "Modified" | "Renamed" | null;
 export interface FileInfo {
@@ -123,6 +126,8 @@ export class Rows {
   readonly links = new FileLinks();
   readonly data = new Map<number, Row>();
   private pending = new Map<number, Promise<Page>>();
+  // Pages that came before the colours of their file.
+  readonly plain = new Set<Page>();
   readonly ready: Promise<Page>;
   page?: Page;
   constructor(readonly input: Query) {
@@ -149,8 +154,27 @@ export class Rows {
         if (row.head) this.offsets.head.set(row.head.line, value.offset + i);
         if (row.base) this.offsets.base.set(row.base.line, value.offset + i);
       });
+      if (value.head.syntax?.pending || value.base.syntax?.pending)
+        this.plain.add(value);
       return value;
     });
+  }
+  async colour(page: Page, signal: AbortSignal) {
+    const { rows } = await request<Page>(
+      "file_rows",
+      {
+        ...this.input,
+        offset: page.offset,
+        limit: page.rows.length,
+        colour: true,
+      },
+      signal,
+    );
+    page.rows.forEach((row, i) => {
+      if (row.head) row.head.tokens = rows[i]?.head?.tokens ?? [];
+      if (row.base) row.base.tokens = rows[i]?.base?.tokens ?? [];
+    });
+    this.plain.delete(page);
   }
   // The runs open here. None are, once the old file is another one.
   get open() {

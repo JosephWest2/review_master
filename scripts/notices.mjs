@@ -12,7 +12,9 @@ function notice(dir, name, version, license, source) {
     .filter(
       (f) =>
         f.isFile() &&
-        /^(?:(?:un|third-party-)?licen[cs]e|(?:third_party_)?notices?|copying|copyright)(?:\b|_)/i.test(f.name),
+        /^(?:(?:un|third-party-)?licen[cs]e|(?:third_party_)?notices?|copying|copyright)(?:\b|_)/i.test(
+          f.name,
+        ),
     )
     .map((f) => join(dir, f.name))
     .sort();
@@ -49,6 +51,7 @@ function notice(dir, name, version, license, source) {
 // Upstream texts inside published crates, in addition to the wrapper licenses.
 const nested = {
   "libdbus-sys": ["vendor/dbus/COPYING"],
+  onig_sys: ["oniguruma/COPYING"],
   "openssl-src": ["openssl/LICENSE.txt"],
   "regex-syntax": ["src/unicode_tables/LICENSE-UNICODE"],
   "tracing-core": ["src/spin/LICENSE"],
@@ -105,7 +108,8 @@ function crate(pkg) {
       source += "\nReview Master combines this query with the CSS query.";
     }
     if (name === "tree-sitter-go") {
-      source += "\nReview Master adds type captures for the operand of new and make and a lone type argument.";
+      source +=
+        "\nReview Master adds type captures for the operand of new and make and a lone type argument.";
     }
     if (name === "tree-sitter-typescript") {
       source +=
@@ -160,6 +164,16 @@ const metadata = JSON.parse(
 for (const pkg of metadata.packages) {
   if (pkg.source) crate(pkg);
 }
+
+// The packages of the syntax definitions in the binary, as audited at the commits
+// that the two-face crate packs. One without a license here must not be added.
+const definitions = read("scripts/licenses/definitions");
+for (const line of read("crates/intelligence/definitions.tsv").split("\n")) {
+  const name = line.split("\t")[1];
+  if (!definitions.includes(`--- ${name} (`)) throw new Error(`Missing license of ${name}`);
+}
+console.log("\n=== Syntax definitions for languages without a grammar ===\n");
+console.log(definitions);
 
 console.log("\n=== Symbols 0.0.25 (MIT, file and folder icons) ===\n");
 console.log(

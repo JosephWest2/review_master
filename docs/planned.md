@@ -124,8 +124,9 @@ Language goals, by level:
   [#55](https://github.com/JosephWest2/review_master/issues/55).
 - **Navigate**, with definitions, references, outlines and go to implementation (the last two not
   built for any language): Kotlin, Swift, Ruby, Zig, Lua.
-- **Highlight**, a grammar and highlight query: JSON, TOML, YAML, HTML, CSS, SQL (no grammar yet),
-  shell, other config and markup. Markdown is also rendered.
+- **Highlight**: JSON, TOML, YAML, HTML, CSS, SQL, shell, other config and markup.
+  [The rest](parser-support.md#what-colours-a-language) is coloured without a grammar. Markdown is
+  also rendered.
 
 ## Reading and commenting
 

@@ -1,4 +1,5 @@
 //! Parsing, highlighting and navigation within a snapshot.
+pub mod fallback;
 mod highlight;
 mod rust_attributes;
 pub use highlight::{Styles, Token};
@@ -88,15 +89,7 @@ impl Grammar {
         if line.starts_with("<?php") {
             return Some(Self::Php);
         }
-        let mut words = line.strip_prefix("#!")?.split_whitespace();
-        let mut program = words.next()?.rsplit('/').next()?;
-        if program == "env" {
-            program = words
-                .find(|w| !w.starts_with('-') && !w.contains('='))?
-                .rsplit('/')
-                .next()?;
-        }
-        Self::named(program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.'))
+        Self::named(interpreter(line)?)
     }
 
     /// Also accepts fenced code block language names.
@@ -265,7 +258,7 @@ impl Grammar {
         }
     }
 
-    fn check_size(source: &str) -> Result<(), Limit> {
+    pub fn check_size(source: &str) -> Result<(), Limit> {
         if source.len() > 1 << 20 || source.lines().any(|l| l.len() > 16 * 1024) {
             return Err(Limit::Size);
         }
@@ -300,6 +293,19 @@ impl Grammar {
         }
         Ok(tree)
     }
+}
+
+/// The program that the first line of a script names, without its version.
+fn interpreter(line: &str) -> Option<&str> {
+    let mut words = line.strip_prefix("#!")?.split_whitespace();
+    let mut program = words.next()?.rsplit('/').next()?;
+    if program == "env" {
+        program = words
+            .find(|w| !w.starts_with('-') && !w.contains('='))?
+            .rsplit('/')
+            .next()?;
+    }
+    Some(program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.'))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
