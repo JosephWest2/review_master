@@ -1092,15 +1092,15 @@ export async function followNames(page) {
       .locator(".followMessage")
       .filter({ hasText: "Defined outside this repository" })
       .waitFor();
-    // The hints on a card follow the keys.
-    await change(page, "shortcuts.definition", ["Alt-g"]);
-    await change(page, "shortcuts.uses", ["Alt-w"]);
-    for (const [line, name, text] of [
-      ["obj.only", "only", "Alt-g to choose"],
-      ["a.b(c)", "b", "No definition found · Alt-w Where used"],
+    // The hints on a card follow the keys, also when they change under an open card.
+    for (const [line, name, action, key, text] of [
+      ["obj.only", "only", "definition", "g", (key) => `${key} to choose`],
+      ["a.b(c)", "b", "uses", "w", (key) => `No definition found · ${key} Where used`],
     ]) {
       await moveToName(page, line, name, "head");
-      await card.getByText(text).waitFor();
+      await card.getByText(text(key), { exact: true }).waitFor();
+      await change(page, `shortcuts.${action}`, [`Alt-${key}`]);
+      await card.getByText(text(`Alt-${key}`), { exact: true }).waitFor();
     }
     await change(page, "shortcuts.definition", ["g"]);
     await change(page, "shortcuts.uses", ["w"]);

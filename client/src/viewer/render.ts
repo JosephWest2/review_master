@@ -964,6 +964,8 @@ export function renderCode(
       draw();
     };
     createEffect(on(named, rename, { defer: true }));
+    const hinted = createMemo(() => tip("", "definition") + tip("", "uses"));
+    createEffect(on(hinted, hint.renew, { defer: true }));
   });
   // A person's stylesheet can place the two sides of a line differently.
   function inHead(row: number, x: number) {
