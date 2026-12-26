@@ -6842,7 +6842,8 @@ fn custom_properties_have_a_card_and_uses_across_stylesheets() {
     );
     // Only a file with a custom property has a line that is too long.
     let long = format!("a {{ background: url({}) }}", "x".repeat(16 << 10));
-    let read = |s: &str| Grammar::Css.symbols(s, Instant::now()).is_ok();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let read = |s: &str| Grammar::Css.symbols(s, deadline).is_ok();
     assert!(read(&long));
     assert!(!read(&format!("{long} b {{ --c: 1 }}")));
 }
@@ -6883,4 +6884,62 @@ fn stylesheets_leave_the_answers_of_modules_alone() {
         })
     };
     assert_eq!(answers(true), answers(false));
+}
+
+#[test]
+fn stylesheets_of_any_content_take_time_in_proportion_to_their_length() {
+    const SIZE: usize = 256 << 10;
+    let later = Instant::now() + Duration::from_secs(86_400);
+    let fill = |part: &str| part.repeat(SIZE / part.len());
+    // Compare with an ordinary stylesheet of the same length on the same
+    // machine, which takes longer than most of these. Reading a run of dashes
+    // again from each of them takes thousands of times as long.
+    let ordinary = fill(".a {\n  --b: 1px;\n  color: var(--b);\n}\n");
+    let time = || {
+        let start = Instant::now();
+        assert!(Grammar::Css.symbols(&ordinary, later).is_ok());
+        start.elapsed()
+    };
+    let allowed = 10 * (0..5).map(|_| time()).max().unwrap();
+    // A reader that takes too long is left behind on its thread.
+    let in_time = |source: &str| {
+        let source = source.to_owned();
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = Grammar::Css.symbols(&source, later);
+            let _ = done.send(());
+        });
+        wait.recv_timeout(allowed).is_ok()
+    };
+    let spaces = " ".repeat(16_000);
+    let parts = [
+        "-",
+        ",--a",
+        "--a ",
+        "var(",
+        "var(--",
+        "/*",
+        "/**/",
+        "//",
+        " ",
+        "@property",
+        "style=\"",
+        "--a:1;",
+        &format!("{spaces}/**/\n--a:1;"),
+        &format!("var({spaces}"),
+    ];
+    for part in parts {
+        let line = part.repeat((16_000 / part.len()).max(1));
+        // In one line, and in lines short enough to be read after a name.
+        for source in [fill(part), format!("a{{--a:1;\n{}", fill(&(line + "\n")))] {
+            // A busy machine can delay one reading, not each of three.
+            assert!(
+                (0..3).any(|_| in_time(&source)),
+                "{:?} again and again",
+                part.trim()
+            );
+        }
+    }
+    let late = Grammar::Css.symbols(&ordinary, Instant::now());
+    assert!(matches!(late, Err(rvw_intelligence::Limit::Timeout)));
 }

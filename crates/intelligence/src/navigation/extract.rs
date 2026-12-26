@@ -375,9 +375,8 @@ impl Symbols {
     }
 }
 
-/// The source line a declaration's name starts on.
-fn signature<'s>(source: &'s str, name: usize, pool: &mut Pool<'s>) -> Name {
-    let start = source[..name].rfind('\n').map_or(0, |i| i + 1);
+/// The source line that starts at `start`, which declares a name.
+fn signature<'s>(source: &'s str, start: usize, pool: &mut Pool<'s>) -> Name {
     let line = source[start..].split('\n').next().unwrap_or("").trim();
     if line.len() > 320 {
         line.chars().take(160).collect::<String>().into()
@@ -420,7 +419,7 @@ impl Grammar {
 
     pub fn symbols(self, source: &str, deadline: Instant) -> Result<Symbols, Limit> {
         if self == Grammar::Css {
-            return css::symbols(source);
+            return css::symbols(source, deadline);
         }
         let tree = self.parse(source, deadline)?;
         self.extract(source, &tree, deadline)

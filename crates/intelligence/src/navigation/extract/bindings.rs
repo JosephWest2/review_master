@@ -1457,7 +1457,8 @@ impl<'t, 's> Site<'_, 't, 's> {
         {
             hidden = range(right);
         }
-        let signature = signature(self.source, self.node.start_byte(), pool);
+        let start = self.node.start_byte() - self.node.start_position().column;
+        let signature = signature(self.source, start, pool);
         let owner = owner.or_else(|| {
             if g != Grammar::Cpp || kind == Macro {
                 return None;
