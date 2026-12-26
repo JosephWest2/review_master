@@ -789,8 +789,6 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   // Without a daemon the page cannot load again, and the window says so until it can.
   await ends();
   await crashing.evaluate(({ BrowserWindow }) => {
-    const now = performance.now.bind(performance);
-    performance.now = () => now() + 60_000;
     const contents = BrowserWindow.getAllWindows()[0].webContents;
     const gone = new Promise((done) => contents.once("render-process-gone", () => done()));
     process.kill(contents.getOSProcessId(), "SIGKILL");

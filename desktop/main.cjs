@@ -341,29 +341,23 @@ function recover(window, connected) {
   // Nothing is left to ask about a page that works again.
   contents.on("whole", () => question?.abort());
   window.on("responsive", () => question?.abort());
-  // A page that is to load waits for a daemon, and there is nothing to see until then.
-  const waits = () =>
-    connected() ||
-    ask(
-      "The page stopped working, and Review Master is not running. The page comes back once you run rvw or open Review Master again.",
-      "Wait",
-    );
-  const crashed = () =>
-    ask("The page stopped working.", "Reload", () => {
-      contents.reload();
-      waits();
-    });
+  const crashed = () => ask("The page stopped working.", "Reload", () => contents.reload());
   contents.on("render-process-gone", (_event, { reason }) => {
     if (reason === "clean-exit") return;
     const again = performance.now() - last < 60_000;
     last = performance.now();
-    if (again) {
+    if (again && connected()) {
       contents.emit("crashed-again");
       crashed();
-    } else {
-      if (!contents.emit("open-again")) contents.reload();
-      waits();
+      return;
     }
+    if (!contents.emit("open-again")) contents.reload();
+    // That load waits for a daemon, and there is nothing to see until then.
+    if (!connected())
+      ask(
+        "The page stopped working, and Review Master is not running. The page comes back once you run rvw or open Review Master again.",
+        "Wait",
+      );
   });
   // The page can crash while the person decides to wait for it.
   window.on("unresponsive", () =>
