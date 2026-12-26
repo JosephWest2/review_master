@@ -1931,7 +1931,7 @@ Count all three.`,
   assert.equal(await page.evaluate(() => window.copied), undefined);
   // Lines that the keyboard marks after that count again.
   await find(".code").focus();
-  await press("Shift+ArrowDown");
+  await press("Control+a");
   await press("Control+c");
   await page.waitForFunction(() => window.copied);
   await find(".split .base .word").filter({ hasText: "100" }).dblclick();

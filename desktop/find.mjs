@@ -14,7 +14,7 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
   const calls = Array.from({ length: 70 }, (_, i) => `chain(${i + 1});`);
   put("chain.ts", `function chain(a: number) {}\n${calls.join("\n")}\nobj.handler(1);\n`);
   const words = "some words of a long line ".repeat(20);
-  put("prose.txt", `${`${words}\n`.repeat(300)}${words}the end\n`);
+  put("prose.txt", `${`${words}\n\n`.repeat(300)}${words}the end\n`);
   put("far.ts", `${"\n".repeat(99)}export function farAway() {}\n${"\n".repeat(99)}`);
   put("run.sh", 'x=1\necho "$x-$x"\nqemu="$qemu$QEMU_SUFFIX"\n');
   put(
