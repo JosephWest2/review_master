@@ -602,13 +602,16 @@ export function feedback(
   // Seven visible rows and a small margin on either side.
   const height = () => 62 * interfaceScale();
   let list!: HTMLDivElement;
-  const { scroll } = rowsInView(
+  const { scroll, settle } = rowsInView(
     () => list,
     height,
     (row) => setStart(Math.max(0, row - 2)),
     selected,
     () => choose(0),
   );
+  // A shorter window leaves less room for the list.
+  const resized = new ResizeObserver(() => settle());
+  onCleanup(() => resized.disconnect());
   // Scrolling takes the choice along, so that Enter opens a row in view.
   function scrolled() {
     const first = list.scrollTop / height();
@@ -623,6 +626,8 @@ export function feedback(
     prior = document.activeElement;
     setSelected(0);
     setMenu(true);
+    resized.disconnect();
+    resized.observe(list);
     // This is a new list, at its top.
     scroll();
     list.focus({ preventScroll: true });

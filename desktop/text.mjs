@@ -688,6 +688,13 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }) {
   await frames();
   // The choice goes along, so Enter opens a comment that is in view.
   assert.ok(await inView(feedback));
+  // A shorter window has less room for the list, and it stays in view.
+  for (let i = 0; i < 6; i++) await press("ArrowDown");
+  assert.ok(await inView(feedback));
+  await page.setViewportSize({ width: 1440, height: 500 });
+  await frames();
+  assert.ok(await inView(feedback), "the chosen comment left a shorter window");
+  await page.setViewportSize({ width: 1440, height: 900 });
   const chosen = feedback.locator('[aria-selected="true"]');
   assert.equal(
     await feedback.getAttribute("aria-activedescendant"),
