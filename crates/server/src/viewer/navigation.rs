@@ -1,6 +1,7 @@
 //! One producer shared by owner sessions. Every comparison that a page asks for
 //! waits its turn, and the worker keeps two indexes, also while it builds. It
 //! forgets them after inactivity. Never hold the queue across Git or parsing.
+use super::actions::Shot;
 use super::*;
 use crate::navigation::{Blobs, Source, Stats};
 use crate::scip;
@@ -12,7 +13,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
         Mutex, RwLock, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -52,6 +53,9 @@ struct Side {
     id: Mutex<Option<String>>,
     // The files that ran out of time. Only the worker uses it.
     again: Mutex<Vec<Source>>,
+    // The estimated bytes of the index apart from its parsed files, also while
+    // it is built.
+    own: Arc<AtomicUsize>,
 }
 
 impl Side {
@@ -103,6 +107,8 @@ pub(super) struct Subject {
     // A page came here from another version of the working tree.
     follows: bool,
     known: Arc<Mutex<Known>>,
+    // What pages call it. Several explorations can have the same files.
+    shots: Mutex<Vec<Shot>>,
 }
 type Queue = VecDeque<(Arc<Subject>, Instant)>;
 #[derive(Default)]
@@ -342,6 +348,27 @@ fn make_room(
     }
 }
 
+/// Takes out what nobody looks at any more, once all indexes together are over
+/// the limit while the one of `job` is built. Two that are both shown stay.
+/// `shared` counts each parsed file once, however many indexes hold it.
+fn drop_unused(
+    jobs: &mut Queue,
+    job: &Subject,
+    now: Instant,
+    shared: &AtomicUsize,
+    limit: usize,
+) -> Queue {
+    let own: usize = jobs.iter().map(|(job, _)| job.own()).sum();
+    if shared.load(Ordering::Relaxed) + own <= limit {
+        return Queue::new();
+    }
+    let (kept, unused) = jobs
+        .drain(..)
+        .partition(|(other, asked)| std::ptr::eq(&**other, job) || !other.left(*asked, now));
+    *jobs = kept;
+    unused
+}
+
 /// Builds or repairs one index, and says how long to sleep then.
 fn work(queue: &Mutex<Queue>, cache: &mut Blobs, clock: &(dyn Fn() -> Instant + Sync)) -> Duration {
     let now = clock();
@@ -444,7 +471,31 @@ impl Subject {
             parsed: Default::default(),
             follows: false,
             known,
+            shots: Default::default(),
         }
+    }
+
+    /// Notes what a page calls this comparison when it asks for it.
+    pub(super) fn called_by(&self, shot: Shot) {
+        let mut shots = self.shots.lock().unwrap();
+        if !shots.contains(&shot) {
+            shots.push(shot);
+        }
+    }
+
+    /// No page waits for it, and no window shows it. A page in the background
+    /// can ask less often than one that is seen.
+    fn left(&self, asked: Instant, now: Instant) -> bool {
+        now.saturating_duration_since(asked) >= PATIENCE
+            && !self
+                .viewer
+                .upgrade()
+                .is_some_and(|viewer| viewer.actions.show(&self.shots.lock().unwrap()))
+    }
+
+    /// What its indexes take apart from their parsed files.
+    fn own(&self) -> usize {
+        self.head.own.load(Ordering::Relaxed) + self.base.own.load(Ordering::Relaxed)
     }
 
     /// The same comparison without an index, or another one beside it.
@@ -537,7 +588,8 @@ impl Subject {
 
     /// Builds the first index of one side. It stops for a comparison that a
     /// person comes to, once each time, and then goes on with the files that
-    /// it has parsed. A page that only waits never stops it.
+    /// it has parsed. A page that only waits never stops it. It also stops when
+    /// nobody wants it any more, and takes the room of others like that.
     fn build_first(
         self: &Arc<Self>,
         queue: &Mutex<Queue>,
@@ -548,12 +600,17 @@ impl Subject {
         let side = self.side(base);
         *side.index.write().unwrap() = Index::default();
         let stopped = AtomicBool::new(false);
+        let (shared, limit) = (cache.shared.clone(), cache.max_total());
         let stop = || {
             let now = clock();
-            let jobs = queue.lock().unwrap();
-            // The page went on to the next version, or a person came to another
-            // comparison.
-            let left = !jobs.iter().any(|(job, _)| Arc::ptr_eq(job, self));
+            let mut jobs = queue.lock().unwrap();
+            let unused = drop_unused(&mut jobs, self, now, &shared, limit);
+            // The page went on to the next version or was closed, or a person
+            // came to another comparison.
+            let left = jobs
+                .iter()
+                .find(|(job, _)| Arc::ptr_eq(job, self))
+                .is_none_or(|(_, asked)| self.left(*asked, now));
             let next = next(&jobs, now);
             if left
                 || next.is_some_and(|job| {
@@ -561,6 +618,11 @@ impl Subject {
                 })
             {
                 stopped.store(true, Ordering::Relaxed);
+            }
+            drop(jobs);
+            if !unused.is_empty() {
+                drop(unused);
+                super::trim();
             }
             stopped.load(Ordering::Relaxed)
         };
@@ -834,6 +896,7 @@ impl Subject {
                 }
             }
         }
+        cache.own = self.side(base).own.clone();
         if let Some(late) = late {
             cache.rebuild(late, &self.reader, snapshot, &changed, index, stop)
         } else {
@@ -1312,6 +1375,13 @@ mod tests {
             }
         }
 
+        /// Opens a window that shows this comparison.
+        fn show(&self) {
+            let snapshot = json!({"review_id":"rv_1","revision":1});
+            self.job.called_by(crate::viewer::actions::shot(&snapshot));
+            self.viewer.actions.open(snapshot);
+        }
+
         fn change(&mut self, text: &str) {
             fs::write(self.dirs[0].path().join("change.txt"), text).unwrap();
             self.reopen();
@@ -1695,6 +1765,7 @@ mod tests {
         fs::write(repo.join("lib.ts"), "let a = 1;\n").unwrap();
         let api = crate::Api::open(root.path(), 0, "a".repeat(64)).await;
         let api = api.unwrap();
+        let at = Instant::now();
         let shot = api.explore(json!({"repo":repo})).await.unwrap();
         let id = shot["exploration_id"].clone();
         let rows = json!({"exploration_id":id,"path":"lib.ts"});
@@ -1708,6 +1779,15 @@ mod tests {
         };
         let first = manifests();
         assert_eq!(first.len(), 1);
+        // The daemon knows whether a window shows it.
+        let job = api.viewer.background.jobs.lock().unwrap()[0].0.clone();
+        let mut report = json!({"view":format!("vw_{:032}", 1),"report":1,"visit":0,"ack":0});
+        report["context"] = json!({"snapshot":{"exploration_id":id},"files":{}});
+        for (action, shown) in [("viewer_state", true), ("viewer_close", false)] {
+            let sent = api.viewer_owner(1, action, report.clone()).await;
+            sent.unwrap();
+            assert_eq!(job.left(at, at + PATIENCE), !shown, "{action}");
+        }
         // The page asks before it shows a new version of its own file.
         for (file, moves) in [("lib.ts", false), ("other.ts", true)] {
             fs::write(repo.join(file), "let b = 2;\n").unwrap();
@@ -1831,6 +1911,7 @@ mod tests {
         // No file can be parsed again.
         at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
         // The build takes longer than a page has to read an index.
+        at.show();
         let (start, calls) = (at.now, std::sync::atomic::AtomicU32::new(0));
         let clock = || start + 2 * PATIENCE * calls.fetch_add(1, Ordering::Relaxed).min(1);
         work(&at.queue, &mut at.cache, &clock);
@@ -1872,6 +1953,106 @@ mod tests {
             // The version that the page went on to gets them, also late.
             let given = new.0.parsed.lock().unwrap().len();
             assert_eq!(given, if goes_on { parsed } else { 0 });
+        }
+    }
+
+    #[test]
+    fn a_build_ends_soon_after_nobody_waits_for_it() {
+        for (shown, asks, goes_on) in [
+            (false, false, false),
+            (true, false, true),
+            (false, true, true),
+        ] {
+            let files: Vec<_> = (0..50).map(|i| format!("f{i}.ts")).collect();
+            let files: Vec<_> = files.iter().map(|f| (f.as_str(), LIB.1)).collect();
+            let mut at = Reading::new(&files, Duration::from_secs(3600));
+            if shown {
+                at.show();
+            }
+            // Each file asks for the time, before it is parsed.
+            let (queue, calls) = (&at.queue, std::sync::atomic::AtomicU32::new(0));
+            let later = AtomicBool::new(false);
+            let clock = || {
+                if calls.fetch_add(1, Ordering::Relaxed) == 10 {
+                    if asks {
+                        queue.lock().unwrap()[0].1 = at.now + PATIENCE;
+                    }
+                    later.store(true, Ordering::Release);
+                }
+                at.now + PATIENCE * u32::from(later.load(Ordering::Acquire))
+            };
+            work(queue, &mut at.cache, &clock);
+            assert_eq!(at.job.unbuilt(), !goes_on, "shown {shown}, asks {asks}");
+            // The files it has read are no answer for a page that comes now.
+            assert_eq!(at.ask("f0.ts", "links")["pending"], !goes_on);
+            let kept = at.job.parsed.lock().unwrap().len();
+            assert_eq!((1..files.len()).contains(&kept), !goes_on, "{kept} files");
+            at.now += PATIENCE;
+            work(&at.queue, &mut at.cache, &|| at.now);
+            assert_eq!(at.queue.lock().unwrap().is_empty(), !goes_on);
+        }
+    }
+
+    #[test]
+    fn a_large_index_that_nobody_looks_at_makes_room_for_the_next() {
+        let far = Duration::from_secs(3600);
+        for (related, shown, ago, small, stays) in [
+            (false, false, PATIENCE, false, false),
+            (false, true, PATIENCE, false, true),
+            (false, false, Duration::ZERO, false, true),
+            (false, false, PATIENCE, true, true),
+            // Another review of the same repository shares the parsed files.
+            (true, false, PATIENCE, false, true),
+        ] {
+            let mut at = Reading::open(&[LIB, USE], far, true);
+            at.step();
+            let first = at.job.clone();
+            // It goes only above the limit.
+            let (shared, next) = (&at.cache.shared, first.without_index());
+            let total = shared.load(Ordering::Relaxed) + first.own();
+            for (limit, stays) in [(total, true), (total - 1, false)] {
+                let mut jobs = at.queue.lock().unwrap().clone();
+                drop_unused(&mut jobs, &next, at.now + PATIENCE, shared, limit);
+                assert_eq!(!jobs.is_empty(), stays);
+            }
+            let all = first.build(&mut at.cache, &RwLock::default(), false, None, &|| false);
+            let size = all.unwrap().estimated_bytes;
+            if shown {
+                at.show();
+            }
+            // The limit is twice this. Both sides have the same files, so
+            // two unrelated comparisons take a bit more than twice the size.
+            at.cache
+                .set_limits(Some(far), if small { 2 * size } else { size });
+            at.now += ago;
+            if !related {
+                for (path, text) in [LIB, USE, NEW] {
+                    let text = std::str::from_utf8(text).unwrap();
+                    let text = text.replace("price", "other").replace("more", "less");
+                    fs::write(at.dirs[0].path().join(path), text).unwrap();
+                }
+                let base = first.reader.capture("WORKTREE").unwrap();
+                at.job = at
+                    .job
+                    .with_payload(json!({"head":&base,"base":&base}))
+                    .into();
+            }
+            at.change("next");
+            work(&at.queue, &mut at.cache, &|| at.now);
+            assert!(!at.job.head.index.read().unwrap().stopped);
+            work(&at.queue, &mut at.cache, &|| at.now);
+            assert!(!at.job.unbuilt());
+            let jobs = at.queue.lock().unwrap();
+            let there = jobs.iter().any(|(job, _)| Arc::ptr_eq(job, &first));
+            assert_eq!(
+                there, stays,
+                "related {related}, shown {shown}, {ago:?} ago, small {small}"
+            );
+            // Each file counts for as long as an index holds it.
+            let held = at.cache.shared.load(Ordering::Relaxed);
+            drop((jobs, first));
+            let after = at.cache.shared.load(Ordering::Relaxed);
+            assert_eq!(after < held, !stays);
         }
     }
 

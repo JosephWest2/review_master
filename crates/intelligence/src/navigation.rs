@@ -17,7 +17,10 @@ pub use jvm::jvm_packages;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 pub use unread::UnreadFile;
 
@@ -339,7 +342,21 @@ enum CommonJs {
     Forward(Box<str>),
 }
 
+/// The estimated bytes of one parsed file in a total, until the last index
+/// that holds the file is gone.
+struct Counted {
+    bytes: usize,
+    total: Arc<AtomicUsize>,
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.total.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
 pub struct Symbols {
+    counted: OnceLock<Counted>,
     grammar: Grammar,
     parse_error: bool,
     // With replacement characters, the text may read differently from the
@@ -483,6 +500,15 @@ impl Symbols {
     }
     pub fn grammar(&self) -> Grammar {
         self.grammar
+    }
+    /// Adds this file to a total, once however often it is asked.
+    pub fn count_in(&self, total: &Arc<AtomicUsize>) {
+        self.counted.get_or_init(|| {
+            let bytes = self.estimated_bytes();
+            total.fetch_add(bytes, Ordering::Relaxed);
+            let total = total.clone();
+            Counted { bytes, total }
+        });
     }
     pub fn estimated_bytes(&self) -> usize {
         self.names.capacity() * (size_of::<Occurrence>() + 48)
