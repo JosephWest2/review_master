@@ -127,18 +127,23 @@ impl Index {
                 _ => {}
             }
         }
-        let followed = match next {
+        let (followed, unread) = unread::noting(|| match next {
             Some((o, next)) if hops < 8 => {
                 let at = if std::ptr::eq(o, f) { at } else { u32::MAX };
                 self.go_key(o, at, &next, name, hops + 1)
             }
             _ => Key::Value,
+        });
+        let Some((o, d)) = own else {
+            self.note(unread);
+            return followed;
         };
-        let Some((o, d)) = own else { return followed };
         let mut hits = fields();
         if let Key::Fields(more) = followed {
             let far = |h: &Hit<'a>| directory(&h.0.path) != directory(&o.path);
+            let before = hits.len();
             hits.extend(more.into_iter().filter(far));
+            self.note(unread && hits.len() > before);
         }
         match hits.is_empty() {
             true => Key::Struct(Some((o, d))),
