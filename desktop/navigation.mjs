@@ -1089,7 +1089,7 @@ export async function followNames(page) {
     await change(page, "shortcuts.definition", ["Alt-g"]);
     await change(page, "shortcuts.uses", ["Alt-w"]);
     for (const [line, name, text] of [
-      ["obj.only", "only", "Alt-g Pin list"],
+      ["obj.only", "only", "Alt-g to choose"],
       ["a.b(c)", "b", "No definition found · Alt-w Where used"],
     ]) {
       await moveToName(page, line, name, "head");

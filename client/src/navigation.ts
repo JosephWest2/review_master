@@ -7,6 +7,8 @@ export interface Position {
   side: Side;
   line: number;
   offset?: number;
+  // How high the Find bar over the code was.
+  findBar?: number;
   left?: Partial<Record<Side, number>>;
   passive?: boolean;
   baseId?: string;

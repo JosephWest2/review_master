@@ -1009,21 +1009,25 @@ export function searchTools(
     const code = bar.parentElement?.querySelector<HTMLElement>(
       ".readingSurface > .canvas > .code",
     );
-    const block = code?.querySelector<HTMLElement>(".block");
-    if (!code || !block) return;
+    if (!code) return;
+    const shown = () => code.querySelector<HTMLElement>(".block");
+    const block = shown();
     const height = bar.offsetHeight;
-    const end = block.offsetTop + block.offsetHeight;
-    const room = code.scrollTop + height + code.clientHeight - end;
-    block.style.paddingBottom = `${Math.max(0, room)}px`;
-    code.scrollTop += height;
+    if (block) {
+      const end = block.offsetTop + block.offsetHeight;
+      const room = code.scrollTop + height + code.clientHeight - end;
+      block.style.paddingBottom = `${Math.max(0, room)}px`;
+      code.scrollTop += height;
+    }
     onCleanup(() => {
       // Read before the bar goes, when the end of the file can move the code.
       const top = code.scrollTop - height;
-      const open = code.querySelector(".block");
+      const open = shown();
       queueMicrotask(() => {
-        block.style.paddingBottom = "";
         // Another file that opens with this has a place of its own.
-        if (open?.isConnected) code.scrollTop = top;
+        if (!open?.isConnected) return;
+        open.style.paddingBottom = "";
+        code.scrollTop = top;
       });
     });
   }

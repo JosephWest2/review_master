@@ -13,6 +13,7 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
     put(`${deep}/handler_${n}.ts`, `export class H${n} { handler(input: string) {} }\n`);
   const calls = Array.from({ length: 70 }, (_, i) => `chain(${i + 1});`);
   put("chain.ts", `function chain(a: number) {}\n${calls.join("\n")}\nobj.handler(1);\n`);
+  put("far.ts", `${"\n".repeat(99)}export function farAway() {}\n${"\n".repeat(99)}`);
   put("run.sh", 'x=1\necho "$x-$x"\nqemu="$qemu$QEMU_SUFFIX"\n');
   put(
     "cost.ts",
@@ -28,6 +29,8 @@ open("/docs#intro");
 const css = \`
   #facade { color: red }
 \`;
+import { farAway } from "./far";
+farAway();
 `,
   );
   commit();
@@ -138,6 +141,10 @@ const css = \`
   await more.press("Enter");
   await count("70");
   await focused(".usageResults");
+  // Only until the focus leaves it. A press on it then leaves the code focused.
+  await page.locator(".code").focus();
+  await page.locator(".usageFile").first().click();
+  await focused(".code");
   await rows.nth(5).focus();
   await press("w");
   await more.waitFor();
@@ -318,6 +325,23 @@ const css = \`
     assert.equal(await field.inputValue(), name);
     await press("Escape");
   }
+
+  // Find that was opened since does not cover the line that Back goes to.
+  await point(page, "farAway();", "farAway");
+  await press("g");
+  const far = page.locator('.code[aria-label="far.ts"]');
+  const target = far.locator(".row.active").filter({ hasText: "farAway" });
+  await target.waitFor();
+  await page.locator(".items").getByText("chain.ts").first().click();
+  await far.waitFor({ state: "detached" });
+  await page.locator(".code .source").first().waitFor();
+  await press("Control+f");
+  await field.waitFor();
+  await page.locator(".code").focus();
+  await press("Alt+ArrowLeft");
+  await target.waitFor();
+  const [line, view] = [await target.boundingBox(), await far.boundingBox()];
+  assert.ok(line.y > view.y - 1, `the line is at ${line.y}, the code starts at ${view.y}`);
 
   // The list goes with the code of a file that cannot be read. F8 still works.
   await choices();
