@@ -24,8 +24,9 @@ pub struct Blobs {
     slow: HashMap<String, Slow>,
     // These were in an index once and have no limit any more. Otherwise a busy
     // machine could take their names away again, or make a file come and go
-    // without end.
-    fitted: HashSet<String>,
+    // without end. This outlives the index, so no id is an allocation of its
+    // own: one small block among those of an index keeps its page in memory.
+    fitted: HashSet<blake3::Hash>,
     /// Estimated retained bytes per side, including the reverse index.
     max_cost: usize,
 }
@@ -1081,7 +1082,7 @@ impl Blobs {
         if self.fitted.len() >= 10_000 {
             self.fitted.clear();
         }
-        self.fitted.insert(id.into());
+        self.fitted.insert(blake3::hash(id.as_bytes()));
     }
 
     /// Drops all that an index is built from. Which files fitted stays known,
@@ -1112,7 +1113,9 @@ impl Blobs {
             if self.due(id).is_some_and(|due| due > clock()) {
                 continue;
             }
-            let time = self.parse_time.filter(|_| !self.fitted.contains(id));
+            let time = self
+                .parse_time
+                .filter(|_| !self.fitted.contains(&blake3::hash(id.as_bytes())));
             let bytes = reader.contents(snapshot, &[path]).ok();
             let bytes = bytes.and_then(|mut bytes| bytes.pop().flatten());
             if let Ok(Some(symbols)) = parse(path, bytes.as_deref(), &self.parsed, id, time) {
@@ -1327,7 +1330,7 @@ impl Blobs {
                 if late.contains(path) {
                     return Err(TIME_LIMIT);
                 }
-                let time = parse_time.filter(|_| !fitted.contains(id));
+                let time = parse_time.filter(|_| !fitted.contains(&blake3::hash(id.as_bytes())));
                 parse(path, data[i].as_deref(), cache, id, time)
             };
             let next = std::sync::atomic::AtomicUsize::new(0);
