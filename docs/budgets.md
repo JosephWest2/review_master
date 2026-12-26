@@ -145,7 +145,7 @@ In Kubernetes it is 1 to 17 of 262 files with 2,000 lines or more here, dependin
 machine is, and 86 on another machine. In the `src` of TypeScript it is 2 to 6 of 40. SymPy, Django,
 rust-analyzer and Lucene.NET have none.
 
-What is left there is going once through all declarations of names as common as `Name` or `x`, up to
+Most of what is left is going once through all declarations of names as common as `Name` or `x`, up to
 5 ms for one name. Avoiding that needs lists ranked ahead in the index, which costs memory and time
 to build.
 
