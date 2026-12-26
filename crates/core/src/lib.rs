@@ -941,6 +941,8 @@ impl Store {
     /// Whether another program holds a lock on the database now, as the error
     /// that opening it would end with. This does not wait.
     pub fn locked(path: &Path) -> Option<Error> {
+        // As in connect, leave nothing beside a read-only database.
+        check_access(path).ok()?;
         let write = || {
             let mut sql = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             sql.busy_timeout(Duration::ZERO)?;
