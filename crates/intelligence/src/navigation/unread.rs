@@ -198,6 +198,10 @@ impl Index {
                     file.included.take();
                 }
             }
+            if family == Grammar::Go {
+                let dir = resolve::directory(&file.path);
+                self.go_directories.insert(dir.into());
+            }
             // Only modules are looked up by path, never a style sheet.
             if family != Grammar::Css {
                 self.unread_paths.insert(file.path.clone());
@@ -262,11 +266,9 @@ impl Index {
 
     /// Whether a Go file, read or not, is in a directory below `prefix`.
     pub(super) fn go_below(&self, prefix: &str) -> bool {
-        let unread = self.unread.get(&Grammar::Go);
         (self.go_directories.range(prefix.to_owned()..))
             .next()
             .is_some_and(|dir| dir.starts_with(prefix))
-            || unread.is_some_and(|u| u.packages.keys().any(|dir| dir.starts_with(prefix)))
     }
 
     /// The indexed file at `path`. An unread one there marks the answer.
