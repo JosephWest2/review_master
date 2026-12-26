@@ -193,7 +193,8 @@ async function windowButtons(app, page, window) {
     "minimize",
     "close",
   ]);
-  // A hung or crashed page cannot answer, so the shell offers to close the window.
+  // A page that hangs, or crashed again soon after it was loaded again, cannot answer, so
+  // the shell offers to close the window.
   assert.deepEqual(
     await app.evaluate(
       ({ BrowserWindow, dialog }) =>
@@ -202,12 +203,13 @@ async function windowButtons(app, page, window) {
           const contents = window.webContents;
           const asked = [];
           contents.reload = () => asked.push("reloaded");
-          // The page crashes while the first question is open.
+          // The page crashes twice while the first question is open.
           dialog.showMessageBox = async (_window, { buttons }) => {
             asked.push(buttons);
             if (asked.length === 1) {
               contents.isCrashed = () => true;
-              contents.emit("render-process-gone", {}, { reason: "crashed" });
+              for (let n = 0; n < 2; n++)
+                contents.emit("render-process-gone", {}, { reason: "crashed" });
             }
             return { response: 0 };
           };
@@ -215,7 +217,7 @@ async function windowButtons(app, page, window) {
           setTimeout(resolve, 100, asked);
         }),
     ),
-    [["Wait", "Close window"], ["Reload", "Close window"], "reloaded"],
+    [["Wait", "Close window"], "reloaded", ["Reload", "Close window"], "reloaded"],
   );
   const closed = app.waitForEvent("close");
   await app
@@ -571,13 +573,16 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   start(rvw, port);
   await missing.waitFor({ state: "detached" });
   assert.equal(await waiting.locator(".blurb textarea").inputValue(), draft);
-  // It also says so where a page did not load. The mark goes once the window has seen it.
-  const fails = createServer((window) => {
-    window.destroy();
-    fails.close();
-    rmSync(mark, { force: true });
-  });
-  await refused(last, "/r/rv_fff4", () => fails.listen(socket).unref());
+  // It also says so where a page did not load, or lost its script. The mark goes once the
+  // window has seen it.
+  const fails = () => {
+    const daemon = createServer((window) => {
+      window.destroy();
+      daemon.close();
+      rmSync(mark, { force: true });
+    });
+    return daemon.listen(socket).unref();
+  };
   // Asked through the app, because Playwright waits for the load that is held.
   const text = () =>
     last.evaluate(({ BrowserWindow }) =>
@@ -585,12 +590,32 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
         "document.body.innerText",
       ),
     );
-  const end = Date.now() + 5000;
-  while (!(await text()).startsWith("The update did not start"))
-    assert.ok(Date.now() < end, `the window shows "${await text()}"`);
-  start(rvw, port);
-  await waiting.waitForFunction(() => location.pathname === "/r/rv_fff4");
-  await waiting.locator("#root > *").first().waitFor();
+  for (const path of ["/r/rv_fff4", "/r/rv_fff8"]) {
+    if (path.endsWith("4")) await refused(last, path, fails);
+    else {
+      const lost = Promise.withResolvers();
+      await waiting.route(
+        "**/assets/index-*.js",
+        async (route) => {
+          await ends();
+          await once(fails(), "connection");
+          await route.abort();
+          lost.resolve();
+        },
+        { times: 1 },
+      );
+      await last.evaluate(({ app }, link) => {
+        app.emit("second-instance", {}, [], "", { link });
+      }, origin + path);
+      await lost.promise;
+    }
+    const end = Date.now() + 5000;
+    while (!(await text()).startsWith("The update did not start"))
+      assert.ok(Date.now() < end, `the window shows "${await text()}"`);
+    start(rvw, port);
+    await waiting.waitForFunction((path) => location.pathname === path, path);
+    await waiting.locator("#root > *").first().waitFor();
+  }
   // A page that is still loading comes up, and says it itself. It says it once: the first
   // build came back in between, which took back what there was to say before.
   const held = Promise.withResolvers();
@@ -616,6 +641,15 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   await waiting.evaluate(() => globalThis.told.then(() => {}));
   answer.resolve();
   await missing.waitFor();
+  // Said again, as when the page is drawn just before its load ends, it is still there once.
+  await waiting.evaluate(() => {
+    globalThis.told = new Promise((done) => document.addEventListener("rvw-stopped", done));
+  });
+  await last.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0].webContents.emit("did-finish-load");
+  });
+  await waiting.evaluate(() => globalThis.told.then(() => {}));
+  assert.equal(await missing.count(), 1);
   start(rvw, port);
   await missing.waitFor({ state: "detached" });
 
@@ -681,8 +715,57 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   pages.close();
   daemon.close();
 
-  phase("update at another address");
-  const { closed: moved } = await resumed();
+  phase("page that crashes, and update at another address");
+  const { app: crashing, closed: moved } = await resumed();
+  // A page that crashes as it loads comes back by itself, and the command is answered. One
+  // that crashes again is not loaded for ever, and the next page still opens. A minute
+  // later, a page that crashes as it is left does not take the next one along.
+  await crashing.evaluate(({ BrowserWindow, dialog }) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    dialog.showMessageBox = () => new Promise(() => {});
+    globalThis.gone = 0;
+    contents.on("render-process-gone", () => globalThis.gone++);
+  });
+  const shows = () =>
+    crashing.evaluate(async ({ BrowserWindow }) => {
+      const contents = BrowserWindow.getAllWindows()[0].webContents;
+      const drawn = '!!document.querySelector("#root > *")';
+      return {
+        // The page can change the rest of its address.
+        folder: new URL(contents.getURL()).hash,
+        gone: globalThis.gone,
+        drawn: !contents.isCrashed() && (await contents.executeJavaScript(drawn)),
+      };
+    });
+  const another = join(root, "another");
+  mkdirSync(another);
+  let before = await shows();
+  for (const [target, moment, gone, drawn] of [
+    [another, "did-navigate", 1, true],
+    [folder, "did-navigate", 2, false],
+    [another, undefined, 2, true],
+    [folder, "next page is asked for", 3, true],
+  ]) {
+    await crashing.evaluate(({ BrowserWindow }, moment) => {
+      const contents = BrowserWindow.getAllWindows()[0].webContents;
+      const crash = () => process.kill(contents.getOSProcessId(), "SIGKILL");
+      if (moment === "did-navigate") contents.once(moment, crash);
+      if (moment !== "next page is asked for") return;
+      const now = performance.now.bind(performance);
+      performance.now = () => now() + 60_000;
+      const load = contents.loadURL;
+      contents.loadURL = (url) => {
+        contents.loadURL = load;
+        crash();
+        return contents.loadURL(url);
+      };
+    }, moment);
+    assert.match(cli(target), /window/);
+    const now = await shows();
+    assert.deepEqual([now.gone, now.drawn], [gone, drawn]);
+    assert.notEqual(now.folder, before.folder);
+    before = now;
+  }
   await ends();
   start(rvw, "0");
   assert.match(await moved, /Could not open Review Master. .* has another address now. Open it/);
