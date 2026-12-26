@@ -123,6 +123,8 @@ fn the_log_has_no_name_from_a_refused_settings_file() {
     let mut server = Home::foreground_with(h.agent());
     for text in [
         "'sk-pasted' = 1",
+        "[repo.sk-pasted]\nreview.undo_ms = 1",
+        "options.sets.sk-pasted = 1",
         "shortcuts.settings = ['sk-pasted']",
         "guidance.guidelines = { markdown = 'sk-pasted.md' }",
     ] {
@@ -140,8 +142,12 @@ fn the_log_has_no_name_from_a_refused_settings_file() {
         .read_to_string(&mut log)
         .unwrap();
     server.wait().unwrap();
-    assert!(
-        log.contains("Cannot use ") && !log.contains("sk-pasted"),
-        "{log}"
-    );
+    assert!(!log.contains("sk-pasted"), "{log}");
+    for part in [
+        "config.toml: an option set.",
+        ": shortcuts.settings.",
+        ": guidance.guidelines.",
+    ] {
+        assert!(log.contains(part), "{log}");
+    }
 }

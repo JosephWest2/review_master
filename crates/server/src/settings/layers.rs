@@ -121,6 +121,41 @@ pub(super) fn refused(dir: &Path, error: Error) -> Error {
     ))
 }
 
+/// The same for the log. A credential pasted as the name of a setting, a key or
+/// a file is part of `error`, so this has only the names of declared settings.
+pub(super) fn logged(dir: &Path, error: &str, rejected: &Rejected) -> String {
+    fn quotes(reason: &str, value: &Value) -> bool {
+        match value {
+            Value::String(s) => reason.contains(s.as_str()),
+            Value::Array(a) => a.iter().any(|v| quotes(reason, v)),
+            Value::Object(o) => o.values().any(|v| quotes(reason, v)),
+            _ => false,
+        }
+    }
+    let file = format!("Cannot use {}", dir.join(CONFIG_FILE).display());
+    if !error.starts_with(&file) {
+        return error.to_owned();
+    }
+    let mut problems = vec![];
+    for (key, all) in rejected {
+        for r in all {
+            let reason = r["reason"].as_str().unwrap_or_default();
+            problems.push(if !REGISTRY.contains_key(key) {
+                "an option set".to_owned()
+            } else if quotes(reason, &r["value"]) {
+                key.clone()
+            } else if reason.starts_with(key) {
+                reason.to_owned()
+            } else {
+                format!("{key}: {reason}")
+            });
+        }
+    }
+    let colon = if problems.is_empty() { "" } else { ": " };
+    let problems = problems.join("; ");
+    format!("{file}{colon}{problems}. Settings and rvw config search say all that is wrong.")
+}
+
 // The value a file entry stands for, with its Markdown file read.
 fn accept(d: &Declaration, dir: &Path, mut v: Value) -> Result<Value> {
     if d.key.starts_with("guidance.")
