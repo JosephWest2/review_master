@@ -46,12 +46,8 @@ impl Index {
                 if let Some(i) = import
                     && let gomod::Found::Copies(dirs) = &*self.go_import(&f.path, &i.module)
                 {
-                    let hits: Vec<_> = (self.candidates(f, name))
-                        .filter(|(o, d)| {
-                            d.kind == Kind::Field
-                                && d.owner.as_deref() == Some(t)
-                                && dirs.iter().any(|dir| dir == directory(&o.path))
-                        })
+                    let hits: Vec<_> = (self.go_declared(dirs, name))
+                        .filter(|(_, d)| d.kind == Kind::Field && d.owner.as_deref() == Some(t))
                         .collect();
                     if steps == 0 && hits.len() > 1 {
                         return Key::Fields(hits);
@@ -66,18 +62,15 @@ impl Index {
             }
             None => (base, None),
         };
-        self.unsure_in_package(dir.as_deref().unwrap_or_else(|| directory(&f.path)), t);
-        let here = |o: &File| {
-            dir.as_deref()
-                .map_or(package(f, o), |d| directory(&o.path) == d)
-        };
+        let place = [dir.as_deref().unwrap_or_else(|| directory(&f.path))];
+        self.unsure_in_package(place[0], t);
+        let here = |o: &File| dir.is_some() || package(f, o);
         let fields = || -> Vec<_> {
-            self.candidates(f, name)
+            (self.go_declared(&place, name))
                 .filter(|(o, d)| d.kind == Kind::Field && d.owner.as_deref() == Some(t) && here(o))
                 .collect()
         };
-        let mut types = self
-            .candidates(f, t)
+        let mut types = (self.go_declared(&place, t))
             .filter(|(o, d)| d.kind == Kind::Type && d.owner.is_none() && here(o))
             .peekable();
         if types.peek().is_none() {
@@ -151,6 +144,30 @@ impl Index {
         }
     }
 
+    /// The hits `candidates` gives in the files of `dirs`, in the same order.
+    /// A common field such as `Name` is declared in thousands of others.
+    pub(super) fn go_declared<'a>(
+        &'a self,
+        dirs: &[impl AsRef<str>],
+        name: &str,
+    ) -> impl Iterator<Item = Hit<'a>> {
+        let files = dirs
+            .iter()
+            .filter_map(|d| self.go_directories.get(d.as_ref()));
+        let mut files: Vec<_> = files.flatten().copied().collect();
+        files.sort_unstable();
+        files.dedup();
+        let declaring = (self.definitions.get(&Grammar::Go)).and_then(|by_name| by_name.get(name));
+        // Both are in order. A directory can also hold thousands of files.
+        if let Some(ids) = declaring.filter(|ids| ids.len() < files.len()) {
+            files = (ids.iter().copied())
+                .filter(|id| files.binary_search(id).is_ok())
+                .collect();
+        }
+        (files.into_iter().map(|id| &self.files[id]))
+            .flat_map(move |o| o.named(name).filter(|d| !d.local).map(move |d| (o, d)))
+    }
+
     /// Every field or type named `name`, nearest first.
     pub(super) fn go_fields<'a>(
         &'a self,
@@ -163,7 +180,7 @@ impl Index {
         if hits.is_empty() {
             return Answer::None;
         }
-        if matches!(expand, Expansion::Names) {
+        if matches!(expand, Expansion::Names | Expansion::Batch(_)) {
             return Answer::NameOnly;
         }
         let near = |o: &File| {

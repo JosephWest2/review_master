@@ -4514,8 +4514,8 @@ fn reference(answer: Answer<'_>) -> Option<&'static str> {
 
 #[test]
 fn bundled_references_keep_the_existing_index_capacity() {
-    // One more word per occurrence pushes the 49,315-file Rust fixture
-    // over the 1 GiB index limit. Check the same accounting on a small file.
+    // One more word per occurrence makes every large repository reach the
+    // limit on the size of an index sooner.
     let mut index = Index::default();
     add(&mut index, "calls.py", &"sum([])\n".repeat(4096), false);
     let symbols = index.symbols("calls.py").unwrap();

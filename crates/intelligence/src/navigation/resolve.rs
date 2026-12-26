@@ -13,6 +13,7 @@ use super::*;
 use builtins::builtin;
 pub(super) use cs::CsCache;
 pub(super) use exports::ExportMap;
+pub(super) use modules::GoBound;
 pub(super) use reexports::PythonExports;
 pub(super) use rust_modules::RustExports;
 pub(super) use scopes::Scopes;
@@ -529,7 +530,7 @@ impl Index {
                 go::Key::Struct(Some((o, s))) => {
                     let hint = s.hint.as_deref().unwrap_or_default();
                     Some(match hint.split(' ').skip(1).any(|e| e == name) {
-                        true => (self.candidates(o, name))
+                        true => (self.package_candidates(o, name))
                             .filter(|(other, d)| {
                                 d.kind == Kind::Type && d.owner.is_none() && package(o, other)
                             })

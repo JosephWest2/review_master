@@ -13,6 +13,10 @@ fn join(dir: &str, rest: &str) -> String {
     }
 }
 
+/// By a Go file's path and a name, the imports that bind the name or that an
+/// unread file may change, each with both.
+pub(crate) type GoBound<'a> = HashMap<(&'a str, &'a str), Vec<(&'a Import, bool, bool)>>;
+
 impl Index {
     /// Where the go command finds the package an import of the file at
     /// `from` names. Imports are resolved once at the end of the build; a
@@ -66,7 +70,7 @@ impl Index {
             work.or_else(|| main.and_then(|(d, m)| Some((d, m.as_ref()?))))
         {
             let copy = join(beside, &format!("vendor/{module}"));
-            if manifest.vendors && self.go_directories.contains(&copy) {
+            if manifest.vendors && self.go_directories.contains_key(&copy) {
                 self.file_at(&join(beside, "vendor/modules.txt"));
                 let vendor = self.go_vendors.get(beside);
                 if vendor
@@ -81,7 +85,7 @@ impl Index {
             let path = match &self.go_module {
                 Some(root) if root == module => Some(""),
                 Some(root) => module.strip_prefix(root).and_then(|p| p.strip_prefix('/')),
-                None => self.go_directories.contains(module).then_some(module),
+                None => self.go_directories.contains_key(module).then_some(module),
             };
             return path.map_or(Found::Outside, |p| Found::Dir(p.to_owned()));
         };
@@ -100,7 +104,7 @@ impl Index {
         };
         // A directory with no Go files here cannot be built from here.
         let from = |dir: Option<String>| {
-            dir.filter(|dir| self.go_directories.contains(dir))
+            dir.filter(|dir| self.go_directories.contains_key(dir))
                 .map_or(Found::Outside, Found::Dir)
         };
         let mut dirs = vec![];
@@ -155,7 +159,7 @@ impl Index {
             let rest = rest.strip_prefix('/').or(rest.is_empty().then_some(""))?;
             Some(join(d, rest))
         }));
-        dirs.retain(|dir| self.go_directories.contains(dir));
+        dirs.retain(|dir| self.go_directories.contains_key(dir));
         dirs.sort();
         dirs.dedup();
         if dirs.is_empty() {
@@ -277,7 +281,7 @@ impl Index {
         &'a self,
         f: &'a File,
         n: &'a Occurrence,
-        receiver: Option<&str>,
+        receiver: Option<&'a str>,
         expand: &mut Expansion<'a, '_>,
     ) -> Option<Answer<'a>> {
         // A JSX attribute or a destructuring key names a property, never
@@ -289,28 +293,63 @@ impl Index {
             return None;
         }
         let name = receiver.unwrap_or(&n.name);
-        let go = f.symbols.grammar == Grammar::Go;
-        let renamed = go.then(|| self.go_renamed.get(name)).flatten();
-        let spelled = go && self.spelled_unread(Grammar::Go, name);
+        if f.symbols.grammar == Grammar::Go {
+            let bound = self.go_bound(f, name, expand).into_iter();
+            let bound = bound.filter(|(i, ..)| i.visible_at(n));
+            if receiver.is_some() {
+                let imports = bound.filter_map(|(i, binds, unread)| {
+                    self.note(unread);
+                    binds.then_some((f, i))
+                });
+                return self.resolve_imports(f, n, receiver, imports, Vec::new(), expand);
+            }
+            let bound = bound.collect::<Vec<_>>();
+            let packages = bound.iter().filter(|(_, binds, _)| *binds);
+            let packages = packages.map(|&(i, ..)| i).collect::<Vec<_>>();
+            // No two imports of a file bind one name. Only the one that does
+            // can be in doubt, and not where it spells the name.
+            let doubt = |&(i, binds, unread): &(&Import, bool, bool)| match packages.len() {
+                1 => binds && unread && i.alias != name,
+                _ => unread,
+            };
+            self.note(bound.iter().any(doubt));
+            return self.go_package_name(f, &packages);
+        }
         let imports = f.symbols.imports.iter().map(|i| (f, i));
         let imports = imports.filter(|(_, i)| {
             !i.commonjs
                 && (!i.function || n.role == Role::Call)
                 && (i.global || i.visible_at(n))
-                && (i.alias == "*" || self.binds(f, i, name, renamed, spelled))
+                && (i.alias == "*" || self.binds(f, i, name, None, false))
         });
-        if go && receiver.is_none() {
-            let (packages, unread) = unread::noting(|| imports.map(|(_, i)| i).collect::<Vec<_>>());
-            // No two imports of a file bind one name. Only the one that does
-            // can be in doubt, and not where it spells the name.
-            self.note(match packages[..] {
-                [i] if i.alias == name => false,
-                [i] => unread::noting(|| self.binds(f, i, name, renamed, spelled)).1,
-                _ => unread,
-            });
-            return self.go_package_name(f, &packages);
-        }
         self.resolve_imports(f, n, receiver, imports, Vec::new(), expand)
+    }
+
+    /// The entry of `GoBound` for `name` in `f`, settled once in a response:
+    /// large files use few names many times, and have many imports.
+    fn go_bound<'a>(
+        &'a self,
+        f: &'a File,
+        name: &'a str,
+        expand: &mut Expansion<'a, '_>,
+    ) -> Vec<(&'a Import, bool, bool)> {
+        let settle = || {
+            let renamed = self.go_renamed.get(name);
+            let spelled = self.spelled_unread(Grammar::Go, name);
+            let imports = f.symbols.imports.iter().map(|i| {
+                let (binds, unread) =
+                    unread::noting(|| i.alias == "*" || self.binds(f, i, name, renamed, spelled));
+                (i, binds, unread)
+            });
+            imports.filter(|&(_, b, u)| b || u).collect::<Vec<_>>()
+        };
+        match expand.kept() {
+            Some(kept) => {
+                let bound = kept.go_bound.entry((&f.path, name));
+                bound.or_insert_with(settle).clone()
+            }
+            None => settle(),
+        }
     }
 
     /// A Go package is a directory, so its name leads to the line in the same
@@ -655,23 +694,26 @@ impl Index {
                     return Some(answer(hits, Badge::BestMatches));
                 }
             }
-            for (other, d) in self
-                .candidates(f, wanted)
-                .filter(|_| family(g) != Grammar::Typescript)
-            {
+            let dirs = match go.as_deref() {
+                Some(Found::Dir(dir)) => std::slice::from_ref(dir),
+                Some(Found::Copies(dirs)) => dirs,
+                _ => &[],
+            };
+            let go_hits = go.is_some().then(|| self.go_declared(dirs, wanted));
+            let others = (go.is_none()).then(|| {
+                self.candidates(f, wanted)
+                    .filter(|_| family(g) != Grammar::Typescript)
+            });
+            let others = others.into_iter().flatten();
+            for (other, d) in go_hits.into_iter().flatten().chain(others) {
                 if !takes(d) {
                     continue;
                 }
-                if g == Grammar::Go {
-                    let here = match go.as_deref() {
-                        Some(Found::Dir(d)) => d == directory(&other.path),
-                        Some(Found::Copies(c)) => c.iter().any(|d| d == directory(&other.path)),
-                        _ => false,
-                    };
-                    if d.owner.is_some() || !here {
-                        continue;
-                    }
-                } else if !module_matches(self, f, other, d, i, crates) {
+                let here = match g {
+                    Grammar::Go => d.owner.is_none(),
+                    _ => module_matches(self, f, other, d, i, crates),
+                };
+                if !here {
                     continue;
                 }
                 if g == Grammar::Python {

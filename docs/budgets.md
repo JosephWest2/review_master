@@ -93,6 +93,51 @@ milliseconds unless a row says otherwise.
   8,000 files 102.7 / 200.9 and 27.7 / 28.7, 60 TypeScript files of 400 lines read heavily
   45.7 / 46.6 and 34.9 / 36.5. The first page after the rest took 12 to 40 ms, before 5 to 6.
 
+## Index size
+
+One side of a comparison is indexed up to an estimated 2.5 GiB, which is enough for the whole of
+Kubernetes. Files go in by the order of their paths, and those after the cap have no navigation
+([what a reader sees](parser-support/every-language.md#large-and-unreadable-files)). Indexing a
+project's own source before its tests was considered and not chosen (#559).
+
+| One side | Files indexed | Peak memory | Build |
+| --- | --- | --- | --- |
+| Kubernetes 1.34.0 | 16,133 | 1,376 MB | 18.2 s |
+| Go 1.24.0 | 10,508 | 848 MB | 10.4 s |
+| TypeScript 5.7.2 | 37,598 | 990 MB | 34.5 s |
+| CPython 3.13.1 | 3,016 | 487 MB | 7.6 s |
+| Django 5.1.4 | 2,944 | 174 MB | 2.1 s |
+
+Files that are the same on both sides are held once. The daemon keeps the indexes of two
+comparisons. Opening the second within a minute is enough for that, also in the same window:
+
+| The whole daemon | Peak memory | Idle after 76 s |
+| --- | --- | --- |
+| Kubernetes 1.33.0 to 1.34.0 | 1,907 MB | 27 MB |
+| The same, then TypeScript | 2,799 MB | 31 MB |
+| Linux 6.6 to 6.12, both sides over the cap | 3,207 MB | 33 MB |
+| The same, then the Kubernetes comparison | 5,033 MB | 35 MB |
+
+With 4 GB of memory left for the daemon, the system ends it in the last case, and the window closes.
+
+All names of large files in Kubernetes, in ms, with the cap of 1 GiB and now. The budget above has been
+measured by resolving the names alone. The app also ranks the list of candidates of each name, and
+those lists are longer in a whole index, so its links take somewhat longer than before:
+
+| File | Lines | Names alone | With their lists | All pages over HTTP |
+| --- | --- | --- | --- | --- |
+| `kubelet_test.go` | 4,591 | 22 → 12 | 51 → 57 | 89 → 115 |
+| `apiserver_test.go` | 4,625 | 18 → 11 | 50 → 60 | 96 → 135 |
+| `core/validation/validation_test.go` | 29,429 | 135 → 90 | 178 → 175 | 358 → 387 |
+
+This machine is about 1.5 times slower than the one of the budget, so 20 ms there are about 29 here.
+Of the 139 files with 2,000 lines or more, 1 takes longer than that per 5,000 lines for the names
+alone (before 23), and 112 with their lists (before 124).
+
+Measured on a 4-core cloud Linux machine with 15 GB, 2026-12-26, 4e862eea: one side as the median
+of three runs, the daemon in one run each. The names are the median of three runs, each the best of
+five passes (cbe72329), and HTTP the mean of two runs.
+
 ## Other budgets
 
 | Budget | Target | Latest | Measured |

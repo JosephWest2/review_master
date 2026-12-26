@@ -200,7 +200,7 @@ impl Index {
             }
             if family == Grammar::Go {
                 let dir = resolve::directory(&file.path);
-                self.go_directories.insert(dir.into());
+                self.go_directories.entry(dir.into()).or_default();
             }
             // Only modules are looked up by path, never a style sheet.
             if family != Grammar::Css {
@@ -268,7 +268,7 @@ impl Index {
     pub(super) fn go_below(&self, prefix: &str) -> bool {
         (self.go_directories.range(prefix.to_owned()..))
             .next()
-            .is_some_and(|dir| dir.starts_with(prefix))
+            .is_some_and(|(dir, _)| dir.starts_with(prefix))
     }
 
     /// The indexed file at `path`. An unread one there marks the answer.
