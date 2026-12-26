@@ -264,19 +264,9 @@ async function interruptedPreview(page, review, point) {
   const navigation = "**/owner/navigation";
   const release = Promise.withResolvers();
   const requests = [];
-  // The first poll of a page brings the state of the indexes. Followed after the code is
-  // there, it drops the links of that code and asks for them again. A page that has
-  // followed it polls again.
-  const poll = (first) =>
-    page.waitForRequest(
-      (r) =>
-        r.url().endsWith("/owner/events") && (r.postDataJSON().version === undefined) === first,
-    );
-  const followed = poll(true).then(() => poll(false));
   const partial = async (route) => {
     const input = route.request().postDataJSON();
     if (input.path !== "main.ts" || !input.navigation) return route.continue();
-    await followed;
     const response = await route.fetch();
     const [rows, tail] = (await response.text()).trim().split("\n");
     const links = JSON.parse(tail);
@@ -294,6 +284,19 @@ async function interruptedPreview(page, review, point) {
   };
   await page.route(files, partial);
   await page.route(navigation, interrupt);
+  // The first poll of a page brings the state of the indexes. Links that were asked for
+  // before the page has followed it are asked for again. It has once it polls again.
+  const poll = (first) =>
+    page.waitForRequest(
+      (r) =>
+        r.url().endsWith("/owner/events") && (r.postDataJSON().version === undefined) === first,
+    );
+  const followed = poll(true).then(() => poll(false));
+  const open = async (route) => {
+    await followed;
+    await route.continue();
+  };
+  await page.route("**/owner/get_review", open, { times: 1 });
   try {
     await page.mouse.move(0, 0);
     await page.goto(review.items[0].url);
