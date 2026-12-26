@@ -102,11 +102,11 @@ project's own source before its tests was considered and not chosen (#559).
 
 | One side | Files indexed | Peak memory | Build |
 | --- | --- | --- | --- |
-| Kubernetes 1.34.0 | 16,133 | 1,376 MB | 17.3 s |
-| Go 1.24.0 | 10,508 | 851 MB | 10.0 s |
-| TypeScript 5.7.2 | 37,598 | 990 MB | 33.6 s |
-| CPython 3.13.1 | 3,016 | 492 MB | 7.3 s |
-| Django 5.1.4 | 2,944 | 175 MB | 2.1 s |
+| Kubernetes 1.34.0 | 16,133 | 1,376 MB | 18.2 s |
+| Go 1.24.0 | 10,508 | 848 MB | 10.4 s |
+| TypeScript 5.7.2 | 37,598 | 990 MB | 34.5 s |
+| CPython 3.13.1 | 3,016 | 487 MB | 7.6 s |
+| Django 5.1.4 | 2,944 | 174 MB | 2.1 s |
 
 Files that are the same on both sides are held once. The daemon keeps the indexes of two
 comparisons. Opening the second within a minute is enough for that, also in the same window:
@@ -114,9 +114,9 @@ comparisons. Opening the second within a minute is enough for that, also in the 
 | The whole daemon | Peak memory | Idle after 76 s |
 | --- | --- | --- |
 | Kubernetes 1.33.0 to 1.34.0 | 1,907 MB | 27 MB |
-| The same, then TypeScript | 2,796 MB | 31 MB |
-| Linux 6.6 to 6.12, both sides over the cap | 3,208 MB | 34 MB |
-| The same, then the Kubernetes comparison | 5,037 MB | 36 MB |
+| The same, then TypeScript | 2,799 MB | 31 MB |
+| Linux 6.6 to 6.12, both sides over the cap | 3,207 MB | 33 MB |
+| The same, then the Kubernetes comparison | 5,033 MB | 35 MB |
 
 With 4 GB of memory left for the daemon, the system ends it in the last case, and the window closes.
 
@@ -124,15 +124,14 @@ Links of large files in Kubernetes, in ms, median of three runs, each the best o
 
 | File | Lines | Cap of 1 GiB | Now |
 | --- | --- | --- | --- |
-| `kubelet_test.go` | 4,591 | 22 | 43 |
-| `apiserver_test.go` | 4,625 | 18 | 43 |
-| `core/validation/validation_test.go` | 29,429 | 130 | 172 |
+| `kubelet_test.go` | 4,591 | 23 | 12 |
+| `apiserver_test.go` | 4,625 | 20 | 10 |
+| `core/validation/validation_test.go` | 29,429 | 138 | 89 |
 
 This machine is about 1.5 times slower than the one of the budget, so 20 ms there are about 29 here.
-Of the 137 files with 2,000 lines or more that both have, 27 take longer per 5,000 lines, before 19.
-What is left is spent on names from imported packages.
+Of the 137 files with 2,000 lines or more that both have, 1 takes longer per 5,000 lines, before 24.
 
-Measured on a 4-core cloud Linux machine with 15 GB, 2026-12-26, e8a19c57: one side as the median
+Measured on a 4-core cloud Linux machine with 15 GB, 2026-12-26, 4e862eea: one side as the median
 of three runs, the daemon in one run each.
 
 ## Other budgets
