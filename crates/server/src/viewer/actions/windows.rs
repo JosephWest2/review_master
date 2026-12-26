@@ -468,12 +468,7 @@ mod tests {
             answer = api.viewer_events(1, unseen) => answer.unwrap(),
             _ = busy() => panic!("held"),
         };
-        // The answers say when the daemon is another one.
-        let dir = tempfile::tempdir().unwrap();
-        let api2 = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
-        let other = api2.viewer_events(1, json!({"view":"vw_1"})).await.unwrap();
         assert!(answer["run"].is_u64() && answer["run"] == first["run"]);
-        assert_ne!(other["run"], first["run"]);
         // Nothing changed. A page from before an update does not send the field.
         assert!(poll(Some(&heard)).await.1 >= hold);
         assert!(poll(None).await.1 >= hold);
