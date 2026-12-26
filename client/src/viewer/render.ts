@@ -512,6 +512,11 @@ export function renderCode(
     };
   }
   function clicked() {
+  // A press in the code clears what the browser marks, so its text is newer.
+  function copyTarget() {
+    const aim = commandTarget();
+    if (aim.hiddenPeek || getSelection()?.isCollapsed) return aim;
+  }
     if (selection?.clicked) return commandTarget().selection?.anchor;
   }
   function selected() {
@@ -1111,7 +1116,7 @@ export function renderCode(
     { signal },
   );
   function selectLines(anchor: Point, end: number) {
-    clearPeekSelection();
+    getSelection()?.removeAllRanges();
     openingScroll = undefined;
     // Shift extends from the anchor. Select all starts at row zero but
     // takes its side from the active row, just like a settled jump.
@@ -1608,7 +1613,7 @@ export function renderCode(
     } else if (split) jump(active, direction > 0 ? "head" : "base");
   }
   function commands(): Command[] {
-    const copyTarget = commandTarget();
+    const copied = copyTarget();
     const pageSize = () =>
       Math.max(1, Math.floor(host.clientHeight / heights.line) - 1);
     function pageBy(direction: number) {
@@ -1676,10 +1681,9 @@ export function renderCode(
       },
       {
         id: "copy",
-        enabled: !!copyTarget.selection || !!copyTarget.hiddenPeek,
+        enabled: !!copied?.selection || !!copied?.hiddenPeek,
         run: () => {
-          if (copyTarget.selection)
-            copy(rows, copyTarget.selection, options.fail);
+          if (copied?.selection) copy(rows, copied.selection, options.fail);
         },
       },
       {
@@ -1703,7 +1707,7 @@ export function renderCode(
   host.addEventListener(
     "copy",
     (e) => {
-      const { selection } = commandTarget();
+      const selection = copyTarget()?.selection;
       if (selection && inCode(e.target)) {
         e.preventDefault();
         copy(rows, selection, options.fail);

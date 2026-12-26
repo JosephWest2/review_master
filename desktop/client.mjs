@@ -1916,6 +1916,26 @@ Count all three.`,
   }
   await find(".split .base .word").filter({ hasText: "100" }).dblclick();
   await copied("100");
+  // What was marked last is copied, here by the browser itself.
+  await find(".toolbar h1").dblclick();
+  await page.evaluate(() => {
+    window.copied = undefined;
+    const marked = () => {
+      window.marked = String(getSelection());
+    };
+    window.addEventListener("copy", marked, { once: true });
+  });
+  await press(process.platform === "darwin" ? "Meta+c" : "Control+c");
+  const marked = await page.waitForFunction(() => window.marked);
+  assert.match(await marked.jsonValue(), /^\w+\s*$/);
+  assert.equal(await page.evaluate(() => window.copied), undefined);
+  // Lines that the keyboard marks after that count again.
+  await find(".code").focus();
+  await press("Shift+ArrowDown");
+  await press("Control+c");
+  await page.waitForFunction(() => window.copied);
+  await find(".split .base .word").filter({ hasText: "100" }).dblclick();
+  await copied("100");
   const plan = join(repo, "src/plan.rs");
   await find(".toolbar .path").click();
   await find(".messages .brief")
