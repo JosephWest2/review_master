@@ -143,7 +143,9 @@ describes. Each line is one name: `path:line:column`, the name, and the
 answer the reader gets on following it: `jump <badge> <target>`,
 `list <badge> <targets>` (in the order the reader sees them, `and more` when
 cut short), `outside <place> <reference> <statement>`, `nothing` or
-`name only`. Positions are relative to the tree. Abseil (822 indexed files,
+`name only`. `in a page <answer>` follows where the links of the whole file
+give something else, and `incomplete` where a skipped file could change the
+answer. Positions are relative to the tree. Abseil (822 indexed files,
 about 420,000 names) gives a 75 MB file in about 2 s.
 
 The example parses with no time limit, so a busy machine does not change its

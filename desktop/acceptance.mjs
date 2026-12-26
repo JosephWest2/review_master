@@ -634,10 +634,9 @@ test("The budgets page records both repository sizes", () => {
   );
   assert.equal(rust.trim(), "—");
   assert.match(outcome.trim(), /^p95 (?:met|missed)\b/);
-  // The latest index and resolve runs recorded medians only.
-  for (const budget of ["Build the index cold", "Resolve every identifier"]) {
-    results(budget, / \d+(?:\.\d+)? median \|/g);
-  }
+  // The latest index and resolve runs recorded medians only, resolve on a slow real file.
+  results("Build the index cold", / \d+(?:\.\d+)? median \|/g);
+  assert.match(row("Resolve every identifier"), /`test_\w+\.py` · \d+(?:\.\d+)? median \|/);
   assert.match(
     row("Idle daemon memory"),
     /^\| Idle daemon memory \|[^|]+\| [\d.]+ MB \| [\d.]+ MB \|/,
