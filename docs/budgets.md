@@ -85,6 +85,12 @@ milliseconds unless a row says otherwise.
   The limit is 10 seconds of processor time. On that machine Scala 2.13.15's `Contexts.scala`
   (101 KB) needs the most, 4.3 s. `Types.scala` (241 KB) needs 2.0 s, also with twelve busy
   processes beside it, where it takes 7 s by the clock.
+
+  A page asks for colours in short requests, because a browser opens six connections to the
+  daemon and the text of a file may need one. That adds about 0.1 s to the colours of a
+  5,000-line Ruby file (300 to 400 ms). With twenty files open that use up their time, on the same
+  4 cores (2026-12-26), four helpers run at most and all files have their colours after 101 s. The
+  text of a cold 1,500-line Rust file takes 99 to 117 ms beside them, and 65 to 81 ms alone.
 - Scroll: the budget counts main-thread work, the part the harness can attribute to the
   application. No row was blank in 720 samples per tree.
 - The location list is the viewer's share of the assistant's budget, run over MCP `show` with no

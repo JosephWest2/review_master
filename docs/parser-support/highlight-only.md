@@ -42,6 +42,6 @@ only when a line of the file shows its language, and `.conf` never is.
 | Case | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | A file | `def area(x)` in `a.rb` | The text first, then its colours: comments, strings, keywords, numbers and declared names, with embedded code such as a `<script>` in Vue. | Works | `fallback.hl.after-the-text` |
-| Time | a stylesheet with a 500-character name | A file that uses up 10 seconds of processor time keeps the colours it had by then, and the footer says "Colors incomplete: Timeout". One odd line can take minutes. | Limit | `fallback.hl.time-limit` |
+| Time | a stylesheet with a 500-character name | A file that uses up 10 seconds of processor time keeps the colours it had by then, and the footer says "Colors incomplete: Timeout". One odd line can take minutes. Several slow files take turns, and one that no page shows any more is given up after 5 seconds. | Limit | `fallback.hl.time-limit` |
 | Failure | the helper process cannot start | Plain at first. The open page tries again after 5 seconds, and then less and less often. | Works | `fallback.hl.tries-again` |
 | Peek and fences | a Ruby file in Peek | Peek has colours once the file has been opened. Fences in rendered Markdown are plain. | Limit | `fallback.hl.peek-and-fences` |
