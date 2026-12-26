@@ -185,12 +185,13 @@ function open(contents, { href }) {
       "did-navigate": () => {
         arrived = true;
       },
-      "did-finish-load": () => arrived && settle(),
+      whole: () => arrived && settle(),
       // Something else that the person opened took its place.
       "did-fail-load": (_event, code, _description, url, isMainFrame) => {
         if (isMainFrame && url === href && code === -3) settle();
       },
-      "gave-up": () => settle(Error("The page did not load")),
+      // A page that came without its script leaves the window as it is.
+      "gave-up": () => settle(arrived ? undefined : Error("The page did not load")),
     };
     function settle(error) {
       for (const [event, listener] of Object.entries(listeners)) contents.off(event, listener);
@@ -400,10 +401,8 @@ async function run() {
   let started = false;
   let connected = false;
   let ready = Promise.withResolvers();
-  let tries = 0;
   function follow({ closed }) {
     connected = true;
-    tries = 0;
     ready.resolve();
     closed.then(() => {
       connected = false;
@@ -458,20 +457,31 @@ async function run() {
   );
   // The daemon can end when it was already asked for the page or a part of it, a
   // moment before that shows here. The page loads again, and waits for the next one.
-  let again;
-  const retry = () => {
-    clearTimeout(again);
-    if (tries === 5) return window.webContents.emit("gave-up");
-    tries++;
-    again = setTimeout(() => {
-      if (window.isDestroyed() || window.webContents.isWaitingForResponse()) return;
-      window.webContents.reload();
-    }, 100);
+  // `open` waits for that too: Electron drops a page that is opened as another one is
+  // about to be shown.
+  let tries = 0;
+  let whole = true;
+  const lost = () => {
+    whole = false;
   };
-  window.webContents.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
-    if (isMainFrame && code !== -3) retry();
+  window.webContents.on("did-navigate", () => {
+    whole = true;
   });
-  ipcMain.on("cut", retry);
+  window.webContents.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
+    if (isMainFrame && code !== -3) lost();
+  });
+  ipcMain.on("cut", lost);
+  window.webContents.on("did-finish-load", () => {
+    if (whole) {
+      tries = 0;
+      window.webContents.emit("whole");
+    } else if (tries === 5) {
+      window.webContents.emit("gave-up");
+    } else {
+      tries++;
+      window.webContents.reload();
+    }
+  });
   zoomShortcuts(window.webContents);
   // Fill the window with the page's own colour while it is being resized.
   window.webContents.on("did-change-theme-color", (_event, color) => {
@@ -495,9 +505,9 @@ async function run() {
   page.off("render-process-gone", died);
   page = null;
   if (!mac) offerClose(window);
-  // The shell stays the old one until the app is opened again, whatever the page is.
-  let updated = false;
-  const tell = () => updated && !window.isDestroyed() && window.webContents.send("updated");
+  // What each page is told: the shell stays the old one until the app is opened again.
+  let news;
+  const tell = () => news && !window.isDestroyed() && window.webContents.send(...news);
   window.webContents.on("did-finish-load", tell);
   for (let next = first; next; ) {
     for await (const path of next.lines) {
@@ -510,14 +520,15 @@ async function run() {
     await next.closed;
     next = await successor(data, () => {
       const text = `The update did not start. See ${log}. This window goes on once you run rvw or open Review Master again.`;
-      if (!window.isDestroyed()) window.webContents.send("stopped", text);
+      news = ["stopped", text];
+      tell();
     });
     if (!next) break;
     if (next.origin !== origin)
       throw new Reason("Review Master was updated and has another address now. Open it again.");
     // The page has its session, and goes on by itself once it is let through.
     follow(next);
-    updated = next.build !== first.build;
+    news = next.build !== first.build && ["updated"];
     tell();
   }
   leaving = true;

@@ -1,12 +1,7 @@
 // Keep browser pairing and request policy in the same module used by handoff.js.
-import { owner } from "../public/session.js";
+import { owner, unpaired } from "../public/session.js";
 import type { Thread } from "./comments/model";
 import type { MarkdownEvent } from "./Markdown";
-
-/** What to do when the daemon does not know this page. */
-export const unpaired = navigator.userAgent.includes("Electron")
-  ? "rvw serve did not accept this window. Close it and open it again."
-  : "Run rvw open --browser to pair this browser.";
 
 export class OwnerError extends Error {
   constructor(
