@@ -64,6 +64,7 @@ import {
 } from "./navigation.mjs";
 import { fileNotes, noteFromAnotherComparison, noteReview } from "./notes.mjs";
 import { resizePanes } from "./panes.mjs";
+import { wholeFileInPeek } from "./peek.mjs";
 import { placementProbe } from "./probe-placement.mjs";
 import { attachedNavigation } from "./scip.mjs";
 import { readingContext } from "./scroll.mjs";
@@ -1425,6 +1426,7 @@ async function installed(t, phase) {
   await listsAtTheName(page, code.review, window);
   phase("desktop Peek names");
   await peekNames(page, code.review);
+  await wholeFileInPeek(page, root, env, rvw);
   phase("desktop closing letter");
   await closingLetter(page, code.review, window);
   phase("desktop pinned lists");
@@ -2037,6 +2039,7 @@ async function installed(t, phase) {
   await listsAtTheName(tab, code.review);
   phase("browser Peek names");
   await peekNames(tab, code.review);
+  await wholeFileInPeek(tab, root, env, rvw);
   phase("browser pinned lists");
   await pinnedLists(tab, code.review);
   phase("browser late answers");

@@ -686,19 +686,21 @@ export async function clickedNames(page, review) {
     // Scrolling suspends a click, but a native drag is still copyable.
     const scrollAndCopy = async (clicked) => {
       const excerpt = page.locator(".peek .excerpt");
-      await excerpt.evaluate((el) => {
+      const top = await excerpt.evaluate((el) => {
+        const { scrollTop } = el;
         el.style.maxHeight = "3rem";
         el.scrollTop = el.scrollHeight;
+        return scrollTop;
       });
       await frames(page);
       await page.evaluate(() => navigator.clipboard.writeText("untouched"));
       await press("ControlOrMeta+c");
       await frames(page);
       assert.equal(await read(), clicked ? "untouched" : "local");
-      await excerpt.evaluate((el) => {
+      await excerpt.evaluate((el, top) => {
         el.style.maxHeight = "";
-        el.scrollTop = 0;
-      });
+        el.scrollTop = top;
+      }, top);
       await frames(page);
       await copy(/^local$/);
     };
@@ -3229,19 +3231,16 @@ export async function wideLines(page) {
   await press("v");
   const excerpt = page.locator(".peek .excerpt");
   await excerpt.waitFor();
-  const name = await excerpt
-    .locator("code")
-    .first()
-    .evaluate((el) => {
-      const range = document.createRange();
-      const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      while (text.nextNode() && !text.currentNode.data.includes("far"));
-      const at = text.currentNode.data.indexOf("far");
-      range.setStart(text.currentNode, at);
-      range.setEnd(text.currentNode, at + 3);
-      const { left, right } = range.getBoundingClientRect();
-      return { left, right };
-    });
+  const name = await excerpt.locator(".definition code").evaluate((el) => {
+    const range = document.createRange();
+    const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while (text.nextNode() && !text.currentNode.data.includes("far"));
+    const at = text.currentNode.data.indexOf("far");
+    range.setStart(text.currentNode, at);
+    range.setEnd(text.currentNode, at + 3);
+    const { left, right } = range.getBoundingClientRect();
+    return { left, right };
+  });
   await inside(name, excerpt, "Peek");
   const shown = await excerpt.evaluate((el) => {
     el.tabIndex = -1;
@@ -4594,7 +4593,7 @@ async function fixedLists(page, review) {
     await excerpt.evaluate((el, above) => {
       el.style.paddingTop = above;
     }, above);
-    const inner = await textBox(excerpt.locator("[data-line] > code").first(), "countCalls");
+    const inner = await textBox(excerpt.locator(".definition > code"), "countCalls");
     await page.mouse.move((inner.left + inner.right) / 2, inner.y);
     await press("w");
     await panels.locator(".results button").first().waitFor();
@@ -5033,7 +5032,7 @@ export async function peekNames(page, review) {
   const peek = page.locator(".peek");
   const panel = page.locator(".navigationResults");
   const word = async (line, name) => {
-    const row = peek.locator(".excerpt > [data-line] > code").filter({ hasText: line });
+    const row = peek.locator(".excerpt [data-line] > code").filter({ hasText: line });
     await row.waitFor();
     return textBox(row, name);
   };
@@ -5374,7 +5373,7 @@ async function peekLists(page, review) {
     await peek.waitFor();
   };
   const inPeek = async (line, name) => {
-    const row = peek.locator(".excerpt > [data-line] > code").filter({ hasText: line });
+    const row = peek.locator(".excerpt [data-line] > code").filter({ hasText: line });
     await row.waitFor();
     const box = await textBox(row, name);
     await page.mouse.move((box.left + box.right) / 2, box.y);

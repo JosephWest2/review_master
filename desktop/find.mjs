@@ -187,7 +187,7 @@ farAway();
   // pressed, and goes on a press on blank space.
   const bar = page.locator(".findBar");
   const field = bar.getByLabel("Search in the file");
-  const lineOfPeek = peek.locator(".excerpt > [data-line]").first();
+  const lineOfPeek = peek.locator(".excerpt [data-line]").first();
   const { width } = await lineOfPeek.boundingBox();
   for (const [name, x] of [
     ["function", 9],

@@ -253,8 +253,13 @@ export async function behaviourSettings(page, root, env, rvw) {
     await find(".signature").waitFor();
     const card = performance.now() - started;
     await press("v");
-    await find(".peek .excerpt [data-line]").nth(17).waitFor();
-    assert.equal(await find(".peek .excerpt [data-line]").count(), 18);
+    const linesInPeek = () =>
+      find(".peek .excerpt").evaluate((el) => {
+        const { lineHeight, paddingTop } = getComputedStyle(el);
+        return (el.offsetHeight - 2 * parseFloat(paddingTop)) / parseFloat(lineHeight);
+      });
+    await find(".peek .definition").waitFor();
+    assert.ok((await linesInPeek()) > 6);
     await press("Escape");
     await live({ "viewer.hover_cards": false, "viewer.peek_lines": 5 });
     await find(".signature").waitFor({ state: "detached" });
@@ -264,8 +269,8 @@ export async function behaviourSettings(page, root, env, rvw) {
     await page.waitForTimeout(Math.max(400, 3 * card));
     assert.equal(await find(".signature").count(), 0);
     await press("v");
-    await find(".peek .excerpt [data-line]").nth(4).waitFor();
-    assert.equal(await find(".peek .excerpt [data-line]").count(), 5);
+    await find(".peek .definition").waitFor();
+    assert.equal(Math.round(await linesInPeek()), 5);
     await press("Escape");
     await button("Search").click();
     const search = async (text) => {
