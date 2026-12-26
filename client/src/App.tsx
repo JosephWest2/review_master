@@ -915,6 +915,8 @@ export function App() {
   }
   // Whether the rows of the place are there, or none will come.
   let drawn = true;
+  // Whether the rows to come are those of a Reload.
+  let rereads = false;
   let drew = () => {};
   // Some rows never come.
   const drawing = () =>
@@ -1375,13 +1377,14 @@ export function App() {
     // Only the rows say which new line an old one leads to, and where a Reload
     // finds the line again. Without them it is the one of its number.
     const old = position
-      ? position.same ||
+      ? (rereads && position.same) ||
         ([position.side, position.active?.side].includes("base") &&
           (position.baseId === undefined || !compared()))
       : base_lines?.length;
     const side = checked?.side ?? (lines?.length ? undefined : "base");
     const line = side && (side === "base" ? base_lines : lines)?.[0]?.[0];
     const shown = line ? { side, line, baseId: "" } : undefined;
+    rereads = mode === "replace";
     return load(
       {
         ...next,
@@ -2929,6 +2932,7 @@ export function App() {
                   beginJump={locations.beginJump}
                   landed={() => {
                     drawn = true;
+                    rereads = false;
                     drew();
                     if (discussion?.id === navigation) discussion.show();
                     discussion = undefined;
