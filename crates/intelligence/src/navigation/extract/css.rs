@@ -28,13 +28,15 @@ fn comment_above(
 /// and comments are taken whole, and a decision looks back a few bytes only.
 pub(super) fn symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit> {
     let bytes = source.as_bytes();
-    let last_close = source.rfind("*/").unwrap_or(0);
     let mut out = Symbols::empty(Grammar::Css);
     let mut pool = HashMap::new();
     let mut comment = None;
     // The end of the last text that is neither white space nor a comment, and
     // whether only white space came before on this line.
     let (mut last, mut first_on_line) = (0, true);
+    // Whether the last `(` can open a Sass map. One after a word opens a call
+    // or a condition, as in `style(` and `@supports not (`.
+    let mut map = false;
     let (mut line, mut line_start, mut column, mut counted) = (1, 0, 1, 0);
     // What is open: `{` for a rule, `#` for an interpolation, and a quote for a
     // string inside one, where braces are text. Then the end of the last
@@ -65,12 +67,17 @@ pub(super) fn symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit>
         }
         let rest = &bytes[i..];
         let before = i.checked_sub(1).map_or(b' ', |i| bytes[i]);
+        if rest.starts_with(b"<!--") && !b"\"'`".contains(&before) {
+            i = source[i..].find("-->").map_or(bytes.len(), |n| i + n + 3);
+            continue;
+        }
         // Not the `/*` of a path or a MIME type, as in `accept="image/*"`.
         if quote.is_none()
             && rest.starts_with(b"/*")
-            && i + 2 <= last_close
-            && !before.is_ascii_alphanumeric()
-            && !b"\"'`*./".contains(&before)
+            && (comment
+                .as_ref()
+                .is_some_and(|c: &std::ops::Range<usize>| c.end == i)
+                || !before.is_ascii_alphanumeric() && !b"\"'`*./".contains(&before))
         {
             let end = source[i + 2..]
                 .find("*/")
@@ -97,10 +104,11 @@ pub(super) fn symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit>
             b'}' if quote.is_some() || open.pop() != Some(b'{') => interpolated = last,
             b'"' | b'\'' | b'`' if quote == Some(byte) => _ = open.pop(),
             b'"' | b'\'' | b'`' if open.last() == Some(&b'#') => open.push(byte),
+            b'(' => map = !head.last().is_some_and(|&b| name_byte(b)),
             _ => {}
         }
         // A longer name is not followed, as in every language.
-        if !rest.starts_with(b"--") || !(3..=512).contains(&name.len()) {
+        if !rest.starts_with(b"--") || name.len() > 512 {
             continue;
         }
         let next = bytes[i..].iter().find(|b| !b.is_ascii_whitespace());
@@ -118,7 +126,7 @@ pub(super) fn symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit>
                     || head.ends_with(b"style='")
                     // A key on a line of its own in a Sass map, which a mixin
                     // writes out.
-                    || starts_line && matches!(head.last(), Some(b'(' | b',')));
+                    || starts_line && (head.last() == Some(&b',') || map && head.last() == Some(&b'(')));
         // A name that goes on with an interpolation is not known.
         let used = matches!(next, Some(b',' | b')'))
             && (head.strip_suffix(b"var(")).is_some_and(|h| {

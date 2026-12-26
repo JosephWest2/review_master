@@ -72,6 +72,7 @@ pub type Source = (String, String);
 /// that the files read so far do not wait for all of them.
 const SLOW_FILES: usize = 8;
 const TIME_LIMIT: &str = "parse time limit";
+const SIZE_LIMIT: &str = "index size limit";
 
 /// The most bytes of files too large to index read for the names they spell.
 const SCAN_BYTES: usize = 64 << 20;
@@ -1216,7 +1217,15 @@ impl Blobs {
         };
         let mut linked_paths = false;
         let mut sources = rust_sources::Sources::default();
-        let mut entries = snapshot.files().iter().peekable();
+        // Stylesheets come last and take only the room that is left. They
+        // must not cost another language its answers.
+        let style = |path: &str| navigable(path, None) == Some(Grammar::Css);
+        let mut styles = 0;
+        let files = || snapshot.files().iter();
+        let mut entries = files()
+            .filter(|(path, _)| !style(path))
+            .chain(files().filter(|(path, _)| style(path)))
+            .peekable();
         let mut large = vec![];
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4));
         while entries.peek().is_some() {
@@ -1357,7 +1366,18 @@ impl Blobs {
             parsed.sort_unstable_by_key(|x| x.0);
             for (i, result) in parsed {
                 let (path, id) = batch[i];
+                let cost = result.as_ref().ok().and_then(Option::as_ref);
+                let cost = cost.map_or(0, |s| s.estimated_bytes() + s.len() * 24 + path.len() * 2);
                 let symbols = match result {
+                    Ok(Some(s))
+                        if s.grammar() == Grammar::Css
+                            && stats.estimated_bytes + styles + cost > self.max_cost =>
+                    {
+                        Err(SIZE_LIMIT)
+                    }
+                    result => result,
+                };
+                let symbols = match symbols {
                     Ok(Some(s)) => s,
                     Ok(None) => continue,
                     Err(reason) => {
@@ -1380,8 +1400,11 @@ impl Blobs {
                     let file = UnreadFile::replaced(path, &symbols, bytes, &cancel);
                     index.write().unwrap().add_unread(file);
                 }
-                stats.estimated_bytes +=
-                    symbols.estimated_bytes() + symbols.len() * 24 + path.len() * 2;
+                if symbols.grammar() == Grammar::Css {
+                    styles += cost;
+                } else {
+                    stats.estimated_bytes += cost;
+                }
                 if stats.estimated_bytes > self.max_cost {
                     stats.limited = true;
                     // The partial index still answers, so resolve its imports once.
@@ -1390,7 +1413,7 @@ impl Blobs {
                     let sources = snapshot.files().iter().filter(|(path, e)| {
                         matches!(e.mode, 0o100644 | 0o100755) && navigable(path, None).is_some()
                     });
-                    index.stop(sources.map(|(path, _)| path.as_str()), "index size limit");
+                    index.stop(sources.map(|(path, _)| path.as_str()), SIZE_LIMIT);
                     return Ok(stats);
                 }
                 self.fits(path, id, &symbols);
@@ -1457,6 +1480,7 @@ impl Blobs {
             index.stopped = stats.estimated_bytes > self.max_cost;
             return Ok(stats);
         }
+        stats.estimated_bytes += styles;
         let unseen_package = cargo.has_unseen_package();
         let mut index = index.write().unwrap();
         if unseen_package {
@@ -1486,6 +1510,48 @@ mod tests {
     // No parse time limit: a busy machine must not change the answers.
     fn blobs() -> Blobs {
         Blobs::without_time_limit()
+    }
+
+    #[test]
+    fn stylesheets_take_only_the_room_that_code_leaves() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |name: &str, text: &str| fs::write(dir.path().join(name), text).unwrap();
+        put("lib.ts", "export function work() {}\n");
+        put("use.ts", "import { work } from './lib';\nwork();\n");
+        let build = |cost| {
+            let objects = tempfile::tempdir().unwrap();
+            let store = Arc::new(DirectoryStore::new(objects.path()).unwrap());
+            let reader = Reader::new(dir.path(), store).unwrap();
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            let index = RwLock::new(Index::default());
+            let mut blobs = blobs();
+            blobs.set_limits(None, cost);
+            let stats = blobs.build(&reader, &shot, &HashSet::new(), &index, || false);
+            (index.into_inner().unwrap(), stats.unwrap())
+        };
+        let answers = |index: &Index| {
+            let links = ["lib.ts", "use.ts"].map(|path| index.links(path).collect::<Vec<_>>());
+            format!("{} {links:?}", index.incomplete)
+        };
+        let (code, before) = build(usize::MAX);
+        put("a.css", "a { --a: 1; }\n");
+        put("m.vue", "<style>a { color: var(--a); }</style>\n");
+        let (all, stats) = build(usize::MAX);
+        for (cost, left_out) in [
+            (before.estimated_bytes, [Some(SIZE_LIMIT); 2]),
+            (stats.estimated_bytes - 1, [None, Some(SIZE_LIMIT)]),
+            (stats.estimated_bytes, [None; 2]),
+        ] {
+            let (index, stats) = build(cost);
+            assert_eq!(answers(&index), answers(&code));
+            assert_eq!(
+                ["a.css", "m.vue"].map(|path| index.left_out(path)),
+                left_out
+            );
+            assert_eq!(stats.skipped, left_out.iter().flatten().count());
+            assert!(!index.stopped && !stats.limited);
+        }
+        assert!(matches!(all.lookup("m.vue", 1, 24), Answer::Jump { .. }));
     }
 
     fn rust_index(root: &std::path::Path, blobs: &mut Blobs) -> Index {

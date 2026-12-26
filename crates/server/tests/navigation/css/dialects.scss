@@ -14,13 +14,32 @@ $prefix: "app-";
     //                ^ def wide
     order: var(--wide);
     //           ^ jump wide
+    color: app-var(--gap);
+    //               ^ plain text
+    background: url(https://example.com/a.png); --after: 1; order: var(--after);
+    //                                            ^ def after
+    //                                                                   ^ jump after
 }
 // Bootstrap 6 passes such a map to a mixin.
 $tokens: (
     --row: 1rem,
     // ^ def row
-    --cell: var(--row)
-    //            ^ jump row
+    --cell: calc(var(--row) * 2),
+    // ^ def cell
+    //                 ^ jump row
+    --last: var(--cell)
+    // ^ def last
+    //            ^ jump cell
 );
+.list { order: var(--last); }
+//                   ^ jump last
+@container style(
+    --cell: 1rem
+    // ^ plain text
+) {}
+@supports not (
+    --cell: 1rem
+    // ^ plain text
+) {}
 @container style(--cell: 1rem) {}
 //                 ^ plain text

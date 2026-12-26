@@ -7052,3 +7052,69 @@ fn stylesheets_of_any_content_take_time_in_proportion_to_their_length() {
     let late = Grammar::Css.symbols(&ordinary, Instant::now());
     assert!(matches!(late, Err(rvw_intelligence::Limit::Timeout)));
 }
+
+#[test]
+fn only_a_comment_alone_above_a_custom_property_is_on_its_card() {
+    for (above, documentation) in [
+        ("/* Text. */\n", Some("Text.")),
+        ("/* Text. */ ", None),
+        ("/* Text. */\n\n", None),
+        ("/* Text. */\ncolor: red;\n", None),
+        ("color: red; /* Text. */\n", None),
+        ("/* stylelint-disable-next-line */\n", None),
+    ] {
+        let mut index = Index::default();
+        let source = format!("a {{\n{above}--b: 1;\n}}\n");
+        add(&mut index, "a.css", &source, false);
+        let Answer::Jump { target, .. } = lookup(&index, "a.css", &source, "--b") else {
+            panic!("{source}")
+        };
+        assert_eq!(target.documentation, documentation, "{source}");
+    }
+}
+
+#[test]
+fn custom_properties_have_the_limits_of_other_names() {
+    let read = |source: &str| {
+        let later = Instant::now() + Duration::from_secs(60);
+        Grammar::Css.symbols(source, later).map(|s| s.len())
+    };
+    let name = "x".repeat(510);
+    assert_eq!(read(&format!("a {{ --{name}: 1 }}")).ok(), Some(1));
+    assert_eq!(read(&format!("a {{ --{name}x: 1 }}")).ok(), Some(0));
+    let many = "--a:1;\n".repeat(100_001);
+    let limit = read(&format!("a{{{many}")).err();
+    assert_eq!(limit, Some(rvw_intelligence::Limit::Captures));
+}
+
+#[test]
+fn the_names_of_skipped_stylesheets_leave_room_for_those_of_code() {
+    let mut index = Index::default();
+    add(&mut index, "lib.ts", "export function work() {}\n", false);
+    add(
+        &mut index,
+        "app.ts",
+        "import { work } from './lib';\nwork();\n",
+        false,
+    );
+    let many: String = (0..1 << 18).map(|n| format!("--{n:x} ")).collect();
+    for (path, grammar, text) in [
+        ("a.css", Grammar::Css, many.as_str()),
+        ("b.ts", Grammar::Typescript, "other"),
+    ] {
+        let file = UnreadFile::skipped(path, grammar, Some(text.as_bytes()), || false);
+        index.add_unread(file);
+    }
+    assert!(matches!(index.lookup("app.ts", 2, 1), Answer::Jump { .. }));
+    // Their own names still count.
+    add(
+        &mut index,
+        "c.css",
+        "a { --10: 1; b: var(--10); --zz: 1; c: var(--zz) }",
+        false,
+    );
+    assert!(matches!(
+        index.lookup("c.css", 1, 21),
+        Answer::Matches { .. }
+    ));
+}
