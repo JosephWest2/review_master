@@ -83,6 +83,10 @@ const SLOW_FILES: usize = 8;
 const TIME_LIMIT: &str = "parse time limit";
 const SIZE_LIMIT: &str = "index size limit";
 
+/// The part of the size limit that code beyond it leaves to the stylesheets,
+/// if they need it: 16 MiB of 2.5 GiB.
+const STYLE_SHARE: usize = 160;
+
 /// The most bytes of files too large to index read for the names they spell.
 const SCAN_BYTES: usize = 64 << 20;
 
@@ -1225,7 +1229,13 @@ impl Blobs {
                 .set_go_module(module.trim_matches('"'));
         }
         let mut stats = Stats::default();
-        let mut all_own = 0;
+        let (counted, mut own) = (self.own.clone(), 0);
+        let mut insert = |path: &str, symbols: Arc<Symbols>| {
+            own += symbols.len() * 24 + path.len() * 2;
+            counted.fetch_max(own, Ordering::Relaxed);
+            let mut index = index.write().unwrap();
+            index.insert(path.into(), symbols, changed.contains(path));
+        };
         let mut cargo = CargoManifests {
             // Allow a full scan for members and default-members combined
             // without multiplying snapshot size by the number of patterns.
@@ -1235,9 +1245,14 @@ impl Blobs {
         let mut linked_paths = false;
         let mut sources = rust_sources::Sources::default();
         // Stylesheets come last and take only the room that is left. They
-        // must not cost another language its answers.
+        // must not cost another language its answers. The last files of code
+        // are held back until it is known whether all of it fits. If not, the
+        // stylesheets take the place of as many of them as they need.
         let style = |path: &str| navigable(path, None) == Some(Grammar::Css);
         let mut styles = 0;
+        let mut held: Vec<(&str, Arc<Symbols>, usize)> = vec![];
+        let mut full = false;
+        let kept = self.max_cost / STYLE_SHARE;
         let files = || snapshot.files().iter();
         let mut entries = files()
             .filter(|(path, _)| !style(path))
@@ -1250,6 +1265,7 @@ impl Blobs {
                 stats.limited = true;
                 return Ok(stats);
             }
+            while full && entries.next_if(|(path, _)| !style(path)).is_some() {}
             let mut bytes = 0;
             let mut batch = vec![];
             let limit = reader.budgets().bytes.min(4 << 20);
@@ -1383,15 +1399,22 @@ impl Blobs {
             parsed.sort_unstable_by_key(|x| x.0);
             for (i, result) in parsed {
                 let (path, id) = batch[i];
-                let own = |s: &Symbols| s.len() * 24 + path.len() * 2;
+                if full && !style(path) {
+                    continue;
+                }
                 let cost = result.as_ref().ok().and_then(Option::as_ref);
-                let cost = cost.map_or(0, |s| s.estimated_bytes() + own(s));
+                let cost = cost.map_or(0, |s| s.estimated_bytes() + s.len() * 24 + path.len() * 2);
+                let mut over = stats.estimated_bytes + styles + cost > self.max_cost;
+                while over && full && styles + cost <= kept {
+                    let Some((.., freed)) = held.pop() else { break };
+                    stats.estimated_bytes -= freed;
+                    over = stats.estimated_bytes + styles + cost > self.max_cost;
+                }
                 let symbols = match result {
-                    Ok(Some(s))
-                        if s.grammar() == Grammar::Css
-                            && stats.estimated_bytes + styles + cost > self.max_cost =>
-                    {
-                        Err(SIZE_LIMIT)
+                    Ok(Some(_)) if over && style(path) => Err(SIZE_LIMIT),
+                    Ok(Some(_)) if over => {
+                        full = true;
+                        continue;
                     }
                     result => result,
                 };
@@ -1418,24 +1441,6 @@ impl Blobs {
                     let file = UnreadFile::replaced(path, &symbols, bytes, &cancel);
                     index.write().unwrap().add_unread(file);
                 }
-                all_own += own(&symbols);
-                self.own.fetch_max(all_own, Ordering::Relaxed);
-                if symbols.grammar() == Grammar::Css {
-                    styles += cost;
-                } else {
-                    stats.estimated_bytes += cost;
-                }
-                if stats.estimated_bytes > self.max_cost {
-                    stats.limited = true;
-                    // The partial index still answers, so resolve its imports once.
-                    let mut index = index.write().unwrap();
-                    index.finish_go_modules();
-                    let sources = snapshot.files().iter().filter(|(path, e)| {
-                        matches!(e.mode, 0o100644 | 0o100755) && navigable(path, None).is_some()
-                    });
-                    index.stop(sources.map(|(path, _)| path.as_str()), SIZE_LIMIT);
-                    return Ok(stats);
-                }
                 self.fits(path, id, &symbols);
                 self.done(id);
                 if data[i].as_ref().is_some_and(|bytes| bytes.len() >= LARGE) {
@@ -1450,11 +1455,32 @@ impl Blobs {
                 if symbols.has_rust_sources() {
                     sources.callers.push(path);
                 }
-                index
-                    .write()
-                    .unwrap()
-                    .insert(path.into(), symbols, changed.contains(path));
+                if style(path) {
+                    styles += cost;
+                } else {
+                    stats.estimated_bytes += cost;
+                    if stats.estimated_bytes > self.max_cost - kept {
+                        held.push((path, symbols, cost));
+                        continue;
+                    }
+                }
+                insert(path, symbols);
             }
+        }
+        for (path, symbols, _) in held {
+            insert(path, symbols);
+        }
+        if full {
+            stats.limited = true;
+            // The partial index still answers, so resolve its imports once.
+            let mut index = index.write().unwrap();
+            index.finish_go_modules();
+            let sources = snapshot.files().iter().filter(|(path, e)| {
+                matches!(e.mode, 0o100644 | 0o100755) && navigable(path, None).is_some()
+            });
+            index.stop(sources.map(|(path, _)| path.as_str()), SIZE_LIMIT);
+            stats.estimated_bytes += styles;
+            return Ok(stats);
         }
         // Names in files too large to index, up to a total. Past it a file
         // stands for any name in its language.
@@ -1532,6 +1558,76 @@ mod tests {
         Blobs::without_time_limit()
     }
 
+    fn limited(dir: &std::path::Path, cost: usize) -> (Index, Stats) {
+        let objects = tempfile::tempdir().unwrap();
+        let store = Arc::new(DirectoryStore::new(objects.path()).unwrap());
+        let reader = Reader::new(dir, store).unwrap();
+        let shot = reader.snapshot("WORKTREE").unwrap();
+        let index = RwLock::new(Index::default());
+        let mut blobs = blobs();
+        blobs.set_limits(None, cost);
+        let stats = blobs.build(&reader, &shot, &HashSet::new(), &index, || false);
+        let index = index.into_inner().unwrap();
+        // Only what is in the index counts, and files with the same bytes once.
+        let own = index
+            .parsed()
+            .map(|(path, s)| s.len() * 24 + path.len() * 2);
+        assert_eq!(blobs.own.load(Ordering::Relaxed), own.sum::<usize>());
+        let files: HashMap<_, _> = index.parsed().map(|(_, s)| (Arc::as_ptr(s), s)).collect();
+        let shared = files.values().map(|s| s.estimated_bytes()).sum::<usize>();
+        assert_eq!(blobs.shared.load(Ordering::Relaxed), shared);
+        (index, stats.unwrap())
+    }
+
+    #[test]
+    fn code_over_the_size_limit_makes_room_for_stylesheets_up_to_a_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |name: &str, text: &str| fs::write(dir.path().join(name), text).unwrap();
+        for n in 1000..1800 {
+            put(&format!("{n}.ts"), "export const a = 1;\n");
+        }
+        let read = |index: &Index| {
+            let paths: Vec<_> = index.parsed().map(|(path, _)| path.to_owned()).collect();
+            let (code, styles): (Vec<_>, Vec<_>) =
+                paths.into_iter().partition(|path| path.ends_with(".ts"));
+            // Code is left out from the end.
+            for (n, path) in code.iter().enumerate() {
+                assert_eq!(*path, format!("{}.ts", 1000 + n));
+            }
+            (code.len(), styles)
+        };
+        let (index, before) = limited(dir.path(), 1 << 20);
+        let (most, _) = read(&index);
+        assert!(before.limited, "{most}");
+        // With no room to spare.
+        let limit = before.estimated_bytes;
+        let each = limit / most;
+        // One that needs more than the kept part takes none of it.
+        put(
+            "a-large.css",
+            &format!("a {{ {} }}\n", "--a: 1; ".repeat(60)),
+        );
+        assert_eq!(read(&limited(dir.path(), limit).0), (most, vec![]));
+        // Each of these fits into it, but not all of them do.
+        for name in ["a.css", "b.css", "c.css"] {
+            put(name, &format!("a {{ {} }}\n", "--a: 1; ".repeat(6)));
+        }
+        let (index, stats) = limited(dir.path(), limit);
+        let (now, styles) = read(&index);
+        assert_eq!(styles, ["a.css", "b.css"]);
+        assert!(now < most && (most - now) * each <= limit / STYLE_SHARE + each);
+        assert!(stats.estimated_bytes <= limit);
+        assert!(stats.limited && index.stopped && index.incomplete);
+        for path in ["a-large.css", "c.css", "1799.ts"] {
+            assert_eq!(index.left_out(path), Some(SIZE_LIMIT));
+        }
+        // Without stylesheets the code keeps all of it.
+        for name in ["a-large.css", "a.css", "b.css", "c.css"] {
+            fs::remove_file(dir.path().join(name)).unwrap();
+        }
+        assert_eq!(read(&limited(dir.path(), limit).0), (most, vec![]));
+    }
+
     #[test]
     fn stylesheets_take_only_the_room_that_code_leaves() {
         let dir = tempfile::tempdir().unwrap();
@@ -1541,17 +1637,7 @@ mod tests {
         put("part.rs", "pub fn g() {}\n");
         put("lib.ts", "export function work() {}\n");
         put("use.ts", "import { work } from './lib';\nwork();\n");
-        let build = |cost| {
-            let objects = tempfile::tempdir().unwrap();
-            let store = Arc::new(DirectoryStore::new(objects.path()).unwrap());
-            let reader = Reader::new(dir.path(), store).unwrap();
-            let shot = reader.snapshot("WORKTREE").unwrap();
-            let index = RwLock::new(Index::default());
-            let mut blobs = blobs();
-            blobs.set_limits(None, cost);
-            let stats = blobs.build(&reader, &shot, &HashSet::new(), &index, || false);
-            (index.into_inner().unwrap(), stats.unwrap())
-        };
+        let build = |cost| limited(dir.path(), cost);
         let answers = |index: &Index| {
             let links =
                 ["lib.rs", "lib.ts", "use.ts"].map(|path| index.links(path).collect::<Vec<_>>());
