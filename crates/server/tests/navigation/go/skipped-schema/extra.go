@@ -5,6 +5,6 @@ import "outside"
 const bonus = 1
 //    ^ def value
 var y = outside.Map{bonus: 1}
-//                  ^ jump value; marked without lib/maps.go
+//                  ^ jump value; clear without lib/maps.go
 var z = s.Scores{bonus: 1}
-//               ^ jump value; marked without lib/also.go
+//               ^ jump value; clear without lib/also.go

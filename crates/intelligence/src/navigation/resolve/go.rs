@@ -28,12 +28,9 @@ impl Index {
         // Another package's struct field is exported, so a lower-case key
         // in the literal of a type the index does not see is a map key, as
         // in `http.Header{key: v}`.
-        let unseen = || {
-            self.unread_family(Grammar::Go);
-            match name.starts_with(char::is_uppercase) {
-                true => Key::Struct(None),
-                false => Key::Value,
-            }
+        let unseen = || match name.starts_with(char::is_uppercase) {
+            true => Key::Struct(None),
+            false => Key::Value,
         };
         let (t, dir) = match base.split_once('.') {
             Some((alias, t)) => {
@@ -127,16 +124,14 @@ impl Index {
             }
             _ => Key::Value,
         });
+        self.note(unread);
         let Some((o, d)) = own else {
-            self.note(unread);
             return followed;
         };
         let mut hits = fields();
         if let Key::Fields(more) = followed {
             let far = |h: &Hit<'a>| directory(&h.0.path) != directory(&o.path);
-            let before = hits.len();
             hits.extend(more.into_iter().filter(far));
-            self.note(unread && hits.len() > before);
         }
         match hits.is_empty() {
             true => Key::Struct(Some((o, d))),
@@ -168,19 +163,28 @@ impl Index {
             .flat_map(move |o| o.named(name).filter(|d| !d.local).map(move |d| (o, d)))
     }
 
-    /// Every field or type named `name`, nearest first.
+    /// Every field or type named `name`, nearest first. The uses in a response
+    /// share the list.
     pub(super) fn go_fields<'a>(
         &'a self,
         f: &'a File,
-        name: &str,
+        name: &'a str,
         expand: Expansion<'a, '_>,
     ) -> Answer<'a> {
+        let names = matches!(expand, Expansion::Names);
+        let mut page = match expand {
+            Expansion::Page(lists) => Some(lists),
+            Expansion::Names | Expansion::Full => None,
+        };
+        if let Some(&id) = (page.as_ref()).and_then(|p| p.go_fields.get(&(&*f.path, name))) {
+            return Answer::Candidates { id };
+        }
         let named = |d: &Definition| matches!(d.kind, Kind::Field | Kind::Type);
         let mut hits: Vec<_> = self.candidates(f, name).filter(|(_, d)| named(d)).collect();
         if hits.is_empty() {
             return Answer::None;
         }
-        if matches!(expand, Expansion::Names | Expansion::Batch(_)) {
+        if names {
             return Answer::NameOnly;
         }
         let near = |o: &File| {
@@ -191,6 +195,15 @@ impl Index {
                 .count()
         };
         hits.sort_by_cached_key(|(o, _)| Reverse(near(o)));
-        answer(hits, Badge::BestMatches)
+        let choices = answer(hits, Badge::BestMatches);
+        match &mut page {
+            Some(lists) => {
+                let id = lists.answers.len();
+                lists.go_fields.insert((&f.path, name), id);
+                lists.answers.push(choices);
+                Answer::Candidates { id }
+            }
+            None => choices,
+        }
     }
 }

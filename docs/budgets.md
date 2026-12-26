@@ -25,7 +25,7 @@ milliseconds unless a row says otherwise.
 | Open a comment blurb at the pointer | Next frame | 11.64 / 17.64 / 28.64 | 8.39 / 15.27 / 15.77 | 0 / 0 | 2026-12-13, a77cdb08 |
 | Show an agent's location list | 100 ms from the tool call to the list on screen | 18.20 / 33.39 / 47.21 | 13.88 / 21.25 / 47.47 | 0 / 0 | 2026-12-13, a77cdb08 |
 | Build the index cold, seconds | 10 s (5,000 files) or 90 s (50,000 files), UI not blocked | 1.06 median | 5.54 median | not recorded | 2026-12-15, 51cb8579 |
-| Resolve every identifier in a 5,000-line file | 20 ms, off the first-paint path | 5.50 median | 3.78 median | not recorded | 2026-12-15, 51cb8579 |
+| Resolve every identifier in a 5,000-line file, with its lists | 20 ms, off the first-paint path; about 29 on the slower machine used here | SymPy `test_polytools.py` · 19.0 median | — | [below](#links-of-a-file) | 2026-12-26, b1491ea7 |
 | Ready parser definition jump, key to DOM | Next frame, no request | 1.50 / 5.20 / 13.00 | 1.30 / 4.50 / 7.10 | 0 / 0 | 2026-12-13, a77cdb08 |
 | Ready indexed definition jump, key to DOM | One request, 50 ms at p95 | TypeScript fixture · 27.55 / 57.20 / 102.40 | — | p95 missed in 3 of 3 runs | 2026-12-22, 0496c616 |
 | Fetched definition list, key to presentation | 50 ms at p95 | 36.70 / 41.20 / 67.20 | 36.50 / 49.10 / 108.90 | p95 met on both | 2026-12-13, a77cdb08 |
@@ -59,16 +59,11 @@ milliseconds unless a row says otherwise.
   warmups took 38.90 / 71.60 / 84.20, 41.00 / 109.00 / 109.60 and 41.20 / 84.80 / 87.80 ms.
   All three missed the 50 ms p95 target. Where used, key to first results in the DOM,
   took 25.50 / 47.80 / 50.20, 23.40 / 56.20 / 67.40 and 32.20 / 71.50 / 72.70 ms.
-- The index and resolve rows are medians only: five fresh runs per tree, with no p95, maximum
-  or misses recorded.
+- The index row is a median only: five fresh runs per tree, with no p95, maximum or misses recorded.
 - With a SCIP index built by `rvw index build` on rust-analyzer `adef9486`, resolving and
   encoding all 6,555 links in `config.rs` (4,389 lines) took 12.31 / 12.55 / 12.59 ms
   after switching files and 9.13 / 9.35 / 10.26 ms on repeat. All 61 requests in each
   case finished within 20 ms (Linux release, three cores, 2026-12-22, `820f027a`).
-- Resolve on large test files, repeated passes after a full index, median / p95: EF Core 9.0.0
-  `PropertyEntryTest.cs` (4,890 lines) 11.1 / 11.5, kubernetes `scheduling_queue_test.go`
-  (12,715) 15.2 / 16.3, django `admin_views/tests.py` (9,245) 17.6 / 17.9, rust-analyzer
-  `nodes.rs` (10,786) 14.7 / 16.7; under 20 per 5,000 lines in each. 2026-12-21, e7669734.
 - A file without a grammar (2026-12-26, a 4-core Xeon at 2.10 GHz, slower than the machine above,
   headless Chromium, 10 cold files each, median / max in ms). The rows keep the budget for a cold
   file, and the colours have none.
@@ -116,6 +111,8 @@ milliseconds unless a row says otherwise.
   files 24.7 / 24.9 and 24.8 / 25.2, 2,000 indexed Rust files 117.1 / 119.2 and 27.5 / 28.0,
   8,000 files 102.7 / 200.9 and 27.7 / 28.7, 60 TypeScript files of 400 lines read heavily
   45.7 / 46.6 and 34.9 / 36.5. The first page after the rest took 12 to 40 ms, before 5 to 6.
+- After 20 submissions of 5,000 lines in a repository of 50,000 files, one after another and with
+  nobody reading, the daemon idles at 21 MB (2026-12-26, #116, same kind of machine).
 
 ## Index size
 
@@ -133,35 +130,65 @@ project's own source before its tests was considered and not chosen (#559).
 | CPython 3.13.1 | 3,016 | 487 MB | 7.6 s |
 | Django 5.1.4 | 2,944 | 174 MB | 2.1 s |
 
-Files that are the same on both sides are held once. The daemon keeps the indexes of two
-comparisons. Opening the second within a minute is enough for that, also in the same window:
+A file that is the same in several sides or comparisons is held once. The daemon keeps the indexes
+of two comparisons for a minute after the last request. While it builds one, it drops the other,
+large or small, if no window shows it and all indexes together are estimated above 5 GiB (twice the
+cap of a side). Going back builds it again. A build ends about 3 seconds after no window
+shows its comparison or waits for it.
 
-| The whole daemon | Peak memory | Idle after 76 s |
-| --- | --- | --- |
-| Kubernetes 1.33.0 to 1.34.0 | 1,907 MB | 27 MB |
-| The same, then TypeScript | 2,799 MB | 31 MB |
-| Linux 6.6 to 6.12, both sides over the cap | 3,207 MB | 33 MB |
-| The same, then the Kubernetes comparison | 5,033 MB | 35 MB |
+| The whole daemon | Peak memory, before | Peak memory | Going back to the first |
+| --- | --- | --- | --- |
+| Kubernetes 1.33.0 to 1.34.0 | 1,913 MB | 1,909 MB | — |
+| Linux 6.6 to 6.12, both sides over the cap | 3,207 MB | 3,206 MB | — |
+| Kubernetes, then Linux in the same window | 5,012 MB | 3,876 MB | 32.6 s, before 0.1 s |
+| Linux, then Kubernetes in the same window | 5,046 MB | 3,915 MB | — |
+| Kubernetes and Linux, each in a window | 5,015 MB | 4,987 MB | At once |
+| Two reviews of Kubernetes, one line each | 1,779 MB | 1,775 MB | 0.1 s |
+| Two reviews of Elasticsearch, one line each | 1,830 MB | 1,829 MB | 0.1 s |
+| Linux 6.6 to 6.12, then a review of 6.12 | — | 3,649 MB | At once |
+| Kubernetes 1.33.0 to 1.34.0, then a review of Elasticsearch | 3,681 MB | 3,406 MB | 0.1 s |
+| A review of Linux 6.12, then one of Kubernetes | 4,053 MB | 3,788 MB | 0.1 s |
 
-With 4 GB of memory left for the daemon, the system ends it in the last case, and the window closes.
+Two very large comparisons that are both on screen still take 5 GB. With 4 GB of memory left for the
+daemon, the system then ends it, and the window closes. After 76 s without a request it is back at
+36 MB. A window closed 4 s into the build of Linux costs 9 s of processor time after that, before
+105 s. Measured on the machine below in one or two runs each, 2026-12-26. Before: 78d56ab0, the two
+reviews of one repository af8bc0ed, the last two rows 7652a519. Now: 627706c9, Linux alone e7b1e148,
+and at 117266ce the last two rows and Kubernetes and Linux in the same window.
 
-All names of large files in Kubernetes, in ms, with the cap of 1 GiB and now. The budget above has been
-measured by resolving the names alone. The app also ranks the list of candidates of each name, and
-those lists are longer in a whole index, so its links take somewhat longer than before:
+The machine is a 4-core cloud Linux with 15 GB. The table of one side was measured on it on
+2026-12-26 at 4e862eea, as the median of three runs.
 
-| File | Lines | Names alone | With their lists | All pages over HTTP |
-| --- | --- | --- | --- | --- |
-| `kubelet_test.go` | 4,591 | 22 → 12 | 51 → 57 | 89 → 115 |
-| `apiserver_test.go` | 4,625 | 18 → 11 | 50 → 60 | 96 → 135 |
-| `core/validation/validation_test.go` | 29,429 | 135 → 90 | 178 → 175 | 358 → 387 |
+## Links of a file
 
-This machine is about 1.5 times slower than the one of the budget, so 20 ms there are about 29 here.
-Of the 139 files with 2,000 lines or more, 1 takes longer than that per 5,000 lines for the names
-alone (before 23), and 112 with their lists (before 124).
+What the app does for a file: resolve every name and rank the list of candidates of each. The time
+is the median of warm passes of the `navigation` example in `crates/server`, in ms. Over HTTP the
+encoding comes on top. A page ends after 40 ms of work, so the first one takes 45 to 65 ms for a large
+file, depending on the machine and on how much it holds.
 
-Measured on a 4-core cloud Linux machine with 15 GB, 2026-12-26, 4e862eea: one side as the median
-of three runs, the daemon in one run each. The names are the median of three runs, each the best of
-five passes (cbe72329), and HTTP the mean of two runs.
+| File | Lines | All links | All pages over HTTP |
+| --- | --- | --- | --- |
+| SymPy 1.13.3 `test_polytools.py` | 3,771 | 19 | 36 |
+| SymPy `test_solveset.py` | 3,548 | 20 | 32 |
+| SymPy `test_solvers.py` | 2,703 | 11 | 22 |
+| Kubernetes 1.34.0 `kubelet_test.go` | 4,594 | 28 | 38 |
+| Kubernetes `core/validation/validation_test.go` | 29,433 | 114 | 184 |
+| Lucene.NET 4.8.0-beta17 `CheckIndex.cs` | 2,540 | 10 | 22 |
+| Lucene.NET `TestSort.cs` | 2,017 | 8 | 16 |
+| rust-analyzer 2025-12-15 `nodes.rs` | 10,083 | 32 | 71 |
+| TypeScript 5.7.2 `compiler/utilities.ts` | 12,098 | 102 | 120 |
+
+The machine is the one above, about 1.5 times slower than that of the budget, so 20 ms there are
+about 29 here (2026-12-26; C# and HTTP at 4e8a2484, the rest at b1491ea7). **The budget is not
+reached everywhere.** In C# projects as large as the class libraries of Mono 6.12, 248 of 297 files
+with 2,500 lines or more take longer than that, or than that per 5,000 lines, `ListView.cs` 128 ms.
+In Kubernetes it is 1 to 17 of 262 files with 2,000 lines or more here, depending on how busy the
+machine is, and 86 on another machine. In the `src` of TypeScript it is 2 to 6 of 40. SymPy, Django,
+rust-analyzer and Lucene.NET have none.
+
+Most of what is left is going once through all declarations of names as common as `Name` or `x`, up to
+5 ms for one name. Avoiding that needs lists ranked ahead in the index, which costs memory and time
+to build.
 
 ## Other budgets
 

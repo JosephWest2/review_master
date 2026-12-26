@@ -63,6 +63,101 @@ fn preloaded_choices_keep_lookup_order_and_share_repeat_calls() {
     assert_eq!(page.answers().len(), 2);
 }
 
+// What tells two uses of a name apart keeps their lists apart in a response:
+// the namespace and the type arguments in C#, `::` and `->` in PHP.
+#[test]
+fn uses_with_other_candidates_do_not_share_a_list() {
+    let one =
+        "namespace A { class X { void Get() {} } }\nnamespace C { class Box {} class Box<T> {} }";
+    let two =
+        "namespace B { class Y { void Get() {} } }\nnamespace D { class Box {} class Box<T> {} }";
+    let uses = "namespace A { class U { void F(dynamic a) { a.Get(); Box b; Box<int> c; } } }
+namespace B { class V { void F(dynamic a) { a.Get(); a.Get(); } } }";
+    let constant = "<?php class X { const Same = 1; }";
+    for (end, one, two, uses, lists) in [
+        ("cs", one, two, uses, 4),
+        (
+            "php",
+            constant,
+            constant,
+            "<?php $a->Same; $b::Same; $c::Same;",
+            1,
+        ),
+    ] {
+        let mut index = Index::default();
+        let path = format!("use.{end}");
+        add(&mut index, &format!("one/a.{end}"), one, false);
+        add(&mut index, &format!("two/a.{end}"), two, false);
+        add(&mut index, &path, uses, false);
+        let mut page = Candidates::default();
+        for name in index.identifiers(&path, 0) {
+            let link = name.preload(&mut page);
+            let paged = match &link.answer {
+                Answer::Candidates { id } => &page.answers()[*id],
+                answer => answer,
+            };
+            let alone = index.lookup(&path, link.span.line, link.span.columns[0]);
+            assert_eq!(
+                format!("{paged:?}"),
+                format!("{alone:?}"),
+                "{:?}",
+                link.span
+            );
+        }
+        assert_eq!(page.answers().len(), lists, "{end}");
+    }
+}
+
+// The uses of a name share one ranking, but the members of a receiver's type
+// go first, also when they are beyond the end of the shared list.
+#[test]
+fn members_of_a_hinted_type_go_ahead_of_the_shared_list() {
+    let mut index = Index::default();
+    let path = "src/caller.go";
+    let caller = "package p\n\nfunc f(a Owner, b Other) {\n\ta.Get()\n\tb.Get()\n\ta.Get()\n}\n";
+    add(&mut index, path, caller, false);
+    for n in 0..64 {
+        let other = "package x\n\ntype Other struct{}\n\nfunc (Other) Get() {}\n";
+        add(&mut index, &format!("m/{n:02}/x.go"), other, false);
+    }
+    // Files with the same content share what was parsed. The shared list ends
+    // after the first of them.
+    let owner = "package z\n\ntype Owner struct{}\n\nfunc (Owner) Get() {}\n";
+    let symbols = Grammar::Go
+        .symbols(owner, Instant::now() + Duration::from_secs(1))
+        .unwrap();
+    let symbols = std::sync::Arc::new(symbols);
+    for at in ["z/1/z.go", "z/2/z.go"] {
+        index.insert(at.into(), symbols.clone(), false);
+    }
+    let mut page = Candidates::default();
+    let ids: Vec<_> = (index.identifiers(path, 0))
+        .map(|id| id.preload(&mut page))
+        .filter(|link| link.span.line > 3 && link.span.columns[0] == 4)
+        .map(|link| match link.answer {
+            Answer::Candidates { id } => id,
+            _ => panic!("{link:?}"),
+        })
+        .collect();
+    assert_eq!((ids[0], ids.len()), (ids[2], 3));
+    let others = |n| (0..n).map(|n| format!("m/{n:02}/x.go"));
+    let owners = ["z/1/z.go", "z/2/z.go"].map(String::from);
+    let expected: [Vec<_>; 2] = [
+        owners.into_iter().chain(others(62)).collect(),
+        others(64).collect(),
+    ];
+    for (id, expected) in ids.into_iter().zip(expected) {
+        let Answer::Matches {
+            targets, truncated, ..
+        } = &page.answers()[id]
+        else {
+            panic!()
+        };
+        assert!(truncated);
+        assert_eq!(targets.iter().map(|t| t.path).collect::<Vec<_>>(), expected);
+    }
+}
+
 // The tempting same-file function named get must not win for x.get().
 fn check(path: &str, source: &str, other: &str, dependency: &str) {
     // Every language sees a non-BMP scalar and tab before the uses.
@@ -114,7 +209,7 @@ fn check(path: &str, source: &str, other: &str, dependency: &str) {
     assert!(
         links
             .iter()
-            .any(|link| matches!(link.answer, Answer::NameOnly))
+            .any(|link| matches!(link.answer, Answer::Candidates { .. }))
     );
     assert!(links.iter().any(|link| matches!(
         link.answer,
@@ -828,7 +923,12 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
     assert!(resolved(&answer), "{answer:?}");
     index.incomplete = false;
     // Named by its package clause, beside an import that lacks a file.
-    add(&mut index, "go-lib/lib.go", "package golib\n", false);
+    add(
+        &mut index,
+        "go-lib/lib.go",
+        "package golib\nfunc Make(int) {}\n",
+        false,
+    );
     let source = "package app\n\nimport (\n\"go-lib\"\n\"gone\"\n)\n\nvar _ = golib.Make(gone.X)\n";
     add(&mut index, "app/two.go", source, false);
     index.add_unread(skipped("gone/more.go", b"package gone\n// golib\n"));
@@ -837,6 +937,10 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
         matches!(&answer, Answer::Jump { target, .. } if target.span.line == 4),
         "{answer:?}"
     );
+    // What it declares is sure unless the clause of a file of the other package can't be read.
+    assert!(!index.unsure_at("app/two.go", 8, 15));
+    index.add_unread(skipped("gone/cut.go", b"<<<<<<< HEAD\npackage gone\n"));
+    assert!(index.unsure_at("app/two.go", 8, 15));
     // Go builds a download, and a module here declares the path too.
     for (path, text) in [
         (
@@ -868,6 +972,27 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
     index.add_unread(unread);
     let answer = index.lookup("app/shut.go", 5, 9);
     assert!(resolved(&answer), "{answer:?}");
+    // It can declare any name there.
+    let source = "package shut\n\nfunc Make() {}\nvar _ = Make()\n";
+    add(&mut index, "shut/make.go", source, false);
+    assert!(index.unsure_at("shut/make.go", 4, 9));
+}
+
+// A file read with replaced bytes is in the index, all but the names on their lines.
+#[test]
+fn a_replaced_line_of_a_go_file_can_declare_a_name() {
+    let mut index = Index::default();
+    let source = "package a\n\nfunc Sum() {}\nfunc Cap() {}\nvar _, _ = Sum(), Cap()\n";
+    add(&mut index, "a/a.go", source, false);
+    let bytes = b"package a\n\n// Sum\xe9 \nfunc use() { Cap() }\n";
+    let text = String::from_utf8_lossy(bytes);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let symbols = Grammar::Go.symbols(&text, deadline).unwrap();
+    index.add_unread(UnreadFile::replaced("a/b.go", &symbols, bytes, || false));
+    let answer = lookup(&index, "a/a.go", source, "Sum");
+    assert!(matches!(answer, Answer::Matches { .. }), "{answer:?}");
+    let answer = lookup(&index, "a/a.go", source, "Cap");
+    assert!(matches!(answer, Answer::Jump { .. }), "{answer:?}");
 }
 
 #[test]
@@ -895,6 +1020,21 @@ fn references_of_a_go_package_name_stay_with_its_import() {
     assert_eq!(uses("shop/b.go", 5, 9), [("shop/b.go", 5, 9)]);
     // A name from the package is still looked for everywhere.
     assert!(uses("shop/a.go", 5, 19).len() > 2);
+}
+
+#[test]
+fn references_of_a_go_variable_include_what_only_assigns_to_it() {
+    let src = "package a\nfunc f() error {\n\ta, err := g()\n\tc, err := g()\n\t_, _ = a, c\n\treturn err\n}\n";
+    let mut index = Index::default();
+    add(&mut index, "a.go", src, false);
+    // From the declaration, the second `:=` and the use after it alike.
+    for (line, column) in [(3, 5), (4, 5), (6, 9)] {
+        let Answer::Matches { targets, .. } = index.references("a.go", line, column, 0) else {
+            panic!()
+        };
+        let lines: Vec<_> = targets.iter().map(|t| t.span.line).collect();
+        assert_eq!(lines, [4, 6], "{line}");
+    }
 }
 
 #[test]
@@ -4665,7 +4805,7 @@ fn rust_string_methods_keep_snapshot_candidates_on_each_side() {
             Answer::Matches {badge: Badge::BestMatches, targets, ..} if targets[0].path == "other.rs"));
         assert!(
             base.links("a.rs")
-                .any(|l| matches!(l.answer, Answer::NameOnly))
+                .any(|l| matches!(l.answer, Answer::Candidates { .. }))
         );
         assert_eq!(reference(lookup(&base, "a.rs", code, "count")), None);
         assert_eq!(

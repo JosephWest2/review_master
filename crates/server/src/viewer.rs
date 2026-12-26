@@ -311,6 +311,7 @@ impl Api {
     }
 
     pub(super) async fn viewer_request(&self, name: &str, mut input: Value) -> Result<Response> {
+        let shot = actions::shot(&input);
         let fields = input
             .as_object_mut()
             .ok_or_else(|| invalid("Expected a JSON object"))?;
@@ -390,6 +391,7 @@ impl Api {
             let job = viewer
                 .background
                 .schedule(scope, &reader, &revision, ask, directory, owner)?;
+            job.called_by(shot);
             if lookup {
                 let _permit = permit;
                 job.request(from_page(input)?).map(reply)
@@ -463,7 +465,7 @@ fn with_view<T>(
     trim();
     result
 }
-fn trim() {
+pub(crate) fn trim() {
     // Large manifests and parser trees leave tens of MiB in glibc's worker
     // arenas even after drop. Return free pages after a cold load, never
     // on a row cache hit. Other allocators manage this themselves.

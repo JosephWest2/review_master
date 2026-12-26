@@ -428,3 +428,34 @@ fn help_shows_how_to_write_an_item() {
         }
     }
 }
+
+/// The last of two equal fields would silently win.
+#[test]
+fn a_repeated_field_is_refused_and_named_wherever_json_is_given() {
+    let h = Home::repo();
+    let id = h.rvw(&["submit", "--head", "HEAD"])["review_id"].clone();
+    let id = id.as_str().unwrap();
+    let before = h.rvw(&["status", id]);
+    let items = r#"[{"path":"f","path":"g"}]"#;
+    let options = r#"[{"id":"ok","label":"Yes","label":"No"}]"#;
+    let [list, whole] = ["items.json", "whole.json"].map(|name| h.root.path().join(name));
+    fs::write(&list, items).unwrap();
+    fs::write(&whole, format!(r#"{{"head":"HEAD","items":{items}}}"#)).unwrap();
+    let [list, whole] = [&list, &whole].map(|path| path.to_str().unwrap());
+    let amend = ["amend", id, "--revision", "1", "--items"];
+    let submit = ["submit", "--head", "HEAD"];
+    for (args, field) in [
+        ([&amend[..], &[items]].concat(), "path"),
+        ([&amend[..], &[list]].concat(), "path"),
+        ([&submit[..], &["--items", items]].concat(), "path"),
+        ([&submit[..], &["--options", options]].concat(), "label"),
+        (vec!["submit", "--input", whole], "path"),
+    ] {
+        let out = h.agent().args(&args).output().unwrap();
+        let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        let refusal = format!("Duplicate field \"{field}\"");
+        assert!(!out.status.success(), "{args:?}");
+        assert!(text.replace('\\', "").contains(&refusal), "{args:?} {text}");
+    }
+    assert_eq!(h.rvw(&["status", id]), before);
+}

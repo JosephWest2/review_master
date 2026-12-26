@@ -17,7 +17,10 @@ pub use jvm::jvm_packages;
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 pub use unread::UnreadFile;
 
@@ -339,7 +342,21 @@ enum CommonJs {
     Forward(Box<str>),
 }
 
+/// The estimated bytes of one parsed file in a total, until the last index
+/// that holds the file is gone.
+struct Counted {
+    bytes: usize,
+    total: Arc<AtomicUsize>,
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.total.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
 pub struct Symbols {
+    counted: OnceLock<Counted>,
     grammar: Grammar,
     parse_error: bool,
     // With replacement characters, the text may read differently from the
@@ -483,6 +500,15 @@ impl Symbols {
     }
     pub fn grammar(&self) -> Grammar {
         self.grammar
+    }
+    /// Adds this file to a total, once however often it is asked.
+    pub fn count_in(&self, total: &Arc<AtomicUsize>) {
+        self.counted.get_or_init(|| {
+            let bytes = self.estimated_bytes();
+            total.fetch_add(bytes, Ordering::Relaxed);
+            let total = total.clone();
+            Counted { bytes, total }
+        });
     }
     pub fn estimated_bytes(&self) -> usize {
         self.names.capacity() * (size_of::<Occurrence>() + 48)
@@ -677,7 +703,8 @@ struct RankKey<'a> {
     role: Role,
     receiver: Option<&'a str>,
     qualified: bool,
-    hint: Option<&'a str>,
+    /// The type arguments of a C# use, and the namespace it is in.
+    csharp: Option<(u32, &'a str)>,
     scope: Option<u32>,
 }
 
@@ -690,6 +717,7 @@ type JavaMembers<'a> =
 #[derive(Default)]
 struct Kept<'a> {
     go_bound: resolve::GoBound<'a>,
+    python_named: resolve::PythonNamed<'a>,
     java_members: JavaMembers<'a>,
     rust_exports: resolve::RustExports<'a>,
 }
@@ -698,7 +726,8 @@ struct Kept<'a> {
 #[derive(Default)]
 pub struct Candidates<'a> {
     kept: Kept<'a>,
-    ids: HashMap<RankKey<'a>, usize>,
+    ranked: HashMap<RankKey<'a>, resolve::Ranked<'a>>,
+    go_fields: HashMap<(&'a str, &'a str), usize>,
     answers: Vec<Answer<'a>>,
     ordered: HashMap<(usize, Vec<bool>), usize>,
 }
@@ -743,13 +772,11 @@ enum Expansion<'a, 'b> {
     Names,
     Full,
     Page(&'b mut Candidates<'a>),
-    Batch(&'b mut Kept<'a>),
 }
 
 impl<'a> Expansion<'a, '_> {
     fn kept(&mut self) -> Option<&mut Kept<'a>> {
         match self {
-            Expansion::Batch(kept) => Some(kept),
             Expansion::Page(page) => Some(&mut page.kept),
             _ => None,
         }
@@ -1111,6 +1138,24 @@ impl Index {
         }
     }
 
+    /// The package that the Go file at `path` declares.
+    fn add_go_package(&mut self, path: &str, name: &str) {
+        if path.ends_with("_test.go") || matches!(name, "" | "?") {
+            return;
+        }
+        let dir = resolve::directory(path);
+        let names = self.go_packages.entry(dir.into()).or_default();
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+            let last = (!dir.is_empty()).then(|| dir.rsplit('/').next().unwrap_or(dir));
+            if last != Some(name) {
+                let keys = self.go_renamed.entry(name.to_owned()).or_default();
+                keys.push(dir.to_owned());
+                self.go_moved.extend(last.map(str::to_owned));
+            }
+        }
+    }
+
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
         *self
@@ -1125,20 +1170,7 @@ impl Index {
         if symbols.grammar == Grammar::Go {
             let files = self.go_directories.entry(resolve::directory(&path).into());
             files.or_default().push(self.files.len());
-            let name = &symbols.package;
-            if !path.ends_with("_test.go") && !matches!(name.as_str(), "" | "?") {
-                let dir = resolve::directory(&path);
-                let names = self.go_packages.entry(dir.into()).or_default();
-                if !names.contains(name) {
-                    names.push(name.clone());
-                    let last = (!dir.is_empty()).then(|| dir.rsplit('/').next().unwrap_or(dir));
-                    if last != Some(name) {
-                        let keys = self.go_renamed.entry(name.clone()).or_default();
-                        keys.push(dir.to_owned());
-                        self.go_moved.extend(last.map(str::to_owned));
-                    }
-                }
-            }
+            self.add_go_package(&path, &symbols.package);
         }
         if symbols.grammar == Grammar::Php {
             self.php_namespaces.insert(symbols.package.clone());
@@ -1344,20 +1376,11 @@ impl Index {
                 })
         })
     }
+    /// The links of a whole file, for tests. A list stands for its place among
+    /// the answers of a `Candidates`, as in a response.
     pub fn links(&self, path: &str) -> impl Iterator<Item = Link<'_>> {
-        self.links_from(path, 0)
-    }
-    pub fn links_from(&self, path: &str, offset: usize) -> impl Iterator<Item = Link<'_>> {
-        let mut kept = Kept::default();
-        self.identifiers(path, offset).map(move |id| {
-            if matches!(
-                id.file.symbols.grammar,
-                Grammar::Go | Grammar::Java | Grammar::Rust
-            ) {
-                id.link(Expansion::Batch(&mut kept))
-            } else {
-                id.basic()
-            }
-        })
+        let mut lists = Candidates::default();
+        self.identifiers(path, 0)
+            .map(move |id| id.preload(&mut lists))
     }
 }
