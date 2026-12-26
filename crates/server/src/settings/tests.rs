@@ -2212,6 +2212,16 @@ async fn a_refused_settings_file_names_itself_and_each_problem() {
                 "no.md: it does not exist",
             ],
         ),
+        (
+            "options.default.blocking = 'hidden'\n[repo.\"/one\"]\noptions.default.non_blocking = 'hidden'\n[repo.\"/two\"]\noptions.default = { blocking = 'hidden', non_blocking = 'hidden' }",
+            vec![
+                ": options.default.blocking needs",
+                "[repo.\"/one\"] options.default.non_blocking needs",
+                "[repo.\"/two\"] options.default.blocking needs",
+                "[repo.\"/two\"] options.default.non_blocking needs",
+            ],
+        ),
+        ("aa = 1979-05-27", vec!["aa is not a setting"]),
         ("repo = 'hidden'", vec!["repo needs a table"]),
     ] {
         std::fs::write(&file, text).unwrap();

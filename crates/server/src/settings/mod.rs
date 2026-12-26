@@ -443,7 +443,16 @@ impl Manager {
                 .await?;
             let before = std::mem::replace(&mut *self.diagnostics.lock().unwrap(), diagnostics);
             if let Some(error) = error.filter(|e| before.0.as_ref() != Some(e)) {
-                eprintln!("{error}");
+                // A credential pasted as a name is part of the text. The log says only where.
+                let start = format!(
+                    "Cannot use {}",
+                    self.dir.join(layers::CONFIG_FILE).display()
+                );
+                if error.starts_with(&start) {
+                    eprintln!("{start}. Settings and rvw config search say what is wrong.");
+                } else {
+                    eprintln!("{error}");
+                }
             }
         }
         let (source, (mut file, retired)) = read?;

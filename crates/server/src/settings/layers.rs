@@ -84,6 +84,15 @@ fn shown(name: &str) -> String {
         .to_string()
 }
 
+// The section of the file that holds the settings of a repository.
+fn place(scope: &str) -> String {
+    if scope.is_empty() {
+        String::new()
+    } else {
+        format!("[repo.\"{}\"] ", shown(scope))
+    }
+}
+
 // Both problems, one on each line.
 fn both(first: Result<()>, second: Result<()>) -> Result<()> {
     match (first, second) {
@@ -141,11 +150,7 @@ fn flatten(
     rejected: &mut Rejected,
     retired: &mut BTreeSet<String>,
 ) -> Result<()> {
-    let place = if scope.is_empty() {
-        String::new()
-    } else {
-        format!("[repo.\"{}\"] ", shown(scope))
-    };
+    let place = place(scope);
     let mut visit = |name: String, v: Value| {
         let key = if prefix.is_empty() {
             name
@@ -188,6 +193,8 @@ fn flatten(
             };
             values.insert(key, v);
         } else if v.is_object()
+            // How the parser gives a date.
+            && v.get("$__toml_private_datetime").is_none()
             && (!v.as_object().unwrap().is_empty()
                 || REGISTRY
                     .keys()
@@ -310,9 +317,16 @@ impl User {
         let mut result = Ok(());
         for scope in self.0.keys() {
             let view = View::new(self, scope);
-            if let Err(error) = view.options_noting(rejected) {
-                result = Err(error);
-            }
+            let place = place(scope);
+            let next = view.options_noting(rejected).map(drop).map_err(|e| {
+                let problems: Vec<_> = e
+                    .to_string()
+                    .lines()
+                    .map(|l| format!("{place}{l}"))
+                    .collect();
+                invalid(problems.join("\n"))
+            });
+            result = both(result, next);
         }
         result
     }
@@ -880,8 +894,11 @@ impl<'a> View<'a> {
             }
         };
         let blocking = default("options.default.blocking");
-        let non_blocking = default("options.default.non_blocking")?;
-        let blocking = blocking?;
+        let non_blocking = default("options.default.non_blocking");
+        let (blocking, non_blocking) = match (blocking, non_blocking) {
+            (Ok(blocking), Ok(non_blocking)) => (blocking, non_blocking),
+            (a, b) => return Err(both(a.map(drop), b.map(drop)).unwrap_err()),
+        };
         let sets = own
             .into_iter()
             .chain(project)
