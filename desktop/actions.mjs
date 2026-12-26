@@ -480,13 +480,12 @@ async function report(page, action, ready = () => true) {
   await sent;
 }
 
-function reported(page, text) {
-  return page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/owner/viewer_state") &&
-      r.ok() &&
-      r.request().postDataJSON().context.target?.text === text,
-  );
+function reported(page, text, side) {
+  return page.waitForResponse((r) => {
+    if (!r.url().endsWith("/owner/viewer_state") || !r.ok()) return false;
+    const { target } = r.request().postDataJSON().context;
+    return target?.text === text && (!side || target.side === side);
+  });
 }
 
 async function settledTarget(page, code) {
@@ -813,14 +812,14 @@ export async function viewerActions(
       const requested = page.waitForRequest(
         (r) => r.url().endsWith("/owner/file_rows") && r.postDataJSON().offset > 4000,
       );
+      const empty = reported(page, undefined);
       await strip.click();
       await requested;
       await page.locator(".annotationBox").getByText(far.body).waitFor();
       assert.ok(held);
       await press("Escape");
       await page.locator(".annotationBox").waitFor({ state: "detached" });
-      // Let the last input report settle while the viewport is still empty.
-      await page.waitForTimeout(200);
+      await empty;
       assert.equal(agent("context", target).target, null);
       loaded = reported(page, far.quote);
     } finally {
@@ -946,7 +945,8 @@ async function viewerVisits(page, agent, url, review_id, path) {
     const response = await route.fetch();
     const { show, ...json } = await response.json();
     if (lost) return route.fulfill({ response, json });
-    if (show) {
+    // A poll that began while shows were lost can still bring one afterwards.
+    if (show && held) {
       const gate = Promise.withResolvers();
       held.resolve({ seq: show.seq, release: gate.resolve });
       await gate.promise;
@@ -1078,7 +1078,8 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   // A strip jump has its own side even without a checked range in the file.
   const shared = { path, side: "base", lines: [2, 2], quote: "shared line", body: "Shared base" };
   agent("annotate", { review_id, view, set: "Shared", notes: [shared] });
-  const marked = reported(page, shared.quote);
+  // The same words on the other side were reported before.
+  const marked = reported(page, shared.quote, shared.side);
   await page.locator(".threadMarks .annotation").click();
   await marked;
   await page.locator(".annotationBox").getByText(shared.body).waitFor();
@@ -1162,8 +1163,6 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await range("submitted version").waitFor();
   await narration.getByText("Updated label").waitFor();
   await restored;
-  run(["show", "--review", review_id, "--at", "working-tree"]);
-  await commentOnEarlier("live version");
   // A comparison or revision chosen while `d` loads wins, and a key pressed after it.
   const { during, asks, quiet, end } = await heldLoads(page);
   const stays = async (name, revision) => {
@@ -1201,6 +1200,16 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await stays("Revision 1", 2);
   await layout(page, "New only").waitFor();
   await end();
+  await button("Split").click();
+  // A show loses to a step of the reader that the daemon hears of later.
+  await report(
+    page,
+    () => source("next line").click(),
+    (c) => c.target?.text === "next line",
+  );
+  // After the held loads, because the page reads the review again for a comment.
+  run(["show", "--review", review_id, "--at", "working-tree"]);
+  await commentOnEarlier("live version");
   const threads = agent("wait", { reviews: [review_id] })
     .events.filter((e) => e.type === "thread.created")
     .map((e) => e.thread);
@@ -1426,18 +1435,24 @@ async function openingKey(browser, root, env, agent) {
     const page = await browser.newPage();
     page.setDefaultTimeout(5000);
     const code = Promise.withResolvers();
+    const sent = Promise.withResolvers();
     let delivered = false;
     try {
       await page.route("**/owner/events", async (route) => {
         if (delivered) return route.continue();
         const response = await route.fetch();
         delivered = !!(await response.json()).show;
-        if (delivered) await code.promise;
+        if (delivered) {
+          sent.resolve();
+          await code.promise;
+        }
         await route.fulfill({ response });
       });
       const file = readFileSync(join(env.HOME, "launch"), "utf8");
       await page.goto(pathToFileURL(file).href, { waitUntil: "commit" });
       await page.locator(".code .row").first().waitFor();
+      // A key that comes before the show has left the daemon ends it.
+      await sent.promise;
       const loads = await heldLoads(page);
       const list = async () => {
         code.resolve();
@@ -3235,7 +3250,11 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await twice;
   await comparison(page).getByText("HEAD").waitFor();
   // A list can name the comparison that `d` is about to take away.
-  await saved(() => Number(agent("context", { repo }).compare === "HEAD"), 1);
+  // The daemon has to hear of the last step first, or the show loses to it.
+  const told = page.waitForRequest("**/owner/viewer_state");
+  await page.keyboard.press("ArrowDown");
+  await (await told).response();
+  assert.equal(agent("context", { repo }).compare, "HEAD");
   const places = [1, 2].map((n) => ({ path, lines: [n, n], quote: `stable ${n}` }));
   await loads.during(
     "d",

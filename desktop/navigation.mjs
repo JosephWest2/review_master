@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { examples, formattedExamples } from "./documentation.mjs";
+import { examples, formattedExamples, openAfterPoll } from "./documentation.mjs";
 import { change, motion } from "./installation.mjs";
 import { comparison, routesApply } from "./responses.mjs";
 
@@ -393,7 +393,10 @@ const delayRequest = (r) =>
   r.url().endsWith("/owner/get_setting") && r.postDataJSON().setting === delayKey;
 
 async function changeDelay(page, value) {
-  const loaded = page.waitForResponse((r) => delayRequest(r.request()));
+  // The answer to an earlier request can still be on its way.
+  const loaded = page.waitForResponse(
+    async (r) => delayRequest(r.request()) && (await r.json()).settings[0].value === value,
+  );
   await page.evaluate(
     async ({ key, value }) => {
       const { owner } = await import("/session.js");
@@ -402,7 +405,7 @@ async function changeDelay(page, value) {
     },
     { key: delayKey, value },
   );
-  assert.equal((await (await loaded).json()).settings[0].value, value);
+  await loaded;
 }
 
 // Hold the actual startup response while the code and its links load.
@@ -1092,19 +1095,21 @@ export async function followNames(page) {
       .locator(".followMessage")
       .filter({ hasText: "Defined outside this repository" })
       .waitFor();
-    // The hints on a card follow the keys.
-    await change(page, "shortcuts.definition", ["Alt-g"]);
-    await change(page, "shortcuts.uses", ["Alt-w"]);
-    for (const [line, name, text] of [
-      ["obj.only", "only", "Alt-g to choose"],
-      ["a.b(c)", "b", "No definition found · Alt-w Where used"],
+    // The hints on a card follow the keys, also when they change under an open card.
+    for (const [line, name, action, key, text] of [
+      ["obj.only", "only", "definition", "g", (key) => `${key} to choose`],
+      ["a.b(c)", "b", "uses", "w", (key) => `No definition found · ${key} Where used`],
     ]) {
       await moveToName(page, line, name, "head");
-      await card.getByText(text).waitFor();
+      await card.getByText(text(key), { exact: true }).waitFor();
+      await change(page, `shortcuts.${action}`, [`Alt-${key}`]);
+      await card.getByText(text(`Alt-${key}`), { exact: true }).waitFor();
     }
     await change(page, "shortcuts.definition", ["g"]);
     await change(page, "shortcuts.uses", ["w"]);
-    // The notices of these changes would cover the lists.
+    // The notices of these changes would cover the lists. One that comes after the page
+    // loaded again would, too.
+    await page.locator(".messages > div").filter({ hasText: "Where used · wUndo" }).waitFor();
     await page.reload();
     const closeList = page.getByRole("button", { name: "Close locations" });
     const checkOverlay = async (before) => {
@@ -1598,6 +1603,7 @@ async function refreshedDocumentation(tab, review) {
     if (action !== "links" || side !== "head" || path !== "main.ts") return route.continue();
     polls[index++].resolve(route);
   });
+  await openAfterPoll(page);
   try {
     await page.goto(review.items[0].url);
     const card = page.locator(".signature");

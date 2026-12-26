@@ -242,6 +242,7 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
   let timer: number | undefined;
   let delay: number | undefined;
   let pending: { since: number; display: () => void } | undefined;
+  let redraw = () => {};
 
   // Only the card waits for settings. Count time already spent on this name.
   function setDelay(ms: number | undefined) {
@@ -336,7 +337,7 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       CSS.highlights.set("follow", new Highlight(range));
     last = { node, side, link, rest };
     if (!rest) return;
-    const display = () => {
+    const display = (still = replace) => {
       pending = undefined;
       // Mouse movement can reach a visible window before it has keyboard
       // focus. A blocked preview must not leave a mark or a cached hit.
@@ -363,17 +364,25 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
         hint.dataset.declaration = "";
       hint.role = "tooltip";
       // A better answer for the same name takes the place of the first one.
-      if (replace) hint.style.animation = "none";
+      if (still) hint.style.animation = "none";
       document.body.append(hint);
       visible = { hint, range, dirty: false };
       place(hint, visible.range);
     };
+    redraw = () => display(true);
     if (delay === 0 || replace) return display();
     pending = { since, display };
     setDelay(delay);
   }
+  // The card names keys, which can change while it is open.
+  function renew() {
+    if (!visible) return;
+    visible.hint.remove();
+    redraw();
+  }
   return {
     show,
+    renew,
     take,
     clear,
     hide,
