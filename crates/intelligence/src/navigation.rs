@@ -677,6 +677,8 @@ struct RankKey<'a> {
     role: Role,
     receiver: Option<&'a str>,
     qualified: bool,
+    /// The type arguments of a C# use, and the namespace it is in.
+    csharp: Option<(u32, &'a str)>,
     scope: Option<u32>,
 }
 

@@ -1533,12 +1533,9 @@ impl Index {
             Expansion::Names => return Answer::NameOnly,
             Expansion::Full => None,
             Expansion::Page(lists) => {
-                // C# arity/namespace and visible JS writes are position-specific.
-                let scope = (unplaced_import
-                    || g == Grammar::CSharp
-                    || shadow.is_some()
-                    || replacements.peek().is_some())
-                .then_some(n.byte);
+                // Visible JS writes are position-specific.
+                let scope = (unplaced_import || shadow.is_some() || replacements.peek().is_some())
+                    .then_some(n.byte);
                 let key = RankKey {
                     path: &f.path,
                     name,
@@ -1547,10 +1544,14 @@ impl Index {
                     // where `scope` tells the uses apart.
                     receiver: n.receiver.as_deref().map(|r| match r {
                         "" | "this" => r,
-                        _ if g == Grammar::Php => r,
+                        _ if g == Grammar::Php && r.ends_with([':', '\\']) => ":",
                         _ => ".",
                     }),
                     qualified: n.qualified,
+                    csharp: (g == Grammar::CSharp).then(|| {
+                        let own = &f.symbols.csharp;
+                        (own.arity(n.byte), &*own.scope(n.byte).namespace)
+                    }),
                     scope,
                 };
                 Some((&mut lists.answers, lists.ranked.entry(key)))

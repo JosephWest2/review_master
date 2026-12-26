@@ -63,6 +63,51 @@ fn preloaded_choices_keep_lookup_order_and_share_repeat_calls() {
     assert_eq!(page.answers().len(), 2);
 }
 
+// What tells two uses of a name apart keeps their lists apart in a response:
+// the namespace and the type arguments in C#, `::` and `->` in PHP.
+#[test]
+fn uses_with_other_candidates_do_not_share_a_list() {
+    let one =
+        "namespace A { class X { void Get() {} } }\nnamespace C { class Box {} class Box<T> {} }";
+    let two =
+        "namespace B { class Y { void Get() {} } }\nnamespace D { class Box {} class Box<T> {} }";
+    let uses = "namespace A { class U { void F(dynamic a) { a.Get(); Box b; Box<int> c; } } }
+namespace B { class V { void F(dynamic a) { a.Get(); a.Get(); } } }";
+    let constant = "<?php class X { const Same = 1; }";
+    for (end, one, two, uses, lists) in [
+        ("cs", one, two, uses, 4),
+        (
+            "php",
+            constant,
+            constant,
+            "<?php $a->Same; $b::Same; $c::Same;",
+            1,
+        ),
+    ] {
+        let mut index = Index::default();
+        let path = format!("use.{end}");
+        add(&mut index, &format!("one/a.{end}"), one, false);
+        add(&mut index, &format!("two/a.{end}"), two, false);
+        add(&mut index, &path, uses, false);
+        let mut page = Candidates::default();
+        for name in index.identifiers(&path, 0) {
+            let link = name.preload(&mut page);
+            let paged = match &link.answer {
+                Answer::Candidates { id } => &page.answers()[*id],
+                answer => answer,
+            };
+            let alone = index.lookup(&path, link.span.line, link.span.columns[0]);
+            assert_eq!(
+                format!("{paged:?}"),
+                format!("{alone:?}"),
+                "{:?}",
+                link.span
+            );
+        }
+        assert_eq!(page.answers().len(), lists, "{end}");
+    }
+}
+
 // The uses of a name share one ranking, but the members of a receiver's type
 // go first, also when they are beyond the end of the shared list.
 #[test]

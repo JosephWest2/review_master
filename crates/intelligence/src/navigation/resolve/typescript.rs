@@ -312,6 +312,14 @@ mod tests {
             ),
             (
                 [
+                    "",
+                    "class U# { void F#(T# a#) { a#.Same(); } }\n",
+                    "class T { void Same() {} }\n",
+                ],
+                "cs",
+            ),
+            (
+                [
                     "package p\nimport \"example.com/x\"\n",
                     "var v# = x.T{Same: 1}\n",
                     "package x\ntype U struct{ Same int }\n",
