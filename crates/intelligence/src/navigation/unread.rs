@@ -8,8 +8,8 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 
-/// Past this many distinct names on one side, a family's unread files are
-/// treated as able to declare anything.
+/// Past this many distinct names on one side, or in its stylesheets, a
+/// family's unread files are treated as able to declare anything.
 const MAX_NAMES: usize = 1 << 18;
 
 #[derive(Default)]
@@ -218,7 +218,14 @@ impl Index {
             .cs_cache
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
-        let total = self.unread.values().map(|u| u.names.len()).sum::<usize>();
+        // Stylesheets count apart, so that they never use up what another
+        // language needs.
+        let style = |g: Grammar| g == Grammar::Css;
+        let counted = self
+            .unread
+            .iter()
+            .filter(|(g, _)| style(**g) == style(family));
+        let total = counted.map(|(_, u)| u.names.len()).sum::<usize>();
         let unread = self.unread.entry(family).or_default();
         unread.non_ascii |= file.non_ascii;
         let Some(names) = file.names.filter(|_| total < MAX_NAMES) else {
