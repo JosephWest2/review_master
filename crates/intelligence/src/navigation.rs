@@ -1138,6 +1138,24 @@ impl Index {
         }
     }
 
+    /// The package that the Go file at `path` declares.
+    fn add_go_package(&mut self, path: &str, name: &str) {
+        if path.ends_with("_test.go") || matches!(name, "" | "?") {
+            return;
+        }
+        let dir = resolve::directory(path);
+        let names = self.go_packages.entry(dir.into()).or_default();
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+            let last = (!dir.is_empty()).then(|| dir.rsplit('/').next().unwrap_or(dir));
+            if last != Some(name) {
+                let keys = self.go_renamed.entry(name.to_owned()).or_default();
+                keys.push(dir.to_owned());
+                self.go_moved.extend(last.map(str::to_owned));
+            }
+        }
+    }
+
     /// Supply one entry per regular, parsed file in a single immutable tree.
     pub fn insert(&mut self, path: String, symbols: Arc<Symbols>, changed: bool) {
         *self
@@ -1152,20 +1170,7 @@ impl Index {
         if symbols.grammar == Grammar::Go {
             let files = self.go_directories.entry(resolve::directory(&path).into());
             files.or_default().push(self.files.len());
-            let name = &symbols.package;
-            if !path.ends_with("_test.go") && !matches!(name.as_str(), "" | "?") {
-                let dir = resolve::directory(&path);
-                let names = self.go_packages.entry(dir.into()).or_default();
-                if !names.contains(name) {
-                    names.push(name.clone());
-                    let last = (!dir.is_empty()).then(|| dir.rsplit('/').next().unwrap_or(dir));
-                    if last != Some(name) {
-                        let keys = self.go_renamed.entry(name.clone()).or_default();
-                        keys.push(dir.to_owned());
-                        self.go_moved.extend(last.map(str::to_owned));
-                    }
-                }
-            }
+            self.add_go_package(&path, &symbols.package);
         }
         if symbols.grammar == Grammar::Php {
             self.php_namespaces.insert(symbols.package.clone());

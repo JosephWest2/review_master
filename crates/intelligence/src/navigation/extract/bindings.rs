@@ -122,6 +122,34 @@ impl<'t, 's> Site<'_, 't, 's> {
             .collect()
     }
 
+    /// Whether a `:=` in `scope` assigns to `n`, because the same scope has it
+    /// already. The parameters of a function are in the scope of its body, and
+    /// what the head of a case declares is in the scope of its statements.
+    /// `outer` is what the `:=` is in.
+    fn go_assigns(
+        n: &Occurrence,
+        scope: &std::ops::Range<u32>,
+        outer: &[Edge<'_>],
+        out: &Symbols,
+    ) -> bool {
+        let Some(function) = outer.iter().rfind(|e| function(e.node.kind())) else {
+            return false;
+        };
+        let case = match outer {
+            [.., case, _statements] if go_case(case.node.kind()) => Some(range(case.node).end),
+            _ => None,
+        };
+        // Generated code can declare a name in tens of thousands of blocks.
+        let defs = (out.definitions.get(&n.name).into_iter().flatten().rev()).take(1000);
+        let start = function.node.start_byte() as u32;
+        defs.take_while(|d| out.names[d.pos as usize].byte >= start)
+            .any(|d| match d.kind {
+                Kind::Parameter => d.hidden.end == scope.start,
+                Kind::Variable => d.scope == *scope || case == Some(d.scope.end),
+                _ => false,
+            })
+    }
+
     fn java_pattern_scope(
         &self,
         i: usize,
@@ -915,6 +943,12 @@ impl<'t, 's> Site<'_, 't, 's> {
         // is an uncertain local.
         let recovered = g == Grammar::Go && k == "short_var_declaration" && !local;
         local |= recovered;
+        if g == Grammar::Go
+            && k == "short_var_declaration"
+            && Self::go_assigns(n, &scope, outer, out)
+        {
+            return None;
+        }
         if k == "delete_statement" {
             out.record_deletion(n, class?, scope, p.end_byte() as u32);
             return None;

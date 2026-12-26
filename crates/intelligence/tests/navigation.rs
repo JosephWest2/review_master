@@ -923,7 +923,12 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
     assert!(resolved(&answer), "{answer:?}");
     index.incomplete = false;
     // Named by its package clause, beside an import that lacks a file.
-    add(&mut index, "go-lib/lib.go", "package golib\n", false);
+    add(
+        &mut index,
+        "go-lib/lib.go",
+        "package golib\nfunc Make(int) {}\n",
+        false,
+    );
     let source = "package app\n\nimport (\n\"go-lib\"\n\"gone\"\n)\n\nvar _ = golib.Make(gone.X)\n";
     add(&mut index, "app/two.go", source, false);
     index.add_unread(skipped("gone/more.go", b"package gone\n// golib\n"));
@@ -932,6 +937,10 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
         matches!(&answer, Answer::Jump { target, .. } if target.span.line == 4),
         "{answer:?}"
     );
+    // What it declares is sure unless the clause of a file of the other package can't be read.
+    assert!(!index.unsure_at("app/two.go", 8, 15));
+    index.add_unread(skipped("gone/cut.go", b"<<<<<<< HEAD\npackage gone\n"));
+    assert!(index.unsure_at("app/two.go", 8, 15));
     // Go builds a download, and a module here declares the path too.
     for (path, text) in [
         (
@@ -963,6 +972,27 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
     index.add_unread(unread);
     let answer = index.lookup("app/shut.go", 5, 9);
     assert!(resolved(&answer), "{answer:?}");
+    // It can declare any name there.
+    let source = "package shut\n\nfunc Make() {}\nvar _ = Make()\n";
+    add(&mut index, "shut/make.go", source, false);
+    assert!(index.unsure_at("shut/make.go", 4, 9));
+}
+
+// A file read with replaced bytes is in the index, all but the names on their lines.
+#[test]
+fn a_replaced_line_of_a_go_file_can_declare_a_name() {
+    let mut index = Index::default();
+    let source = "package a\n\nfunc Sum() {}\nfunc Cap() {}\nvar _, _ = Sum(), Cap()\n";
+    add(&mut index, "a/a.go", source, false);
+    let bytes = b"package a\n\n// Sum\xe9 \nfunc use() { Cap() }\n";
+    let text = String::from_utf8_lossy(bytes);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let symbols = Grammar::Go.symbols(&text, deadline).unwrap();
+    index.add_unread(UnreadFile::replaced("a/b.go", &symbols, bytes, || false));
+    let answer = lookup(&index, "a/a.go", source, "Sum");
+    assert!(matches!(answer, Answer::Matches { .. }), "{answer:?}");
+    let answer = lookup(&index, "a/a.go", source, "Cap");
+    assert!(matches!(answer, Answer::Jump { .. }), "{answer:?}");
 }
 
 #[test]
@@ -990,6 +1020,21 @@ fn references_of_a_go_package_name_stay_with_its_import() {
     assert_eq!(uses("shop/b.go", 5, 9), [("shop/b.go", 5, 9)]);
     // A name from the package is still looked for everywhere.
     assert!(uses("shop/a.go", 5, 19).len() > 2);
+}
+
+#[test]
+fn references_of_a_go_variable_include_what_only_assigns_to_it() {
+    let src = "package a\nfunc f() error {\n\ta, err := g()\n\tc, err := g()\n\t_, _ = a, c\n\treturn err\n}\n";
+    let mut index = Index::default();
+    add(&mut index, "a.go", src, false);
+    // From the declaration, the second `:=` and the use after it alike.
+    for (line, column) in [(3, 5), (4, 5), (6, 9)] {
+        let Answer::Matches { targets, .. } = index.references("a.go", line, column, 0) else {
+            panic!()
+        };
+        let lines: Vec<_> = targets.iter().map(|t| t.span.line).collect();
+        assert_eq!(lines, [4, 6], "{line}");
+    }
 }
 
 #[test]

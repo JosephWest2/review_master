@@ -2,8 +2,8 @@
 
 Functions, types, type aliases, constants, variables and parameters are recognised. A
 package-level name jumps from any file of the same package in the same directory, also above its
-declaration. Locals and parameters jump. A variable redeclared by a second `:=` gives a list of
-both lines.
+declaration. Locals and parameters jump, also from a second `:=` in the same scope, which only
+assigns.
 
 A method call or field access is a list. When the variable has a declared type (`var s Server`,
 `s *Server`), that type's methods come first. When it is set with `:=`, they do not. An import is
@@ -27,7 +27,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | Package-level function, type, constant or variable | `func Work() {}` in `b.go`, `Work()` in `a.go` | Yes. A use in any file of the package jumps to it. Build-tagged duplicates give a list. | Works | `go.imp.same-package` |
 | A package `var` used above its declaration | `func f() int { return limit }` `var limit = 3` | Yes, a jump, also in the same file and inside a `var ( … )` group. | Works | `go.def.package-var-before-declaration` |
 | A `:=` that error recovery leaves at file level | A stray brace in a function above it, in code that does not compile | No package variable. A use below it gets a list, and a parameter of the same name above it can get nothing. | Gap, to fix | `go.def.recovered-short-var` [#452](https://github.com/JosephWest2/review_master/issues/452) |
-| Local variable and parameter | `x := 1; use(x)` | Yes. Two declarations in the same scope, such as `err :=` twice, give a list. A local variable, constant or type hides an outer name only once it is declared: in `const time = time.Second` the second `time` is the package. | Works | `all.def.lexical-scope-jump` |
+| Local variable and parameter | `x := 1; use(x)` | Yes. A local variable, constant or type hides an outer name only once it is declared: in `const time = time.Second` the second `time` is the package. | Works | `all.def.lexical-scope-jump` |
 | A parameter of an interface method or a function type | `Find(message string) error`, `type Walk func(fs fs.Fs)` | Names only itself, also when a type, an import or a variable has its name, and also inside a function body (`var cb func(limit int); _ = limit` jumps to the outer `limit`). Where a parse error leaves a function literal read as a function type, as after a half-typed `var (` group above it, its parameter keeps its body's uses. | Works | `go.def.signature-parameter-vs-type` |
 | A field of an anonymous struct, or a method of an anonymous interface | `func f(ev []struct{ fs fs.FS }) (fs fs.FS)` | Named only by its declaration, a selector and a literal key. A bare name it shares, such as the `fs` of `fs.FS` beside it, answers as if the field were not there. The method's own name gives the list every method declaration gives. | Works | `go.def.anonymous-struct-field` |
 | A key that is a value, beside an anonymous struct with a field of its name in the same function | `func f(key int) { _ = pm{key: {}}; _ = struct{ key int }{key: 2} }` | Jumps to the anonymous struct's field, also one declared later in the function, instead of answering as any other name. | Wrong, to fix | `go.def.anonymous-struct-field-value-key` [#480](https://github.com/JosephWest2/review_master/issues/480) |
@@ -37,7 +37,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | A parameter list with ten or more names of one type | `func f(a, b, c, d, e, f, g, h, i, j int)`, also for methods, results and function literals | Yes. Every name is a parameter, although the parser reads the first ones as types. A list whose last item is a comment keeps the parser's reading. | Works | `go.def.long-parameter-lists` |
 | A function type's parameter list with ten or more names of one type | `var cb func(a, b, c, d, e, f, g, h, i, j int)` | The names before the last nine answer nothing at their declaration, where other names in a function type name themselves. A use outside the function type is not affected. | Gap, to fix | `go.def.long-parameter-lists-function-type` [#473](https://github.com/JosephWest2/review_master/issues/473) |
 | `range` variable and named result | `for i, v := range xs { total += i + v }`, `func f() (total int)` | Yes. A use jumps to it. | Works | `all.def.lexical-scope-jump` |
-| A `:=` that redeclares | `a, err := g()` `b, err := g()` `return err` | After the second `:=`, a list of both lines. Between them, a jump. | List | `go.def.short-var-redeclaration` |
+| A `:=` that redeclares | `a, err := g()` `b, err := g()` `return err` | The second `:=` and the uses after it jump to the first declaration, or to the parameter or named result, and Where used lists all of them. A `:=` in an inner block, in the head of an `if`, `for` or `switch`, or in a `case` declares a new variable. | Works | `go.def.short-var-redeclaration` |
 | Type switch and `select` variables | `func f(v any) { switch v := v.(type) { case int: return v } }` | Yes. In each case, `v` jumps to the `switch` line or the `case` line; outside it, to the outer `v`. | Works | `go.def.type-switch-and-select-bindings` |
 | Blank identifier | `id, _, err := f()` `id, _, _ = f()` `_ "unsafe"` | Not a declaration. Every `_` gives nothing, also for Where used. | Works | `go.def.blank-identifier` |
 | Type parameter | `type T int` in the package, then `func Max[T any](a, b T) T` | Yes, on functions and types, a method's receiver (`func (b *Box[U]) Get() U`) declares its own, and so does a Go 1.27 generic method (`func (b Box[T]) Map[U any](f func(T) U) Box[U]`). `T` jumps to the parameter inside the declaration and to `type T int` outside it. | Works | `go.def.type-parameters` |
