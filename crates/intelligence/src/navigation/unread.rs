@@ -20,8 +20,56 @@ pub(super) struct Unread {
     /// have been spelled with the replaced bytes.
     non_ascii: bool,
     names: HashSet<Box<str>>,
-    /// Go: the names of unread files by directory, which is the package.
-    packages: HashMap<Box<str>, HashSet<Box<str>>>,
+    /// Go: what unread files may declare by directory, which is the package.
+    packages: HashMap<Box<str>, GoUnread>,
+}
+
+#[derive(Default)]
+struct GoUnread {
+    /// Any name, because a file's text was not read.
+    whole: bool,
+    /// The names it can declare for the package.
+    names: HashSet<Box<str>>,
+    /// A file whose `package` clause is not known.
+    unnamed: bool,
+}
+
+/// The name in the `package` clause that starts a Go file.
+fn go_package(text: &str) -> Option<&str> {
+    let mut text = text.trim_start_matches('\u{feff}').trim_start();
+    while text.starts_with('/') {
+        let end = if text.starts_with("//") { "\n" } else { "*/" };
+        text = text.split_once(end)?.1.trim_start();
+    }
+    let text = text.strip_prefix("package")?;
+    go_name(text.strip_prefix([' ', '\t'])?.trim_start())
+}
+
+fn go_name(text: &str) -> Option<&str> {
+    let end = text.find(|c| !unicode_ident::is_xid_continue(c));
+    Some(&text[..end.unwrap_or(text.len())]).filter(|name| !name.is_empty())
+}
+
+/// The names a Go file may declare for its package: those that begin a line or
+/// a statement, alone or in a list, also after a keyword and its parenthesis.
+/// Local declarations and names that begin an expression are among them.
+fn go_declared(text: &str) -> HashSet<Box<str>> {
+    let mut names = HashSet::new();
+    for start in text.split(['\n', ';']).flat_map(|line| line.split("*/")) {
+        let mut rest = start.trim_start();
+        if let Some(word) = go_name(rest).filter(|w| ["type", "func", "var", "const"].contains(w)) {
+            rest = rest[word.len()..].trim_start();
+            rest = rest.strip_prefix('(').unwrap_or(rest).trim_start();
+        }
+        while let Some(name) = go_name(rest) {
+            names.insert(name.into());
+            let Some(next) = rest[name.len()..].trim_start().strip_prefix(',') else {
+                break;
+            };
+            rest = next.trim_start();
+        }
+    }
+    names
 }
 
 thread_local! {
@@ -67,6 +115,9 @@ pub struct UnreadFile {
     non_ascii: bool,
     /// None: any name may be declared.
     names: Option<HashSet<Box<str>>>,
+    /// Go: the names the file may declare for its package, and that package.
+    declared: HashSet<Box<str>>,
+    package: Option<Box<str>>,
 }
 
 impl UnreadFile {
@@ -84,8 +135,11 @@ impl UnreadFile {
             partial: false,
             non_ascii: false,
             names: None,
+            declared: HashSet::new(),
+            package: None,
         };
         if let Some(text) = text {
+            file.package = go_package(&String::from_utf8_lossy(text)).map(Into::into);
             file.read(text, |_| true, cancel);
         }
         file
@@ -113,6 +167,8 @@ impl UnreadFile {
             file.partial = true;
             file.read(text, |line| std::str::from_utf8(line).is_err(), cancel);
         }
+        // The index has the package clause.
+        file.package = Some("".into());
         file.non_ascii = true;
         file
     }
@@ -127,6 +183,13 @@ impl UnreadFile {
             joined = text.iter().copied().filter(|&c| c != 0).collect();
             text = &joined;
             self.non_ascii = true;
+        }
+        if grammar == Grammar::Go {
+            let kept: Vec<_> = text
+                .split(|&c| c == b'\n')
+                .filter(|line| keep(line))
+                .collect();
+            self.declared = go_declared(&String::from_utf8_lossy(&kept.join(&b'\n')));
         }
         // A module can be named by its file or directory rather than its
         // text, and file systems can ignore case. So can PHP names.
@@ -201,6 +264,9 @@ impl Index {
             if family == Grammar::Go {
                 let dir = resolve::directory(&file.path);
                 self.go_directories.entry(dir.into()).or_default();
+                if let Some(name) = &file.package {
+                    self.add_go_package(&file.path, name);
+                }
             }
             // Only modules are looked up by path, never a style sheet.
             if family != Grammar::Css {
@@ -228,22 +294,24 @@ impl Index {
         let total = counted.map(|(_, u)| u.names.len()).sum::<usize>();
         let unread = self.unread.entry(family).or_default();
         unread.non_ascii |= file.non_ascii;
+        let read = file.names.is_some();
+        if family == Grammar::Go {
+            let dir = resolve::directory(&file.path);
+            let source = file.path.ends_with(".go") && !file.path.ends_with("_test.go");
+            let unnamed = source && file.package.is_none();
+            // A vendored package is imported without its prefix.
+            if let Some(module) = dir.strip_prefix("vendor/") {
+                unread.packages.entry(module.into()).or_default().unnamed |= unnamed;
+            }
+            let package = unread.packages.entry(dir.into()).or_default();
+            package.unnamed |= unnamed;
+            package.whole |= !read;
+            package.names.extend(file.declared);
+        }
         let Some(names) = file.names.filter(|_| total < MAX_NAMES) else {
             unread.whole = true;
             return;
         };
-        if family == Grammar::Go {
-            let dir = resolve::directory(&file.path);
-            // A vendored package is imported without its prefix.
-            if let Some(module) = dir.strip_prefix("vendor/") {
-                unread.packages.entry(module.into()).or_default();
-            }
-            unread
-                .packages
-                .entry(dir.into())
-                .or_default()
-                .extend(names.iter().cloned());
-        }
         let before = unread.names.len();
         unread.names.extend(names);
         unread.whole |= total + unread.names.len() - before > MAX_NAMES;
@@ -264,10 +332,11 @@ impl Index {
     }
 
     // Implicit imports depend on the set of package clauses in a
-    // directory. A conflicting clause can change its inferred name.
+    // directory. One that is not known can change its inferred name.
     pub(super) fn go_unread(&self, module: &str, dir: Option<&str>) {
         if let Some(u) = self.unread.get(&Grammar::Go) {
-            self.note(u.whole || u.packages.contains_key(dir.unwrap_or(module)));
+            let package = u.packages.get(dir.unwrap_or(module));
+            self.note(package.is_some_and(|p| p.unnamed));
         }
     }
 
@@ -325,9 +394,9 @@ impl Index {
         noted(
             self.incomplete
                 || self.unread.get(&Grammar::Go).is_some_and(|u| {
-                    u.whole
-                        || u.non_ascii && !name.is_ascii()
-                        || u.packages.get(dir).is_some_and(|p| p.contains(name))
+                    (u.packages.get(dir)).is_some_and(|p| {
+                        p.whole || p.names.contains(name) || u.non_ascii && !name.is_ascii()
+                    })
                 }),
         )
     }
@@ -353,11 +422,12 @@ impl Index {
     /// Whether an unread file could add a declaration of a name
     /// spelled in `f`: it may spell it too, or be the module an import alias
     /// names. An answer is also marked when its resolution consulted unread
-    /// files (`noting`).
+    /// files (`noting`), which says all there is to say for a Go name.
     pub(super) fn unsure_spelled(&self, f: &File, name: &str) -> bool {
         let g = f.symbols.grammar;
         self.incomplete
-            || self.unread.contains_key(&resolve::family(g))
+            || g != Grammar::Go
+                && self.unread.contains_key(&resolve::family(g))
                 && (self.unsure(g, name)
                     || (f.symbols.imports.iter())
                         .any(|i| *i.alias == *name && self.unsure_import(g, name, i)))

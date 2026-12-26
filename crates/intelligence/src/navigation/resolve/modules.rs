@@ -566,6 +566,8 @@ impl Index {
                 Some(Found::Copies(dirs)) => {
                     (dirs.iter()).any(|dir| self.unsure_in_package(dir, name))
                 }
+                // No file of the repository is in that package.
+                Some(Found::Outside) => false,
                 // An include is read only at its own path, noted below.
                 _ if matches!(g, Grammar::C | Grammar::Cpp) => false,
                 _ => self.unsure_import(g, name, i),
