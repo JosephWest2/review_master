@@ -75,12 +75,12 @@ milliseconds unless a row says otherwise.
 
   | File | Text, before | Text | Colours |
   | --- | --- | --- | --- |
-  | Ruby, 1,700 lines | 43 / 48 | 47 / 56 | 135 / 152 |
-  | Ruby, 5,000 lines | 44 / 54 | 47 / 57 | 271 / 334 |
-  | Kotlin, 1,700 lines | 42 / 52 | 47 / 55 | 101 / 117 |
-  | Kotlin, 5,000 lines | 38 / 51 | 44 / 46 | 202 / 202 |
-  | SCSS, 1,700 lines | 41 / 46 | 45 / 50 | 335 / 418 |
-  | Scala, 5,000 lines | 45 / 56 | 48 / 63 | 1,334 / 1,822 |
+  | Ruby, 1,700 lines | 40 / 45 | 42 / 46 | 120 / 134 |
+  | Ruby, 5,000 lines | 39 / 43 | 42 / 44 | 251 / 268 |
+  | Kotlin, 1,700 lines | 39 / 40 | 40 / 52 | 85 / 101 |
+  | Kotlin, 5,000 lines | 40 / 43 | 39 / 54 | 185 / 203 |
+  | SCSS, 1,700 lines | 40 / 44 | 44 / 53 | 319 / 356 |
+  | Scala, 5,000 lines | 42 / 48 | 45 / 54 | 1,290 / 1,334 |
 - Scroll: the budget counts main-thread work, the part the harness can attribute to the
   application. No row was blank in 720 samples per tree.
 - The location list is the viewer's share of the assistant's budget, run over MCP `show` with no
