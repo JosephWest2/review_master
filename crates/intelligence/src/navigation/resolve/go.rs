@@ -146,7 +146,7 @@ impl Index {
 
     /// The hits `candidates` gives in the files of `dirs`, in the same order.
     /// A common field such as `Name` is declared in thousands of others.
-    fn go_declared<'a>(
+    pub(super) fn go_declared<'a>(
         &'a self,
         dirs: &[impl AsRef<str>],
         name: &str,

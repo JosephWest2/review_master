@@ -610,23 +610,26 @@ impl Index {
                     return Some(answer(hits, Badge::BestMatches));
                 }
             }
-            for (other, d) in self
-                .candidates(f, wanted)
-                .filter(|_| family(g) != Grammar::Typescript)
-            {
+            let dirs = match go.as_deref() {
+                Some(Found::Dir(dir)) => std::slice::from_ref(dir),
+                Some(Found::Copies(dirs)) => dirs,
+                _ => &[],
+            };
+            let go_hits = go.is_some().then(|| self.go_declared(dirs, wanted));
+            let others = (go.is_none()).then(|| {
+                self.candidates(f, wanted)
+                    .filter(|_| family(g) != Grammar::Typescript)
+            });
+            let others = others.into_iter().flatten();
+            for (other, d) in go_hits.into_iter().flatten().chain(others) {
                 if !takes(d) {
                     continue;
                 }
-                if g == Grammar::Go {
-                    let here = match go.as_deref() {
-                        Some(Found::Dir(d)) => d == directory(&other.path),
-                        Some(Found::Copies(c)) => c.iter().any(|d| d == directory(&other.path)),
-                        _ => false,
-                    };
-                    if d.owner.is_some() || !here {
-                        continue;
-                    }
-                } else if !module_matches(self, f, other, d, i, crates) {
+                let here = match g {
+                    Grammar::Go => d.owner.is_none(),
+                    _ => module_matches(self, f, other, d, i, crates),
+                };
+                if !here {
                     continue;
                 }
                 if g == Grammar::Python {
