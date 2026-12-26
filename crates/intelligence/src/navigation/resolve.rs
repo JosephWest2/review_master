@@ -13,6 +13,7 @@ use super::*;
 use builtins::builtin;
 pub(super) use cs::CsCache;
 pub(super) use exports::ExportMap;
+pub(super) use modules::GoBound;
 pub(super) use reexports::PythonExports;
 pub(super) use rust_modules::RustExports;
 pub(super) use scopes::Scopes;

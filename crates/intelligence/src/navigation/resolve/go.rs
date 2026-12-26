@@ -180,7 +180,7 @@ impl Index {
         if hits.is_empty() {
             return Answer::None;
         }
-        if matches!(expand, Expansion::Names) {
+        if matches!(expand, Expansion::Names | Expansion::Batch(_)) {
             return Answer::NameOnly;
         }
         let near = |o: &File| {

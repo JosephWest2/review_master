@@ -689,6 +689,7 @@ type JavaMembers<'a> =
 /// response from the same index. The index cannot change meanwhile.
 #[derive(Default)]
 struct Kept<'a> {
+    go_bound: resolve::GoBound<'a>,
     java_members: JavaMembers<'a>,
     rust_exports: resolve::RustExports<'a>,
 }
@@ -1349,7 +1350,10 @@ impl Index {
     pub fn links_from(&self, path: &str, offset: usize) -> impl Iterator<Item = Link<'_>> {
         let mut kept = Kept::default();
         self.identifiers(path, offset).map(move |id| {
-            if matches!(id.file.symbols.grammar, Grammar::Java | Grammar::Rust) {
+            if matches!(
+                id.file.symbols.grammar,
+                Grammar::Go | Grammar::Java | Grammar::Rust
+            ) {
                 id.link(Expansion::Batch(&mut kept))
             } else {
                 id.basic()
