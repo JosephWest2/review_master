@@ -1,7 +1,6 @@
 import {
   createEffect,
   createSignal,
-  For,
   on,
   onCleanup,
   onMount,
@@ -19,6 +18,7 @@ import {
 import type { Place } from "./navigation";
 import { Keys } from "./Overlay";
 import { openReference, reference } from "./reference";
+import { renderExcerpt } from "./viewer/excerpt";
 import { sameAttached, sameIndex, settled } from "./viewer/index-id";
 import {
   attachedDefinition,
@@ -28,10 +28,7 @@ import {
   type Lookup,
   subject,
 } from "./viewer/links";
-import { highlight } from "./viewer/paint";
-import type { Cell, Page, Rows } from "./viewer/rows";
-import { codeRange } from "./viewer/selection";
-import { uncovered } from "./viewer/sideways";
+import { type Page, query, Rows } from "./viewer/rows";
 import {
   type CommandTarget,
   type Source,
@@ -47,9 +44,7 @@ function cachedUse(rows: Rows | undefined, side: Side, target: Destination) {
   if (!rows || !page) return;
   const path = side === "base" ? (page.previous ?? page.path) : page.path;
   if (path !== target.path) return;
-  const offset = rows.loaded(side, target.line);
-  if (offset === undefined) return;
-  const text = rows.data.get(offset)?.[side]?.text;
+  const text = rows.at(side, target.line)?.[side]?.text;
   if (text && text.length <= 1024) return text.trim();
 }
 
@@ -87,21 +82,6 @@ function location(
   };
 }
 
-// The definition can start or end beyond the card.
-function showName(excerpt: HTMLElement, cells: Cell[], location: Location) {
-  const code = excerpt.querySelector("code");
-  const number = code?.previousElementSibling;
-  const { column, lastColumn = column } = location;
-  if (!code || !number || !column || !lastColumn) return;
-  const { left } = number.getBoundingClientRect();
-  const name = codeRange(code, cells[0].text, column, lastColumn + 1);
-  excerpt.scrollLeft = uncovered(
-    excerpt.scrollLeft,
-    name.getBoundingClientRect(),
-    { left: left + number.clientWidth, right: left + excerpt.clientWidth },
-  );
-}
-
 interface Peek {
   snapshot: Comparison;
   location: Location;
@@ -109,11 +89,13 @@ interface Peek {
   confirm?: LocationList["confirm"];
   origin: () => Place | undefined;
   side: Side;
-  // Why the file has no rows to show.
-  note?: string;
-  // A base cell of an unchanged line carries its head line for Find.
-  cells: (Cell & { head?: number })[];
+  // The definition. The file is read from a few lines above it.
+  line: number;
+  rows: Rows;
+  page: Page;
 }
+// Enough lines to fill Peek above the definition.
+const above = 20;
 // What Peek shows can be from another comparison than the reader's.
 export interface Peeked {
   snapshot: Comparison;
@@ -159,11 +141,9 @@ export function followCode(
   let task: AbortController | undefined;
 
   const [delay, setDelay] = createSignal<number>();
-  createEffect(() =>
-    viewer()?.signatureDelay(
-      behaviour("viewer.hover_cards") ? delay() : undefined,
-    ),
-  );
+  const cardDelay = () =>
+    behaviour("viewer.hover_cards") ? delay() : undefined;
+  createEffect(() => viewer()?.signatureDelay(cardDelay()));
   let generation = 0;
   let previousDelay = 0;
   const setting = "viewer.signature_delay_ms";
@@ -213,6 +193,7 @@ export function followCode(
   // The reader's links tell of the changes in its own comparison while a list
   // is open. Ask about the others, and about one from history.
   function check() {
+    peek()?.rows.links.invalidate();
     for (const pin of lists.pins()) {
       const list = pin.list();
       if (!list?.source || list.attachment === undefined) continue;
@@ -272,38 +253,33 @@ export function followCode(
     signal: AbortSignal,
     confirm?: LocationList["confirm"],
   ) {
-    const page = await request<Page>(
-      "file_rows",
-      {
-        ...at,
-        ...found.target,
-        layout: "unified",
-        limit: behaviour("viewer.peek_lines"),
-      },
-      signal,
-    );
+    const [[line]] = found.target.base_lines ?? found.target.lines ?? [[1]];
+    const rows = new Rows({
+      ...query(at, found.target, { layout: "unified", changes_only: false }),
+      [side === "base" ? "base_lines" : "lines"]: [
+        [Math.max(1, line - above), line],
+      ],
+    });
+    const page = await rows.ready;
+    if (!signal.aborted && page[side].lines) await rows.destination(side, line);
     // The links of a file say nothing before they load, or on a side it lacks.
     const id = linksOf(at)?.attachment(side);
     if (signal.aborted || (id !== undefined && !sameAttached(id, attachment)))
       return;
-    const cells = page.rows.flatMap((row) => {
-      const cell = row[side];
-      if (!cell) return [];
-      const same = side === "base" && row.head && !row.changed;
-      return [{ ...cell, head: same ? row.head?.line : undefined }];
-    });
+    // Its cards come from the index that found the definition.
+    rows.links.attachmentChanged = (changed, id) => {
+      if (changed === side && peek()?.rows === rows)
+        if (!sameAttached(attachment, id)) setPeek();
+    };
     pointedAfter = undefined;
     setPeek({
       snapshot: at,
       location: found,
       origin,
       side,
-      cells,
-      note: page.notices.includes("Large")
-        ? "too large to display"
-        : page.notices.includes("Binary")
-          ? "cannot display binary content"
-          : undefined,
+      line,
+      rows,
+      page,
       attachment,
       confirm,
     });
@@ -411,7 +387,7 @@ export function followCode(
       point?.cell ??
       saved?.source ??
       (shown?.location.target.path === path && shown.side === side
-        ? shown.cells.find((c) => c.line === excerpt?.line)
+        ? shown.rows.at(side, excerpt?.line ?? 0)?.[side]
         : undefined);
     if (!cell) return;
     const from = excerpt && (saved ?? shown);
@@ -748,6 +724,38 @@ export function followCode(
       run: close,
     },
   ];
+  function mount(host: HTMLElement, shown: Peek) {
+    const { rows, page, side, line, location } = shown;
+    const { column, lastColumn = column } = location;
+    const abort = new AbortController();
+    onCleanup(() => abort.abort());
+    const excerpt = renderExcerpt(host, rows, page, {
+      side,
+      line,
+      columns: column && lastColumn ? [column, lastColumn] : undefined,
+      marked: (line) => {
+        const aim = viewer()?.commandTarget();
+        return !!aim?.peek && !aim.clicked && aim.peek.intersectsNode(line);
+      },
+      listed: (line, column) =>
+        lists.pins().some((pin) => {
+          const list = pin.list();
+          const source = list?.source;
+          if (!source?.excerpt || source.line !== line || !anchor(list))
+            return false;
+          return source.columns[0] <= column && column <= source.columns[1];
+        }),
+      fail,
+      signal: abort.signal,
+    });
+    createEffect(() => excerpt.setDelay(cardDelay()));
+  }
+  function about({ location, page, side, line }: Peek) {
+    if (location.skipped) return "too large to index";
+    if (page.notices.includes("Large")) return "too large to display";
+    if (page.notices.includes("Binary")) return "cannot display binary content";
+    return page[side].lines ? `line ${line}` : "empty file";
+  }
   const Panel = () => (
     <>
       <Show when={message()}>
@@ -756,65 +764,54 @@ export function followCode(
         </div>
       </Show>
       <Show when={peek()} keyed>
-        {({ snapshot: at, location, origin, side, cells, note, confirm }) => (
-          <section
-            class="peek"
-            aria-label="Peek definition"
-            data-path={location.target.path}
-            data-side={side}
-          >
-            <div class="locationHeader">
-              <span class="provenance">{location.badge}</span>
-              <strong class="cut" title={location.target.path}>
-                {location.target.path}
-              </strong>
-              <small>
-                {side} ·{" "}
-                {location.skipped
-                  ? "too large to index"
-                  : (note ??
-                    (cells.length ? `line ${cells[0].line}` : "empty file"))}
-              </small>
-              <div class="spacer" />
-              <button
-                type="button"
-                class="link"
-                onClick={async () => {
-                  if (confirm && !(await confirm())) return;
-                  close();
-                  visit(at, location, origin());
-                }}
-              >
-                Open definition
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  close();
-                  viewer()?.focus();
-                }}
-              >
-                <Keys id="close" />
-                Close
-              </button>
-            </div>
-            <div
-              class="excerpt"
-              ref={(el) => onMount(() => showName(el, cells, location))}
+        {(shown) => {
+          const { snapshot: at, location, origin, side, confirm } = shown;
+          return (
+            <section
+              class="peek"
+              aria-label="Peek definition"
+              data-path={location.target.path}
+              data-side={side}
             >
-              <For each={cells}>
-                {(cell) => (
-                  <div data-line={cell.line} data-head={cell.head}>
-                    <span>{cell.line}</span>
-                    <code
-                      ref={(node) => highlight(node, cell.text, cell.tokens)}
-                    />
-                  </div>
-                )}
-              </For>
-            </div>
-          </section>
-        )}
+              <div class="locationHeader">
+                <span class="provenance">{location.badge}</span>
+                <strong class="cut" title={location.target.path}>
+                  {location.target.path}
+                </strong>
+                <small>
+                  {side} · {about(shown)}
+                </small>
+                <div class="spacer" />
+                <button
+                  type="button"
+                  class="link"
+                  onClick={async () => {
+                    if (confirm && !(await confirm())) return;
+                    close();
+                    visit(at, location, origin());
+                  }}
+                >
+                  Open definition
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    close();
+                    viewer()?.focus();
+                  }}
+                >
+                  <Keys id="close" />
+                  Close
+                </button>
+              </div>
+              <div
+                class="excerpt"
+                style={{ "--shown": behaviour("viewer.peek_lines") }}
+                ref={(el) => onMount(() => mount(el, shown))}
+              />
+            </section>
+          );
+        }}
       </Show>
     </>
   );

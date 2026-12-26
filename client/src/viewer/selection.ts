@@ -45,7 +45,7 @@ export function sourceRange(
   end?: number,
 ) {
   const code =
-    line.querySelector(`[data-side=${side}] code`) ??
+    line.querySelector(`:scope > code, [data-side=${side}] code`) ??
     (line.childElementCount === 1 ? line.querySelector("code") : null);
   if (code) return codeRange(code, text, first, end);
 }

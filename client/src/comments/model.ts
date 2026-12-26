@@ -62,14 +62,14 @@ export function peekAnchor(viewer: Viewer, peeked?: Peeked): Anchor {
   const source = viewer.referenceSelection();
   return rangeAnchor(source.peek) ?? peekLine(source, peeked) ?? null;
 }
-function rangeAnchor(range?: Range): Anchor {
+export function rangeAnchor(range?: Range): Anchor {
   if (!range) return null;
   const peek = document.querySelector<HTMLElement>(".peek");
   if (!peek || !range.intersectsNode(peek)) return null;
   const { path, side } = peek.dataset;
   function edge(node: Node, offset: number) {
     const element = node instanceof Element ? node : node.parentElement;
-    const row = element?.closest<HTMLElement>(".excerpt > [data-line]");
+    const row = element?.closest<HTMLElement>(".excerpt [data-line]");
     const code = row?.querySelector("code");
     if (!row || !code || !peek?.contains(row)) return;
     const prefix = document.createRange();
@@ -84,7 +84,7 @@ function rangeAnchor(range?: Range): Anchor {
   const first = edge(range.startContainer, range.startOffset);
   let last = edge(range.endContainer, range.endOffset);
   // A triple click on the last row ends the selection past the excerpt.
-  const rest = peek.querySelector(".excerpt")?.lastElementChild;
+  const rest = peek.querySelector(".excerptLines")?.lastElementChild;
   if (first && !last && rest && range.intersectsNode(rest))
     last = edge(rest, rest.childNodes.length);
   // The start of a line leaves that line out, but includes the ending before it.

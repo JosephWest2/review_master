@@ -524,18 +524,18 @@ export function searchTools(
   };
   addEventListener("pointermove", track, { passive: true });
   onCleanup(() => removeEventListener("pointermove", track));
-  // Peek shows a plain excerpt. Read the name under the pointer there, and
+  // Peek is not a viewer. Read the name under the pointer there, and
   // its place when Peek shows the open file.
   function peekWord(target = viewer()?.commandTarget()) {
     if (target?.row || target?.selection?.clicked) return;
     const picked =
       target?.peek?.startContainer.parentElement?.closest(
-        ".peek .excerpt > [data-line] > code",
+        ".peek .excerpt [data-line] > code",
       ) && target.peek;
     const caret = picked
       ? { offsetNode: picked.startContainer, offset: picked.startOffset }
       : pointer &&
-        document.querySelector(".peek .excerpt > [data-line] > code:hover") &&
+        document.querySelector(".peek .excerpt [data-line] > code:hover") &&
         document.caretPositionFromPoint(...pointer);
     const code = caret?.offsetNode.parentElement?.closest("code");
     if (!caret || !code) return;
@@ -593,7 +593,7 @@ export function searchTools(
       e.metaKey ||
       e.altKey ||
       !(e.target instanceof Element) ||
-      !e.target.closest(".peek .excerpt > [data-line] > code")
+      !e.target.closest(".peek .excerpt [data-line] > code")
     )
       return;
     const text = getSelection();
