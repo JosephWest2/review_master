@@ -53,8 +53,9 @@ struct Side {
     id: Mutex<Option<String>>,
     // The files that ran out of time. Only the worker uses it.
     again: Mutex<Vec<Source>>,
-    // The estimated bytes of the index, also while it is built.
-    size: Arc<AtomicUsize>,
+    // The estimated bytes of the index apart from its parsed files, also while
+    // it is built.
+    own: Arc<AtomicUsize>,
 }
 
 impl Side {
@@ -349,8 +350,16 @@ fn make_room(
 
 /// Takes out what nobody looks at any more, once all indexes together are over
 /// the limit while the one of `job` is built. Two that are both shown stay.
-fn drop_unused(jobs: &mut Queue, job: &Subject, now: Instant, limit: usize) -> Queue {
-    if jobs.iter().map(|(job, _)| job.size()).sum::<usize>() <= limit {
+/// `shared` counts each parsed file once, however many indexes hold it.
+fn drop_unused(
+    jobs: &mut Queue,
+    job: &Subject,
+    now: Instant,
+    shared: &AtomicUsize,
+    limit: usize,
+) -> Queue {
+    let own: usize = jobs.iter().map(|(job, _)| job.own()).sum();
+    if shared.load(Ordering::Relaxed) + own <= limit {
         return Queue::new();
     }
     let (kept, unused) = jobs
@@ -484,8 +493,9 @@ impl Subject {
                 .is_some_and(|viewer| viewer.actions.show(&self.shots.lock().unwrap()))
     }
 
-    fn size(&self) -> usize {
-        self.head.size.load(Ordering::Relaxed) + self.base.size.load(Ordering::Relaxed)
+    /// What its indexes take apart from their parsed files.
+    fn own(&self) -> usize {
+        self.head.own.load(Ordering::Relaxed) + self.base.own.load(Ordering::Relaxed)
     }
 
     /// The same comparison without an index, or another one beside it.
@@ -572,10 +582,6 @@ impl Subject {
             // A finished build clears them after it says that it is done.
             if job.unbuilt() {
                 parsed.extend(all.iter().map(|(path, s)| (path.clone(), s.clone())));
-                for base in [false, true] {
-                    let size = self.side(base).size.load(Ordering::Relaxed);
-                    job.side(base).size.fetch_max(size, Ordering::Relaxed);
-                }
             }
         }
     }
@@ -594,11 +600,11 @@ impl Subject {
         let side = self.side(base);
         *side.index.write().unwrap() = Index::default();
         let stopped = AtomicBool::new(false);
-        let limit = cache.max_total();
+        let (shared, limit) = (cache.shared.clone(), cache.max_total());
         let stop = || {
             let now = clock();
             let mut jobs = queue.lock().unwrap();
-            let unused = drop_unused(&mut jobs, self, now, limit);
+            let unused = drop_unused(&mut jobs, self, now, &shared, limit);
             // The page went on to the next version or was closed, or a person
             // came to another comparison.
             let left = jobs
@@ -890,7 +896,7 @@ impl Subject {
                 }
             }
         }
-        cache.size = self.side(base).size.clone();
+        cache.own = self.side(base).own.clone();
         if let Some(late) = late {
             cache.rebuild(late, &self.reader, snapshot, &changed, index, stop)
         } else {
@@ -1734,7 +1740,6 @@ mod tests {
                 .collect();
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].parsed.lock().unwrap().len(), files);
-            assert_eq!(entries[0].size(), at.job.size());
             // The commit comes first, and then the newest version.
             assert!(Arc::ptr_eq(&jobs[0].0, &commit));
             assert_eq!(jobs[1].0.revision.payload, versions[2]);
@@ -1991,32 +1996,63 @@ mod tests {
     #[test]
     fn a_large_index_that_nobody_looks_at_makes_room_for_the_next() {
         let far = Duration::from_secs(3600);
-        for (shown, ago, cost, stays) in [
-            (false, PATIENCE, 3, false),
-            (true, PATIENCE, 3, true),
-            (false, Duration::ZERO, 3, true),
-            // All of them are small.
-            (false, PATIENCE, 4, true),
+        for (related, shown, ago, small, stays) in [
+            (false, false, PATIENCE, false, false),
+            (false, true, PATIENCE, false, true),
+            (false, false, Duration::ZERO, false, true),
+            (false, false, PATIENCE, true, true),
+            // Another review of the same repository shares the parsed files.
+            (true, false, PATIENCE, false, true),
         ] {
             let mut at = Reading::open(&[LIB, USE], far, true);
             at.step();
             let first = at.job.clone();
-            let size = first.size();
+            // It goes only above the limit.
+            let (shared, next) = (&at.cache.shared, first.without_index());
+            let total = shared.load(Ordering::Relaxed) + first.own();
+            for (limit, stays) in [(total, true), (total - 1, false)] {
+                let mut jobs = at.queue.lock().unwrap().clone();
+                drop_unused(&mut jobs, &next, at.now + PATIENCE, shared, limit);
+                assert_eq!(!jobs.is_empty(), stays);
+            }
+            let all = first.build(&mut at.cache, &RwLock::default(), false, None, &|| false);
+            let size = all.unwrap().estimated_bytes;
             if shown {
                 at.show();
             }
-            // Both comparisons take twice this, and the limit is a bit more
-            // than twice what one side may take.
-            at.cache.set_limits(Some(far), size * cost / 4);
+            // The limit is 1.75 times this. Both sides have the same files, so
+            // two unrelated comparisons take a bit more than twice the size.
+            at.cache
+                .set_limits(Some(far), if small { 2 * size } else { size });
             at.now += ago;
+            if !related {
+                for (path, text) in [LIB, USE, NEW] {
+                    let text = std::str::from_utf8(text).unwrap();
+                    let text = text.replace("price", "other").replace("more", "less");
+                    fs::write(at.dirs[0].path().join(path), text).unwrap();
+                }
+                let base = first.reader.capture("WORKTREE").unwrap();
+                at.job = at
+                    .job
+                    .with_payload(json!({"head":&base,"base":&base}))
+                    .into();
+            }
             at.change("next");
             work(&at.queue, &mut at.cache, &|| at.now);
             assert!(!at.job.head.index.read().unwrap().stopped);
             work(&at.queue, &mut at.cache, &|| at.now);
-            assert!(!at.job.unbuilt() && at.job.size() >= size);
+            assert!(!at.job.unbuilt());
             let jobs = at.queue.lock().unwrap();
             let there = jobs.iter().any(|(job, _)| Arc::ptr_eq(job, &first));
-            assert_eq!(there, stays, "shown {shown}, {ago:?} ago, limit {cost}");
+            assert_eq!(
+                there, stays,
+                "related {related}, shown {shown}, {ago:?} ago, small {small}"
+            );
+            // Each file counts for as long as an index holds it.
+            let held = at.cache.shared.load(Ordering::Relaxed);
+            drop((jobs, first));
+            let after = at.cache.shared.load(Ordering::Relaxed);
+            assert_eq!(after < held, !stays);
         }
     }
 
