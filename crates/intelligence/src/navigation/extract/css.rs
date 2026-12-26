@@ -30,7 +30,7 @@ pub(super) fn symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit>
     let bytes = source.as_bytes();
     let mut out = Symbols::empty(Grammar::Css);
     let mut pool = HashMap::new();
-    let mut comment = None;
+    let mut comment: Option<std::ops::Range<usize>> = None;
     // The end of the last text that is neither white space nor a comment, and
     // whether only white space came before on this line.
     let (mut last, mut first_on_line) = (0, true);
@@ -67,16 +67,14 @@ pub(super) fn symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit>
         }
         let rest = &bytes[i..];
         let before = i.checked_sub(1).map_or(b' ', |i| bytes[i]);
-        if rest.starts_with(b"<!--") && !b"\"'`".contains(&before) {
+        // Not one that a script only spells, as in `"<!--"` or `/<!--/`.
+        if rest.starts_with(b"<!--") && !b"\"'`/".contains(&before) {
             i = source[i..].find("-->").map_or(bytes.len(), |n| i + n + 3);
             continue;
         }
         // Not the `/*` of a path or a MIME type, as in `accept="image/*"`.
-        if quote.is_none()
-            && rest.starts_with(b"/*")
-            && (comment
-                .as_ref()
-                .is_some_and(|c: &std::ops::Range<usize>| c.end == i)
+        if rest.starts_with(b"/*")
+            && (comment.as_ref().is_some_and(|c| c.end == i)
                 || !before.is_ascii_alphanumeric() && !b"\"'`*./".contains(&before))
         {
             let end = source[i + 2..]
@@ -87,7 +85,7 @@ pub(super) fn symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit>
             i = end;
             continue;
         }
-        if quote.is_none() && rest.starts_with(b"//") && before.is_ascii_whitespace() {
+        if rest.starts_with(b"//") && before.is_ascii_whitespace() {
             i += rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
             continue;
         }
@@ -112,21 +110,17 @@ pub(super) fn symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit>
             continue;
         }
         let next = bytes[i..].iter().find(|b| !b.is_ascii_whitespace());
-        // The braces of an interpolation neither open nor close a rule: the
-        // name goes on from what it writes.
-        let rule = match head {
-            [.., b'#' | b'@' | b'$', b'{'] => false,
-            [.., b'}'] => head.len() != interpolated,
-            _ => matches!(head.last(), Some(b'{' | b';')),
+        // The `}` of an interpolation closes no rule: the name goes on from
+        // what it writes.
+        let rule = match head.last() {
+            Some(b'}') => head.len() != interpolated,
+            before => matches!(before, Some(b'{' | b';')),
         };
+        // A key on a line of its own in a Sass map, which a mixin writes out.
+        let key = starts_line && (map && head.ends_with(b"(") || head.ends_with(b","));
         let definition = head.ends_with(b"@property")
             || next == Some(&b':')
-                && (rule
-                    || head.ends_with(b"style=\"")
-                    || head.ends_with(b"style='")
-                    // A key on a line of its own in a Sass map, which a mixin
-                    // writes out.
-                    || starts_line && (head.last() == Some(&b',') || map && head.last() == Some(&b'(')));
+                && (rule || head.ends_with(b"style=\"") || head.ends_with(b"style='") || key);
         // A name that goes on with an interpolation is not known.
         let used = matches!(next, Some(b',' | b')'))
             && (head.strip_suffix(b"var(")).is_some_and(|h| {

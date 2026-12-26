@@ -37,6 +37,8 @@ $tokens: (
     --cell: 1rem
     // ^ plain text
 ) {}
+@supports ((--cell: 1rem)) {}
+//             ^ plain text
 @supports not (
     --cell: 1rem
     // ^ plain text

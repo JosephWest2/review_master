@@ -7059,7 +7059,7 @@ fn only_a_comment_alone_above_a_custom_property_is_on_its_card() {
         ("/* Text. */\n", Some("Text.")),
         ("/* Text. */ ", None),
         ("/* Text. */\n\n", None),
-        ("/* Text. */\ncolor: red;\n", None),
+        ("/* Text. */\ncolor: red; ", None),
         ("color: red; /* Text. */\n", None),
         ("/* stylelint-disable-next-line */\n", None),
     ] {
@@ -7097,10 +7097,15 @@ fn the_names_of_skipped_stylesheets_leave_room_for_those_of_code() {
         "import { work } from './lib';\nwork();\n",
         false,
     );
-    let many: String = (0..1 << 18).map(|n| format!("--{n:x} ")).collect();
+    // No file spells too many names, but the two stylesheets do together.
+    let many = |start: usize| -> String {
+        let names = start..start + 100_000;
+        names.map(|n| format!("--{n:x} ")).collect()
+    };
     for (path, grammar, text) in [
-        ("a.css", Grammar::Css, many.as_str()),
-        ("b.ts", Grammar::Typescript, "other"),
+        ("a.css", Grammar::Css, many(0)),
+        ("b.css", Grammar::Css, many(100_000)),
+        ("b.ts", Grammar::Typescript, "other".into()),
     ] {
         let file = UnreadFile::skipped(path, grammar, Some(text.as_bytes()), || false);
         index.add_unread(file);

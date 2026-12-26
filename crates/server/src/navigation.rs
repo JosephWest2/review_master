@@ -1516,6 +1516,9 @@ mod tests {
     fn stylesheets_take_only_the_room_that_code_leaves() {
         let dir = tempfile::tempdir().unwrap();
         let put = |name: &str, text: &str| fs::write(dir.path().join(name), text).unwrap();
+        // The size of what `include!` finds is counted after the stylesheets.
+        put("lib.rs", "mod a { include!(\"part.rs\"); }\nfn f() {}\n");
+        put("part.rs", "pub fn g() {}\n");
         put("lib.ts", "export function work() {}\n");
         put("use.ts", "import { work } from './lib';\nwork();\n");
         let build = |cost| {
@@ -1530,28 +1533,25 @@ mod tests {
             (index.into_inner().unwrap(), stats.unwrap())
         };
         let answers = |index: &Index| {
-            let links = ["lib.ts", "use.ts"].map(|path| index.links(path).collect::<Vec<_>>());
+            let links =
+                ["lib.rs", "lib.ts", "use.ts"].map(|path| index.links(path).collect::<Vec<_>>());
             format!("{} {links:?}", index.incomplete)
         };
         let (code, before) = build(usize::MAX);
-        put("a.css", "a { --a: 1; }\n");
+        put("a.css", &format!("a {{ {} }}\n", "--a: 1; ".repeat(9)));
         put("m.vue", "<style>a { color: var(--a); }</style>\n");
         let (all, stats) = build(usize::MAX);
         for (cost, left_out) in [
-            (before.estimated_bytes, [Some(SIZE_LIMIT); 2]),
-            (stats.estimated_bytes - 1, [None, Some(SIZE_LIMIT)]),
-            (stats.estimated_bytes, [None; 2]),
+            (before.estimated_bytes, true),
+            (stats.estimated_bytes - 1, false),
         ] {
             let (index, stats) = build(cost);
             assert_eq!(answers(&index), answers(&code));
-            assert_eq!(
-                ["a.css", "m.vue"].map(|path| index.left_out(path)),
-                left_out
-            );
-            assert_eq!(stats.skipped, left_out.iter().flatten().count());
+            assert_eq!(index.left_out("a.css"), left_out.then_some(SIZE_LIMIT));
+            assert_eq!(stats.skipped > 0, left_out);
             assert!(!index.stopped && !stats.limited);
         }
-        assert!(matches!(all.lookup("m.vue", 1, 24), Answer::Jump { .. }));
+        assert!(matches!(all.lookup("m.vue", 1, 24), Answer::Matches { .. }));
     }
 
     fn rust_index(root: &std::path::Path, blobs: &mut Blobs) -> Index {

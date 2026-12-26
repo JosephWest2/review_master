@@ -2,7 +2,9 @@
 <script setup>
 const files = import.meta.glob("./*.svg"), n = 1;
 const width = n ? --count : 0;
-const open = "<!--";
+const open = ["<!--", /<!--/];
+function less() { --count; }
+//                  ^ plain text
 </script>
 <template>
     <input accept="image/*" style="--accent: red; color: var(--tint)">
