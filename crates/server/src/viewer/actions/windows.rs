@@ -334,6 +334,7 @@ impl Api {
         let mut indexes = self.viewer.indexes.subscribe();
         let mut listeners = self.store.listening_changes();
         let ready = windows.pending(id, browser).is_some()
+            || v["unseen"] == true
             || v.get("listening")
                 .is_some_and(|l| *l != json!(self.store.listening()))
             || v["annotations"] != *wake.borrow()
@@ -458,6 +459,14 @@ mod tests {
         };
         assert_eq!(next.0, heard);
         let hold = Duration::from_secs(2);
+        // A tab that nobody sees does not wait.
+        let mut unseen = json!({"view":"vw_1","unseen":true,"listening":heard});
+        for key in ["version", "after", "annotations", "indexes"] {
+            unseen[key] = first[key].clone();
+        }
+        let start = tokio::time::Instant::now();
+        api.viewer_events(1, unseen).await.unwrap();
+        assert!(start.elapsed() < hold);
         // Nothing changed. A page from before an update does not send the field.
         assert!(poll(Some(&heard)).await.1 >= hold);
         assert!(poll(None).await.1 >= hold);
