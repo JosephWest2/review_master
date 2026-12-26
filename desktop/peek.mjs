@@ -174,5 +174,18 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   const title = page.locator(".blurbTitle b");
   await title.getByText(`counts.ts · head lines 2–${4 * parts - 2}`).waitFor();
   await press("Escape");
+  // A drag that leaves Peek ends with the last line in view, not beyond it.
+  await show(100 * 20, 100);
+  const start = await box(102, "add25");
+  await page.mouse.move(start.left + 1, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x, (await page.locator("footer").boundingBox()).y + 8, { steps: 4 });
+  await page.mouse.up();
+  const last = await page.evaluate(
+    () => getSelection().focusNode.parentElement.closest("[data-line]").dataset.line,
+  );
+  const seen = (await inView()).at(-1)[0];
+  assert.ok(last - seen === 0 || last - seen === 1, `${last} after ${seen}`);
   await press("Escape");
+  agent("withdraw", { review_id: review.review_id });
 }

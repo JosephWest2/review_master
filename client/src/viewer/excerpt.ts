@@ -3,7 +3,7 @@ import { rangeAnchor } from "../comments/model";
 import { rowHit } from "./geometry";
 import { hover } from "./hover";
 import { element, highlight, lineHeight, mostRows } from "./paint";
-import { colouring, type Page, type Rows } from "./rows";
+import { colouring, type Page, type Row, type Rows } from "./rows";
 import { codeRange, writeClipboard } from "./selection";
 import { uncovered } from "./sideways";
 import { type Point, rangeText } from "./target";
@@ -66,13 +66,16 @@ export function renderExcerpt(
     // Find reports an unchanged line once, on the head side.
     if (side === "base" && row.head && !row.changed)
       node.dataset.head = String(row.head.line);
-    node.style.top = `${(n - 1) * height}px`;
     const code = document.createElement("code");
     highlight(code, cell.text, cell.tokens);
     node.append(element("span", "", String(n)), code);
     lines.set(n, node);
-    hits.set(n, rowHit(node, row, n, false, false, height));
+    put(n, node, row);
     return node;
+  }
+  function put(n: number, node: HTMLElement, row: Row) {
+    node.style.top = `${(n - 1) * height}px`;
+    hits.set(n, rowHit(node, row, n, false, false, height));
   }
 
   function load(n: number) {
@@ -168,9 +171,10 @@ export function renderExcerpt(
     if (was !== height) {
       const top = was && (host.scrollTop * height) / was;
       leave();
-      block.replaceChildren();
-      lines.clear();
-      hits.clear();
+      for (const [n, node] of lines) {
+        const row = rows.at(side, n);
+        if (row) put(n, node, row);
+      }
       block.style.height = `${total * height}px`;
       if (was) host.scrollTop = top;
     }
@@ -242,25 +246,47 @@ export function renderExcerpt(
     },
     { capture: true, signal },
   );
-  // The browser copies what is in the page. A longer selection has lines that
-  // are not.
-  host.addEventListener(
-    "copy",
-    (e) => {
-      const range = getSelection()?.getRangeAt(0);
-      const [a, b] = [range?.startContainer, range?.endContainer].map((node) =>
-        Number(lineOf(node ?? null)?.dataset.line),
-      );
-      for (let n = a; n <= b; n++) {
-        if (lines.has(n)) continue;
-        e.preventDefault();
-        writeClipboard(marked(range)).catch(fail);
-        return;
-      }
+  // A drag that leaves Peek ends at the last line in view. The page has some
+  // lines beyond it.
+  document.addEventListener(
+    "pointerup",
+    () => {
+      const text = getSelection();
+      if (!text?.rangeCount || text.isCollapsed) return;
+      if (!lineOf(text.anchorNode) || lineOf(text.focusNode)) return;
+      const { startContainer, startOffset } = text.getRangeAt(0);
+      const down =
+        startContainer === text.anchorNode && startOffset === text.anchorOffset;
+      const { top } = block.getBoundingClientRect();
+      const pane = host.getBoundingClientRect();
+      const edge = down ? pane.top + host.clientHeight - 1 : pane.top + 1;
+      const n = Math.floor((edge - top) / height) + 1;
+      const code = lines
+        .get(Math.max(1, Math.min(total, n)))
+        ?.querySelector("code");
+      if (code) text.extend(code, down ? code.childNodes.length : 0);
     },
     { signal },
   );
-  async function marked(range?: Range) {
+  // The browser would copy only the lines in the page, with their numbers.
+  document.addEventListener(
+    "copy",
+    (e) => {
+      const text = getSelection();
+      const [top] = block.children;
+      if (!text?.rangeCount || !top) return;
+      const range = text.getRangeAt(0).cloneRange();
+      if (!range.intersectsNode(block)) return;
+      if ((e.target as Element).matches?.("input,textarea")) return;
+      // A drag can leave Peek.
+      if (!lineOf(range.startContainer)) range.setStart(top, 0);
+      if (lineOf(range.startContainer) === lineOf(range.endContainer)) return;
+      e.preventDefault();
+      writeClipboard(marked(range)).catch(fail);
+    },
+    { signal },
+  );
+  async function marked(range: Range) {
     const { lines, columns } = rangeAnchor(range) ?? {};
     if (!lines || !columns) return "";
     const start = rows.loaded(side, lines[0]) ?? 0;
