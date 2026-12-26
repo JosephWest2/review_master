@@ -2004,6 +2004,7 @@ dependencies = [
  "tree-sitter-containerfile",
  "tree-sitter-cpp",
  "tree-sitter-css",
+ "tree-sitter-fluent",
  "tree-sitter-go",
  "tree-sitter-graphql",
  "tree-sitter-hcl",
@@ -2595,6 +2596,16 @@ name = "tree-sitter-css"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a5cbc5e18f29a2c6d6435891f42569525cf95435a3e01c2f1947abcde178686f"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-fluent"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd927a3f3d838158d544f262af1c615fcadb0ea8689c8182a5ee931578ddf630"
 dependencies = [
  "cc",
  "tree-sitter-language",
