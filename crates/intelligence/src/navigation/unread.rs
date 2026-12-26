@@ -43,8 +43,11 @@ fn noted(unsure: bool) -> bool {
     unsure
 }
 
-fn identifier(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, b'_' | b'$') || c >= 0x80
+fn identifier(c: u8, grammar: Grammar) -> bool {
+    c == b'-' && grammar == Grammar::Css
+        || c.is_ascii_alphanumeric()
+        || matches!(c, b'_' | b'$')
+        || c >= 0x80
 }
 
 /// Whether the file at `path` can be Python's `statistics`, or a package that
@@ -116,6 +119,7 @@ impl UnreadFile {
 
     fn read(&mut self, text: &[u8], keep: impl Fn(&[u8]) -> bool, cancel: impl Fn() -> bool) {
         let php = resolve::family(self.grammar) == Grammar::Php;
+        let grammar = self.grammar;
         let mut text = text;
         // UTF-16 spells ASCII names with a NUL after or before each letter.
         let joined: Vec<u8>;
@@ -135,7 +139,7 @@ impl UnreadFile {
         let words = text
             .split(|&c| c == b'\n')
             .filter(|line| keep(line))
-            .flat_map(|line| line.split(|&c| !identifier(c)))
+            .flat_map(|line| line.split(|&c| !identifier(c, grammar)))
             .enumerate()
             .take_while(|(i, _)| {
                 cancelled.set(i % 4096 == 0 && cancel());
@@ -194,7 +198,10 @@ impl Index {
                     file.included.take();
                 }
             }
-            self.unread_paths.insert(file.path.clone());
+            // Only modules are looked up by path, never a style sheet.
+            if family != Grammar::Css {
+                self.unread_paths.insert(file.path.clone());
+            }
         }
         // Kept lookups carry what unread files may change.
         self.js_exports.get_mut().unwrap().clear();

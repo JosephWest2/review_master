@@ -29,7 +29,9 @@ fn plain_text<'a>(lines: impl IntoIterator<Item = &'a str>) -> Option<Box<str>> 
 
 // Retain blank lines and spacing inside examples for the reader. Each spelling
 // has its own scalar budget, so a long indent cannot expand the navigation page.
-fn excerpt<'a>(lines: impl Iterator<Item = &'a str> + Clone) -> Option<Box<Documentation>> {
+pub(super) fn excerpt<'a>(
+    lines: impl Iterator<Item = &'a str> + Clone,
+) -> Option<Box<Documentation>> {
     let plain = plain_text(lines.clone())?;
     let mut layout = String::new();
     let mut remaining = LIMIT;
@@ -64,7 +66,7 @@ fn excerpt<'a>(lines: impl Iterator<Item = &'a str> + Clone) -> Option<Box<Docum
 // The first star in /** belongs to the opener. On later lines strip a
 // decorative margin only when it runs through the whole block. In particular,
 // a dereference in an otherwise undecorated example is source text.
-fn block_lines(block: &str) -> impl Iterator<Item = &str> + Clone {
+pub(super) fn block_lines(block: &str) -> impl Iterator<Item = &str> + Clone {
     let mut lines = block.lines();
     let first = lines.next().unwrap_or_default();
     let first = first.strip_prefix('*').unwrap_or(first);

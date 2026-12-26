@@ -118,7 +118,7 @@ fn navigable(path: &str, bytes: Option<&[u8]>) -> Option<Grammar> {
         .and_then(|b| b.split(|&c| c == b'\n').next())
         .and_then(|line| std::str::from_utf8(line).ok())
         .unwrap_or("");
-    Grammar::detect(path, first_line).filter(|g| g.navigable())
+    Grammar::indexed(path, first_line)
 }
 
 fn parse(

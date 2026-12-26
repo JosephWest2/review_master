@@ -1,0 +1,12 @@
+/* entry: css.def.custom-property */
+.button--brand:hover {
+    color: var( --brand-dark, var(--brand) );
+    /*              ^ jump dark */
+    /*                              ^ jump brand */
+    border-color: var(--Brand);
+    /*                  ^ jump capital */
+    background: var(--missing, red);
+    /*                ^ nothing */
+    transition: --brand 1s;
+    /*            ^ plain text */
+}

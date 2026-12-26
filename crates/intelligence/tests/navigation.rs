@@ -5,7 +5,7 @@ use rvw_intelligence::{
 use std::time::{Duration, Instant};
 
 fn add(index: &mut Index, path: &str, source: &str, changed: bool) {
-    let grammar = Grammar::detect(path, "").unwrap();
+    let grammar = Grammar::indexed(path, "").unwrap();
     let symbols = grammar
         .symbols(source, Instant::now() + Duration::from_secs(5))
         .unwrap();
@@ -6816,4 +6816,71 @@ fn an_unread_kotlin_file_marks_only_java_imports() {
         Answer::Jump { .. }
     ));
     assert!(!index.unsure_at("Use.java", 1, next));
+}
+
+#[test]
+fn custom_properties_have_a_card_and_uses_across_stylesheets() {
+    let mut index = Index::default();
+    let tokens = ":root {\n  /* The brand\n   * colour. */\n  --brand: #06c;\n  --🍐é: 1; }\n";
+    let page = "a { color: var(--brand); order: var(--brand-dark); }\n";
+    add(&mut index, "tokens.css", tokens, false);
+    add(&mut index, "page.css", page, false);
+    add(&mut index, "print.less", "b { color: var(--brand) }", true);
+    let Answer::Jump { target, badge } = lookup(&index, "page.css", page, "--brand)") else {
+        panic!()
+    };
+    assert_eq!((badge, target.path), (Badge::Resolved, "tokens.css"));
+    assert_eq!(target.signature, Some("--brand: #06c;"));
+    assert_eq!(target.documentation, Some("The brand colour."));
+    let Answer::Matches { targets, .. } = index.references("tokens.css", 4, 3, 0) else {
+        panic!()
+    };
+    let uses = targets.iter().map(|t| (t.path, t.span.columns));
+    assert_eq!(
+        uses.collect::<Vec<_>>(),
+        [("print.less", [16, 22]), ("page.css", [16, 22])]
+    );
+    // Only a file with a custom property has a line that is too long.
+    let long = format!("a {{ background: url({}) }}", "x".repeat(16 << 10));
+    let read = |s: &str| Grammar::Css.symbols(s, Instant::now()).is_ok();
+    assert!(read(&long));
+    assert!(!read(&format!("{long} b {{ --c: 1 }}")));
+}
+
+#[test]
+fn stylesheets_leave_the_answers_of_modules_alone() {
+    let modules = [
+        ("lib.ts", "export function f() {}\n"),
+        (
+            "main.ts",
+            "export * from './Page.vue';\nexport * from './lib';\n",
+        ),
+        (
+            "other.ts",
+            "export * from './App.vue';\nexport const g = 1;\n",
+        ),
+        (
+            "caller.ts",
+            "import { f } from './main';\nimport { g } from './other';\nf(g);\n",
+        ),
+        ("main.py", "import statistics\nstatistics.mean([1])\n"),
+    ];
+    let answers = |styles: bool| {
+        let mut index = Index::default();
+        for (path, source) in modules {
+            add(&mut index, path, source, false);
+        }
+        // A component's own exports stay unknown, whether it was read or not.
+        if styles {
+            add(&mut index, "Page.vue", "<style>p { --a: 1; }", false);
+            add(&mut index, "statistics/page.css", "p { --a: 1; }", false);
+            let skipped = UnreadFile::skipped("App.vue", Grammar::Css, None, || false);
+            index.add_unread(skipped);
+        }
+        ["caller.ts", "main.py"].map(|path| {
+            let links = index.links(path).collect::<Vec<_>>();
+            format!("{links:?}")
+        })
+    };
+    assert_eq!(answers(true), answers(false));
 }

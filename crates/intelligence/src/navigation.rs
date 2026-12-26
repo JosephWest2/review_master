@@ -23,7 +23,7 @@ pub use unread::UnreadFile;
 
 type Name = Arc<str>;
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Function,
@@ -37,6 +37,7 @@ pub enum Kind {
     Label,
     Lifetime,
     Macro,
+    #[default]
     Declaration,
 }
 
@@ -162,14 +163,15 @@ struct Documentation {
     lines: Option<Box<str>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 enum JavaAccess {
     Private,
+    #[default]
     Package,
     PublicOrProtected,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Definition {
     java_access: JavaAccess,
     pos: u32,
@@ -1112,7 +1114,7 @@ impl Index {
         self.forwarded.get_mut().unwrap().clear();
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.
-        self.local_statistics |= unread::names_statistics(&path);
+        self.local_statistics |= symbols.grammar.navigable() && unread::names_statistics(&path);
         if symbols.grammar == Grammar::Go {
             self.go_directories.insert(resolve::directory(&path).into());
             let name = &symbols.package;
