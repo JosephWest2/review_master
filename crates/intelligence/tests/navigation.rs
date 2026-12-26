@@ -799,11 +799,18 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
     // That it spells the name of another package says nothing about that one.
     let text = b"package gone\nimport \"errors\"\nfunc Open() {}\n";
     index.add_unread(skipped("gone/gone.go", text));
+    index.add_unread(UnreadFile::skipped(
+        "shut/shut.go",
+        Grammar::Go,
+        None,
+        || false,
+    ));
     for (import, badge) in [
         ("errors", Badge::External),
         ("lib", Badge::Resolved),
-        // Only a skipped file is in it.
+        // Only a skipped file is in it, or one whose text was not read.
         ("gone", Badge::Resolved),
+        ("shut", Badge::Resolved),
     ] {
         let source = format!("package app\n\nimport \"{import}\"\n\nvar _ = {import}.Make()\n");
         let path = format!("app/{import}.go");

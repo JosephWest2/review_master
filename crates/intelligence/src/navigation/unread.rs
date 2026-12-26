@@ -198,6 +198,10 @@ impl Index {
                     file.included.take();
                 }
             }
+            if family == Grammar::Go {
+                let dir = resolve::directory(&file.path);
+                self.go_directories.insert(dir.into());
+            }
             // Only modules are looked up by path, never a style sheet.
             if family != Grammar::Css {
                 self.unread_paths.insert(file.path.clone());
@@ -223,7 +227,6 @@ impl Index {
         };
         if family == Grammar::Go {
             let dir = resolve::directory(&file.path);
-            self.go_directories.insert(dir.into());
             // A vendored package is imported without its prefix.
             if let Some(module) = dir.strip_prefix("vendor/") {
                 unread.packages.entry(module.into()).or_default();
