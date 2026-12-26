@@ -655,7 +655,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Show the signature and documentation when the pointer rests on a name. Names can be followed either way.",
             "hover tooltip popup docs"),
         ("viewer.peek_lines", POINTING, "Lines in Peek", json!(18), range(3, 200),
-            "How many lines of the file Peek shows at once, with less in a low window. It scrolls through the rest.", "definition preview excerpt height"),
+            "How many lines of the file Peek shows at once, fewer in a low window. It scrolls through the rest.", "definition preview excerpt height"),
         ("viewer.earlier_lists", POINTING, "Earlier lists", json!(8), range(1, 50),
             "How many closed lists of definitions, uses and matches you can go back to.", "history recent results"),
         ("viewer.refresh_ms", "Reading", "Working tree check", json!(2500), range(500, 600_000),

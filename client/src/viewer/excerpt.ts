@@ -36,7 +36,7 @@ export function renderExcerpt(
   const hits = new Map<number, ReturnType<typeof rowHit>>();
   const hint = hover(rows, lines, "follow-peek");
   const block = element("div", "excerptLines");
-  let height = 0;
+  let height = lineHeight(host);
   let pointed: Point | undefined;
   let loading = false;
   host.prepend(block);
@@ -169,14 +169,14 @@ export function renderExcerpt(
     const was = height;
     height = lineHeight(host);
     if (was !== height) {
-      const top = was && (host.scrollTop * height) / was;
+      const top = (host.scrollTop * height) / was;
       leave();
       for (const [n, node] of lines) {
         const row = rows.at(side, n);
         if (row) put(n, node, row);
       }
       block.style.height = `${total * height}px`;
-      if (was) host.scrollTop = top;
+      host.scrollTop = top;
     }
     draw();
   }
@@ -188,7 +188,6 @@ export function renderExcerpt(
     "--widest",
     `${page.marks?.columns[side][tab] ?? 0}ch`,
   );
-  height = lineHeight(host);
   block.style.height = `${total * height}px`;
   // The lines above the definition often are its comment.
   const over = Math.floor(host.clientHeight / height / 4);
