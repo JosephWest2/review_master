@@ -1163,6 +1163,7 @@ export async function followNames(page) {
         };
         await page.route(url, hold);
         try {
+          await routesApply(page);
           await press("w");
           await uses.getByText("Finding uses…").waitFor();
           assert.ok(await uses.evaluate((el, previous) => el === previous, pinned));
