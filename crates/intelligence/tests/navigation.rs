@@ -937,6 +937,9 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
         matches!(&answer, Answer::Jump { target, .. } if target.span.line == 4),
         "{answer:?}"
     );
+    // A manifest or a test file says nothing about the name of a package.
+    index.add_unread(skipped("gone/go.mod", b""));
+    index.add_unread(skipped("gone/cut_test.go", b"<<<<<<< HEAD\npackage gone\n"));
     // What it declares is sure unless the clause of a file of the other package can't be read.
     assert!(!index.unsure_at("app/two.go", 8, 15));
     index.add_unread(skipped("gone/cut.go", b"<<<<<<< HEAD\npackage gone\n"));
@@ -982,17 +985,52 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
 #[test]
 fn a_replaced_line_of_a_go_file_can_declare_a_name() {
     let mut index = Index::default();
-    let source = "package a\n\nfunc Sum() {}\nfunc Cap() {}\nvar _, _ = Sum(), Cap()\n";
+    let source = "package a\n\nfunc Sum() {}\nfunc Cap() {}\nfunc Größe() {}\nvar _, _, _ = Sum(), Cap(), Größe()\n";
     add(&mut index, "a/a.go", source, false);
+    let user = "package b\n\nimport \"a\"\n\nvar _ = a.Cap()\n";
+    add(&mut index, "b/b.go", user, false);
     let bytes = b"package a\n\n// Sum\xe9 \nfunc use() { Cap() }\n";
     let text = String::from_utf8_lossy(bytes);
     let deadline = Instant::now() + Duration::from_secs(5);
     let symbols = Grammar::Go.symbols(&text, deadline).unwrap();
     index.add_unread(UnreadFile::replaced("a/b.go", &symbols, bytes, || false));
-    let answer = lookup(&index, "a/a.go", source, "Sum");
-    assert!(matches!(answer, Answer::Matches { .. }), "{answer:?}");
+    // One beyond ASCII can be spelled with the bytes that were replaced.
+    for name in ["Sum", "Größe"] {
+        let answer = lookup(&index, "a/a.go", source, name);
+        assert!(matches!(answer, Answer::Matches { .. }), "{answer:?}");
+    }
     let answer = lookup(&index, "a/a.go", source, "Cap");
     assert!(matches!(answer, Answer::Jump { .. }), "{answer:?}");
+    // The name of its package is known.
+    assert!(!index.unsure_at("b/b.go", 5, 11));
+}
+
+#[test]
+fn references_of_a_go_constant_include_one_read_as_a_type() {
+    let mut index = Index::default();
+    let limits = "package limits\n\nconst Max = 1\n";
+    add(&mut index, "limits/limits.go", limits, false);
+    let user = "package app\n\nimport \"limits\"\n\nvar _ = new(limits.Max)\n";
+    add(&mut index, "app/app.go", user, false);
+    let Answer::Matches { targets, .. } = index.references("limits/limits.go", 3, 7, 0) else {
+        panic!()
+    };
+    let uses: Vec<_> = targets.iter().map(|t| (t.path, t.span.line)).collect();
+    assert_eq!(uses, [("app/app.go", 5)]);
+}
+
+// Going back over every block of generated code would take time that grows with its square.
+#[test]
+fn a_go_assignment_is_looked_for_among_the_last_thousand_declarations() {
+    for (blocks, found) in [(990, true), (1010, false)] {
+        let blocks = "{ err := g(); h(err) }\n".repeat(blocks);
+        let source = format!("package a\nfunc f() {{\nerr := g()\n{blocks}a, err := g()\n}}\n");
+        let mut index = Index::default();
+        add(&mut index, "a.go", &source, false);
+        let answer = lookup(&index, "a.go", &source, "err");
+        let jump = matches!(&answer, Answer::Jump { target, .. } if target.span.line == 3);
+        assert_eq!(jump, found, "{answer:?}");
+    }
 }
 
 #[test]

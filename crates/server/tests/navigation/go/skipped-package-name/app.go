@@ -69,3 +69,12 @@ func (lib *box) hidden(archive *box, n names) {
     _ = box{archive: 1}
     //      ^ jump field
 }
+
+func alias() {
+    _ = archive.Raw
+    //  ^ jump app.go:8
+    type archive = box
+    //   ^ def alias
+    _ = archive{}
+    //  ^ jump alias
+}

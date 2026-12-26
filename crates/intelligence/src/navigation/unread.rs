@@ -338,10 +338,6 @@ impl Index {
             let dir = resolve::directory(&file.path);
             let source = file.path.ends_with(".go") && !file.path.ends_with("_test.go");
             let unnamed = source && file.package.is_none();
-            // A vendored package is imported without its prefix.
-            if let Some(module) = dir.strip_prefix("vendor/") {
-                unread.packages.entry(module.into()).or_default().unnamed |= unnamed;
-            }
             let package = unread.packages.entry(dir.into()).or_default();
             package.unnamed |= unnamed;
             package.whole |= !read;

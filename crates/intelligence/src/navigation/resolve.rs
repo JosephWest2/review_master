@@ -365,6 +365,15 @@ fn accepts_use(g: Grammar, n: &Occurrence, kind: Kind) -> bool {
             })
 }
 
+/// Whether a Go name read as a type can be a value of its package. The grammar
+/// can't tell in `new(archive.Uncompressed)` or `table[level.High][level.Low]`.
+fn go_value_as_type(g: Grammar, n: &Occurrence, kind: Kind) -> bool {
+    g == Grammar::Go
+        && n.role == Role::Type
+        && n.receiver.is_some()
+        && matches!(kind, Kind::Constant | Kind::Variable | Kind::Function)
+}
+
 /// The candidates of a name, ranked once for all uses that differ only in the
 /// type of their receiver.
 pub(super) struct Ranked<'a> {
@@ -1541,6 +1550,7 @@ impl Index {
                     path: &f.path,
                     name,
                     role: n.role,
+                    declares: g == Grammar::Go && n.kind == OccurrenceKind::Definition,
                     // Beyond this its text does not matter below, except
                     // where `scope` tells the uses apart.
                     receiver: n.receiver.as_deref().map(|r| match r {
@@ -1801,6 +1811,7 @@ impl Index {
                             (Grammar::Python, Role::Type, Kind::Variable)
                                 | (Grammar::Typescript, Role::Type, Kind::Constant)
                         ) && !accepts_use(f.symbols.grammar, site, kind)
+                            && !go_value_as_type(f.symbols.grammar, site, kind)
                     })
                 {
                     continue;

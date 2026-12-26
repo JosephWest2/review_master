@@ -98,3 +98,35 @@ func cases(v any, in chan int, n int) {
         //         ^ jump ok
     }
 }
+
+func assigns(xs map[int]int, in chan int) (last int) {
+    //                                     ^ def last-result
+    var k, v int
+    //  ^ def range-key
+    //     ^ def range-value
+    for k, v = range xs {
+    //  ^ jump range-key
+    //     ^ jump range-value
+    }
+    for last = range in {
+    //  ^ jump last-result
+        _ = last
+        //  ^ jump last-result
+    }
+    select {
+    case v = <-in:
+    //   ^ jump range-value
+        _ = v
+        //  ^ jump range-value
+    case w, ok := <-in:
+    //      ^ def labeled
+    again:
+        n, ok := w, ok
+        // ^ jump labeled
+        _, _ = n, ok
+        //        ^ jump labeled
+        goto again
+    }
+    return k
+    //     ^ jump range-key
+}

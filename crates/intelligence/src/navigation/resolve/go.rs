@@ -60,15 +60,21 @@ impl Index {
             None => (base, None),
         };
         let place = [dir.as_deref().unwrap_or_else(|| directory(&f.path))];
+        let declares = |d: &Definition| d.kind == Kind::Type && d.owner.is_none();
+        // A file that declares the type is built only with that one.
+        let own = dir.is_none() && f.named(t).any(|d| declares(d) && !d.local);
         self.unsure_in_package(place[0], t);
-        let here = |o: &File| dir.is_some() || package(f, o);
+        let here = |o: &File| match own {
+            true => std::ptr::eq(o, f),
+            false => dir.is_some() || package(f, o),
+        };
         let fields = || -> Vec<_> {
             (self.go_declared(&place, name))
                 .filter(|(o, d)| d.kind == Kind::Field && d.owner.as_deref() == Some(t) && here(o))
                 .collect()
         };
         let mut types = (self.go_declared(&place, t))
-            .filter(|(o, d)| d.kind == Kind::Type && d.owner.is_none() && here(o))
+            .filter(|(o, d)| declares(d) && here(o))
             .peekable();
         if types.peek().is_none() {
             // A type declared in a function is local, and its fields, or

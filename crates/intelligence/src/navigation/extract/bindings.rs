@@ -132,22 +132,18 @@ impl<'t, 's> Site<'_, 't, 's> {
         outer: &[Edge<'_>],
         out: &Symbols,
     ) -> bool {
-        let Some(function) = outer.iter().rfind(|e| function(e.node.kind())) else {
-            return false;
-        };
-        let case = match outer {
-            [.., case, _statements] if go_case(case.node.kind()) => Some(range(case.node).end),
-            _ => None,
-        };
+        // A label can stand before the `:=`.
+        let labeled = |e: &&Edge<'_>| e.node.kind() == "labeled_statement";
+        let case = outer.iter().rev().skip_while(labeled).nth(1);
+        let case = case.filter(|e| go_case(e.node.kind()));
+        let case = case.map(|e| e.node.end_byte() as u32);
         // Generated code can declare a name in tens of thousands of blocks.
-        let defs = (out.definitions.get(&n.name).into_iter().flatten().rev()).take(1000);
-        let start = function.node.start_byte() as u32;
-        defs.take_while(|d| out.names[d.pos as usize].byte >= start)
-            .any(|d| match d.kind {
-                Kind::Parameter => d.hidden.end == scope.start,
-                Kind::Variable => d.scope == *scope || case == Some(d.scope.end),
-                _ => false,
-            })
+        let mut defs = (out.definitions.get(&n.name).into_iter().flatten().rev()).take(1000);
+        defs.any(|d| match d.kind {
+            Kind::Parameter => d.hidden.end == scope.start,
+            Kind::Variable => d.scope == *scope || case == Some(d.scope.end),
+            _ => false,
+        })
     }
 
     fn java_pattern_scope(
@@ -607,11 +603,13 @@ impl<'t, 's> Site<'_, 't, 's> {
                 Variable
             }
             ("type_switch_statement", "alias") if g == Grammar::Go => Variable,
-            ("receive_statement", "left")
+            ("receive_statement" | "range_clause", "left")
                 if g == Grammar::Go && p.children(&mut p.walk()).any(|c| c.kind() == ":=") =>
             {
                 Variable
             }
+            // Without `:=` they assign.
+            ("range_clause", "left") => return None,
             ("resource" | "instanceof_expression", "name") if g == Grammar::Java => Variable,
             ("type_pattern" | "record_pattern_component", "")
                 if g == Grammar::Java && self.node.kind() == "identifier" =>
@@ -629,10 +627,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             }
             ("let_declaration" | "for_expression", "pattern")
             | ("var_spec" | "variable_declarator", "name")
-            | (
-                "short_var_declaration" | "range_clause" | "for_statement" | "for_in_statement",
-                "left",
-            )
+            | ("short_var_declaration" | "for_statement" | "for_in_statement", "left")
             | ("enhanced_for_statement", "name")
             | ("foreach_statement", "left") => Variable,
             ("foreach_statement", "")
