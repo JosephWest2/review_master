@@ -27,6 +27,9 @@ func main() {
     //^ def key
     _ = api.List{key: 1}
     //           ^ jump key
+    _ = api.Pair{Left: nil}
+    //           ^ jump left
+    //                 ^ outside
     _ = api.Twin{key: 1}
     //      ^ list twin
     //           ^ list key

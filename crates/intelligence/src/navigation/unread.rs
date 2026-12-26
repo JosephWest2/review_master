@@ -50,24 +50,65 @@ fn go_name(text: &str) -> Option<&str> {
     Some(&text[..end.unwrap_or(text.len())]).filter(|name| !name.is_empty())
 }
 
-/// The names a Go file may declare for its package: those that begin a line or
-/// a statement, alone or in a list, also after a keyword and its parenthesis.
-/// Local declarations and names that begin an expression are among them.
+/// The names a Go file declares for its package. The file may be one that does
+/// not parse, so a keyword that starts a line also starts a declaration.
 fn go_declared(text: &str) -> HashSet<Box<str>> {
     let mut names = HashSet::new();
-    for start in text.split(['\n', ';']).flat_map(|line| line.split("*/")) {
-        let mut rest = start.trim_start();
-        if let Some(word) = go_name(rest).filter(|w| ["type", "func", "var", "const"].contains(w)) {
-            rest = rest[word.len()..].trim_start();
-            rest = rest.strip_prefix('(').unwrap_or(rest).trim_start();
+    // How deep in brackets, whether those are of `var (`, and whether a
+    // declared name comes next, or came last.
+    let (mut depth, mut group, mut next, mut last) = (0u32, false, false, false);
+    let mut keyword = "";
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let mut taken = c.len_utf8();
+        if let Some(word) = go_name(rest) {
+            taken = word.len();
+            let starts =
+                rest.len() == text.len() || text[..text.len() - rest.len()].ends_with('\n');
+            let key = matches!(word, "type" | "func" | "var" | "const");
+            last = false;
+            if key && (starts || depth == 0) {
+                (depth, group, next, keyword) = (0, false, true, word);
+            } else if next {
+                names.insert(word.into());
+                (next, last) = (false, true);
+            }
+        } else if rest.starts_with("//") {
+            taken = rest.find('\n').unwrap_or(rest.len());
+        } else if rest.starts_with("/*") {
+            taken = rest[2..].find("*/").map_or(rest.len(), |end| end + 4);
+        } else {
+            match c {
+                '`' => taken = rest[1..].find('`').map_or(rest.len(), |end| end + 2),
+                '"' | '\'' => {
+                    let mut escaped = false;
+                    let end = rest[1..].find(|d| {
+                        let ends = d == '\n' || d == c && !escaped;
+                        escaped = d == '\\' && !escaped;
+                        ends
+                    });
+                    taken = end.map_or(rest.len(), |end| {
+                        end + 1 + usize::from(rest[end + 1..].starts_with(c))
+                    });
+                }
+                '(' | '[' | '{' => {
+                    // A method is no name of the package.
+                    group |= next && depth == 0 && keyword != "func";
+                    next &= group;
+                    depth += 1;
+                }
+                ')' | ']' | '}' => {
+                    depth = depth.saturating_sub(1);
+                    group &= depth > 0;
+                    next &= group;
+                }
+                '\n' | ';' => next |= group && depth == 1,
+                ',' => next |= last,
+                _ => {}
+            }
+            last &= c.is_whitespace();
         }
-        while let Some(name) = go_name(rest) {
-            names.insert(name.into());
-            let Some(next) = rest[name.len()..].trim_start().strip_prefix(',') else {
-                break;
-            };
-            rest = next.trim_start();
-        }
+        rest = &rest[taken..];
     }
     names
 }
@@ -139,8 +180,12 @@ impl UnreadFile {
             package: None,
         };
         if let Some(text) = text {
-            file.package = go_package(&String::from_utf8_lossy(text)).map(Into::into);
             file.read(text, |_| true, cancel);
+            if grammar == Grammar::Go {
+                let text = String::from_utf8_lossy(text).replace('\0', "");
+                file.package = go_package(&text).map(Into::into);
+                file.declared = go_declared(&text);
+            }
         }
         file
     }
@@ -169,6 +214,7 @@ impl UnreadFile {
         }
         // The index has the package clause.
         file.package = Some("".into());
+        file.declared = file.names.clone().unwrap_or_default();
         file.non_ascii = true;
         file
     }
@@ -183,13 +229,6 @@ impl UnreadFile {
             joined = text.iter().copied().filter(|&c| c != 0).collect();
             text = &joined;
             self.non_ascii = true;
-        }
-        if grammar == Grammar::Go {
-            let kept: Vec<_> = text
-                .split(|&c| c == b'\n')
-                .filter(|line| keep(line))
-                .collect();
-            self.declared = go_declared(&String::from_utf8_lossy(&kept.join(&b'\n')));
         }
         // A module can be named by its file or directory rather than its
         // text, and file systems can ignore case. So can PHP names.
@@ -399,6 +438,14 @@ impl Index {
                     })
                 }),
         )
+    }
+
+    /// Whether an unread file may declare a name that `f` uses by itself.
+    pub(super) fn unsure_unqualified(&self, f: &File, name: &str) -> bool {
+        match f.symbols.grammar {
+            Grammar::Go => self.unsure_in_package(resolve::directory(&f.path), name),
+            g => self.unsure(g, name),
+        }
     }
 
     /// A name reached through an import also depends on the name it

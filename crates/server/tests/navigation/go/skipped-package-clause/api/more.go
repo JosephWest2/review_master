@@ -3,7 +3,14 @@ package api
 
 func size(l List) int { return len(List(l)) }
 
+func pair() Pair {
+	return Pair{
+		Left: nil,
+	}
+}
+
 type (
+	uint8 int
 	Other int
 	Twin  struct{}
 )

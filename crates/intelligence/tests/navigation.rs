@@ -898,6 +898,21 @@ fn references_of_a_go_package_name_stay_with_its_import() {
 }
 
 #[test]
+fn references_of_a_go_variable_include_what_only_assigns_to_it() {
+    let src = "package a\nfunc f() error {\n\ta, err := g()\n\tc, err := g()\n\t_, _ = a, c\n\treturn err\n}\n";
+    let mut index = Index::default();
+    add(&mut index, "a.go", src, false);
+    // From the declaration, the second `:=` and the use after it alike.
+    for (line, column) in [(3, 5), (4, 5), (6, 9)] {
+        let Answer::Matches { targets, .. } = index.references("a.go", line, column, 0) else {
+            panic!()
+        };
+        let lines: Vec<_> = targets.iter().map(|t| t.span.line).collect();
+        assert_eq!(lines, [4, 6], "{line}");
+    }
+}
+
+#[test]
 fn references_keep_labels_and_variables_apart() {
     for (path, src, variable, label) in [
         (

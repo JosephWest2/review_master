@@ -530,11 +530,14 @@ impl Index {
                 go::Key::Struct(Some((o, s))) => {
                     let hint = s.hint.as_deref().unwrap_or_default();
                     Some(match hint.split(' ').skip(1).any(|e| e == name) {
-                        true => (self.package_candidates(o, name))
-                            .filter(|(other, d)| {
-                                d.kind == Kind::Type && d.owner.is_none() && package(o, other)
-                            })
-                            .collect(),
+                        true => {
+                            self.unsure_in_package(directory(&o.path), name);
+                            (self.package_candidates(o, name))
+                                .filter(|(other, d)| {
+                                    d.kind == Kind::Type && d.owner.is_none() && package(o, other)
+                                })
+                                .collect()
+                        }
                         false => Vec::new(),
                     })
                 }
@@ -550,10 +553,11 @@ impl Index {
                 // Fields of several copies of a Go package.
                 let dir = |h: &Hit<'a>| directory(&h.0.path);
                 let copies = hits.iter().any(|h| dir(h) != dir(&hits[0]));
-                let badge = match (self.unsure(g, name) || copies, here) {
-                    (true, _) => Badge::BestMatches,
-                    (_, true) => Badge::Scoped,
-                    _ => Badge::Resolved,
+                // What an unread file could change was noted with the type.
+                let badge = match here {
+                    _ if copies || self.incomplete => Badge::BestMatches,
+                    true => Badge::Scoped,
+                    false => Badge::Resolved,
                 };
                 return answer(hits, badge);
             }
@@ -1305,10 +1309,7 @@ impl Index {
                 };
                 return Some(answer(
                     scoped,
-                    if match g {
-                        Go => self.unsure_in_package(directory(&f.path), name),
-                        _ => self.unsure(g, name),
-                    } {
+                    if self.unsure_unqualified(f, name) {
                         Badge::BestMatches
                     } else {
                         badge
@@ -1501,7 +1502,7 @@ impl Index {
                 };
             }
             // A star import can supply the name instead.
-            return if !(self.unsure(g, name)
+            return if !(self.unsure_unqualified(f, name)
                 || g == Grammar::Python && self.python_star_may_supply(f, n))
                 && let Some(key) = builtin(self, f, n)
             {

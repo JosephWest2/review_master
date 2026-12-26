@@ -124,16 +124,14 @@ impl Index {
             }
             _ => Key::Value,
         });
+        self.note(unread);
         let Some((o, d)) = own else {
-            self.note(unread);
             return followed;
         };
         let mut hits = fields();
         if let Key::Fields(more) = followed {
             let far = |h: &Hit<'a>| directory(&h.0.path) != directory(&o.path);
-            let before = hits.len();
             hits.extend(more.into_iter().filter(far));
-            self.note(unread && hits.len() > before);
         }
         match hits.is_empty() {
             true => Key::Struct(Some((o, d))),
