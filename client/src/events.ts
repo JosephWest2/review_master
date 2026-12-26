@@ -21,6 +21,8 @@ interface Update {
   annotations: number;
   registered: boolean;
   version: number;
+  /** Which run of the daemon answers. Missing from one older than this page. */
+  run?: number;
   after: number;
   events: Notice[];
   /** Missing from a daemon older than this page. */
@@ -59,6 +61,7 @@ export async function stream(
 ) {
   let indexes = 0;
   let version: number | undefined;
+  let run: number | undefined;
   const cursor = sessionStorage.getItem("rvw.after");
   let after = cursor === null ? undefined : Number(cursor);
   let retry = 250;
@@ -80,6 +83,12 @@ export async function stream(
         signal,
       );
       if (signal.aborted) return;
+      // Between two requests of a tab that nobody sees, the daemon can be
+      // replaced without one that fails. That is a lost connection all the same.
+      const replaced =
+        version !== undefined && retry === 250 && run !== data.run;
+      run = data.run;
+      if (replaced) throw Error("Another run of the daemon");
       setListening(data.listening ?? []);
       if (view !== session.view) continue;
       await session.receive(

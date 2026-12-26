@@ -567,6 +567,8 @@ pub struct Store {
     jobs: Arc<mpsc::Sender<Job>>,
     looks: Option<mpsc::Sender<Look>>,
     changed: watch::Receiver<u64>,
+    // Where `changed` started, which no other run of the daemon has.
+    run: u64,
     listeners: Arc<Listeners>,
 }
 
@@ -703,6 +705,7 @@ impl Store {
                 .unwrap_or_default()
                 .as_micros() as u64,
         );
+        let run = *changed.borrow();
         let (ready, start) = oneshot::channel();
         std::thread::Builder::new()
             .name("review-store".into())
@@ -752,6 +755,7 @@ impl Store {
             path,
             jobs,
             looks,
+            run,
             changed,
             listeners: Default::default(),
         };
