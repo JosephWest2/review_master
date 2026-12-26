@@ -367,11 +367,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 error.context(format!("Cannot read --input {path}"))
             }
         })?;
-        if op.requires_unique_fields() {
-            RequestJson::unique(&data)?
-        } else {
-            serde_json::from_slice(&data)?
-        }
+        RequestJson::unique(&data)?
     } else {
         json!({})
     };
@@ -441,10 +437,10 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                     RequestJson::unique(s.as_bytes())?
                 }
                 "locations" | "notes" if op.viewer() && !s.trim_start().starts_with('[') => {
-                    serde_json::from_slice(&read(s)?)?
+                    RequestJson::unique(&read(s)?)?
                 }
-                "locations" | "notes" | "files" if op.viewer() => serde_json::from_str(s)?,
-                "items" if !s.trim_start().starts_with('[') => serde_json::from_slice(&read(s)?)?,
+                "locations" | "notes" | "files" if op.viewer() => RequestJson::unique(s.as_bytes())?,
+                "items" if !s.trim_start().starts_with('[') => RequestJson::unique(&read(s)?)?,
                 "base" | "cursor" if s == "null" => Value::Null,
                 "revision"
                     if matches!(op.action, Action::Decide | Action::Gate | Action::Amend) =>
@@ -461,9 +457,11 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                     .ok()
                     .filter(|v: &Value| v == true || v.is_u64())
                     .context("Expected whole seconds after --wait")?,
-                "id" | "keys" | "changes" | "revision" | "items" => serde_json::from_str(s)?,
+                "id" | "keys" | "changes" | "revision" | "items" => {
+                    RequestJson::unique(s.as_bytes())?
+                }
                 "options" | "addresses" | "reviews" if s.trim_start().starts_with('[') => {
-                    serde_json::from_str(s)?
+                    RequestJson::unique(s.as_bytes())?
                 }
                 "reviews" | "addresses" => json!(s.split(',').collect::<Vec<_>>()),
                 _ => json!(s),

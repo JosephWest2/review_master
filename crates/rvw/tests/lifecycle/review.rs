@@ -8,6 +8,8 @@ mod inbox;
 mod mode;
 #[path = "next.rs"]
 mod next;
+#[path = "program.rs"]
+mod program;
 #[path = "range_ticks.rs"]
 mod range_ticks;
 #[path = "saved_revisions.rs"]
