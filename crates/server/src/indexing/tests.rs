@@ -938,12 +938,14 @@ async fn go_checks_the_callers_toolchain_and_modules_before_indexing() {
         .unwrap();
     let embed = "ui/serve.go:15:12: pattern build/*: no matching files found";
     let unlisted = "pattern ./...: directory prefix . does not contain modules listed in go.work or their selected dependencies";
+    let older = "go: module . listed in go.work file requires go >= 1.27.0, but go.work lists go 1.24; to update it:";
     // What go says next, so the advice is for the message before.
     for (remedy, next) in [
         ("go.dev", "module lookup disabled"),
         ("go mod download", embed),
         ("Build or generate them", unlisted),
-        ("go work use .", unlisted),
+        ("go work use .", older),
+        ("version on PATH, run go work use .", unlisted),
         ("Name a directory", ""),
     ] {
         if remedy == "Name a directory" {
