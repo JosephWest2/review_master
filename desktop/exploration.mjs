@@ -359,36 +359,62 @@ export async function lateColours(page, root, env, rvw, pair) {
   const ruby = Array.from({ length: 300 }, (_, i) => `def area_${i}; end\n`);
   writeFileSync(join(repo, "late.rb"), ruby.join(""));
   const rows = "**/owner/file_rows";
-  const colours = Promise.withResolvers();
+  const colours = Array.from({ length: 3 }, () => Promise.withResolvers());
+  let asked = 0;
   const hold = async (route) => {
-    if (route.request().postDataJSON().colour) await colours.promise;
-    await route.continue();
+    const input = route.request().postDataJSON();
+    if (!input.colour) return route.continue();
+    const n = asked++;
+    await colours[n].promise;
+    // The first answer has no colours yet, as when the helper could not start.
+    if (n < 2) return route.continue({ postData: { ...input, colour: n > 0 } });
+    const response = await route.fetch();
+    const page = await response.json();
+    page.head.syntax.limit = "Timeout";
+    await route.fulfill({ response, json: page });
   };
   await page.route(rows, hold);
   execFileSync(rvw, ["late.rb"], { cwd: repo, env });
   await pair();
   await page.locator("#row-0 .source").filter({ hasText: "def area_0" }).waitFor();
-  const code = page.locator(".code");
-  await code.evaluate((el) => {
-    el.scrollTop = 1500;
+  await page.evaluate(() => {
+    const later = window.setTimeout;
+    window.setTimeout = (run, ms, ...rest) => {
+      if (ms !== 5000) return later(run, ms, ...rest);
+      window.tryAgain = run;
+    };
   });
-  await page
-    .locator(".source")
-    .filter({ hasText: "def area_90" })
-    .dblclick({
-      position: { x: 50, y: 8 },
-    });
+  colours[0].resolve();
+  await page.waitForFunction(() => window.tryAgain);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  const code = page.locator(".code");
   const state = () =>
     code.evaluate((el) => [
       el.scrollTop,
       [...(CSS.highlights.get("selection") ?? [])].map(String).join(),
     ]);
-  const before = await state();
-  assert.equal(before[1], "area_90");
+  const arrive = async (name, gate) => {
+    const before = await state();
+    assert.equal(before[1], name);
+    gate.resolve();
+    await page.locator(".source .t-function").filter({ hasText: name }).first().waitFor();
+    assert.deepEqual(await state(), before);
+  };
   assert.equal(await page.locator(".source [class^=t-]").count(), 0);
-  colours.resolve();
-  await page.locator(".source .t-function").filter({ hasText: "area_90" }).waitFor();
-  assert.deepEqual(await state(), before);
+  assert.equal(asked, 1);
+  await page.evaluate(() => window.tryAgain());
+  await arrive("area_1", colours[1]);
+  // The next page gets its colours after the first.
+  await code.evaluate((el) => {
+    el.scrollTop = 2000;
+  });
+  await page
+    .locator(".source")
+    .filter({ hasText: "def area_110" })
+    .dblclick({ position: { x: 50, y: 8 } });
+  await arrive("area_110", colours[2]);
+  await page.getByText("Colors incomplete: Timeout").waitFor();
   await page.unroute(rows, hold);
 }
 

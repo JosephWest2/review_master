@@ -76,6 +76,8 @@ fn files_without_a_grammar_are_coloured_after_their_rows() {
     let h = Home::repo();
     let repo = h.root.path().join("repo");
     fs::write(repo.join("a.rb"), "def a\nend\n").unwrap();
+    fs::write(repo.join("same.rb"), "def a\nend\n").unwrap();
+    fs::write(repo.join("long.rb"), "a".repeat(17 << 10)).unwrap();
     fs::write(repo.join("a.rs"), "fn a() {}\n").unwrap();
     let receipt = h.rvw(&["submit", "--head", "WORKTREE"]);
     let read = |path: &str, colour: bool| {
@@ -85,7 +87,7 @@ fn files_without_a_grammar_are_coloured_after_their_rows() {
         let tokens = page["rows"][0]["head"]["tokens"].clone();
         (page["head"]["syntax"].clone(), tokens)
     };
-    let syntax = |pending| json!({"name":"Ruby","pending":pending});
+    let syntax = |pending| json!({"name":"Ruby","pending":pending,"limit":null});
     assert_eq!(read("a.rb", false), (syntax(true), json!([])));
     let coloured = (
         syntax(false),
@@ -93,14 +95,20 @@ fn files_without_a_grammar_are_coloured_after_their_rows() {
     );
     assert_eq!(read("a.rb", true), coloured);
     assert_eq!(read("a.rb", false), coloured);
+    assert_eq!(read("same.rb", false), coloured);
+    assert_eq!(read("long.rb", false), (syntax(false), json!([])));
     let (none, tokens) = read("a.rs", false);
     assert!(none.is_null());
     assert_eq!(tokens[0], json!([1, 2, "keyword"]));
 }
 
 // This line takes the SCSS definition half a minute.
+fn slow_scss() -> String {
+    format!("$a: 1;\n{}\n", "a-b-".repeat(125))
+}
+
 #[test]
-fn colouring_ends_at_its_time_limit() {
+fn a_file_keeps_the_colours_it_had_at_the_time_limit() {
     let h = Home::new();
     let mut command = h.command();
     command.args([rvw_server::COLOUR_HELPER, "200"]);
@@ -112,12 +120,72 @@ fn colouring_ends_at_its_time_limit() {
     let start = Instant::now();
     let mut input = helper.stdin.take().unwrap();
     input
-        .write_all(format!("SCSS\n{}\n", "a-b-".repeat(125)).as_bytes())
+        .write_all(format!("SCSS\n{}", slow_scss()).as_bytes())
         .unwrap();
     drop(input);
     let output = helper.wait_with_output().unwrap();
-    assert!(!output.status.success() && output.stdout.is_empty());
+    assert!(!output.status.success());
+    assert_eq!(output.stdout.len(), "$a: 1;\n".len());
     assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn slow_colours_hold_up_no_others_and_end_with_their_request() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    fs::write(repo.join("a.rb"), "def a\nend\n").unwrap();
+    for i in 0..3 {
+        fs::write(repo.join(format!("{i}.scss")), slow_scss() + &i.to_string()).unwrap();
+    }
+    let receipt = h.rvw(&["submit", "--head", "WORKTREE"]);
+    let browser = h.pair();
+    let address = h.connect().1;
+    let ask = |path: &str| {
+        let id = &receipt["review_id"];
+        let body = json!({"review_id":id,"revision":1,"path":path,"colour":true}).to_string();
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(stream, "POST /owner/file_rows HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nX-Rvw-Browser: {browser}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        stream
+    };
+    let answer = |mut stream: TcpStream| {
+        let mut text = String::new();
+        stream.read_to_string(&mut text).unwrap();
+        let page = parse(text.split_once("\r\n\r\n").unwrap().1);
+        page["head"]["syntax"]["pending"].clone()
+    };
+    let program = h.bin.path().join("rvw");
+    let helpers = || -> Vec<i32> {
+        let list = Command::new("ps").args(["-axo", "pid=,command="]).output();
+        success(list.unwrap())
+            .lines()
+            .filter(|l| l.contains(program.to_str().unwrap()) && l.contains("--colour-helper"))
+            .map(|l| l.split_whitespace().next().unwrap().parse().unwrap())
+            .collect()
+    };
+    let wait = |count: usize| {
+        let start = Instant::now();
+        while helpers().len() != count {
+            assert!(start.elapsed() < Duration::from_secs(5), "{:?}", helpers());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let failed = ask("0.scss");
+    wait(1);
+    let pid = Pid::from_raw(helpers()[0]).unwrap();
+    let slow = [ask("1.scss"), ask("2.scss")];
+    wait(3);
+    assert_eq!(answer(ask("a.rb")), false);
+    // A helper that was killed says nothing about the file. It is tried again.
+    kill_process(pid, Signal::KILL).unwrap();
+    assert_eq!(answer(failed), true);
+    drop(slow);
+    wait(0);
+    let again = ask("0.scss");
+    wait(1);
+    drop(again);
 }
 
 #[test]

@@ -4,6 +4,7 @@ import {
   request,
   type Side,
   type Target,
+  transient,
 } from "../api";
 import { FileLinks } from "./links";
 export type Token = [number, number, string];
@@ -65,7 +66,7 @@ interface Meta {
   limit: string | null;
   // What colours a file that has no grammar. Its colours take longer than a
   // first paint may, so its rows can come without them.
-  syntax?: { name: string; pending: boolean } | null;
+  syntax?: { name: string; pending: boolean; limit: string | null } | null;
 }
 export type FileStatus = "Added" | "Deleted" | "Modified" | "Renamed" | null;
 export interface FileInfo {
@@ -159,8 +160,9 @@ export class Rows {
       return value;
     });
   }
+  // Whether the colours came. The daemon can fail to get them for now.
   async colour(page: Page, signal: AbortSignal) {
-    const { rows } = await request<Page>(
+    const late = await request<Page>(
       "file_rows",
       {
         ...this.input,
@@ -169,12 +171,23 @@ export class Rows {
         colour: true,
       },
       signal,
-    );
+    ).catch((error) => {
+      if (!transient(error)) throw error;
+    });
+    if (!late) return false;
+    const { rows, head, base } = late;
+    if (head.syntax?.pending || base.syntax?.pending) return false;
+    for (const to of [page, this.page]) {
+      if (!to) continue;
+      to.head.syntax = head.syntax;
+      to.base.syntax = base.syntax;
+    }
     page.rows.forEach((row, i) => {
       if (row.head) row.head.tokens = rows[i]?.head?.tokens ?? [];
       if (row.base) row.base.tokens = rows[i]?.base?.tokens ?? [];
     });
     this.plain.delete(page);
+    return true;
   }
   // The runs open here. None are, once the old file is another one.
   get open() {
