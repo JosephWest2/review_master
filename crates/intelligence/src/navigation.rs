@@ -677,7 +677,6 @@ struct RankKey<'a> {
     role: Role,
     receiver: Option<&'a str>,
     qualified: bool,
-    hint: Option<&'a str>,
     scope: Option<u32>,
 }
 
@@ -690,6 +689,7 @@ type JavaMembers<'a> =
 #[derive(Default)]
 struct Kept<'a> {
     go_bound: resolve::GoBound<'a>,
+    python_named: resolve::PythonNamed<'a>,
     java_members: JavaMembers<'a>,
     rust_exports: resolve::RustExports<'a>,
 }
@@ -698,7 +698,8 @@ struct Kept<'a> {
 #[derive(Default)]
 pub struct Candidates<'a> {
     kept: Kept<'a>,
-    ids: HashMap<RankKey<'a>, usize>,
+    ranked: HashMap<RankKey<'a>, resolve::Ranked<'a>>,
+    go_fields: HashMap<(&'a str, &'a str), usize>,
     answers: Vec<Answer<'a>>,
     ordered: HashMap<(usize, Vec<bool>), usize>,
 }
@@ -743,13 +744,11 @@ enum Expansion<'a, 'b> {
     Names,
     Full,
     Page(&'b mut Candidates<'a>),
-    Batch(&'b mut Kept<'a>),
 }
 
 impl<'a> Expansion<'a, '_> {
     fn kept(&mut self) -> Option<&mut Kept<'a>> {
         match self {
-            Expansion::Batch(kept) => Some(kept),
             Expansion::Page(page) => Some(&mut page.kept),
             _ => None,
         }
@@ -1344,20 +1343,11 @@ impl Index {
                 })
         })
     }
+    /// The links of a whole file, for tests. A list stands for its place among
+    /// the answers of a `Candidates`, as in a response.
     pub fn links(&self, path: &str) -> impl Iterator<Item = Link<'_>> {
-        self.links_from(path, 0)
-    }
-    pub fn links_from(&self, path: &str, offset: usize) -> impl Iterator<Item = Link<'_>> {
-        let mut kept = Kept::default();
-        self.identifiers(path, offset).map(move |id| {
-            if matches!(
-                id.file.symbols.grammar,
-                Grammar::Go | Grammar::Java | Grammar::Rust
-            ) {
-                id.link(Expansion::Batch(&mut kept))
-            } else {
-                id.basic()
-            }
-        })
+        let mut lists = Candidates::default();
+        self.identifiers(path, 0)
+            .map(move |id| id.preload(&mut lists))
     }
 }

@@ -168,19 +168,28 @@ impl Index {
             .flat_map(move |o| o.named(name).filter(|d| !d.local).map(move |d| (o, d)))
     }
 
-    /// Every field or type named `name`, nearest first.
+    /// Every field or type named `name`, nearest first. The uses in a response
+    /// share the list.
     pub(super) fn go_fields<'a>(
         &'a self,
         f: &'a File,
-        name: &str,
+        name: &'a str,
         expand: Expansion<'a, '_>,
     ) -> Answer<'a> {
+        let names = matches!(expand, Expansion::Names);
+        let mut page = match expand {
+            Expansion::Page(lists) => Some(lists),
+            Expansion::Names | Expansion::Full => None,
+        };
+        if let Some(&id) = (page.as_ref()).and_then(|p| p.go_fields.get(&(&*f.path, name))) {
+            return Answer::Candidates { id };
+        }
         let named = |d: &Definition| matches!(d.kind, Kind::Field | Kind::Type);
         let mut hits: Vec<_> = self.candidates(f, name).filter(|(_, d)| named(d)).collect();
         if hits.is_empty() {
             return Answer::None;
         }
-        if matches!(expand, Expansion::Names | Expansion::Batch(_)) {
+        if names {
             return Answer::NameOnly;
         }
         let near = |o: &File| {
@@ -191,6 +200,15 @@ impl Index {
                 .count()
         };
         hits.sort_by_cached_key(|(o, _)| Reverse(near(o)));
-        answer(hits, Badge::BestMatches)
+        let choices = answer(hits, Badge::BestMatches);
+        match &mut page {
+            Some(lists) => {
+                let id = lists.answers.len();
+                lists.go_fields.insert((&f.path, name), id);
+                lists.answers.push(choices);
+                Answer::Candidates { id }
+            }
+            None => choices,
+        }
     }
 }

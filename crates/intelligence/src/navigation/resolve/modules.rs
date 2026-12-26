@@ -13,6 +13,11 @@ fn join(dir: &str, rest: &str) -> String {
     }
 }
 
+/// What a name taken from the module of a Python import can be, by the file,
+/// the address of the import and the name. Files with the same content share
+/// their imports.
+pub(crate) type PythonNamed<'a> = HashMap<(&'a str, usize, &'a str), (Vec<Hit<'a>>, bool)>;
+
 /// By a Go file's path and a name, the imports that bind the name or that an
 /// unread file may change, each with both.
 pub(crate) type GoBound<'a> = HashMap<(&'a str, &'a str), Vec<(&'a Import, bool, bool)>>;
@@ -350,6 +355,33 @@ impl Index {
             }
             None => settle(),
         }
+    }
+
+    /// The declarations of `name` in the files that the module of `i` can be.
+    fn python_named<'a>(
+        &'a self,
+        f: &'a File,
+        i: &'a Import,
+        name: &'a str,
+        expand: &mut Expansion<'a, '_>,
+    ) -> Vec<Hit<'a>> {
+        let find = || {
+            unread::noting(|| {
+                (self.candidates(f, name))
+                    .filter(|(other, d)| module_matches(self, f, other, d, i, false))
+                    .collect()
+            })
+        };
+        let (hits, unread) = match expand.kept() {
+            Some(kept) => (kept
+                .python_named
+                .entry((&f.path, std::ptr::from_ref(i).addr(), name)))
+            .or_insert_with(find)
+            .clone(),
+            None => find(),
+        };
+        self.note(unread);
+        hits
     }
 
     /// A Go package is a directory, so its name leads to the line in the same
@@ -700,17 +732,20 @@ impl Index {
                 _ => &[],
             };
             let go_hits = go.is_some().then(|| self.go_declared(dirs, wanted));
-            let others = (go.is_none()).then(|| {
+            let python = (g == Grammar::Python).then(|| self.python_named(f, i, wanted, expand));
+            let others = (go.is_none() && python.is_none()).then(|| {
                 self.candidates(f, wanted)
                     .filter(|_| family(g) != Grammar::Typescript)
             });
             let others = others.into_iter().flatten();
-            for (other, d) in go_hits.into_iter().flatten().chain(others) {
+            let settled = go_hits.into_iter().flatten();
+            for (other, d) in settled.chain(python.into_iter().flatten()).chain(others) {
                 if !takes(d) {
                     continue;
                 }
                 let here = match g {
                     Grammar::Go => d.owner.is_none(),
+                    Grammar::Python => true,
                     _ => module_matches(self, f, other, d, i, crates),
                 };
                 if !here {

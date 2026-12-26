@@ -13,7 +13,7 @@ use super::*;
 use builtins::builtin;
 pub(super) use cs::CsCache;
 pub(super) use exports::ExportMap;
-pub(super) use modules::GoBound;
+pub(super) use modules::{GoBound, PythonNamed};
 pub(super) use reexports::PythonExports;
 pub(super) use rust_modules::RustExports;
 pub(super) use scopes::Scopes;
@@ -167,27 +167,7 @@ fn answer(mut hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
     {
         hits.retain(|(f, d)| !c_enum_constant(f, d));
     }
-    // A TypeScript namespace merged with another declaration of its name
-    // only adds members to it.
-    fn name<'f>(o: &'f File, e: &Definition) -> &'f Name {
-        &o.symbols.names[e.pos as usize].name
-    }
-    let others: Vec<_> = (hits.iter().copied())
-        .filter(|(_, d)| d.kind != Kind::Module)
-        .collect();
-    let merged = |&(f, d): &Hit<'_>| {
-        d.kind == Kind::Module
-            && family(f.symbols.grammar) == Grammar::Typescript
-            && (others.iter()).any(|&(o, e)| {
-                typescript::tally();
-                std::ptr::eq(o, f) && name(o, e) == name(f, d)
-            })
-    };
-    if hits.iter().any(merged) {
-        let keep = hits.iter().map(|h| !merged(h)).collect::<Vec<_>>();
-        let mut keep = keep.into_iter();
-        hits.retain(|_| keep.next().unwrap_or(true));
-    }
+    merge_namespaces(&mut hits);
     if badge != Badge::BestMatches {
         c_one_declaration(&mut hits);
     }
@@ -209,6 +189,29 @@ fn answer(mut hits: Vec<Hit<'_>>, badge: Badge) -> Answer<'_> {
         badge,
         targets,
         truncated,
+    }
+}
+/// A TypeScript namespace merged with another declaration of its name only
+/// adds members to it.
+fn merge_namespaces(hits: &mut Vec<Hit<'_>>) {
+    fn name<'f>(o: &'f File, e: &Definition) -> &'f Name {
+        &o.symbols.names[e.pos as usize].name
+    }
+    let others: Vec<_> = (hits.iter().copied())
+        .filter(|(_, d)| d.kind != Kind::Module)
+        .collect();
+    let merged = |&(f, d): &Hit<'_>| {
+        d.kind == Kind::Module
+            && family(f.symbols.grammar) == Grammar::Typescript
+            && (others.iter()).any(|&(o, e)| {
+                typescript::tally();
+                std::ptr::eq(o, f) && name(o, e) == name(f, d)
+            })
+    };
+    if hits.iter().any(merged) {
+        let keep = hits.iter().map(|h| !merged(h)).collect::<Vec<_>>();
+        let mut keep = keep.into_iter();
+        hits.retain(|_| keep.next().unwrap_or(true));
     }
 }
 /// In C, `typedef struct Foo {…} Foo` declares one type twice, and
@@ -361,6 +364,17 @@ fn accepts_use(g: Grammar, n: &Occurrence, kind: Kind) -> bool {
                 _ => true,
             })
 }
+
+/// The candidates of a name, ranked once for all uses that differ only in the
+/// type of their receiver.
+pub(super) struct Ranked<'a> {
+    all: Vec<Hit<'a>>,
+    first: List<'a>,
+    /// The members by the type that owns them, once a use needs them.
+    owned: Option<HashMap<&'a str, List<'a>>>,
+}
+/// Hits, and the place of their list in the response once a use has it.
+type List<'a> = (Vec<Hit<'a>>, Option<usize>);
 
 impl Index {
     fn candidates<'a, 'n>(
@@ -1516,7 +1530,7 @@ impl Index {
             };
         }
         let page = match expand {
-            Expansion::Names | Expansion::Batch(_) => return Answer::NameOnly,
+            Expansion::Names => return Answer::NameOnly,
             Expansion::Full => None,
             Expansion::Page(lists) => {
                 // C# arity/namespace and visible JS writes are position-specific.
@@ -1529,22 +1543,25 @@ impl Index {
                     path: &f.path,
                     name,
                     role: n.role,
-                    receiver: n.receiver.as_deref(),
+                    // Beyond this its text does not matter below, except
+                    // where `scope` tells the uses apart.
+                    receiver: n.receiver.as_deref().map(|r| match r {
+                        "" | "this" => r,
+                        _ if g == Grammar::Php => r,
+                        _ => ".",
+                    }),
                     qualified: n.qualified,
-                    hint,
                     scope,
                 };
-                if let Some(&id) = lists.ids.get(&key) {
-                    return Answer::Candidates { id };
-                }
-                Some((lists, key))
+                Some((&mut lists.answers, lists.ranked.entry(key)))
             }
         };
-        let mut hits = self
-            .candidates(f, name)
-            .chain(replacements.map(|d| (f, d)))
-            .filter(|(other, d)| {
-                accepts_use(g, n, d.kind)
+        let find = || {
+            let mut hits = self
+                .candidates(f, name)
+                .chain(replacements.map(|d| (f, d)))
+                .filter(|(other, d)| {
+                    accepts_use(g, n, d.kind)
                     // An unrelated namespace or abstract class introduced by
                     // TypeScript member lookup cannot establish a package export.
                     && !(unplaced_import && (d.kind == Kind::Module || d.js_abstract_class))
@@ -1552,35 +1569,45 @@ impl Index {
                     && !go_bare_field(f, n, d)
                     && !trait_type_hidden(f, n, other, d)
                     && (g != Grammar::CSharp || other.cs_accepts(d, f.symbols.csharp.arity(n.byte)))
-            })
-            .collect::<Vec<_>>();
-        if let Some(binding) = shadow
-            && hits
-                .iter()
-                .any(|(_, d)| typescript::enum_member(d) && d.owner == n.receiver)
-        {
-            hits.retain(|(o, d)| {
-                !typescript::enum_member(d)
-                    && (!binding.js_inline_object
-                        || std::ptr::eq(*o, f)
-                            && binding
-                                .scope
-                                .contains(&o.symbols.names[d.pos as usize].byte))
-            });
-        }
-        if hits.is_empty() {
-            return Answer::None;
-        }
+                })
+                .collect::<Vec<_>>();
+            if let Some(binding) = shadow
+                && hits
+                    .iter()
+                    .any(|(_, d)| typescript::enum_member(d) && d.owner == n.receiver)
+            {
+                hits.retain(|(o, d)| {
+                    !typescript::enum_member(d)
+                        && (!binding.js_inline_object
+                            || std::ptr::eq(*o, f)
+                                && binding
+                                    .scope
+                                    .contains(&o.symbols.names[d.pos as usize].byte))
+                });
+            }
+            merge_namespaces(&mut hits);
+            hits
+        };
         let js_member = family(g) == Grammar::Typescript
             && n.receiver.as_deref().is_some_and(|r| !r.is_empty());
-        hits.sort_by_cached_key(|(other, d)| {
-            let same_dir = directory(&other.path) == directory(&f.path);
-            let common = other
-                .path
-                .split('/')
-                .zip(f.path.split('/'))
-                .take_while(|(a, b)| a == b)
-                .count();
+        // What the order takes from the file. A file's hits follow each other.
+        let near = |other: &File| {
+            (
+                Reverse(directory(&other.path) == directory(&f.path)),
+                Reverse(package(f, other)),
+                Reverse(
+                    (other.path.split('/').zip(f.path.split('/')))
+                        .take_while(|(a, b)| a == b)
+                        .count(),
+                ),
+            )
+        };
+        let mut last = None;
+        let mut key = |hint: Option<&str>, (other, d): Hit<'a>| {
+            let (same_dir, same_package, common) = match last {
+                Some((file, near)) if std::ptr::eq(file, other) => near,
+                _ => last.insert((other, near(other))).1,
+            };
             (
                 // Keep a visible replacement and possible module sources
                 // ahead of unrelated methods when the list is capped.
@@ -1601,26 +1628,89 @@ impl Index {
                     (Role::Call, Kind::Function | Kind::Method) | (Role::Type, Kind::Type)
                 )),
                 Reverse(other.path == f.path),
-                Reverse(same_dir),
-                Reverse(if g == Grammar::CSharp {
-                    f.symbols.csharp.scope(n.byte).namespace == other.cs_scope(d).namespace
+                same_dir,
+                if g == Grammar::CSharp {
+                    let here = &f.symbols.csharp.scope(n.byte).namespace;
+                    Reverse(*here == other.cs_scope(d).namespace)
                 } else {
-                    package(f, other)
-                }),
-                Reverse(common),
+                    same_package
+                },
+                common,
                 Reverse(other.changed),
                 &other.path,
                 d.pos,
             )
+        };
+        // A list shows its first entries, so only those are put in order. One
+        // more says that there are others.
+        let mut first = |hint: Option<&str>, hits: Vec<Hit<'a>>| {
+            let mut keyed: Vec<_> = hits.into_iter().map(|hit| (key(hint, hit), hit)).collect();
+            if keyed.len() > LIMIT + 1 {
+                keyed.select_nth_unstable_by(LIMIT, |a, b| a.0.cmp(&b.0));
+                keyed.truncate(LIMIT + 1);
+            }
+            keyed.sort_by(|a, b| a.0.cmp(&b.0));
+            keyed.into_iter().map(|(_, hit)| hit).collect::<Vec<_>>()
+        };
+        let rank = || {
+            let all = find();
+            let list = first(None, all.clone());
+            let owned = None;
+            Ranked {
+                all,
+                first: (list, None),
+                owned,
+            }
+        };
+        let mut own;
+        let (ranked, answers) = match page {
+            Some((answers, entry)) => (entry.or_insert_with(rank), Some(answers)),
+            None => {
+                own = rank();
+                (&mut own, None)
+            }
+        };
+        if ranked.all.is_empty() {
+            return Answer::None;
+        }
+        // The members of the hinted type go first and the others keep their
+        // order, so those that fit are in the list without a hint.
+        let members = hint.and_then(|hint| {
+            let owned = ranked.owned.get_or_insert_with(|| {
+                let mut owned = HashMap::<_, (Vec<_>, _)>::new();
+                for &(other, d) in &ranked.all {
+                    if let Some(owner) = d.owner.as_deref() {
+                        owned.entry(owner).or_default().0.push((other, d));
+                    }
+                }
+                owned
+            });
+            owned.get_mut(hint)
         });
+        let (base, base_id) = &mut ranked.first;
+        let (members, id) = match members {
+            Some((members, id)) => (&members[..], id),
+            None => (&[][..], base_id),
+        };
+        if let Some(id) = *id {
+            return Answer::Candidates { id };
+        }
+        let mut hits = base.clone();
+        if !members.is_empty() {
+            // Files with the same content share their definitions.
+            let new =
+                |m: &&Hit| !(base.iter()).any(|h| std::ptr::eq(h.0, m.0) && std::ptr::eq(h.1, m.1));
+            hits.extend(members.iter().filter(new));
+            hits = first(hint, hits);
+        }
         let choices = answer(hits, Badge::BestMatches);
-        if let Some((lists, key)) = page {
-            let id = lists.answers.len();
-            lists.ids.insert(key, id);
-            lists.answers.push(choices);
-            Answer::Candidates { id }
-        } else {
-            choices
+        let Some(answers) = answers else {
+            return choices;
+        };
+        answers.push(choices);
+        *id = Some(answers.len() - 1);
+        Answer::Candidates {
+            id: answers.len() - 1,
         }
     }
 
