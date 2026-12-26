@@ -415,6 +415,13 @@ async fn agent(
     } else {
         api.command_line(op, input).await
     };
+    if matches!(
+        op.action,
+        operations::Action::Submit | operations::Action::Revise | operations::Action::Amend
+    ) {
+        // The file lists of a large repository. The reply does not wait for it.
+        tokio::task::spawn_blocking(crate::viewer::trim);
+    }
     if let Ok(value) = &mut result {
         api.next(op.action, &caller, value).await;
     }
