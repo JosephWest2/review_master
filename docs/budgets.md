@@ -118,24 +118,28 @@ project's own source before its tests was considered and not chosen (#559).
 | CPython 3.13.1 | 3,016 | 487 MB | 7.6 s |
 | Django 5.1.4 | 2,944 | 174 MB | 2.1 s |
 
-Files that are the same on both sides are held once. The daemon keeps the indexes of two
-comparisons for a minute after the last request. While it builds one, it drops the other if both
-are large and no window shows it, and going back builds it again. A build ends about 3 seconds after
-no window shows its comparison or waits for it.
+A file that is the same in several sides or comparisons is held once. The daemon keeps the indexes
+of two comparisons for a minute after the last request. While it builds one, it drops the other,
+large or small, if no window shows it and all indexes together are estimated above 4.4 GiB (1.75
+times the cap of a side). Going back builds it again. A build ends about 3 seconds after no window
+shows its comparison or waits for it.
 
-| The whole daemon | Peak memory, before | Peak memory | Idle after 76 s |
+| The whole daemon | Peak memory, before | Peak memory | Going back to the first |
 | --- | --- | --- | --- |
-| Kubernetes 1.33.0 to 1.34.0 | 1,913 MB | 1,915 MB | — |
+| Kubernetes 1.33.0 to 1.34.0 | 1,913 MB | 1,909 MB | — |
 | Linux 6.6 to 6.12, both sides over the cap | 3,207 MB | 3,206 MB | — |
-| Kubernetes, then Linux in the same window | 5,012 MB | 3,254 MB | — |
-| Linux, then Kubernetes in the same window | 5,046 MB | 3,373 MB | 36 MB |
-| Kubernetes and Linux, each in a window | 5,015 MB | 5,017 MB | 36 MB |
+| Kubernetes, then Linux in the same window | 5,012 MB | 3,322 MB | 32.9 s, before 0.1 s |
+| Linux, then Kubernetes in the same window | 5,046 MB | 3,478 MB | — |
+| Kubernetes and Linux, each in a window | 5,015 MB | 4,987 MB | At once |
+| Two reviews of Kubernetes, one line each | 1,779 MB | 1,775 MB | 0.1 s |
+| Two reviews of Elasticsearch, one line each | 1,830 MB | 1,829 MB | 0.1 s |
+| Linux 6.6 to 6.12, then a review of 6.12 | — | 3,649 MB | At once |
 
 Two very large comparisons that are both on screen still take 5 GB. With 4 GB of memory left for the
-daemon, the system then ends it, and the window closes. Going back to Kubernetes after Linux takes
-31 s, before 0.1 s. Beside a small review it stays at 0.1 s. A window closed 4 s into the build of
-Linux costs 9 s of processor time after that, before 105 s. Measured on the machine below in one or
-two runs each, 2026-12-26, e7b1e148 and, before, 78d56ab0.
+daemon, the system then ends it, and the window closes. After 76 s without a request it is back at
+36 MB. A window closed 4 s into the build of Linux costs 9 s of processor time after that, before
+105 s. Measured on the machine below in one or two runs each, 2026-12-26: 627706c9 (Linux alone
+e7b1e148), and before, 78d56ab0 (the reviews af8bc0ed).
 
 All names of large files in Kubernetes, in ms, with the cap of 1 GiB and now. The budget above has been
 measured by resolving the names alone. The app also ranks the list of candidates of each name, and
