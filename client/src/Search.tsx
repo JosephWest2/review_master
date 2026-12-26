@@ -23,7 +23,13 @@ import {
   type Locations,
   sameSource,
 } from "./locations";
-import { drawnRows, interfaceScale, rowsInView, steadyRows } from "./look";
+import {
+  drawnRows,
+  focusList,
+  interfaceScale,
+  rowsInView,
+  steadyRows,
+} from "./look";
 import { Markdown } from "./Markdown";
 import type { Place } from "./navigation";
 import { Keys } from "./Overlay";
@@ -73,7 +79,18 @@ function LocationHeader(props: Pick<PanelProps, "locations" | "close">) {
       </Show>
       <Show when={l.list()?.more}>
         {(more) => (
-          <button type="button" class="link" onClick={() => more()()}>
+          <button
+            type="button"
+            class="link"
+            onClick={(e) => {
+              // This button goes. The keyboard goes on in the list.
+              const list = e.currentTarget
+                .closest(".locations")
+                ?.querySelector<HTMLElement>(".results");
+              more()();
+              if (list) focusList(list);
+            }}
+          >
             More uses
           </button>
         )}
@@ -283,7 +300,7 @@ function LocationPanel(props: PanelProps) {
   );
   const size = () => 28 * interfaceScale();
   const [offset, setOffset] = createSignal(0);
-  const { scroll } = rowsInView(
+  const { scroll, place: putAt } = rowsInView(
     () => scroller,
     size,
     setOffset,
@@ -292,17 +309,19 @@ function LocationPanel(props: PanelProps) {
   );
   const first = () => Math.max(0, offset() - 4);
   const rows = () => l.list()?.locations ?? [];
-  const { drawn, setFocused } = drawnRows(
+  const { drawn, onFocus } = drawnRows(
     () => scroller,
     first,
     () => first() + 48,
     () => rows().length,
+    rows,
   );
   const visible = createMemo(() => drawn().map((row) => rows()[row]));
   function reveal(index: number) {
     if (!scroller) return;
     if (index < 0) {
-      scroller.scrollTop = 0;
+      // An empty list has no height, and does not tell that it scrolled.
+      putAt(0);
       return;
     }
     const top = index * size();
@@ -361,13 +380,14 @@ function LocationPanel(props: PanelProps) {
                   title={[hit.target.path, hit.preview, hit.reason]
                     .filter(Boolean)
                     .join(" · ")}
+                  data-index={index()}
                   disabled={hit.status === "unverified"}
                   classList={{
                     chosen: index() === l.index(),
                     agentPlace: !!hit.status,
                   }}
                   style={{ top: `${index() * size()}px` }}
-                  onFocus={() => setFocused(index())}
+                  onFocus={() => onFocus(index())}
                   onClick={() => l.select(index())}
                 >
                   <span class="cut">

@@ -11,7 +11,7 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
   mkdirSync(join(repo, deep), { recursive: true });
   for (const n of [1, 2, 3])
     put(`${deep}/handler_${n}.ts`, `export class H${n} { handler(input: string) {} }\n`);
-  const calls = Array.from({ length: 40 }, (_, i) => `chain(${i + 1});`);
+  const calls = Array.from({ length: 70 }, (_, i) => `chain(${i + 1});`);
   put("chain.ts", `function chain(a: number) {}\n${calls.join("\n")}\nobj.handler(1);\n`);
   put("run.sh", 'x=1\necho "$x-$x"\nqemu="$qemu$QEMU_SUFFIX"\n');
   put(
@@ -129,6 +129,23 @@ const css = \`
   await uses();
   await scrollOn(rows);
   await tabsOn();
+  // The focus stays on the same use when the list changes, or else on the list.
+  const more = page.getByRole("button", { name: "More uses" });
+  const count = (text) => page.locator(".usagePanel .locationCount").getByText(text).waitFor();
+  const focused = async (selector) =>
+    page.waitForFunction((selector) => document.activeElement.matches(selector), selector);
+  await uses();
+  await more.press("Enter");
+  await count("70");
+  await focused(".usageResults");
+  await rows.nth(5).focus();
+  await press("w");
+  await more.waitFor();
+  await focused("[data-index='5']");
+  // A row that had the focus before the button does not get it back.
+  await more.press("Enter");
+  await count("70");
+  await focused(".usageResults");
 
   // A line on the way to Peek does not count while code is marked in the reader.
   await open(items[0]);
@@ -137,6 +154,14 @@ const css = \`
   await peek.locator(".excerpt").waitFor();
   await page.mouse.dblclick(...(await moveToName(page, "chain(3)", "chain", "head")));
   const heading = await peek.locator(".locationHeader").boundingBox();
+  await page.mouse.move(heading.x + heading.width / 2, heading.y + 4, { steps: 9 });
+  await press("c");
+  await page.locator(".blurbTitle b").getByText("head line 4 · 1–5").waitFor();
+  await press("Escape");
+  // Nor on a way there through the sidebar.
+  const [, across] = await moveToName(page, "chain(6)", "chain", "head");
+  await page.mouse.move(60, across, { steps: 9 });
+  await page.mouse.move(60, heading.y + 4);
   await page.mouse.move(heading.x + heading.width / 2, heading.y + 4, { steps: 9 });
   await press("c");
   await page.locator(".blurbTitle b").getByText("head line 4 · 1–5").waitFor();
@@ -151,6 +176,25 @@ const css = \`
   await press("w");
   await page.getByText("Point at a name in Peek.", { exact: true }).waitFor();
   assert.ok(await peek.isVisible());
+  // A name that was clicked in Peek stays when a line number or the heading is
+  // pressed, and goes on a press on blank space.
+  const bar = page.locator(".findBar");
+  const field = bar.getByLabel("Search in the file");
+  const lineOfPeek = peek.locator(".excerpt > [data-line]").first();
+  const { width } = await lineOfPeek.boundingBox();
+  for (const [name, x] of [
+    ["function", 9],
+    ["chain", width - 30],
+  ]) {
+    await lineOfPeek.getByText("function", { exact: true }).click();
+    await lineOfPeek.click({ position: { x, y: 9 } });
+    if (name === "function") await page.mouse.click(heading.x + heading.width / 2, heading.y + 4);
+    await moveToName(page, "chain(12)", "chain", "head");
+    await press("f");
+    await field.waitFor();
+    assert.equal(await field.inputValue(), name);
+    await press("Escape");
+  }
   // The marked lines count while a part of them can be seen, also without the first.
   await page.mouse.click(...(await moveToName(page, "chain(3)", "chain", "head")));
   await page.keyboard.down("Shift");
@@ -173,8 +217,6 @@ const css = \`
 
   // `f` has its own options, and gives back the ones from before.
   await open(items[0]);
-  const bar = page.locator(".findBar");
-  const field = bar.getByLabel("Search in the file");
   const finds = async (text, ...on) => {
     await bar.getByText(/[1-9]\d* \/ [1-9]|0 \/ [1-9]/).waitFor();
     assert.equal(await field.inputValue(), text);
@@ -237,8 +279,12 @@ const css = \`
   await found.locator(".results button").nth(20).waitFor();
   await scrollOn(found.locator(".results button"));
   await tabsOn();
+  // Other results are there at once, also where the last ones were scrolled down.
+  await all.fill("handler");
+  const others = page.locator(".locations").filter({ hasText: "Search · handler" });
+  await others.locator(".results button").first().waitFor();
   await all.fill("");
-  await found.waitFor({ state: "detached" });
+  await others.waitFor({ state: "detached" });
   await press("Escape");
 
   // In a shell, `$` reads the name after it, for the pointer and for a click.
