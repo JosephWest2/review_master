@@ -123,9 +123,9 @@ pub fn detect(path: &str, source: &str) -> Option<&'static str> {
         })
 }
 
-/// A class for each byte of the source. One odd line can keep a definition busy
-/// for minutes, and only ending the process stops it there.
-pub fn classes(definition: &str, source: &str) -> Option<Vec<u8>> {
+/// Gives a class for each byte of the source, line by line. One odd line can
+/// keep a definition busy for minutes, and only ending the process stops it there.
+pub fn classes(definition: &str, source: &str, mut ready: impl FnMut(&[u8])) -> Option<()> {
     let set: SyntaxSet = syntect::dumps::from_uncompressed_data(include_bytes!(concat!(
         env!("OUT_DIR"),
         "/definitions.bin"
@@ -154,28 +154,31 @@ pub fn classes(definition: &str, source: &str) -> Option<Vec<u8>> {
     };
     let mut state = ParseState::new(set.find_syntax_by_name(definition)?);
     let mut stack = ScopeStack::new();
-    let mut classes = Vec::with_capacity(source.len());
+    let mut classes = Vec::new();
     for line in source.split_inclusive('\n') {
-        let end = classes.len() + line.len();
+        classes.clear();
+        let end = line.len();
         // The definitions expect a line to end with a plain line feed.
         let line = line.trim_end_matches(['\r', '\n']);
-        let start = classes.len();
         for (at, op) in state.parse_line(&format!("{line}\n"), &set).ok()? {
-            classes.resize(start + at.min(line.len()), class(&stack));
+            classes.resize(at.min(line.len()), class(&stack));
             stack.apply(&op).ok()?;
         }
-        classes.resize(start + line.len(), class(&stack));
+        classes.resize(line.len(), class(&stack));
         classes.resize(end, 0);
+        ready(&classes);
     }
-    Some(classes)
+    Some(())
 }
 
-/// Checks what `classes` answered from another process.
-pub fn styles(classes: Vec<u8>, source: &str) -> Option<Styles> {
-    let valid = classes.len() == source.len()
+/// Checks what `classes` gave in another process. The rest of the source is
+/// plain when it did not reach the end.
+pub fn styles(mut classes: Vec<u8>, source: &str) -> Option<Styles> {
+    let valid = classes.len() <= source.len()
         && classes
             .iter()
             .all(|class| usize::from(*class) <= CLASSES.len());
+    classes.resize(source.len(), 0);
     valid.then(|| Styles::new(&CLASSES, classes, source))
 }
 
@@ -271,11 +274,12 @@ mod tests {
             ),
         ];
         for (definition, source, words) in cases {
-            let classes = classes(definition, source).unwrap();
-            assert!(styles(classes.clone(), &source[1..]).is_none());
+            let mut all = Vec::new();
+            classes(definition, source, |line| all.extend_from_slice(line)).unwrap();
+            assert!(styles(all.clone(), &source[1..]).is_none());
             for (word, class) in words {
                 let start = source.find(word).unwrap();
-                let found = classes[start..start + word.len()].iter();
+                let found = all[start..start + word.len()].iter();
                 let wanted = CLASSES.iter().position(|c| c == class);
                 let wanted = wanted.map_or(0, |i| i as u8 + 1);
                 assert!(found.copied().all(|c| c == wanted), "{definition} {word}");

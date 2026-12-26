@@ -2072,6 +2072,7 @@ mod tests {
         let read = |_: &[rvw_git::Row]| Ok(());
         let cache = &at.viewer.cache;
         cache.with_rows(reader, revision, "lib.ts", read).unwrap();
+        cache.coloured(("id".into(), "Ruby"), Default::default());
         at.now += Duration::from_secs(59);
         work(&at.queue, &mut at.cache, &|| at.now);
         assert!(!at.viewer.cache.is_empty());

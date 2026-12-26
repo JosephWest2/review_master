@@ -81,6 +81,10 @@ milliseconds unless a row says otherwise.
   | Kotlin, 5,000 lines | 40 / 43 | 39 / 54 | 185 / 203 |
   | SCSS, 1,700 lines | 40 / 44 | 44 / 53 | 319 / 356 |
   | Scala, 5,000 lines | 42 / 48 | 45 / 54 | 1,290 / 1,334 |
+
+  The limit is 10 seconds of processor time. On that machine Scala 2.13.15's `Contexts.scala`
+  (101 KB) needs the most, 4.3 s. `Types.scala` (241 KB) needs 2.0 s, also with twelve busy
+  processes beside it, where it takes 7 s by the clock.
 - Scroll: the budget counts main-thread work, the part the harness can attribute to the
   application. No row was blank in 720 samples per tree.
 - The location list is the viewer's share of the assistant's budget, run over MCP `show` with no

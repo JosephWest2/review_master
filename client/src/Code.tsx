@@ -478,8 +478,15 @@ export function Code(props: {
           const attached = links.attached(side);
           const limit = !attached && links.leftOut(side);
           const text = `${language} · ${side} line ${line}`;
+          const cut = file.page?.[side].syntax?.limit;
           props.report(
-            limit ? `${text} · Index incomplete: ${limit}` : text,
+            [
+              text,
+              limit && `Index incomplete: ${limit}`,
+              cut && `Colors incomplete: ${cut}`,
+            ]
+              .filter(Boolean)
+              .join(" · "),
             side,
             attached,
           );

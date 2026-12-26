@@ -711,10 +711,15 @@ export function renderCode(
   async function colour() {
     if (colouring) return;
     colouring = true;
+    let wait = 5000;
     try {
       // This includes pages that load in the meantime.
       for (const page of rows.plain) {
-        await rows.colour(page, signal);
+        while (!(await rows.colour(page, signal))) {
+          await new Promise((resolve) => setTimeout(resolve, wait));
+          if (signal.aborted) return;
+          wait = Math.min(2 * wait, 300_000);
+        }
         if (signal.aborted) return;
         page.rows.forEach((row, i) => {
           const at = page.offset + i;
@@ -925,6 +930,7 @@ export function renderCode(
       across.settle();
       if (atEnd) host.scrollTop = host.scrollHeight;
       if (selection) shade(rows, lines, selection);
+      else if (nameTarget) shadeName();
       find.paint();
       hint.layoutChanged();
       host.dispatchEvent(new Event("rvw-rows"));
@@ -1522,6 +1528,20 @@ export function renderCode(
       jump(row, which, 1, "extend");
     } else moveToRow(row);
   }
+  // Marks the name that the keys went to.
+  function shadeName() {
+    const cell = rows.data.get(active)?.[side];
+    if (!cell) return;
+    const start = { row: active, side, column };
+    const link = rows.links.at(side, cell.line, column);
+    shade(rows, lines, {
+      anchor: start,
+      focus: link
+        ? { ...start, column: link.columns[1] + 1 }
+        : word(start, cell.text).focus,
+      whole: false,
+    });
+  }
   function moveName(direction: number) {
     if (!pinned) {
       across.by(side, direction * 40);
@@ -1576,14 +1596,7 @@ export function renderCode(
       nameTarget = true;
       selection = undefined;
       announce();
-      const link = rows.links.at(side, cell.line, column);
-      shade(rows, lines, {
-        anchor: start,
-        focus: link
-          ? { ...start, column: link.columns[1] + 1 }
-          : word(start, cell.text).focus,
-        whole: false,
-      });
+      shadeName();
     } else if (split) jump(active, direction > 0 ? "head" : "base");
   }
   function commands(): Command[] {

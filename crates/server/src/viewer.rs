@@ -45,7 +45,7 @@ pub(super) struct Viewer {
     capacity: Arc<tokio::sync::Semaphore>,
     /// Text needs no snapshot, so it never holds up a file.
     text: Arc<tokio::sync::Semaphore>,
-    /// Colours that arrive later never hold up a file either.
+    /// To start colouring. Colours that arrive later never hold up a file.
     colours: Arc<tokio::sync::Semaphore>,
     cache: rows::Cache,
     background: navigation::Background,
@@ -312,11 +312,14 @@ impl Api {
             .as_object_mut()
             .ok_or_else(|| invalid("Expected a JSON object"))?;
         let document = name == "markdown";
+        if name == "file_rows" && fields.remove("colour") == Some(Value::Bool(true)) {
+            let path = decode(fields.get("path").cloned().unwrap_or_default())?;
+            let (scope, revision) = self.viewer_subject(&mut fields.clone()).await?;
+            self.colour(scope, revision, path).await?;
+        }
         // Keep the permit in the blocking task even on disconnect.
         let permit = if document && fields.contains_key("text") {
             &self.viewer.text
-        } else if name == "file_rows" && fields.get("colour") == Some(&Value::Bool(true)) {
-            &self.viewer.colours
         } else {
             &self.viewer.capacity
         };

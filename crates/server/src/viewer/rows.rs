@@ -1,3 +1,4 @@
+use super::colours::Late;
 use super::*;
 use crate::navigation::cache_language;
 use rvw_git::{Budgets, Entry, FileRows, Notice, Row, SplitRow, Status};
@@ -43,9 +44,6 @@ pub(super) struct Request {
     expanded: Expanded,
     // Lines to give the rows of, wherever the page is.
     locate: Option<Lines>,
-    // Wait for colours that take longer than a first paint may.
-    #[serde(default)]
-    colour: bool,
     offset: Option<usize>,
     limit: Option<usize>,
 }
@@ -136,12 +134,14 @@ impl<K: PartialEq, V> Lru<K, V> {
     }
 }
 
+// By blob and definition.
+pub(super) type LateKey = (String, &'static str);
+
 pub(super) struct Cache {
     files: Lru<FileKey, File>,
     // By blob, and by the language its path fixes: a `.h` file has none.
     tokens: Lru<(String, Option<Grammar>, u32), (Grammar, Styles)>,
-    // By blob and definition. None is a file that stays plain.
-    late: Lru<(String, &'static str), Option<Styles>>,
+    late: Lru<LateKey, Late>,
     // How much longer a first paint may take to see that a header the index
     // does not have yet is C++. Past it the header is painted as C.
     extra: Duration,
@@ -167,7 +167,9 @@ impl Cache {
 
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
-        self.files.0.lock().unwrap().is_empty() && self.tokens.0.lock().unwrap().is_empty()
+        self.files.0.lock().unwrap().is_empty()
+            && self.tokens.0.lock().unwrap().is_empty()
+            && self.late.0.lock().unwrap().is_empty()
     }
 
     pub(super) fn document(
@@ -313,7 +315,7 @@ impl Cache {
         side.language = Grammar::detect(path, rows().next().map_or("", |r| &r.text));
         let Some(grammar) = side.language else {
             if side.lines > 0 && !file.notices.contains(&Notice::InvalidUtf8) {
-                self.late(&mut side, path, &entry.id, &source(rows()));
+                self.late(&mut side, path, &source(rows()));
             }
             return side;
         };
@@ -354,45 +356,47 @@ impl Cache {
     }
 
     // A file without a grammar is shown first and coloured later.
-    fn late(&self, side: &mut Side, path: &str, id: &str, source: &str) {
+    fn late(&self, side: &mut Side, path: &str, source: &str) {
         let Some(name) = fallback::detect(path, source) else {
             return;
         };
-        let known = self.late.get(&(id.into(), name));
-        if known.is_none() {
-            side.limit = Grammar::check_size(source).err();
+        side.limit = Grammar::check_size(source).err();
+        let colours = OnceLock::new();
+        if side.limit.is_some() {
+            let _ = colours.set(Arc::default());
         }
-        side.syntax = Some(Syntax {
-            name,
-            styles: match known {
-                Some(styles) => OnceLock::from(styles),
-                None if side.limit.is_some() => OnceLock::from(Arc::new(None)),
-                None => OnceLock::new(),
-            },
-        });
+        side.syntax = Some(Syntax { name, colours });
     }
 
-    // Colours a side now, unless that was already tried.
-    fn colour(
+    /// The sides that wait for colours, with their text.
+    pub(super) fn uncoloured(
         &self,
-        side: &Side,
-        entry: &Option<Entry>,
-        file: &FileRows,
-        number: fn(&Row) -> Option<usize>,
-    ) {
-        let (Some(syntax), Some(entry)) = (&side.syntax, entry) else {
-            return;
-        };
-        syntax.styles.get_or_init(|| {
-            let key = (entry.id.clone(), syntax.name);
-            if let Some(styles) = self.late.get(&key) {
-                return styles;
+        reader: &Reader,
+        revision: &Revision,
+        path: &str,
+    ) -> Result<Vec<(LateKey, String)>> {
+        let file = self.file(reader, revision, path, None)?;
+        let data = &file.data;
+        let mut sides = Vec::<(LateKey, String)>::new();
+        for (side, entry, number) in [
+            (&file.head, &data.after, (|r| r.head) as fn(&Row) -> _),
+            (&file.base, &data.before, |r| r.base),
+        ] {
+            let Some(key) = side.waits(entry) else {
+                continue;
+            };
+            if self.late.get(&key).is_none() && sides.iter().all(|(k, _)| *k != key) {
+                let rows = data.rows.iter().filter(|r| number(r).is_some());
+                sides.push((key, source(rows)));
             }
-            let source = source(file.rows.iter().filter(|r| number(r).is_some()));
-            let styles = colours::colour(syntax.name, &source);
-            let cost = styles.as_ref().map_or(0, Styles::bytes);
-            self.late.insert(key, styles, cost, 4 << 20)
-        });
+        }
+        Ok(sides)
+    }
+
+    pub(super) fn coloured(&self, key: LateKey, late: Late) {
+        let budget = 4 << 20;
+        let cost = late.styles.as_ref().map_or(0, Styles::bytes);
+        self.late.insert(key, late, cost.min(budget), budget);
     }
 
     pub(super) fn page(
@@ -409,19 +413,11 @@ impl Cache {
         let file = self.file(reader, revision, &req.path, Some(index))?;
         let data = &file.data;
         let (base, head) = (&file.base, &file.head);
-        if req.colour {
-            let left = || self.colour(base, &data.before, data, |r| r.base);
-            let right = || self.colour(head, &data.after, data, |r| r.head);
-            let id = |entry: &Option<Entry>| entry.as_ref().map(|e| e.id.clone());
-            if id(&data.before) == id(&data.after) {
-                // The second takes what the first one cached.
-                right();
-                left();
-            } else {
-                std::thread::scope(|scope| {
-                    scope.spawn(left);
-                    right();
-                });
+        for (side, entry) in [(base, &data.before), (head, &data.after)] {
+            if let (Some(key), Some(syntax)) = (side.waits(entry), &side.syntax)
+                && let Some(late) = self.late.get(&key)
+            {
+                let _ = syntax.colours.set(late);
             }
         }
         let before = selection(base.lines, req.base_lines)?;
@@ -831,24 +827,34 @@ struct Side {
     syntax: Option<Syntax>,
 }
 
-#[derive(Serialize)]
 struct Syntax {
     name: &'static str,
     /// Set once the file was coloured, or cannot be.
-    #[serde(rename = "pending", serialize_with = "pending")]
-    styles: OnceLock<Arc<Option<Styles>>>,
+    colours: OnceLock<Arc<Late>>,
 }
 
-fn pending<S: serde::Serializer>(
-    styles: &OnceLock<Arc<Option<Styles>>>,
-    serializer: S,
-) -> std::result::Result<S::Ok, S::Error> {
-    serializer.serialize_bool(styles.get().is_none())
+impl Serialize for Syntax {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        let late = self.colours.get();
+        serde_json::json!({
+            "name": self.name,
+            "pending": late.is_none(),
+            "limit": late.and_then(|late| late.limit),
+        })
+        .serialize(s)
+    }
 }
 
 impl Side {
+    // The key of the colours that this side still waits for.
+    fn waits(&self, entry: &Option<Entry>) -> Option<LateKey> {
+        let syntax = self.syntax.as_ref()?;
+        let waits = syntax.colours.get().is_none();
+        waits.then_some((entry.as_ref()?.id.clone(), syntax.name))
+    }
+
     fn tokens(&self, line: usize, text: &str) -> Vec<Token> {
-        let late = || self.syntax.as_ref()?.styles.get()?.as_ref().as_ref();
+        let late = || self.syntax.as_ref()?.colours.get()?.styles.as_ref();
         let styles = self.styles.as_ref().map(|s| &s.1).or_else(late);
         styles.map_or_else(Vec::new, |s| s.tokens(line, text))
     }
