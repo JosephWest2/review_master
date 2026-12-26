@@ -123,10 +123,9 @@ pub fn detect(path: &str, source: &str) -> Option<&'static str> {
         })
 }
 
-/// Gives a class for each byte of the source, line by line, for as long as
-/// `ready` takes them. One odd line can keep a definition busy for minutes, and
-/// only ending the process stops it there.
-pub fn classes(definition: &str, source: &str, mut ready: impl FnMut(&[u8]) -> bool) -> Option<()> {
+/// Gives a class for each byte of the source, line by line. One odd line can
+/// keep a definition busy for minutes, and only ending the process stops it there.
+pub fn classes(definition: &str, source: &str, mut ready: impl FnMut(&[u8])) -> Option<()> {
     let set: SyntaxSet = syntect::dumps::from_uncompressed_data(include_bytes!(concat!(
         env!("OUT_DIR"),
         "/definitions.bin"
@@ -167,9 +166,7 @@ pub fn classes(definition: &str, source: &str, mut ready: impl FnMut(&[u8]) -> b
         }
         classes.resize(line.len(), class(&stack));
         classes.resize(end, 0);
-        if !ready(&classes) {
-            return None;
-        }
+        ready(&classes);
     }
     Some(())
 }
@@ -278,11 +275,7 @@ mod tests {
         ];
         for (definition, source, words) in cases {
             let mut all = Vec::new();
-            classes(definition, source, |line| {
-                all.extend_from_slice(line);
-                true
-            })
-            .unwrap();
+            classes(definition, source, |line| all.extend_from_slice(line)).unwrap();
             assert!(styles(all.clone(), &source[1..]).is_none());
             for (word, class) in words {
                 let start = source.find(word).unwrap();

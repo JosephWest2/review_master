@@ -110,23 +110,26 @@ fn slow_scss() -> String {
 #[test]
 fn a_file_keeps_the_colours_it_had_at_the_time_limit() {
     let h = Home::new();
-    let mut command = h.command();
-    command.args([rvw_server::COLOUR_HELPER, "200"]);
-    let mut helper = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let start = Instant::now();
-    let mut input = helper.stdin.take().unwrap();
-    input
-        .write_all(format!("SCSS\n{}", slow_scss()).as_bytes())
-        .unwrap();
-    drop(input);
-    let output = helper.wait_with_output().unwrap();
-    assert!(!output.status.success());
-    assert_eq!(output.stdout.len(), "$a: 1;\n".len());
-    assert!(start.elapsed() < Duration::from_secs(10));
+    let colour = |limit: &str, wait: u64, source: &str| {
+        let mut helper = h
+            .command()
+            .args([rvw_server::COLOUR_HELPER, limit])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(wait));
+        let input = format!("SCSS\n{source}");
+        let mut pipe = helper.stdin.take().unwrap();
+        pipe.write_all(input.as_bytes()).unwrap();
+        drop(pipe);
+        let output = helper.wait_with_output().unwrap();
+        (output.status.success(), output.stdout.len())
+    };
+    let first = "$a: 1;\n";
+    assert_eq!(colour("200", 0, &slow_scss()), (false, first.len()));
+    // Only its own work counts, not that of a busy machine.
+    assert_eq!(colour("500", 700, first), (true, first.len()));
 }
 
 #[test]

@@ -4,6 +4,7 @@ use rvw_intelligence::{Limit, Styles, fallback};
 use std::{
     io::{Read, Write},
     process::Stdio,
+    sync::Mutex,
     time::Instant,
 };
 use tokio::io::AsyncWriteExt;
@@ -29,13 +30,17 @@ pub(super) struct Late {
 /// daemon that was killed.
 pub fn colour_helper(milliseconds: u64) -> bool {
     let limit = Duration::from_millis(milliseconds);
+    let ready = Arc::new(Mutex::new(Vec::new()));
+    let so_far = ready.clone();
     std::thread::spawn(move || {
         let start = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(20));
             let used = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
             if Duration::new(used.tv_sec as u64, used.tv_nsec as u32) >= limit {
-                std::process::exit(USED_UP);
+                let classes = so_far.lock().unwrap();
+                let written = std::io::stdout().write_all(&classes).is_ok();
+                std::process::exit(if written { USED_UP } else { 1 });
             }
             if start.elapsed() >= 3 * limit {
                 std::process::exit(1);
@@ -46,14 +51,17 @@ pub fn colour_helper(milliseconds: u64) -> bool {
     if std::io::stdin().read_to_string(&mut input).is_err() {
         return false;
     }
-    input.split_once('\n').is_some_and(|(definition, source)| {
-        let mut out = std::io::stdout();
-        // What is not written when the time is used up is lost.
-        fallback::classes(definition, source, |line| {
-            out.write_all(line).and_then(|()| out.flush()).is_ok()
-        })
-        .is_some()
-    })
+    let Some((definition, source)) = input.split_once('\n') else {
+        return false;
+    };
+    let done = fallback::classes(definition, source, |line| {
+        ready.lock().unwrap().extend_from_slice(line);
+    });
+    let classes = ready.lock().unwrap();
+    let written = done.is_some() && std::io::stdout().write_all(&classes).is_ok();
+    // Only one of the two may write.
+    std::mem::forget(classes);
+    written
 }
 
 /// Runs in a process of its own, which also takes the engine's memory with it.
