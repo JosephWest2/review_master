@@ -799,18 +799,11 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
     // That it spells the name of another package says nothing about that one.
     let text = b"package gone\nimport \"errors\"\nfunc Open() {}\n";
     index.add_unread(skipped("gone/gone.go", text));
-    index.add_unread(UnreadFile::skipped(
-        "shut/shut.go",
-        Grammar::Go,
-        None,
-        || false,
-    ));
     for (import, badge) in [
         ("errors", Badge::External),
         ("lib", Badge::Resolved),
-        // Only a skipped file is in it, or one whose text was not read.
+        // Only a skipped file is in it.
         ("gone", Badge::Resolved),
-        ("shut", Badge::Resolved),
     ] {
         let source = format!("package app\n\nimport \"{import}\"\n\nvar _ = {import}.Make()\n");
         let path = format!("app/{import}.go");
@@ -868,6 +861,13 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
     };
     let lines = targets.iter().map(|t| t.span.line).collect::<Vec<_>>();
     assert_eq!(lines, [4, 5]);
+    // A file whose text was not read is in its directory too.
+    let source = "package app\n\nimport \"shut\"\n\nvar _ = shut.Make()\n";
+    add(&mut index, "app/shut.go", source, false);
+    let unread = UnreadFile::skipped("shut/shut.go", Grammar::Go, None, || false);
+    index.add_unread(unread);
+    let answer = index.lookup("app/shut.go", 5, 9);
+    assert!(resolved(&answer), "{answer:?}");
 }
 
 #[test]
