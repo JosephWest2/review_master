@@ -82,18 +82,24 @@ extension, where clients support it: still to measure.
 to the client. Markdown is parsed in the daemon and drawn by the client. Mermaid diagrams are laid
 out by the client, in a sandboxed frame, when they come into view. SQL is the one format coloured
 by a small lexer in the daemon instead of a grammar: the only grammar covering its dialects added
-13.4 MB to the binary and still lost colour on whole triggers and batches.
+13.4 MB to the binary and still lost colour on whole triggers and batches. A language without a
+grammar is coloured from the syntax definitions editors use (syntect with Oniguruma), after the
+first paint. They run in a process of their own with a time limit, because an odd line can keep
+one busy for minutes and nothing else can stop it.
 
-**Status.** Accepted as built.
+**Status.** Accepted as built. The syntax definitions: owner decision, 2026-12-21.
 
 **Reason.** One parser, one set of grammars and one cache, and a smaller client. Native parsing is
 faster, and the result is reused across reviews. Diagram layout stays out of the daemon and out of
-startup.
+startup. A grammar for each of Ruby, Kotlin, Swift and Scala would add 2.1 to 4.7 MB, and all the
+syntax definitions together add 1.6 MB.
 
 **What would change it.** Nothing foreseen.
 
 **Alternatives.** Highlighting in the client with TextMate grammars, as Shiki does: often nicer
-out of the box, but a second parser and a larger client.
+out of the box, but a second parser and a larger client. For the syntax definitions, a regular
+expression engine in Rust: up to four times slower and larger. The ready-made collection as it is:
+it includes definitions without a licence.
 
 ## D9: Reading repositories
 

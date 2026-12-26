@@ -69,6 +69,18 @@ milliseconds unless a row says otherwise.
   `PropertyEntryTest.cs` (4,890 lines) 11.1 / 11.5, kubernetes `scheduling_queue_test.go`
   (12,715) 15.2 / 16.3, django `admin_views/tests.py` (9,245) 17.6 / 17.9, rust-analyzer
   `nodes.rs` (10,786) 14.7 / 16.7; under 20 per 5,000 lines in each. 2026-12-21, e7669734.
+- A file without a grammar (2026-12-26, a 4-core Xeon at 2.10 GHz, slower than the machine above,
+  headless Chromium, 10 cold files each, median / max in ms). The rows keep the budget for a cold
+  file, and the colours have none.
+
+  | File | Text, before | Text | Colours |
+  | --- | --- | --- | --- |
+  | Ruby, 1,700 lines | 43 / 48 | 47 / 56 | 135 / 152 |
+  | Ruby, 5,000 lines | 44 / 54 | 47 / 57 | 271 / 334 |
+  | Kotlin, 1,700 lines | 42 / 52 | 47 / 55 | 101 / 117 |
+  | Kotlin, 5,000 lines | 38 / 51 | 44 / 46 | 202 / 202 |
+  | SCSS, 1,700 lines | 41 / 46 | 45 / 50 | 335 / 418 |
+  | Scala, 5,000 lines | 45 / 56 | 48 / 63 | 1,334 / 1,822 |
 - Scroll: the budget counts main-thread work, the part the harness can attribute to the
   application. No row was blank in 720 samples per tree.
 - The location list is the viewer's share of the assistant's budget, run over MCP `show` with no
