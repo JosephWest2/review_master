@@ -393,7 +393,10 @@ const delayRequest = (r) =>
   r.url().endsWith("/owner/get_setting") && r.postDataJSON().setting === delayKey;
 
 async function changeDelay(page, value) {
-  const loaded = page.waitForResponse((r) => delayRequest(r.request()));
+  // The answer to an earlier request can still be on its way.
+  const loaded = page.waitForResponse(
+    async (r) => delayRequest(r.request()) && (await r.json()).settings[0].value === value,
+  );
   await page.evaluate(
     async ({ key, value }) => {
       const { owner } = await import("/session.js");
@@ -402,7 +405,7 @@ async function changeDelay(page, value) {
     },
     { key: delayKey, value },
   );
-  assert.equal((await (await loaded).json()).settings[0].value, value);
+  await loaded;
 }
 
 // Hold the actual startup response while the code and its links load.
