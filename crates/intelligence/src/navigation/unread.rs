@@ -265,7 +265,7 @@ impl Index {
         let unread = self.unread.get(&Grammar::Go);
         (self.go_directories.range(prefix.to_owned()..))
             .next()
-            .is_some_and(|dir| dir.starts_with(prefix))
+            .is_some_and(|(dir, _)| dir.starts_with(prefix))
             || unread.is_some_and(|u| u.packages.keys().any(|dir| dir.starts_with(prefix)))
     }
 

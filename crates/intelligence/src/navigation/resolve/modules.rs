@@ -66,7 +66,7 @@ impl Index {
             work.or_else(|| main.and_then(|(d, m)| Some((d, m.as_ref()?))))
         {
             let copy = join(beside, &format!("vendor/{module}"));
-            if manifest.vendors && self.go_directories.contains(&copy) {
+            if manifest.vendors && self.go_directories.contains_key(&copy) {
                 self.file_at(&join(beside, "vendor/modules.txt"));
                 let vendor = self.go_vendors.get(beside);
                 if vendor
@@ -81,7 +81,7 @@ impl Index {
             let path = match &self.go_module {
                 Some(root) if root == module => Some(""),
                 Some(root) => module.strip_prefix(root).and_then(|p| p.strip_prefix('/')),
-                None => self.go_directories.contains(module).then_some(module),
+                None => self.go_directories.contains_key(module).then_some(module),
             };
             return path.map_or(Found::Outside, |p| Found::Dir(p.to_owned()));
         };
@@ -100,7 +100,7 @@ impl Index {
         };
         // A directory with no Go files here cannot be built from here.
         let from = |dir: Option<String>| {
-            dir.filter(|dir| self.go_directories.contains(dir))
+            dir.filter(|dir| self.go_directories.contains_key(dir))
                 .map_or(Found::Outside, Found::Dir)
         };
         let mut dirs = vec![];
@@ -155,7 +155,7 @@ impl Index {
             let rest = rest.strip_prefix('/').or(rest.is_empty().then_some(""))?;
             Some(join(d, rest))
         }));
-        dirs.retain(|dir| self.go_directories.contains(dir));
+        dirs.retain(|dir| self.go_directories.contains_key(dir));
         dirs.sort();
         dirs.dedup();
         if dirs.is_empty() {

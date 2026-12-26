@@ -520,7 +520,7 @@ impl Index {
                 go::Key::Struct(Some((o, s))) => {
                     let hint = s.hint.as_deref().unwrap_or_default();
                     Some(match hint.split(' ').skip(1).any(|e| e == name) {
-                        true => (self.candidates(o, name))
+                        true => (self.package_candidates(o, name))
                             .filter(|(other, d)| {
                                 d.kind == Kind::Type && d.owner.is_none() && package(o, other)
                             })
