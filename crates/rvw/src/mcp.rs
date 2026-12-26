@@ -148,7 +148,10 @@ async fn process(request: Value, legacy: bool, session: Option<String>) -> Value
     let discovery = if matches!(method, "initialize" | "server/discover" | "tools/list") {
         match client::discovery().await {
             Ok(v) => v,
-            Err(_) => return error(id, -32603, "Cannot read daemon discovery information"),
+            Err(e) => {
+                let message = format!("Cannot read daemon discovery information. {e:#}");
+                return error(id, -32603, &message);
+            }
         }
     } else {
         &Value::Null

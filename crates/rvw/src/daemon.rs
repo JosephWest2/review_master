@@ -52,7 +52,7 @@ pub async fn start(repair: Option<u16>) -> Result<()> {
     // The daemon could not say this itself.
     data::using("write", &log, log::open(&log))?;
     let before = fs::metadata(&log).map_or(0, |file| file.len() as usize);
-    let mut command = crate::daemon_command(env::current_exe()?);
+    let mut command = crate::daemon_command(control::program()?);
     command
         .args(["serve", "--detached"])
         .env("RVW_START_PORT", port.to_string())
@@ -332,7 +332,7 @@ mod tests {
             timeout(TIMEOUT, old).await???;
             assert_eq!(ready(&socket).await?, expected);
 
-            for version in ["0.0.1", "0.1.0"] {
+            for version in ["0.0.1", "0.1.0", "0.2.0"] {
                 let compatible = Build::fixture(version, "after");
                 assert!(control::running(&socket, Some(&compatible)).await?);
             }

@@ -2,7 +2,16 @@
 //! Build metadata carries the executable hash and bound port. Every future
 //! CLI must be able to send "stop\n" and wait for ".\n" after listener
 //! shutdown (the original scaffold sent "." followed by EOF).
-use std::{env, fs::File, io, path::Path, sync::Arc, time::Duration};
+use std::{
+    env,
+    ffi::OsStr,
+    fs::File,
+    io,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use semver::Version;
@@ -38,6 +47,22 @@ pub struct Build {
     hash: String,
     pub port: std::sync::OnceLock<u16>,
     pub repair: Option<u16>,
+}
+
+/// The rvw program to start a daemon from. An update can replace the file while
+/// this process runs. Linux then adds " (deleted)" to the path of the old file.
+pub fn program() -> Result<PathBuf> {
+    let path = env::current_exe()?;
+    let name = path.as_os_str().as_bytes();
+    let replaced = (name.strip_suffix(b" (deleted)")).map(|p| PathBuf::from(OsStr::from_bytes(p)));
+    let found = [Some(&path), replaced.as_ref()];
+    if let Some(path) = found.into_iter().flatten().find(|p| p.is_file()) {
+        return Ok(path.clone());
+    }
+    bail!(
+        "The rvw program is no longer at {}, perhaps after an update. Install Review Master there again and retry. If it is somewhere else now, run its rvw install and restart this agent.",
+        replaced.unwrap_or(path).display()
+    )
 }
 
 impl Build {
@@ -82,7 +107,7 @@ impl Build {
 
     pub fn current() -> Result<Self> {
         let mut hasher = blake3::Hasher::new();
-        hasher.update_reader(File::open(env::current_exe()?)?)?;
+        hasher.update_reader(File::open(program()?)?)?;
         Ok(Self {
             version: env!("CARGO_PKG_VERSION").parse()?,
             hash: hasher.finalize().to_string(),
@@ -97,15 +122,10 @@ impl Build {
 
     fn can_reuse(&self, daemon: &Version) -> bool {
         use std::cmp::Ordering;
-        match daemon.cmp_precedence(&self.version) {
-            Ordering::Greater => true,
-            Ordering::Less => false,
-            Ordering::Equal => daemon
-                .build
-                .as_str()
-                .rsplit_once('.')
-                .is_some_and(|(hash, port)| hash == self.hash && port.parse::<u16>().is_ok()),
-        }
+        daemon.cmp_precedence(&self.version) == Ordering::Greater
+            // The program on disk can also be older than this process.
+            || (daemon.build.as_str().rsplit_once('.'))
+                .is_some_and(|(hash, port)| hash == self.hash && port.parse::<u16>().is_ok())
     }
 }
 
