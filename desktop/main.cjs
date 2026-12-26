@@ -318,25 +318,41 @@ function windowButtons(window) {
 
 // A page that crashed loads again, and one that crashes again soon after does not. That
 // one and a page that hangs cannot answer their own close button. macOS draws its own.
-function recover(window) {
-  let asking = false;
+function recover(window, connected) {
+  let question;
   let last = Number.NEGATIVE_INFINITY;
   const ask = async (message, keep, resume) => {
-    if (asking || mac) return;
-    asking = true;
+    if (question || mac) return;
+    question = new AbortController();
+    const { signal } = question;
     const { response } = await dialog.showMessageBox(window, {
+      signal,
       type: "warning",
       message,
       buttons: [keep, "Close window"],
       cancelId: 0,
     });
-    asking = false;
-    if (window.isDestroyed()) return;
+    question = undefined;
+    if (window.isDestroyed() || signal.aborted) return;
     if (response === 1) window.destroy();
     else resume?.();
   };
   const contents = window.webContents;
-  const crashed = () => ask("The page stopped working.", "Reload", () => contents.reload());
+  // Nothing is left to ask about a page that works again.
+  contents.on("whole", () => question?.abort());
+  window.on("responsive", () => question?.abort());
+  // A page that is to load waits for a daemon, and there is nothing to see until then.
+  const waits = () =>
+    connected() ||
+    ask(
+      "The page stopped working, and Review Master is not running. The page comes back once you run rvw or open Review Master again.",
+      "Wait",
+    );
+  const crashed = () =>
+    ask("The page stopped working.", "Reload", () => {
+      contents.reload();
+      waits();
+    });
   contents.on("render-process-gone", (_event, { reason }) => {
     if (reason === "clean-exit") return;
     const again = performance.now() - last < 60_000;
@@ -344,7 +360,10 @@ function recover(window) {
     if (again) {
       contents.emit("crashed-again");
       crashed();
-    } else if (!contents.emit("open-again")) contents.reload();
+    } else {
+      if (!contents.emit("open-again")) contents.reload();
+      waits();
+    }
   });
   // The page can crash while the person decides to wait for it.
   window.on("unresponsive", () =>
@@ -516,7 +535,7 @@ async function run() {
   clearTimeout(limit);
   page.off("render-process-gone", died);
   page = null;
-  recover(window);
+  recover(window, () => connected);
   // What each page is told: the shell stays the old one until the app is opened again.
   let news;
   const tell = () => news && !window.isDestroyed() && window.webContents.send(...news);

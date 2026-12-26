@@ -722,10 +722,25 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   // later, a page that crashes as it is left does not take the next one along.
   await crashing.evaluate(({ BrowserWindow, dialog }) => {
     const contents = BrowserWindow.getAllWindows()[0].webContents;
-    dialog.showMessageBox = () => new Promise(() => {});
+    globalThis.questions = [];
+    // A question that is taken back is answered as if it was cancelled.
+    dialog.showMessageBox = (_window, { message, signal }) => {
+      globalThis.questions.push({ message, signal });
+      return new Promise((done) => signal.addEventListener("abort", () => done({ response: 0 })));
+    };
+    const reload = contents.reload.bind(contents);
+    globalThis.reloads = 0;
+    contents.reload = () => {
+      globalThis.reloads++;
+      reload();
+    };
     globalThis.gone = 0;
     contents.on("render-process-gone", () => globalThis.gone++);
   });
+  const questions = () =>
+    crashing.evaluate(() =>
+      globalThis.questions.map(({ message, signal }) => [message, signal.aborted]),
+    );
   const shows = () =>
     crashing.evaluate(async ({ BrowserWindow }) => {
       const contents = BrowserWindow.getAllWindows()[0].webContents;
@@ -766,6 +781,38 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     assert.notEqual(now.folder, before.folder);
     before = now;
   }
+  // The question about the second crash went when the next page was there, and its answer
+  // did nothing to that page. macOS does not ask.
+  const second = ["The page stopped working.", true];
+  if (!mac) assert.deepEqual(await questions(), [second]);
+  assert.equal(await crashing.evaluate(() => globalThis.reloads), 0);
+  // Without a daemon the page cannot load again, and the window says so until it can.
+  await ends();
+  await crashing.evaluate(({ BrowserWindow }) => {
+    const now = performance.now.bind(performance);
+    performance.now = () => now() + 60_000;
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    const gone = new Promise((done) => contents.once("render-process-gone", () => done()));
+    process.kill(contents.getOSProcessId(), "SIGKILL");
+    return gone;
+  });
+  const waits = (await questions()).at(-1);
+  if (!mac) assert.match(waits.join(), /Review Master is not running.*,false/);
+  await crashing.evaluate(({ BrowserWindow }) => {
+    globalThis.back = new Promise((done) =>
+      BrowserWindow.getAllWindows()[0].webContents.once("whole", () => done()),
+    );
+  });
+  start(rvw, port);
+  await crashing.evaluate(() => globalThis.back);
+  assert.equal((await shows()).drawn, true);
+  // A page that hung for a while also answers for itself again.
+  await crashing.evaluate(({ BrowserWindow }) => {
+    for (const event of ["unresponsive", "responsive"])
+      BrowserWindow.getAllWindows()[0].emit(event);
+  });
+  const hung = ["The page is not responding.", true];
+  if (!mac) assert.deepEqual(await questions(), [second, [waits[0], true], hung]);
   await ends();
   start(rvw, "0");
   assert.match(await moved, /Could not open Review Master. .* has another address now. Open it/);
