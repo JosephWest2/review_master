@@ -13,9 +13,10 @@ fn join(dir: &str, rest: &str) -> String {
     }
 }
 
-/// What a name taken from the module of a Python import can be, by the
-/// address of the import.
-pub(crate) type PythonNamed<'a> = HashMap<(usize, &'a str), (Vec<Hit<'a>>, bool)>;
+/// What a name taken from the module of a Python import can be, by the file,
+/// the address of the import and the name. Files with the same content share
+/// their imports.
+pub(crate) type PythonNamed<'a> = HashMap<(&'a str, usize, &'a str), (Vec<Hit<'a>>, bool)>;
 
 /// By a Go file's path and a name, the imports that bind the name or that an
 /// unread file may change, each with both.
@@ -374,7 +375,7 @@ impl Index {
         let (hits, unread) = match expand.kept() {
             Some(kept) => (kept
                 .python_named
-                .entry((std::ptr::from_ref(i).addr(), name)))
+                .entry((&f.path, std::ptr::from_ref(i).addr(), name)))
             .or_insert_with(find)
             .clone(),
             None => find(),

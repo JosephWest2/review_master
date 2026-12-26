@@ -1697,7 +1697,9 @@ impl Index {
         }
         let mut hits = base.clone();
         if !members.is_empty() {
-            let new = |m: &&Hit| !base.iter().any(|h| std::ptr::eq(h.1, m.1));
+            // Files with the same content share their definitions.
+            let new =
+                |m: &&Hit| !(base.iter()).any(|h| std::ptr::eq(h.0, m.0) && std::ptr::eq(h.1, m.1));
             hits.extend(members.iter().filter(new));
             hits = first(hint, hits);
         }

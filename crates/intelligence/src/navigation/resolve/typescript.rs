@@ -273,6 +273,57 @@ mod tests {
         }
     }
 
+    // SymPy's tests use a few imported names thousands of times, and those of
+    // Kubernetes one member name with many receiver types and in many literals.
+    // Going through the declarations of a name for each use took many times the
+    // resolve budget.
+    #[test]
+    fn uses_of_a_name_share_the_work_in_a_response() {
+        let work = |[head, one, other]: [&str; 3], end: &str, uses: usize| {
+            let mut index = Index::default();
+            let mut add = |path: String, text: &str| {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let symbols = Grammar::indexed(&path, "").unwrap().symbols(text, deadline);
+                index.insert(path, Arc::new(symbols.unwrap()), false);
+            };
+            let uses: String = (0..uses)
+                .map(|k| one.replace('#', &k.to_string()))
+                .collect();
+            add(format!("use.{end}"), &format!("{head}{uses}"));
+            for k in 0..100 {
+                add(format!("m{k}/a.{end}"), other);
+            }
+            WORK.with(|w| w.set(0));
+            assert!(index.links(&format!("use.{end}")).count() > 0);
+            WORK.with(|w| w.get())
+        };
+        for (shape, end) in [
+            (
+                ["from m1.a import same\n", "same()\n", "def same(): pass\n"],
+                "py",
+            ),
+            (
+                [
+                    "package p\n",
+                    "func f#(a# T#) { a#.Same() }\n",
+                    "package x\ntype T struct{}\nfunc (T) Same() {}\n",
+                ],
+                "go",
+            ),
+            (
+                [
+                    "package p\nimport \"example.com/x\"\n",
+                    "var v# = x.T{Same: 1}\n",
+                    "package x\ntype U struct{ Same int }\n",
+                ],
+                "go",
+            ),
+        ] {
+            let [few, many] = [10, 40].map(|uses| work(shape, end, uses));
+            assert!(few >= 100 && many < few * 2, "{shape:?}: {few} then {many}");
+        }
+    }
+
     // A list is cut at its limit, but what the blocks are merged with counts.
     #[test]
     fn a_function_after_many_blocks_is_still_the_answer() {
