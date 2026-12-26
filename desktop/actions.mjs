@@ -480,13 +480,12 @@ async function report(page, action, ready = () => true) {
   await sent;
 }
 
-function reported(page, text) {
-  return page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/owner/viewer_state") &&
-      r.ok() &&
-      r.request().postDataJSON().context.target?.text === text,
-  );
+function reported(page, text, side) {
+  return page.waitForResponse((r) => {
+    if (!r.url().endsWith("/owner/viewer_state") || !r.ok()) return false;
+    const { target } = r.request().postDataJSON().context;
+    return target?.text === text && (!side || target.side === side);
+  });
 }
 
 async function settledTarget(page, code) {
@@ -1079,7 +1078,8 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   // A strip jump has its own side even without a checked range in the file.
   const shared = { path, side: "base", lines: [2, 2], quote: "shared line", body: "Shared base" };
   agent("annotate", { review_id, view, set: "Shared", notes: [shared] });
-  const marked = reported(page, shared.quote);
+  // The same words on the other side were reported before.
+  const marked = reported(page, shared.quote, shared.side);
   await page.locator(".threadMarks .annotation").click();
   await marked;
   await page.locator(".annotationBox").getByText(shared.body).waitFor();
@@ -1163,8 +1163,6 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await range("submitted version").waitFor();
   await narration.getByText("Updated label").waitFor();
   await restored;
-  run(["show", "--review", review_id, "--at", "working-tree"]);
-  await commentOnEarlier("live version");
   // A comparison or revision chosen while `d` loads wins, and a key pressed after it.
   const { during, asks, quiet, end } = await heldLoads(page);
   const stays = async (name, revision) => {
@@ -1202,6 +1200,16 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await stays("Revision 1", 2);
   await layout(page, "New only").waitFor();
   await end();
+  await button("Split").click();
+  // A show loses to a step of the reader that the daemon hears of later.
+  await report(
+    page,
+    () => source("next line").click(),
+    (c) => c.target?.text === "next line",
+  );
+  // After the held loads, because the page reads the review again for a comment.
+  run(["show", "--review", review_id, "--at", "working-tree"]);
+  await commentOnEarlier("live version");
   const threads = agent("wait", { reviews: [review_id] })
     .events.filter((e) => e.type === "thread.created")
     .map((e) => e.thread);
