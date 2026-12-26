@@ -138,6 +138,10 @@ const css = \`
   await more.press("Enter");
   await count("70");
   await focused(".usageResults");
+  // Only until the focus leaves it. A press on it then leaves the code focused.
+  await page.locator(".code").focus();
+  await page.locator(".usageFile").first().click();
+  await focused(".code");
   await rows.nth(5).focus();
   await press("w");
   await more.waitFor();

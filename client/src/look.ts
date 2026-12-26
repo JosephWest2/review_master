@@ -199,6 +199,11 @@ export function compactWindow() {
 export function focusList(list: HTMLElement) {
   list.tabIndex = -1;
   list.focus({ preventScroll: true });
+  // Later a press on it leaves the focus in the code. Another window can have
+  // the focus meanwhile.
+  list.onblur = () => {
+    if (document.activeElement !== list) list.removeAttribute("tabindex");
+  };
 }
 
 // What a list draws that has only the rows near its view: those from `first` to
