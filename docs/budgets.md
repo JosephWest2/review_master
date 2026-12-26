@@ -113,16 +113,23 @@ project's own source before its tests was considered and not chosen (#559).
 | Django 5.1.4 | 2,944 | 174 MB | 2.1 s |
 
 Files that are the same on both sides are held once. The daemon keeps the indexes of two
-comparisons. Opening the second within a minute is enough for that, also in the same window:
+comparisons for a minute after the last request. While it builds one, it drops the other if both
+are large and no window shows it, and going back builds it again. A build ends about 3 seconds after
+no window shows its comparison or waits for it.
 
-| The whole daemon | Peak memory | Idle after 76 s |
-| --- | --- | --- |
-| Kubernetes 1.33.0 to 1.34.0 | 1,907 MB | 27 MB |
-| The same, then TypeScript | 2,799 MB | 31 MB |
-| Linux 6.6 to 6.12, both sides over the cap | 3,207 MB | 33 MB |
-| The same, then the Kubernetes comparison | 5,033 MB | 35 MB |
+| The whole daemon | Peak memory, before | Peak memory | Idle after 76 s |
+| --- | --- | --- | --- |
+| Kubernetes 1.33.0 to 1.34.0 | 1,913 MB | 1,915 MB | — |
+| Linux 6.6 to 6.12, both sides over the cap | 3,207 MB | 3,206 MB | — |
+| Kubernetes, then Linux in the same window | 5,012 MB | 3,254 MB | — |
+| Linux, then Kubernetes in the same window | 5,046 MB | 3,373 MB | 36 MB |
+| Kubernetes and Linux, each in a window | 5,015 MB | 5,017 MB | 36 MB |
 
-With 4 GB of memory left for the daemon, the system ends it in the last case, and the window closes.
+Two very large comparisons that are both on screen still take 5 GB. With 4 GB of memory left for the
+daemon, the system then ends it, and the window closes. Going back to Kubernetes after Linux takes
+31 s, before 0.1 s. Beside a small review it stays at 0.1 s. A window closed 4 s into the build of
+Linux costs 9 s of processor time after that, before 105 s. Measured on the machine below in one or
+two runs each, 2026-12-26, e7b1e148 and, before, 78d56ab0.
 
 All names of large files in Kubernetes, in ms, with the cap of 1 GiB and now. The budget above has been
 measured by resolving the names alone. The app also ranks the list of candidates of each name, and
@@ -139,7 +146,7 @@ Of the 139 files with 2,000 lines or more, 1 takes longer than that per 5,000 li
 alone (before 23), and 112 with their lists (before 124).
 
 Measured on a 4-core cloud Linux machine with 15 GB, 2026-12-26, 4e862eea: one side as the median
-of three runs, the daemon in one run each. The names are the median of three runs, each the best of
+of three runs. The names are the median of three runs, each the best of
 five passes (cbe72329), and HTTP the mean of two runs.
 
 ## Other budgets
