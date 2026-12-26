@@ -35,7 +35,8 @@ pub(super) fn symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit>
     // whether only white space came before on this line.
     let (mut last, mut first_on_line) = (0, true);
     // Whether the last `(` can open a Sass map. One after a word opens a call
-    // or a condition, as in `style(` and `@supports not (`.
+    // or a condition, as in `style(` and `@supports not (`, but for the words
+    // that take a value.
     let mut map = false;
     let (mut line, mut line_start, mut column, mut counted) = (1, 0, 1, 0);
     // What is open: `{` for a rule, `#` for an interpolation, and a quote for a
@@ -102,7 +103,11 @@ pub(super) fn symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit>
             b'}' if quote.is_some() || open.pop() != Some(b'{') => interpolated = last,
             b'"' | b'\'' | b'`' if quote == Some(byte) => _ = open.pop(),
             b'"' | b'\'' | b'`' if open.last() == Some(&b'#') => open.push(byte),
-            b'(' => map = !head.last().is_some_and(|&b| name_byte(b)),
+            b'(' => {
+                map = !head.last().is_some_and(|&b| name_byte(b))
+                    || head.ends_with(b"@return")
+                    || head.ends_with(b" in")
+            }
             _ => {}
         }
         // A longer name is not followed, as in every language.

@@ -23,8 +23,9 @@ On this page: [Custom properties](#custom-properties), [Not read](#not-read), [H
 | A comment | `/* --gap: 1rem; */`, `<!-- <i style="--gap: 1rem"> -->` | Plain text. `/*` right after a word starts no comment, because of `accept="image/*"`. | Works | `css.def.comments` |
 | Text that looks like a declaration | `content: "; --gap: 1rem"`, the same in a script | Read as a declaration, because strings are not told apart from `style="…"`. No real file is known to have one. | Limit | `css.def.text-like-a-declaration` |
 
-Stylesheets are indexed last and never cost another language its answers: where a repository
-reaches the size limit of the index, they are the files left out.
+Stylesheets are indexed last and take the room that code leaves, so they never cost another language
+its answers. Where the code alone goes over the [size limit](../budgets.md#index-size), up to 16 MiB
+of the 2.5 GiB go to stylesheets instead of the last files of code.
 
 *Where used* on a declaration or a use lists every `var()` with that name.
 

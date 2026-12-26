@@ -33,6 +33,18 @@ $tokens: (
 );
 .list { order: var(--last); }
 //                   ^ jump last
+@function tokens() {
+    @return (
+        --made: 1px,
+        // ^ def made
+    );
+}
+@each $name, $value in (
+    --each: 1px,
+    // ^ def each
+) { a { order: var(--made) var(--each); } }
+//                   ^ jump made
+//                               ^ jump each
 @container style(
     --cell: 1rem
     // ^ plain text
