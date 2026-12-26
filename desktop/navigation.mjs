@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { examples, formattedExamples, openAfterPoll } from "./documentation.mjs";
-import { change, motion } from "./installation.mjs";
+import { change, changes, motion } from "./installation.mjs";
 import { comparison, routesApply } from "./responses.mjs";
 
 export function codeFixture(root, env, rvw) {
@@ -1105,6 +1105,14 @@ export async function followNames(page) {
       await change(page, `shortcuts.${action}`, [`Alt-${key}`]);
       await card.getByText(text(`Alt-${key}`), { exact: true }).waitFor();
     }
+    // Also when one change moves a key from Go to a Where used that has none.
+    await change(page, "shortcuts.uses", []);
+    await card.getByText("No definition found", { exact: true }).waitFor();
+    await changes(page, [
+      { key: "shortcuts.definition", value: [] },
+      { key: "shortcuts.uses", value: ["Alt-g"] },
+    ]);
+    await card.getByText("No definition found · Alt-g Where used", { exact: true }).waitFor();
     await change(page, "shortcuts.definition", ["g"]);
     await change(page, "shortcuts.uses", ["w"]);
     // The notices of these changes would cover the lists. One that comes after the page
