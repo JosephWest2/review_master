@@ -110,7 +110,8 @@ export async function stream(
       const same = !data.show && version === data.version;
       version = data.version;
       // A browser rounds this up to whole seconds in a tab that nobody sees.
-      if (unseen()) await pause(1900);
+      // Another `show` can wait behind the one that came.
+      if (unseen() && !data.show) await pause(1900);
       else if (same && performance.now() - started < 10)
         await new Promise((r) => setTimeout(r, 10));
     } catch (error) {

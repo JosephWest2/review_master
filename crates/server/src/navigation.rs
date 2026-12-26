@@ -8,7 +8,10 @@ use rvw_intelligence::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, RwLock, Weak},
+    sync::{
+        Arc, RwLock, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -29,6 +32,10 @@ pub struct Blobs {
     fitted: HashSet<blake3::Hash>,
     /// Estimated retained bytes per side, including the reverse index.
     max_cost: usize,
+    /// The estimated bytes of all parsed files that are held, each once.
+    pub shared: Arc<AtomicUsize>,
+    /// Where `build` counts what its index takes apart from those.
+    pub own: Arc<AtomicUsize>,
 }
 
 impl Default for Blobs {
@@ -39,6 +46,8 @@ impl Default for Blobs {
             slow: HashMap::new(),
             fitted: HashSet::new(),
             max_cost: 2560 << 20,
+            shared: Arc::default(),
+            own: Arc::default(),
         }
     }
 }
@@ -1056,6 +1065,12 @@ impl Blobs {
         self.max_cost = cost;
     }
 
+    /// How large all indexes may be together before those that nobody looks at
+    /// go. It fits two releases of Kubernetes and a review of Elasticsearch.
+    pub fn max_total(&self) -> usize {
+        self.max_cost.saturating_mul(2)
+    }
+
     /// Notes that a blob ran out of time, or could not be used otherwise.
     pub fn put_off(&mut self, id: &str, now: Instant) {
         let times = self.slow.get(id).map_or(0, |slow| slow.times);
@@ -1135,6 +1150,7 @@ impl Blobs {
     }
 
     fn fits(&mut self, path: &str, id: &str, symbols: &Arc<Symbols>) {
+        symbols.count_in(&self.shared);
         self.parsed.insert(
             (id.into(), cache_language(path, symbols.grammar())),
             Arc::downgrade(symbols),
@@ -1213,6 +1229,13 @@ impl Blobs {
                 .set_go_module(module.trim_matches('"'));
         }
         let mut stats = Stats::default();
+        let (counted, mut own) = (self.own.clone(), 0);
+        let mut insert = |path: &str, symbols: Arc<Symbols>| {
+            own += symbols.len() * 24 + path.len() * 2;
+            counted.fetch_max(own, Ordering::Relaxed);
+            let mut index = index.write().unwrap();
+            index.insert(path.into(), symbols, changed.contains(path));
+        };
         let mut cargo = CargoManifests {
             // Allow a full scan for members and default-members combined
             // without multiplying snapshot size by the number of patterns.
@@ -1441,17 +1464,11 @@ impl Blobs {
                         continue;
                     }
                 }
-                index
-                    .write()
-                    .unwrap()
-                    .insert(path.into(), symbols, changed.contains(path));
+                insert(path, symbols);
             }
         }
         for (path, symbols, _) in held {
-            index
-                .write()
-                .unwrap()
-                .insert(path.into(), symbols, changed.contains(path));
+            insert(path, symbols);
         }
         if full {
             stats.limited = true;
@@ -1550,7 +1567,16 @@ mod tests {
         let mut blobs = blobs();
         blobs.set_limits(None, cost);
         let stats = blobs.build(&reader, &shot, &HashSet::new(), &index, || false);
-        (index.into_inner().unwrap(), stats.unwrap())
+        let index = index.into_inner().unwrap();
+        // Only what is in the index counts, and files with the same bytes once.
+        let own = index
+            .parsed()
+            .map(|(path, s)| s.len() * 24 + path.len() * 2);
+        assert_eq!(blobs.own.load(Ordering::Relaxed), own.sum::<usize>());
+        let files: HashMap<_, _> = index.parsed().map(|(_, s)| (Arc::as_ptr(s), s)).collect();
+        let shared = files.values().map(|s| s.estimated_bytes()).sum::<usize>();
+        assert_eq!(blobs.shared.load(Ordering::Relaxed), shared);
+        (index, stats.unwrap())
     }
 
     #[test]

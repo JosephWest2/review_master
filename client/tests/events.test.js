@@ -25,9 +25,10 @@ async function asks(t, { userAgent = "Chrome", hidden, daemon = { run: 1 } }) {
       daemon.ends = false;
       throw new TypeError("Failed to fetch");
     }
-    const { run } = daemon;
+    const { run, shows = [] } = daemon;
     const news = { events: [], after: 0, indexes: 0 };
-    return Response.json({ ...news, version: run ?? 9, run });
+    const show = shows.shift();
+    return Response.json({ ...news, version: run ?? 9, run, show });
   });
   const session = { view: "vw_1", epoch: () => 0, receive: async () => {} };
   const none = () => {};
@@ -53,6 +54,12 @@ test("a tab that nobody sees asks now and then, and at once when it is seen", as
   document.dispatchEvent(new Event("visibilitychange"));
   await settled();
   assert.deepEqual(asked, [true, true, false]);
+});
+
+test("a hidden tab takes every show that waits, one after the other", async (t) => {
+  const daemon = { run: 1, shows: [{ seq: 1 }, { seq: 2 }] };
+  const { asked } = await asks(t, { hidden: true, daemon });
+  assert.deepEqual(asked, [true, true, true]);
 });
 
 test("a hidden desktop window waits for news as one in view does", async (t) => {

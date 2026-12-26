@@ -300,13 +300,12 @@ impl Repo {
         })
     }
     async fn store(&self) -> core::Store {
-        core::Store::open(
-            ":memory:",
-            vec![Arc::new(self.code())],
-            core::Settings::default(),
-        )
-        .await
-        .unwrap()
+        self.store_with(self.code()).await
+    }
+    async fn store_with(&self, code: Code) -> core::Store {
+        core::Store::open(":memory:", vec![Arc::new(code)], core::Settings::default())
+            .await
+            .unwrap()
     }
     fn submission(&self, payload: Value, items: Vec<core::Item>) -> core::Submission {
         core::Submission {
@@ -773,9 +772,10 @@ async fn amendments_keep_checks_for_oversized_worktree_targets() {
     r.commit();
     fs::File::create(r.path.join("large"))
         .unwrap()
-        .set_len(17 << 20)
+        .set_len(SmallFiles.budgets().file_bytes as u64 + 1)
         .unwrap();
-    let db = r.store().await;
+    let code = r.code().with_configuration(Arc::new(SmallFiles));
+    let db = r.store_with(code).await;
     let payload = json!({"head":"WORKTREE","base":"HEAD"});
     let items = vec![item(json!({"path":"large"}))];
     let one = db
@@ -1016,7 +1016,15 @@ impl Configuration for SmallFiles {
         }
     }
     fn policy(&self, _: &Reader) -> core::Result<Policy> {
-        unreachable!("only the review store asks for it")
+        Ok(Policy {
+            sets: Code::default_options(),
+            rules: Value::Null,
+            warnings: vec![],
+            default_mode: core::Mode::Blocking,
+            require_blocking: false,
+            require_read: false,
+            blocking_paths: Default::default(),
+        })
     }
 }
 

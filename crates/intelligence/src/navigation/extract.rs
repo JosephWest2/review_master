@@ -326,6 +326,7 @@ fn cpp_syntax(tree: &Tree, deadline: Instant) -> Result<(bool, bool), Limit> {
 impl Symbols {
     fn empty(grammar: Grammar) -> Self {
         Self {
+            counted: Default::default(),
             grammar,
             package: String::new(),
             csharp: Default::default(),

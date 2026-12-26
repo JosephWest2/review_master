@@ -987,7 +987,10 @@ export function renderCode(
       draw();
     };
     createEffect(on(named, rename, { defer: true }));
-    const hinted = createMemo(() => tip("", "definition") + tip("", "uses"));
+    // Named, so that a key that moves from one to the other is a change.
+    const hinted = createMemo(
+      () => tip("Go", "definition") + tip("Uses", "uses"),
+    );
     createEffect(on(hinted, hint.renew, { defer: true }));
   });
   // A person's stylesheet can place the two sides of a line differently.

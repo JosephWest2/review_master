@@ -1452,7 +1452,8 @@ async function openingKey(browser, root, env, agent) {
       await page.goto(pathToFileURL(file).href, { waitUntil: "commit" });
       await page.locator(".code .row").first().waitFor();
       // A key that comes before the show has left the daemon ends it.
-      await sent.promise;
+      const late = page.waitForTimeout(10_000).then(() => assert.fail("The show did not come"));
+      await Promise.race([sent.promise, late]);
       const loads = await heldLoads(page);
       const list = async () => {
         code.resolve();
@@ -3259,7 +3260,9 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await comparison(page).getByText("HEAD").waitFor();
   // A list can name the comparison that `d` is about to take away.
   // The daemon has to hear of the last step first, or the show loses to it.
-  const told = page.waitForRequest("**/owner/viewer_state");
+  const told = page.waitForRequest(
+    (r) => r.url().endsWith("/owner/viewer_state") && r.postDataJSON().context.target?.line === 2,
+  );
   await page.keyboard.press("ArrowDown");
   await (await told).response();
   assert.equal(agent("context", { repo }).compare, "HEAD");
