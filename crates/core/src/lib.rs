@@ -938,6 +938,20 @@ impl Store {
         }
     }
 
+    /// Whether another program holds a lock on the database now, as the error
+    /// that opening it would end with. This does not wait.
+    pub fn locked(path: &Path) -> Option<Error> {
+        let write = || {
+            let mut sql = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            sql.busy_timeout(Duration::ZERO)?;
+            sql.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+            sql.transaction_with_behavior(TransactionBehavior::Immediate)
+                .map(drop)
+        };
+        let error = name_database(path)(write().err()?.into());
+        matches!(error, Error::Locked(_)).then_some(error)
+    }
+
     /// A launcher needs the last explicit choice before opening the daemon's store.
     pub fn saved_global_setting(path: &Path, key: &str) -> Result<Value> {
         if !path.try_exists()? {
