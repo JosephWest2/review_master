@@ -13,6 +13,9 @@ use tokio::io::AsyncWriteExt;
 /// nothing. Past it the file keeps the colours it has.
 const TIME: Duration = Duration::from_secs(10);
 
+/// How long a helper may last by the clock.
+const CLOCK: Duration = Duration::from_secs(30);
+
 /// A request that takes longer lets others start.
 const QUICK: Duration = Duration::from_millis(500);
 
@@ -42,7 +45,7 @@ pub fn colour_helper(milliseconds: u64) -> bool {
                 let written = std::io::stdout().write_all(&classes).is_ok();
                 std::process::exit(if written { USED_UP } else { 1 });
             }
-            if start.elapsed() >= 3 * limit {
+            if start.elapsed() >= CLOCK {
                 std::process::exit(1);
             }
         }
