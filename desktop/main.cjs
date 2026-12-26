@@ -190,6 +190,10 @@ function open(contents, { href }) {
       "did-fail-load": (_event, code, _description, url, isMainFrame) => {
         if (isMainFrame && url === href && code === -3) settle();
       },
+      // A crash also ends the load that was to take the place of the page.
+      "open-again": () => contents.loadURL(href).catch(() => {}),
+      // The next page that is opened takes the place of this one.
+      "crashed-again": () => settle(),
       // A page that came without its script leaves the window as it is.
       "gave-up": () => settle(arrived ? undefined : Error("The page did not load")),
     };
@@ -312,11 +316,13 @@ function windowButtons(window) {
   contents.on("dom-ready", update);
 }
 
-// A page that crashed or hangs cannot answer its own close button.
-function offerClose(window) {
+// A page that crashed loads again, and one that crashes again soon after does not. That
+// one and a page that hangs cannot answer their own close button. macOS draws its own.
+function recover(window) {
   let asking = false;
+  let last = Number.NEGATIVE_INFINITY;
   const ask = async (message, keep, resume) => {
-    if (asking) return;
+    if (asking || mac) return;
     asking = true;
     const { response } = await dialog.showMessageBox(window, {
       type: "warning",
@@ -332,7 +338,13 @@ function offerClose(window) {
   const contents = window.webContents;
   const crashed = () => ask("The page stopped working.", "Reload", () => contents.reload());
   contents.on("render-process-gone", (_event, { reason }) => {
-    if (reason !== "clean-exit") crashed();
+    if (reason === "clean-exit") return;
+    const again = performance.now() - last < 60_000;
+    last = performance.now();
+    if (again) {
+      contents.emit("crashed-again");
+      crashed();
+    } else if (!contents.emit("open-again")) contents.reload();
   });
   // The page can crash while the person decides to wait for it.
   window.on("unresponsive", () =>
@@ -504,7 +516,7 @@ async function run() {
   clearTimeout(limit);
   page.off("render-process-gone", died);
   page = null;
-  if (!mac) offerClose(window);
+  recover(window);
   // What each page is told: the shell stays the old one until the app is opened again.
   let news;
   const tell = () => news && !window.isDestroyed() && window.webContents.send(...news);

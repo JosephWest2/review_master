@@ -2357,8 +2357,12 @@ export function App() {
     document.addEventListener(
       "rvw-stopped",
       (e) => {
+        // The window can say it again at the end of a load.
         const text = (e as CustomEvent<string>).detail;
-        setMessages((messages) => [...messages, { text, unreached: true }]);
+        setMessages((messages) => [
+          ...messages.filter((m) => m.text !== text),
+          { text, unreached: true },
+        ]);
       },
       { signal: controller.signal },
     );
