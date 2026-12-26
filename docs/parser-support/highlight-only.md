@@ -1,9 +1,9 @@
 # Highlight-only formats
 
 Markdown, JSON, TOML, YAML, HTML, CSS, Less, shell scripts, SQL, XML, Dockerfiles, Makefiles, Lua,
-HCL, Protocol Buffers, GraphQL and INI files are coloured but have no navigation.
+HCL, Protocol Buffers, GraphQL, INI, FreeMarker and Fluent files are coloured but have no navigation.
 Markdown source shows its block structure, but not emphasis or inline code. Rendered Markdown
-colours fenced code in any language with a grammar.
+colours fenced code in any language with a grammar or lexer.
 
 On this page: [Highlighting](#highlighting), [Without a grammar](#without-a-grammar).
 
@@ -12,7 +12,7 @@ On this page: [Highlighting](#highlighting), [Without a grammar](#without-a-gram
 | Format | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | Markdown source | `# Title` with `*em*` and `` `code` `` | Headings, list markers, link definitions and code blocks. Emphasis, inline code, inline links and fenced code are plain. | Limit | `md.hl.block-query-only` |
-| Fences in rendered Markdown | a fence opening with `Python` | Coloured, for any language with a grammar, in any letter case. `mermaid` is drawn. Unknown names such as `console` and `diff` are plain. | Works | `md.hl.rendered-fence-highlighting` |
+| Fences in rendered Markdown | a fence opening with `Python` | Coloured, for any language with a grammar or lexer, in any letter case. `mermaid` is drawn. Unknown names such as `console` and `diff` are plain. | Works | `md.hl.rendered-fence-highlighting` |
 | JSON and JSON Lines | `{"k":42,"b":true}` | Keys, strings, numbers, `true`, `false` and `null`. | Works | `json.hl.highlight-only` |
 | TOML | `k = 42 # note` | Keys, values, table headers and dates, also in `Cargo.lock` and `Pipfile`. | Works | `toml.hl.highlight-only` |
 | YAML | `k: 42 # note` | Keys, scalars, tags and anchors. Anchors and aliases are not linked. | Works | `yaml.hl.highlight-only` |
@@ -30,6 +30,9 @@ On this page: [Highlighting](#highlighting), [Without a grammar](#without-a-gram
 | Protocol Buffers | `message M { string name = 1; }` | Keywords, types, fields, options, package names, strings, numbers and comments in `.proto` files. | Works | `proto.hl.highlight-only` |
 | GraphQL | `query Q { user(id: "1") { name } }` | Keywords, types, fields, arguments, directives, strings, block strings and comments in `.graphql`, `.graphqls` and `.gql`. A backslash in a one-line string, as in `"\""`, leaves the rest of its line plain. | Works<br>Limit | `graphql.hl.highlight-only`<br>`graphql.hl.string-escapes` |
 | INI | `[core]` and `k = v ; note` | Section headers, keys and comments. Values are plain. Files `.ini`, `.editorconfig`, `.gitconfig`, `.gitmodules` and `setup.cfg`. | Works | `ini.hl.highlight-only` |
+| `.ftl` files | `<#if a>` or `quit = Quit` | Fluent when the first line that is neither blank nor a comment starts a message (`name =`) or term (`-name =`) and the file has no FreeMarker directive, macro call, comment or interpolation. A file of `#` comments only is Fluent too. Anything else is FreeMarker. `.ftlh` and `.ftlx` files are told apart the same way. The reader shows `ftl` for both. | Works | `ftl.hl.told-apart-by-content` |
+| FreeMarker | `<#if a?size gt 1>${a[0]}</#if>` | Directives, macro calls, interpolations, comments, strings, numbers, operators, built-ins and called functions, in the `<#…>` or the `[#…]` syntax, whichever the first directive uses. The HTML or other text around them is plain, and so are `[=…]` interpolations and a tag that never closes. | Works | `ftl.hl.freemarker` |
+| Fluent | `quit = Quit { -brand }` | Message, attribute and variant names, terms, functions, strings, numbers and comments. Message text is plain. | Works | `ftl.hl.fluent` |
 
 ## Without a grammar
 
@@ -41,5 +44,5 @@ only when a line of the file shows its language, and `.conf` never is.
 | Case | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | A file | `def area(x)` in `a.rb` | The text first, then its colours: comments, strings, keywords, numbers and declared names, with embedded code such as a `<script>` in Vue. | Works | `fallback.hl.after-the-text` |
-| Time | a stylesheet with a 500-character name | Plain when the file takes longer than 3 seconds. One odd line can take minutes. | Limit | `fallback.hl.time-limit` |
+| Time | a stylesheet with a 500-character name | Plain when the file takes longer than 3 seconds. Ordinary large files can, such as Scala's `Types.scala` (5,528 lines), and one odd line can take minutes. | Limit | `fallback.hl.time-limit` |
 | Peek and fences | a Ruby file in Peek | Peek has colours once the file has been opened. Fences in rendered Markdown are plain. | Limit | `fallback.hl.peek-and-fences` |

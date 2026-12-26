@@ -80,12 +80,14 @@ extension, where clients support it: still to measure.
 
 **Decision.** In the daemon, with tree-sitter, reusing the parse navigation needs. Tokens are sent
 to the client. Markdown is parsed in the daemon and drawn by the client. Mermaid diagrams are laid
-out by the client, in a sandboxed frame, when they come into view. SQL is the one format coloured
-by a small lexer in the daemon instead of a grammar: the only grammar covering its dialects added
-13.4 MB to the binary and still lost colour on whole triggers and batches. A language without a
-grammar is coloured from the syntax definitions editors use (syntect with Oniguruma), after the
-first paint. They run in a process of their own with a time limit, because an odd line can keep
-one busy for minutes and nothing else can stop it.
+out by the client, in a sandboxed frame, when they come into view. Two formats are coloured
+by small lexers in the daemon instead of a grammar. The only grammar covering the SQL dialects added
+13.4 MB to the binary and still lost colour on whole triggers and batches. The FreeMarker grammar
+had parse errors on 5 to 26% of the text of real templates.
+
+A language with neither is coloured from the syntax definitions editors use (syntect with
+Oniguruma), after the first paint. They run in a process of their own with a time limit, because an
+odd line can keep one busy for minutes and nothing else can stop it.
 
 **Status.** Accepted as built. The syntax definitions: owner decision, 2026-12-21.
 

@@ -1,5 +1,6 @@
 use super::*;
 use tree_sitter::{QueryCursor, QueryCursorOptions, QueryCursorState, StreamingIterator};
+mod ftl;
 mod locals;
 mod sql;
 
@@ -56,6 +57,13 @@ impl Grammar {
     pub fn highlight(self, source: &str, deadline: Instant) -> Result<Styles, Limit> {
         if self == Self::Sql {
             return sql::highlight(source, deadline);
+        }
+        if self == Self::Ftl {
+            return if ftl::is_fluent(source) {
+                Self::Fluent.highlight(source, deadline)
+            } else {
+                ftl::highlight(source, deadline)
+            };
         }
         // The block grammar expects a line terminator on ATX headings.
         // Supply it only to the parser. Cells keep the original ending.
@@ -519,7 +527,7 @@ mod tests {
     #[test]
     fn configuration_and_markup_files() {
         type Words = &'static [(&'static str, &'static str)];
-        let cases: [(&str, &str, Words); 9] = [
+        let cases: [(&str, &str, Words); 11] = [
             (
                 "Dockerfile.dev",
                 "FROM alpine AS build\nRUN echo hi \\\n  # note\n  && true\nENV A=\"b\"\n",
@@ -607,6 +615,30 @@ mod tests {
                     ("*.md", "type"),
                     ("indent_size", "property"),
                     ("; c", "comment"),
+                ],
+            ),
+            (
+                "page.ftl",
+                "<#-- c\nd -->\n<#macro row item>\n<b>${item.name?html}</b>\n<@row item='x'/></#macro>\n",
+                &[
+                    ("d --", "comment"),
+                    ("<#macro", "keyword"),
+                    ("row", "function"),
+                    ("${", "keyword"),
+                    ("html", "function"),
+                    ("<@row", "function"),
+                    ("'x'", "string"),
+                ],
+            ),
+            (
+                "browser.ftl",
+                "# c\nquit = Quit { -brand }\n    .label = { NUMBER($n) }\n",
+                &[
+                    ("# c", "comment"),
+                    ("quit", "property"),
+                    ("-brand", "function"),
+                    ("label", "property"),
+                    ("NUMBER", "function"),
                 ],
             ),
         ];

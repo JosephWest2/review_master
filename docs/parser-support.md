@@ -26,7 +26,8 @@ run. Where a row has several entries, its statuses follow their order.
 ## What colours a language
 
 **A grammar** colours the languages with a page of their own below and the
-[highlight-only formats](parser-support/highlight-only.md#highlighting). SQL has a lexer instead.
+[highlight-only formats](parser-support/highlight-only.md#highlighting). SQL and FreeMarker have a
+lexer instead.
 
 **A syntax definition**, the kind editors use, colours the languages below. A file with a grammar
 never gets one. The colours are less exact than a grammar's, they arrive after the text, and they

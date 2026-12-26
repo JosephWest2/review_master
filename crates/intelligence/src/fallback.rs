@@ -201,7 +201,7 @@ mod tests {
             ("a.m", "function y = f(x)\n", None),
             ("a.v", "module a;\nendmodule\n", Some("SystemVerilog")),
             ("a.v", "module main\n", None),
-            // No licence, and another branch's.
+            // No licence, and a colouring of its own.
             ("a.fs", "", None),
             ("a.ftl", "", None),
         ] {

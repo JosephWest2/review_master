@@ -101,7 +101,7 @@ function crate(pkg) {
     source += own
       ? `\nGrammar: ${repository}/tree/${sha1}\nReview Master writes its own highlight query for it.`
       : `\nGrammar and highlight queries: ${repository}/tree/${sha1}\n${queries.join("\n")}`;
-    if (["tree-sitter-make", "tree-sitter-proto"].includes(name)) {
+    if (["tree-sitter-fluent", "tree-sitter-make", "tree-sitter-proto"].includes(name)) {
       source += "\nReview Master renames some captures in this query.";
     }
     if (name === "tree-sitter-less") {

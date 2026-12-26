@@ -42,8 +42,11 @@ pub enum Grammar {
     Protobuf,
     Graphql,
     Ini,
+    Fluent,
     /// Coloured by a lexer, with no tree-sitter grammar.
     Sql,
+    /// FreeMarker, coloured by a lexer, or Fluent, as the text says.
+    Ftl,
 }
 
 impl Grammar {
@@ -125,6 +128,8 @@ impl Grammar {
             "proto" | "protobuf" => Protobuf,
             "graphql" | "gql" | "graphqls" => Graphql,
             "ini" => Ini,
+            "fluent" => Fluent,
+            "ftl" | "ftlh" | "ftlx" | "freemarker" => Ftl,
             _ => return None,
         })
     }
@@ -159,7 +164,8 @@ impl Grammar {
             Protobuf => tree_sitter_proto::LANGUAGE,
             Graphql => tree_sitter_graphql::LANGUAGE,
             Ini => tree_sitter_ini::LANGUAGE,
-            Sql => unreachable!("SQL has no grammar"),
+            Fluent => tree_sitter_fluent::LANGUAGE,
+            Sql | Ftl => unreachable!("coloured by a lexer"),
         }
         .into()
     }
@@ -242,7 +248,13 @@ impl Grammar {
             ),
             Graphql => query!(include_str!("../queries/graphql.scm")),
             Ini => query!(tree_sitter_ini::HIGHLIGHTS_QUERY),
-            Sql => unreachable!("SQL has no grammar"),
+            // Names are keys here, and the client leaves tags plain.
+            Fluent => query!(
+                tree_sitter_fluent::HIGHLIGHTS_QUERY
+                    .replace("@tag", "@property")
+                    .as_str()
+            ),
+            Sql | Ftl => unreachable!("coloured by a lexer"),
         }
     }
 
@@ -316,7 +328,7 @@ mod tests {
     use super::*;
     #[test]
     fn bundled_grammars() {
-        for ext in "rs ts tsx js jsx py go c cpp java cs php md json toml yaml html css sh xml dockerfile mk less lua tf proto graphql ini"
+        for ext in "rs ts tsx js jsx py go c cpp java cs php md json toml yaml html css sh xml dockerfile mk less lua tf proto graphql ini fluent"
             .split_whitespace()
         {
             let grammar = Grammar::named(ext).unwrap();
