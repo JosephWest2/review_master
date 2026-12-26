@@ -2,12 +2,8 @@
 //! editors use. `definitions.tsv` lists them, the package each comes from and
 //! the files it is for. One without files is only embedded in others.
 use crate::Styles;
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxSet};
-
-/// How long a file may take. One line can keep a definition busy for minutes
-/// and nothing can stop it there, so the work has a process of its own.
-pub const TIME: Duration = Duration::from_secs(3);
 
 const DEFINITIONS: &str = include_str!("../definitions.tsv");
 
@@ -127,7 +123,8 @@ pub fn detect(path: &str, source: &str) -> Option<&'static str> {
         })
 }
 
-/// A class for each byte of the source. Call this where it can be stopped.
+/// A class for each byte of the source. One odd line can keep a definition busy
+/// for minutes, and only ending the process stops it there.
 pub fn classes(definition: &str, source: &str) -> Option<Vec<u8>> {
     let set: SyntaxSet = syntect::dumps::from_uncompressed_data(include_bytes!(concat!(
         env!("OUT_DIR"),
@@ -180,4 +177,109 @@ pub fn styles(classes: Vec<u8>, source: &str) -> Option<Styles> {
             .iter()
             .all(|class| usize::from(*class) <= CLASSES.len());
     valid.then(|| Styles::new(&CLASSES, classes, source))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Grammar;
+
+    #[test]
+    fn a_file_finds_its_definition_and_never_that_of_a_grammar() {
+        for (path, source, definition) in [
+            ("lib/a.rb", "", Some("Ruby")),
+            ("Gemfile", "", Some("Ruby")),
+            ("bin/run", "#!/usr/bin/env ruby", Some("Ruby")),
+            ("rb", "", None),
+            ("A.KT", "", Some("Kotlin")),
+            ("a.html.erb", "", Some("HTML (Rails)")),
+            // Other languages than the definition's use these names too.
+            ("a.css.erb", "", None),
+            ("app.conf", "", None),
+            ("nginx.conf", "", Some("nginx")),
+            ("a.m", "// c\n#import <A.h>\n", Some("Objective-C")),
+            ("a.m", "function y = f(x)\n", None),
+            ("a.v", "module a;\nendmodule\n", Some("SystemVerilog")),
+            ("a.v", "module main\n", None),
+            // No licence, and another branch's.
+            ("a.fs", "", None),
+            ("a.ftl", "", None),
+        ] {
+            assert_eq!(detect(path, source), definition, "{path} {source}");
+        }
+        for line in DEFINITIONS.lines() {
+            let [_, _, files] = line.split('\t').collect::<Vec<_>>()[..] else {
+                panic!("{line}");
+            };
+            for file in files.split(' ') {
+                let (path, first) = match file.strip_prefix("#!") {
+                    Some(program) => ("run".into(), format!("#!/bin/{program}")),
+                    None => (file.replace('*', "a"), String::new()),
+                };
+                assert_eq!(Grammar::detect(&path, &first), None, "{file}");
+            }
+        }
+    }
+
+    #[test]
+    fn scopes_become_the_colours_of_the_client() {
+        type Words = &'static [(&'static str, &'static str)];
+        let cases: [(&str, &str, Words); 6] = [
+            (
+                "Ruby",
+                "# 🥝 c\r\ndef area(x)\r\n  \"a #{x + 42}\\n\"\r\nend\r\n",
+                &[
+                    ("# 🥝 c", "comment"),
+                    ("def", "keyword"),
+                    ("area", "function"),
+                    ("\"a ", "string"),
+                    ("42", "number"),
+                    ("\\n", "escape"),
+                    ("end", "keyword"),
+                ],
+            ),
+            (
+                "Kotlin",
+                "fun area(): Int = 1 // c\n",
+                &[
+                    ("fun", "keyword"),
+                    ("area", "function"),
+                    ("// c", "comment"),
+                ],
+            ),
+            (
+                "Swift",
+                "let a = \"b\" // c\n",
+                &[("let", "keyword"), ("\"b\"", "string"), ("// c", "comment")],
+            ),
+            (
+                "Scala",
+                "class A { val b = 1 }\n",
+                &[("class", "keyword"), ("A", "type"), ("1", "number")],
+            ),
+            // The grammar for CSS lost the comment here.
+            (
+                "SCSS",
+                "$a: 1px !default; // c\n",
+                &[("$a", "variable"), ("1", "number"), ("// c", "comment")],
+            ),
+            // Less has no usable licence, so its block is plain. The next is not.
+            (
+                "Vue Component",
+                "<style lang=\"less\">\n// c\n</style>\n<script>\nlet a;\n</script>\n",
+                &[("style", "tag"), ("// c", ""), ("let", "keyword")],
+            ),
+        ];
+        for (definition, source, words) in cases {
+            let classes = classes(definition, source).unwrap();
+            assert!(styles(classes.clone(), &source[1..]).is_none());
+            for (word, class) in words {
+                let start = source.find(word).unwrap();
+                let found = classes[start..start + word.len()].iter();
+                let wanted = CLASSES.iter().position(|c| c == class);
+                let wanted = wanted.map_or(0, |i| i as u8 + 1);
+                assert!(found.copied().all(|c| c == wanted), "{definition} {word}");
+            }
+        }
+    }
 }

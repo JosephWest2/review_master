@@ -384,10 +384,13 @@ impl Cache {
             return;
         };
         syntax.styles.get_or_init(|| {
+            let key = (entry.id.clone(), syntax.name);
+            if let Some(styles) = self.late.get(&key) {
+                return styles;
+            }
             let source = source(file.rows.iter().filter(|r| number(r).is_some()));
             let styles = colours::colour(syntax.name, &source);
             let cost = styles.as_ref().map_or(0, Styles::bytes);
-            let key = (entry.id.clone(), syntax.name);
             self.late.insert(key, styles, cost, 4 << 20)
         });
     }
@@ -407,10 +410,19 @@ impl Cache {
         let data = &file.data;
         let (base, head) = (&file.base, &file.head);
         if req.colour {
-            std::thread::scope(|scope| {
-                scope.spawn(|| self.colour(base, &data.before, data, |r| r.base));
-                self.colour(head, &data.after, data, |r| r.head);
-            });
+            let left = || self.colour(base, &data.before, data, |r| r.base);
+            let right = || self.colour(head, &data.after, data, |r| r.head);
+            let id = |entry: &Option<Entry>| entry.as_ref().map(|e| e.id.clone());
+            if id(&data.before) == id(&data.after) {
+                // The second takes what the first one cached.
+                right();
+                left();
+            } else {
+                std::thread::scope(|scope| {
+                    scope.spawn(left);
+                    right();
+                });
+            }
         }
         let before = selection(base.lines, req.base_lines)?;
         let after = selection(head.lines, req.lines)?;

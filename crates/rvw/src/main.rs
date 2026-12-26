@@ -580,7 +580,8 @@ async fn run() -> Result<ExitCode> {
         });
     }
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(rvw_server::COLOUR_HELPER)) {
-        return Ok(if rvw_server::colour_helper() {
+        let limit = env::args().nth(2).and_then(|limit| limit.parse().ok());
+        return Ok(if limit.is_some_and(rvw_server::colour_helper) {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
