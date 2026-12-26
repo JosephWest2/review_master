@@ -64,6 +64,8 @@ document.addEventListener("pointerleave", () => {
 function pin(node: HTMLElement, name: string, px: number) {
   node.style.setProperty(name, `${px}px`, "important");
 }
+const findBar = () =>
+  document.querySelector<HTMLElement>(".findBar")?.offsetHeight ?? 0;
 interface Options {
   openingScale: number;
   wrap: boolean;
@@ -367,6 +369,7 @@ export function renderCode(
         // Carry the viewport through layout changes without turning a
         // default row or a hover into a deliberate keyboard destination.
         passive: followsMouse(),
+        findBar: findBar(),
         went,
         baseId: page.before?.id,
         headId: page.after?.id,
@@ -1663,12 +1666,21 @@ export function renderCode(
     rail.draw();
   }
   size();
+  const placed = options.position?.offset !== undefined;
+  // Find can open or close while the file opens. The code moves by its height
+  // then, as an open file does.
+  const barGrew = findBar() - (options.position?.findBar ?? findBar());
+  // A short file needs room to move up behind the Find bar.
+  if (placed && barGrew > 0)
+    block.style.paddingBottom = `${Math.max(0, barGrew + host.clientHeight - heights.top(total))}px`;
   // A different base can insert or remove an entire hunk above the
   // visible target, even when both views show a comparison.
   function openingTop() {
-    if (restored) return heights.top(active) + restored.offset;
+    const shift = placed ? barGrew : 0;
+    if (restored) return heights.top(active) + restored.offset + shift;
     const start = heights.top(options.start);
-    if (!options.snippet) return start + (options.position?.offset ?? 0);
+    if (!options.snippet)
+      return start + (options.position?.offset ?? 0) + shift;
     // Leave context above short ranges without hiding the start of tall
     // ones. The scroller clamps at either file edge.
     const span = heights.top(options.snippet.last + 1) - start;
@@ -1683,7 +1695,6 @@ export function renderCode(
   )
     openingScroll = host.scrollTop;
   draw();
-  const placed = options.position?.offset !== undefined;
   if (!wrap && (placed || options.snippet)) {
     // The first draw can add a sideways scroll bar.
     const before = host.scrollTop;

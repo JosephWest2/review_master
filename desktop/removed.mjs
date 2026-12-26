@@ -532,6 +532,19 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
   await press("Home");
   await shown("old1");
 
+  // Find leaves Changes only for the whole file, and the code stands still.
+  await press("z");
+  await gone("keep30");
+  const context = code.locator(".row").filter({ hasText: /const keep\d+ =/ });
+  const first = (await context.first().textContent()).match(/keep\d+/)[0];
+  const still = await y(first);
+  await press("Control+f");
+  await shown("keep30");
+  near(await y(first), still, "Find opened from Changes only");
+  await press("Escape");
+  await page.locator(".findBar").waitFor({ state: "detached" });
+  near(await y(first), still, "Find closed");
+
   // Open lines are code: copy, find and comment.
   await row("old2")
     .locator(".source")
