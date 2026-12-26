@@ -160,7 +160,7 @@ function alternatives(
   footer.append(summary);
   const open = element("span", "candidateOpen");
   const [key] = keys("definition");
-  if (key) open.append(element("kbd", "", shown(key)), " Pin list");
+  if (key) open.append(element("kbd", "", shown(key)), " to choose");
   footer.append(open);
   card.append(header, choices, footer);
   return card;
