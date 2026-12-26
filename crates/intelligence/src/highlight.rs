@@ -15,7 +15,7 @@ pub struct Styles {
 }
 
 impl Styles {
-    fn new(names: &'static [&'static str], classes: Vec<u8>, source: &str) -> Self {
+    pub(crate) fn new(names: &'static [&'static str], classes: Vec<u8>, source: &str) -> Self {
         let starts = std::iter::once(0)
             .chain(source.match_indices('\n').map(|(i, _)| (i + 1) as u32))
             .collect();

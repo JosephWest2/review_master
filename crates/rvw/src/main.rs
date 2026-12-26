@@ -579,6 +579,13 @@ async fn run() -> Result<ExitCode> {
             ExitCode::FAILURE
         });
     }
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(rvw_server::COLOUR_HELPER)) {
+        return Ok(if rvw_server::colour_helper() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
     let matches = cli().get_matches();
     let mut explicit =
         std::iter::successors(Some(&matches), |m| m.subcommand().map(|(_, sub)| sub))

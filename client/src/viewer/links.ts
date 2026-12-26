@@ -155,6 +155,7 @@ export class FileLinks {
   private priority: Partial<Record<Side, () => void>> = {};
   private readonly published: Partial<Record<Side, string | null>> = {};
   private input?: Query;
+  private page?: Page;
   private checking?: AbortSignal;
   attachmentChanged?: (side: Side, id: string | null) => void;
 
@@ -296,6 +297,7 @@ export class FileLinks {
     fail: (error: unknown) => void,
   ) {
     this.input = input;
+    this.page = page;
     this.active?.abort();
     let controller: AbortController;
     const start = (refresh = false) => {
@@ -484,6 +486,8 @@ export class FileLinks {
     const { side, cell, column } = target;
     const link = this.at(side, cell.line, column);
     if (link) return link;
+    // Colours without a grammar say nothing about what is a name.
+    if (this.page?.[side].syntax) return;
     const batch = this.answers?.[side];
     const complete = !!batch && !batch.pending && batch.next === null;
     if (complete && !batch.left_out) return;
