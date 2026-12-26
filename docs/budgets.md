@@ -122,23 +122,28 @@ of three runs, the daemon in one run each.
 
 What the app does for a file: resolve every name and rank the list of candidates of each. The time
 is the median of warm passes of the `navigation` example in `crates/server`, in ms. Over HTTP the
-encoding comes on top, and a page ends after 40 ms, so the first one takes at most about 44 ms.
+encoding comes on top. A page ends after 40 ms of work, so the first one takes 45 to 65 ms for a large
+file, depending on the machine and on how much it holds.
 
 | File | Lines | All links | All pages over HTTP |
 | --- | --- | --- | --- |
-| SymPy 1.13.3 `test_polytools.py` | 3,771 | 19 | 35 |
+| SymPy 1.13.3 `test_polytools.py` | 3,771 | 19 | 36 |
 | SymPy `test_solveset.py` | 3,548 | 20 | 32 |
-| SymPy `test_solvers.py` | 2,703 | 11 | 21 |
+| SymPy `test_solvers.py` | 2,703 | 11 | 22 |
 | Kubernetes 1.34.0 `kubelet_test.go` | 4,594 | 28 | 38 |
-| Kubernetes `core/validation/validation_test.go` | 29,433 | 114 | 176 |
-| rust-analyzer 2025-12-15 `nodes.rs` | 10,083 | 32 | 53 |
-| TypeScript 5.7.2 `compiler/utilities.ts` | 12,098 | 102 | 113 |
+| Kubernetes `core/validation/validation_test.go` | 29,433 | 114 | 184 |
+| Lucene.NET 4.8.0-beta17 `CheckIndex.cs` | 2,540 | 10 | 22 |
+| Lucene.NET `TestSort.cs` | 2,017 | 8 | 16 |
+| rust-analyzer 2025-12-15 `nodes.rs` | 10,083 | 32 | 71 |
+| TypeScript 5.7.2 `compiler/utilities.ts` | 12,098 | 102 | 120 |
 
 The machine is the one above, about 1.5 times slower than that of the budget, so 20 ms there are
-about 29 here (b1491ea7). Of the files with 2,000 lines or more, these take longer than that, or than
-that per 5,000 lines: 11 of 262 in Kubernetes, 6 of 40 in the `src` of TypeScript, and none of 163
-in SymPy, Django and rust-analyzer. The slowest are TypeScript's `esDecorators.ts` (about 95) and
-Kubernetes' `request_test.go` (about 56).
+about 29 here (2026-12-26; C# and HTTP at 4e8a2484, the rest at b1491ea7). **The budget is not
+reached everywhere.** In C# projects as large as the class libraries of Mono 6.12, 248 of 297 files
+with 2,500 lines or more take longer than that, or than that per 5,000 lines, `ListView.cs` 128 ms.
+In Kubernetes it is 1 to 17 of 262 files with 2,000 lines or more here, depending on how busy the
+machine is, and 86 on another machine. In the `src` of TypeScript it is 2 to 6 of 40. SymPy, Django,
+rust-analyzer and Lucene.NET have none.
 
 What is left there is going once through all declarations of names as common as `Name` or `x`, up to
 5 ms for one name. Avoiding that needs lists ranked ahead in the index, which costs memory and time
