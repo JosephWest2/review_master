@@ -30,12 +30,30 @@ func open(r *archive.Reader) error {
     //^ jump app.go:10
     core.Run()
     //^ jump app.go:12
+    _ = box{}
+    //  ^ jump package-type
     return errors.New("")
     //     ^ jump app.go:5
 }
 
 type box struct{ archive int }
+//   ^ def package-type
 //               ^ def field
+
+func later() {
+    const errors = errors.ErrUnsupported
+    //    ^ def constant
+    //             ^ jump app.go:5
+    _ = errors
+    //  ^ jump constant
+    _ = archive.Raw
+    //  ^ jump app.go:8
+    type archive struct{ next *archive }
+    //   ^ def type
+    //                         ^ jump type
+    _ = archive{}
+    //  ^ jump type
+}
 
 func (lib *box) hidden(archive *box, n names) {
     //^ def receiver

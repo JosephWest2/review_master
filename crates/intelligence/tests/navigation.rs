@@ -1,6 +1,6 @@
 use rvw_intelligence::{
     Grammar,
-    navigation::{Answer, Badge, Candidates, Index, RustIncludes, UnreadFile},
+    navigation::{Answer, Badge, Candidates, GoManifest, Index, RustIncludes, UnreadFile},
 };
 use std::time::{Duration, Instant};
 
@@ -796,7 +796,9 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
     let mut index = Index::default();
     add(&mut index, "lib/lib.go", "package lib\n", false);
     let skipped = |path, text: &[u8]| UnreadFile::skipped(path, Grammar::Go, Some(text), || false);
-    index.add_unread(skipped("gone/gone.go", b"package gone\nfunc Open() {}\n"));
+    // That it spells the name of another package says nothing about that one.
+    let text = b"package gone\nimport \"errors\"\nfunc Open() {}\n";
+    index.add_unread(skipped("gone/gone.go", text));
     for (import, badge) in [
         ("errors", Badge::External),
         ("lib", Badge::Resolved),
@@ -811,6 +813,20 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
         };
         assert_eq!((got, target.span.line), (badge, 3), "{import}");
     }
+    // Before every file is in, or past the size limit, no package is.
+    index.incomplete = true;
+    let answer = index.lookup("app/errors.go", 5, 9);
+    let resolved = |a: &Answer| {
+        matches!(
+            a,
+            Answer::Jump {
+                badge: Badge::Resolved,
+                ..
+            }
+        )
+    };
+    assert!(resolved(&answer), "{answer:?}");
+    index.incomplete = false;
     // Named by its package clause, beside an import that lacks a file.
     add(&mut index, "go-lib/lib.go", "package golib\n", false);
     let source = "package app\n\nimport (\n\"go-lib\"\n\"gone\"\n)\n\nvar _ = golib.Make(gone.X)\n";
@@ -821,6 +837,30 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
         matches!(&answer, Answer::Jump { target, .. } if target.span.line == 4),
         "{answer:?}"
     );
+    // Go builds a download, and a module here declares the path too.
+    for (path, text) in [
+        (
+            "own/go.mod",
+            "module ex.org/own\nrequire ex.org/log v1.0.0\n",
+        ),
+        ("log/go.mod", "module ex.org/log\n"),
+    ] {
+        index.add_go_manifest(GoManifest::parse(path, text));
+    }
+    add(&mut index, "log/log.go", "package log\n", false);
+    let source = "package own\n\nimport \"ex.org/log\"\n\nvar _ = log.Make()\n";
+    add(&mut index, "own/own.go", source, false);
+    let answer = index.lookup("own/own.go", 5, 9);
+    assert!(resolved(&answer), "{answer:?}");
+    // Go refuses two imports of one name, so neither is sure.
+    let source = "package app\n\nimport (\n\"a/tar\"\n\"b/tar\"\n)\n\nvar _ = tar.New()\n";
+    add(&mut index, "app/both.go", source, false);
+    let answer = index.lookup("app/both.go", 8, 9);
+    let Answer::Matches { targets, .. } = &answer else {
+        panic!("{answer:?}")
+    };
+    let lines = targets.iter().map(|t| t.span.line).collect::<Vec<_>>();
+    assert_eq!(lines, [4, 5]);
 }
 
 #[test]

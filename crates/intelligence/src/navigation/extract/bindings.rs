@@ -1425,6 +1425,11 @@ impl<'t, 's> Site<'_, 't, 's> {
             )
         {
             0..p.end_byte() as u32
+        } else if g == Grammar::Go && local && k == "const_spec" {
+            0..p.end_byte() as u32
+        } else if g == Grammar::Go && local && matches!(k, "type_spec" | "type_alias") {
+            // Unlike a constant, a type can name itself.
+            0..self.node.start_byte() as u32
         } else {
             0..0
         };

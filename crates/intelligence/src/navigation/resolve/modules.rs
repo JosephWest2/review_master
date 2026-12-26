@@ -308,19 +308,14 @@ impl Index {
                 [i] => unread::noting(|| self.binds(f, i, name, renamed, spelled)).1,
                 _ => unread,
             });
-            return self.go_package_name(f, name, &packages);
+            return self.go_package_name(f, &packages);
         }
         self.resolve_imports(f, n, receiver, imports, Vec::new(), expand)
     }
 
     /// A Go package is a directory, so its name leads to the line in the same
-    /// file that imports it. It is said to be outside where a name from it is.
-    fn go_package_name<'a>(
-        &self,
-        f: &'a File,
-        name: &str,
-        imports: &[&'a Import],
-    ) -> Option<Answer<'a>> {
+    /// file that imports it.
+    fn go_package_name<'a>(&self, f: &'a File, imports: &[&'a Import]) -> Option<Answer<'a>> {
         let line = |i: &&'a Import| Location {
             span: Span {
                 line: i.line,
@@ -332,13 +327,12 @@ impl Index {
         match imports {
             [] => None,
             [i] => {
-                // Doubt about where it is does not change the line.
-                let (outside, unread) = unread::noting(|| {
-                    self.unsure_import(Grammar::Go, name, i);
-                    *self.go_import(&f.path, &i.module) == Found::Outside
-                });
+                // Doubt about where it is does not change the line. A package
+                // whose files were all skipped still has its directory.
+                let (outside, unread) =
+                    unread::noting(|| *self.go_import(&f.path, &i.module) == Found::Outside);
                 Some(Answer::Jump {
-                    badge: match outside && !unread {
+                    badge: match outside && !unread && !self.incomplete {
                         true => Badge::External,
                         false => Badge::Resolved,
                     },

@@ -223,6 +223,7 @@ impl Index {
         };
         if family == Grammar::Go {
             let dir = resolve::directory(&file.path);
+            self.go_directories.insert(dir.into());
             // A vendored package is imported without its prefix.
             if let Some(module) = dir.strip_prefix("vendor/") {
                 unread.packages.entry(module.into()).or_default();
@@ -262,11 +263,9 @@ impl Index {
 
     /// Whether a Go file, read or not, is in a directory below `prefix`.
     pub(super) fn go_below(&self, prefix: &str) -> bool {
-        let unread = self.unread.get(&Grammar::Go);
         (self.go_directories.range(prefix.to_owned()..))
             .next()
             .is_some_and(|dir| dir.starts_with(prefix))
-            || unread.is_some_and(|u| u.packages.keys().any(|dir| dir.starts_with(prefix)))
     }
 
     /// The indexed file at `path`. An unread one there marks the answer.

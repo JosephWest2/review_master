@@ -939,12 +939,14 @@ fn check_skips(
                 let point = || format!("{name} skipping {} at {path}:{l}:{c}", files[k].0);
                 let after = partial.lookup(path, *l, *c);
                 let marked = partial.unsure_at(path, *l, *c);
-                // Doubt takes away only the label of a Go package name.
-                let sure = |s: String| s.replace("badge: External", "badge: Resolved");
+                // Doubt can take the label of a Go package name away, but
+                // never add it.
+                let unlabelled = |s: &str| s.replace("badge: External", "badge: Resolved");
                 let wrong = |before: &str, after: &Answer, marked: bool| {
                     marked && matches!(after, Answer::Outside { .. })
                         || (!marked || matches!(after, Answer::Jump { .. }))
-                            && sure(before.into()) != sure(format!("{after:?}"))
+                            && ![before.to_owned(), unlabelled(before)]
+                                .contains(&format!("{after:?}"))
                 };
                 if wrong(lookup, &after, marked) || wrong(link, &skipped.answer, skipped.incomplete)
                 {
