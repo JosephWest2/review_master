@@ -154,8 +154,9 @@ fn a_request_leaves_a_slow_helper_to_the_daemon() {
             .find(|l| l.contains(program.to_str().unwrap()) && l.contains("--colour-helper"))?;
         Pid::from_raw(line.split_whitespace().next()?.parse().ok()?)
     };
+    let start = Instant::now();
     let first = loop {
-        assert!(ask());
+        assert!(ask() && start.elapsed() < Duration::from_secs(5));
         if let Some(helper) = helper() {
             break helper;
         }

@@ -161,7 +161,7 @@ impl Jobs {
     /// Forgets a file that every page has left.
     async fn left(&self, key: &LateKey) {
         loop {
-            tokio::time::sleep(HOLD).await;
+            tokio::time::sleep(LEFT / 10).await;
             let mut jobs = self.0.lock().unwrap();
             let count = jobs.len();
             jobs.retain(|job| job.key != *key || job.at.elapsed() < LEFT);
