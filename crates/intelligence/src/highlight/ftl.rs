@@ -352,7 +352,7 @@ mod tests {
             [("<#t>", "keyword")]
         );
         assert_eq!(
-            coloured("<#if 1 <#t> <#-- c -->"),
+            coloured("<#if 1 <#t> <#-- c --> x>"),
             [("<#t>", "keyword"), ("<#-- c -->", "comment")]
         );
     }
