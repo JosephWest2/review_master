@@ -7,11 +7,11 @@ import { frames, point } from "./navigation.mjs";
 const parts = 400;
 const line = (n) => 4 * n + 2;
 // Four lines for each function: its comment, its head, its body and its end.
-function source(side) {
+function source(name) {
   const lines = [];
   for (let i = 0; i < parts; i++)
     lines.push(
-      `/** Adds ${i} on the ${side} side. */`,
+      `/** Adds ${i} in the ${name} file. */`,
       `export function add${i}(count: number) {`,
       `  return ${i ? `add${i - 1}(count)` : "count"} + ${i};`,
       "}",
@@ -27,7 +27,8 @@ function fixture(root, env, rvw) {
   if (!existsSync(repo)) {
     mkdirSync(repo);
     git("init", "-q", "-b", "main");
-    for (const name of ["base", "head", "next"]) {
+    // Not "head": where case does not count in file names, that is HEAD.
+    for (const name of ["old", "new", "next"]) {
       const use = `import { add200 } from "./counts";\n// ${name}\nadd200(1);\n`;
       const counts = name === "next" ? "// Nothing here.\n" : source(name);
       writeFileSync(join(repo, "counts.ts"), counts);
@@ -49,8 +50,8 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   const agent = fixture(root, env, rvw);
   const review = agent("submit", {
     repo: join(root, "peek"),
-    head: "head",
-    base: "base",
+    head: "new",
+    base: "old",
     title: "Whole file in Peek",
     mode: "non_blocking",
     items: [{ path: "use.ts" }],
@@ -90,14 +91,17 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   await page.locator('.code[aria-label="use.ts"] .source').first().waitFor();
   const reader = () => page.locator(".code").evaluate((el) => el.scrollTop);
 
-  for (const side of ["base", "head"]) {
+  for (const [side, version] of [
+    ["base", "old"],
+    ["head", "new"],
+  ]) {
     if (!(await page.locator(".code.split").count())) await press("s");
     await page.locator(".code.split").waitFor();
     await point(page, "add200(1)", "add200", side);
     await press("v");
     await excerpt.locator(".definition").waitFor();
     // It opens with the comment above the definition in view.
-    const text = source(side).split("\n");
+    const text = source(version).split("\n");
     const opened = await inView();
     const at = opened.findIndex(([n]) => n === line(200));
     assert.ok(at > 0 && at < opened.length - 3, JSON.stringify(opened));
@@ -126,7 +130,7 @@ export async function wholeFileInPeek(page, root, env, rvw) {
       name = await box(4 * (parts - n) + 3, `add${parts - n - 1}`);
       await page.mouse.move(name.left + 2, name.y);
       await page.mouse.move(name.x, name.y);
-      await card.filter({ hasText: `Adds ${parts - n - 1} on the ${side} side.` }).waitFor();
+      await card.filter({ hasText: `Adds ${parts - n - 1} in the ${version} file.` }).waitFor();
       if (n === 1) page.on("request", note);
     }
     page.off("request", note);
@@ -145,7 +149,7 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   agent("revise", { review_id: review.review_id, head: "next" });
   await page.getByText("Revision 2").first().waitFor();
   await show(0, 1);
-  assert.equal((await inView())[0][1], "/** Adds 0 on the head side. */");
+  assert.equal((await inView())[0][1], "/** Adds 0 in the new file. */");
 
   // A selection keeps its start when that is scrolled away, and is copied and
   // commented on whole.
@@ -167,7 +171,7 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   assert.ok((await excerpt.locator("[data-line]").count()) < 100);
   await press("ControlOrMeta+c");
   await page.waitForFunction(() => window.copied);
-  const all = source("head");
+  const all = source("new");
   const end = all.indexOf("count", all.indexOf(`add${parts - 1}(`)) + "count".length;
   assert.equal(await page.evaluate(() => window.copied), all.slice(all.indexOf("add0"), end));
   await press("c");
