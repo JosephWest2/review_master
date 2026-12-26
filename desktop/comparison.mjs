@@ -61,7 +61,12 @@ export async function reviewComparison(page, repo, agent, path) {
   assert.match(await selected.textContent(), /Revision 2/);
   await page.keyboard.press("Enter");
   await source("second snapshot").waitFor();
-  await compare("Revision 1");
+  // A part of its name finds a revision, in any case.
+  await button("Compare with").click();
+  await page.locator('.picker [title="refs/heads/main"]').waitFor();
+  await page.keyboard.type("ision 1");
+  assert.match(await selected.textContent(), /Revision 1/);
+  await page.keyboard.press("Enter");
   await source("first snapshot").waitFor();
   await button("Previous revision").click();
   await source("second snapshot").waitFor();
