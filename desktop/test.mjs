@@ -1949,8 +1949,9 @@ async function installed(t, phase) {
     });
   await search.focus();
   let closers = 0;
-  // The first three stops can be the window buttons.
-  for (let i = 0; i < 18; i++) {
+  // The first stops can be the window buttons, the resolved reviews and the
+  // repositories.
+  for (let i = 0; i < 24; i++) {
     await page.keyboard.press("Shift+Tab");
     if (!(await page.locator(".launcher .resolve:focus").count())) continue;
     closers++;
