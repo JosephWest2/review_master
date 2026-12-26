@@ -1576,7 +1576,13 @@ mod tests {
         // With no room to spare.
         let limit = before.estimated_bytes;
         let each = limit / most;
-        // Each of these fits into the kept part, but not all of them do.
+        // One that needs more than the kept part takes none of it.
+        put(
+            "a-large.css",
+            &format!("a {{ {} }}\n", "--a: 1; ".repeat(60)),
+        );
+        assert_eq!(read(&limited(dir.path(), limit).0), (most, vec![]));
+        // Each of these fits into it, but not all of them do.
         for name in ["a.css", "b.css", "c.css"] {
             put(name, &format!("a {{ {} }}\n", "--a: 1; ".repeat(6)));
         }
@@ -1586,11 +1592,11 @@ mod tests {
         assert!(now < most && (most - now) * each <= limit / STYLE_SHARE + each);
         assert!(stats.estimated_bytes <= limit);
         assert!(stats.limited && index.stopped && index.incomplete);
-        for path in ["c.css", "1799.ts"] {
+        for path in ["a-large.css", "c.css", "1799.ts"] {
             assert_eq!(index.left_out(path), Some(SIZE_LIMIT));
         }
         // Without stylesheets the code keeps all of it.
-        for name in ["a.css", "b.css", "c.css"] {
+        for name in ["a-large.css", "a.css", "b.css", "c.css"] {
             fs::remove_file(dir.path().join(name)).unwrap();
         }
         assert_eq!(read(&limited(dir.path(), limit).0), (most, vec![]));
