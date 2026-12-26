@@ -185,13 +185,12 @@ function open(contents, { href }) {
       "did-navigate": () => {
         arrived = true;
       },
-      whole: () => arrived && settle(),
+      "did-finish-load": () => arrived && settle(),
       // Something else that the person opened took its place.
       "did-fail-load": (_event, code, _description, url, isMainFrame) => {
         if (isMainFrame && url === href && code === -3) settle();
       },
-      // A page that came without its script leaves the window as it is.
-      "gave-up": () => settle(arrived ? undefined : Error("The page did not load")),
+      "gave-up": () => settle(Error("The page did not load")),
     };
     function settle(error) {
       for (const [event, listener] of Object.entries(listeners)) contents.off(event, listener);
@@ -457,7 +456,7 @@ async function run() {
   );
   // The daemon can end when it was already asked for the page or a part of it, a
   // moment before that shows here. The page loads again, and waits for the next one.
-  // `open` waits for that too, so what is opened next comes after it.
+  // It does so before anything else can be opened, so that what is opened later wins.
   let tries = 0;
   let whole = true;
   const lost = () => {
@@ -471,12 +470,9 @@ async function run() {
   });
   ipcMain.on("cut", lost);
   window.webContents.on("did-finish-load", () => {
-    if (whole) {
-      tries = 0;
-      window.webContents.emit("whole");
-    } else if (tries === 5) {
-      window.webContents.emit("gave-up");
-    } else {
+    if (whole) tries = 0;
+    else if (tries === 5) window.webContents.emit("gave-up");
+    else {
       tries++;
       window.webContents.reload();
     }

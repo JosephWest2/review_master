@@ -603,15 +603,16 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   await waiting.unroute("**/assets/index-*.js");
   cli(folder);
   await waiting.locator(".source").first().waitFor();
-  // That load worked, so another one can lose its script. It loads again before the page
-  // that is opened next, however long the change to that one takes.
-  await waiting.addInitScript(() =>
-    addEventListener("beforeunload", () => {
-      for (const end = performance.now() + 200; performance.now() < end; );
-    }),
-  );
+  // That load worked, so another one can lose its script. Once the next page has begun
+  // to load, nothing is done about the lost one any more. The app is busy for a moment
+  // when that page answers, so that anything late comes before it is there.
   await waiting.route("**/assets/index-*.js", (route) => route.abort(), { times: 1 });
-  await last.evaluate(({ app }, origin) => {
+  await last.evaluate(({ app, BrowserWindow }, origin) => {
+    const { session } = BrowserWindow.getAllWindows()[0].webContents;
+    session.webRequest.onResponseStarted(({ url }) => {
+      if (!url.endsWith("fff6")) return;
+      for (const end = performance.now() + 150; performance.now() < end; );
+    });
     for (const id of ["fff5", "fff6"])
       app.emit("second-instance", {}, [], "", { link: `${origin}/r/rv_${id}` });
   }, origin);
