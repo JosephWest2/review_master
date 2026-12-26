@@ -56,7 +56,10 @@ ipcRenderer.on("updated", () => document.dispatchEvent(new Event("rvw-updated"))
 ipcRenderer.on("stopped", (_event, detail) => {
   document.dispatchEvent(new CustomEvent("rvw-stopped", { detail }));
   // A page that did not load, such as the error page of the browser, has no notices.
-  if (!document.querySelector("#root > *")) document.body.textContent = detail;
+  // It shows the dark colour of the window behind it.
+  if (document.querySelector("#root > *")) return;
+  document.body.textContent = detail;
+  document.body.style = "margin: 64px; font: 16px sans-serif; color: #ddd; background: #282c34";
 });
 
 // The page asks for zoom from its own shortcuts and commands.
