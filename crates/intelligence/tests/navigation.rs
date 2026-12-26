@@ -114,7 +114,7 @@ fn check(path: &str, source: &str, other: &str, dependency: &str) {
     assert!(
         links
             .iter()
-            .any(|link| matches!(link.answer, Answer::NameOnly))
+            .any(|link| matches!(link.answer, Answer::Candidates { .. }))
     );
     assert!(links.iter().any(|link| matches!(
         link.answer,
@@ -4665,7 +4665,7 @@ fn rust_string_methods_keep_snapshot_candidates_on_each_side() {
             Answer::Matches {badge: Badge::BestMatches, targets, ..} if targets[0].path == "other.rs"));
         assert!(
             base.links("a.rs")
-                .any(|l| matches!(l.answer, Answer::NameOnly))
+                .any(|l| matches!(l.answer, Answer::Candidates { .. }))
         );
         assert_eq!(reference(lookup(&base, "a.rs", code, "count")), None);
         assert_eq!(

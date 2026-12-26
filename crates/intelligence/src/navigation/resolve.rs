@@ -1530,7 +1530,7 @@ impl Index {
             };
         }
         let page = match expand {
-            Expansion::Names | Expansion::Batch(_) => return Answer::NameOnly,
+            Expansion::Names => return Answer::NameOnly,
             Expansion::Full => None,
             Expansion::Page(lists) => {
                 // C# arity/namespace and visible JS writes are position-specific.
