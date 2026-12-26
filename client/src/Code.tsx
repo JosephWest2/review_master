@@ -364,6 +364,10 @@ export function Code(props: {
         }
       }
       const at = place.range ?? place.kept;
+      const left =
+        !page.marks?.head.length &&
+        !page.marks?.base.length &&
+        (shown.current ?? shown.ranges[0]);
       // The file can be too short for it. That is another matter.
       if (at)
         file.locate(at.side, at.first, at.last).then(
@@ -375,11 +379,7 @@ export function Code(props: {
           () => {},
         );
       // Without a place of its own, the item opens at the first one shown.
-      else if (
-        shown.ranges.length &&
-        !page.marks?.head.length &&
-        !page.marks?.base.length
-      ) {
+      else if (left) {
         display = { ...display, hidden: true };
         props.display(display);
       }
@@ -445,6 +445,16 @@ export function Code(props: {
           )) ?? start;
         await file.ensure(start, start + 1);
       }
+      // A key can choose a layout without the item's lines before there were
+      // rows to keep a place in. Open where these lines are left out.
+      const [missing] =
+        !pos && left
+          ? await file.find([{ side: left.side, line: left.first }])
+          : [];
+      if (missing) {
+        start = missing.row;
+        await file.ensure(start, start + 1);
+      }
       const active = pos?.active;
       let row: number | undefined;
       if (active && active.line <= page[active.side].lines) {
@@ -464,8 +474,11 @@ export function Code(props: {
         position: pos,
         itemJump: !pos && place.itemJump,
         active: row,
-        snippet:
-          place.item && !pos ? firstSnippet(page, file.input) : undefined,
+        snippet: missing
+          ? { side: "head", last: start }
+          : place.item && !pos
+            ? firstSnippet(page, file.input)
+            : undefined,
         range: display.current,
         checkedSide: place.target?.checked?.side,
         follow: props.follow,
