@@ -603,21 +603,19 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   await waiting.unroute("**/assets/index-*.js");
   cli(folder);
   await waiting.locator(".source").first().waitFor();
-  // That load worked, so another one can lose its script. Once the next page has begun
-  // to load, nothing is done about the lost one any more. The app is busy for a moment
-  // when that page answers, so that anything late comes before it is there.
+  // That load worked, so another one can lose its script. The page that is opened next
+  // comes after the lost one is back, so that neither takes the place of the other.
   await waiting.route("**/assets/index-*.js", (route) => route.abort(), { times: 1 });
   await last.evaluate(({ app, BrowserWindow }, origin) => {
-    const { session } = BrowserWindow.getAllWindows()[0].webContents;
-    session.webRequest.onResponseStarted(({ url }) => {
-      if (!url.endsWith("fff6")) return;
-      for (const end = performance.now() + 150; performance.now() < end; );
-    });
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    globalThis.shown = [];
+    contents.on("did-navigate", (_event, url) => globalThis.shown.push(url.slice(-4)));
     for (const id of ["fff5", "fff6"])
       app.emit("second-instance", {}, [], "", { link: `${origin}/r/rv_${id}` });
   }, origin);
   await waiting.waitForFunction(() => location.pathname === "/r/rv_fff6");
   await waiting.locator("#root > *").first().waitFor();
+  assert.deepEqual(await last.evaluate(() => globalThis.shown), ["fff5", "fff5", "fff6"]);
 
   phase("update that refuses the window");
   const session = await waiting.evaluate(async () => {
