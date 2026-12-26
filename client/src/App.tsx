@@ -1277,8 +1277,10 @@ export function App() {
       if (route.item && !target)
         notify("This item is no longer on the reading list.");
       if (!restore && !replace) save();
-      if (restore) returned(next);
-      else if (replace && !startup) update(next);
+      if (restore) {
+        returned(next);
+        locations.returned(next);
+      } else if (replace && !startup) update(next);
       else remember(next, startup);
       dismissSidebar();
       setPreviousBase(undefined);

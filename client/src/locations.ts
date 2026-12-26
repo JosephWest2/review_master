@@ -218,6 +218,22 @@ export function locationLists(
       trim();
     });
   }
+  // Back and Forward can lead to a row. The next step goes on from there.
+  function returned({ target, position }: Place) {
+    const at = position?.active;
+    const same = (l: Location) =>
+      l.target.path === target?.path &&
+      (l.target.base_lines ? "base" : "head") === at?.side &&
+      (l.target.base_lines ?? l.target.lines)?.[0]?.[0] === at.line;
+    for (const list of [...pins(), regular]) {
+      const rows = list.list()?.by ? undefined : list.list()?.locations;
+      if (!rows) continue;
+      // A line can have several, and the pointer can have been elsewhere on it.
+      const exact = rows.findIndex((l) => same(l) && l.column === at?.column);
+      const i = exact < 0 ? rows.findIndex(same) : exact;
+      if (i >= 0) list.setCursor(i);
+    }
+  }
   const find = (list: LocationList) => pins().find((p) => p.list() === list);
   // More uses can finish after its list has moved into history. Update
   // only that entry, even if another list is now open at the same name.
@@ -241,6 +257,7 @@ export function locationLists(
     close,
     replace,
     recalled,
+    returned,
     list: () => newest().list(),
     step: (delta: number) => active().step(delta),
     beginJump,

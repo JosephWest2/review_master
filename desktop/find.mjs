@@ -13,6 +13,8 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
     put(`${deep}/handler_${n}.ts`, `export class H${n} { handler(input: string) {} }\n`);
   const calls = Array.from({ length: 70 }, (_, i) => `chain(${i + 1});`);
   put("chain.ts", `function chain(a: number) {}\n${calls.join("\n")}\nobj.handler(1);\n`);
+  const words = "some words of a long line ".repeat(20);
+  put("prose.txt", `${`${words}\n`.repeat(300)}${words}the end\n`);
   put("far.ts", `${"\n".repeat(99)}export function farAway() {}\n${"\n".repeat(99)}`);
   put("run.sh", 'x=1\necho "$x-$x"\nqemu="$qemu$QEMU_SUFFIX"\n');
   put(
@@ -38,7 +40,7 @@ farAway();
     repo,
     head: "HEAD",
     mode: "non_blocking",
-    items: [{ path: "chain.ts" }, { path: "run.sh" }, { path: "cost.ts" }],
+    items: [{ path: "chain.ts" }, { path: "run.sh" }, { path: "cost.ts" }, { path: "prose.txt" }],
   });
   const press = (key) => page.keyboard.press(key);
   const open = async ({ url, path }) => {
@@ -116,8 +118,17 @@ farAway();
   await peeks("line 4");
   await rows.nth(4).hover();
   await press("g");
-  await page.locator(".code .row.active").filter({ hasText: "chain(5)" }).waitFor();
+  const active = (text) => page.locator(".code .row.active").filter({ hasText: text }).waitFor();
+  await active("chain(5)");
   await peek.waitFor({ state: "detached" });
+  // After Back the list goes on from the row the reader is at.
+  await page.mouse.move(0, 0);
+  await press("F8");
+  await active("chain(6)");
+  await press("Alt+ArrowLeft");
+  await active("chain(5)");
+  await press("F8");
+  await active("chain(6)");
 
   // A row with the keyboard focus counts only while it can be seen.
   await uses();
@@ -221,6 +232,29 @@ farAway();
       await page.getByText(says).waitFor();
       await press("Escape");
     }
+
+  // End shows all of a last line that fills several rows.
+  await open(items[3]);
+  await press("y");
+  await page.locator(".code.wrap").waitFor();
+  await press("End");
+  await active("the end");
+  await frames(page);
+  const [end, pane] = [page.locator(".code .row.active"), page.locator(".code")];
+  const below = async () => {
+    const [row, box] = [await end.boundingBox(), await pane.boundingBox()];
+    return row.y + row.height - box.y - box.height;
+  };
+  assert.ok((await below()) < 1, `the last line ends ${await below()}px below the code`);
+  await press("y");
+  // Below the last line of a short file no row shows, until Tab brings the focus.
+  await open(items[1]);
+  const blank = await pane.boundingBox();
+  await page.mouse.move(blank.x + 300, blank.y + blank.height - 60);
+  await end.waitFor({ state: "detached" });
+  await press("Tab");
+  await press("Shift+Tab");
+  await end.waitFor();
 
   // `f` has its own options, and gives back the ones from before.
   await open(items[0]);

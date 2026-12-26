@@ -173,6 +173,7 @@ export function renderCode(
   // A destination whose row has not been painted yet can be cut off.
   let uncover =
     restored !== undefined && options.position?.offset === undefined;
+  let ending = false;
   let origin: typeof pointer;
   // The pointer rests on something over the code, such as a list.
   let covered = false;
@@ -511,12 +512,12 @@ export function renderCode(
       peek: range,
     };
   }
-  function clicked() {
   // A press in the code clears what the browser marks, so its text is newer.
   function copyTarget() {
     const aim = commandTarget();
     if (aim.hiddenPeek || getSelection()?.isCollapsed) return aim;
   }
+  function clicked() {
     if (selection?.clicked) return commandTarget().selection?.anchor;
   }
   function selected() {
@@ -632,6 +633,10 @@ export function renderCode(
       if (uncover && pinned) {
         uncover = false;
         revealAcross();
+      }
+      if (ending && pinned) {
+        ending = false;
+        revealEnd(node);
       }
       // A distant row can take a second draw to arrive. Only the jump
       // that still owns the active row should reposition an open list.
@@ -952,6 +957,7 @@ export function renderCode(
     if (!pinned) {
       afterJump = undefined;
       uncover = false;
+      ending = false;
     }
     if (pointer && !pinned && !fontDialog) point(pointer.x, pointer.y);
     else announce();
@@ -1166,6 +1172,7 @@ export function renderCode(
     uncover = mode !== "extend" && mode !== "step";
     origin = pointer;
     const to = Math.max(0, Math.min(total - 1, row));
+    ending = wrap && mode === "step" && to === total - 1;
     if (mode === "extend") {
       const anchor = selection?.anchor ?? { row: active, column: 1, side };
       selectLines(anchor, to);
@@ -1220,6 +1227,13 @@ export function renderCode(
         draw();
       }
     }
+  }
+  // The end of the file is the end of its last line, as far as that fits.
+  function revealEnd(line: HTMLElement) {
+    const box = host.getBoundingClientRect();
+    const { top, bottom } = line.getBoundingClientRect();
+    const below = bottom - box.top - host.clientHeight;
+    if (below > 0) host.scrollTop += Math.min(below, top - box.top);
   }
   // A stationary result panel can cover the destination of an explicit
   // jump. Bring the name into the unobstructed strip of the reader.
@@ -1795,6 +1809,18 @@ export function renderCode(
         inCode(document.elementFromPoint(pointer.x, pointer.y))
       )
         point(pointer.x, pointer.y, true);
+    },
+    { signal },
+  );
+  // Below the last line no row shows. Tab brings the keyboard one.
+  host.addEventListener(
+    "focus",
+    () => {
+      if (!blank || !host.matches(":focus-visible")) return;
+      blank = false;
+      pinned = "jump";
+      origin = pointer;
+      announce();
     },
     { signal },
   );
