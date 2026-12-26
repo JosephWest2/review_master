@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { comparison, routesApply } from "./responses.mjs";
+import { comparison, layout, routesApply } from "./responses.mjs";
 
 // What a reader opened, and where they are, while an agent goes on in the
 // working tree.
@@ -820,6 +820,14 @@ export async function removedLines(page, { dir, git, agent, config, copied }) {
     await page.locator(".code.split").waitFor({ state });
     near(await y("was1"), covered, "a short file in another layout");
   }
+  // Changes only shows its first change, which Find had covered.
+  await press("z");
+  await layout(page, "Changes only").waitFor();
+  await shown("was1");
+  const { y: edge } = await code.boundingBox();
+  assert.ok((await y("was1")) > edge - 1, "the first change is above the view");
+  await press("z");
+  await layout(page, "Whole file").waitFor();
   await press("Control+f");
   const match = (text) => page.locator(".findBar").getByText(text, { exact: true }).waitFor();
   const back = async (text) => {

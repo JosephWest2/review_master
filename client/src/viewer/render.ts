@@ -1683,8 +1683,9 @@ export function renderCode(
     const span = heights.top(options.snippet.last + 1) - start;
     return start - Math.max(0, host.clientHeight / 3 - span / 2);
   }
-  // A short file needs room to move up behind the Find bar.
-  if (placed && findBar())
+  // A short file needs room to move up behind the Find bar. Changes only gives
+  // it just when Find opens, so that a change does not go out of view.
+  if (placed && findBar() && (barGrew > 0 || !rows.input.changes_only))
     block.style.minHeight = `${host.clientHeight + Math.min(findBar(), openingTop())}px`;
   host.scrollTop = openingTop();
   // A saved offset can hit the same provisional file edge as a new
