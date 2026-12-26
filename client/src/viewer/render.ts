@@ -512,10 +512,11 @@ export function renderCode(
       peek: range,
     };
   }
-  // A press in the code clears what the browser marks, so its text is newer.
+  // A press in the code clears what the browser marks, so its text is newer. A
+  // double click beside any text marks only blanks, which nobody sees.
   function copyTarget() {
     const aim = commandTarget();
-    if (aim.hiddenPeek || getSelection()?.isCollapsed) return aim;
+    if (aim.hiddenPeek || !getSelection()?.toString().trim()) return aim;
   }
   function clicked() {
     if (selection?.clicked) return commandTarget().selection?.anchor;

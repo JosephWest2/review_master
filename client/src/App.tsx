@@ -826,6 +826,13 @@ export function App() {
         looks?: boolean;
       }
     | undefined;
+  // The revision that the running load was chosen for. Whatever runs next, or
+  // nothing, starts without one.
+  const [asked, setAsked] = createSignal<number>();
+  function runs(load?: NonNullable<typeof loading>) {
+    loading = load;
+    setAsked();
+  }
   // What a load that starts now goes on with. Any other one is a new choice.
   let acting: { key?: Key } | undefined;
   const busy = () => !!loading || keys().length > 0;
@@ -869,7 +876,7 @@ export function App() {
   }
   function landed() {
     const key = loading?.key;
-    loading = undefined;
+    runs();
     done(key);
     settle();
   }
@@ -881,8 +888,7 @@ export function App() {
   // comparison that were asked for still count there.
   function moveOn() {
     if (!acting) {
-      loading = undefined;
-      setAsked();
+      runs();
       setReloading();
       setKeys((keys) => keys.filter((key) => key.kind !== "step"));
       queueMicrotask(settle);
@@ -894,7 +900,7 @@ export function App() {
       id: moveOn(),
       key: acting?.key,
     };
-    loading = load;
+    runs(load);
     return load;
   }
   // A comparison chosen by name takes the place of those before it. A layout
@@ -1744,14 +1750,10 @@ export function App() {
     const old = marks().filter((mark) => mark.side === "base");
     return old.length ? howMany(old) : "";
   };
-  // The revision that is on its way, until it is there or something else is.
-  const [asked, setAsked] = createSignal<number>();
   function switchTo(n: number) {
     const item = place()?.item;
-    const opened = open({ review_id: review()?.id, revision: n, item });
-    const id = navigation;
+    open({ review_id: review()?.id, revision: n, item });
     setAsked(n);
-    opened.finally(() => id === navigation && setAsked());
   }
   const ranges = () => (current() ? (display()?.ranges ?? []) : []);
   function rangeLabel() {

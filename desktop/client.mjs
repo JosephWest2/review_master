@@ -1936,6 +1936,16 @@ Count all three.`,
   await page.waitForFunction(() => window.copied);
   await find(".split .base .word").filter({ hasText: "100" }).dblclick();
   await copied("100");
+  // A double click beside any text marks only such a gap, which does not show.
+  const unseen = await find(".top .spacer").evaluate((gap) => {
+    const range = document.createRange();
+    range.selectNode(gap);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    return !getSelection().isCollapsed && !String(getSelection()).trim();
+  });
+  assert.ok(unseen);
+  await copied("100");
   const plan = join(repo, "src/plan.rs");
   await find(".toolbar .path").click();
   await find(".messages .brief")
@@ -2641,16 +2651,35 @@ Count all three.`,
   await find(".top .link").filter({ hasText: "newer revision 2" }).waitFor();
   assert.equal(await picker.inputValue(), "1");
   assert.equal(await picker.locator("option").count(), 2);
-  // A file that is opened first keeps the revision, and the picker says so.
-  const release = Promise.withResolvers();
+  // A file that is opened first keeps the revision, and the picker says so. Back
+  // waits for the other revision and then leaves it, or its place if it fails.
   const loads = "**/owner/get_review";
-  await page.route(loads, (route) => release.promise.then(() => route.continue()));
-  await picker.selectOption("2");
-  await find(".tree").getByText("compare.txt").click();
-  await page.waitForFunction((picker) => picker.value === "1", await picker.elementHandle());
-  release.resolve();
-  await page.unrouteAll({ behavior: "wait" });
-  assert.equal(await picker.inputValue(), "1");
+  const shows = async (revision) => {
+    const control = await picker.elementHandle();
+    await page.waitForFunction(([el, n]) => el.value === n, [control, revision]);
+  };
+  for (const [meanwhile, fails] of [
+    [() => find(".tree").getByText("compare.txt").click(), false],
+    [() => press("Alt+ArrowLeft"), false],
+    [() => press("d"), true],
+  ]) {
+    const release = Promise.withResolvers();
+    const pause = async (route) => {
+      await release.promise;
+      if (fails) await route.fulfill({ status: 500, body: "{}" });
+      else await route.continue();
+    };
+    await page.route(loads, pause, { times: 1 });
+    const asked = page.waitForRequest(loads);
+    await picker.selectOption("2");
+    await asked;
+    await find(".code").focus();
+    await meanwhile();
+    release.resolve();
+    await shows("1");
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  await page.waitForFunction(() => /Revision 1/.test(document.querySelector("footer").textContent));
   await button("Summary").click();
   assert.equal(await find(".summary .reviewMode").count(), 0);
   await press("Escape");
