@@ -63,6 +63,8 @@ test("the installed command uses the app's binary and notices", (t) => {
     "COPYRIGHT AND PERMISSION NOTICE (ICU 58 and later)",
     "queries/highlights-jsx.scm",
     "tree-sitter-markdown/queries/highlights.scm",
+    "onig_sys 69.9.3 / oniguruma/COPYING",
+    read("scripts/licenses/definitions").trim(),
     "=== rolldown ",
     "=== vite ",
     "=== mermaid ",
