@@ -130,7 +130,7 @@ impl AcceptRetry {
     }
 }
 
-pub use rvw_core::Error;
+pub use rvw_core::{Error, Store};
 pub use rvw_git::{limit_children, repository_at};
 
 pub struct Limits {

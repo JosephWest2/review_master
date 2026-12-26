@@ -3,7 +3,8 @@ use std::{
     env, fs, os::unix::process::CommandExt, path::Path, process::Stdio, thread, time::Duration,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Error, Result, anyhow, bail, ensure};
+use rvw_server::Store;
 use tokio::{
     io::AsyncWriteExt,
     net::UnixListener,
@@ -19,7 +20,7 @@ use crate::{
 };
 
 /// Longer than the 5 s that the daemon waits for a lock on the database, so that
-/// it can still say what held it up.
+/// it can usually say itself what held it up. See `late` for when it cannot.
 const START: Duration = Duration::from_secs(10);
 
 /// What the log has before the reason that the daemon ended.
@@ -88,7 +89,16 @@ pub async fn start(repair: Option<u16>) -> Result<()> {
         // No daemon comes, so the window need not wait for one.
         let _ = fs::remove_file(dir.join(control::REPLACING));
     }
-    ready.with_context(|| format!("timed out starting rvw serve. See {}", log.display()))?
+    ready.unwrap_or_else(|_| Err(late(&dir, &log)))
+}
+
+/// Why no daemon came in time. One that was slow to start was perhaps still
+/// waiting for the database.
+fn late(dir: &Path, log: &Path) -> Error {
+    match Store::locked(&dir.join("reviews.sqlite")) {
+        Some(reason) => anyhow!("rvw serve did not start. {reason}"),
+        None => anyhow!("timed out starting rvw serve. See {}", log.display()),
+    }
 }
 
 /// Why the daemon that just exited did not start, from what it added to its log.
@@ -284,6 +294,23 @@ mod tests {
             failure(log.path(), earlier.len()).as_deref(),
             Some("this one")
         );
+    }
+
+    #[test]
+    fn a_late_daemon_names_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("reviews.sqlite");
+        let text = || late(dir.path(), Path::new("daemon.log")).to_string();
+        assert!(text().contains("timed out") && !store.exists());
+        let holder = rusqlite::Connection::open(&store).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let reason = text();
+        assert!(
+            reason.contains("lock on") && reason.contains(store.to_str().unwrap()),
+            "{reason}"
+        );
+        drop(holder);
+        assert!(text().contains("timed out"));
     }
 
     #[tokio::test]

@@ -78,6 +78,20 @@ fn same_tick_metadata_is_rechecked_in_index_and_cache() {
     );
 }
 
+/// Tests that read much set their own limits, so that none depends on the speed of
+/// the machine.
+#[test]
+fn a_reader_starts_with_the_default_limits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(DirectoryStore::new(tmp.path()).unwrap());
+    let reader = Reader::new(tmp.path(), store).unwrap();
+    let before = Instant::now();
+    let deadline = reader.operation().deadline;
+    let limit = Duration::from_secs(8);
+    assert!(before + limit <= deadline && deadline <= Instant::now() + limit);
+    assert_eq!(reader.budgets.file_bytes, 16 << 20);
+}
+
 #[test]
 fn hashing_timeout_is_explicit() {
     let tmp = tempfile::tempdir().unwrap();
