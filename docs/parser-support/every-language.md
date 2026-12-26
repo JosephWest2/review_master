@@ -90,10 +90,10 @@ On this page: [Finding the declaration](#finding-the-declaration), [Imports](#im
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | File extension | `src/App.TSX` | The language for the extension, in any letter case. | Works | `all.hl.extension-detection` |
-| Special file names | `Cargo.lock`, `Pipfile`, `.bashrc` | Seven names are recognised. `Makefile`, `Dockerfile`, `.env`, `go.mod` and `PKGBUILD` are plain text. | Not supported | `all.hl.special-filenames` |
-| `#!` line | `#!/usr/bin/env -S python3.11 -u` | The language of the interpreter, when the extension is unknown. `ruby`, `perl`, `fish`, `deno` and `bun` are plain text. | Works | `all.hl.shebang-detection` |
+| Special file names | `Cargo.lock`, `Pipfile`, `.bashrc` | Navigation recognises seven names. `Makefile`, `Dockerfile`, `.env` and `go.mod` are [coloured](highlight-only.md), and `PKGBUILD` is plain text. | Not supported | `all.hl.special-filenames` |
+| `#!` line | `#!/usr/bin/env -S python3.11 -u` | The language of the interpreter, when the extension is unknown. `ruby`, `perl` and `fish` are [coloured only](highlight-only.md#without-a-grammar), and `deno` and `bun` are plain text. | Works | `all.hl.shebang-detection` |
 | Code embedded in another language | `<script>` in HTML, HTML around PHP, Markdown fences in source view | Not coloured. † | Gap, to fix | `all.hl.no-language-injection` [#337](https://github.com/JosephWest2/review_master/issues/337) |
-| Kotlin, Swift, Ruby, Zig, Lua and SQL | `.kt`, `.swift`, `.rb`, `.zig`, `.lua`, `.sql` | Plain text with no navigation. † | Not supported | `all.hl.no-grammar-languages` |
+| Kotlin, Swift, Ruby, Zig and Lua | `.kt`, `.swift`, `.rb`, `.zig`, `.lua` | [Colours](highlight-only.md) with no navigation. | Not supported | `all.hl.no-grammar-languages` |
 
 ## Large and unreadable files
 

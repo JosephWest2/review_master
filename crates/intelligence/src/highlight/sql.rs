@@ -5,17 +5,17 @@
 use super::{Grammar, Limit, Styles, progress};
 use std::{collections::HashMap, sync::OnceLock, time::Instant};
 
-const NAMES: &[&str] = &[
+pub(super) const NAMES: &[&str] = &[
     "keyword", "type", "string", "number", "comment", "operator", "function", "constant",
 ];
-const KEYWORD: u8 = 1;
+pub(super) const KEYWORD: u8 = 1;
 const TYPE: u8 = 2;
-const STRING: u8 = 3;
-const NUMBER: u8 = 4;
-const COMMENT: u8 = 5;
-const OPERATOR: u8 = 6;
-const FUNCTION: u8 = 7;
-const CONSTANT: u8 = 8;
+pub(super) const STRING: u8 = 3;
+pub(super) const NUMBER: u8 = 4;
+pub(super) const COMMENT: u8 = 5;
+pub(super) const OPERATOR: u8 = 6;
+pub(super) const FUNCTION: u8 = 7;
+pub(super) const CONSTANT: u8 = 8;
 
 /// Keywords of PostgreSQL, MySQL, SQLite and SQL Server that real scripts use.
 /// Words that are as often column names (`name`, `status`) are left out.

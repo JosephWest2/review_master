@@ -72,6 +72,55 @@ fn viewer_reads_only_saved_files_for_a_paired_owner() {
 }
 
 #[test]
+fn files_without_a_grammar_are_coloured_after_their_rows() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    fs::write(repo.join("a.rb"), "def a\nend\n").unwrap();
+    fs::write(repo.join("a.rs"), "fn a() {}\n").unwrap();
+    let receipt = h.rvw(&["submit", "--head", "WORKTREE"]);
+    let read = |path: &str, colour: bool| {
+        let id = &receipt["review_id"];
+        let request = json!({"review_id":id,"revision":1,"path":path,"colour":colour});
+        let page = h.owner("file_rows", request);
+        let tokens = page["rows"][0]["head"]["tokens"].clone();
+        (page["head"]["syntax"].clone(), tokens)
+    };
+    let syntax = |pending| json!({"name":"Ruby","pending":pending});
+    assert_eq!(read("a.rb", false), (syntax(true), json!([])));
+    let coloured = (
+        syntax(false),
+        json!([[1, 3, "keyword"], [5, 5, "function"]]),
+    );
+    assert_eq!(read("a.rb", true), coloured);
+    assert_eq!(read("a.rb", false), coloured);
+    let (none, tokens) = read("a.rs", false);
+    assert!(none.is_null());
+    assert_eq!(tokens[0], json!([1, 2, "keyword"]));
+}
+
+// This line takes the SCSS definition half a minute.
+#[test]
+fn colouring_ends_at_its_time_limit() {
+    let h = Home::new();
+    let mut command = h.command();
+    command.args([rvw_server::COLOUR_HELPER, "200"]);
+    let mut helper = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let mut input = helper.stdin.take().unwrap();
+    input
+        .write_all(format!("SCSS\n{}\n", "a-b-".repeat(125)).as_bytes())
+        .unwrap();
+    drop(input);
+    let output = helper.wait_with_output().unwrap();
+    assert!(!output.status.success() && output.stdout.is_empty());
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
 fn rendered_markdown_keeps_original_source_available() {
     let h = Home::repo();
     let source = "~~~python\rdef x():\r\n    pass\n~~~\r# 梨 🍐\n\n[link](guide.md) <img src=x>";

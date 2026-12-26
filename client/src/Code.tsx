@@ -301,7 +301,10 @@ export function Code(props: {
     async function show(page: Page) {
       if (abort.signal.aborted || !input) return;
       props.editorPath(input.path);
-      const language = page.head.language ?? page.base.language ?? "Text";
+      const language =
+        [page.head, page.base]
+          .map((side) => side.language ?? side.syntax?.name)
+          .find(Boolean) ?? "Text";
       const info = page.notices.map((n) =>
         typeof n === "string" ? n : JSON.stringify(n),
       );

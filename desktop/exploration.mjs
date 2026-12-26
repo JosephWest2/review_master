@@ -350,6 +350,48 @@ async function earlyEnter(page, tree) {
   });
 }
 
+// Without a grammar the text comes first. Its colours leave the place and the
+// selection alone.
+export async function lateColours(page, root, env, rvw, pair) {
+  const repo = join(root, "late-colours");
+  mkdirSync(repo);
+  execFileSync("git", ["init", "-q"], { cwd: repo, env });
+  const ruby = Array.from({ length: 300 }, (_, i) => `def area_${i}; end\n`);
+  writeFileSync(join(repo, "late.rb"), ruby.join(""));
+  const rows = "**/owner/file_rows";
+  const colours = Promise.withResolvers();
+  const hold = async (route) => {
+    if (route.request().postDataJSON().colour) await colours.promise;
+    await route.continue();
+  };
+  await page.route(rows, hold);
+  execFileSync(rvw, ["late.rb"], { cwd: repo, env });
+  await pair();
+  await page.locator("#row-0 .source").filter({ hasText: "def area_0" }).waitFor();
+  const code = page.locator(".code");
+  await code.evaluate((el) => {
+    el.scrollTop = 1500;
+  });
+  await page
+    .locator(".source")
+    .filter({ hasText: "def area_90" })
+    .dblclick({
+      position: { x: 50, y: 8 },
+    });
+  const state = () =>
+    code.evaluate((el) => [
+      el.scrollTop,
+      [...(CSS.highlights.get("selection") ?? [])].map(String).join(),
+    ]);
+  const before = await state();
+  assert.equal(before[1], "area_90");
+  assert.equal(await page.locator(".source [class^=t-]").count(), 0);
+  colours.resolve();
+  await page.locator(".source .t-function").filter({ hasText: "area_90" }).waitFor();
+  assert.deepEqual(await state(), before);
+  await page.unroute(rows, hold);
+}
+
 export async function exploration(page, root, env, rvw, pair, { agent, path, listens }, phase) {
   const repo = join(root, "thread-test");
   const run = (...args) => execFileSync(rvw, args, { cwd: repo, env, encoding: "utf8" });

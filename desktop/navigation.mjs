@@ -1377,7 +1377,7 @@ export async function skippedNames(page, review) {
   await page.locator('.code[aria-label="ledger.py"] .row.active[data-active=head]').waitFor();
 }
 
-// SCSS has no colours here, and its custom properties are links all the same.
+// SCSS is coloured without a grammar, and its custom properties are links all the same.
 export async function customProperties(page, review) {
   await page.goto(review.items.at(-2).url);
   await page.locator('.code[aria-label="page.scss"] .source').first().waitFor();

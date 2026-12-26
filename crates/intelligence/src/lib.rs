@@ -1,4 +1,5 @@
 //! Parsing, highlighting and navigation within a snapshot.
+pub mod fallback;
 mod highlight;
 mod rust_attributes;
 pub use highlight::{Styles, Token};
@@ -41,8 +42,11 @@ pub enum Grammar {
     Protobuf,
     Graphql,
     Ini,
+    Fluent,
     /// Coloured by a lexer, with no tree-sitter grammar.
     Sql,
+    /// FreeMarker, coloured by a lexer, or Fluent, as the text says.
+    Ftl,
 }
 
 impl Grammar {
@@ -85,15 +89,7 @@ impl Grammar {
         if line.starts_with("<?php") {
             return Some(Self::Php);
         }
-        let mut words = line.strip_prefix("#!")?.split_whitespace();
-        let mut program = words.next()?.rsplit('/').next()?;
-        if program == "env" {
-            program = words
-                .find(|w| !w.starts_with('-') && !w.contains('='))?
-                .rsplit('/')
-                .next()?;
-        }
-        Self::named(program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.'))
+        Self::named(interpreter(line)?)
     }
 
     /// Also accepts fenced code block language names.
@@ -132,6 +128,8 @@ impl Grammar {
             "proto" | "protobuf" => Protobuf,
             "graphql" | "gql" | "graphqls" => Graphql,
             "ini" => Ini,
+            "fluent" => Fluent,
+            "ftl" | "ftlh" | "ftlx" | "freemarker" => Ftl,
             _ => return None,
         })
     }
@@ -166,7 +164,8 @@ impl Grammar {
             Protobuf => tree_sitter_proto::LANGUAGE,
             Graphql => tree_sitter_graphql::LANGUAGE,
             Ini => tree_sitter_ini::LANGUAGE,
-            Sql => unreachable!("SQL has no grammar"),
+            Fluent => tree_sitter_fluent::LANGUAGE,
+            Sql | Ftl => unreachable!("coloured by a lexer"),
         }
         .into()
     }
@@ -249,11 +248,17 @@ impl Grammar {
             ),
             Graphql => query!(include_str!("../queries/graphql.scm")),
             Ini => query!(tree_sitter_ini::HIGHLIGHTS_QUERY),
-            Sql => unreachable!("SQL has no grammar"),
+            // Names are keys here, and the client leaves tags plain.
+            Fluent => query!(
+                tree_sitter_fluent::HIGHLIGHTS_QUERY
+                    .replace("@tag", "@property")
+                    .as_str()
+            ),
+            Sql | Ftl => unreachable!("coloured by a lexer"),
         }
     }
 
-    fn check_size(source: &str) -> Result<(), Limit> {
+    pub fn check_size(source: &str) -> Result<(), Limit> {
         if source.len() > 1 << 20 || source.lines().any(|l| l.len() > 16 * 1024) {
             return Err(Limit::Size);
         }
@@ -290,6 +295,19 @@ impl Grammar {
     }
 }
 
+/// The program that the first line of a script names, without its version.
+fn interpreter(line: &str) -> Option<&str> {
+    let mut words = line.strip_prefix("#!")?.split_whitespace();
+    let mut program = words.next()?.rsplit('/').next()?;
+    if program == "env" {
+        program = words
+            .find(|w| !w.starts_with('-') && !w.contains('='))?
+            .rsplit('/')
+            .next()?;
+    }
+    Some(program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.'))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub enum Limit {
     Size,
@@ -310,7 +328,7 @@ mod tests {
     use super::*;
     #[test]
     fn bundled_grammars() {
-        for ext in "rs ts tsx js jsx py go c cpp java cs php md json toml yaml html css sh xml dockerfile mk less lua tf proto graphql ini"
+        for ext in "rs ts tsx js jsx py go c cpp java cs php md json toml yaml html css sh xml dockerfile mk less lua tf proto graphql ini fluent"
             .split_whitespace()
         {
             let grammar = Grammar::named(ext).unwrap();

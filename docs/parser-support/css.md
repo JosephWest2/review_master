@@ -4,8 +4,8 @@ Custom properties are followed: `var(--name)` leads to the declarations of `--na
 `.less`, `.scss`, `.vue`, `.svelte` and `.astro` files. Which declaration applies depends on the
 page, so several always give a list. No other name in a stylesheet is a link.
 
-SCSS, Vue, Svelte and Astro files are plain text otherwise, and their custom properties are still
-links.
+SCSS, Vue and Svelte files are [coloured without a grammar](highlight-only.md#without-a-grammar),
+and Astro files are plain text. Their custom properties are links all the same.
 
 On this page: [Custom properties](#custom-properties), [Not read](#not-read), [Highlighting](#highlighting).
 
@@ -42,5 +42,5 @@ jumps read in 8 projects, such as Directus, Primer and Carbon.
 
 | Format | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
-| CSS | `p { color: red; }` | Selectors, properties, at-rules and custom properties. `.scss` is plain text: its grammar loses comment colour after `!default` and maps, in 41% of the comment lines of Bootstrap and Primer. | Works | `css.hl.highlight-only` |
+| CSS | `p { color: red; }` | Selectors, properties, at-rules and custom properties. `.scss` has [no grammar](highlight-only.md#without-a-grammar): the one for it loses comment colour after `!default` and maps, in 41% of the comment lines of Bootstrap and Primer. | Works | `css.hl.highlight-only` |
 | Less | `.a { color: @c; }` | Everything CSS gets, plus variables, mixins, guards and `//` comments. After a construct the grammar does not read, such as a custom property with a computed name (`--@{p}-x:`) or a mixin with `;` between parameters, a comment can take code colours until the next rule. | Works<br>Limit | `less.hl.highlight-only`<br>`less.hl.unread-constructs` |
