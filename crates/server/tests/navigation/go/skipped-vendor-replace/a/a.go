@@ -9,10 +9,11 @@ import (
 )
 
 func run() {
+    // modules.txt lists the copy, so Go builds it.
     d.Find()
-    //^ list vendored, here
+    //^ jump vendored
     _ = d.Box{Size: 1}
-    //        ^ list vendored-size, here-size
+    //        ^ jump vendored-size
     // Only the copy that Go does not build has it.
     _ = d.Box{New: 1}
     //        ^ list here-new

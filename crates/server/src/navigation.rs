@@ -167,7 +167,12 @@ fn jvm_source(path: &str) -> bool {
 }
 
 fn go_manifest(path: &str) -> bool {
-    matches!(path.rsplit('/').next(), Some("go.mod" | "go.work"))
+    let mut parts = path.rsplit('/');
+    match parts.next() {
+        Some("go.mod" | "go.work") => true,
+        Some("modules.txt") => parts.next() == Some("vendor"),
+        _ => false,
+    }
 }
 
 fn cargo_file(path: &str) -> bool {
