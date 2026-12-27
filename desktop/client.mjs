@@ -44,8 +44,9 @@ async function diffViews(page) {
   assert.equal(await removal.textContent(), "−2");
   await button("Changes only").click();
   await pressed("Changes only");
-  await page.waitForFunction(() => document.querySelectorAll(".code .source").length === 14);
   await code.locator(".removed.before").waitFor();
+  // A single line between two pieces is shown, as a row to stand for it is no shorter.
+  assert.equal(await code.locator(".source").count(), 16);
   await button("Whole file").click();
   await button("Split").click();
   await code.locator(".base .word").first().waitFor();

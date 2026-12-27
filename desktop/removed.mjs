@@ -802,6 +802,66 @@ async function liveTree(page, { dir, put, some, config }) {
   unlinkSync(join(dir, "other.js"));
 }
 
+// The row for the lines that Changes only leaves out: a click and the key show them
+// below it and fold them, and it says what is hidden there.
+async function linesLeftOut(page, { code, row, y, near, shown, gone, press, button }) {
+  await press("z");
+  await gone("keep30");
+  const left = code.locator(".leftOut").filter({ hasText: /^35 unchanged lines$/ });
+  const [top, { y: at, height }] = [await y("keep22"), await left.boundingBox()];
+  const toggle = async (act) => {
+    await act();
+    await shown("keep23");
+    near(await y("keep22"), top, "line above the row");
+    near(await y("keep23"), at + height, "first line below it");
+    await act();
+    await gone("keep23");
+    near(await y("keep58"), at + height, "folded");
+  };
+  await toggle(() => left.click({ position: { x: 60, y: 8 } }));
+  // From the line below it, and from the row.
+  await row("keep58").locator(".source").click();
+  await toggle(() => press("Shift+U"));
+  await press("ArrowUp");
+  await code.locator(".row.active .leftOut").waitFor();
+  await press("Shift+U");
+  await shown("keep23");
+  await press("Shift+U");
+  await gone("keep23");
+  // A draft on one of the lines is on the row.
+  const draft = page.locator(".blurb textarea");
+  const write = async (text) => {
+    await press("z");
+    await row("keep30").locator(".source").click();
+    await press("Escape");
+    await press("c");
+    await draft.fill(text);
+    await press("Escape");
+    await draft.waitFor({ state: "detached" });
+    await press("z");
+    await gone("keep30");
+  };
+  await write("Why?");
+  await code.locator(".leftOut[data-comments='1 comment']").waitFor();
+  await write("");
+  await code.locator(".leftOut[data-comments]").waitFor({ state: "detached" });
+  // Find goes to a match there, and shows the lines around it.
+  await press("Control+f");
+  await page.locator(".findBar input").first().fill("keep40 =");
+  await page.locator(".findBar").getByText("1", { exact: false }).first().waitFor();
+  await button("Changes only").click();
+  await gone("keep30");
+  await page.locator(".findBar input").first().press("Enter");
+  await code.locator(".row.active").filter({ hasText: "const keep40 =" }).waitFor();
+  await press("Escape");
+  await press("Escape");
+  await page.locator(".findBar").waitFor({ state: "detached" });
+  await code.locator(".leftOut.open").click({ position: { x: 60, y: 8 } });
+  await button("Whole file").click();
+  await shown("keep30");
+  await press("Home");
+}
+
 // The marks in New only for removed lines: the card, opening and folding by
 // pointer and keyboard, and the open lines as ordinary code.
 export async function removedLines(page, { dir, git, agent, config, copied }, phase) {
@@ -1151,6 +1211,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   await press("Escape");
   await page.locator(".findBar").waitFor({ state: "detached" });
   near(await y(first), still, "Find closed");
+  await linesLeftOut(page, { code, row, y, near, shown, gone, press, button });
 
   // Open lines are code: copy, find and comment.
   await row("old2")

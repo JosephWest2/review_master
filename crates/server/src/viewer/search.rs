@@ -291,7 +291,7 @@ pub(super) fn source_lines(reader: &Reader, revision: &Revision, req: Lines) -> 
         let mut bytes = 0;
         let size = |path: &str| snapshot.files().get(path).map_or(0, |e| e.size);
         let more = paths.iter().skip(1).take_while(|path| {
-            bytes += size(**path);
+            bytes += size(path);
             bytes < 2 << 20
         });
         let batch: Vec<_> = paths.drain(..1 + more.count()).collect();

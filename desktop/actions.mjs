@@ -660,8 +660,9 @@ export async function viewerActions(
   assert.deepEqual(result.locations[1].lines, [3, 3]);
   const panel = page.locator(".locations");
   await panel.getByText("Where it changed").waitFor();
-  await panel.getByText("corrected", { exact: true }).waitFor();
-  await panel.getByText("unverified", { exact: true }).waitFor();
+  // Only the place with a problem has a mark, which says what it is.
+  await panel.getByText("Its quote does not match one place here", { exact: true }).waitFor();
+  assert.equal(await panel.getByText(/^(found|corrected)$/).count(), 0);
   await panel.getByText("Vanished text").waitFor();
   t.diagnostic(
     `CLI start to painted list with reasons (${exploring ? "exploration" : "review"}) ${(await page.evaluate(() => window.painted)) - start} ms`,
@@ -783,7 +784,7 @@ export async function viewerActions(
     const saved = readFileSync(file, "utf8");
     writeFileSync(file, saved.replace("new value", "inserted\nnew value"));
     await page.getByRole("button", { name: "Reload", exact: true }).click({ timeout: 12000 });
-    await code.locator(".row[aria-label*='line 4'] .annotation[aria-label*='corrected']").waitFor();
+    await code.locator(".row[aria-label*='line 4'] .annotation").waitFor();
     writeFileSync(file, saved.replace("new value", "lost"));
     await page.getByRole("button", { name: "Reload", exact: true }).click({ timeout: 12000 });
     await page.getByText("Unverified notes").waitFor();

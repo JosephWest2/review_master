@@ -291,6 +291,112 @@ fn word_marks_follow_the_split_alignment_across_page_boundaries() {
 }
 
 #[test]
+fn changes_only_counts_the_lines_it_leaves_out() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let text = |edit: &dyn Fn(usize) -> Option<String>| {
+        let lines = (1..=60).map(|i| edit(i).unwrap_or_else(|| format!("line {i}")) + "\n");
+        lines.collect::<String>()
+    };
+    fs::write(repo.join("pieces"), text(&|_| None)).unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "before"]);
+    // A line before 10, and others at 30 and 38, with one line between the two.
+    let edited = |i| match i {
+        10 => Some("added\nline 10".into()),
+        30 | 38 => Some(format!("edited {i}")),
+        _ => None,
+    };
+    fs::write(repo.join("pieces"), text(&edited)).unwrap();
+    let receipt = h.rvw(&["submit", "--head", "WORKTREE", "--base", "HEAD"]);
+    let page = |layout: &str, runs: Value, extra: Value| {
+        let mut request = json!({
+            "review_id":receipt["review_id"],"revision":1,"path":"pieces",
+            "layout":layout,"changes_only":true
+        });
+        let base = h.owner("file_rows", request.clone())["before"]["id"].take();
+        request["expanded"] = json!({"base":base,"runs":runs});
+        let fields = extra.as_object().unwrap().clone();
+        request.as_object_mut().unwrap().extend(fields);
+        h.owner("file_rows", request)
+    };
+    // The rows that stand for lines, with the old numbers of those.
+    let left_out = |page: &Value| {
+        let rows = page["rows"].as_array().unwrap().iter().enumerate();
+        rows.filter(|(_, r)| r["left_out"].is_array())
+            .map(|(i, r)| {
+                assert!(r["head"].is_null() && r["base"].is_null());
+                json!([i, r["left_out"][0], r["left_out"][1]])
+            })
+            .collect::<Vec<_>>()
+    };
+    for (layout, [second, third]) in [("unified", [8, 26]), ("split", [8, 24]), ("new", [8, 24])] {
+        let folded = page(layout, json!([]), json!({}));
+        let rows = [
+            json!([0, 1, 6]),
+            json!([second, 13, 26]),
+            json!([third, 42, 60]),
+        ];
+        assert_eq!(left_out(&folded), rows, "{layout}");
+        assert_eq!(folded["total"], third + 1);
+        // The row stays, with its lines below it.
+        let open = page(layout, json!([13]), json!({}));
+        assert_eq!(
+            left_out(&open),
+            [
+                rows[0].clone(),
+                rows[1].clone(),
+                json!([third + 14, 42, 60])
+            ],
+            "{layout}"
+        );
+        assert_eq!(open["rows"][second + 1]["head"]["line"], 14);
+        assert_eq!(open["removed"], json!([[13, 26]]));
+        // The names belong to one old file.
+        let other = json!({"expanded":{"base":"0000","runs":[13]}});
+        assert_eq!(left_out(&page(layout, json!([]), other)), rows);
+        // A comment on a line that is left out is on the row that counts it.
+        let lines = json!({"locate":{"head":[7, 15, 28],"base":[14]}});
+        let located = page(layout, json!([]), lines)["located"].take();
+        let counted = json!({"row":second,"old":"unchanged"});
+        assert_eq!(
+            located["head"],
+            json!([{"row":1}, counted, {"row":second + 1}])
+        );
+        assert_eq!(located["base"], json!([counted]));
+    }
+}
+
+#[test]
+fn lines_of_uses_come_from_the_snapshot_they_were_found_in() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let long = format!("{}pear(){}", "x ".repeat(400), " y".repeat(400));
+    fs::write(repo.join("a.ts"), format!("one\r\n  pear(1);\r\n{long}\n")).unwrap();
+    fs::write(repo.join("b.ts"), "// 🍐 pear\n").unwrap();
+    h.rvw(&["list"]);
+    let shot = h.owner("explore", json!({"repo":repo}));
+    // The line is another one by the time that it is asked for.
+    fs::write(repo.join("a.ts"), "one\ntwo\n").unwrap();
+    let place = |path: &str, line, column| json!({"path":path,"line":line,"column":column});
+    let read = h.owner(
+        "source_lines",
+        json!({
+            "exploration_id":shot["exploration_id"],"side":"head",
+            "places":[
+                place("b.ts", 1, 6), place("a.ts", 2, 3), place("a.ts", 3, 801),
+                place("a.ts", 9, 1), place("a.ts", 1, 9), place("gone.ts", 1, 1)
+            ]
+        }),
+    );
+    let lines = read["lines"].as_array().unwrap();
+    assert_eq!(lines[..2], ["// 🍐 pear", "pear(1);"]);
+    let part = lines[2].as_str().unwrap();
+    assert!(part.contains("pear()") && part.len() <= 180, "{part}");
+    assert_eq!(lines[3..], [Value::Null, Value::Null, Value::Null]);
+}
+
+#[test]
 fn new_only_lays_out_the_open_runs_of_removed_lines() {
     let h = Home::repo();
     let repo = h.root.path().join("repo");
@@ -556,7 +662,7 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
         json!({"changes":[[17769,17771]],"head":[[17770,17772]],"base":[[17769,17769]],"columns":{"base":columns,"head":columns},"sign":0})
     );
     request.as_object_mut().unwrap().remove("offset");
-    for (layout, head_offset, total) in [("unified", 17770, 9), ("split", 17769, 8)] {
+    for (layout, head_offset, total) in [("unified", 17770, 11), ("split", 17769, 10)] {
         request["layout"] = json!(layout);
         request["base_lines"] = json!([[17770, 17770]]);
         request["changes_only"] = json!(false);

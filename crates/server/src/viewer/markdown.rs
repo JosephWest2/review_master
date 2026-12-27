@@ -356,6 +356,39 @@ mod tests {
     }
 
     #[test]
+    fn front_matter_and_notes_are_blocks_with_source_lines() {
+        // Each start with its line, and each text.
+        let parts = |text: &str| {
+            let parts = events(text).into_iter().filter_map(|e| match &e["kind"] {
+                Value::String(kind) if kind == "start" => {
+                    Some(format!("{} {}", e["tag"].as_str().unwrap(), e["lines"]))
+                }
+                _ => e["text"].as_str().map(String::from),
+            });
+            parts.collect::<Vec<_>>()
+        };
+        let body = "---\ntitle: A\ntags: [b]\n---\n# One\n\n> [!NOTE]\n> Text\n";
+        let expected = [
+            "front_matter [1,4]",
+            "title: A\ntags: [b]",
+            "h1 [5,5]",
+            "One",
+            "quote [7,8]",
+            "strong [7,8]",
+            "Note",
+            "paragraph [8,8]",
+            "Text",
+        ];
+        assert_eq!(parts(body), expected);
+        assert_eq!(parts(&body.replace('\n', "\r\n")), expected);
+        assert_eq!(parts("---\na: b\n---"), ["front_matter [1,3]", "a: b"]);
+        // Rules around text, at the start and later, stay rules.
+        for text in ["---\nWords, no key\n\n---\n", "One\n\n---\na: b\n\n---\n"] {
+            assert!(!parts(text).concat().contains("front_matter"), "{text}");
+        }
+    }
+
+    #[test]
     fn renders_structure_without_active_content() {
         let text = "# Title\n\n<script>hide()</script>\n\n- [x] **done**\n\n![pear](https://bad.test/image) <img src=a> [read](https://example.com/) [x](javascript:run)\n\n|key|value|\n|---|---|\n|a|b|\n";
         let result = String::from_utf8(render(text).unwrap()).unwrap();

@@ -97,7 +97,8 @@ async function readUses(at: Comparison, side: Side, locations: Location[]) {
     "source_lines",
     { ...at, side, places },
   );
-  uses.forEach((use, i) => use.setPreview?.(lines[i] || (use.preview ?? "")));
+  for (const [i, { setPreview }] of uses.entries())
+    if (lines[i]) setPreview?.(lines[i]);
 }
 
 interface Peek {
