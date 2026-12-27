@@ -325,7 +325,7 @@ export class Rows {
 }
 
 // Asks until the daemon answers, and tells of a failure once. What was told goes
-// when the answer comes. Whether it did.
+// when the answer comes, or when nobody waits for it any more. Whether it came.
 export async function answered(
   ask: () => Promise<unknown>,
   signal: AbortSignal,
@@ -347,6 +347,7 @@ export async function answered(
       await new Promise((resolve) => setTimeout(resolve, wait));
     }
   }
+  if (signal.aborted && typeof told === "function") told();
   return false;
 }
 
