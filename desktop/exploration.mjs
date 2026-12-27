@@ -998,20 +998,21 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   const captured = Promise.withResolvers();
   const release = Promise.withResolvers();
   const finished = Promise.withResolvers();
-  await page.route(
-    "**/owner/refs",
-    async (route) => {
-      try {
-        const response = await route.fetch();
-        captured.resolve();
-        await release.promise;
-        await route.fulfill({ response });
-      } finally {
-        finished.resolve();
-      }
-    },
-    { times: 1 },
-  );
+  let caught = false;
+  // The tip of a picker asks for refs too, when the pointer rests on it.
+  const hold = async (route) => {
+    if (caught || route.request().postDataJSON().details) return route.continue();
+    caught = true;
+    try {
+      const response = await route.fetch();
+      captured.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    } finally {
+      finished.resolve();
+    }
+  };
+  await page.route("**/owner/refs", hold);
   try {
     await button("At").click();
     await captured.promise;
@@ -1027,6 +1028,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     release.resolve();
   }
   await finished.promise;
+  await page.unroute("**/owner/refs", hold);
   await page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );

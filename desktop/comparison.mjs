@@ -48,9 +48,12 @@ export async function reviewComparison(page, repo, agent, path) {
   const field = page.getByLabel("Search branches, tags or commits");
   // The refs will insert branches between Working tree and Revision 2.
   const release = Promise.withResolvers();
-  await page.route("**/owner/refs", (route) => release.promise.then(() => route.continue()), {
-    times: 1,
-  });
+  // The tip of a picker asks for refs too, when the pointer rests on it.
+  const hold = async (route) => {
+    if (!route.request().postDataJSON().details) await release.promise;
+    await route.continue();
+  };
+  await page.route("**/owner/refs", hold);
   try {
     await button("Compare with").click();
     // Until they are there, only an exact name comes before the text itself.
@@ -66,6 +69,7 @@ export async function reviewComparison(page, repo, agent, path) {
     release.resolve();
   }
   await page.locator('.picker [title="refs/heads/main"]').waitFor();
+  await page.unroute("**/owner/refs", hold);
   assert.match(await selected.textContent(), /Revision 2/);
   await page.keyboard.press("Enter");
   await source("second snapshot").waitFor();
