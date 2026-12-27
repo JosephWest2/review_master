@@ -360,6 +360,7 @@ fn uninstalled(
         None => reads
             .text(&root.join("requirements.txt"), MANIFEST)
             .unwrap_or_default()
+            .replace('\t', " ")
             .lines()
             .map(|l| l.split(" #").next().unwrap_or_default().to_owned())
             .collect(),
@@ -379,18 +380,33 @@ fn uninstalled(
 }
 
 /// The command that installs what the project's files name, if they say it.
-/// It can be run as it is, so it holds only plain names from them.
-fn install(
-    reads: &mut Reads,
-    root: &Path,
-    repo: &Path,
-    environment: Option<&Path>,
-) -> Option<String> {
+/// It can be run as it is, so it holds only plain names from them, and changes
+/// no environment outside of the project, whatever is active.
+fn install(reads: &mut Reads, root: &Path, repo: &Path, active: Option<&Path>) -> Option<String> {
+    let mut real = |path: &Path| reads.ask(path, || path.canonicalize().ok());
+    let repo = &real(repo)?;
+    let root = &real(root)?;
+    let active = active.and_then(&mut real);
+    let venv = match own(reads, root, repo) {
+        Some((_, environment)) if environment.partial.is_some() => return None,
+        Some((directory, _)) => {
+            let real = reads.ask(&directory, || directory.canonicalize().ok());
+            Some(real.filter(|e| e.starts_with(repo))?)
+        }
+        None => {
+            // Something else, such as a link to nowhere.
+            let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
+            let mut there = |d: PathBuf| reads.ask(&d, || d.symlink_metadata().ok()).is_some();
+            if above.any(|d| there(d.join(".venv"))) {
+                return None;
+            }
+            None
+        }
+    };
     let plain = |name: &str| {
         let plain = |c: char| c.is_ascii_alphanumeric() || "._-/".contains(c);
         name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '/') && name.chars().all(plain)
     };
-    let root = &root.components().collect::<PathBuf>();
     // One further up says nothing about this directory.
     let own = pyproject(reads, root, root);
     let member = own.is_some();
@@ -400,12 +416,10 @@ fn install(
     let groups: Vec<_> = groups.iter().map(|g| g.as_str()).collect();
     let uv = table.get("tool").and_then(|t| t.get("uv"));
     let uses = |key| uv.is_some_and(|u| u.get(key).is_some());
-    let own = environment.is_none_or(|e| e.starts_with(repo) && e.ends_with(".venv"));
     let mut sync = "uv sync".to_owned();
     for (needed, flag) in [
-        (!own, " --active"),
         // It would remove what the lock file does not name.
-        (environment.is_some(), " --inexact"),
+        (venv.is_some(), " --inexact"),
         (uses("workspace"), " --all-packages"),
         // It installs dev by itself. Others can exclude each other.
         (
@@ -417,16 +431,23 @@ fn install(
             sync.push_str(flag);
         }
     }
-    // Otherwise Poetry keeps to one that it made earlier in its own directory.
-    let poetry = match environment {
-        None => "python3 -m venv .venv && poetry install",
-        Some(_) => "poetry install",
-    };
+    // Each of these would otherwise use an environment that is active, or one
+    // that the project's or the person's settings name.
+    let mut poetry = r#"VIRTUAL_ENV="$PWD/.venv" CONDA_DEFAULT_ENV= poetry install"#.to_owned();
+    let mut pdm = "pdm install --venv in-project".to_owned();
+    if venv != Some(root.join(".venv")) {
+        for command in [&mut poetry, &mut pdm] {
+            command.insert_str(0, "python3 -m venv .venv && ");
+        }
+    }
     let locks = [
         ("uv.lock", &*sync),
-        ("poetry.lock", poetry),
-        ("pdm.lock", "pdm install"),
-        ("Pipfile.lock", "PIPENV_VENV_IN_PROJECT=1 pipenv sync --dev"),
+        ("poetry.lock", &*poetry),
+        ("pdm.lock", &*pdm),
+        (
+            "Pipfile.lock",
+            "PIPENV_IGNORE_VIRTUALENVS=1 PIPENV_VENV_IN_PROJECT=1 pipenv sync --dev",
+        ),
     ];
     let mut locked = locks
         .iter()
@@ -438,8 +459,21 @@ fn install(
     }
     // The window shows the same warning of several projects once.
     let at = "In the project's directory run";
-    if let Some((_, command)) = locked {
-        return Some(format!("{at} `{command}`, then build the index."));
+    let waits = " The .venv counts once no other environment is active.";
+    if let Some((lock, command)) = locked {
+        let waits = if active.is_some() && active != venv {
+            waits
+        } else {
+            ""
+        };
+        let anew = if *lock == "uv.lock" && venv.is_some() {
+            " If the Python of the .venv does not fit the project, uv replaces it, without what was added by hand."
+        } else {
+            ""
+        };
+        return Some(format!(
+            "{at} `{command}`, then build the index.{waits}{anew}"
+        ));
     }
     let mut files: Vec<_> = reads
         .list(root)
@@ -459,7 +493,13 @@ fn install(
         return None;
     }
     let what = what.join(" ");
-    let command = match environment {
+    let inside = active.clone().filter(|e| e.starts_with(repo));
+    let waits = if active.is_some() && inside.is_none() {
+        waits
+    } else {
+        ""
+    };
+    let command = match inside.or(venv) {
         None => format!("python3 -m venv .venv && .venv/bin/pip install {what}"),
         Some(e) => {
             let e = e.to_str().filter(|e| plain(e))?;
@@ -471,12 +511,18 @@ fn install(
             }
         }
     };
-    let groups: Vec<_> = groups.into_iter().filter(|g| plain(g)).collect();
-    let groups = match groups.join(", ") {
+    let named = groups.iter().filter(|g| plain(g) && g.len() < 40);
+    let mut named: Vec<_> = named.take(8).copied().collect();
+    if groups.len() > named.len() && !named.is_empty() {
+        named.push("and more");
+    }
+    let groups = match named.join(", ") {
         g if g.is_empty() => g,
         g => format!(" With pip 25.1 or newer, `--group` adds one of its dependency groups: {g}."),
     };
-    Some(format!("{at} `{command}`, then build the index.{groups}"))
+    Some(format!(
+        "{at} `{command}`, then build the index.{waits}{groups}"
+    ))
 }
 
 /// What an index of this project would lack.

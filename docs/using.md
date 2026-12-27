@@ -250,7 +250,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   `go mod download all` in the module to populate `go.sum`, then build again.
   Install the project's JavaScript packages, and its Python packages in an environment that is
   active or in a `.venv` of the project, for names from dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the build
-  request say so before the build runs, with the command to run where the project's files say it. With no TypeScript
+  request say so before the build runs, with the command to run where the project's files say it. Like any install, it
+  runs the project's build code. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
 - If the checkout or an input differs at the end, the build discards the result, names a file
   that differs and asks you to build again. A file the indexer reached through a link to a
