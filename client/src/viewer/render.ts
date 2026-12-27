@@ -20,7 +20,7 @@ import {
 } from "./paint";
 import { visibleInk } from "./popover";
 import { removedMarks } from "./removed";
-import { colouring, type Page, Rows, unchanged } from "./rows";
+import { answered, colouring, type Page, Rows, unchanged } from "./rows";
 import { copy, shade, sourceRange, word, wordAt } from "./selection";
 import { sideways } from "./sideways";
 import {
@@ -148,12 +148,13 @@ export function renderCode(
   let fontDialog: HTMLDialogElement | undefined;
   // The scale the pointer was last checked at, unset while a check is due.
   let scale: number | undefined = options.openingScale;
-  let fetching: Promise<void> | undefined,
+  let fetching: Promise<boolean> | undefined,
     frame = 0;
   let previousTop: number | undefined;
   let openingScroll: number | undefined;
   // Where the code opened, and how far short of the place it was given: the end
-  // of the file can be in the way. That place holds until the reader scrolls.
+  // of the file can be in the way, and the browser rounds to whole pixels of the
+  // screen. That place holds until the reader scrolls.
   let opened = { top: 0, short: 0 };
   let travel = 0,
     lastMove = 0;
@@ -364,6 +365,13 @@ export function renderCode(
       const old = unchanged(rows.data.get(i));
       if (line && old) same = { old, line, offset: top - heights.top(i) };
     }
+    // An unchanged line at or above the cursor leads to it in another version.
+    let near: { old: number; line: number } | undefined;
+    for (let i = at.row; !near && rows.data.has(i); i--) {
+      const old = unchanged(rows.data.get(i));
+      const line = rows.data.get(i)?.head?.line;
+      if (old && line) near = { old, line };
+    }
     if (cell)
       return {
         line: cell.line,
@@ -387,7 +395,7 @@ export function renderCode(
               column: at.column,
               offset: top - heights.top(at.row),
               headLine: current?.head?.line,
-              old: unchanged(current),
+              near,
               marker: pinned === "marker",
             }
           : undefined,
@@ -704,19 +712,13 @@ export function renderCode(
     });
   }
   function load(first: number, end: number) {
-    fetching = rows.ensure(first, end);
-    fetching.then(
-      () => {
-        fetching = undefined;
-        if (signal.aborted) return;
-        draw();
-        colour();
-      },
-      (e) => {
-        fetching = undefined;
-        if (!signal.aborted) options.fail(e);
-      },
-    );
+    fetching = answered(() => rows.ensure(first, end), signal, options.fail);
+    fetching.then((there) => {
+      fetching = undefined;
+      if (!there) return;
+      draw();
+      colour();
+    });
   }
   const colour = colouring(rows, signal, (page) => {
     page.rows.forEach((row, i) => {
@@ -1733,7 +1735,7 @@ export function renderCode(
   // A short file needs room to move up behind the Find bar. Changes only gives
   // it just when Find opens, so that a change does not go out of view.
   if (placed && findBar() && (barGrew > 0 || !rows.input.changes_only))
-    block.style.minHeight = `${host.clientHeight + Math.min(findBar(), openingTop())}px`;
+    block.style.minHeight = `calc(100% + ${Math.min(findBar(), openingTop())}px)`;
   host.scrollTop = openingTop();
   // A saved offset can hit the same provisional file edge as a new
   // snippet. Reapply it once the surrounding rows have been measured.
@@ -1751,7 +1753,7 @@ export function renderCode(
   }
   opened = {
     top: host.scrollTop,
-    short: placed ? Math.max(0, openingTop() - host.scrollTop) : 0,
+    short: placed ? Math.max(-1, openingTop() - host.scrollTop) : 0,
   };
   if (
     restored?.lastColumn !== undefined &&

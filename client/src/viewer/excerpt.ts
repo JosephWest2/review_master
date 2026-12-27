@@ -3,7 +3,7 @@ import { rangeAnchor } from "../comments/model";
 import { rowHit } from "./geometry";
 import { hover } from "./hover";
 import { element, highlight, lineHeight, mostRows } from "./paint";
-import { colouring, type Page, type Rows } from "./rows";
+import { answered, colouring, type Page, type Rows } from "./rows";
 import { codeRange, writeClipboard } from "./selection";
 import { uncovered } from "./sideways";
 import { type Point, rangeText } from "./target";
@@ -88,18 +88,12 @@ export function renderExcerpt(
 
   function load(n: number) {
     loading = true;
-    rows.destination(side, n).then(
-      (row) => {
-        loading = false;
-        if (signal.aborted || row === undefined) return;
-        draw();
-        colour();
-      },
-      (e) => {
-        loading = false;
-        if (!signal.aborted) fail(e);
-      },
-    );
+    answered(() => rows.destination(side, n), signal, fail).then((there) => {
+      loading = false;
+      if (!there || !rows.at(side, n)) return;
+      draw();
+      colour();
+    });
   }
 
   function draw() {
@@ -280,6 +274,8 @@ export function renderExcerpt(
     // Text beside the code is left alone.
     if (!anchorNode || !focusNode || !range.intersectsNode(block)) return;
     if (lineOf(anchorNode) && lineOf(focusNode)) return;
+    // Select all has no press, and takes the rest of the page too.
+    if (!pressed && !lineOf(anchorNode) && !lineOf(focusNode)) return;
     const down =
       range.startContainer === anchorNode && range.startOffset === anchorOffset;
     function end(
@@ -311,7 +307,7 @@ export function renderExcerpt(
   document.addEventListener(
     "pointerdown",
     (e) => {
-      pressed = e.shiftKey ? undefined : inView();
+      pressed = e.shiftKey || e.button ? undefined : inView();
     },
     { capture: true, signal },
   );
@@ -334,7 +330,10 @@ export function renderExcerpt(
       const range = text.getRangeAt(0);
       const start = lineOf(range.startContainer);
       const end = lineOf(range.endContainer);
-      if (!start || !end || start === end) return;
+      if (!start || !end) return;
+      // Part of one line has no number in it.
+      const { commonAncestorContainer: whole } = range;
+      if (start === end && !whole.contains(start.firstChild)) return;
       e.preventDefault();
       writeClipboard(marked(range)).catch(fail);
     },
