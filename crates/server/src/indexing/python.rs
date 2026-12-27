@@ -16,9 +16,11 @@ pub(super) struct Environment {
     /// Each installed distribution by its normal name, as scip-python expects
     /// it in --environment.
     packages: BTreeMap<String, Value>,
-    /// Why the packages may not be all that Python would show.
-    partial: Option<&'static str>,
+    /// Why the packages may not be all that Python would show, and what to do.
+    partial: Option<(&'static str, &'static str)>,
 }
+
+const ACTIVATE: &str = "Activate it, then build the index";
 
 fn environment(reads: &mut Reads, directory: &Path) -> Option<Rc<Environment>> {
     if let Some(known) = reads.environments.get(directory) {
@@ -29,9 +31,17 @@ fn environment(reads: &mut Reads, directory: &Path) -> Option<Rc<Environment>> {
     if let Some(environment) = &mut found {
         environment.packages = packages(reads, &environment.sites);
         if reads.over.take().is_some() {
-            environment.partial = Some(
-                "its files are more or larger than Review Master reads, or some cannot be read as files",
-            );
+            environment.partial = Some(if reads.slow() {
+                (
+                    "reading its files took too long, as on a slow disk",
+                    "Build the index again",
+                )
+            } else {
+                (
+                    "its files are more or larger than Review Master reads, or some cannot be read as files",
+                    ACTIVATE,
+                )
+            });
         }
     }
     let found = found.map(Rc::new);
@@ -89,7 +99,10 @@ fn layout(reads: &mut Reads, environment: &Path) -> Option<Environment> {
     let [first, second] = ["lib", "lib64"].map(|lib| prefix.join(lib).join(name));
     let site = python.join("site-packages");
     let system = setting("include-system-site-packages").is_some_and(|v| v == "true");
-    let more = "it shows packages of its interpreter or zipped ones, and only its own Python can list those";
+    let more = (
+        "it shows packages of its interpreter or zipped ones, and only its own Python can list those",
+        ACTIVATE,
+    );
     let mut layout = Environment {
         minor: *minor,
         library: if reads.metadata(&first.join("os.py")).is_some() {
@@ -109,10 +122,8 @@ fn layout(reads: &mut Reads, environment: &Path) -> Option<Environment> {
     for link in links {
         for line in reads.text(&link, MANIFEST).unwrap_or_default().lines() {
             let line = line.trim();
-            // Python runs the ones that import. They add no directory.
-            if line.is_empty() || line.starts_with('#') || line.starts_with("import ") {
-                continue;
-            }
+            // Python runs a line that imports. As a path it leads nowhere, like
+            // a comment.
             let path = site.join(line);
             let Some(found) = reads.metadata(&path) else {
                 continue;
@@ -290,15 +301,19 @@ fn pyproject(reads: &mut Reads, root: &Path, repo: &Path) -> Option<toml::Table>
 /// The project's name and version for its symbols.
 pub(super) fn identity(root: &Path, repo: &Path) -> Vec<String> {
     let table = pyproject(&mut Reads::default(), root, repo).unwrap_or_default();
-    let poetry = table.get("tool").and_then(|t| t.get("poetry"));
     let mut args = vec![];
     for (flag, key) in [("--project-name", "name"), ("--project-version", "version")] {
-        let of = |t: Option<&toml::Value>| Some(t?.get(key)?.as_str()?.to_owned());
-        if let Some(value) = of(table.get("project")).or_else(|| of(poetry)) {
+        if let Some(value) = named(&table, key) {
             args.push(format!("{flag}={value}"));
         }
     }
     args
+}
+
+fn named(pyproject: &toml::Table, key: &str) -> Option<String> {
+    let poetry = pyproject.get("tool").and_then(|t| t.get("poetry"));
+    let of = |t: Option<&toml::Value>| Some(t?.get(key)?.as_str()?.to_owned());
+    of(pyproject.get("project")).or_else(|| of(poetry))
 }
 
 /// What the indexer missed when it could not parse pyproject.toml. Usually
@@ -312,6 +327,18 @@ pub(super) fn unread(root: &Path, repo: &Path, cause: &Cause) -> Option<String> 
     Some("scip-python cannot read this pyproject.toml, although it is valid, and did not use its [tool.pyright]. If names are missing because of that, put those settings in pyrightconfig.json and build again.".into())
 }
 
+/// The package that a requirement names. Options, paths, addresses and
+/// archives name none.
+fn required(line: &str) -> Option<&str> {
+    let line = line.trim();
+    let end = line.find(|c: char| !c.is_ascii_alphanumeric() && !"-_.".contains(c));
+    let (name, rest) = line.split_at(end.unwrap_or(line.len()));
+    let archive = [".whl", ".zip", ".gz"].iter().any(|e| name.ends_with(e));
+    let written = rest.trim_start();
+    let named = written.is_empty() || written.starts_with(|c| "[(<>=!~;@\\".contains(c));
+    (name.starts_with(|c: char| c.is_ascii_alphanumeric()) && named && !archive).then_some(name)
+}
+
 /// How many packages the project names, and how many of them its environment
 /// lacks. One with a condition may not be meant for this machine.
 fn uninstalled(
@@ -322,6 +349,8 @@ fn uninstalled(
 ) -> Option<(usize, usize)> {
     let environment = environment(reads, directory).filter(|e| e.partial.is_none())?;
     let table = pyproject(reads, root, repo).unwrap_or_default();
+    // It can name itself to add its own extras.
+    let own = named(&table, "name").map(|n| normal(&n));
     let listed = table.get("project").and_then(|p| p.get("dependencies"));
     let named: Vec<String> = match listed.and_then(|d| d.as_array()) {
         Some(list) => list
@@ -332,24 +361,123 @@ fn uninstalled(
             .text(&root.join("requirements.txt"), MANIFEST)
             .unwrap_or_default()
             .lines()
-            .map(|l| l.split(" #").next().unwrap_or_default().trim().to_owned())
-            .filter(|l| l.starts_with(|c: char| c.is_ascii_alphanumeric()) && !l.contains("://"))
+            .map(|l| l.split(" #").next().unwrap_or_default().to_owned())
             .collect(),
     };
     let named: HashSet<_> = named
         .iter()
         .filter(|d| !d.contains(';'))
-        .filter_map(|d| {
-            d.split(|c: char| !c.is_ascii_alphanumeric() && !"-_.".contains(c))
-                .next()
-        })
+        .filter_map(|d| required(d))
         .map(normal)
+        .filter(|n| own.as_ref() != Some(n))
         .collect();
     let missing = named
         .iter()
         .filter(|n| !environment.packages.contains_key(*n))
         .count();
     (missing > 0).then_some((missing, named.len()))
+}
+
+/// The command that installs what the project's files name, if they say it.
+/// It can be run as it is, so it holds only plain names from them.
+fn install(
+    reads: &mut Reads,
+    root: &Path,
+    repo: &Path,
+    environment: Option<&Path>,
+) -> Option<String> {
+    let plain = |name: &str| {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "._-/".contains(c);
+        name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '/') && name.chars().all(plain)
+    };
+    let root = &root.components().collect::<PathBuf>();
+    // One further up says nothing about this directory.
+    let own = pyproject(reads, root, root);
+    let member = own.is_some();
+    let table = own.unwrap_or_default();
+    let groups = table.get("dependency-groups").and_then(|g| g.as_table());
+    let groups: Vec<_> = groups.into_iter().flat_map(|g| g.keys()).collect();
+    let groups: Vec<_> = groups.iter().map(|g| g.as_str()).collect();
+    let uv = table.get("tool").and_then(|t| t.get("uv"));
+    let uses = |key| uv.is_some_and(|u| u.get(key).is_some());
+    let own = environment.is_none_or(|e| e.starts_with(repo) && e.ends_with(".venv"));
+    let mut sync = "uv sync".to_owned();
+    for (needed, flag) in [
+        (!own, " --active"),
+        // It would remove what the lock file does not name.
+        (environment.is_some(), " --inexact"),
+        (uses("workspace"), " --all-packages"),
+        // It installs dev by itself. Others can exclude each other.
+        (
+            groups.iter().any(|g| *g != "dev") && !uses("conflicts"),
+            " --all-groups",
+        ),
+    ] {
+        if needed {
+            sync.push_str(flag);
+        }
+    }
+    // Otherwise Poetry keeps to one that it made earlier in its own directory.
+    let poetry = match environment {
+        None => "python3 -m venv .venv && poetry install",
+        Some(_) => "poetry install",
+    };
+    let locks = [
+        ("uv.lock", &*sync),
+        ("poetry.lock", poetry),
+        ("pdm.lock", "pdm install"),
+        ("Pipfile.lock", "PIPENV_VENV_IN_PROJECT=1 pipenv sync --dev"),
+    ];
+    let mut locked = locks
+        .iter()
+        .find(|(lock, _)| reads.metadata(&root.join(lock)).is_some());
+    // The members of a workspace share the one at its top.
+    let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
+    if locked.is_none() && member && above.any(|d| reads.metadata(&d.join("uv.lock")).is_some()) {
+        locked = locks.first();
+    }
+    let at = root.display();
+    if let Some((_, command)) = locked {
+        return Some(format!("In {at} run `{command}`, then build the index."));
+    }
+    let mut files: Vec<_> = reads
+        .list(root)
+        .iter()
+        .filter_map(|p| Some(p.file_name()?.to_str()?.to_owned()))
+        .filter(|n| n.starts_with("requirements") && n.ends_with(".txt") && plain(n))
+        .collect();
+    // Many are for different purposes.
+    if files.len() > 3 {
+        files.retain(|n| n == "requirements.txt");
+    }
+    let mut what: Vec<_> = files.iter().map(|n| format!("-r {n}")).collect();
+    if table.contains_key("build-system") || reads.metadata(&root.join("setup.py")).is_some() {
+        what.push("-e .".into());
+    }
+    if what.is_empty() {
+        return None;
+    }
+    let what = what.join(" ");
+    let command = match environment {
+        None => format!("python3 -m venv .venv && .venv/bin/pip install {what}"),
+        Some(e) => {
+            let e = e.to_str().filter(|e| plain(e))?;
+            // uv makes environments without pip.
+            if reads.metadata(&Path::new(e).join("bin/pip")).is_some() {
+                format!("{e}/bin/pip install {what}")
+            } else {
+                format!("uv pip install --python {e} {what}")
+            }
+        }
+    };
+    let groups: Vec<_> = groups.into_iter().filter(|g| plain(g)).collect();
+    let groups = match groups.join(", ") {
+        g if g.is_empty() => g,
+        g => format!(" With pip 25.1 or newer, `--group` adds one of its dependency groups: {g}."),
+    };
+    Some(format!(
+        "In {at} run `{command}`, then build the index.{groups}"
+    ))
 }
 
 /// What an index of this project would lack.
@@ -361,18 +489,26 @@ pub(super) fn lacking(
 ) -> Option<String> {
     let Some(environment) = active.map(|e| root.join(e)) else {
         if let Some((directory, environment)) = own(reads, root, repo)
-            && let Some(why) = environment.partial
+            && let Some((why, supply)) = environment.partial
         {
             return Some(format!(
-                "{} is not used, because {why}. Names from external packages may be missing. Activate it, then build the index.",
+                "{} is not used, because {why}. Names from external packages may be missing. {supply}.",
                 directory.display()
             ));
         }
-        return Some("No active Python virtual environment, and no .venv in the project. Names from external packages may be missing. Install the project's dependencies in a Python 3.10+ environment, activate it or keep it in .venv, then build the index.".into());
+        let supply = install(reads, root, repo, None).unwrap_or_else(|| {
+            "Install the project's dependencies in a Python 3.10+ environment, activate it or keep it in .venv, then build the index.".into()
+        });
+        return Some(format!(
+            "No active Python virtual environment, and no .venv in the project. Names from external packages may be missing. {supply}"
+        ));
     };
     let (missing, all) = uninstalled(reads, root, repo, &environment)?;
+    let supply = install(reads, root, repo, Some(&environment)).unwrap_or_else(|| {
+        "Install the project's dependencies there, then build the index.".into()
+    });
     Some(format!(
-        "Packages the project names that are not installed in {}: {missing} of {all}. Names from them may be missing. Install the project's dependencies there, then build the index.",
+        "Packages the project names that are not installed in {}: {missing} of {all}. Names from them may be missing. {supply}",
         environment.display()
     ))
 }
