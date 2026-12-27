@@ -705,6 +705,13 @@ fn exploration_reads_are_immutable_and_comments_follow_their_quotes() {
     assert_eq!(found[0], gone);
     assert_eq!(found[1]["anchor"], whole);
     assert_eq!(h.rvw(&["list"])["reviews"], json!([]));
+    // A list of files can be older than the version that a click opens.
+    let deleted = json!({"exploration_id":final_shot["exploration_id"],"path":"deleted.rs"});
+    let refused = h.owner_status("file_rows", deleted, 400);
+    assert_eq!(
+        refused["error"]["message"],
+        "This file is not in this version"
+    );
     h.owner_status("file_tree", json!({"repo":root,"at":"WORKTREE"}), 400);
     h.owner_status("get_exploration", json!({"exploration_id":"missing"}), 400);
 }
