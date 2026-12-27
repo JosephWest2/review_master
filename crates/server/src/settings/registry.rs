@@ -685,6 +685,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Applies each time the launcher opens.", "history answered closed queue"),
         ("notify.brief_ms", NOTICES, "Short messages", json!(3000), range(500, 60_000),
             "How long a message such as Copied stays, in milliseconds.", "toast duration notice"),
+        ("notify.setting_ms", NOTICES, "Changed settings", json!(15_000), range(500, 3_600_000),
+            "How long the notice of a changed setting stays, in milliseconds. It also waits for a page that is out of sight.", "duration undo agent"),
         ("notify.blocking", NOTICES, "Blocking reviews", json!(true), switch(),
             "Show a notice when a blocking review or a new revision of one arrives.", "alert waiting agent"),
         ("notify.non_blocking", NOTICES, "Non-blocking reviews", json!(false), switch(),
@@ -705,7 +707,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         };
         // A repository may say how its own files open, as for the layout.
         let repository = key == "viewer.markdown";
-        let scope = if repository || matches!(place, NOTICES) && key != "notify.brief_ms" {
+        let scope = if repository || matches!(place, NOTICES) && !key.ends_with("_ms") {
             BOTH
         } else {
             "global"

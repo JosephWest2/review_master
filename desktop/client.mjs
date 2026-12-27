@@ -738,7 +738,7 @@ async function outsideEdits(page, env, config) {
   // The address can hold a private path, so the notice leaves it out.
   config("set", "assistant.address=http://example.invalid/private");
   config("unset", "assistant.address");
-  const notice = page.locator(".messages > div").filter({ hasText: "changed assistant.address" });
+  const notice = page.locator(".messages > div").filter({ hasText: "changed Address" });
   await notice.nth(1).waitFor();
   for (const text of await notice.allTextContents()) assert.doesNotMatch(text, /→|private/);
   await dialog.getByRole("button", { name: /Close/ }).click();
@@ -2339,7 +2339,7 @@ Count all three.`,
   await updated.getByLabel("Dismiss").click();
   await page.unrouteAll({ behavior: "wait" });
   await find(".code").focus();
-  const setting = find(".messages > div").filter({ hasText: /reader-test.*review.undo_ms/ });
+  const setting = find(".messages > div").filter({ hasText: /reader-test.*Undo window/ });
   await setting.waitFor();
   assert.equal(typeof interrupted.after, "number");
   assert.deepEqual(resumed, interrupted);
@@ -2377,7 +2377,7 @@ Count all three.`,
   await press("Escape");
   await setting.getByText("Undo", { exact: true }).click();
   await find(".messages > div")
-    .filter({ hasText: /browser:.*review.undo_ms/ })
+    .filter({ hasText: /browser:.*Undo window/ })
     .waitFor();
   await press("Shift+l");
   await find(".resolved").click();

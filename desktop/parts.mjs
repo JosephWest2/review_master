@@ -105,6 +105,7 @@ export const parts = {
     "browser diagrams",
     "browser behaviour settings",
     "browser stylesheet",
+    "browser reading a review",
     "browser controls and motion",
     "client",
     "client check-offs and ranges",

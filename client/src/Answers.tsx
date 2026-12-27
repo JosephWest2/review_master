@@ -7,6 +7,7 @@ import {
   Show,
 } from "solid-js";
 import {
+  type Answer,
   type Choice,
   checked,
   type Entry,
@@ -106,6 +107,7 @@ export function Respond(props: {
         o.detail === choice()?.detail,
     );
   let note!: HTMLTextAreaElement;
+  let submit!: HTMLButtonElement;
   // It outlasts the window like a comment that is not sent.
   const draft = `rvw.note.${props.view.entry.review.id}`;
   function keep(text: string) {
@@ -119,6 +121,11 @@ export function Respond(props: {
   const [flag, setFlag] = createSignal<boolean>();
   const flagged = () => flag() ?? props.view.entry.flagged;
   function key(e: KeyboardEvent) {
+    if (is(e, "post")) {
+      e.preventDefault();
+      if (!e.repeat) submit.click();
+      return;
+    }
     const i = answers.findIndex((id) => is(e, id));
     const option = props.view.revision.options[i];
     if (option) {
@@ -207,11 +214,6 @@ export function Respond(props: {
             onInput={() => keep(note.value)}
           />
         </label>
-        <Flag
-          label="Flag this review"
-          pressed={flagged()}
-          toggle={() => setFlag(!flagged())}
-        />
         <Show when={props.view.held_comments > 0}>
           <small id="held-hint">
             Agents can read your {props.view.held_comments} held{" "}
@@ -220,18 +222,71 @@ export function Respond(props: {
           </small>
         </Show>
         <div role="alert">{error()}</div>
-        <button
-          type="submit"
-          class="btn primary"
-          aria-describedby={
-            props.view.held_comments > 0 ? "held-hint" : undefined
-          }
-          disabled={busy() || !selected() || !!required(props.view)}
-        >
-          Record response
-        </button>
+        <div class="flex">
+          <Flag
+            label="Flag this review"
+            pressed={flagged()}
+            toggle={() => setFlag(!flagged())}
+          />
+          <span class="spacer" />
+          <button
+            type="submit"
+            ref={submit}
+            class="btn primary"
+            aria-describedby={
+              props.view.held_comments > 0 ? "held-hint" : undefined
+            }
+            disabled={busy() || !selected() || !!required(props.view)}
+          >
+            <Keys id="post" first />
+            Record response
+          </button>
+        </div>
       </form>
     </Overlay>
+  );
+}
+
+// Text over the code, until it is closed.
+export function Box(props: {
+  title: string;
+  label: string;
+  close: () => void;
+  children: JSX.Element;
+  // Whether the keys scroll it as soon as it opens.
+  focus?: boolean;
+}) {
+  let contents!: HTMLDivElement;
+  onMount(() => props.focus && contents.focus());
+  return (
+    <section class="summary" ref={fades} aria-label={props.label}>
+      <div class="cap bar">
+        <span class="cut">{props.title}</span>
+        <button type="button" onClick={props.close}>
+          <Keys id="close" />
+          Close
+        </button>
+      </div>
+      <div class="contents" tabindex="-1" ref={contents}>
+        {props.children}
+      </div>
+    </section>
+  );
+}
+
+function Given(props: { answer: Answer; title: string }) {
+  return (
+    <>
+      <h3>
+        {props.title} · <bdi>{props.answer.option.label}</bdi>
+      </h3>
+      <Show when={props.answer.agent_session}>
+        <small>
+          Recorded by agent session <bdi>{props.answer.agent_session}</bdi>
+        </small>
+      </Show>
+      <Markdown text={props.answer.note ?? ""} />
+    </>
   );
 }
 
@@ -258,114 +313,128 @@ export function Summary(props: {
     }
   }
   return (
-    <section class="summary" ref={fades} aria-label="Review summary">
-      <div class="cap bar">
-        <span class="cut">Summary · From {props.view.entry.review.agent}</span>
-        <button type="button" onClick={props.close}>
-          <Keys id="close" />
-          Close
-        </button>
-      </div>
-      <div class="contents">
-        <h2>{revision().title}</h2>
-        <Show
-          when={
-            review().status === "pending" &&
-            review().latest_revision === revision().revision &&
-            !props.view.entry.held
-          }
-        >
-          <div class="flex reviewMode">
-            <Show
-              when={!blocking() || revision().blocking_required === false}
-              fallback={
-                <small>
-                  {revision().blocking_required
-                    ? "Policy requires a blocking review for this revision."
-                    : "The saved policy for this revision is unavailable."}
-                </small>
-              }
-            >
-              <small class="spacer" role="status">
-                {blocking()
-                  ? "The agent waits for your answer."
-                  : "The agent can continue without an answer."}
+    <Box
+      title={`Summary · From ${props.view.entry.review.agent}`}
+      label="Review summary"
+      close={props.close}
+    >
+      <h2>{revision().title}</h2>
+      <Show
+        when={
+          review().status === "pending" &&
+          review().latest_revision === revision().revision &&
+          !props.view.entry.held
+        }
+      >
+        <div class="flex reviewMode">
+          <Show
+            when={!blocking() || revision().blocking_required === false}
+            fallback={
+              <small>
+                {revision().blocking_required
+                  ? "Policy requires a blocking review for this revision."
+                  : "The saved policy for this revision is unavailable."}
               </small>
-              {/* A press in progress belongs to the action the reader saw. */}
-              <Show when={targetMode()} keyed>
-                {(mode) => (
-                  <button
-                    type="button"
-                    class="btn"
-                    disabled={changing()}
-                    onClick={() => changeMode(mode)}
-                  >
-                    {mode === "blocking"
-                      ? "Make blocking"
-                      : "Make non-blocking"}
-                  </button>
-                )}
-              </Show>
+            }
+          >
+            <small class="spacer" role="status">
+              {blocking()
+                ? "The agent waits for your answer."
+                : "The agent can continue without an answer."}
+            </small>
+            {/* A press in progress belongs to the action the reader saw. */}
+            <Show when={targetMode()} keyed>
+              {(mode) => (
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={changing()}
+                  onClick={() => changeMode(mode)}
+                >
+                  {mode === "blocking" ? "Make blocking" : "Make non-blocking"}
+                </button>
+              )}
             </Show>
-          </div>
-        </Show>
-        <Show when={revision().why.trim()}>
-          <div class="reason">
-            <Markdown text={revision().why} />
-          </div>
-        </Show>
-        <Markdown text={revision().summary} />
-        <Show when={revision().notes_why.trim() || revision().notes}>
-          <h3>Revision {revision().revision}</h3>
-          <Show when={revision().notes_why.trim()}>
-            <div class="reason">
-              <Markdown text={revision().notes_why} />
-            </div>
           </Show>
-          <Markdown text={revision().notes} />
+        </div>
+      </Show>
+      <Show when={revision().revision > 1}>
+        <Show when={props.view.answered}>
+          {(answer) => (
+            <Given
+              answer={answer()}
+              title={`${answer().agent_session ? "Answer" : "Your answer"} to revision ${answer().revision}`}
+            />
+          )}
         </Show>
-        <h3>
-          {revision().repository_options ? "Repository answers" : "Answers"}
-        </h3>
-        <For each={revision().options}>
-          {(option) => (
-            <div class="option">
-              <span>
-                <bdi>{option.label}</bdi>
-                <Markdown text={option.detail ?? ""} />
-              </span>
-            </div>
+        <For
+          each={[
+            {
+              revision: revision().revision,
+              why: revision().notes_why,
+              notes: revision().notes,
+            },
+            ...props.view.since,
+          ]}
+        >
+          {(sent) => (
+            <>
+              <h3>New in revision {sent.revision}</h3>
+              <Show when={sent.why.trim()}>
+                <div class="reason">
+                  <Markdown text={sent.why} />
+                </div>
+              </Show>
+              <Show
+                when={sent.notes.trim() || sent.why.trim()}
+                fallback={<small>The agent did not say what changed.</small>}
+              >
+                <Markdown text={sent.notes} />
+              </Show>
+            </>
           )}
         </For>
-        <Show when={props.view.response}>
-          {(answer) => (
+        <h3>The whole review</h3>
+      </Show>
+      <Show when={revision().why.trim()}>
+        <div class="reason">
+          <Markdown text={revision().why} />
+        </div>
+      </Show>
+      <Markdown text={revision().summary} />
+      <h3>
+        {revision().repository_options ? "Repository answers" : "Answers"}
+      </h3>
+      <For each={revision().options}>
+        {(option) => (
+          <div class="option">
+            <span>
+              <bdi>{option.label}</bdi>
+              <Markdown text={option.detail ?? ""} />
+            </span>
+          </div>
+        )}
+      </For>
+      <Show when={props.view.response}>
+        {(answer) => (
+          <Given
+            answer={answer()}
+            title={answer().agent_session ? "Response" : "Your response"}
+          />
+        )}
+      </Show>
+      <small>
+        <Show when={revision().payload.stats}>
+          {(stats) => (
             <>
-              <h3>
-                {answer().agent_session ? "Response" : "Your response"} ·{" "}
-                <bdi>{answer().option.label}</bdi>
-              </h3>
-              <Show when={answer().agent_session}>
-                <small>
-                  Recorded by agent session <bdi>{answer().agent_session}</bdi>
-                </small>
-              </Show>
-              <Markdown text={answer().note ?? ""} />
+              {stats().files} files · +{stats().added ?? "?"} −
+              {stats().removed ?? "?"} ·{" "}
             </>
           )}
         </Show>
-        <small>
-          <Show when={revision().payload.stats}>
-            {(stats) => (
-              <>
-                {stats().files} files · +{stats().added ?? "?"} −
-                {stats().removed ?? "?"} ·{" "}
-              </>
-            )}
-          </Show>
-          Revision {revision().revision}
-        </small>
-      </div>
-    </section>
+        Revision {revision().revision}
+      </small>
+    </Box>
   );
 }
 function Advice(props: { title: string; rubric?: Rubric | null }) {

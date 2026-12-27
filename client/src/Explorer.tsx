@@ -160,7 +160,7 @@ export function Explorer(props: {
   membership: string;
   open: (path: string) => void;
   bind: (actions: ExplorerActions) => void;
-  first: (path: string) => void;
+  first: (path: string, changed: boolean) => void;
 }) {
   let filterButton!: HTMLButtonElement;
   let tree!: HTMLDivElement, includeField!: HTMLInputElement;
@@ -469,6 +469,8 @@ export function Explorer(props: {
               setFailure(String(error));
             }
           });
+      let initial: File | undefined;
+      let opened = false;
       while (offset !== null && !signal.aborted) {
         let page: Page;
         try {
@@ -534,11 +536,18 @@ export function Explorer(props: {
           shown = page.total;
         }
         publish();
-        if (!offset) {
-          const initial = page.files.find(
+        // The first changed file, which can come later in a large comparison.
+        if (!opened) {
+          const files = page.files.filter(
             (file) => file.after && file.after.mode !== 0o120000,
           );
-          if (initial) props.first(initial.path);
+          const changed = props.comparison && files.find((file) => file.status);
+          initial ??= files[0];
+          if (changed || !props.comparison || page.next === null) {
+            opened = true;
+            const file = changed || initial;
+            if (file) props.first(file.path, !!changed);
+          }
         }
         offset = page.next;
       }

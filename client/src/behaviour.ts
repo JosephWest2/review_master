@@ -29,6 +29,7 @@ const initial = {
   "launcher.flagged_only": false,
   "launcher.show_resolved": false,
   "notify.brief_ms": 3000,
+  "notify.setting_ms": 15000,
 };
 type Sections = typeof shortcuts;
 export type Shortcut = {
@@ -65,6 +66,7 @@ export function starting<K extends Key>(key: K) {
 
 export interface SettingValue {
   key: string;
+  label: string;
   value: unknown;
   overrides?: number;
 }

@@ -383,6 +383,7 @@ fn run(stdio: bool) {
         second["base"]["requested_commit"],
         first["base"]["requested_commit"]
     );
+    assert_eq!(second["base"]["requested"], first["base"]["requested"]);
     let approve = json!({"review_id":id,"revision":2,"option":"approve"});
     hold("600000");
     home.owner("respond", approve.clone());

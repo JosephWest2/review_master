@@ -68,6 +68,7 @@ import { resizePanes } from "./panes.mjs";
 import { parts } from "./parts.mjs";
 import { wholeFileInPeek } from "./peek.mjs";
 import { placementProbe } from "./probe-placement.mjs";
+import { readReview } from "./reading.mjs";
 import { attachedNavigation } from "./scip.mjs";
 import { readingContext } from "./scroll.mjs";
 import { browserSelections } from "./selections.mjs";
@@ -2176,6 +2177,8 @@ async function reviewsInBrowser(
     cli("open", "--without-stylesheet", ...review);
     await pairBrowser();
   });
+  phase("browser reading a review");
+  await readReview(tab, root, env, rvw);
   phase("browser controls and motion");
   await controlsAndMotion(tab, root, env, rvw);
   phase("client");

@@ -1038,7 +1038,7 @@ main {
   margin-left: auto;
   min-width: 0;
   max-width: 46rem;
-  max-height: min(24vh, 11rem);
+  max-height: 40vh;
   overflow: auto;
   align-items: start;
   padding: 0.65rem 1rem;
@@ -1058,12 +1058,30 @@ main {
   flex: 1;
   min-width: 0;
 }
+.noteActions {
+  position: sticky;
+  top: 0;
+  display: grid;
+  gap: 0.35rem;
+  justify-items: end;
+}
 .note button {
   font-size: 0.85rem;
   color: var(--muted);
   padding: 0;
+}
+/* The last line in view fades, so that it is not cut in half. */
+.note.clipped > div::after {
+  content: "";
+  display: block;
   position: sticky;
-  top: 0;
+  bottom: -0.65rem;
+  height: 1.7rem;
+  background: linear-gradient(transparent, var(--rest));
+  pointer-events: none;
+}
+.note.clipped:hover > div::after {
+  background: linear-gradient(transparent, var(--over));
 }
 /* An arrow turns with what it opens. */
 [data-icon="arrow"],
@@ -2230,7 +2248,7 @@ textarea {
 .note .md-source {
   white-space: pre-wrap;
 }
-.note.measuring button {
+.note.measuring .noteActions {
   position: absolute;
 }
 .note .md-link {

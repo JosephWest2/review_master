@@ -654,7 +654,7 @@ export async function behaviourSettings(page, root, env, rvw) {
       if (lack === "failed") {
         // The next try is left alone too, also when the daemon tells of something else.
         set({ "viewer.tab_width": 3 });
-        await find(".messages").getByText("changed viewer.tab_width").waitFor();
+        await find(".messages").getByText("changed Tab width").waitFor();
         await page.waitForTimeout(50);
         assert.equal(held.length, 2);
       }

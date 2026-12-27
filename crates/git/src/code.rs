@@ -415,22 +415,32 @@ impl Kind for Code {
     }
     fn prepare(&self, request: Prepare<'_>) -> core::Result<Prepared> {
         let mut payload = request.payload;
+        let mut kept = None;
         // Resolve inheritance inside the store's revision plan so a keyed
         // retry has exactly the original input, even after another revision.
         if let Some(previous) = request.previous
             && let Some(fields) = payload.as_object_mut()
             && let Some(base) = previous.payload["base"].as_object()
         {
-            fields
-                .entry("base")
-                .or_insert_with(|| base["requested_commit"].clone());
+            fields.entry("base").or_insert_with(|| {
+                kept = Some(base);
+                base["requested_commit"].clone()
+            });
             fields
                 .entry("compare")
                 .or_insert_with(|| base["compare"].clone());
         }
-        self.reader(request.scope)
+        let mut prepared = self
+            .reader(request.scope)
             .and_then(|reader| reader.operation().prepare(payload, self.policy.as_ref()))
-            .map_err(invalid)
+            .map_err(invalid)?;
+        // It is the commit of the revision before, under the name that one had.
+        for name in ["requested", "requested_ref"] {
+            if let Some(value) = kept.and_then(|base| base.get(name)) {
+                prepared.payload["base"][name] = value.clone();
+            }
+        }
+        Ok(prepared)
     }
     fn describes(&self, scope: &str, revision: &Revision, payload: Value) -> core::Result<()> {
         self.reader(scope)
