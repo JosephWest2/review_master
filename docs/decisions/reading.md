@@ -174,7 +174,7 @@ URL and SHA-256 its `index.<language>` setting pins, into its data directory. Ch
 part of the release selects a separate installation. A runtime needed by the indexer is pinned and
 installed with it. The project supplies its own toolchain and dependencies. The daemon runs one build at a
 time with the caller's toolchain variables.
-Cancelling a build or stopping the daemon ends the indexer's process group and prevents
+Cancelling a build or stopping the daemon ends the indexer's processes and prevents
 publication of an index still being imported.
 
 A build request finds the projects in the saved tree by their manifest and their source, at the
