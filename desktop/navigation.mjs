@@ -1365,7 +1365,8 @@ export async function followExploration(page, { repo, review }) {
   await comparison(page).filter({ hasText: "None" }).waitFor();
   await point(page, "math.compute", "compute");
   const previous = page.url();
-  // A live change outside this file replaces its answers, too.
+  // A live change outside this file replaces its answers, too, once no card is open.
+  await page.mouse.move(0, 0);
   writeFileSync(
     join(repo, "lib.ts"),
     "export function compute(value: number) { return value + 3; }\n",
