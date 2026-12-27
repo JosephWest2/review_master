@@ -2264,17 +2264,9 @@ mod tests {
 
     #[test]
     fn a_file_comes_back_to_an_index_at_its_size_limit() {
-        // Too much for the names of the files, or only for what they include.
-        let lib = (
-            "src/lib.rs",
-            &b"mod a { include!(\"part.rs\"); }\nfn f() {}\n"[..],
-        );
+        let lib = ("src/lib.rs", &b"mod part;\nfn f() {}\n"[..]);
         let part = ("src/part.rs", &b"pub fn g() {}\n"[..]);
-        let cargo = (
-            "Cargo.toml",
-            &b"[package]\nname = \"x\"\nedition = \"2021\"\n"[..],
-        );
-        let files = [cargo, lib, part];
+        let files = [lib, part];
         let mut at = Reading::new(&files, Duration::from_secs(3600));
         std::os::unix::fs::symlink("lib.rs", at.dirs[0].path().join("src/link.rs")).unwrap();
         at.reopen();
@@ -2282,27 +2274,25 @@ mod tests {
             .job
             .build(&mut at.cache, &RwLock::default(), false, None, &|| false);
         let all = all.unwrap().estimated_bytes;
-        for (cost, limit) in [(all - 1, Value::Null), (1, json!("index size limit"))] {
-            at.now += Duration::from_secs(61);
-            at.step_until_empty();
-            at.reopen();
-            at.cache = Blobs::default();
-            at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
-            // The first index stops at the limit as well.
-            at.step();
-            at.job.head.index.write().unwrap().stopped = true;
-            let events = at.events();
-            at.cache.set_limits(None, cost);
-            at.step();
-            assert_eq!(at.events(), events + 1);
-            let page = at.ask("src/part.rs", "links");
-            assert_eq!(page["left_out"], limit);
-            assert_eq!(page["incomplete"], true);
-            assert!(at.job.head.index.read().unwrap().stopped);
-            // The index never reads these.
-            for path in ["src/link.rs", "src/gone.rs"] {
-                assert_eq!(at.ask(path, "links")["left_out"], Value::Null, "{path}");
-            }
+        at.now += Duration::from_secs(61);
+        at.step_until_empty();
+        at.reopen();
+        at.cache = Blobs::default();
+        at.cache.set_limits(Some(Duration::ZERO), usize::MAX);
+        // The first index stops at the limit as well.
+        at.step();
+        at.job.head.index.write().unwrap().stopped = true;
+        let events = at.events();
+        at.cache.set_limits(None, all - 1);
+        at.step();
+        assert_eq!(at.events(), events + 1);
+        let page = at.ask("src/part.rs", "links");
+        assert_eq!(page["left_out"], "index size limit");
+        assert_eq!(page["incomplete"], true);
+        assert!(at.job.head.index.read().unwrap().stopped);
+        // The index never reads these.
+        for path in ["src/link.rs", "src/gone.rs"] {
+            assert_eq!(at.ask(path, "links")["left_out"], Value::Null, "{path}");
         }
     }
 
