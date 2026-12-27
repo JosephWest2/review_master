@@ -23,8 +23,11 @@ A feature that cannot work without setup is justified on this page, and its setu
 - Range ticks survive a new note, section or order. They go when the item's target changes. A new
   revision keeps them when the target and the text of each range are unchanged; they are not
   matched to ranges that moved.
-- A snapshot that left anything out or holds raw filtered changes cannot satisfy a blocking gate,
-  because an approval must cover every byte that will ship.
+- A snapshot that left anything out, or holds a file that may differ from what Git would commit
+  because a filter other than Git LFS applies to it, cannot satisfy a blocking gate. An approval
+  must cover every byte that will ship.
+- A file that Git calls unchanged is not listed as changed. Where only a filter program could
+  tell, the program is not run, and the explorer says that the file may have changed.
 - Reviews and comments saved by an earlier version stay readable after an upgrade. A person's
   record of past reviews must not be lost to a schema change.
 

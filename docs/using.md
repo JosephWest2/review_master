@@ -316,6 +316,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Go to a line.
 - The explorer shows every file of the snapshot (a commit exactly, a working tree without ignored
   files), with status letters in a comparison and a dot on listed files, and reveals the open file.
+- A Git LFS file is shown as the pointer that Git stores. "Filtered files may have changed" means
+  that another filter, such as git-crypt's, or a `working-tree-encoding` applies to a file, and
+  only an edit that changes its size is certain to be listed.
 - A chain of single directories such as `main/java/org/messaging` opens and closes as one row.
   Scroll sideways in Files or the reading list, or pause over a cut-off name to see its full path.
 - Click *Filter* or press `Shift+E` to open the file filters. Click *Filter* again or press
