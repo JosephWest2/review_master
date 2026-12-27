@@ -11,6 +11,12 @@ pub(super) struct Name {
     pub file: String,
 }
 
+/// Whether this symbol is a module that is defined by its whole file.
+pub(super) fn module(symbol: &str) -> bool {
+    symbol.starts_with("rust-analyzer ") && symbol.ends_with('/')
+        || symbol.starts_with("scip-python ") && symbol.ends_with("/__init__:")
+}
+
 // Spaces in a package component are doubled. Descriptor names use backticks.
 fn component<'a>(input: &mut &'a str) -> Option<&'a str> {
     let mut skip = false;
@@ -125,8 +131,13 @@ pub(super) fn name(mut key: &str) -> Option<Name> {
         if part == "impl" && suffix == b'#' && key.starts_with('[') {
             continue;
         }
-        if part == "crate" && key.is_empty() && !origin.is_empty() {
+        let root = part == "crate" || scheme == "rust-analyzer" && part == "lib";
+        if root && terminal.is_empty() && key.is_empty() && !origin.is_empty() {
             terminal = origin.replace('-', "_");
+            break;
+        }
+        // A Python module, which the descriptor before this one names.
+        if part == "__init__" && suffix == b':' && !terminal.is_empty() {
             break;
         }
         if typescript && key.is_empty() {

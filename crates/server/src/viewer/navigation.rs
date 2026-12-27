@@ -967,13 +967,16 @@ impl Subject {
                 "answer": answer,
             }))
         };
-        if let Some((span, mut answer, exact, incomplete)) = semantic
+        if let Some((span, mut answer, exact, mut incomplete)) = semantic
             .as_ref()
             .and_then(|file| file.page(line, column, uses, req.offset))
         {
             // The export's uses are exact in the files it holds. Uses in the
             // others, such as skipped files, follow from the parser.
             let mut unchecked = false;
+            let file = semantic.as_ref().filter(|_| uses);
+            let unnamed = file.map(|f| f.unnamed(line, column)).unwrap_or_default();
+            incomplete |= !unnamed.is_empty();
             if let Answer::Matches {
                 badge: Badge::ScipUses,
                 targets,
@@ -981,7 +984,8 @@ impl Subject {
             } = &mut answer
                 && !*truncated
             {
-                let others = |path: &str| scip::owner(&db, path).is_none();
+                let others =
+                    |path: &str| scip::owner(&db, path).is_none() || unnamed.contains(path);
                 if targets.is_empty() && req.offset > 0 {
                     let offset = req.offset.saturating_sub(exact);
                     let rest = index.references_in(&req.path, line, column, offset, others);
@@ -994,7 +998,8 @@ impl Subject {
                         Answer::Matches { targets, .. } if !targets.is_empty()
                     );
             }
-            let external = matches!(answer, Answer::External { .. });
+            let package = !uses && semantic.as_ref().and_then(|f| f.package(span)).is_some();
+            let external = package || matches!(answer, Answer::External { .. });
             if external
                 && index
                     .name_span(&req.path, line, column)
@@ -1055,6 +1060,7 @@ fn prefer_parser(
 ) -> bool {
     let missing = |target: &Location<'_>| file.is_some_and(|f| f.can_define(span, index, target));
     match local {
+        Answer::Jump { .. } if file.is_some_and(|f| f.package(span).is_some()) => true,
         Answer::Jump { target, .. } => missing(target),
         Answer::Matches {
             badge: Badge::Scoped | Badge::Resolved,
@@ -1098,11 +1104,12 @@ enum Entry<'a> {
     External(Identifier<'a>, Link<'a>),
 }
 
-// Merge before resolving syntax. Only an external answer on the same
-// name needs a parser lookup. Attached definitions always take precedence.
+// Merge before resolving syntax. Only an answer that yields to one on the same
+// name needs a parser lookup. Other attached definitions take precedence.
 fn merged<'a>(
     syntax: impl Iterator<Item = Identifier<'a>>,
     semantic: impl Iterator<Item = Link<'a>>,
+    yields: impl Fn(&Link) -> bool,
 ) -> impl Iterator<Item = Entry<'a>> {
     let mut p = syntax.peekable();
     let mut s = semantic.peekable();
@@ -1120,7 +1127,7 @@ fn merged<'a>(
         if (b.span.line, b.span.columns[1]) < (span.line, span.columns[0]) {
             return s.next().map(Entry::Ready);
         }
-        if span.columns == b.span.columns && matches!(b.answer, Answer::External { .. }) {
+        if span.columns == b.span.columns && yields(b) {
             p.next();
             return s.next().map(|link| Entry::External(a, link));
         }
@@ -1162,6 +1169,10 @@ fn links(
     let all = merged(
         index.identifiers(path, offset - skip),
         semantic.iter().flat_map(scip::File::links),
+        |link| {
+            let package = || semantic.as_ref()?.package(link.span);
+            matches!(link.answer, Answer::External { .. }) || package().is_some()
+        },
     );
     for (i, entry) in all.skip(skip).enumerate() {
         if bytes.len() + docs.len() + choices.len() >= 4 << 20
@@ -1172,7 +1183,16 @@ fn links(
         }
         let count = lists.answers().len();
         let mut link = match entry {
-            Entry::Ready(link) => link,
+            Entry::Ready(mut link) => {
+                if let Answer::Jump { target, .. } = &mut link.answer
+                    && target.documentation.is_none()
+                    && let Some(declared) = index.declaration(target)
+                {
+                    target.documentation = declared.documentation;
+                    target.documentation_lines = declared.documentation_lines;
+                }
+                link
+            }
             Entry::Syntax(id) => id.preload(&mut lists),
             Entry::External(id, link) => {
                 // Only a ranked list can hold the declaration a stale or
@@ -1187,6 +1207,11 @@ fn links(
                 };
                 if prefer_parser(answer, &link.answer, semantic.as_ref(), &index, link.span) {
                     if let Some(file) = &semantic {
+                        if let Answer::Jump { target, .. } = &mut local.answer
+                            && let Some(help) = file.package(link.span).filter(|h| !h.is_empty())
+                        {
+                            target.documentation = Some(help);
+                        }
                         let first = |t: &Location<'_>| file.favors(link.span, &index, t);
                         match &mut local.answer {
                             Answer::Candidates { id } => *id = lists.with_first(*id, first),

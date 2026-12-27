@@ -2879,8 +2879,9 @@ console.log(new V().emitDeclaration(0,star(true)),new V().emitDeclaration(0,star
         node.arg("--require").arg(&hook).arg(&script);
         node.env_remove("RVW_PYTHON");
         node.envs(answer.map(|a| ("RVW_PYTHON", a)));
-        let expected =
-            format!("Left out a.py: Error: Debug Failure\nindexed b.py\n{said}\nfalse\nLate 7 First\n");
+        let expected = format!(
+            "Left out a.py: Error: Debug Failure\nindexed b.py\n{said}\nfalse\nLate 7 First\n"
+        );
         assert_eq!(String::from_utf8(node.output()?.stdout)?, expected);
     }
     Ok(())

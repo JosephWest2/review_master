@@ -145,6 +145,8 @@ struct Symbol {
     differs: bool,
     /// It has a definition on the name of a macro.
     expanded: bool,
+    /// The file that is this module.
+    file: Option<usize>,
 }
 impl Symbol {
     /// Library references often have no display name or declaration. A
@@ -406,6 +408,31 @@ impl Import<'_> {
         std
     }
 
+    /// scip-python calls the module of "from . import types" just "types", as
+    /// it does the standard library's. Such a name is left to the parser, and
+    /// the list of the module it can mean lacks it. Pairs of both.
+    fn relative_modules(&self) -> Vec<(usize, usize)> {
+        let python = self
+            .globals
+            .iter()
+            .filter(|(key, _)| key.starts_with("scip-python ") && display::module(key));
+        let names: HashMap<_, Vec<_>> = python.fold(HashMap::new(), |mut names, (_, &id)| {
+            let name = self.symbols[id].display.terminal.as_str();
+            names.entry(name).or_insert_with(Vec::new).push(id);
+            names
+        });
+        let mut found = Vec::new();
+        for (name, ids) in &names {
+            for &id in ids.iter().filter(|&&id| self.symbols[id].file.is_some()) {
+                let tails = name.match_indices('.').map(|(dot, _)| &name[dot + 1..]);
+                for short in tails.filter_map(|tail| names.get(tail)).flatten() {
+                    found.push((*short, id));
+                }
+            }
+        }
+        found
+    }
+
     fn document(
         &mut self,
         conn: &Connection,
@@ -439,6 +466,7 @@ impl Import<'_> {
         )?;
         let mut missing =
             conn.prepare_cached("INSERT OR IGNORE INTO sites VALUES(?1,0,1,1,?2,0,NULL,NULL)")?;
+        let mut unnamed = conn.prepare_cached("INSERT OR IGNORE INTO unnamed VALUES(?1,?2)")?;
         let mut used = None;
         let mut placed = false;
         let mut first_misplaced = None;
@@ -460,6 +488,7 @@ impl Import<'_> {
                 continue;
             };
             let def = site.roles & 1 != 0;
+            let module = display::module(&site.symbol);
             // No name is on several lines.
             let word = if end == line {
                 &source.lines[line][i..j]
@@ -482,17 +511,31 @@ impl Import<'_> {
                 };
                 if !def && rows.any(written) {
                     missing.execute(params![id, self.intern(site.symbol)?])?;
+                } else if def && module && (line, a) == (0, 0) {
+                    // The file is the module. An empty span stands for it, as
+                    // in an answer of the parser.
+                    let sym = self.intern(site.symbol)?;
+                    self.symbols[sym].file = Some(id);
+                    let first = clipped(source.lines[0].trim(), 256);
+                    lines.execute(params![id, 1, first])?;
+                    put.execute(params![id, 1, 1, 0, sym, true, None::<&str>, None::<&str>])?;
                 }
                 continue;
             }
             let property = self.typescript && site.symbol.ends_with(':');
             let derive = site.symbol.starts_with("rust-analyzer ") && site.symbol.ends_with(':');
+            let local = site.symbol.starts_with("local ");
             let sym = self.intern(site.symbol)?;
             let evidence = &mut self.symbols[sym];
             let mut name = spelling(word);
             if self.typescript {
                 name = name.trim_matches(['\'', '"']);
             }
+            // "models" is django.db.models, and "crate" the crate around it.
+            let known = evidence.name();
+            let whole = known.strip_suffix(name).is_some_and(|s| s.ends_with('.'));
+            let known = (module && (whole || word == "crate")).then(|| known.to_owned());
+            name = known.as_deref().unwrap_or(name);
             // scip-typescript links the class name in "new Rows()" to the
             // constructor keyword. scip-java declares every constructor,
             // implicit ones too, on the class name. Only accept the owner.
@@ -505,6 +548,11 @@ impl Import<'_> {
                 } else {
                     "<constructor>"
                 };
+            }
+            // A member that has a symbol of its file only, such as a field in
+            // "A & { field: string }", has none at all where others use it.
+            if self.typescript && !def && local && !evidence.described {
+                unnamed.execute(params![name, id])?;
             }
             let mut expanded = false;
             if def && !supplied {
@@ -729,6 +777,7 @@ pub(super) fn compile(
         CREATE TABLE excerpts(file INTEGER,line INTEGER,preview TEXT,PRIMARY KEY(file,line)) WITHOUT ROWID;
         CREATE TABLE sites(file INTEGER,line INTEGER,col INTEGER,last INTEGER,sym INTEGER,def INTEGER,word TEXT,note TEXT,
             PRIMARY KEY(file,line,col,last,sym)) WITHOUT ROWID;
+        CREATE TABLE unnamed(name TEXT,file INTEGER,PRIMARY KEY(name,file)) WITHOUT ROWID;
         CREATE INDEX missing ON sites(sym) WHERE line=0;
         CREATE INDEX uses ON sites(sym,def DESC,file,line,col);")?;
     let transaction = conn.transaction()?;
@@ -800,7 +849,7 @@ pub(super) fn compile(
                     import.reported.remove(&id);
                     transaction.execute_batch(&format!(
                         "DELETE FROM sites WHERE file={id}; DELETE FROM excerpts WHERE file={id};
-                        DELETE FROM files WHERE id={id};"
+                        DELETE FROM unnamed WHERE file={id}; DELETE FROM files WHERE id={id};"
                     ))?;
                     skipped.push(format!("{name}: {e:#}"));
                 }
@@ -818,6 +867,13 @@ pub(super) fn compile(
         transaction.execute(
             "DELETE FROM sites WHERE sym=?1 AND EXISTS (SELECT 1 FROM sites WHERE sym=?1 AND def=1)",
             [sym],
+        )?;
+    }
+    for (short, module) in import.relative_modules() {
+        transaction.execute("DELETE FROM sites WHERE sym=? AND def=0", [short])?;
+        transaction.execute(
+            "INSERT OR IGNORE INTO sites VALUES(?1,0,1,1,?2,0,NULL,NULL)",
+            params![import.symbols[module].file, module],
         )?;
     }
     for sym in import.elsewhere() {

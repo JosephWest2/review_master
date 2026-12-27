@@ -64,7 +64,7 @@ fn package(a: &File, b: &File) -> bool {
 }
 
 impl File {
-    fn location<'a>(&'a self, d: &'a Definition) -> Location<'a> {
+    pub(super) fn location<'a>(&'a self, d: &'a Definition) -> Location<'a> {
         Location {
             path: &self.path,
             span: self.symbols.names[d.pos as usize].span,

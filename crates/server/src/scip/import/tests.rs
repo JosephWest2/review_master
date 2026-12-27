@@ -42,6 +42,7 @@ fn import_limits_account_for_symbol_strings_even_from_the_snapshot() -> Result<(
     let conn = Connection::open_in_memory()?;
     conn.execute_batch("CREATE TABLE files(id,path);
         CREATE TABLE excerpts(file,line,preview);
+        CREATE TABLE unnamed(name,file);
         CREATE TABLE sites(file,line,col,last,sym,def,word,note,PRIMARY KEY(file,line,col,last,sym))")?;
     let d = super::super::tests::doc(
         "a",

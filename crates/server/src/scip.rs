@@ -19,7 +19,7 @@ use rvw_intelligence::navigation::{Answer, Badge, Index, Kind, Link, Location, S
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -276,7 +276,7 @@ pub(crate) struct Database {
 struct ReaderState {
     conn: Connection,
     descriptions: String,
-    ambiguous: std::collections::HashSet<usize>,
+    ambiguous: HashSet<usize>,
     last: Option<(String, Arc<Contents>)>,
 }
 
@@ -295,6 +295,8 @@ struct Symbol {
     /// Another library defines it too, as with a specialization of
     /// std::hash, so one definition here does not have to be the one used.
     elsewhere: bool,
+    /// A Go package, which every one of its files defines.
+    package: bool,
     definitions: Vec<Definition>,
 }
 struct Fallback {
@@ -465,8 +467,14 @@ impl Database {
         } else {
             "0"
         };
+        let package = if conn.table_exists(None, "globals").ok()? {
+            "EXISTS(SELECT 1 FROM globals g WHERE g.id=?1 AND g.symbol GLOB 'scip-go */')"
+        } else {
+            "0"
+        };
         let descriptions = format!(
-            "SELECT signature,help,origin,owner,name,{source},{elsewhere} FROM symbols WHERE id=?1"
+            "SELECT signature,help,origin,owner,name,{source},{elsewhere},{package}
+             FROM symbols WHERE id=?1"
         );
         let extra = if conn.table_exists(None, "inputs").ok()? {
             let hashes: String = conn
@@ -608,6 +616,10 @@ impl ReaderState {
                 definition: row.get(6)?,
             };
             let (line, [start, end]) = (site.span.line, site.span.columns);
+            // The file itself, as the definition of a module.
+            if end == 0 {
+                continue;
+            }
             // Some macros produce multiple different symbols for the same
             // source token. Leave the whole overlapping group to the parser.
             if overlap.0 == line && start <= overlap.1 {
@@ -677,6 +689,7 @@ impl ReaderState {
                         owner: row.get(3)?,
                         fallback,
                         elsewhere: row.get(6)?,
+                        package: row.get(7)?,
                         definitions,
                     })
                 })?);
@@ -779,6 +792,50 @@ impl<'db> File<'db> {
                 incomplete: false,
             })
         })
+    }
+
+    /// What the index says about a Go package, if this name is one at a use. The
+    /// import above it is the better answer than each file of the package.
+    pub(crate) fn package(&self, span: Span) -> Option<&str> {
+        let site = self.site(span.line, span.columns[0])?;
+        let symbol = &self.data.symbols[&site.sym];
+        (symbol.package && !site.definition).then_some(&symbol.help)
+    }
+
+    /// The files that use a member of this name to which the index gave no
+    /// symbol, if this is such a member.
+    pub(crate) fn unnamed(&self, line: u32, column: u32) -> HashSet<&str> {
+        let mut found = HashSet::new();
+        let Some(site) = self.site(line, column) else {
+            return found;
+        };
+        // "(property) demo: boolean" or "(method) load(): void".
+        let signature = &self.data.symbols[&site.sym].signature;
+        let (kind, _) = signature.split_once(") ").unwrap_or_default();
+        if !kind.starts_with('(') || matches!(kind, "(parameter" | "(type parameter") {
+            return found;
+        }
+        let name = "SELECT name FROM symbols WHERE id=?1 AND NOT EXISTS (
+            SELECT 1 FROM globals WHERE id=?1)";
+        let name = |conn: &Connection| conn.query_row(name, [site.sym], |r| r.get::<_, String>(0));
+        let Ok(name) = name(&self.db.reader.lock().unwrap().conn) else {
+            return found;
+        };
+        for db in self.indexes {
+            let reader = db.reader.lock().unwrap();
+            let files = reader.conn.prepare("SELECT file FROM unnamed WHERE name=?");
+            // Older indexes have no such table.
+            let Ok(mut files) = files else { continue };
+            let files = files.query_map([&name], |r| r.get::<_, usize>(0));
+            found.extend(
+                files
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|f| db.paths[f].0.as_str()),
+            );
+        }
+        found
     }
 
     fn site(&self, line: u32, column: u32) -> Option<&Site> {
