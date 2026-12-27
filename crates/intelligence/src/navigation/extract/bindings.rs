@@ -132,6 +132,10 @@ impl<'t, 's> Site<'_, 't, 's> {
         outer: &[Edge<'_>],
         out: &Symbols,
     ) -> bool {
+        // What error recovery leaves at file level assigns to nothing.
+        if !outer.iter().any(|e| function(e.node.kind())) {
+            return false;
+        }
         // A label can stand before the `:=`.
         let labeled = |e: &&Edge<'_>| e.node.kind() == "labeled_statement";
         let case = outer.iter().rev().skip_while(labeled).nth(1);

@@ -968,6 +968,13 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
     };
     let lines = targets.iter().map(|t| t.span.line).collect::<Vec<_>>();
     assert_eq!(lines, [4, 5]);
+    // The clause of a vendored file can be unread too. No `modules.txt` says
+    // that the package is there.
+    let source = "package app\n\nimport \"ex.org/foo\"\n\nvar _ = foo.Run()\n";
+    add(&mut index, "app/foo.go", source, false);
+    assert!(!index.unsure_at("app/foo.go", 5, 13));
+    index.add_unread(skipped("vendor/ex.org/foo/foo.go", b"<<<<<<< HEAD\n"));
+    assert!(index.unsure_at("app/foo.go", 5, 13));
     // A file whose text was not read is in its directory too.
     let source = "package app\n\nimport \"shut\"\n\nvar _ = shut.Make()\n";
     add(&mut index, "app/shut.go", source, false);
@@ -1006,17 +1013,26 @@ fn a_replaced_line_of_a_go_file_can_declare_a_name() {
 }
 
 #[test]
-fn references_of_a_go_constant_include_one_read_as_a_type() {
+fn references_of_a_go_value_include_one_read_as_a_type_and_no_type() {
     let mut index = Index::default();
-    let limits = "package limits\n\nconst Max = 1\n";
-    add(&mut index, "limits/limits.go", limits, false);
-    let user = "package app\n\nimport \"limits\"\n\nvar _ = new(limits.Max)\n";
-    add(&mut index, "app/app.go", user, false);
-    let Answer::Matches { targets, .. } = index.references("limits/limits.go", 3, 7, 0) else {
-        panic!()
-    };
-    let uses: Vec<_> = targets.iter().map(|t| (t.path, t.span.line)).collect();
-    assert_eq!(uses, [("app/app.go", 5)]);
+    let types = "package k8s\n\ntype Pod struct{}\ntype Max int\ntype Any int\n";
+    add(&mut index, "k8s/types.go", types, false);
+    let build = "package build\n\nimport \"k8s\"\n\n\
+        func Pod() *k8s.Pod { return nil }\nconst Max = 1\nvar Any = 2\n";
+    add(&mut index, "build/build.go", build, false);
+    let app = "package app\n\nimport (\n\"build\"\n\"k8s\"\n)\n\n\
+        var a, b, c = new(k8s.Pod), new(k8s.Max), new(k8s.Any)\n\
+        var d, e, f = new(build.Pod), new(build.Max), new(build.Any)\n";
+    add(&mut index, "app/app.go", app, false);
+    for (line, column) in [(5, 6), (6, 7), (7, 5)] {
+        let Answer::Matches { targets, .. } = index.references("build/build.go", line, column, 0)
+        else {
+            panic!()
+        };
+        // Not the types of that name in the other package.
+        let uses: Vec<_> = targets.iter().map(|t| (t.path, t.span.line)).collect();
+        assert_eq!(uses, [("app/app.go", 9)], "{line}");
+    }
 }
 
 // Going back over every block of generated code would take time that grows with its square.
