@@ -117,9 +117,18 @@ async function branchMenus(page, repo, env) {
   await compare.filter({ hasText: "None" }).waitFor();
   const viewport = page.viewportSize();
   if (viewport) {
-    await page.setViewportSize({ width: 640, height: 260 });
     await compare.click();
     await last.waitFor();
+    // An open menu stays in a window that gets smaller.
+    await page.setViewportSize({ width: 640, height: 260 });
+    const menu = await page.locator(".picker:not(.leaving)").boundingBox();
+    assert.ok(menu.x + menu.width <= 640 && menu.y + menu.height <= 260, JSON.stringify(menu));
+    // The row for Enter differs from the one under the pointer.
+    const marks = () =>
+      list
+        .locator("button")
+        .evaluateAll((rows) => rows.filter((row) => getComputedStyle(row).boxShadow !== "none"));
+    assert.equal((await marks()).length, 1);
     for (let i = 0; i < 4; i++) await field.press("ArrowDown");
     assert.ok(
       await list

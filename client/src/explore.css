@@ -131,6 +131,10 @@ button.selector[aria-busy="true"] {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+/* The row for Enter, beside one under the pointer. */
+.choices .chosen {
+  box-shadow: inset 2px 0 var(--blue);
+}
 .choices :where(button) span {
   color: var(--blue);
 }

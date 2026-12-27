@@ -154,9 +154,14 @@ export function Selectors(props: {
         continue;
       if (matches(name)) options.push(name);
     }
-    if (compare && !query) {
+    if (compare) {
       for (let n = (props.snapshot.revision ?? 0) - 1; n > 0; n--)
-        if (n !== active) options.push(n);
+        if (n !== active && matches(n)) options.push(n);
+      // "Revision 1" is also a part of "Revision 10".
+      const exact = options.findIndex(
+        (n) => typeof n === "number" && label(n).toLowerCase() === query,
+      );
+      if (exact > 0) options.unshift(...options.splice(exact, 1));
     }
     return options;
   });
@@ -176,8 +181,8 @@ export function Selectors(props: {
       return;
     }
     const box = target.getBoundingClientRect();
-    setLeft(Math.max(6, Math.min(innerWidth - 272, box.left)));
-    setTop(Math.min(box.bottom + 4, Math.max(6, innerHeight - 160)));
+    setLeft(box.left);
+    setTop(box.bottom + 4);
     setText("");
     setCursor();
     setRefs([]);
@@ -235,7 +240,11 @@ export function Selectors(props: {
           objectId.test(typed)
         )
           return choose(typed);
-      } else if (label(name).toLowerCase() !== typed.toLowerCase()) {
+      } else if (
+        // Without the refs, a part of its name can also be all of a branch's.
+        (typeof name !== "number" || !refs().length) &&
+        label(name).toLowerCase() !== typed.toLowerCase()
+      ) {
         return choose(typed);
       }
     }
@@ -285,7 +294,11 @@ export function Selectors(props: {
               ? "Choose what to compare"
               : "Choose what to read"
           }
-          style={{ left: `${left()}px`, "--picker-top": `${top()}px` }}
+          // In CSS, so that it stays in a window that gets smaller.
+          style={{
+            left: `max(6px, min(${left()}px, 100vw - 272px))`,
+            "--picker-top": `min(${top()}px, max(6px, 100vh - 160px))`,
+          }}
           onKeyDown={(e) => {
             if (!closes(e)) return;
             setPicker();
