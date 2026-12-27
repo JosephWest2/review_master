@@ -25,7 +25,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [using directives](#
 | Type in a namespace | `namespace App.UI;` and `namespace App { namespace UI { } }` | Yes. Block, nested, dotted and file-scoped namespaces are the same namespace across files. | Works | `cs.def.namespace-declarations` |
 | Generic types of different arity | `Panel` and `Panel<T>`, `typeof(Pair<,>)` | Different types. A use jumps to the one with the matching number of type arguments. | Works | `cs.def.type-arity` |
 | Type parameter | `class Test<T> { void Run() { _ = typeof(T); } }` | Yes, and it hides an outer type of the same name. | Works | `cs.def.type-parameters` |
-| `file` class | `file class Local {}` | Yes, visible in its own file only. | To be removed | `cs.def.file-local-types` [#339](https://github.com/JosephWest2/review_master/issues/339) |
+| `file` class | `file class Local {}` | Yes, visible in its own file only. The .NET runtime has them in 56 files. | Works | `cs.def.file-local-types` |
 | Partial type | `partial class Panel` in two files | One type. A member declared in one part jumps. A member both parts declare gives a list. | List | `cs.def.partial-types` |
 | Escaped identifiers | `@Open`, `Open` and `\U0000004F` | The same name. | Works | `cs.def.escaped-identifiers` |
 | Local, parameter, loop variable and local function | `void Run(T x, params int[] rest) { int local = 3; Use(local); }` | Yes, ahead of members. A local is hidden in its own initializer. | Works | `cs.def.locals-and-parameters` |
@@ -33,7 +33,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [using directives](#
 | Pattern and `out` variables | `if (int.TryParse(s, out var n)) return n;` | Yes, in the pattern's scope. | Works | `cs.def.pattern-and-out-variables` |
 | Variables in conditions and unbraced statements | `lock (this) int.TryParse("4", out var n);` | A condition variable lasts to the end of the block. A local in an unbraced statement ends with it. | Works | `cs.def.condition-and-embedded-statement-scopes` |
 | Locals in `switch` sections | `case 0: var count = 3; break; default: count = 7;` | Unbraced sections share the switch block. Case patterns and guards bind in their own section. | Works | `cs.def.switch-sections` |
-| LINQ range variables | `from n in xs join i in ys on n equals i` | Yes, after their clause. `into` starts a new set. | To be removed | `cs.def.linq-range-variables` [#339](https://github.com/JosephWest2/review_master/issues/339) |
+| LINQ range variables | `from n in xs join i in ys on n equals i` | Yes, after their clause. `into` starts a new set. EF Core has 2,058 such clauses. | Works | `cs.def.linq-range-variables` |
 | Catch variable | `catch (Exception problem) when (Check(problem)) { }` | Yes, in the filter and the handler. | Works | `cs.def.catch-parameter-and-filter` |
 | `using` and `fixed` resources | `{ using var s = Open(); s.Flush(); }` | Yes, for the statement, or to the end of the block for `using var`. | Works | `cs.def.using-and-fixed-resources` |
 | Lambda and anonymous method parameters | `Func<string,string> echo = value => value + this.value;` | Yes, inside the lambda. | Works | `cs.def.lambda-and-anonymous-method-parameters` |
@@ -67,7 +67,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [using directives](#
 | An overloaded method | `Render(1)` with `Render(int)` and `Render(double)` | A list of every overload. `new Foo(1)` jumps to the type. | List | `cs.mem.overload-resolution` |
 | A call with explicit type arguments | `Price<int>()` | Jump when one method has that many type parameters, a list otherwise. | List | `cs.mem.explicit-type-arguments` |
 | `this.M(…)` with extension methods | `this.Render("a")` with `Render(int)` and `Render(this Canvas, string)` | The arguments are counted against the methods and extension methods. A list, possibly with extensions for other types. `this.Render()` with a parameterless `Render()` jumps to it. | Works | `cs.mem.extension-methods-on-this` |
-| C# 14 extension blocks | `extension<T>(Canvas<T> c) { public void Render(string v) {} }` | Their methods appear in lists as extension methods. | To be removed | `cs.mem.extension-blocks` [#339](https://github.com/JosephWest2/review_master/issues/339) |
+| C# 14 extension blocks | `extension<T>(Canvas<T> c) { public void Render(string v) {} }` | Their methods appear in lists as extension methods. The .NET runtime has 207 blocks, and Humanizer has 5. | List | `cs.mem.extension-blocks` |
 | Where used, through an alias of a generic type | `using Options = IOptions<object>;` then `Options o` | `Options` jumps to `IOptions`, but its uses are missing from the uses of `IOptions`, and nothing marks the list as incomplete. | Wrong, to fix | `cs.ref.generic-alias-uses-missed` [#436](https://github.com/JosephWest2/review_master/issues/436) |
 
 ## `using` directives
