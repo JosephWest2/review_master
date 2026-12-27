@@ -4899,6 +4899,7 @@ fn rust_string_methods_require_a_clear_receiver_and_call() {
         "use foo::Iterator; fn f(s: &str) { s.@chars().~count(); }",
         "use foreign::Extension; fn f(s: String) { s.@chars().@count(); }",
         "use foo::*; fn f(s: &str) { s.~chars().~count(); }",
+        "use foo::*; fn f(s: String) { s.~chars().~count(); }",
         "use foo::Thing as str; fn f(s: &str) { s.~chars().~count(); }",
         "use foo::{bar::{Thing as String}}; fn f(s: String) { s.~chars().~count(); }",
         "type str = Custom; fn f(s: &str) { s.~chars().~count(); }",
