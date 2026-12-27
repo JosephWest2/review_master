@@ -309,6 +309,9 @@ struct ReaderState {
     conn: Connection,
     descriptions: String,
     ambiguous: std::collections::HashSet<usize>,
+    /// The saved packages that a name can lead to, each with its version and
+    /// directory. An empty version stands for any.
+    packages: HashMap<String, Vec<(String, String)>>,
     last: Option<(String, Arc<Contents>)>,
 }
 
@@ -324,6 +327,9 @@ struct Symbol {
     origin: String,
     owner: Option<String>,
     fallback: Option<Box<Fallback>>,
+    /// The whole name and the directory of its package, if that is saved here
+    /// and this index has no definition.
+    saved: Option<Box<(String, String)>>,
     /// Another library defines it too, as with a specialization of
     /// std::hash, so one definition here does not have to be the one used.
     elsewhere: bool,
@@ -332,6 +338,8 @@ struct Symbol {
 struct Fallback {
     name: String,
     path: String,
+    /// It is in another package, in this directory.
+    package: Option<String>,
 }
 struct Definition {
     file: usize,
@@ -343,12 +351,14 @@ pub(crate) struct File<'a> {
     db: &'a Database,
     indexes: &'a [&'a Database],
     data: Arc<Contents>,
+    /// Names that another index has the definition of.
+    others: HashMap<usize, (&'a Database, Arc<Symbol>)>,
     /// Places already looked up. Thousands of lists can share the same ones.
     free: RefCell<HashMap<(usize, Span), bool>>,
 }
 struct Contents {
     sites: Vec<Site>,
-    symbols: HashMap<usize, Symbol>,
+    symbols: HashMap<usize, Arc<Symbol>>,
 }
 
 fn span(row: &rusqlite::Row<'_>) -> rusqlite::Result<Span> {
@@ -529,6 +539,7 @@ impl Database {
                 conn,
                 descriptions,
                 ambiguous: Default::default(),
+                packages: Default::default(),
                 last: None,
             }),
             paths,
@@ -569,6 +580,7 @@ impl Database {
                 db: self,
                 indexes: &[],
                 data: data.clone(),
+                others: Default::default(),
                 free: Default::default(),
             });
         }
@@ -579,6 +591,7 @@ impl Database {
         Ok(File {
             db: self,
             data,
+            others: Default::default(),
             indexes: &[],
             free: Default::default(),
         })
@@ -594,7 +607,8 @@ impl Contents {
                 .filter_map(|s| s.note.as_ref())
                 .map(String::capacity)
                 .sum::<usize>()
-            + self.symbols.capacity() * size_of::<(usize, Symbol)>()
+            + self.symbols.capacity() * size_of::<(usize, Arc<Symbol>)>()
+            + self.symbols.len() * size_of::<Symbol>()
             + self
                 .symbols
                 .values()
@@ -605,6 +619,9 @@ impl Contents {
                         + s.fallback.as_ref().map_or(0, |f| {
                             size_of::<Fallback>() + f.name.capacity() + f.path.capacity()
                         })
+                        + s.saved
+                            .as_ref()
+                            .map_or(0, |s| s.0.capacity() + s.1.capacity())
                         + s.owner.as_ref().map_or(0, String::capacity)
                         + s.definitions.capacity() * size_of::<Definition>()
                         + s.definitions
@@ -627,13 +644,6 @@ impl ReaderState {
              WHERE file=(SELECT id FROM files WHERE path=?1) AND line BETWEEN ?2 AND ?3
              ORDER BY line,col,last,sym",
         )?;
-        let mut descriptions = conn.prepare_cached(&self.descriptions)?;
-        let mut definitions = conn.prepare_cached(
-            "SELECT line,col,last,file FROM sites WHERE sym=?1 AND def=1
-             ORDER BY file,line,col LIMIT 65",
-        )?;
-        let mut declaration =
-            conn.prepare_cached("SELECT preview FROM excerpts WHERE file=?1 AND line=?2")?;
         let mut rows = query.query(params![path, line.unwrap_or(1), line.unwrap_or(u32::MAX)])?;
         let mut overlap = (0, 0);
         while let Some(row) = rows.next()? {
@@ -667,59 +677,99 @@ impl ReaderState {
                 continue;
             }
             if let std::collections::hash_map::Entry::Vacant(e) = symbols.entry(site.sym) {
-                let mut definitions: Vec<_> = definitions
-                    .query_map([site.sym], |row| {
-                        Ok(Definition {
-                            file: row.get(3)?,
-                            span: span(row)?,
-                            declaration: None,
-                        })
-                    })?
-                    .collect::<rusqlite::Result<_>>()?;
-                // A symbol-wide signature cannot distinguish overloads. For
-                // a list, show the individual lines from the saved files.
-                let multiple = definitions.len() > 1;
-                for d in definitions.iter_mut().take(LIMIT) {
-                    if d.span.line == 0 {
-                        d.span.line = 1;
-                        d.declaration = Some("Defined in this file · too large to index".into());
-                    } else if multiple {
-                        d.declaration = Some(
-                            declaration
-                                .query_row(params![d.file, d.span.line], |row| {
-                                    row.get::<_, String>(0)
-                                })?
-                                .into_boxed_str(),
-                        );
-                    }
-                }
-                e.insert(descriptions.query_row([site.sym], |row| {
-                    // Only a missing declaration can use a parser target.
-                    // NULL marks a dependency, even when the name matches.
-                    let fallback = if definitions.is_empty()
-                        && let Some(path) = row.get(5)?
-                    {
-                        Some(Box::new(Fallback {
-                            name: row.get(4)?,
-                            path,
-                        }))
-                    } else {
-                        None
-                    };
-                    Ok(Symbol {
-                        signature: row.get(0)?,
-                        help: row.get(1)?,
-                        origin: row.get(2)?,
-                        owner: row.get(3)?,
-                        fallback,
-                        elsewhere: row.get(6)?,
-                        definitions,
-                    })
-                })?);
+                e.insert(Arc::new(self.symbol(site.sym)?));
             }
             sites.push(site);
         }
         Ok(Contents { sites, symbols })
+    }
+
+    fn symbol(&self, id: usize) -> rusqlite::Result<Symbol> {
+        let conn = &self.conn;
+        let mut definitions: Vec<_> = conn
+            .prepare_cached(
+                "SELECT line,col,last,file FROM sites WHERE sym=?1 AND def=1
+                 ORDER BY file,line,col LIMIT 65",
+            )?
+            .query_map([id], |row| {
+                Ok(Definition {
+                    file: row.get(3)?,
+                    span: span(row)?,
+                    declaration: None,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        // A symbol-wide signature cannot distinguish overloads. For
+        // a list, show the individual lines from the saved files.
+        let multiple = definitions.len() > 1;
+        for d in definitions.iter_mut().take(LIMIT) {
+            if d.span.line == 0 {
+                d.span.line = 1;
+                d.declaration = Some("Defined in this file · too large to index".into());
+            } else if multiple {
+                let line = conn
+                    .prepare_cached("SELECT preview FROM excerpts WHERE file=?1 AND line=?2")?
+                    .query_row(params![d.file, d.span.line], |row| row.get::<_, String>(0))?;
+                d.declaration = Some(line.into_boxed_str());
+            }
+        }
+        let saved = if definitions.is_empty() && !self.packages.is_empty() {
+            self.key(id).and_then(|key| {
+                let directory = self.package(&key)?.to_owned();
+                Some(Box::new((key, directory)))
+            })
+        } else {
+            None
+        };
+        conn.prepare_cached(&self.descriptions)?
+            .query_row([id], |row| {
+                // Only a missing declaration can use a parser target. NULL marks
+                // a dependency, even when the name matches. It can still be a
+                // package that is saved here.
+                let path: Option<String> = row.get(5)?;
+                let package = saved.as_ref().filter(|_| path.is_none());
+                let package = package.map(|saved| saved.1.clone());
+                let fallback = if definitions.is_empty() && (path.is_some() || package.is_some()) {
+                    Some(Box::new(Fallback {
+                        name: row.get(4)?,
+                        path: path.unwrap_or_default(),
+                        package,
+                    }))
+                } else {
+                    None
+                };
+                Ok(Symbol {
+                    signature: row.get(0)?,
+                    help: row.get(1)?,
+                    origin: row.get(2)?,
+                    owner: row.get(3)?,
+                    fallback,
+                    saved,
+                    elsewhere: row.get(6)?,
+                    definitions,
+                })
+            })
+    }
+
+    /// The whole name of a symbol, if other indexes can have it too.
+    fn key(&self, id: usize) -> Option<String> {
+        let sql = "SELECT symbol FROM globals WHERE id=?";
+        let mut query = self.conn.prepare_cached(sql).ok()?;
+        query.query_row([id], |r| r.get(0)).ok()
+    }
+
+    fn find(&self, key: &str) -> Option<usize> {
+        let sql = "SELECT id FROM globals WHERE symbol=?";
+        let mut query = self.conn.prepare_cached(sql).ok()?;
+        query.query_row([key], |r| r.get(0)).ok()
+    }
+
+    /// The directory of the saved package that this name is in.
+    fn package(&self, key: &str) -> Option<&str> {
+        let (package, version) = display::identity(key)?;
+        let mut saved = self.packages.get(package)?.iter();
+        let (_, directory) = saved.find(|(v, _)| v.is_empty() || v == version)?;
+        Some(directory)
     }
 }
 
@@ -765,18 +815,45 @@ const SAME_NAME_AT: &str = "SELECT 1 FROM sites
     WHERE file=?1 AND line=CAST(?2 AS INTEGER) AND col=?3 AND last=?4 AND sym=?5";
 
 impl ReaderState {
+    /// The names that are defined at this place.
+    fn keys_at(&self, file: usize, span: Span) -> Vec<String> {
+        let sql = "SELECT symbol FROM sites JOIN globals ON id=sym
+            WHERE file=?1 AND line=?2 AND last>=?3 AND col<=?4 AND def=1";
+        let [start, end] = span.columns;
+        let query = self.conn.prepare_cached(sql).and_then(|mut q| {
+            let rows = q.query_map(params![file, span.line, start, end], |r| r.get(0))?;
+            rows.collect()
+        });
+        query.unwrap_or_default()
+    }
+
+    /// Whether rust-analyzer has this declaration under another name that has
+    /// no definition. Its uses are missing where one asks for this name.
+    fn named_twice(&self, key: &str) -> bool {
+        let Some((package, code)) = display::rust_crate(key) else {
+            return false;
+        };
+        let sql = "SELECT symbol FROM globals WHERE symbol>?1 AND symbol<?1||char(0x10ffff)
+            AND substr(symbol,-length(?2))=?2 AND symbol<>?3
+            AND EXISTS (SELECT 1 FROM sites WHERE sym=id)
+            AND NOT EXISTS (SELECT 1 FROM sites WHERE sym=id AND def=1)";
+        let mut query = self.conn.prepare_cached(sql).unwrap();
+        let rows = query.query_map(params![package, code, key], |r| r.get::<_, String>(0));
+        rows.is_ok_and(|mut rows| rows.any(|k| k.is_ok_and(|k| display::same_code(&k, key))))
+    }
+
     /// The version that this index gave to code of its project, where it says
     /// when that was built and not what the code is. scip-go takes the commit or
     /// a tag, scip-python the commit if pyproject.toml has no version.
-    fn version(&self, db: &Database) -> Option<String> {
+    fn version(&self, built: bool, language: &str) -> Option<String> {
         // What a build here defines is always code of its own project. One
         // attached by hand can define code of others.
-        db.built.as_ref()?;
+        built.then_some(())?;
         let sql = "SELECT symbol FROM globals JOIN sites ON sym=id WHERE def=1 LIMIT 1";
         let symbol: String = self.conn.query_row(sql, [], |r| r.get(0)).ok()?;
         let version = display::identity(&symbol)?.1;
         let commit = version.len() >= 40 && version.bytes().all(|b| b.is_ascii_hexdigit());
-        (db.language == "go" || db.language == "python" && commit).then(|| version.to_owned())
+        (language == "go" || language == "python" && commit).then(|| version.to_owned())
     }
 }
 
@@ -784,10 +861,78 @@ impl<'db> File<'db> {
     pub(crate) fn at(indexes: &'db [&'db Database], path: &str, line: Option<u32>) -> Option<Self> {
         let mut file = owner(indexes, path)?.file(path, line).ok()?;
         file.indexes = indexes;
+        file.others = file.others(path, line);
         Some(file)
     }
+
+    /// The definitions that another index built here has for names without one
+    /// in this index. Only where it is certain that they are the ones meant.
+    fn others(
+        &self,
+        path: &str,
+        line: Option<u32>,
+    ) -> HashMap<usize, (&'db Database, Arc<Symbol>)> {
+        let mut found = HashMap::new();
+        let saved = |sym| self.data.symbols[sym].saved.as_deref();
+        if !self.data.symbols.keys().any(|sym| saved(sym).is_some()) {
+            return found;
+        }
+        let others = || {
+            let others = self.indexes.iter().copied();
+            others.filter(|db| db.built.is_some() && !std::ptr::eq(*db, self.db))
+        };
+        if self.db.language == "go" {
+            // The project says which directory a module path stands for.
+            let mut modules = HashMap::new();
+            for sym in self.data.symbols.keys() {
+                let Some((key, directory)) = saved(sym) else {
+                    continue;
+                };
+                let (db, version) = modules.entry(directory).or_insert_with(|| {
+                    let db = others().find(|db| db.language == "go" && db.project() == directory);
+                    (
+                        db,
+                        db.and_then(|db| db.reader.lock().unwrap().version(true, "go")),
+                    )
+                });
+                if let (Some(db), Some(version)) = (db, version)
+                    && let Some(key) = display::with_version(key, version)
+                    && let reader = db.reader.lock().unwrap()
+                    && let Some(id) = reader.find(&key)
+                    && let Ok(symbol) = reader.symbol(id)
+                    && !symbol.definitions.is_empty()
+                {
+                    found.insert(*sym, (*db, Arc::new(symbol)));
+                }
+            }
+            return found;
+        }
+        // An index of more projects can hold this file too, and answers for the
+        // same name in the same place.
+        let holds = others().filter(|db| db.language == self.db.language && db.covers(path));
+        let closest = holds.max_by_key(|db| db.project().len());
+        if let Some(db) = closest
+            && let Ok(file) = db.file(path, line)
+        {
+            for site in &self.data.sites {
+                if saved(&site.sym).is_some()
+                    && let Some(other) = file.site(site.span.line, site.span.columns[0])
+                    && let symbol = &file.data.symbols[&other.sym]
+                    && other.span == site.span
+                    && symbol.origin == self.data.symbols[&site.sym].origin
+                    && !symbol.definitions.is_empty()
+                {
+                    found.insert(site.sym, (db, symbol.clone()));
+                }
+            }
+        }
+        found
+    }
+
     fn definition<'a>(&'a self, site: &'a Site) -> Option<Answer<'a>> {
-        let info = &self.data.symbols[&site.sym];
+        let own = || (self.db, &self.data.symbols[&site.sym]);
+        let other = self.others.get(&site.sym);
+        let (db, info) = other.map_or_else(own, |(db, symbol)| (*db, symbol));
         let help = site.note.as_deref().unwrap_or(&info.help);
         let documentation = (!help.is_empty()).then_some(help);
         let signature = (!info.signature.is_empty()).then_some(info.signature.as_str());
@@ -795,6 +940,7 @@ impl<'db> File<'db> {
             [] => (!info.origin.is_empty() || documentation.is_some() || signature.is_some())
                 .then_some(Answer::External {
                     origin: &info.origin,
+                    saved: info.saved.is_some() || db.built.is_some() && info.fallback.is_some(),
                     signature,
                     documentation,
                 }),
@@ -804,7 +950,7 @@ impl<'db> File<'db> {
                     signature: place.declaration.as_deref().or(signature),
                     documentation,
                     container: info.owner.as_deref(),
-                    ..self.db.location((place.file, place.span))
+                    ..db.location((place.file, place.span))
                 },
             }),
             choices => Some(Answer::Matches {
@@ -814,7 +960,7 @@ impl<'db> File<'db> {
                     .take(LIMIT)
                     .map(|p| Location {
                         signature: p.declaration.as_deref().or(signature),
-                        ..self.db.location((p.file, p.span))
+                        ..db.location((p.file, p.span))
                     })
                     .collect(),
                 truncated: choices.len() > LIMIT || info.elsewhere,
@@ -861,6 +1007,15 @@ impl<'db> File<'db> {
             Some(file) => (file, "."),
             None => (fallback.path.as_str(), self.db.project()),
         };
+        let package = fallback.package.as_deref();
+        if package.is_some_and(|directory| !inside(target.path, directory)) {
+            return false;
+        }
+        let module =
+            |(key, _): &(String, String)| key.ends_with('/') && display::rust_crate(key).is_some();
+        if symbol.saved.as_deref().is_some_and(module) && target.kind != Some(Kind::Module) {
+            return false;
+        }
         let path = match from {
             "." => Some(target.path),
             project => target
@@ -885,9 +1040,16 @@ impl<'db> File<'db> {
         };
         let (line, [start, end]) = (target.span.line, target.span.columns);
         let mut free = self.free.borrow_mut();
-        *free
+        let free = *free
             .entry((file, target.span))
-            .or_insert_with(|| self.exists(CHECK_TARGET, params![file, line, start, end]))
+            .or_insert_with(|| self.exists(CHECK_TARGET, params![file, line, start, end]));
+        free || symbol.saved.as_ref().is_some_and(|saved| {
+            let reader = self.db.reader.lock().unwrap();
+            reader
+                .keys_at(file, target.span)
+                .iter()
+                .any(|key| display::same_code(key, &saved.0))
+        })
     }
 
     fn exists(&self, query: &str, params: impl rusqlite::Params) -> bool {
@@ -906,7 +1068,10 @@ impl<'db> File<'db> {
             return false;
         };
         let fallback = &self.data.symbols[&site.sym].fallback;
-        if fallback.as_ref().is_some_and(|f| !f.path.is_empty()) {
+        if fallback
+            .as_ref()
+            .is_some_and(|f| !f.path.is_empty() || f.package.is_some())
+        {
             return self.can_define(span, index, target);
         }
         if target.kind != Some(Kind::Module) {
@@ -922,21 +1087,14 @@ impl<'db> File<'db> {
     // Numeric IDs are private to one export. Only a full global SCIP symbol
     // can link uses in another. Old exports and local symbols stand alone.
     fn uses(&self, site: &Site, offset: usize) -> Option<(Vec<Location<'_>>, usize, bool)> {
-        let key: Option<String> = self
-            .db
-            .reader
-            .lock()
-            .ok()?
-            .conn
-            .query_row("SELECT symbol FROM globals WHERE id=?", [site.sym], |r| {
-                r.get(0)
-            })
-            .ok()
-            .filter(|key: &String| display::name(key).is_some_and(|n| n.qualified));
-        let version = self.db.reader.lock().ok()?.version(self.db);
+        let reader = self.db.reader.lock().ok()?;
+        let key = reader.key(site.sym);
+        let key = key.filter(|key| display::name(key).is_some_and(|n| n.qualified));
+        let version = reader.version(self.db.built.is_some(), &self.db.language);
+        let mut incomplete = key.as_ref().is_some_and(|key| reader.named_twice(key));
+        drop(reader);
         let mut targets = vec![];
         let mut count = 0;
-        let mut incomplete = false;
         for db in std::iter::once(self.db).chain(
             self.indexes
                 .iter()
@@ -947,14 +1105,8 @@ impl<'db> File<'db> {
             let id = if std::ptr::eq(db, self.db) {
                 site.sym
             } else {
-                let find = |key: &str| {
-                    reader
-                        .conn
-                        .query_row("SELECT id FROM globals WHERE symbol=?", [key], |r| r.get(0))
-                        .ok()
-                };
                 let Some(id) = key.as_ref().and_then(|key| {
-                    find(key).or_else(|| {
+                    reader.find(key).or_else(|| {
                         // scip-go gives "." to the other modules of a go.work.
                         // Another workspace can have another module of that path.
                         let work = db.workspace().filter(|w| self.db.workspace() == Some(w));
@@ -962,8 +1114,8 @@ impl<'db> File<'db> {
                             |own: Option<String>| own.into_iter().chain(work.map(|_| ".".into()));
                         let (_, asked) = display::identity(key)?;
                         known(version.clone()).find(|v| v == asked)?;
-                        known(reader.version(db))
-                            .find_map(|v| find(&display::with_version(key, &v)?))
+                        known(reader.version(db.built.is_some(), &db.language))
+                            .find_map(|v| reader.find(&display::with_version(key, &v)?))
                     })
                 }) else {
                     continue;

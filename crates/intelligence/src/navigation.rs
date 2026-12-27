@@ -635,6 +635,9 @@ pub enum Answer<'a> {
     },
     External {
         origin: &'a str,
+        /// Its package is saved here, but where it is defined is not known.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        saved: bool,
         signature: Option<&'a str>,
         #[serde(skip)]
         documentation: Option<&'a str>,

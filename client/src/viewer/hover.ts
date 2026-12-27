@@ -193,7 +193,11 @@ function preview(link: Link, name: string, path: string, language?: string) {
     case "external":
       return signatureCard({
         form: a.signature || name,
-        tag: link.provisional ? "Checking…" : "External",
+        tag: link.provisional
+          ? "Checking…"
+          : a.saved
+            ? "No definition"
+            : "External",
         origin:
           a.origin ||
           (link.provisional

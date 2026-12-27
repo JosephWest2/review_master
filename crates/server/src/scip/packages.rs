@@ -2,6 +2,7 @@
 //! Count manifests by path, even if Git stored the same blob twice or the
 //! producer omitted one package entirely.
 use super::*;
+use std::path::Component;
 
 // Count an inferred version against any version of that manager and name.
 // Go and Python can use a Git revision, Cargo can inherit a workspace version.
@@ -129,35 +130,153 @@ impl Directories {
     }
 }
 
-fn duplicates(reader: &Reader, snapshot: &Snapshot) -> Result<Counts> {
-    let mut counts = Counts::new();
+/// The directory, the manager with the name, and the version of a package.
+type Saved = (String, String, String);
+
+fn saved(reader: &Reader, snapshot: &Snapshot) -> Result<Vec<Saved>> {
+    let mut all = vec![];
     let manifests = ["package.json", "Cargo.toml", "pyproject.toml", "go.mod"];
-    declared(reader, snapshot, &manifests, |_, key, version| {
-        *counts.entry(key).or_default().entry(version).or_default() += 1;
+    declared(reader, snapshot, &manifests, |path, key, version| {
+        all.push((parent(path).unwrap_or(".").to_owned(), key, version));
     })?;
+    Ok(all)
+}
+
+fn duplicates(saved: &[Saved]) -> Counts {
+    let mut counts = Counts::new();
+    for (_, key, version) in saved {
+        let versions = counts.entry(key.clone()).or_default();
+        *versions.entry(version.clone()).or_default() += 1;
+    }
     counts.retain(|_, versions| {
         versions.values().any(|&n| n > 1) || versions.len() > 1 && versions.contains_key("")
     });
-    Ok(counts)
+    counts
+}
+
+/// The saved modules that a Go project reads, with their directories. Only
+/// go.mod and the go.work it was built with say so: another module can have the
+/// same path, such as a release or a directory outside the repository.
+fn modules(
+    db: &Database,
+    scope: &Path,
+    reader: &Reader,
+    snapshot: &Snapshot,
+    saved: &[Saved],
+) -> Vec<(String, String)> {
+    let module = |file: &Path, to: &str| {
+        let mut path = file.parent()?.to_owned();
+        for part in Path::new(to).components() {
+            match part {
+                Component::ParentDir => _ = path.pop(),
+                Component::CurDir => {}
+                part => path.push(part),
+            }
+        }
+        let path = path.strip_prefix(scope).ok()?.to_str()?;
+        let path = if path.is_empty() { "." } else { path };
+        let mut modules = saved.iter().filter(|s| s.1.starts_with("gomod "));
+        let (directory, name, _) = modules.find(|s| s.0 == path)?;
+        Some((name.clone(), directory.clone()))
+    };
+    let own = match db.project() {
+        "." => "go.mod".to_owned(),
+        project => format!("{project}/go.mod"),
+    };
+    let texts = reader.text_batch(snapshot, &[&own]).unwrap_or_default();
+    let text = texts.into_values().next().unwrap_or_default();
+    let work = db.workspace().map(PathBuf::from);
+    let work = work.and_then(|file| Some((fs::read_to_string(&file).ok()?, file)));
+    let own = (String::from_utf8_lossy(&text).into_owned(), scope.join(own));
+    let mut found = HashMap::<_, Vec<_>>::new();
+    // A replacement in go.work wins over one in go.mod.
+    for (text, file) in work.into_iter().chain([own]) {
+        let mut read = HashMap::<_, Vec<_>>::new();
+        let mut block = "";
+        for line in text.lines() {
+            let line = line.split("//").next().unwrap_or_default();
+            let words: Vec<_> = line
+                .split_whitespace()
+                .map(|w| w.trim_matches('"'))
+                .collect();
+            match words[..] {
+                [word, "("] => block = word,
+                [")"] => block = "",
+                ["use", to] | [to] if words.len() == 2 || block == "use" => {
+                    if let Some(module) = module(&file, to) {
+                        read.entry(module.0.clone()).or_default().push(Some(module));
+                    }
+                }
+                _ => {
+                    let words = words.strip_prefix(&["replace"]).unwrap_or(&words);
+                    if let Some(at) = words.iter().position(|w| *w == "=>")
+                        && let (Some(name), Some(to)) = (words.first(), words.get(at + 1))
+                    {
+                        let to = to.starts_with('.').then(|| module(&file, to)).flatten();
+                        read.entry(format!("gomod {name}")).or_default().push(to);
+                    }
+                }
+            }
+        }
+        for (name, to) in read {
+            found.entry(name).or_insert(to);
+        }
+    }
+    let found = found.into_iter().filter_map(|(name, to)| match &to[..] {
+        [Some(module)] if module.0 == name => Some(module.clone()),
+        _ => None,
+    });
+    found.collect()
 }
 
 // Check each side when its attachments open, including pre-existing indexes.
 pub(crate) fn navigation(
     mut all: Vec<Database>,
+    scope: &str,
     reader: &Reader,
     snapshot: &Snapshot,
 ) -> Vec<Database> {
     if !all.is_empty() {
-        let keys = match duplicates(reader, snapshot) {
-            Ok(keys) => keys,
+        let saved = match saved(reader, snapshot) {
+            Ok(saved) => saved,
             Err(e) => {
                 eprintln!("Cannot check saved package manifests. Using the parser: {e:#}");
                 return vec![];
             }
         };
-        if !keys.is_empty() {
-            all.retain_mut(|db| db.reader.get_mut().unwrap().exclude_packages(&keys).is_ok());
-        }
+        let keys = duplicates(&saved);
+        all.retain_mut(|db| {
+            let mut packages = HashMap::<_, Vec<_>>::new();
+            let mut add = |name: &str, version: &str, directory: &str| {
+                let package = packages.entry(name.to_owned()).or_default();
+                package.push((version.to_owned(), directory.to_owned()));
+            };
+            if db.language == "go" {
+                let version = db
+                    .reader
+                    .get_mut()
+                    .unwrap()
+                    .version(db.built.is_some(), "go");
+                // scip-go gives "." to the other modules of a go.work.
+                let work = db.workspace().map(|_| ".");
+                for (name, directory) in modules(db, Path::new(scope), reader, snapshot, &saved) {
+                    for version in version.as_deref().into_iter().chain(work) {
+                        add(&name, version, &directory);
+                    }
+                }
+            } else {
+                // An import can find an installed copy of an npm package, which
+                // the names of files in the index tell apart.
+                for (directory, name, version) in &saved {
+                    if !name.starts_with("npm ") && !name.starts_with("gomod ") {
+                        add(name, version, directory);
+                    }
+                }
+            }
+            let reader = db.reader.get_mut().unwrap();
+            reader.packages = packages;
+            keys.is_empty() || reader.exclude_packages(&keys).is_ok()
+        });
     }
     all
 }
