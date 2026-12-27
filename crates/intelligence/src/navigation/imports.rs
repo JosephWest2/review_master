@@ -759,7 +759,7 @@ fn alias(s: &str) -> (&str, &str) {
 }
 
 // Look only at macro tokens, including nested groups. Punctuation in a
-// comment or string must not turn a literal include! into an ordinary call.
+// comment or string must not turn a macro into an ordinary call.
 fn closure_tokens(args: Node<'_>) -> bool {
     let mut cursor = args.walk();
     let mut pipe = false;

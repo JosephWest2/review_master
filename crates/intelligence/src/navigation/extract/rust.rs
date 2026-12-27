@@ -162,8 +162,8 @@ pub(super) fn string_binding(p: Node<'_>, name: Node<'_>, source: &str) -> Optio
         ty
     };
     match (inner.kind(), &source[inner.byte_range()]) {
-        ("primitive_type", "str") if borrowed => Some(RustString::Typed("str")),
-        ("type_identifier", "String") => Some(RustString::Typed("String")),
+        ("primitive_type", "str") if borrowed => Some(RustString::Slice),
+        ("type_identifier", "String") => Some(RustString::Owned),
         _ => None,
     }
 }

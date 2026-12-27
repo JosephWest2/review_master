@@ -116,9 +116,12 @@ impl Index {
                         && at.span.columns == target.span.columns
                 })?;
                 let at = &symbols.names[binding.pos as usize];
-                if let RustString::Typed(name) = binding.rust_string?
-                    && (shadowed(name, at) || self.rust_glob_may(f, at, name, expand))
-                {
+                let name = match binding.rust_string? {
+                    RustString::Literal => return Some("rust.str::chars"),
+                    RustString::Slice => "str",
+                    RustString::Owned => "String",
+                };
+                if shadowed(name, at) || self.rust_glob_may(f, at, name, expand) {
                     return None;
                 }
             }

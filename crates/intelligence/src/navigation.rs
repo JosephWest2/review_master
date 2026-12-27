@@ -117,8 +117,9 @@ struct ClassBinding {
 #[derive(Clone, Copy)]
 enum RustString {
     Literal,
-    // By a declared type, `str` or `String`.
-    Typed(&'static str),
+    // By its declared type.
+    Slice,
+    Owned,
 }
 
 // Only recorded for the two supported call shapes. Positions refer to
