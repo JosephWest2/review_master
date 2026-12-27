@@ -916,10 +916,17 @@ main {
   overflow: auto;
   white-space: nowrap;
 }
+/* Room that is left goes to the title, up to its text, and to the path. */
 .toolbar h1 {
   color: var(--ink);
-  max-width: min(18rem, 40%);
+  flex: 2 1 9rem;
+  max-width: max-content;
   padding-inline: var(--bar-inset);
+}
+/* They wrap together. A bar too narrow for all of them breaks between them. */
+.tools {
+  display: flex;
+  flex-wrap: wrap;
 }
 /* The picker for each side, with "vs" between them. */
 .toolbar .selector:has(+ .selector) {
@@ -928,14 +935,15 @@ main {
 .toolbar .selector + .selector {
   margin-left: 0.5rem;
 }
-.bar :is(.segment, .answers, .hold, .pathSlot) {
+.bar :is(.segment, .answers, .hold, .pathSlot, .tools) {
   align-self: stretch;
 }
 .bar .answers {
   gap: 0;
 }
 .pathSlot {
-  flex: 1 1 8rem;
+  /* The same for every usual name, so that the bar keeps its height from file to file. */
+  flex: 1 1 12rem;
   /* The file name always fits. The bar wraps before it would be cut. */
   min-width: min-content;
   display: flex;
