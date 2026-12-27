@@ -472,7 +472,7 @@ impl Operation {
                 let mut item = json!({"type":"object","additionalProperties":false,"required":["path","lines"],"properties":{
                     "path":{"type":"string"},"side":{"enum":["head","base"]},
                     "lines":{"type":"array","items":{"type":"integer","minimum":1},"minItems":2,"maxItems":2},
-                    "quote":{"type":"string","description":"Unique text starting on the first line. Unverified locations cannot be opened."}
+                    "quote":{"type":"string","description":"Unique text starting on the first line. It finds a place whose lines moved, and a note needs it. Without it a location opens by its lines."}
                 }});
                 let name = if self.action == Action::Show {
                     for key in ["reason", "narration"] {

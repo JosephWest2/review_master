@@ -19,9 +19,12 @@ export interface Location {
   lastColumn?: number;
   badge?: string;
   preview?: string;
+  // Set while the preview is only the name.
+  setPreview?: (text: string) => void;
   reason?: string;
   group?: string;
   status?: "found" | "corrected" | "unverified";
+  problem?: string;
   narration?: string;
   events?: MarkdownEvent[];
 }

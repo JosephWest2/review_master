@@ -580,7 +580,13 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
     }
     if matches!(
         name.as_str(),
-        "file_rows" | "file_tree" | "markdown" | "navigation" | "editor_status" | "open_editor"
+        "file_rows"
+            | "file_tree"
+            | "markdown"
+            | "navigation"
+            | "source_lines"
+            | "editor_status"
+            | "open_editor"
     ) {
         return match api.viewer_request(&name, input).await {
             Ok(response) => response,

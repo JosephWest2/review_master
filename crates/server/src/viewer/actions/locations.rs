@@ -102,6 +102,7 @@ impl Api {
             for (i, place) in places.iter().enumerate() {
                 let mut entry = json!(place);
                 entry["status"] = json!("unverified");
+                entry["problem"] = json!("No such text file in this version");
                 result.push(entry);
                 groups
                     .entry((&place.path, matches!(place.side, Side::Base)))
@@ -111,13 +112,30 @@ impl Api {
             let mut check = |indices: Vec<usize>, text: &str| {
                 for i in indices {
                     let p = &places[i];
-                    if let Some(lines) = locate(text, p.lines, &p.quote) {
+                    // A note is kept for later versions, where only its quote can
+                    // tell that its lines moved.
+                    let quoted = !p.quote.trim().is_empty() || p.body.is_some();
+                    let [first, last] = p.lines;
+                    let lines = if quoted {
+                        locate(text, p.lines, &p.quote)
+                    } else {
+                        let there = 0 < first && first <= last;
+                        (there && last <= text.lines().count() as i64).then_some(p.lines)
+                    };
+                    if let Some(lines) = lines {
+                        result[i].as_object_mut().unwrap().remove("problem");
                         result[i]["status"] = json!(if lines == p.lines {
                             "found"
                         } else {
                             "corrected"
                         });
                         result[i]["lines"] = json!(lines);
+                    } else {
+                        result[i]["problem"] = json!(if quoted {
+                            "Its quote does not match one place here"
+                        } else {
+                            "The file does not have these lines"
+                        });
                     }
                 }
             };

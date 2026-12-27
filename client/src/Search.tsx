@@ -379,7 +379,7 @@ function LocationPanel(props: PanelProps) {
               return (
                 <button
                   type="button"
-                  title={[hit.target.path, hit.preview, hit.reason]
+                  title={[hit.target.path, hit.preview, hit.reason, hit.problem]
                     .filter(Boolean)
                     .join(" · ")}
                   data-index={index()}
@@ -411,16 +411,19 @@ function LocationPanel(props: PanelProps) {
                       </>
                     }
                   >
-                    <span class="cut">
-                      <Markdown
-                        text={hit.reason ?? hit.narration ?? ""}
-                        events={hit.events}
-                      />
+                    <span class="placeText">
+                      <span class="cut">
+                        <Markdown
+                          text={hit.reason ?? hit.narration ?? ""}
+                          events={hit.events}
+                        />
+                      </span>
+                      <small>
+                        {[hit.target.base_lines && "base", hit.problem]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </small>
                     </span>
-                    <small>
-                      {hit.target.base_lines ? "base · " : ""}
-                      {hit.status}
-                    </small>
                   </Show>
                 </button>
               );
@@ -826,10 +829,18 @@ export function searchTools(
     const before = locations.jumped();
     const row = await v.rows.destination(hit.side, hit.line);
     if (locations.jumped() !== before) return;
-    if (row === undefined || viewer() !== v || hits()[index()] !== hit) return;
+    if (viewer() !== v || hits()[index()] !== hit) return;
     const keep = document.activeElement === field;
     locations.seek();
-    v.jump(row, hit.side, hit.start + 1, hit.end);
+    if (row !== undefined) v.jump(row, hit.side, hit.start + 1, hit.end);
+    else
+      await v.open({
+        side: hit.side,
+        line: hit.line,
+        column: hit.start + 1,
+        lastColumn: hit.end,
+        offset: 0,
+      });
     if (keep) field?.focus();
   }
   createEffect(() => {

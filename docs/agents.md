@@ -155,7 +155,8 @@ filesystem root, the home directory and missing directories are refused.
 
 **Quotes.** The daemon quotes the saved source, not the caller's text. `show` and `annotate` match
 a quote with CRLF and LF alike, may move its start to a unique match nearby, and report each place
-as `found`, `corrected` or `unverified`. An unverified place cannot be opened.
+as `found`, `corrected` or `unverified`. An unverified place cannot be opened, and its `problem`
+says why. A place in `show` can leave the quote out, and is then found by its lines.
 
 **What stays with the reader.** Drafts, held comments and answers still in the undo window are
 private; agents see published comments and delivered answers. Check-offs are the reader's to set.
