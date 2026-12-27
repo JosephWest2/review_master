@@ -35,7 +35,8 @@ export async function followed(
     pos.side === "base" && (await rows.locate("base", pos.line)) !== undefined;
   // The cursor stays on its side. An old line keeps its number there.
   const moves = active?.side === "head";
-  const at = moves && active.old ? await cell(active.old) : undefined;
+  const from = moves ? active.near : undefined;
+  const at = from && (await cell(from.old));
   return {
     ...pos,
     ...(!stays && { ...top, offset: same.offset }),
@@ -43,7 +44,10 @@ export async function followed(
       ...active,
       headLine,
       ...(moves && {
-        line: at?.side === "head" ? at.line : near(active.line),
+        line:
+          from && at?.side === "head"
+            ? Math.min(page.head.lines, at.line + active.line - from.line)
+            : near(active.line),
       }),
     },
   };

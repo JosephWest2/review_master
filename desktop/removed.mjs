@@ -90,6 +90,28 @@ async function liveTree(page, { dir, put, some, config }) {
   await page.unroute("**/owner/file_rows");
   await page.keyboard.press("d");
   await comparison(page).filter({ hasText: "HEAD" }).waitFor();
+  // The place does not move bit by bit, and an added line keeps the cursor when
+  // others are added between the top of the screen and it.
+  const mine = [...kept.slice(0, 40), "const mine = 1;", ...kept.slice(40)];
+  put("runs.js", mine);
+  await reload("const mine");
+  await code.evaluate((el) => {
+    el.scrollTop = 25.4 * parseFloat(getComputedStyle(el).lineHeight);
+  });
+  await row("mine")
+    .locator(".source")
+    .click({ position: { x: 11, y: 5 } });
+  const first = await y("keep26");
+  for (let n = 1; n <= 4; n++) {
+    put("runs.js", [...some("more", 1, n), ...mine]);
+    await reload(`${29 + n - 1}const keep26`);
+  }
+  assert.ok(Math.abs((await y("keep26")) - first) < 0.7, `${await y("keep26")} from ${first}`);
+  put("runs.js", [...mine.slice(0, 35), ...some("between", 1, 3), ...mine.slice(35)]);
+  await reload("const between3");
+  await code.locator(".row.active").filter({ hasText: "const mine" }).waitFor();
+  put("runs.js", [...some("more", 1, 12), ...kept]);
+  await reload("54const keep40");
   // The lines at the cursor and all before it are gone.
   await scroll(0);
   const name = { position: { x: 11, y: 5 } };

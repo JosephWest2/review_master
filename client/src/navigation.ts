@@ -24,8 +24,8 @@ export interface Position {
     lastColumn?: number;
     offset: number;
     headLine?: number;
-    // Its old number, if the line is unchanged.
-    old?: number;
+    // The nearest unchanged line, at or above it, with its old number.
+    near?: { old: number; line: number };
     marker?: boolean;
   };
 }
