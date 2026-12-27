@@ -198,8 +198,9 @@ impl OptionSets {
                 for offer in &list {
                     if let Some(field) = offer.unknown.keys().next() {
                         return Err(Error::Invalid(format!(
-                            "Unknown field {field:?} in option {:?}. An option takes id, label and detail.",
-                            offer.choice.id
+                            "Unknown field {} in option {}. An option takes id, label and detail.",
+                            quoted(field),
+                            quoted(&offer.choice.id)
                         )));
                     }
                 }
@@ -648,4 +649,12 @@ pub struct Event {
     pub name: String,
     #[serde(flatten)]
     pub data: Value,
+}
+
+/// A name from a request, as a refusal gives it back: its start, if it is long.
+/// An agent token has 64 characters, so it never comes back whole.
+pub fn quoted(name: &str) -> String {
+    let start: String = name.chars().take(40).collect();
+    let more = if start.len() < name.len() { "…" } else { "" };
+    format!("{start:?}{more}")
 }
