@@ -22,7 +22,8 @@ export interface Position {
     line: number;
     column: number;
     lastColumn?: number;
-    offset: number;
+    // Without one, a jump shows what is above it.
+    offset?: number;
     headLine?: number;
     // Its old number, if the line is unchanged.
     old?: number;
@@ -96,8 +97,28 @@ export function returned(place: Place) {
   entry = history.state?.entry;
   if (!entry) remember(place, true);
 }
-// Leaving the page saves what was on screen beside the entry's own place. A
-// reload, Back and Forward return to it.
-export function leave(place: Place) {
-  if (isCurrent()) history.replaceState({ ...history.state, left: place }, "");
+// How the entries that were left without a new one looked then: by Back, by
+// Forward or with the page. The browser is at another entry by the time it tells
+// of the first two, and an entry can only be changed while it is current.
+const storage = "rvw.left";
+function saved(): Record<string, Place> {
+  try {
+    return JSON.parse(sessionStorage.getItem(storage) ?? "{}");
+  } catch {
+    return {};
+  }
 }
+export function leave(place: Place) {
+  if (!entry) return;
+  const { [entry]: _, ...others } = saved();
+  const latest = Object.entries(others).slice(-49);
+  try {
+    sessionStorage.setItem(
+      storage,
+      JSON.stringify(Object.fromEntries([...latest, [entry, place]])),
+    );
+  } catch {
+    // Storage can be full or refused. The entry has its own place.
+  }
+}
+export const left = (): Place | undefined => saved()[history.state?.entry];

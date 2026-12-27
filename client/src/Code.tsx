@@ -495,7 +495,7 @@ export function Code(props: {
         active: row,
         snippet: missing
           ? { side: "head", last: start }
-          : place.item && !pos
+          : !pos
             ? firstSnippet(page, file.input)
             : undefined,
         range: display.current,

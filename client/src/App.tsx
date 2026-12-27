@@ -95,6 +95,7 @@ import {
   isCurrent,
   itemPlace,
   leave,
+  left,
   link,
   type Place,
   type Position,
@@ -1078,7 +1079,16 @@ export function App() {
     const before = range.side === "base" ? (item.target.lines?.length ?? 0) : 0;
     return { ...range, index: before + range.index };
   }
-  function atRange({ index, side, first, last }: NonNullable<Place["range"]>) {
+  // Where the code already shows these lines, they stay.
+  function stays(path: string, side: Side, first: number, last?: number) {
+    const page = source();
+    const shown = side === "base" ? (page?.previous ?? page?.path) : page?.path;
+    return path === shown ? viewer()?.inView(side, first, last) : undefined;
+  }
+  // A path says that the item is from the snapshot on screen.
+  function atRange(range: NonNullable<Place["range"]>, path?: string) {
+    const { index, side, first, last } = range;
+    const offset = path ? stays(path, side, first, last) : undefined;
     return {
       range: { index, side, first, last },
       changes: false,
@@ -1088,13 +1098,13 @@ export function App() {
       position: {
         side,
         line: first,
-        active: { side, line: first, column: 1, offset: 0 },
+        active: { side, line: first, column: 1, offset },
       },
     };
   }
   function goRange(item: Item, range: ItemRange) {
     batch(() => {
-      go(item, true, atRange(displayed(item, range)));
+      go(item, true, atRange(displayed(item, range), item.target.path));
       setRendered(false);
     });
   }
@@ -1762,10 +1772,15 @@ export function App() {
     const { target, column = 1, lastColumn, badge } = location;
     const side = target.base_lines ? "base" : "head";
     const line = (target.base_lines ?? target.lines)?.[0]?.[0] ?? 1;
+    const here = place(),
+      v = viewer(),
+      page = v?.rows.page;
+    const same = JSON.stringify(at) === JSON.stringify(snapshot());
+    const offset = same ? stays(target.path, side, line) : undefined;
     const position = {
       side,
       line,
-      active: { side, line, column, lastColumn, offset: 0 },
+      active: { side, line, column, lastColumn, offset },
     } as const;
     const next: Place = {
       ...at,
@@ -1776,13 +1791,10 @@ export function App() {
       changes: false,
       badge: badge && [badge, side, `line ${line}`].join(" · "),
     };
-    if (JSON.stringify(at) !== JSON.stringify(snapshot())) {
+    if (!same) {
       open(next);
       return;
     }
-    const here = place(),
-      v = viewer(),
-      page = v?.rows.page;
     if (
       badge &&
       here &&
@@ -1945,7 +1957,7 @@ export function App() {
     const range = list[index];
     if (!range) return;
     batch(() => {
-      move({ ...here, ...atRange(range) });
+      move({ ...here, ...atRange(range, here.target?.path) });
       setRendered(false);
     });
   }
@@ -2478,7 +2490,9 @@ export function App() {
     });
   }
   function back(e: PopStateEvent) {
-    const restore = () => open(e.state?.left ?? e.state ?? link(), "restore");
+    const here = place();
+    if (here) leave(state(here));
+    const restore = () => open(left() ?? e.state ?? link(), "restore");
     if (loading?.travels) goOn(loading, restore);
     else restore();
   }
@@ -2487,8 +2501,7 @@ export function App() {
     drop(true);
     moveOn();
   }
-  const reopen = () =>
-    open(history.state?.left ?? history.state ?? link(), "restore");
+  const reopen = () => open(left() ?? history.state ?? link(), "restore");
   // The browser can bring a page back as it was when it was left. What it still
   // waited for then belongs to that visit.
   function comesBack(e: PageTransitionEvent) {
@@ -2566,8 +2579,8 @@ export function App() {
     });
     // A link to the same address opens the place it names. The browser can give
     // it the state of the entry it replaces.
-    const { left, ...named } = history.state ?? link();
-    open(left && pageLoad?.type !== "navigate" ? left : named, "startup");
+    const named = history.state ?? link();
+    open((pageLoad?.type !== "navigate" && left()) || named, "startup");
     onCleanup(() => {
       navigation++;
       controller.abort();
