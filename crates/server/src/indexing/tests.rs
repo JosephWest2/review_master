@@ -2410,79 +2410,56 @@ fn what_was_not_read_is_not_called_missing() -> anyhow::Result<()> {
 }
 
 #[test]
-fn python_says_what_installs_the_projects_packages() -> anyhow::Result<()> {
+fn python_says_what_the_projects_files_say_about_its_packages() -> anyhow::Result<()> {
     let build = "[build-system]\nrequires = []\n";
     let me = "[project]\nname = \"Me\"\ndependencies = [\"me[all]\", \"attrs\"]\n";
-    let groups = "[dependency-groups]\ndev = []\n\"a;b\" = []\ntests = []\n";
-    let conflicts = "[tool.uv]\nconflicts = []\n";
-    let project = |parts: &[&str]| parts.concat();
-    let new = "python3 -m venv .venv && ";
-    for (files, command) in [
+    let groups = "[dependency-groups]\ndev = []\n\"a`b\" = []\ntests = []\n";
+    let groups = &[me, groups].concat();
+    let many: String = (0..5000).map(|i| format!("g{i} = []\n")).collect();
+    let many = &[me, "[dependency-groups]\n", &many].concat();
+    let own = "into its own .venv, which counts once no other environment is active, then build the index.";
+    for (files, says) in [
         (
-            vec![("pyproject.toml", project(&[me])), ("uv.lock", "".into())],
-            "`uv sync`",
+            vec![("pyproject.toml", &**groups), ("uv.lock", "")],
+            "The project has a uv.lock with the dependency groups dev, tests and more. Install its packages with uv",
+        ),
+        (
+            vec![("pyproject.toml", me), ("../uv.lock", "")],
+            "The project has a uv.lock further up. Install its packages with uv",
+        ),
+        (
+            vec![("poetry.lock", "")],
+            "has a poetry.lock. Install its packages with Poetry",
+        ),
+        (
+            vec![("pdm.lock", "")],
+            "has a pdm.lock. Install its packages with PDM",
+        ),
+        (
+            vec![("Pipfile.lock", "")],
+            "has a Pipfile.lock. Install its packages with Pipenv",
         ),
         (
             vec![
-                ("pyproject.toml", project(&[me, groups])),
-                ("uv.lock", "".into()),
+                ("requirements.txt", ""),
+                ("requirements-dev.txt", ""),
+                ("requirements`x.txt", ""),
+                ("setup.py", ""),
             ],
-            "`uv sync --all-groups`",
+            "The project has requirements-dev.txt, requirements.txt, setup.py and more. Install its packages",
         ),
+        // Of another directory, or only settings.
         (
             vec![
-                ("pyproject.toml", project(&[me, groups, conflicts])),
-                ("uv.lock", "".into()),
+                ("pyproject.toml", "[tool.x]"),
+                ("../poetry.lock", ""),
+                ("../setup.py", ""),
             ],
-            "`uv sync`",
+            "may be missing. Install its packages",
         ),
         (
-            vec![
-                ("pyproject.toml", project(&[me])),
-                ("../uv.lock", "".into()),
-            ],
-            "`uv sync`",
-        ),
-        (
-            vec![("poetry.lock", "".into())],
-            &format!("`{new}VIRTUAL_ENV=\"$PWD/.venv\" CONDA_DEFAULT_ENV= poetry install`"),
-        ),
-        (
-            vec![("pdm.lock", "".into())],
-            &format!("`{new}pdm install --venv in-project`"),
-        ),
-        (
-            vec![("Pipfile.lock", "".into())],
-            "`PIPENV_IGNORE_VIRTUALENVS=1 PIPENV_VENV_IN_PROJECT=1 pipenv sync --dev`",
-        ),
-        (
-            vec![
-                ("requirements.txt", "".into()),
-                ("requirements-dev.txt", "".into()),
-                ("requirements;x.txt", "".into()),
-            ],
-            &format!("`{new}.venv/bin/pip install -r requirements-dev.txt -r requirements.txt`"),
-        ),
-        (
-            vec![("pyproject.toml", project(&[me, build, groups]))],
-            &format!(
-                "`{new}.venv/bin/pip install -e .`, then build the index. With pip 25.1 or newer, `--group` adds one of its dependency groups: dev, tests, and more."
-            ),
-        ),
-        // Nothing here can be installed with one command.
-        (
-            vec![
-                ("a.txt", "".into()),
-                ("../pyproject.toml", project(&[me, build])),
-            ],
-            "in a Python 3.10+ environment",
-        ),
-        (
-            vec![
-                ("pyproject.toml", project(&[me])),
-                ("../poetry.lock", "".into()),
-            ],
-            "in a Python 3.10+ environment",
+            vec![("pyproject.toml", build)],
+            "The project has pyproject.toml. Install its packages",
         ),
     ] {
         let (_dir, root) = repository(&[("app/a.py", "")]);
@@ -2491,64 +2468,11 @@ fn python_says_what_installs_the_projects_packages() -> anyhow::Result<()> {
             std::fs::write(app.join(name), text)?;
         }
         let said = languages::lacking(&mut Reads::default(), "python", &app, &root, None).unwrap();
-        assert!(said.contains(command), "{files:?} {said}");
+        assert!(said.contains(&format!("{says} {own}")), "{files:?} {said}");
     }
-    // No command changes an environment outside of the project.
-    let (dir, root) = repository(&[("pyproject.toml", me), ("requirements.txt", "")]);
-    let environment = |at: &Path| {
-        std::fs::create_dir_all(at.join("lib/python3.13/site-packages"))?;
-        std::fs::write(at.join("pyvenv.cfg"), "")
-    };
-    let other = dir.path().join("other");
-    environment(&other)?;
-    let lacks = |active: &Path| {
-        let reads = &mut Reads::default();
-        languages::lacking(reads, "python", &root, &root, active.to_str()).unwrap()
-    };
-    let pip = lacks(&other);
-    assert!(
-        pip.contains(&format!("run `{new}.venv/bin/pip install -r")),
-        "{pip}"
-    );
-    let waits = "The .venv counts once no other environment is active.";
-    assert!(pip.contains(waits), "{pip}");
-    let own = root.join(".venv");
-    let anew = "uv replaces it";
-    let pdm = "pdm install --venv in-project";
-    for (lock, first, then) in [
-        ("uv.lock", "uv sync", "uv sync --inexact"),
-        ("pdm.lock", &*format!("{new}{pdm}"), pdm),
-    ] {
-        std::fs::write(root.join(lock), "")?;
-        let said = lacks(&other);
-        assert!(
-            said.contains(&format!("run `{first}`")) && said.contains(waits),
-            "{said}"
-        );
-        assert!(!said.contains(anew), "{said}");
-        environment(&own)?;
-        let said = lacks(&own);
-        assert!(said.contains(&format!("run `{then}`")), "{said}");
-        assert_eq!(said.contains(anew), lock == "uv.lock", "{said}");
-        assert!(!said.contains(waits), "{said}");
-        std::fs::remove_dir_all(&own)?;
-        // Nor through a link.
-        std::os::unix::fs::symlink(&other, &own)?;
-        for active in [&own, &other] {
-            assert!(lacks(active).contains("Install the project's dependencies there"));
-        }
-        std::fs::remove_file(&own)?;
-        // Not even one that leads nowhere yet.
-        std::os::unix::fs::symlink(dir.path().join("gone"), &own)?;
-        assert!(lacks(&other).contains("Install the project's dependencies there"));
-        std::fs::remove_file(&own)?;
-        std::fs::remove_file(root.join(lock))?;
-    }
-    // The groups are named within a limit.
-    let many: String = (0..5000).map(|i| format!("g{i} = []\n")).collect();
-    let many = project(&[me, build, "[dependency-groups]\n", &many]);
-    std::fs::write(root.join("pyproject.toml"), many)?;
-    assert!(lacks(&other).len() < 1000);
+    let (_dir, root) = repository(&[("pyproject.toml", many)]);
+    let said = languages::lacking(&mut Reads::default(), "python", &root, &root, None).unwrap();
+    assert!(said.contains(" and more. ") && said.len() < 500, "{said}");
     // An environment that is there, and what is no package in either file.
     let (_dir, root) = repository(&[("pyproject.toml", me), ("requirements.txt", "")]);
     let own = root.join(".venv");
@@ -2557,11 +2481,24 @@ fn python_says_what_installs_the_projects_packages() -> anyhow::Result<()> {
     let lacks =
         || languages::lacking(&mut Reads::default(), "python", &root, &root, own.to_str()).unwrap();
     assert!(lacks().contains(": 1 of 1."), "{}", lacks());
-    let install = format!(
-        "`uv pip install --python {} -r requirements.txt`",
-        own.display()
+    assert!(
+        lacks().contains("Install its packages into its own .venv,"),
+        "{}",
+        lacks()
     );
-    assert!(lacks().contains(&install), "{}", lacks());
+    // Another one that is active is what the build uses.
+    let other = root.join("other");
+    std::fs::rename(&own, &other)?;
+    let said = languages::lacking(
+        &mut Reads::default(),
+        "python",
+        &root,
+        &root,
+        other.to_str(),
+    );
+    let place = "into the active environment if that is meant for this project, or else into its own .venv,";
+    assert!(said.unwrap().contains(place));
+    std::fs::rename(&other, &own)?;
     std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"Me\"\n")?;
     let lines = "attrs==1 # why; not\nsix\t# why\nurl @ https://x.y/z\nme[all]\n-r other.txt\n--no-index\nhttps://x.y/z\ngit+https://x.y/z\ndist/a.whl\nb-1-py3-none-any.whl\n\n";
     std::fs::write(root.join("requirements.txt"), lines)?;

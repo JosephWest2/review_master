@@ -63,8 +63,7 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
   the network, for dependencies, and any file you can. The repository's files decide only which
   of its own directories are built, never a command or a path outside it. A Python project's
   `.venv` can come with the repository, so it is only read, within a limit. Its Python runs only if
-  you activated it. The install command in a warning runs programs of the `.venv`, also of one
-  that came with the repository. A link there can bring one thing from a file outside the repository into the
+  you activated it. A link there can bring one thing from a file outside the repository into the
   index: the version number of a package whose directory name has none. The daemon checks that
   the directory has not become a link just before it starts each process there. Only a program
   already running as you could replace it in the moment between.

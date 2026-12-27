@@ -379,150 +379,79 @@ fn uninstalled(
     (missing > 0).then_some((missing, named.len()))
 }
 
-/// The command that installs what the project's files name, if they say it.
-/// It can be run as it is, so it holds only plain names from them, and changes
-/// no environment outside of the project, whatever is active.
-fn install(reads: &mut Reads, root: &Path, repo: &Path, active: Option<&Path>) -> Option<String> {
-    let mut real = |path: &Path| reads.ask(path, || path.canonicalize().ok());
-    let repo = &real(repo)?;
-    let root = &real(root)?;
-    let active = active.and_then(&mut real);
-    let venv = match own(reads, root, repo) {
-        Some((_, environment)) if environment.partial.is_some() => return None,
-        Some((directory, _)) => {
-            let real = reads.ask(&directory, || directory.canonicalize().ok());
-            Some(real.filter(|e| e.starts_with(repo))?)
+/// What the project's files say about its packages, and where the build looks
+/// for those. No command: which environment one changes depends on more than
+/// can be seen here.
+fn install(reads: &mut Reads, root: &Path, repo: &Path, active: bool) -> String {
+    // Names from the project, so within a limit and without a way to be read
+    // as something else.
+    let listed = |names: Vec<&str>| {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+        let plain = names
+            .iter()
+            .filter(|n| n.len() < 40 && n.chars().all(plain));
+        let mut some: Vec<_> = plain.take(8).copied().collect();
+        if names.len() > some.len() && !some.is_empty() {
+            some.push("more");
         }
-        None => {
-            // Something else, such as a link to nowhere.
-            let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
-            let mut there = |d: PathBuf| reads.ask(&d, || d.symlink_metadata().ok()).is_some();
-            if above.any(|d| there(d.join(".venv"))) {
-                return None;
-            }
-            None
-        }
-    };
-    let plain = |name: &str| {
-        let plain = |c: char| c.is_ascii_alphanumeric() || "._-/".contains(c);
-        name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '/') && name.chars().all(plain)
+        let last = some.pop()?;
+        let rest = some.join(", ");
+        Some(if rest.is_empty() {
+            last.into()
+        } else {
+            format!("{rest} and {last}")
+        })
     };
     // One further up says nothing about this directory.
     let own = pyproject(reads, root, root);
-    let member = own.is_some();
-    let table = own.unwrap_or_default();
-    let groups = table.get("dependency-groups").and_then(|g| g.as_table());
-    let groups: Vec<_> = groups.into_iter().flat_map(|g| g.keys()).collect();
-    let groups: Vec<_> = groups.iter().map(|g| g.as_str()).collect();
-    let uv = table.get("tool").and_then(|t| t.get("uv"));
-    let uses = |key| uv.is_some_and(|u| u.get(key).is_some());
-    let mut sync = "uv sync".to_owned();
-    for (needed, flag) in [
-        // It would remove what the lock file does not name.
-        (venv.is_some(), " --inexact"),
-        (uses("workspace"), " --all-packages"),
-        // It installs dev by itself. Others can exclude each other.
-        (
-            groups.iter().any(|g| *g != "dev") && !uses("conflicts"),
-            " --all-groups",
-        ),
-    ] {
-        if needed {
-            sync.push_str(flag);
-        }
-    }
-    // Each of these would otherwise use an environment that is active, or one
-    // that the project's or the person's settings name.
-    let mut poetry = r#"VIRTUAL_ENV="$PWD/.venv" CONDA_DEFAULT_ENV= poetry install"#.to_owned();
-    let mut pdm = "pdm install --venv in-project".to_owned();
-    if venv != Some(root.join(".venv")) {
-        for command in [&mut poetry, &mut pdm] {
-            command.insert_str(0, "python3 -m venv .venv && ");
-        }
-    }
+    let mut has = |path: PathBuf| reads.metadata(&path).is_some();
     let locks = [
-        ("uv.lock", &*sync),
-        ("poetry.lock", &*poetry),
-        ("pdm.lock", &*pdm),
-        (
-            "Pipfile.lock",
-            "PIPENV_IGNORE_VIRTUALENVS=1 PIPENV_VENV_IN_PROJECT=1 pipenv sync --dev",
-        ),
+        ("uv.lock", "uv"),
+        ("poetry.lock", "Poetry"),
+        ("pdm.lock", "PDM"),
+        ("Pipfile.lock", "Pipenv"),
     ];
-    let mut locked = locks
+    let mut found = locks
         .iter()
-        .find(|(lock, _)| reads.metadata(&root.join(lock)).is_some());
+        .find(|(lock, _)| has(root.join(lock)))
+        .map(|(lock, tool)| (format!("a {lock}"), format!(" with {tool}")));
     // The members of a workspace share the one at its top.
     let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
-    if locked.is_none() && member && above.any(|d| reads.metadata(&d.join("uv.lock")).is_some()) {
-        locked = locks.first();
+    if found.is_none() && own.is_some() && above.any(|d| has(d.join("uv.lock"))) {
+        found = Some(("a uv.lock further up".into(), " with uv".into()));
     }
-    // The window shows the same warning of several projects once.
-    let at = "In the project's directory run";
-    let waits = " The .venv counts once no other environment is active.";
-    if let Some((lock, command)) = locked {
-        let waits = if active.is_some() && active != venv {
-            waits
-        } else {
-            ""
-        };
-        let anew = if *lock == "uv.lock" && venv.is_some() {
-            " If the Python of the .venv does not fit the project, uv replaces it, without what was added by hand."
-        } else {
-            ""
-        };
-        return Some(format!(
-            "{at} `{command}`, then build the index.{waits}{anew}"
-        ));
-    }
-    let mut files: Vec<_> = reads
-        .list(root)
-        .iter()
-        .filter_map(|p| Some(p.file_name()?.to_str()?.to_owned()))
-        .filter(|n| n.starts_with("requirements") && n.ends_with(".txt") && plain(n))
-        .collect();
-    // Many are for different purposes.
-    if files.len() > 3 {
-        files.retain(|n| n == "requirements.txt");
-    }
-    let mut what: Vec<_> = files.iter().map(|n| format!("-r {n}")).collect();
-    if table.contains_key("build-system") || reads.metadata(&root.join("setup.py")).is_some() {
-        what.push("-e .".into());
-    }
-    if what.is_empty() {
-        return None;
-    }
-    let what = what.join(" ");
-    let inside = active.clone().filter(|e| e.starts_with(repo));
-    let waits = if active.is_some() && inside.is_none() {
-        waits
+    let table = own.unwrap_or_default();
+    let (files, tool) = found.unwrap_or_else(|| {
+        let mut files = reads.list(root);
+        files.retain(|p| match p.file_name().and_then(|n| n.to_str()) {
+            Some("pyproject.toml") => ["project", "build-system"]
+                .iter()
+                .any(|k| table.contains_key(*k)),
+            Some(name) => {
+                name == "setup.py" || name.starts_with("requirements") && name.ends_with(".txt")
+            }
+            None => false,
+        });
+        let names = files.iter().filter_map(|p| p.file_name()?.to_str());
+        (listed(names.collect()).unwrap_or_default(), String::new())
+    });
+    let groups = table.get("dependency-groups").and_then(|g| g.as_table());
+    let groups = groups.map(|g| g.keys().map(|k| k.as_str()).collect());
+    let groups = groups.and_then(listed);
+    let groups = groups.map(|g| format!(" with the dependency groups {g}"));
+    let says = if files.is_empty() {
+        String::new()
+    } else {
+        format!("The project has {files}{}. ", groups.unwrap_or_default())
+    };
+    let first = if active {
+        "the active environment if that is meant for this project, or else into "
     } else {
         ""
     };
-    let command = match inside.or(venv) {
-        None => format!("python3 -m venv .venv && .venv/bin/pip install {what}"),
-        Some(e) => {
-            let e = e.to_str().filter(|e| plain(e))?;
-            // uv makes environments without pip.
-            if reads.metadata(&Path::new(e).join("bin/pip")).is_some() {
-                format!("{e}/bin/pip install {what}")
-            } else {
-                format!("uv pip install --python {e} {what}")
-            }
-        }
-    };
-    let named = groups.iter().filter(|g| plain(g) && g.len() < 40);
-    let mut named: Vec<_> = named.take(8).copied().collect();
-    if groups.len() > named.len() && !named.is_empty() {
-        named.push("and more");
-    }
-    let groups = match named.join(", ") {
-        g if g.is_empty() => g,
-        g => format!(" With pip 25.1 or newer, `--group` adds one of its dependency groups: {g}."),
-    };
-    Some(format!(
-        "{at} `{command}`, then build the index.{waits}{groups}"
-    ))
+    format!(
+        "{says}Install its packages{tool} into {first}its own .venv, which counts once no other environment is active, then build the index."
+    )
 }
 
 /// What an index of this project would lack.
@@ -541,17 +470,14 @@ pub(super) fn lacking(
                 directory.display()
             ));
         }
-        let supply = install(reads, root, repo, None).unwrap_or_else(|| {
-            "Install the project's dependencies in a Python 3.10+ environment, activate it or keep it in .venv, then build the index.".into()
-        });
+        let supply = install(reads, root, repo, false);
         return Some(format!(
             "No active Python virtual environment, and no .venv in the project. Names from external packages may be missing. {supply}"
         ));
     };
     let (missing, all) = uninstalled(reads, root, repo, &environment)?;
-    let supply = install(reads, root, repo, Some(&environment)).unwrap_or_else(|| {
-        "Install the project's dependencies there, then build the index.".into()
-    });
+    let active = own(reads, root, repo).is_none_or(|(own, _)| own != environment);
+    let supply = install(reads, root, repo, active);
     Some(format!(
         "Packages the project names that are not installed in {}: {missing} of {all}. Names from them may be missing. {supply}",
         environment.display()
