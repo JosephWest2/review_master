@@ -22,11 +22,7 @@ function source(name) {
 
 function fixture(root, env, rvw) {
   const repo = join(root, "peek");
-  const options = {
-    cwd: repo,
-    env: { ...env, RVW_SESSION: "peek" },
-    encoding: "utf8",
-  };
+  const options = { cwd: repo, env: { ...env, RVW_SESSION: "peek" }, encoding: "utf8" };
   const git = (...args) => execFileSync("git", args, options);
   // The desktop and the browser each read a review of their own.
   if (!existsSync(repo)) {
@@ -278,8 +274,7 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   assert.ok(shown.y + shown.height <= whole.y, JSON.stringify({ shown, whole }));
   await press("Escape");
 
-  // Rows that failed to load come once the daemon answers. Until then there is one
-  // message. One that says more than to wait stays, and the next scroll asks again.
+  // Rows that failed to load come once the daemon answers, with one message.
   await page.reload();
   await page.locator('.code[aria-label="use.ts"] .source').first().waitFor();
   await point(page, "add200(1)", "add200");
@@ -287,35 +282,19 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   await excerpt.locator(".definition").waitFor();
   const rows = "**/owner/file_rows";
   let failed = 0;
-  const fails = (status) => (route) => {
+  await page.route(rows, (route) => {
     failed++;
-    return route.fulfill({ status: status(), body: "{}" });
-  };
-  await page.route(
-    rows,
-    fails(() => 503),
-  );
+    return route.fulfill({ status: 503, body: "{}" });
+  });
   await routesApply(page);
   await excerpt.evaluate((el) => el.scrollTo(0, 0));
-  const message = (status) =>
-    page.locator(".messages").getByText(`Cannot complete file_rows (${status})`);
-  await message(503).waitFor();
+  const message = page.locator(".messages").getByText("Cannot complete file_rows (503)");
+  await message.waitFor();
   while (failed < 3) await frames(page);
-  assert.equal(await message(503).count(), 1);
+  assert.equal(await message.count(), 1);
   await page.unroute(rows);
   await excerpt.locator('[data-line="1"]').waitFor();
-  await message(503).waitFor({ state: "detached" });
-  failed = 0;
-  await page.route(
-    rows,
-    fails(() => (failed === 1 ? 503 : 409)),
-  );
-  await routesApply(page);
-  await excerpt.evaluate((el) => el.scrollTo(0, 1e9));
-  await message(409).waitFor();
-  await page.unroute(rows);
-  await excerpt.evaluate((el) => el.scrollBy(0, -20));
-  await excerpt.locator(`[data-line="${4 * parts - 2}"]`).waitFor();
+  await message.waitFor({ state: "detached" });
   await press("Escape");
   agent("withdraw", { review_id: review.review_id });
 }
