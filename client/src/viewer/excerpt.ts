@@ -38,7 +38,7 @@ export function renderExcerpt(
   const block = element("div", "excerptLines");
   let height = lineHeight(host);
   let pointed: Point | undefined;
-  // The first and last line in view when a press began.
+  // The first and last line that were in view since a press began.
   let pressed: Interval | undefined;
   let loading = false;
   host.prepend(block);
@@ -228,6 +228,7 @@ export function renderExcerpt(
     "scroll",
     () => {
       leave();
+      follow();
       draw();
     },
     { signal },
@@ -262,6 +263,12 @@ export function renderExcerpt(
       Math.max(1, Math.min(total, Math.ceil((y - start) / height)));
     return [at(top + 1), at(top + host.clientHeight - 1)];
   }
+  // Near an edge the browser scrolls Peek during a drag.
+  function follow() {
+    if (!pressed) return;
+    const [first, last] = inView();
+    pressed = [Math.min(first, pressed[0]), Math.max(last, pressed[1])];
+  }
   // The page has some lines beyond those in view, and other ones after a
   // scroll. What is marked from or to a place outside Peek would take them too,
   // so it starts and ends at the edges that were seen.
@@ -285,6 +292,7 @@ export function renderExcerpt(
       const code = lines.get(start ? first : last)?.querySelector("code");
       return code ? [code, start ? 0 : code.childNodes.length] : undefined;
     }
+    follow();
     const view = inView();
     const anchor = end(anchorNode, anchorOffset, pressed ?? view, down);
     const focus = end(focusNode, focusOffset, view, !down);

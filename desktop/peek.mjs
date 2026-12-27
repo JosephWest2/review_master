@@ -190,16 +190,29 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   );
   const seen = (await inView()).at(-1)[0];
   assert.ok(last - seen === 0 || last - seen === 1, `${last} after ${seen}`);
-  // One that starts in the heading starts with the first line in view. A scroll
-  // changes nothing, and a comment is on the same lines.
+  // One that starts in the heading starts with the first line that was in view.
+  // Peek scrolls while the pointer is at its edge, so here the drag ends above
+  // the lines that were in view at first. A later scroll changes nothing, and a
+  // comment is on the same lines.
   await show(101 * 20, 102);
-  const code = await excerpt.boundingBox();
-  const top = (await inView())[0][0];
-  const until = await box(top + 4, all.split("\n")[top + 3].trim());
-  await page.mouse.move(until.x, code.y - 2);
+  const pane = await excerpt.boundingBox();
+  const old = (await inView())[0][0];
+  await page.mouse.move(start.x, pane.y - 2);
   await page.mouse.down();
-  await page.mouse.move(until.right - 1, until.y, { steps: 4 });
+  await page.mouse.move(start.x, pane.y + 6, { steps: 4 });
+  await page.waitForFunction(
+    (top) => document.querySelector(".peek .excerpt").scrollTop < top,
+    (101 - 8) * 20,
+  );
+  await page.mouse.move(start.x, pane.y + 50);
   await page.mouse.up();
+  const until = Number(
+    await page.evaluate(
+      () => getSelection().focusNode.parentElement.closest("[data-line]")?.dataset.line,
+    ),
+  );
+  const top = (await inView())[0][0];
+  assert.ok(top <= until && until < old, `${until} is not between ${top} and ${old}`);
   let taken;
   for (const at of [101 * 20, 1e9]) {
     await show(at, at === 1e9 ? 4 * parts : 102);
@@ -209,15 +222,15 @@ export async function wholeFileInPeek(page, root, env, rvw) {
     await press("ControlOrMeta+c");
     await page.waitForFunction(() => window.copied);
     const text = await page.evaluate(() => window.copied);
-    assert.ok([5, 6].includes(text.split("\n").length), text);
     taken ??= text;
     assert.equal(text, taken);
   }
-  const began = top + 5 - taken.split("\n").length;
+  const began = until + 1 - taken.split("\n").length;
+  assert.ok(began === top || began === top - 1, `${began} instead of ${top}`);
   await press("f");
   await page.getByText("To find what is marked").waitFor();
   await press("c");
-  await title.getByText(`counts.ts · head lines ${began}–${top + 4}`).waitFor();
+  await title.getByText(`counts.ts · head lines ${began}–${until}`).waitFor();
   await press("Escape");
   await press("Escape");
   agent("withdraw", { review_id: review.review_id });
