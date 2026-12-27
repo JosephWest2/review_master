@@ -471,12 +471,7 @@ impl Blobs {
                 break;
             }
             // A tree that changes again and again has a few new files each time.
-            let reuse = |path, id| {
-                (!late.contains(path))
-                    .then(|| self.known(path, id))
-                    .flatten()
-            };
-            let known = batch.iter().map(|(path, id)| reuse(path, id));
+            let known = batch.iter().map(|(path, id)| self.known(path, id));
             let known = known.collect::<Vec<_>>();
             let new = batch
                 .iter()
@@ -518,11 +513,11 @@ impl Blobs {
                 if cancel() {
                     return Ok(None);
                 }
-                if late.contains(path) {
-                    return Err(TIME_LIMIT);
-                }
                 if known[i].is_some() {
                     return Ok(known[i].clone());
+                }
+                if late.contains(path) {
+                    return Err(TIME_LIMIT);
                 }
                 if let Some(grammar) = navigable(path, data[i].as_deref())
                     && let Some(reason) = refused.get(&(id.into(), cache_language(path, grammar)))
@@ -916,13 +911,19 @@ mod tests {
             assert_eq!(blobs.known(name, known).is_some(), name == "lib.ts");
         }
         put("use.ts", b"\nimport { work } from './lib';\nwork();\n");
+        // It takes the reason from here, and does not read the file again.
+        for reason in blobs.refused.values_mut() {
+            assert_eq!(std::mem::replace(reason, "known"), "not text");
+        }
         let next = build(&mut blobs);
         let symbols = |index: &Index| {
             let (_, symbols) = index.parsed().find(|(path, _)| *path == "lib.ts").unwrap();
             Arc::as_ptr(symbols)
         };
         assert_eq!(symbols(&next), symbols(&first));
-        for index in [next, build(&mut Blobs::without_time_limit())] {
+        assert_eq!(next.left_out("refused.ts"), Some("known"));
+        blobs.clear();
+        for index in [build(&mut blobs), build(&mut Blobs::without_time_limit())] {
             let answer = index.lookup("use.ts", 3, 1);
             assert!(matches!(answer, Answer::Jump { target, .. } if target.path == "lib.ts"));
             assert_eq!(index.left_out("refused.ts"), Some("not text"));
