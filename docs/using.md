@@ -288,6 +288,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   a review, a comment or a page read in the last day shows. If you go back to a removed one, the
   parser answers until you build again. Indexes of commits and those attached by hand stay until
   you detach them.
+- An index answers for every commit with the code it was built for. It stays after you commit the
+  changes, reword a commit, or merge or rebase without changing the code.
 - A window on the working tree goes on to each new version by itself. It stays on its version while
   Peek, a list or a jump that waits is open, and up to a minute for a hover card or marked text.
   *Other files changed on disk* over the code, or *Older version* in a narrow window, then says that a
