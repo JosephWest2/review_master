@@ -197,14 +197,18 @@ export function Explorer(props: {
     size,
     setStart,
     cursor,
-    () => scroll(cursor()),
+    () => scroll(cursor(), true),
   );
-  function scroll(i: number) {
+  // A new size of the tree moves it only as far as it takes.
+  function scroll(i: number, resized = false) {
     if (i < 0 || i >= flat().length) return;
     setCursor(i);
     const y = i * size();
     if (y < tree.scrollTop || y + size() > tree.scrollTop + tree.clientHeight)
-      tree.scrollTop = Math.max(0, y - tree.clientHeight / 2);
+      tree.scrollTop =
+        resized && y > tree.scrollTop
+          ? y + size() - tree.clientHeight
+          : Math.max(0, y - (resized ? 0 : tree.clientHeight / 2));
     scrolled();
     // A shorter name can end left of what a panel scrolled sideways shows.
     // Go back only as far as it takes to have it in view.
