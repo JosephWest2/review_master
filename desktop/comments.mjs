@@ -856,7 +856,7 @@ async function zoomBackBeforeNextFrame(page, zoom) {
 
 // The same list in the installed reader and a paired browser.
 // Drafts written on other snapshots than the one on screen.
-async function awayDrafts(page, root, agent) {
+export async function awayDrafts(page, root, { agent }) {
   const repo = join(root, "away-drafts");
   mkdirSync(repo);
   const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
@@ -965,7 +965,6 @@ async function awayDrafts(page, root, agent) {
 }
 
 export async function feedbackList(page, root, { agent }) {
-  await awayDrafts(page, root, agent);
   const repo = join(root, "thread-test");
   const path = "backoff.js";
   const file = join(repo, path);
