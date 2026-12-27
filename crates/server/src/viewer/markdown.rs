@@ -226,13 +226,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn text_does_not_wait_for_files() {
+    async fn text_and_drafts_do_not_wait_for_files() {
         let dir = tempfile::tempdir().unwrap();
         let api = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
+        let shot = api.explore(json!({"repo":dir.path()})).await.unwrap();
         let _files = api.viewer.capacity.acquire_many(2).await.unwrap();
         let text = api.viewer_request("markdown", json!({"text":"Hi"}));
         let reply = tokio::time::timeout(Duration::from_secs(5), text).await;
         assert!(reply.expect("text waits for a file").is_ok());
+        let ask = json!({"exploration_id":shot["exploration_id"],"drafts":[]});
+        let reply = tokio::time::timeout(Duration::from_secs(5), api.place_drafts(ask)).await;
+        assert!(reply.expect("drafts wait for a file").is_ok());
     }
 
     #[test]

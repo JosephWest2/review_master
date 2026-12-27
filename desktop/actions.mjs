@@ -2292,6 +2292,24 @@ export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
     await page.locator("footer").getByText(`head line ${line} `).waitFor();
     await page.unrouteAll({ behavior: "wait" });
   }
+  // A comparison that never comes holds up the next item, but not for good.
+  await page.goto(url);
+  await page.locator(".code .row").first().waitFor();
+  await page.route("**/owner/get_review", () => {});
+  await routesApply(page);
+  const unanswered = page.waitForRequest("**/owner/get_review");
+  await press("d");
+  await unanswered;
+  const second = page.locator(".items .item.current:nth-child(2)");
+  await press("j");
+  assert.equal(await second.count(), 0);
+  await page.evaluate(() => {
+    const now = performance.now.bind(performance);
+    performance.now = () => now() + 10_000;
+  });
+  await press("j");
+  await second.waitFor();
+  await page.unrouteAll({ behavior: "ignoreErrors" });
   // A number past any file is only outside of this one.
   await press("Control+g");
   await page.getByLabel("Line number").fill("9".repeat(20));

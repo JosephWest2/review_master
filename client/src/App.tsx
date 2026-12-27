@@ -812,7 +812,7 @@ export function App() {
   // for it, and for those before it, so that quick presses end where slow ones
   // do. The toolbar shows at once what they lead to. Buttons press them too.
   interface Key {
-    kind: "layout" | "comparison" | "step";
+    kind: "layout" | "comparison" | "step" | "reload";
     run: () => void;
     look?: (now: Look) => Partial<Look>;
     // A button says which layout, and that also holds for the next comparison.
@@ -825,6 +825,7 @@ export function App() {
   let loading:
     | {
         id: number;
+        since: number;
         key?: Key;
         travels?: boolean;
         // It only looks for changes yet, and then takes over what is on screen.
@@ -850,6 +851,13 @@ export function App() {
   const ahead = createMemo(() => keys().reduce(after, lookNow()));
   const awaits = (kind: Key["kind"]) => keys().some((key) => key.kind === kind);
   function press(key: Key) {
+    // A load that gets no answer does not hold up the next step for good.
+    if (
+      loading &&
+      key.kind === "step" &&
+      performance.now() - loading.since > 10_000
+    )
+      stop();
     setKeys((keys) => [...keys, key]);
     settle();
   }
@@ -895,7 +903,9 @@ export function App() {
     if (!acting) {
       runs();
       setReloading();
-      setKeys((keys) => keys.filter((key) => key.kind !== "step"));
+      setKeys((keys) =>
+        keys.filter(({ kind }) => kind === "layout" || kind === "comparison"),
+      );
       queueMicrotask(settle);
     }
     return ++navigation;
@@ -903,6 +913,7 @@ export function App() {
   function begin() {
     const load: NonNullable<typeof loading> = {
       id: moveOn(),
+      since: performance.now(),
       key: acting?.key,
     };
     runs(load);
@@ -1571,12 +1582,13 @@ export function App() {
   const [reloading, setReloading] = createSignal<number>();
   // What was found when the button came can be old by now, or a file that was
   // only half written. Look again, which takes seconds in a large repository.
+  const reloads = () => reloading() !== undefined || awaits("reload");
   async function reload() {
-    if (reloading() !== undefined) return;
+    if (reloads() && !acting) return;
     // Back and Forward show their place first.
     if (loading && !isCurrent()) {
       const run = () => payload()?.head.live && void reload();
-      return press({ kind: "step", run });
+      return press({ kind: "reload", run });
     }
     const from = snapshot();
     const load = begin();
@@ -2920,10 +2932,10 @@ export function App() {
                     <button
                       type="button"
                       class="link"
-                      aria-disabled={reloading() !== undefined}
+                      aria-disabled={reloads()}
                       onClick={reload}
                     >
-                      {reloading() === undefined ? "Reload" : "Reloading…"}
+                      {reloads() ? "Reloading…" : "Reload"}
                     </button>
                   </div>
                 </Show>
