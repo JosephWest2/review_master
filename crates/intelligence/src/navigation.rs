@@ -5,14 +5,12 @@ mod csharp;
 mod extract;
 mod gomod;
 mod imports;
-mod includes;
 mod jvm;
 mod python;
 mod resolve;
 mod unread;
 use crate::Grammar;
 pub use gomod::GoManifest;
-pub use includes::{RustIncludes, RustModulePath};
 pub use jvm::jvm_packages;
 use serde::Serialize;
 use std::{
@@ -119,7 +117,8 @@ struct ClassBinding {
 #[derive(Clone, Copy)]
 enum RustString {
     Literal,
-    Slice { mutable: bool },
+    // By its declared type.
+    Slice,
     Owned,
 }
 
@@ -129,34 +128,6 @@ enum RustReceiver {
     Literal,
     Name { pos: u32, item: u32 },
     Chars(u32),
-}
-
-#[derive(Default)]
-struct RustMethods {
-    calls: HashMap<u32, RustReceiver>,
-    trait_imports: Vec<RustTraitImport>,
-    type_imports: Vec<(std::ops::Range<u32>, &'static str)>,
-    includes: Vec<(std::ops::Range<u32>, Box<str>)>,
-    module_paths: Vec<RustModulePath>,
-    uncertain: HashSet<Name>,
-}
-
-const RUST_LIBRARIES: [&str; 3] = ["std", "core", "alloc"];
-
-// Crate-root imports can redirect a child's unqualified use path in
-// Rust 2015. An extern alias or a Cargo library can do so in any edition.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum RustOverride {
-    Rust2015,
-    AllEditions,
-    // Only a library supplied by Cargo can also replace the implicit prelude.
-    Cargo,
-}
-
-#[derive(PartialEq)]
-struct RustTraitImport {
-    scope: std::ops::Range<u32>,
-    library_root: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -406,11 +377,9 @@ pub struct Symbols {
     // The words of each nested `use` group, which is not read, and its scope.
     rust_unread: Vec<(std::ops::Range<u32>, Box<str>)>,
     rust_module_paths: bool,
-    // An import-only file can contribute bindings to a caller, even when
-    // it has no calls or includes of its own.
-    rust_exports: RustScope,
+    // The calls that can get a reference card, by position.
+    rust_calls: HashMap<u32, RustReceiver>,
     uncertain_names: HashSet<Name>,
-    rust_methods: Option<Box<RustMethods>>,
     // Binding position and property name, independent of statement order.
     written_members: HashSet<(u32, Name)>,
     js_this: HashMap<u32, JsThis>,
@@ -489,11 +458,9 @@ impl Symbols {
             CommonJs::Forward(module) => Some(&**module),
             _ => None,
         });
-        let includes = (self.rust_methods.iter()).flat_map(|m| m.includes.iter().map(|i| &*i.1));
         (self.imports.iter().map(|i| &*i.module))
             .chain(self.js_exports.iter().filter_map(|e| e.module.as_deref()))
             .chain(forwards)
-            .chain(includes)
     }
     pub fn is_empty(&self) -> bool {
         self.names.is_empty()
@@ -575,24 +542,7 @@ impl Symbols {
                 + self.rust_attributes.capacity())
                 * 4
             + self.rust_unread.capacity() * 48
-            + self.rust_methods.as_ref().map_or(0, |m| {
-                size_of::<RustMethods>()
-                    + m.calls.capacity() * 20
-                    + m.trait_imports.capacity() * size_of::<RustTraitImport>()
-                    + m.type_imports.capacity() * size_of::<(std::ops::Range<u32>, &str)>()
-                    + m.includes.capacity() * size_of::<(std::ops::Range<u32>, Box<str>)>()
-                    + m.includes.iter().map(|(_, path)| path.len()).sum::<usize>()
-                    + m.module_paths.capacity() * size_of::<RustModulePath>()
-                    + m.module_paths
-                        .iter()
-                        .map(|path| match path {
-                            RustModulePath::Literal { path, .. }
-                            | RustModulePath::Conventional { path, .. } => path.len(),
-                            RustModulePath::Unknown | RustModulePath::Truncated => 0,
-                        })
-                        .sum::<usize>()
-                    + m.uncertain.capacity() * 32
-            })
+            + self.rust_calls.capacity() * 20
             + self.written_members.capacity() * 32
             + self.js_this.capacity() * 16
             + self.js_derived.capacity() * 8
@@ -835,33 +785,10 @@ struct File {
     path: String,
     symbols: Arc<Symbols>,
     changed: bool,
-    rust: RustScope,
-    rust_blocks: Vec<(u32, RustScope)>,
     scopes: resolve::Scopes,
     // The C and C++ files this one includes, directly or not, as far as
     // the include paths resolve in the snapshot.
     included: std::sync::OnceLock<(HashSet<usize>, bool)>,
-}
-
-// These bindings depend on the file's place in a snapshot. A literal
-// include! uses the caller's scope, even across package directories.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct RustScope {
-    modules: bool,
-    no_std: bool,
-    prelude_overridden: bool,
-    // A glob import, also of a file that includes this one.
-    glob: bool,
-    slice_shadowed: bool,
-    owned_shadowed: bool,
-    extension: bool,
-    roots: [Option<RustOverride>; RUST_LIBRARIES.len()],
-    // An included sibling can redirect a standard import.
-    imports: [bool; RUST_LIBRARIES.len()],
-}
-
-fn rust_ancestors(path: &str) -> impl Iterator<Item = &str> {
-    std::iter::once("").chain(path.match_indices('/').map(|(i, _)| &path[..i]))
 }
 
 #[derive(Default)]
@@ -917,9 +844,6 @@ pub struct Index {
     // prototype method. None stands for a computed or otherwise unknown key.
     js_instance_properties: HashSet<Option<Name>>,
     local_statistics: bool,
-    rust_library_overrides: HashMap<&'static str, HashMap<String, RustOverride>>,
-    rust_module_paths: bool,
-    rust_unseen_root: bool,
     rust_packages: HashSet<String>,
     // What Python modules bind through imports, filled in by lookups.
     python_exports: std::sync::Mutex<resolve::PythonExports>,
@@ -957,16 +881,6 @@ impl Index {
     pub fn set_go_module(&mut self, module: &str) {
         if !module.is_empty() && module.len() <= 512 {
             self.go_module = Some(module.to_owned());
-        }
-    }
-    /// A Cargo target or dependency can replace a library in the extern prelude.
-    /// Keep this evidence on one snapshot, independently of the shared blobs.
-    pub fn add_rust_dependencies(&mut self, path: &str, declares: impl Fn(&str) -> bool) {
-        for root in RUST_LIBRARIES.into_iter().filter(|root| declares(root)) {
-            self.rust_library_overrides
-                .entry(root)
-                .or_default()
-                .insert(resolve::directory(path).to_owned(), RustOverride::Cargo);
         }
     }
 
@@ -1044,100 +958,9 @@ impl Index {
         }
     }
 
-    /// An unseen crate root can redirect imports or specify no_std. It
-    /// doesn't by itself supply a replacement standard library.
-    pub fn mark_unseen_rust_root(&mut self) {
-        self.rust_unseen_root = true;
-    }
-
-    /// Apply saved edition evidence after all batches have arrived. Without
-    /// it a crate root may use 2015 paths, even in a file with no method calls.
-    pub fn finish_rust_imports(
-        &mut self,
-        linked_paths: bool,
-        modern: impl Fn(&str) -> bool,
-        mut includes: RustIncludes<'_>,
-    ) {
-        // A directory link can move a module or a crate root across package
-        // boundaries. Its saved directory no longer proves the edition or
-        // rules out an override in a different part of this snapshot.
-        self.rust_module_paths |= linked_paths;
+    /// Match the names of crates once every manifest is in.
+    pub fn finish_rust_crates(&mut self) {
         self.rust_crates = cargo::resolve(&std::mem::take(&mut self.cargo_manifests));
-        includes.share_items(self);
-        self.finish_rust_preludes();
-        if !linked_paths {
-            self.rust_library_overrides.retain(|_, dirs| {
-                dirs.retain(|dir, kind| *kind != RustOverride::Rust2015 || !modern(dir));
-                !dirs.is_empty()
-            });
-        }
-        includes.finish(self);
-    }
-
-    // Compute this once per file, after seeing both the manifests and
-    // possible crate roots. The same blob may use a different prelude
-    // at another path or on the other side of a comparison.
-    fn finish_rust_preludes(&mut self) {
-        let cargo = |root: &str| {
-            self.rust_library_overrides
-                .get(root)
-                .into_iter()
-                .flatten()
-                .filter_map(|(dir, kind)| (*kind == RustOverride::Cargo).then_some(dir.as_str()))
-                .collect::<HashSet<_>>()
-        };
-        let std = cargo("std");
-        let core = cargo("core");
-        if std.is_empty() && core.is_empty() {
-            return;
-        }
-        let mut no_std = HashSet::new();
-        if !core.is_empty() {
-            for (path, &id) in &self.paths {
-                let file = &self.files[id];
-                if file.symbols.rust_exports.no_std
-                    && (file.symbols.rust_exports.modules || file.rust.modules)
-                {
-                    no_std.insert(resolve::directory(path));
-                }
-            }
-        }
-        for file in &mut self.files {
-            if file.symbols.grammar != Grammar::Rust {
-                continue;
-            }
-            let visible = |dirs: &HashSet<&str>| {
-                !dirs.is_empty()
-                    && (self.rust_module_paths
-                        || rust_ancestors(&file.path).any(|dir| dirs.contains(dir)))
-            };
-            file.rust.prelude_overridden |= visible(&std)
-                || visible(&core)
-                    && (file.symbols.rust_exports.no_std
-                        || self.rust_unseen_root
-                        || visible(&no_std));
-        }
-    }
-
-    fn rust_library_overridden(&self, path: &str, root: &str) -> bool {
-        self.rust_unseen_root
-            || self.rust_library_overrides.get(root).is_some_and(|dirs| {
-                self.rust_module_paths || rust_ancestors(path).any(|dir| dirs.contains_key(dir))
-            })
-    }
-
-    fn rust_root(&mut self, path: &str, scope: RustScope) {
-        if scope.modules {
-            for (root, binding) in RUST_LIBRARIES.into_iter().zip(scope.roots) {
-                if let Some(binding) = binding {
-                    let entries = self.rust_library_overrides.entry(root).or_default();
-                    let entry = entries
-                        .entry(resolve::directory(path).into())
-                        .or_insert(binding);
-                    *entry = (*entry).max(binding);
-                }
-            }
-        }
     }
 
     /// The package that the Go file at `path` declares.
@@ -1180,10 +1003,6 @@ impl Index {
         if symbols.grammar == Grammar::Java {
             self.packages.extend(jvm::path(&symbols.package, false));
         }
-        self.rust_module_paths |= symbols.rust_module_paths;
-        // Only a crate with out-of-line modules can supply another file's
-        // prelude. A #[path] in any descendant can change its directory.
-        self.rust_root(&path, symbols.rust_exports);
         *self
             .cs_cache
             .get_mut()
@@ -1286,8 +1105,6 @@ impl Index {
             path,
             symbols,
             changed,
-            rust: RustScope::default(),
-            rust_blocks: Vec::new(),
             scopes,
             included: Default::default(),
         });
