@@ -60,7 +60,7 @@ queued. `builds` reports each project and `build` gives the first. A request bui
 `note` counts the projects inside those named. Each gets a build of its own if the outer index
 leaves it out. `partly_covered` in `list_indexers` names those an index answers for with fewer
 than nine in ten of their files.
-Wait with `list_indexers` or `rvw index list --wait`, optionally with a number of seconds. With `repo`, its `parser` names the projects without an index, as `not_built` if none was tried.
+Wait with `list_indexers` or `rvw index list --wait`, optionally with a number of seconds. With `repo`, its `parser` names the projects without an index, as `not_built` if none was tried. An index attached as `prebuilt` does not count there, though it can answer for their files.
 Cancelling stops the remaining work for the repository.
 
 Set `language` (`--language` on the command line) to build, attach or detach just one, and

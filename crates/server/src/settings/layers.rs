@@ -84,6 +84,15 @@ fn shown(name: &str) -> String {
         .to_string()
 }
 
+// The section of the file that holds the settings of a repository.
+fn place(scope: &str) -> String {
+    if scope.is_empty() {
+        String::new()
+    } else {
+        format!("[repo.\"{}\"] ", shown(scope))
+    }
+}
+
 // Both problems, one on each line.
 fn both(first: Result<()>, second: Result<()>) -> Result<()> {
     match (first, second) {
@@ -110,6 +119,41 @@ pub(super) fn refused(dir: &Path, error: Error) -> Error {
         dir.join(CONFIG_FILE).display(),
         lines.join("; ")
     ))
+}
+
+/// The same for the log. A credential pasted as the name of a setting, a key or
+/// a file is part of `error`, so this has only the names of declared settings.
+pub(super) fn logged(dir: &Path, error: &str, rejected: &Rejected) -> String {
+    fn quotes(reason: &str, value: &Value) -> bool {
+        match value {
+            Value::String(s) => reason.contains(s.as_str()),
+            Value::Array(a) => a.iter().any(|v| quotes(reason, v)),
+            Value::Object(o) => o.values().any(|v| quotes(reason, v)),
+            _ => false,
+        }
+    }
+    let file = format!("Cannot use {}", dir.join(CONFIG_FILE).display());
+    if !error.starts_with(&file) {
+        return error.to_owned();
+    }
+    let mut problems = vec![];
+    for (key, all) in rejected {
+        for r in all {
+            let reason = r["reason"].as_str().unwrap_or_default();
+            problems.push(if !REGISTRY.contains_key(key) {
+                "an option set".to_owned()
+            } else if quotes(reason, &r["value"]) {
+                key.clone()
+            } else if reason.starts_with(key) {
+                reason.to_owned()
+            } else {
+                format!("{key}: {reason}")
+            });
+        }
+    }
+    let colon = if problems.is_empty() { "" } else { ": " };
+    let problems = problems.join("; ");
+    format!("{file}{colon}{problems}. Settings and rvw config search say all that is wrong.")
 }
 
 // The value a file entry stands for, with its Markdown file read.
@@ -141,11 +185,7 @@ fn flatten(
     rejected: &mut Rejected,
     retired: &mut BTreeSet<String>,
 ) -> Result<()> {
-    let place = if scope.is_empty() {
-        String::new()
-    } else {
-        format!("[repo.\"{}\"] ", shown(scope))
-    };
+    let place = place(scope);
     let mut visit = |name: String, v: Value| {
         let key = if prefix.is_empty() {
             name
@@ -188,6 +228,8 @@ fn flatten(
             };
             values.insert(key, v);
         } else if v.is_object()
+            // How the parser gives a date.
+            && v.get("$__toml_private_datetime").is_none()
             && (!v.as_object().unwrap().is_empty()
                 || REGISTRY
                     .keys()
@@ -307,14 +349,29 @@ impl User {
         self.validate_noting(&mut Rejected::new())
     }
     fn validate_noting(&self, rejected: &mut Rejected) -> Result<()> {
-        let mut result = Ok(());
+        let mut problems: Vec<String> = vec![];
         for scope in self.0.keys() {
-            let view = View::new(self, scope);
-            if let Err(error) = view.options_noting(rejected) {
-                result = Err(error);
+            let mut own = Rejected::new();
+            if let Err(error) = View::new(self, scope).options_noting(&mut own) {
+                for line in error.to_string().lines() {
+                    // Every section also has the mistakes outside all of them.
+                    let here = own.values().flatten().any(|r| r["reason"] == line);
+                    let place = if here { place(scope) } else { String::new() };
+                    let problem = format!("{place}{line}");
+                    if !problems.contains(&problem) {
+                        problems.push(problem);
+                    }
+                }
+            }
+            for (key, rows) in own {
+                rejected.entry(key).or_default().extend(rows);
             }
         }
-        result
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid(problems.join("\n")))
+        }
     }
 }
 
@@ -880,8 +937,11 @@ impl<'a> View<'a> {
             }
         };
         let blocking = default("options.default.blocking");
-        let non_blocking = default("options.default.non_blocking")?;
-        let blocking = blocking?;
+        let non_blocking = default("options.default.non_blocking");
+        let (blocking, non_blocking) = match (blocking, non_blocking) {
+            (Ok(blocking), Ok(non_blocking)) => (blocking, non_blocking),
+            (a, b) => return Err(both(a.map(drop), b.map(drop)).unwrap_err()),
+        };
         let sets = own
             .into_iter()
             .chain(project)

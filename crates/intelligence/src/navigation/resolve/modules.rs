@@ -581,7 +581,7 @@ impl Index {
         // with a module `str` imported is the primitive.
         let takes = |d: &Definition| {
             let bare = n.role != Role::Macro && statement.is_none();
-            accepts_use(g, n, d.kind)
+            (accepts_use(g, n, d.kind) || go_value_as_type(g, n, d.kind))
                 && !(bare && d.kind == Kind::Macro)
                 && !(g == Grammar::Rust && n.role == Role::Type && d.kind == Kind::Module)
         };

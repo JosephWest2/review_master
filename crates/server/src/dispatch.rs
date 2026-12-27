@@ -45,7 +45,11 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
     for (name, value) in obj {
         let rule = &schema["properties"][name];
         if rule.is_null() {
-            return Err(invalid(format!("Unknown field {name:?} for {}", op.name)));
+            return Err(invalid(format!(
+                "Unknown field {} for {}",
+                core::quoted(name),
+                op.name
+            )));
         }
         let valid = if let Some(values) = rule["enum"].as_array() {
             values.contains(value)

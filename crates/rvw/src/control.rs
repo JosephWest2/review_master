@@ -45,6 +45,8 @@ fn answer(result: Result<String>) -> String {
 pub struct Build {
     version: Version,
     hash: String,
+    /// The file to start this build from.
+    pub program: Option<PathBuf>,
     pub port: std::sync::OnceLock<u16>,
     pub repair: Option<u16>,
 }
@@ -71,6 +73,7 @@ impl Build {
         Self {
             version: version.parse().unwrap(),
             hash: hash.into(),
+            program: None,
             port: 0.into(),
             repair: None,
         }
@@ -105,12 +108,27 @@ impl Build {
         Ok(*self.port.get_or_init(|| port))
     }
 
+    /// The build on disk, which a daemon would be started from.
     pub fn current() -> Result<Self> {
+        Self::of(program()?)
+    }
+
+    /// The build of this process, also after its file was replaced.
+    pub fn own() -> Result<Self> {
+        if cfg!(target_os = "linux") {
+            Self::of("/proc/self/exe".into())
+        } else {
+            Self::current()
+        }
+    }
+
+    fn of(program: PathBuf) -> Result<Self> {
         let mut hasher = blake3::Hasher::new();
-        hasher.update_reader(File::open(program()?)?)?;
+        hasher.update_reader(File::open(&program)?)?;
         Ok(Self {
             version: env!("CARGO_PKG_VERSION").parse()?,
             hash: hasher.finalize().to_string(),
+            program: Some(program),
             port: Default::default(),
             repair: None,
         })
@@ -118,6 +136,19 @@ impl Build {
 
     pub fn greeting(&self, bound_port: u16) -> String {
         format!("{}+{}.{bound_port}\n", self.version, self.hash)
+    }
+
+    /// Whether the file is a whole program. While an update copies it, it can
+    /// crash. A system that hands it to a shell can run it as an empty script.
+    async fn runs(&self) -> bool {
+        let Some(program) = &self.program else {
+            return true;
+        };
+        let mut command = tokio::process::Command::from(crate::daemon_command(program));
+        let output = command.arg("--version").kill_on_drop(true).output();
+        // As long as the start itself may take, for a system that checks it first.
+        let output = timeout(crate::daemon::START, output).await;
+        matches!(output, Ok(Ok(o)) if o.status.success() && o.stdout.starts_with(b"rvw "))
     }
 
     fn can_reuse(&self, daemon: &Version) -> bool {
@@ -148,6 +179,21 @@ fn unanswered() -> anyhow::Error {
 
 // Hold the startup lock across this exchange. None requests an explicit stop.
 pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
+    if let Some(running) = exchange(socket, desired, false).await? {
+        return Ok(running);
+    }
+    // The daemon stays until there is a program to take its place. It would not
+    // hold the connection for as long as that can take.
+    if let Some(build) = desired
+        && !build.runs().await
+    {
+        return Ok(true);
+    }
+    Ok(exchange(socket, desired, true).await?.unwrap_or(false))
+}
+
+/// None if the daemon has to be replaced and may not be yet.
+async fn exchange(socket: &Path, desired: Option<&Build>, replace: bool) -> Result<Option<bool>> {
     timeout(TIMEOUT, async {
         let mut stream = match UnixStream::connect(socket).await {
             Ok(stream) => stream,
@@ -157,7 +203,7 @@ pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
                     io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
                 ) =>
             {
-                return Ok(false);
+                return Ok(Some(false));
             }
             Err(e) => return Err(e.into()),
         };
@@ -166,7 +212,10 @@ pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
         let mark = dir.join(REPLACING);
         if let Some(build) = desired {
             if build.can_reuse(&daemon) {
-                return Ok(true);
+                return Ok(Some(true));
+            }
+            if !replace {
+                return Ok(None);
             }
             let port = build.port(dir)?;
             let bound = daemon
@@ -189,7 +238,7 @@ pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
             matches!(line(&mut stream).await?.as_str(), ".\n" | "."),
             "unexpected daemon response"
         );
-        Ok(false)
+        Ok(Some(false))
     })
     .await
     .map_err(|_| unanswered())?

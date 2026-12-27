@@ -49,7 +49,11 @@ export function Blurb(props: {
   const published = () => props.thread?.comments.some((c) => !c.draft);
   const held = () => props.hold || (!!props.thread && !published());
   const label = () => describe(props.anchor);
-  const ready = () => !props.pending && (props.push || !!body().trim());
+  const ready = () =>
+    props.active && !props.pending && (props.push || !!body().trim());
+  // Of a review that takes no more comments, a draft can still be read,
+  // copied and discarded.
+  const written = !!props.draft || props.push;
   const submit = () => {
     if (ready()) props.send(body());
   };
@@ -232,7 +236,7 @@ export function Blurb(props: {
           </>
         )}
       </Show>
-      <Show when={props.active}>
+      <Show when={props.active || written}>
         <textarea
           ref={input}
           rows={props.thread ? 2 : 4}
@@ -252,7 +256,7 @@ export function Blurb(props: {
             props.change(value);
           }}
         />
-        <Show when={props.push}>
+        <Show when={props.active && props.push}>
           <div class="listening" role="status">
             {/* Both lines keep their place, so the box fits either. */}
             <span classList={{ shown: props.heard }}>

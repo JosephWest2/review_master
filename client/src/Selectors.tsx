@@ -86,7 +86,13 @@ export function Selectors(props: {
     setTarget(el);
   }
   function hide(e: On) {
-    if (target() === e.currentTarget) setTarget();
+    if (target() !== e.currentTarget) return;
+    // The focus left. The pointer can still rest on a picker.
+    const pointed = document.querySelector<HTMLElement>(
+      "button.selector[aria-expanded]:hover",
+    );
+    if (pointed) point(pointed);
+    else setTarget();
   }
   // The picker with the keyboard focus gets its tip back from the pointer.
   function leave(e: On) {
@@ -138,18 +144,24 @@ export function Selectors(props: {
     }
   });
   const choices = createMemo<Choice[]>(() => {
-    const query = text().trim().toLowerCase();
+    const typed = text().trim();
+    const query = typed.toLowerCase();
     const active = selected();
     const compare = picker() === "compare";
-    const matches = (name: Choice) =>
-      label(name, false).toLowerCase().includes(query);
+    const matches = (name: Choice) => {
+      const full = label(name, false).toLowerCase();
+      // The start of a commit's ID names it, and no other part.
+      return objectId.test(full)
+        ? full.startsWith(query)
+        : full.includes(query);
+    };
     const options: Choice[] = [];
     if (compare && matches(null)) options.push(null);
     // Keep a matching selection visible even beyond the branch result limit.
     if (active != null && matches(active)) options.push(active);
     if (active !== "WORKTREE" && matches("WORKTREE")) options.push("WORKTREE");
     for (const name of refs()) {
-      if (options.length >= 200) break;
+      if (!query && options.length >= 200) break;
       if (name === active || (!query && name.startsWith("refs/tags/")))
         continue;
       if (matches(name)) options.push(name);
@@ -157,17 +169,32 @@ export function Selectors(props: {
     if (compare) {
       for (let n = (props.snapshot.revision ?? 0) - 1; n > 0; n--)
         if (n !== active && matches(n)) options.push(n);
-      // "Revision 1" is also a part of "Revision 10".
-      const exact = options.findIndex(
-        (n) => typeof n === "number" && label(n).toLowerCase() === query,
-      );
-      if (exact > 0) options.unshift(...options.splice(exact, 1));
     }
-    return options;
+    if (!typed) return options;
+    // Enter takes the highlighted row, so the best one comes first: the exact
+    // name, where a tag wins over a branch as in Git, and then its beginning.
+    const rank = (name: Choice) => {
+      const full = label(name, false);
+      const ref = typeof name === "string" && name !== "WORKTREE";
+      if (full === typed) return ref && name.startsWith("refs/tags/") ? 0 : 1;
+      if (full.toLowerCase() === query) return ref ? 3 : 1;
+      return full.toLowerCase().startsWith(query) ? 4 : 5;
+    };
+    const ranked = options.map((name): [number, Choice] => [rank(name), name]);
+    const list = ranked.sort(([a], [b]) => a - b).slice(0, 200);
+    // Git can know the text too, as a commit or as a ref that has not arrived.
+    // A whole ID is always the commit, whatever a ref is called.
+    const whole = objectId.test(typed);
+    if (!list.some(([n, name]) => n < 2 && (!whole || name === typed))) {
+      const first = !refs().length || /^(HEAD|[0-9a-f]{7,64})$/.test(typed);
+      list.splice(first ? 0 : list.length, 0, [0, typed]);
+    }
+    return list.map(([, name]) => name);
   });
   const index = createMemo(() => {
     // Refs can arrive between keystrokes and move earlier revisions down.
-    const current = cursor() === undefined ? selected() : cursor();
+    const start = text().trim() ? undefined : selected();
+    const current = cursor() === undefined ? start : cursor();
     return current === undefined ? 0 : Math.max(0, choices().indexOf(current));
   });
   function revealChoice() {
@@ -225,30 +252,6 @@ export function Selectors(props: {
     if (same) return props.focus();
     if (typeof name === "number") return props.revision(name);
     props.choose(side === "at" ? { at: name ?? undefined } : { compare: name });
-  }
-  function confirm() {
-    const name = choices()[index()];
-    const typed = text().trim();
-    if (typed && cursor() === undefined) {
-      // Filtering ignores case. Git can resolve two different names that way.
-      // Only the picker's own labels allow a case-insensitive confirmation.
-      if (name === undefined) return choose(typed);
-      if (typeof name === "string" && name !== "WORKTREE") {
-        if (
-          name !== selected() ||
-          label(name) !== typed ||
-          objectId.test(typed)
-        )
-          return choose(typed);
-      } else if (
-        // Without the refs, a part of its name can also be all of a branch's.
-        (typeof name !== "number" || !refs().length) &&
-        label(name).toLowerCase() !== typed.toLowerCase()
-      ) {
-        return choose(typed);
-      }
-    }
-    if (name !== undefined) choose(name);
   }
   return (
     <Show when={props.git} fallback={<span>Working tree</span>}>
@@ -323,7 +326,8 @@ export function Selectors(props: {
             onKeyDown={(e) => {
               const id = choice(e, "open", "choose_previous", "choose_next");
               if (id === "open") {
-                confirm();
+                const name = choices()[index()];
+                if (name !== undefined) choose(name);
               } else if (id) {
                 const next = index() + (id === "choose_previous" ? -1 : 1);
                 // Scrolling can hide the current row. At either end an arrow
@@ -346,16 +350,16 @@ export function Selectors(props: {
                   title={typeof name === "string" ? name : label(name)}
                   onClick={() => choose(name)}
                 >
-                  <span>{name === selected() ? "●" : "○"}</span>
-                  {label(name)}
+                  <Show
+                    when={name !== text().trim() || name === selected()}
+                    fallback={name}
+                  >
+                    <span>{name === selected() ? "●" : "○"}</span>
+                    {label(name)}
+                  </Show>
                 </button>
               )}
             </For>
-            <Show when={text().trim() && !choices().length}>
-              <button type="button" onClick={() => choose(text().trim())}>
-                {text()}
-              </button>
-            </Show>
             <Show when={error()}>
               <div class="hint">{error()}</div>
             </Show>
