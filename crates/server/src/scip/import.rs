@@ -956,7 +956,9 @@ pub(super) fn compile(
             row.get(0)
         })?;
     if let (0, Some(first)) = (occurrences, skipped.first()) {
-        anyhow::bail!("No SCIP document matches this snapshot. The first: {first}");
+        anyhow::bail!(
+            "No SCIP document matches this snapshot. The first: {first}. Paths in an index start at the directory it was made in, which has to be the repository's root."
+        );
     }
     ensure!(occurrences > 0, "No usable SCIP names in this snapshot");
     transaction.commit()?;

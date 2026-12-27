@@ -249,8 +249,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - The project supplies Cargo or Go and its modules. The Go indexer has no Intel Mac release.
   Go workspace checksum writes go to a private copy. For missing module checksums, run
   `go mod download all` in the module to populate `go.sum`, then build again.
-  Install the project's JavaScript packages or activate its Python environment for names
-  from dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the build
+  Install the project's JavaScript packages, and its Python packages in an environment that is
+  active or in a `.venv` of the project, for names from dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the build
   request say so before the build runs. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
 - If the checkout or an input differs at the end, the build discards the result, names a file

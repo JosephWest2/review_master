@@ -324,6 +324,26 @@ export class Rows {
   }
 }
 
+// Asks until the daemon answers, and tells of a failure once. Whether it did.
+export async function answered(
+  ask: () => Promise<unknown>,
+  signal: AbortSignal,
+  fail: (e: unknown) => void,
+) {
+  for (let wait = 250; !signal.aborted; wait = Math.min(2000, 2 * wait)) {
+    try {
+      await ask();
+      return !signal.aborted;
+    } catch (e) {
+      if (signal.aborted) break;
+      if (wait === 250) fail(e);
+      if (!transient(e)) break;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+  return false;
+}
+
 // Asks for the colours that come after the text, for each page as it loads.
 export function colouring(
   rows: Rows,
