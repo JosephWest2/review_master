@@ -807,6 +807,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await page.locator(".repos button", { hasText: "pears" }).click();
   await button("Explore pears").click();
   await gone(launcher);
+  await offers();
   await press("Shift+l");
   await launcher.fill("weigh");
   await press("Enter");
