@@ -18,7 +18,7 @@ use rvw_git::{Reader, Snapshot};
 use rvw_intelligence::navigation::{Answer, Badge, Index, Kind, Link, Location, Span};
 use serde_json::{Value, json};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
@@ -78,30 +78,39 @@ pub(crate) const LIMITS: [(&str, usize, usize, &str); 4] = [
     ),
 ];
 
-#[derive(Clone, Copy)]
 struct Limit {
     key: &'static str,
     value: usize,
     ceiling: usize,
+    /// The most that was counted so far.
+    reached: Cell<u64>,
 }
 
 impl Limit {
-    fn check(self, count: u64) -> Result<()> {
-        if count > self.value as u64 {
-            let Self {
-                key,
-                value,
-                ceiling,
-            } = self;
-            let advice = if count <= ceiling as u64 {
-                format!("Raise {key} up to {ceiling} or index a narrower scope.")
-            } else {
-                format!("The maximum is {ceiling}. Index a narrower scope.")
-            };
-            anyhow::bail!("SCIP reached {count}, exceeding {key}={value}. {advice}");
-        }
+    /// Beyond the setting the import goes on, to find what all of them need.
+    fn count(&self, count: u64) -> Result<()> {
+        self.reached.set(count.max(self.reached.get()));
+        let Self { key, ceiling, .. } = self;
+        ensure!(
+            count <= *ceiling as u64,
+            "SCIP reached {count}, exceeding the maximum {key}={ceiling}. Index a narrower scope."
+        );
         Ok(())
     }
+}
+
+/// Call this when everything is counted.
+fn within(limits: &[Limit; 4]) -> Result<()> {
+    let over = limits.iter().filter(|l| l.reached.get() > l.value as u64);
+    let over: Vec<_> = over
+        .map(|l| format!("{}={} (now {})", l.key, l.reached.get(), l.value))
+        .collect();
+    ensure!(
+        over.is_empty(),
+        "This index is over its limits. It needs {}. Raise the settings to at least that, or index a narrower scope.",
+        over.join(" and ")
+    );
+    Ok(())
 }
 
 // SQLite's page limit is connection-local. Keep the same connection through
@@ -165,11 +174,12 @@ pub(crate) fn change(
                 key,
                 value: settings.number(key),
                 ceiling,
+                reached: Cell::default(),
             });
             let project = inputs.map_or(".", |i| i.built.project.as_str());
             let place = (Path::new(scope), project);
             let built = inputs.is_some();
-            let stats = import::compile(input, place, built, reader, snapshot, conn, limits)?;
+            let stats = import::compile(input, place, built, reader, snapshot, conn, &limits)?;
             let language = inputs
                 .map(|i| i.built.language.as_str())
                 .or(language)

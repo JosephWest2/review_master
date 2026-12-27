@@ -270,8 +270,8 @@ fn expansions(occurrences: &[Bytes]) -> Result<HashMap<[usize; 4], Vec<String>>>
     Ok(found)
 }
 
-struct Import {
-    limit: Limit,
+struct Import<'a> {
+    limit: &'a Limit,
     macros: HashMap<String, Macro>,
     /// Review Master built the index and compares the sources itself.
     built: bool,
@@ -300,7 +300,7 @@ pub(super) fn spelling(word: &str) -> &str {
         .trim_matches('\x60')
 }
 
-impl Import {
+impl Import<'_> {
     fn intern(&mut self, key: String) -> Result<usize> {
         ensure!(!key.is_empty() && key.len() <= 8192, "Invalid SCIP symbol");
         let local = key.starts_with("local ");
@@ -313,7 +313,7 @@ impl Import {
             return Ok(id);
         }
         let id = self.symbols.len();
-        self.limit.check(id as u64 + 1)?;
+        self.limit.count(id as u64 + 1)?;
         let display = if local {
             display::Name::default()
         } else {
@@ -633,11 +633,12 @@ pub(super) struct Stats {
     pub misplaced: Vec<String>,
 }
 
-pub(super) fn read_index(file: impl Read, size: u64, limit: Limit) -> Result<Bytes> {
-    limit.check(size)?;
+pub(super) fn read_index(file: impl Read, size: u64, limit: &Limit) -> Result<Bytes> {
+    limit.count(size)?;
     let mut bytes = Vec::with_capacity(size as usize);
-    file.take(limit.value as u64 + 1).read_to_end(&mut bytes)?;
-    limit.check(bytes.len() as u64)?;
+    file.take(limit.ceiling as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    limit.count(bytes.len() as u64)?;
     Ok(bytes.into())
 }
 
@@ -670,7 +671,7 @@ pub(super) fn compile(
     reader: &Reader,
     snapshot: &Snapshot,
     conn: &mut Connection,
-    limits: [Limit; 4],
+    limits: &[Limit; 4],
 ) -> Result<Stats> {
     ensure!(
         path.is_absolute(),
@@ -683,7 +684,7 @@ pub(super) fn compile(
         .context("Cannot open the SCIP file")?;
     let metadata = file.metadata()?;
     ensure!(metadata.is_file(), "Give a regular SCIP file");
-    let bytes = read_index(file, metadata.len(), limits[0])?;
+    let bytes = read_index(file, metadata.len(), &limits[0])?;
     let index = wire::read(bytes, limits).context("Cannot read SCIP")?;
     let mut input = Documents::new();
     let mut skipped = Vec::new();
@@ -740,7 +741,7 @@ pub(super) fn compile(
             "scip-python" => 2,
             _ => 0,
         },
-        limit: limits[2],
+        limit: &limits[2],
         macros: macros(&input, reader, snapshot)?,
         built,
         misplaced: Vec::new(),
@@ -807,6 +808,7 @@ pub(super) fn compile(
             }
         }
     }
+    super::within(limits)?;
     // The places left could be the wrong ones. The parser answers for the name.
     for sym in &import.misplaced {
         transaction.execute("DELETE FROM sites WHERE sym=?", [sym])?;
