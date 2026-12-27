@@ -297,7 +297,12 @@ async function attachmentChanges(page, review, path, run) {
       await panel.waitFor({ state: "hidden" });
       await pin();
     }
-    const recall = () => page.getByRole("combobox", { name: "Earlier lists" }).selectOption("0");
+    // By its name. Lists that a change closes can come in either order.
+    const recall = async () => {
+      const lists = page.getByRole("combobox", { name: "Earlier lists" });
+      const uses = lists.locator("option").filter({ hasText: "Where used · compute" }).first();
+      await lists.selectOption(await uses.getAttribute("value"));
+    };
     if (change === "none") {
       await recall();
       await panel.getByText("69", { exact: true }).waitFor();
@@ -816,7 +821,7 @@ async function keptRows(page, { read, uses, panels, detach }) {
     while (!told)
       await page.evaluate(() => {
         window.dispatchEvent(new Event("focus"));
-        return new Promise(requestAnimationFrame);
+        return new Promise((done) => setTimeout(done, 300));
       });
     await links;
     await settled();

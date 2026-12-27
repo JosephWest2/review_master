@@ -968,8 +968,9 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     await comparison(page)
       .filter({ hasText: input.slice(0, 8) })
       .waitFor();
-    await confirmSelection(page, "Compare with", expected);
+    // Without the code there is nothing to give the focus back to.
     await source("old column").waitFor();
+    await confirmSelection(page, "Compare with", expected);
   }
   agent("withdraw", { review_id: tagged.review_id });
 

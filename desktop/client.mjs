@@ -2255,8 +2255,10 @@ Count all three.`,
   await button("Add item").click();
   await page.getByLabel("Section", { exact: true }).fill("Mine");
   await find("dialog button[type=submit]").click();
-  await find("dialog").waitFor({ state: "detached" });
   await find(".progress").filter({ hasText: "3/4" }).waitFor();
+  // The key acts on the new item once the page is there.
+  await find("dialog").waitFor({ state: "detached" });
+  await find(".item.current").waitFor();
   await press("x");
   await find(".progress").filter({ hasText: "4/4" }).waitFor();
   await savedChecks(4);
@@ -2283,6 +2285,8 @@ Count all three.`,
     0,
   );
   await button("Record response").press("Enter");
+  // The note is kept until the answer is recorded.
+  await find("dialog").waitFor({ state: "detached" });
   assert.equal(await find(".top .hold .cut").textContent(), "Request changes · Revision 1");
   await code.focus();
   await press("r");
