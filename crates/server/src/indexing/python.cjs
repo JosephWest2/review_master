@@ -1,8 +1,8 @@
-// Two faults of scip-python. One failed check inside Pyright ends the whole
-// index. Leave out the file it happened in, as Pyright's own checker does, and go
-// on with the next. And all names from one "import *" get the symbol of the first
-// of them, so go on to what each one is.
+// One failed check inside Pyright ends the whole index. Leave out the file it
+// happened in, as Pyright's own checker does, and go on with the next.
 const { Module } = require("node:module");
+// scip-python gives all names from one "import *" the symbol of the first of
+// them. Go on to what each one is.
 function named(visitor, declaration) {
   const { node } = declaration;
   if (!node?.isWildcardImport) return declaration;
@@ -18,13 +18,12 @@ function named(visitor, declaration) {
 const compile = Module.prototype._compile;
 Module.prototype._compile = function (code, file, ...rest) {
   if (file.endsWith("scip-python.js"))
-    code = code
-      .replace(
-        /throw\{currentFilepath:(\w+)\.getFilePath\(\),error:(\w+)\}/,
-        "{console.log(`Left out ${$1.getFilePath()}: ${$2}`);return}",
-      )
-      .replace(/emitDeclaration\((\w+),(\w+)\)\{/, "$&$2=named(this,$2);")
-      .concat(`\n${named}`);
+    code = `${code.replace(/emitDeclaration\((\w+),(\w+)\)\{/, "$&$2=named(this,$2);")}\n${named}`;
+  if (file.endsWith("scip-python.js"))
+    code = code.replace(
+      /throw\{currentFilepath:(\w+)\.getFilePath\(\),error:(\w+)\}/,
+      "{console.log(`Left out ${$1.getFilePath()}: ${$2}`);return}",
+    );
   return compile.call(this, code, file, ...rest);
 };
 

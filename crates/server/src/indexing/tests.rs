@@ -2849,7 +2849,28 @@ fn reading_a_project_has_limits_and_takes_no_text_from_elsewhere() -> anyhow::Re
 }
 
 #[test]
-fn the_hook_mends_the_python_indexer_and_answers_for_python() -> anyhow::Result<()> {
+fn the_hook_gives_each_name_of_a_star_import_its_own_symbol() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let script = dir.path().join("scip-python.js");
+    // As in scip-python 0.6.8, which keeps a symbol for each place in the source.
+    std::fs::write(
+        &script,
+        r#"class V{constructor(){this.globalSymbols=new Map([[7,"First"]]);this.documentSymbols=new Map;this.evaluator={resolveAliasDeclaration:d=>d.to}}
+getPackageInfo(n){return n.own}
+emitDeclaration(e,t){return this.globalSymbols.get(t.node.id)??t.node.id}}
+const star=(own)=>({node:{id:7,isWildcardImport:true},to:{node:{id:"Late",own}}});
+console.log(new V().emitDeclaration(0,star(true)),new V().emitDeclaration(0,star(false)),new V().emitDeclaration(0,{node:{id:7}}))"#,
+    )?;
+    let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/indexing/python.cjs");
+    let mut node = std::process::Command::new("node");
+    node.arg("--require").arg(&hook).arg(&script);
+    // One of the project, one of a library, and another declaration.
+    assert_eq!(String::from_utf8(node.output()?.stdout)?, "Late 7 First\n");
+    Ok(())
+}
+
+#[test]
+fn the_hook_leaves_out_a_file_that_stops_pyright_and_answers_for_python() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let script = dir.path().join("scip-python.js");
     // As in scip-python 0.6.8.
@@ -2860,12 +2881,7 @@ const programs=require("child_process");
 const tried=(f)=>{try{return String(f()).trim()}catch(e){return e.message}};
 console.log(programs.execFileSync("sh",["-c","echo ran"],{encoding:"utf8"}).trim());
 for(const f of [()=>programs.spawnSync("sh",["-c","echo ran"]).stdout,()=>programs.execSync("echo ran"),()=>programs.execFileSync("echo",["ran"])])console.log(tried(f));
-console.log(tried(()=>programs.execSync("git rev-parse HEAD",{stdio:"pipe"})).startsWith("Review"));
-class V{constructor(){this.globalSymbols=new Map([[7,"First"]]);this.documentSymbols=new Map;this.evaluator={resolveAliasDeclaration:d=>d.to}}
-getPackageInfo(n){return n.own}
-emitDeclaration(e,t){return this.globalSymbols.get(t.node.id)??t.node.id}}
-const star=(own)=>({node:{id:7,isWildcardImport:true},to:{node:{id:own?"Late":"library",own}}});
-console.log(new V().emitDeclaration(0,star(true)),new V().emitDeclaration(0,star(false)),new V().emitDeclaration(0,{node:{id:7}}))"#,
+console.log(tried(()=>programs.execSync("git rev-parse HEAD",{stdio:"pipe"})).startsWith("Review"))"#,
     )?;
     let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/indexing/python.cjs");
     for (answer, said) in [
@@ -2879,9 +2895,8 @@ console.log(new V().emitDeclaration(0,star(true)),new V().emitDeclaration(0,star
         node.arg("--require").arg(&hook).arg(&script);
         node.env_remove("RVW_PYTHON");
         node.envs(answer.map(|a| ("RVW_PYTHON", a)));
-        let expected = format!(
-            "Left out a.py: Error: Debug Failure\nindexed b.py\n{said}\nfalse\nLate 7 First\n"
-        );
+        let expected =
+            format!("Left out a.py: Error: Debug Failure\nindexed b.py\n{said}\nfalse\n");
         assert_eq!(String::from_utf8(node.output()?.stdout)?, expected);
     }
     Ok(())
