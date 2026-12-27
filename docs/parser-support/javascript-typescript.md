@@ -123,7 +123,6 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 
 | Comment | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
-| Licence banners | `/*! Lib v2.5.1, (c) 2026 X, MIT */` | Not shown. Banners without a year, `(c)` or licence name are shown as text. | To be removed | `js.doc.notice-preserved-banner` [#341](https://github.com/JosephWest2/review_master/issues/341) |
 | Lint and type-check comments | `// eslint-disable-next-line`, `// @ts-ignore`, `// prettier-ignore` | Skipped, so the doc above shows. `// biome-ignore` and `/* global */` are shown as text. | Limit | `js.doc.lint-directives` |
 | File pragmas | `/** @jsxImportSource preact */`, `@flow` | Skipped. | To be removed | `js.doc.file-pragmas` [#340](https://github.com/JosephWest2/review_master/issues/340) |
 | TypeScript triple-slash directives | `/// <reference types="node" />` | Skipped in `.ts` and `.tsx`, shown as text in `.js`. | Works | `ts.doc.triple-slash-directives` |
