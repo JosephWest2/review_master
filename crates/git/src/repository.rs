@@ -124,7 +124,8 @@ impl Operation<'_> {
         }
         let short = reference
             .strip_prefix("refs/heads/")
-            .or_else(|| reference.strip_prefix("refs/tags/"))?;
+            .or_else(|| reference.strip_prefix("refs/tags/"))
+            .or_else(|| reference.strip_prefix("refs/remotes/"))?;
         (short == name || reference.strip_prefix("refs/") == Some(name))
             .then(|| reference.to_owned())
     }

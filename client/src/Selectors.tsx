@@ -20,7 +20,7 @@ function label(name?: Choice, shorten = true) {
   if (!name) return "None";
   return shorten && objectId.test(name)
     ? name.slice(0, 8)
-    : name.replace(/^refs\/(heads|tags)\//, "");
+    : name.replace(/^refs\/(heads|remotes|tags)\//, "");
 }
 
 export function Selectors(props: {
@@ -143,53 +143,59 @@ export function Selectors(props: {
       if (requested !== "WORKTREE" || live) return requested_ref ?? requested;
     }
   });
+  // Prepared once, because a repository can have tens of thousands.
+  const named = createMemo(() =>
+    refs().map((ref) => ({ ref, name: label(ref, false).toLowerCase() })),
+  );
   const choices = createMemo<Choice[]>(() => {
     const typed = text().trim();
     const query = typed.toLowerCase();
     const active = selected();
-    const compare = picker() === "compare";
-    const matches = (name: Choice) => {
-      const full = label(name, false).toLowerCase();
-      // The start of a commit's ID names it, and no other part.
-      return objectId.test(full)
-        ? full.startsWith(query)
-        : full.includes(query);
-    };
-    const options: Choice[] = [];
-    if (compare && matches(null)) options.push(null);
-    // Keep a matching selection visible even beyond the branch result limit.
-    if (active != null && matches(active)) options.push(active);
-    if (active !== "WORKTREE" && matches("WORKTREE")) options.push("WORKTREE");
-    for (const name of refs()) {
-      if (!query && options.length >= 200) break;
-      if (name === active || (!query && name.startsWith("refs/tags/")))
-        continue;
-      if (matches(name)) options.push(name);
-    }
-    if (compare) {
-      for (let n = (props.snapshot.revision ?? 0) - 1; n > 0; n--)
-        if (n !== active && matches(n)) options.push(n);
-    }
-    if (!typed) return options;
     // Enter takes the highlighted row, so the best one comes first: the exact
     // name, where a tag wins over a branch as in Git, and then its beginning.
-    const rank = (name: Choice) => {
-      const full = label(name, false);
+    const ranked: Choice[][] = [[], [], [], [], []];
+    const most = 200;
+    let room = most;
+    function add(name: Choice, full = label(name, false).toLowerCase()) {
+      const at = full.indexOf(query);
+      if (at < 0) return;
       const ref = typeof name === "string" && name !== "WORKTREE";
-      if (full === typed) return ref && name.startsWith("refs/tags/") ? 0 : 1;
-      if (full.toLowerCase() === query) return ref ? 3 : 1;
-      return full.toLowerCase().startsWith(query) ? 4 : 5;
-    };
-    const ranked = options.map((name): [number, Choice] => [rank(name), name]);
-    const list = ranked.sort(([a], [b]) => a - b).slice(0, 200);
+      if (full !== query) {
+        const rows = ranked[at ? 4 : 3];
+        if (ref && rows.length >= most) return;
+        // The start of a commit's ID names it, and no other part.
+        if (!at || !objectId.test(full)) rows.push(name);
+      } else if (ref && label(name, false) !== typed) ranked[2].push(name);
+      else ranked[ref && name.startsWith("refs/tags/") ? 0 : 1].push(name);
+    }
+    if (picker() === "compare") add(null);
+    // Keep a matching selection visible even beyond the branch result limit.
+    if (active != null) add(active);
+    if (active !== "WORKTREE") add("WORKTREE");
+    for (const { ref, name } of named())
+      if (ref !== active && (query || ref.startsWith("refs/heads/")))
+        add(ref, name);
+    if (picker() === "compare")
+      for (let n = (props.snapshot.revision ?? 0) - 1; n > 0; n--)
+        if (n !== active) add(n);
+    // Only the refs can be too many to list.
+    const shown = ranked.map((names) =>
+      names.filter(
+        (name) =>
+          typeof name !== "string" || !name.startsWith("refs/") || room-- > 0,
+      ),
+    );
+    if (!typed) return shown.flat();
     // Git can know the text too, as a commit or as a ref that has not arrived.
     // A whole ID is always the commit, whatever a ref is called.
-    const whole = objectId.test(typed);
-    if (!list.some(([n, name]) => n < 2 && (!whole || name === typed))) {
-      const first = !refs().length || /^(HEAD|[0-9a-f]{7,64})$/.test(typed);
-      list.splice(first ? 0 : list.length, 0, [0, typed]);
+    const exact = [...shown[0], ...shown[1]];
+    if (objectId.test(typed) ? !exact.includes(typed) : !exact.length) {
+      const first = !refs().length || /^(@|HEAD|[0-9a-f]{7,64})$/.test(typed);
+      // "origin/main" is not meant to find "merge-origin/main".
+      const place = first ? 0 : typed.includes("/") ? 4 : 5;
+      shown.splice(place, 0, [typed]);
     }
-    return list.map(([, name]) => name);
+    return shown.flat();
   });
   const index = createMemo(() => {
     // Refs can arrive between keystrokes and move earlier revisions down.

@@ -5484,13 +5484,17 @@ async function peekLists(page, review) {
   assert.equal(await panels.count(), 3);
 
   // Over a list, w shows the uses of its name, also when the reader has another
-  // file or comparison open.
+  // file or comparison open. The same commit can be another exploration the next
+  // time: "main" is sent as typed until the branches have arrived.
   const definitions = async () => {
     await open("main.ts");
+    const explored = page.waitForResponse("**/owner/explore");
     await read("main");
+    const { exploration_id } = await (await explored).json();
     await point(page, "obj.find", "find");
     await press("g");
     await ready();
+    return ["main.ts", 6, exploration_id];
   };
   const usesOfList = async () => {
     await panels.last().locator(".candidateHeading").hover();
@@ -5505,19 +5509,18 @@ async function peekLists(page, review) {
       .waitFor();
     return [path, line, exploration_id];
   };
-  await definitions();
+  let from = await definitions();
   await row.click();
   await page.locator('.code[aria-label="extra.ts"] .source').first().waitFor();
   await frames(page);
-  const asked = await usesOfList();
-  assert.deepEqual(asked.slice(0, 2), ["main.ts", 6]);
-  await definitions();
+  assert.deepEqual(await usesOfList(), from);
+  from = await definitions();
   await away();
   await press("Escape");
   await read("earlier");
   await uses("math.compute", "compute");
   await recall("Definitions · find");
-  assert.deepEqual(await usesOfList(), asked);
+  assert.deepEqual(await usesOfList(), from);
 
   // A sideways swipe over the results leaves the code where it is.
   await open("receipt.ts");
