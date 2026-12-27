@@ -3793,12 +3793,15 @@ fn only_qualified_symbols_share_exact_uses_between_indexes() -> Result<()> {
 #[test]
 fn uses_are_joined_when_only_the_commit_in_a_symbol_differs() -> Result<()> {
     let (one, two) = ("1".repeat(40), "2".repeat(40));
-    for (tool, own, used, other, joined) in [
+    let (none, work) = (Some(["", ""]), Some(["/r/go.work", "/r/go.work"]));
+    // The go.work of each. The second is attached by hand where there is none.
+    for (tool, own, used, other, work, joined) in [
         (
             "go",
             "ex.com/a 111111111111",
             "ex.com/a 222222222222",
             "ex.com/b 222222222222",
+            none,
             true,
         ),
         (
@@ -3806,6 +3809,7 @@ fn uses_are_joined_when_only_the_commit_in_a_symbol_differs() -> Result<()> {
             "ex.com/a v1.0.0",
             "ex.com/a 222222222222",
             "ex.com/b 222222222222",
+            none,
             true,
         ),
         // go.work, and a release of the module instead of the code here.
@@ -3814,13 +3818,33 @@ fn uses_are_joined_when_only_the_commit_in_a_symbol_differs() -> Result<()> {
             "ex.com/a 111111111111",
             "ex.com/a .",
             "ex.com/b 222222222222",
+            work,
             true,
+        ),
+        // Another workspace has another module of that path.
+        (
+            "go",
+            "ex.com/a 111111111111",
+            "ex.com/a .",
+            "ex.com/b 222222222222",
+            Some(["", "/r/b/go.work"]),
+            false,
+        ),
+        // It defines a copy of a release.
+        (
+            "go",
+            "ex.com/a 111111111111",
+            "ex.com/a v1.2.3",
+            "ex.com/a v1.2.3",
+            None,
+            false,
         ),
         (
             "go",
             "ex.com/a 111111111111",
             "ex.com/a v1.0.0",
             "ex.com/b 222222222222",
+            none,
             false,
         ),
         (
@@ -3828,10 +3852,11 @@ fn uses_are_joined_when_only_the_commit_in_a_symbol_differs() -> Result<()> {
             &format!("a {one}"),
             &format!("a {two}"),
             &format!("a {two}"),
+            none,
             true,
         ),
         // These versions are in pyproject.toml, so they are two packages.
-        ("python", "a 1.0", "a 2.0", "a 2.0", false),
+        ("python", "a 1.0", "a 2.0", "a 2.0", none, false),
     ] {
         let f = Fixture::new(&[("a/a", "add\n"), ("b/b", "add\nown\n")]);
         let symbol = |package: &str, name: &str| format!("scip-{tool} manager {package} {name}().");
@@ -3845,18 +3870,21 @@ fn uses_are_joined_when_only_the_commit_in_a_symbol_differs() -> Result<()> {
             record(&r#use, false, &[0, 0, 3]),
             record(&own, true, &[1, 0, 3]),
         ];
-        for (project, doc) in [("a", a), ("b", doc("b", records))] {
+        let b = doc(if work.is_some() { "b" } else { "b/b" }, records);
+        for (i, (project, doc)) in [("a", a), ("b", b)].into_iter().enumerate() {
             let root = f.dir.path().join("source");
             let mut inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), tool)?;
             inputs.built.project = project.into();
-            let file = f.write_index(&[doc], None, &[])?;
+            inputs.built.resolution.settings = json!({"GOWORK":work.unwrap_or_default()[i]});
+            let built = work.is_some() || project == "a";
+            let file = f.write_index(&[doc], Some(&format!("scip-{tool}")), &[])?;
             change(
                 f.dir.path(),
                 root.to_str().unwrap(),
                 &f.reader,
                 &f.snapshot,
                 Some(&file),
-                Some(&inputs),
+                built.then_some(&inputs),
                 (None, None),
                 &Default::default(),
             )?;

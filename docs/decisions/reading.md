@@ -220,9 +220,9 @@ A prebuilt or older attachment without this evidence can still be read, but a bu
 builds afresh.
 
 An index answers for each snapshot with the tree it was built for, whatever the commit, because
-names depend on the code and not on its history. Uses in several projects are joined without regard
-to the commit that scip-go and scip-python write into a symbol. Its file name still holds the commit
-it was built on, for the clean-up.
+names depend on the code and not on its history. Uses in several projects built here are joined
+without regard to the commit that scip-go and scip-python write into a symbol. Its file name still
+holds the commit it was built on, for the clean-up.
 
 An agent that edits and builds would leave one index for each state of the working tree, so a build
 [removes those nobody can expect](../using.md#pointing-and-navigating). A file goes only on proof

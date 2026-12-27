@@ -440,6 +440,12 @@ impl Database {
             .unwrap_or(".")
     }
 
+    /// The go.work it was built with.
+    fn workspace(&self) -> Option<&str> {
+        let file = self.built.as_ref()?.resolution.settings["GOWORK"].as_str()?;
+        (!matches!(file, "" | "off")).then_some(file)
+    }
+
     /// How many files at or below this directory it answers for.
     pub(crate) fn holds(&self, directory: &str) -> usize {
         let paths = self.paths.iter();
@@ -759,21 +765,18 @@ const SAME_NAME_AT: &str = "SELECT 1 FROM sites
     WHERE file=?1 AND line=CAST(?2 AS INTEGER) AND col=?3 AND last=?4 AND sym=?5";
 
 impl ReaderState {
-    /// The versions that this index gave to code of the repository, where they
-    /// say when it was built and not what the code is. scip-go takes the commit
-    /// or a tag, and "." for another module of a go.work. scip-python takes the
-    /// commit if pyproject.toml has no version.
-    fn versions(&self, language: &str) -> Vec<String> {
-        // What an index defines is always code of its own project.
+    /// The version that this index gave to code of its project, where it says
+    /// when that was built and not what the code is. scip-go takes the commit or
+    /// a tag, scip-python the commit if pyproject.toml has no version.
+    fn version(&self, db: &Database) -> Option<String> {
+        // What a build here defines is always code of its own project. One
+        // attached by hand can define code of others.
+        db.built.as_ref()?;
         let sql = "SELECT symbol FROM globals JOIN sites ON sym=id WHERE def=1 LIMIT 1";
-        let symbol: Option<String> = self.conn.query_row(sql, [], |r| r.get(0)).ok();
-        let own = symbol.and_then(|s| Some(display::identity(&s)?.1.to_owned()));
-        let commit = |v: &String| v.len() >= 40 && v.bytes().all(|b| b.is_ascii_hexdigit());
-        match language {
-            "go" => own.into_iter().chain([".".into()]).collect(),
-            "python" => own.filter(commit).into_iter().collect(),
-            _ => vec![],
-        }
+        let symbol: String = self.conn.query_row(sql, [], |r| r.get(0)).ok()?;
+        let version = display::identity(&symbol)?.1;
+        let commit = version.len() >= 40 && version.bytes().all(|b| b.is_ascii_hexdigit());
+        (db.language == "go" || db.language == "python" && commit).then(|| version.to_owned())
     }
 }
 
@@ -930,9 +933,7 @@ impl<'db> File<'db> {
             })
             .ok()
             .filter(|key: &String| display::name(key).is_some_and(|n| n.qualified));
-        let versions = self.db.reader.lock().ok()?.versions(&self.db.language);
-        let here = key.as_ref().and_then(|key| display::identity(key));
-        let here = here.is_some_and(|(_, v)| versions.iter().any(|known| known == v));
+        let version = self.db.reader.lock().ok()?.version(self.db);
         let mut targets = vec![];
         let mut count = 0;
         let mut incomplete = false;
@@ -954,9 +955,15 @@ impl<'db> File<'db> {
                 };
                 let Some(id) = key.as_ref().and_then(|key| {
                     find(key).or_else(|| {
-                        let versions = here.then(|| reader.versions(&db.language))?;
-                        let mut keys = versions.iter().map(|v| display::with_version(key, v));
-                        keys.find_map(|key| find(&key?))
+                        // scip-go gives "." to the other modules of a go.work.
+                        // Another workspace can have another module of that path.
+                        let work = db.workspace().filter(|w| self.db.workspace() == Some(w));
+                        let known =
+                            |own: Option<String>| own.into_iter().chain(work.map(|_| ".".into()));
+                        let (_, asked) = display::identity(key)?;
+                        known(version.clone()).find(|v| v == asked)?;
+                        known(reader.version(db))
+                            .find_map(|v| find(&display::with_version(key, &v)?))
                     })
                 }) else {
                     continue;
