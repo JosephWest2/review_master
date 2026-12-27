@@ -58,21 +58,24 @@ function append(root: Branch, file: File) {
   }
   parent.file = file;
 }
-// Puts a file where the daemon would list it, unless the tree has it already.
+// Adds a file, unless the tree has it already. Gives the folder to sort then.
 function insert(root: Branch, file: File) {
   let parent = root;
   const keys = file.path.split(/(?<=\/)/);
   for (const key of keys) {
     const next = parent.children.get(key);
-    if (next?.file) return false;
+    if (next?.file) return;
     if (!next) break;
     parent = next;
   }
   append(root, file);
-  const order = ([a]: [string, Branch], [b]: [string, Branch]) =>
-    a < b ? -1 : 1;
-  parent.children = new Map([...parent.children].sort(order));
-  return true;
+  return parent;
+}
+// The order in which the daemon lists the files.
+function sort(folder: Branch) {
+  folder.children = new Map(
+    [...folder.children].sort(([a], [b]) => (a < b ? -1 : 1)),
+  );
 }
 
 // Keep the mappings next to the bundled Symbols subset. Try exact filenames
@@ -405,12 +408,15 @@ export function Explorer(props: {
         started = false,
         shown = 0;
       let added = 0;
+      const touched = new Set<Branch>();
       const publish = () => {
         const partial = scanning || paging;
         if (!started || signal.aborted) return;
         if (again && partial) {
           // New files come at once. What changed or went follows with the rest.
           if (added) {
+            touched.forEach(sort);
+            touched.clear();
             setLoaded(loaded() + added);
             replace(root());
           }
@@ -426,7 +432,10 @@ export function Explorer(props: {
       function add(file: File) {
         append(rootNode, file);
         shown++;
-        if (again && insert(root(), file)) added++;
+        const folder = again && insert(root(), file);
+        if (!folder) return;
+        touched.add(folder);
+        added++;
       }
       const scan =
         contentFilters &&
