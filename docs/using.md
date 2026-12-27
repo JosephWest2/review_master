@@ -38,8 +38,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   launcher to clear the count. New revisions of existing reviews don’t add to it.
   The count starts at zero the first time this window reads the launcher list from a store.
 - `Shift+l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
-  search or filter by repository and mode (*Blocking* or *Non-blocking*). Each entry shows who
-  asked and from which session.
+  search or filter by mode (*Blocking* or *Non-blocking*). Each entry shows who asked and from
+  which session.
+- Click a repository to explore it. The filter button beside it shows only its reviews. `Enter` in
+  the search opens the first match, a review before a repository.
 - Pending reviews are the queue; answered, closed and withdrawn ones fold under **Resolved**.
   Expand *Message* to read the note sent with an answer without reopening the review.
   You can also reopen a review or close one yourself.
@@ -217,9 +219,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   selected. With no visible clicked name, `f` finds the list’s name and `w` shows its uses.
 - Offline cards cover Python built-ins, Go predeclared identifiers, Rust primitives and JavaScript
   standard globals. For some Python functions the definition opens bundled source, read-only.
-- Click **Parser** or **SCIP** on the status line or press `Shift-i` for *Repository indexes*.
-  The panel opens on the side you were reading. Choose *head* or *base* to see that snapshot's
-  indexes and skipped files. Tab to an action. Keep reading with the panel open, or press
+- Click **Indexes** on the status line, which also says what answers for the file (*Parser* or
+  *SCIP*), or press `Shift-i` for *Repository indexes*. The panel opens on the side you were
+  reading. Choose *head* or *base* to see that snapshot's indexes and skipped files. Tab to an action. Keep reading with the panel open, or press
   `Esc` to close it. It refreshes on focus and follows running builds, whoever starts them.
 - *Install* gets an indexer for all repositories. *Remove indexer* leaves its indexes in place.
   Each language lists its projects by directory. *Detach* removes one project's index from the
