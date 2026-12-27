@@ -381,11 +381,15 @@ export function rowsInView(
   );
   // Other rows came or went. The chosen one has another number, but nobody chose
   // it again, so it may be as far out of view as it was.
-  function renumbered(change: () => void, row: number) {
+  // `now` gives the new number of the row at the top, which a hidden list has too.
+  function renumbered(change: () => void, now: (row: number) => number) {
+    scroll();
     const before = keep;
+    const row = Math.floor(at);
+    const part = at - row;
     change();
     keep = before;
-    place(row);
+    place(now(row) + part);
   }
   return { scroll, place, placed, settle, renumbered };
 }

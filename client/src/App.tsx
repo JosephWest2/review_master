@@ -3063,16 +3063,17 @@ export function App() {
                 </Show>
                 <session.Banner />
                 <search.Bar />
-                <Show when={newer()?.stays && !pending()}>
-                  <div class="otherFiles">
+                {/* It is there before its text, so that a reader is told of that. */}
+                <div class="otherFiles" role="status" aria-atomic="false">
+                  <Show when={newer()?.stays && !pending()}>
                     <div class="banner">
                       <span class="wide">
                         Other files changed on disk. This is the version before.
                       </span>
                       <span class="narrow">Older version</span> <ReloadButton />
                     </div>
-                  </div>
-                </Show>
+                  </Show>
+                </div>
                 <Code
                   place={openedAt() as Place}
                   badge={[

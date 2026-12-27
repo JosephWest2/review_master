@@ -527,6 +527,13 @@ export function searchTools(
   };
   addEventListener("pointermove", track, { passive: true });
   onCleanup(() => removeEventListener("pointermove", track));
+  // A triple click marks a whole line, and so can a drag.
+  let presses = 0;
+  const count = (e: MouseEvent) => {
+    presses = e.detail;
+  };
+  addEventListener("mousedown", count);
+  onCleanup(() => removeEventListener("mousedown", count));
   // Peek is not a viewer. Read the name under the pointer there, and
   // its place when Peek shows the open file.
   function peekWord(target = viewer()?.commandTarget()) {
@@ -536,7 +543,9 @@ export function searchTools(
     );
     // A triple click marks a whole line. The name under the pointer counts.
     const whole =
-      from?.matches(":hover") && `${target?.peek}` === from.textContent;
+      presses > 2 &&
+      from?.matches(":hover") &&
+      `${target?.peek}` === from.textContent;
     const picked = from && !whole && target?.peek;
     const caret = picked
       ? { offsetNode: picked.startContainer, offset: picked.startOffset }

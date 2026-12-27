@@ -1,4 +1,5 @@
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -8,7 +9,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { basename, type Comparison, request } from "./api";
+import { basename, type Comparison, inOrder, request } from "./api";
 import { behaviour, starting } from "./behaviour";
 import { Count } from "./Count";
 import { closes, control } from "./commands";
@@ -71,13 +72,6 @@ function insert(root: Branch, file: File) {
   append(root, file);
   return parent;
 }
-// The order in which the daemon lists the files.
-function sort(folder: Branch) {
-  folder.children = new Map(
-    [...folder.children].sort(([a], [b]) => (a < b ? -1 : 1)),
-  );
-}
-
 // Keep the mappings next to the bundled Symbols subset. Try exact filenames
 // before extensions so Cargo.lock and package-lock.json can share a glyph.
 const icons = new Map<string, string>();
@@ -271,16 +265,18 @@ export function Explorer(props: {
   // stay, or the nearest ones that are left.
   function replace(next: Branch) {
     const old = flat();
-    const top = tree.clientHeight ? tree.scrollTop / size() : start();
     const chosen = cursor();
-    setRoot(next);
-    const rows = new Map(flat().map((node, i) => [node.path, i]));
-    const now = (i: number) => {
+    let rows = new Map<string, number>();
+    const now = (row: number) => {
+      let i = Math.min(row, old.length - 1);
       while (i > 0 && !rows.has(old[i].path)) i--;
       return rows.get(old[i]?.path) ?? 0;
     };
-    const first = Math.min(Math.floor(top), old.length - 1);
-    renumbered(() => setCursor(now(chosen)), now(first) + top - first);
+    renumbered(() => {
+      setRoot(next);
+      rows = new Map(flat().map((node, i) => [node.path, i]));
+      setCursor(now(chosen));
+    }, now);
   }
   function reveal(path?: string) {
     if (!path) return;
@@ -363,7 +359,7 @@ export function Explorer(props: {
   }
   // The read under way, and the one after it.
   let reading:
-    | { of: string; stop: AbortController; next?: () => void }
+    | { of: string; stop: AbortController; next?: () => void; heard: number }
     | undefined;
   onCleanup(() => {
     caughtUp();
@@ -410,12 +406,14 @@ export function Explorer(props: {
       let added = 0;
       const touched = new Set<Branch>();
       const publish = () => {
+        if (reading) reading.heard = Date.now();
         const partial = scanning || paging;
         if (!started || signal.aborted) return;
         if (again && partial) {
           // New files come at once. What changed or went follows with the rest.
           if (added) {
-            touched.forEach(sort);
+            for (const folder of touched)
+              folder.children = inOrder(folder.children);
             touched.clear();
             setLoaded(loaded() + added);
             replace(root());
@@ -536,7 +534,7 @@ export function Explorer(props: {
       await scan;
     }
     const run = async () => {
-      reading = { of, stop };
+      reading = { of, stop, heard: Date.now() };
       try {
         await read();
       } catch (e) {
@@ -550,9 +548,11 @@ export function Explorer(props: {
       else if (!props.defer) caughtUp();
     };
     // Versions can come faster than a large tree is read. The read under way ends
-    // first, and the newest one follows.
+    // first, and the newest one follows. One that has heard nothing for a minute
+    // is given up.
     const of = JSON.stringify([question, untrack(() => props.chosen)]);
-    if (reading?.of === of) reading.next = run;
+    if (reading?.of === of && Date.now() - reading.heard < 60_000)
+      reading.next = run;
     else {
       reading?.stop.abort();
       run();
@@ -676,13 +676,15 @@ export function Explorer(props: {
           <button
             type="button"
             class="btn"
-            onClick={() => {
-              setContains("");
-              setLacks("");
-              setInclude("");
-              setExclude("");
-              setChanged(false);
-            }}
+            onClick={() =>
+              batch(() => {
+                setContains("");
+                setLacks("");
+                setInclude("");
+                setExclude("");
+                setChanged(false);
+              })
+            }
           >
             Clear
           </button>
@@ -726,6 +728,8 @@ export function Explorer(props: {
                 node.file &&
                 (node.path === props.path || node.file.previous === props.path);
               const status = node.file?.status;
+              // More pages can add to the same folder.
+              const changes = () => root() && node.count;
               const unfolded =
                 unfolding !== undefined && node.path.startsWith(unfolding);
               return (
@@ -778,8 +782,8 @@ export function Explorer(props: {
                       {status?.[0]}
                     </b>
                   </Show>
-                  <Show when={!node.file && root() && node.count}>
-                    <span class="count">{root() && node.count}</span>
+                  <Show when={!node.file && changes()}>
+                    <span class="count">{changes()}</span>
                   </Show>
                 </button>
               );

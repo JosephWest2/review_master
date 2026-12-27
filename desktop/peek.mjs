@@ -261,6 +261,34 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   await field.waitFor();
   assert.equal(await field.inputValue(), `add${parts - 2}`);
   await press("Escape");
+  // A drag over all of a line is a text to find, also when its end is under the
+  // notice from above, as it is in a small window.
+  const last = excerpt.locator(`[data-line="${4 * parts - 2}"] > code`);
+  const { x, y, width, height } = await last.evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return range.getBoundingClientRect().toJSON();
+  });
+  const notice = page.locator(".messages > div").filter({ hasText: "To find what is marked" });
+  await notice.evaluate(
+    (el, [left, top]) => {
+      Object.assign(el.style, { position: "fixed", left: `${left}px`, top: `${top}px` });
+    },
+    [x + width - 20, y - 10],
+  );
+  await page.mouse.move(x + 1, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + width - 1, y + height / 2, { steps: 4 });
+  const dragged = await last.textContent();
+  assert.equal(await page.evaluate(() => String(getSelection())), dragged);
+  await page.mouse.up();
+  await press("f");
+  await field.waitFor();
+  assert.equal(await field.inputValue(), dragged);
+  await press("Escape");
+  // It can still be pressed.
+  await notice.getByRole("button").click();
+  await notice.waitFor({ state: "detached" });
   // Select all takes the page, and stays when a key comes.
   await page.evaluate(() => document.execCommand("selectAll"));
   await page.locator(".peek .locationHeader").click({ button: "right" });
