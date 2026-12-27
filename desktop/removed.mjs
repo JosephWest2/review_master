@@ -26,12 +26,7 @@ async function keepsReading(page, change) {
     look();
   });
   const { x, y, height } = await row.boundingBox();
-  for (const [key, open] of [
-    ["", ".signature"],
-    ["w", ".usagePanel"],
-    ["v", ".peek"],
-    ["drag"],
-  ]) {
+  for (const [key, open] of [["", ".signature"], ["w", ".usagePanel"], ["v", ".peek"], ["drag"]]) {
     if (key === "drag") {
       await page.mouse.move(x + 100, y + height / 2);
       await page.mouse.down();
@@ -74,8 +69,7 @@ async function keepsReading(page, change) {
   // The new version is on screen once it asks for its links.
   const shown = page.waitForRequest(
     (r) =>
-      r.url().endsWith("/owner/navigation") &&
-      !before.includes(r.postDataJSON().exploration_id),
+      r.url().endsWith("/owner/navigation") && !before.includes(r.postDataJSON().exploration_id),
     { timeout: 12000 },
   );
   change(++n);
@@ -83,14 +77,14 @@ async function keepsReading(page, change) {
   await moveToName(page, "pick(18)", "pick", "head");
   await page.keyboard.press("g");
   const version = page.url();
-  const place = await page.locator("footer").innerText();
+  const place = await page.locator("footer").textContent();
   await found();
   await found();
   await page.waitForTimeout(100);
   assert.equal(page.url(), version, "jump");
   ready.resolve();
   await page.waitForFunction(
-    (place) => document.querySelector("footer").innerText !== place,
+    (place) => document.querySelector("footer").textContent !== place,
     place,
   );
   await page.unroute("**/owner/navigation");
