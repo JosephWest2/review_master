@@ -1800,7 +1800,7 @@ async function installed(t, phase) {
   await feedbackList(page, root, submission);
   await checkWindow();
   phase("installed diagrams");
-  await diagrams(page, root, submission);
+  await diagrams(page, root, submission, window);
   phase("desktop stylesheet");
   await ownStylesheet(page, join(root, "restyled"), env, rvw, (...review) =>
     cli("open", "--without-stylesheet", ...review),
@@ -2108,7 +2108,7 @@ async function installed(t, phase) {
   await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);
   phase("browser diagrams");
   // The desktop window has shown that a return keeps the place.
-  await diagrams(tab, root, submission, false);
+  await diagrams(tab, root, submission);
   phase("browser behaviour settings");
   await behaviourSettings(tab, root, env, rvw);
   phase("browser stylesheet");

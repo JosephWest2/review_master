@@ -223,7 +223,12 @@ export function Code(props: {
     }
     const article = doc.querySelector("article");
     if (article) visit(article);
-    const target = first ?? clipped;
+    // A diagram that fills most of the pane is what the reader is at, and not
+    // the text that starts below it.
+    const diagram =
+      firstTop > (top + bottom) / 2 &&
+      clipped?.closest<HTMLElement>(".md-diagram");
+    const target = diagram || (first ?? clipped);
     if (target) return Number(target.dataset.lines?.split("-")[0]);
   }
   const [message, setMessage] = createSignal("");
