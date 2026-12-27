@@ -22,7 +22,11 @@ function source(name) {
 
 function fixture(root, env, rvw) {
   const repo = join(root, "peek");
-  const options = { cwd: repo, env: { ...env, RVW_SESSION: "peek" }, encoding: "utf8" };
+  const options = {
+    cwd: repo,
+    env: { ...env, RVW_SESSION: "peek" },
+    encoding: "utf8",
+  };
   const git = (...args) => execFileSync("git", args, options);
   // The desktop and the browser each read a review of their own.
   if (!existsSync(repo)) {
@@ -125,7 +129,10 @@ export async function wholeFileInPeek(page, root, env, rvw) {
     // nothing more.
     await show(1e9, 4 * parts);
     const asked = [];
-    const note = (request) => asked.push(request.url());
+    // The stream of events begins again by itself.
+    const note = (request) => {
+      if (!request.url().endsWith("/owner/events")) asked.push(request.url());
+    };
     let name;
     for (const n of [1, 2]) {
       name = await box(4 * (parts - n) + 3, `add${parts - n - 1}`);
@@ -235,21 +242,17 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   await press("c");
   await title.getByText(`counts.ts · head lines ${began}–${ended}`).waitFor();
   await press("Escape");
-  // A triple click marks a line with its number, which is not copied. `f` takes
+  // Two or three clicks mark a brace, or its line, without the number. `f` takes
   // the name under the pointer.
-  const mark = async (n, name) => {
+  const mark = async (n, name, clickCount) => {
     await show(1e9, 4 * parts);
-    const { x, y } = await box(n, name);
-    await page.mouse.click(x, y, { clickCount: 3 });
+    const { left, y } = await box(n, name);
+    await page.mouse.click(left + 2, y, { clickCount });
+    return page.evaluate(() => String(getSelection()));
   };
-  await mark(4 * parts, "}");
-  await page.evaluate(() => {
-    window.copied = undefined;
-  });
-  await press("ControlOrMeta+c");
-  await page.waitForFunction(() => window.copied);
-  assert.equal(await page.evaluate(() => window.copied), "}");
-  await mark(4 * parts - 1, `add${parts - 2}`);
+  assert.equal(await mark(4 * parts, "}", 2), "}");
+  assert.equal(await mark(4 * parts, "}", 3), "}");
+  await mark(4 * parts - 1, `add${parts - 2}`, 3);
   await press("f");
   const field = page.getByLabel("Search in the file", { exact: true });
   await field.waitFor();
@@ -275,7 +278,8 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   assert.ok(shown.y + shown.height <= whole.y, JSON.stringify({ shown, whole }));
   await press("Escape");
 
-  // Rows that failed to load come once the daemon answers, with one message.
+  // Rows that failed to load come once the daemon answers. Until then there is one
+  // message. One that says more than to wait stays, and the next scroll asks again.
   await page.reload();
   await page.locator('.code[aria-label="use.ts"] .source').first().waitFor();
   await point(page, "add200(1)", "add200");
@@ -283,18 +287,35 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   await excerpt.locator(".definition").waitFor();
   const rows = "**/owner/file_rows";
   let failed = 0;
-  await page.route(rows, (route) => {
+  const fails = (status) => (route) => {
     failed++;
-    return route.fulfill({ status: 503, body: "{}" });
-  });
+    return route.fulfill({ status: status(), body: "{}" });
+  };
+  await page.route(
+    rows,
+    fails(() => 503),
+  );
   await routesApply(page);
   await excerpt.evaluate((el) => el.scrollTo(0, 0));
-  const message = page.locator(".messages").getByText("Cannot complete file_rows (503)");
-  await message.waitFor();
-  while (failed < 2) await frames(page);
-  assert.equal(await message.count(), 1);
+  const message = (status) =>
+    page.locator(".messages").getByText(`Cannot complete file_rows (${status})`);
+  await message(503).waitFor();
+  while (failed < 3) await frames(page);
+  assert.equal(await message(503).count(), 1);
   await page.unroute(rows);
   await excerpt.locator('[data-line="1"]').waitFor();
+  await message(503).waitFor({ state: "detached" });
+  failed = 0;
+  await page.route(
+    rows,
+    fails(() => (failed === 1 ? 503 : 409)),
+  );
+  await routesApply(page);
+  await excerpt.evaluate((el) => el.scrollTo(0, 1e9));
+  await message(409).waitFor();
+  await page.unroute(rows);
+  await excerpt.evaluate((el) => el.scrollBy(0, -20));
+  await excerpt.locator(`[data-line="${4 * parts - 2}"]`).waitFor();
   await press("Escape");
   agent("withdraw", { review_id: review.review_id });
 }

@@ -310,6 +310,10 @@
 .excerptLines > .definition {
   background: var(--highlight);
 }
+/* A number is no text, so a double click on a brace beside it does not mark it. */
+.excerptLines > [data-line] > span::before {
+  content: attr(data-number);
+}
 /* Long lines move under their numbers. */
 .excerptLines > [data-line] > span {
   position: sticky;

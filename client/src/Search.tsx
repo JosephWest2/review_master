@@ -529,10 +529,12 @@ export function searchTools(
   // its place when Peek shows the open file.
   function peekWord(target = viewer()?.commandTarget()) {
     if (target?.row || target?.selection?.clicked) return;
+    const from = target?.peek?.startContainer.parentElement?.closest(
+      ".peek .excerpt [data-line] > code",
+    );
+    // A triple click marks a whole line. The name under the pointer counts.
     const picked =
-      target?.peek?.startContainer.parentElement?.closest(
-        ".peek .excerpt [data-line] > code",
-      ) && target.peek;
+      from && `${target?.peek}` !== from.textContent && target?.peek;
     const caret = picked
       ? { offsetNode: picked.startContainer, offset: picked.startOffset }
       : pointer &&
@@ -671,7 +673,6 @@ export function searchTools(
     const marked = aim?.peek?.startContainer.parentElement;
     if (marked?.closest(".peek [data-line]") && !aim?.clicked)
       if (!peeked?.selected && !(peeked && wholeLine(aim?.peek)))
-        // A triple click marks a whole line. The name under the pointer counts.
         return fail(
           "To find what is marked, mark a name or text of one line that starts with one.",
         );
