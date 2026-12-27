@@ -250,12 +250,12 @@ impl Cache {
         let file = with_view(reader, revision, |view| {
             let path = view.canonical(path);
             let (before, after) = view.entries(path);
-            if (before.is_none() && after.is_none())
-                || before.into_iter().chain(after).any(|e| e.mode == 0o120000)
-            {
-                return Err(invalid(
-                    "Choose a file in this snapshot, not a symbolic link",
-                ));
+            let mut entries = before.into_iter().chain(after).peekable();
+            if entries.peek().is_none() {
+                return Err(invalid("This file is not in this version"));
+            }
+            if entries.any(|e| e.mode == 0o120000) {
+                return Err(invalid("Choose a file, not a symbolic link"));
             }
             let change = view.changed_paths().and_then(|c| c.get(path));
             let previous = change.and_then(|c| c.previous.clone());
