@@ -1223,7 +1223,7 @@ export async function indexAfterCommit(page, root, env, rvw, pair) {
   commit();
   writeFileSync(join(repo, "a.ts"), "two();\n");
   writeFileSync(join(repo, "a.scip"), exampleIndex("a.ts"));
-  execFileSync(rvw, ["index", "attach", "a.scip"], { cwd: repo, env });
+  execFileSync(rvw, ["index", "attach", "WORKTREE", "a.scip"], { cwd: repo, env });
   execFileSync(rvw, ["a.ts"], { cwd: repo, env });
   await pair();
   const footer = page.locator("footer");
