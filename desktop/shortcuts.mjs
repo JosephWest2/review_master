@@ -47,6 +47,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
         mode: "non_blocking",
         items: paths.map((path, i) => ({
           path,
+          // Its command is only there with a note.
+          note: path.endsWith(".md") ? "Count again." : undefined,
           lines: i
             ? undefined
             : [
