@@ -2414,7 +2414,7 @@ fn python_says_what_the_projects_files_say_about_its_packages() -> anyhow::Resul
     let build = "[build-system]\nrequires = []\n";
     let me = "[project]\nname = \"Me\"\ndependencies = [\"me[all]\", \"attrs\"]\n";
     let groups = "[dependency-groups]\ndev = []\n\"a`b\" = []\ntests = []\n";
-    let groups = &[me, groups].concat();
+    let groups = &[me, groups, &"n".repeat(40), " = []\n"].concat();
     let many: String = (0..5000).map(|i| format!("g{i} = []\n")).collect();
     let many = &[me, "[dependency-groups]\n", &many].concat();
     let own = "into its own .venv, which counts once no other environment is active, then build the index.";
@@ -2426,6 +2426,15 @@ fn python_says_what_the_projects_files_say_about_its_packages() -> anyhow::Resul
         (
             vec![("pyproject.toml", me), ("../uv.lock", "")],
             "The project has a uv.lock further up. Install its packages with uv",
+        ),
+        // That lock file is of another project.
+        (
+            vec![
+                ("requirements.txt", ""),
+                ("../uv.lock", ""),
+                ("../pyproject.toml", me),
+            ],
+            "The project has requirements.txt. Install its packages",
         ),
         (
             vec![("poetry.lock", "")],
@@ -2488,7 +2497,8 @@ fn python_says_what_the_projects_files_say_about_its_packages() -> anyhow::Resul
     );
     // Another one that is active is what the build uses.
     let other = root.join("other");
-    std::fs::rename(&own, &other)?;
+    std::fs::create_dir_all(other.join("lib/python3.13/site-packages"))?;
+    std::fs::write(other.join("pyvenv.cfg"), "")?;
     let said = languages::lacking(
         &mut Reads::default(),
         "python",
@@ -2498,7 +2508,6 @@ fn python_says_what_the_projects_files_say_about_its_packages() -> anyhow::Resul
     );
     let place = "into the active environment if that is meant for this project, or else into its own .venv,";
     assert!(said.unwrap().contains(place));
-    std::fs::rename(&other, &own)?;
     std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"Me\"\n")?;
     let lines = "attrs==1 # why; not\nsix\t# why\nurl @ https://x.y/z\nme[all]\n-r other.txt\n--no-index\nhttps://x.y/z\ngit+https://x.y/z\ndist/a.whl\nb-1-py3-none-any.whl\n\n";
     std::fs::write(root.join("requirements.txt"), lines)?;
