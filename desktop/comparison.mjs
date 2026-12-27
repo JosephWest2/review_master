@@ -92,6 +92,9 @@ export async function reviewComparison(page, repo, agent, path) {
   const refs = [
     "refs/remotes/origin/main",
     "refs/heads/merge-origin/main",
+    "refs/remotes/origin/ABC-1",
+    "refs/remotes/origin/HEAD",
+    "refs/tags/release/0",
     ...Array.from({ length: 230 }, (_, i) => `refs/heads/release/${i}`),
   ];
   const update = (command, end) =>
@@ -106,6 +109,9 @@ export async function reviewComparison(page, repo, agent, path) {
   for (const [text, first] of [
     ["gin/main", "gin/main"],
     ["origin/main", refs[0]],
+    // To Git a remote alone is its main branch.
+    ["origin", "refs/remotes/origin/HEAD"],
+    ["head", "HEAD"],
   ]) {
     await field.fill(text);
     assert.equal(await selected.getAttribute("title"), first);
@@ -115,6 +121,10 @@ export async function reviewComparison(page, repo, agent, path) {
   const rows = page.locator(".picker .choices button");
   assert.equal(await rows.filter({ hasText: "release/" }).count(), 200);
   await rows.filter({ hasText: "Revision 2" }).waitFor();
+  // Two of one name say which they are.
+  await field.fill("release/0");
+  await rows.filter({ hasText: /tags\/release\/0$/ }).waitFor();
+  await rows.filter({ hasText: /heads\/release\/0$/ }).waitFor();
   await field.fill("origin/main");
   await page.keyboard.press("Enter");
   await button("Compare with").getByText("origin/main", { exact: true }).waitFor();
