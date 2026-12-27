@@ -954,9 +954,15 @@ export async function awayDrafts(page, root, { agent }) {
   both.push(await opens("c", "row5 ="));
   await press("Escape");
   assert.deepEqual(both.toSorted(), ["From the first\nin two lines", "From the second"]);
-  // In a withdrawn review a draft can be read and discarded, and not posted.
+  // In a withdrawn review a draft can be read and discarded, and not posted. One
+  // that is being written stays in its box.
+  await opens("c", "row12 =");
+  await page.keyboard.type("Half");
   agent("withdraw", { review_id });
   await page.locator(".top .response").filter({ hasText: "withdrawn" }).waitFor();
+  await page.keyboard.type(" and the rest");
+  assert.equal(await field.inputValue(), "Half and the rest");
+  await press("Escape");
   await page.locator(".code .marker.draft").first().click();
   assert.match(await field.inputValue(), /^From the /);
   assert.ok(await page.locator(".blurbActions .primary").isDisabled());

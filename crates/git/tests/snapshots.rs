@@ -540,6 +540,14 @@ fn snapshots_remember_the_ref_git_resolved_at_capture() {
         "refs/tags/shared"
     );
 
+    let remote = "refs/remotes/origin/main";
+    r.git(&["update-ref", remote, &before]);
+    assert_eq!(
+        r.reader.capture("origin/main").unwrap()["requested_ref"],
+        remote
+    );
+    assert!(r.reader.refs().unwrap().iter().any(|name| name == remote));
+
     r.git(&["tag", &after, &before]);
     for name in ["HEAD", &after, "main^0"] {
         let side = r.reader.capture(name).unwrap();
