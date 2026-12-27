@@ -34,7 +34,10 @@ export function Palette(props: {
           }
         }}
       />
-      <For each={matches()}>
+      <For
+        each={matches()}
+        fallback={<p role="status">No matching commands</p>}
+      >
         {(c) => (
           <button type="button" class="option" onClick={() => run(c)}>
             {nameOf(c)}

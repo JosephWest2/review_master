@@ -9,6 +9,7 @@ import {
   untrack,
 } from "solid-js";
 import { request, type Side } from "./api";
+import type { Command } from "./commands";
 import { Divider, splitWidth } from "./Divider";
 import { drawings, reserve } from "./drawings";
 import { Markdown, type MarkdownEvent } from "./Markdown";
@@ -109,6 +110,8 @@ export interface Display {
     line: () => number | undefined;
     // Where the reader scrolled to.
     scrolled: () => Place["scrolled"];
+    focus: () => void;
+    commands: () => Command[];
     rows: Rows;
   };
 }
@@ -123,6 +126,10 @@ export function Code(props: {
   offline: boolean;
   // How to go on from a file that cannot be read.
   onward: () => string;
+  // The name that a file which is not in this version has now, and how to open it.
+  renamed: (
+    path: string,
+  ) => Promise<{ path: string; open: () => void } | undefined>;
   wrap: boolean;
   rendered?: boolean;
   viewer: (viewer?: Viewer) => void;
@@ -179,6 +186,39 @@ export function Code(props: {
     draw("previousElementSibling");
     draw("nextElementSibling");
     doc.scrollTop += into - (topOf(doc) - topOf(block));
+  }
+  const documentPane = () => surface.querySelector<HTMLElement>(".document");
+  const focusDocument = () => documentPane()?.focus({ preventScroll: true });
+  // The keys that scroll the code scroll a document too, wherever the focus is.
+  function documentCommands(): Command[] {
+    const by = (id: Command["id"], pages: number, pixels = 0) => ({
+      id,
+      run() {
+        const doc = documentPane();
+        if (doc) doc.scrollTop += pages * doc.clientHeight + pixels;
+      },
+    });
+    return [
+      by("move_up", 0, -40),
+      by("move_down", 0, 40),
+      by("page_up", -0.9),
+      by("page_down", 0.9),
+      by("first_line", 0, -1e9),
+      {
+        id: "last_line",
+        run() {
+          const doc = documentPane();
+          const last = doc?.querySelector("article")?.lastElementChild;
+          const line = Number(
+            (last as HTMLElement)?.dataset.lines?.split("-")[0],
+          );
+          if (!doc || !line) return;
+          // Its blocks are drawn first, or the end would move away.
+          openDocument({ line, into: 0 });
+          doc.scrollTop = 1e9;
+        },
+      },
+    ];
   }
   function documentScrolled() {
     const doc = surface.querySelector(".document");
@@ -237,6 +277,8 @@ export function Code(props: {
   const [doc, setDoc] = createSignal<MarkdownEvent[]>();
   const [visible, setVisible] = createSignal(false);
   const [allRemoved, setAllRemoved] = createSignal(0);
+  const [newName, setNewName] =
+    createSignal<Awaited<ReturnType<typeof props.renamed>>>();
   const fileKey = createMemo(() =>
     JSON.stringify({ ...props.input, lines: undefined, base_lines: undefined }),
   );
@@ -264,6 +306,7 @@ export function Code(props: {
     });
     setDoc(undefined);
     setAllRemoved(0);
+    setNewName();
     setVisible(false);
     setNotices("");
     props.report("");
@@ -349,6 +392,8 @@ export function Code(props: {
               first,
               line: documentLine,
               scrolled: documentScrolled,
+              focus: focusDocument,
+              commands: documentCommands,
               rows: file,
             }
           : undefined,
@@ -366,6 +411,7 @@ export function Code(props: {
           const line = place.position?.line ?? first;
           const at = place.scrolled ?? (line ? { line, into: 0 } : undefined);
           if (at) openDocument(at);
+          if (props.takeFocus()) focusDocument();
           setMessage("");
           props.report("Markdown");
           props.ready();
@@ -561,6 +607,11 @@ export function Code(props: {
         if (!abort.signal.aborted) {
           setMessage(String(error) + props.onward());
           props.ready();
+          if (error.message === "This file is not in this version")
+            props.renamed(input.path).then(
+              (found) => !abort.signal.aborted && setNewName(found),
+              () => {},
+            );
         }
       })
       .finally(() => {
@@ -609,6 +660,17 @@ export function Code(props: {
         <Show when={message()}>
           <div class="empty" role="status">
             {message()}
+            <Show when={newName()}>
+              {(found) => (
+                <button
+                  type="button"
+                  class="btn removedAll"
+                  onClick={found().open}
+                >
+                  Open {found().path}
+                </button>
+              )}
+            </Show>
             <Show when={allRemoved()}>
               <button
                 type="button"

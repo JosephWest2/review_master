@@ -22,13 +22,19 @@ export function Overlay(props: {
   area?: string;
 }) {
   let dialog!: HTMLDialogElement;
-  // The browser turns Escape into a cancel event for the dialog on top, after a
-  // search field had the chance to clear itself. `keepOpen` stops it when the
-  // key does not close. Any other key has to be handled here, also when
-  // focus fell to the page because a control in the dialog went away.
+  // The browser turns Escape into a cancel event for the dialog on top. Only a
+  // search field would clear itself first, and closes the dialog here instead.
+  // `keepOpen` stops the event when the key does not close. Any other key has to
+  // be handled here, also when focus fell to the page because a control in the
+  // dialog went away.
   function key(e: KeyboardEvent) {
     keepOpen(e);
-    if (e.defaultPrevented || e.key === "Escape" || !closes(e)) return;
+    const search =
+      e.target instanceof HTMLInputElement &&
+      e.target.type === "search" &&
+      dialog.contains(e.target);
+    if (e.defaultPrevented || !closes(e) || (e.key === "Escape" && !search))
+      return;
     e.preventDefault();
     props.close();
   }

@@ -109,7 +109,13 @@ import { Palette } from "./Palette";
 import { AddItem, Note, Reading } from "./Reading";
 import { records } from "./viewer/links";
 import { howMany } from "./viewer/markers";
-import { type Opened, type Page, query, type Rows } from "./viewer/rows";
+import {
+  type FileInfo,
+  type Opened,
+  type Page,
+  query,
+  type Rows,
+} from "./viewer/rows";
 import {
   fullPath,
   peekLine,
@@ -863,6 +869,8 @@ export function App() {
     if (changes !== undefined) setChanges(changes);
     if (baseVisit !== undefined) setBaseVisit(baseVisit);
   }
+  // The rendered document takes the keys that the code takes.
+  const reader = () => viewer() ?? display()?.document;
   // These act on what is on screen. One that comes while something loads waits
   // for it, and for those before it, so that quick presses end where slow ones
   // do. The toolbar shows at once what they lead to. Buttons press them too.
@@ -1116,6 +1124,24 @@ export function App() {
     dismissSidebar();
     open(next);
   }
+  // The name that a file of the last commit has in the working tree. A
+  // comparison opens it under that name by itself.
+  async function newName(old: string) {
+    const here = place();
+    if (!here || compared() || !git() || !payload()?.head.live) return;
+    const { exploration_id } = await capture({
+      from: snapshot(),
+      compare: "HEAD",
+    });
+    const { files } = await request<{ files: FileInfo[] }>("file_tree", {
+      exploration_id,
+      include: `^${old.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}$`,
+    });
+    const file = files.find((f) => f.previous === old);
+    if (!file) return;
+    const { path } = file;
+    return { path, open: () => move({ ...here, target: { path } }) };
+  }
   // Without a value, these turn it on or off.
   function showSplit(on?: boolean) {
     setLayout(on !== undefined, (now) => ({
@@ -1135,7 +1161,7 @@ export function App() {
   function preserve(
     action: () => void,
     focused = document.activeElement?.classList.contains("code") ?? false,
-    position?: Position,
+    at?: Pick<Place, "position" | "scrolled">,
   ) {
     const here = place();
     if (!here) return;
@@ -1143,8 +1169,7 @@ export function App() {
       const kept = readerRange();
       const was = showing();
       action();
-      const next = { ...state(here), kept };
-      if (position) next.position = position;
+      const next = { ...state(here), kept, ...at };
       update(next);
       if (showing() === was) return;
       focusNext = focused;
@@ -1184,7 +1209,8 @@ export function App() {
       const position = await place?.(next);
       if (!current()) return;
       // Another layout can have replaced the code the place was taken from.
-      if (input() === from) preserve(() => setOpen(open), true, position);
+      if (input() === from)
+        preserve(() => setOpen(open), true, position && { position });
       else preserve(() => setOpen(open));
     } catch (e) {
       if (current()) fail(e);
@@ -1735,6 +1761,8 @@ export function App() {
       if (reloading() === mine) setReloading();
     }
   }
+  // Whether the button for it is on screen.
+  const offersReload = () => !!pending() || !!newer()?.stays;
   const ReloadButton = () => (
     <button
       type="button"
@@ -1829,6 +1857,7 @@ export function App() {
     locations,
     originFor,
     visit,
+    (side) => payload()?.[side]?.omitted ?? [],
     fail,
   );
   createEffect(
@@ -1851,15 +1880,30 @@ export function App() {
     () => {
       const doc = display()?.document;
       const at = doc?.scrolled();
+      const file = path();
+      const before = { rendered: rendered(), changes: changes() };
+      const position: Position | undefined = doc &&
+        at && { side: doc.side, line: at.line, offset: 0, passive: true };
       preserve(
         () => {
           if (doc || !display()) setRendered(false);
           setChanges(false);
         },
         false,
-        doc &&
-          at && { side: doc.side, line: at.line, offset: 0, passive: true },
+        position && { position },
       );
+      if (!doc) return;
+      return () => {
+        if (path() !== file || rendered() !== false) return;
+        preserve(
+          () => {
+            setRendered(before.rendered);
+            setChanges(before.changes);
+          },
+          true,
+          { scrolled: at },
+        );
+      };
     },
     fail,
   );
@@ -2266,7 +2310,7 @@ export function App() {
       ...session.commands(),
       ...search.commands(),
       { id: "find_file", run: () => modal("finder") },
-      ...(viewer()?.commands() ?? []),
+      ...(reader()?.commands() ?? []),
       {
         id: "copy_reference",
         enabled: !!viewer() || documentMode(),
@@ -2342,6 +2386,11 @@ export function App() {
         run: openEditor,
         enabled: !editorReason(),
       },
+      {
+        id: "reload",
+        run: () => void reload(),
+        enabled: offersReload(),
+      },
       { id: "reveal_file", run: () => reveal() },
       { id: "filter_files", run: () => reveal(true) },
       {
@@ -2406,7 +2455,7 @@ export function App() {
         run: () => modal("line"),
         enabled: !!viewer(),
       },
-      { id: "focus_code", run: () => viewer()?.focus() },
+      { id: "focus_code", run: () => reader()?.focus() },
       { id: "back", run: () => travel("back") },
       { id: "forward", run: () => travel("forward") },
       { id: "commands", run: () => modal("commands") },
@@ -3100,6 +3149,7 @@ export function App() {
                   oldComments={oldComments()}
                   input={input()}
                   offline={!!offline()}
+                  renamed={newName}
                   onward={() =>
                     (locations.list()?.locations.length ?? 0) > 1
                       ? tip(

@@ -196,7 +196,13 @@ function NavigationPanel(
             <code class="cut" title={l.list()?.title}>
               {l.list()?.definition}
             </code>
-            <span class="provenance">
+            <span
+              class="provenance"
+              title={
+                l.list()?.badge &&
+                "Only the name leads here. The code it is from can be missing, such as a submodule that is not checked out."
+              }
+            >
               {choicesTitle(
                 l.list()?.badge ? "Possible" : "Multiple",
                 l.list()?.locations.length ?? 0,
@@ -458,7 +464,8 @@ export function searchTools(
   newOnly: () => boolean,
   locations: Lists,
   { anchor }: Pick<ReturnType<typeof followCode>, "anchor">,
-  source: () => void,
+  // Shows the source, and returns the way back if it was a rendered document.
+  source: () => (() => void) | undefined,
   fail: (e: unknown) => void,
 ) {
   const [mode, setMode] = createSignal<Mode>();
@@ -661,7 +668,9 @@ export function searchTools(
     if (before) before[option] = on;
     set(on);
   }
+  let rendered: ReturnType<typeof source>;
   function stop() {
+    rendered = undefined;
     batch(() => {
       setMode();
       restore();
@@ -776,7 +785,7 @@ export function searchTools(
     ),
   );
   function start(next: Mode) {
-    if (next === "file") source();
+    if (next === "file") rendered = source() ?? rendered;
     else if (results && !sameSnapshot(results.snapshot, newest()))
       setRefresh((n) => n + 1);
     setMode(next);
@@ -786,8 +795,11 @@ export function searchTools(
     });
   }
   function close() {
+    // Without a jump, the reader is still where the document was.
+    const back = match() ? undefined : rendered;
     stop();
     viewer()?.focus();
+    back?.();
   }
   function dismissPin(pin: Locations) {
     locations.close(pin);
