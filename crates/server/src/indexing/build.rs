@@ -818,10 +818,26 @@ impl Builds {
             "python" => {
                 // Asking pip fails where there is none, as in an environment
                 // that uv made, or answers for another one on the path.
-                let packages = match super::python_environment(environment) {
-                    Some(dir) => super::python::packages(&root.join(dir))
-                        .map(|found| found.into_values().collect()),
-                    None => Some(vec![]),
+                let dir = super::python_environment(environment).map(|dir| root.join(dir));
+                let found = dir.as_deref().and_then(super::python::packages);
+                let read_only = environment
+                    .iter()
+                    .any(|(k, _)| k == super::python::READ_ONLY);
+                if read_only {
+                    let answer = dir.as_deref().and_then(super::python::answer);
+                    command.env(
+                        super::python::READ_ONLY,
+                        answer.unwrap_or_default().to_string(),
+                    );
+                    if !found.as_ref().is_some_and(|(_, all)| *all) {
+                        warnings.push("The .venv of the project uses packages of its interpreter or zipped ones, which only its own Python can list. Names from those may be missing. Activate it and build the index again.".into());
+                    }
+                }
+                let packages = match found {
+                    Some((found, all)) if all || read_only => Some(found.into_values().collect()),
+                    // Only pip knows them.
+                    _ if dir.is_some() && !read_only => None,
+                    _ => Some(vec![]),
                 };
                 if let Some(packages) = packages {
                     command

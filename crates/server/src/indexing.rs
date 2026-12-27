@@ -887,7 +887,7 @@ impl crate::Api {
             b.project.clone_from(&p.directory);
             let root = Path::new(scope).join(&p.directory);
             let given = &request.environment;
-            let env = python::activated(p.recipe, given, &root, Path::new(scope), &snapshot);
+            let env = python::chosen(p.recipe, given, &root, Path::new(scope));
             b.warnings
                 .extend(lacking(b.language, &root, Path::new(scope), &env));
             b.warnings.extend(lacking_inside(scope, p, &within));

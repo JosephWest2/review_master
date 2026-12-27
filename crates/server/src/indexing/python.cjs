@@ -10,3 +10,9 @@ Module.prototype._compile = function (code, file, ...rest) {
     );
   return compile.call(this, code, file, ...rest);
 };
+
+// Pyright starts Python only to ask where its packages are and its version.
+// For an environment that nobody made active, this is the answer to both, and
+// nothing that may have come with the repository runs.
+const answer = process.env.RVW_PYTHON;
+if (answer) require("node:child_process").execFileSync = () => answer;
