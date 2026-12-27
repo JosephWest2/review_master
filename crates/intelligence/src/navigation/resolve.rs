@@ -1816,13 +1816,15 @@ impl Index {
                         // An assignment can declare a Python type alias. Resolving
                         // its import must keep uses in annotations. A TypeScript
                         // enum member is both a value and a type.
-                        !matches!(
-                            (family(f.symbols.grammar), site.role, kind),
+                        let g = f.symbols.grammar;
+                        let accepted = matches!(
+                            (family(g), site.role, kind),
                             (Grammar::Python, Role::Type, Kind::Variable)
                                 | (Grammar::Typescript, Role::Type, Kind::Constant)
-                        ) && !accepts_use(f.symbols.grammar, site, kind)
-                            && !(go_value_as_type(f.symbols.grammar, site, kind)
-                                && self.jumps_to(f, site, target.as_ref()))
+                        ) || accepts_use(g, site, kind)
+                            || go_value_as_type(g, site, kind)
+                                && self.jumps_to(f, site, target.as_ref());
+                        !accepted
                     })
                 {
                     continue;
