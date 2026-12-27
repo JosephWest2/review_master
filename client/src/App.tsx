@@ -312,6 +312,28 @@ export function App() {
     {},
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
+  // A version that was found while this one stays on screen. Another snapshot on
+  // screen ends it.
+  const [found, setFound] = createSignal<{
+    from: Comparison;
+    exploration_id?: string;
+    since: number;
+    stays: boolean;
+  }>();
+  const newer = () => {
+    const next = found();
+    return next?.from === snapshot() ? next : undefined;
+  };
+  // Who looks for a file or a text finds what is there now.
+  const newest = createMemo<Comparison>(
+    () => {
+      const next = newer();
+      const exploration_id = next?.exploration_id;
+      return next ? { ...snapshot(), exploration_id } : snapshot();
+    },
+    {},
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
   // Only reload the tree when its query or the list's file membership
   // changes. In particular a check, title edit or note leaves it intact.
   const scope = createMemo(() => review()?.scope ?? shot()?.repo ?? "");
@@ -1059,7 +1081,12 @@ export function App() {
     });
   }
   function file(path: string) {
-    move({ ...snapshot(), target: { path } });
+    const item = selectedItem();
+    const reading = item && { id: item.id, target: item.target };
+    const next = { ...newest(), target: { path }, reading };
+    if (!newer()) return move(next);
+    dismissSidebar();
+    open(next);
   }
   // Without a value, these turn it on or off.
   function showSplit(on?: boolean) {
@@ -1564,8 +1591,6 @@ export function App() {
       return;
     let stopped = false,
       running = false;
-    // When the first version that this one does not show was found.
-    let newer: number | undefined;
     // Peek, a list, a jump that waits for the index, a card and marked text would
     // go with the next version, which can come every few seconds. A pointer can
     // rest on a name for hours, and text can stay marked, so those two hold it up
@@ -1573,7 +1598,7 @@ export function App() {
     function reads() {
       if (follow.waits() || follow.peeked() || locations.pins().length)
         return true;
-      if (Date.now() - (newer ?? 0) > 60_000) return false;
+      if (Date.now() - (newer()?.since ?? 0) > 60_000) return false;
       const marked = viewer()?.selected();
       return (
         !!document.querySelector(".signature") ||
@@ -1597,15 +1622,20 @@ export function App() {
         if (stopped || id !== navigation || busy()) return;
         if (result.unchanged) {
           setWatchError("");
+          setFound();
           return;
         }
         setWatchError("");
         if (result.changed || comments.visible())
           setPending(result.exploration_id);
         else {
-          newer ??= Date.now();
+          const { exploration_id } = result;
+          const since = newer()?.since;
+          // A pointer that passes a name does not bring the notice.
+          const stays = since !== undefined;
+          setFound({ from, exploration_id, since: since ?? Date.now(), stays });
           if (reads()) return;
-          const next = { ...from, exploration_id: result.exploration_id };
+          const next = { ...from, exploration_id };
           // First, or the rows ask for an index that starts from nothing.
           await goesOn(from, next);
           await readAhead(next);
@@ -1657,6 +1687,7 @@ export function App() {
       if (loading !== load) return;
       if (unchanged) {
         setPending();
+        setFound();
         landed();
         return;
       }
@@ -1673,6 +1704,16 @@ export function App() {
       if (reloading() === mine) setReloading();
     }
   }
+  const ReloadButton = () => (
+    <button
+      type="button"
+      class="link"
+      aria-disabled={reloads()}
+      onClick={reload}
+    >
+      {reloads() ? "Reloading…" : "Reload"}
+    </button>
+  );
   // What a person opens meanwhile would close when the new code comes, and the
   // rest of their typing would run as keys. It stops the Reload, and the button
   // stays. What still waits for the Reload would do the same, so it goes too,
@@ -1766,6 +1807,7 @@ export function App() {
   );
   const search = searchTools(
     snapshot,
+    newest,
     path,
     viewer,
     compared,
@@ -2751,7 +2793,7 @@ export function App() {
                   </button>
                 </Show>
                 <Explorer
-                  snapshot={snapshot()}
+                  snapshot={newest()}
                   comparison={compared()}
                   scope={scope()}
                   defer={deferTree()}
@@ -2980,19 +3022,19 @@ export function App() {
                 </Show>
                 <Show when={pending()}>
                   <div class="banner">
-                    Changed on disk{" "}
-                    <button
-                      type="button"
-                      class="link"
-                      aria-disabled={reloads()}
-                      onClick={reload}
-                    >
-                      {reloads() ? "Reloading…" : "Reload"}
-                    </button>
+                    Changed on disk <ReloadButton />
                   </div>
                 </Show>
                 <session.Banner />
                 <search.Bar />
+                <Show when={newer()?.stays && !pending()}>
+                  <div class="otherFiles">
+                    <div class="banner">
+                      Other files changed on disk. This is the version before.{" "}
+                      <ReloadButton />
+                    </div>
+                  </div>
+                </Show>
                 <Code
                   place={openedAt() as Place}
                   badge={[
@@ -3156,7 +3198,7 @@ export function App() {
                 />
               </Match>
               <Match when={panel() === "finder"}>
-                <Finder snapshot={snapshot()} open={file} close={closePanel} />
+                <Finder snapshot={newest()} open={file} close={closePanel} />
               </Match>
               <Match when={panel() === "commands"}>
                 <Palette

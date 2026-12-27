@@ -97,6 +97,64 @@ async function keepsReading(page, change) {
   assert.equal(gone, 0, "frames without code");
 }
 
+// While the page stays on its version it says so, and who looks for a file or a
+// text finds what is there now.
+async function tellsOfNewer(page, { dir, put }) {
+  const text = (n) => [`export function far() { return ${n}; }`];
+  put("far.js", text(1));
+  put("near.js", ['import { far } from "./far.js";', "far();"]);
+  const file = (name) => page.locator(`.file[data-path="${name}"]`);
+  const near = page.locator('.code[aria-label="near.js"] .row').filter({ hasText: "far();" });
+  const notice = page.locator(".otherFiles .banner").filter({ hasText: "the version before" });
+  const opens = async (key, open) => {
+    await file("near.js").click({ timeout: 12000 });
+    await near.waitFor();
+    await point(page, "far();", "far");
+    await page.keyboard.press(key);
+    await page.locator(open).first().waitFor();
+  };
+  // Code in Peek that is old by now.
+  const peek = page.locator(".peek");
+  await opens("v", ".peek");
+  const { y } = await near.boundingBox();
+  put("far.js", text(2));
+  await notice.waitFor({ timeout: 12000 });
+  assert.equal((await near.boundingBox()).y, y, "the notice moved the code");
+  assert.ok(await page.locator(".code").evaluate((el) => el === document.activeElement));
+  assert.ok(await notice.evaluate((el) => el.scrollHeight <= el.clientHeight), "cut off");
+  assert.equal(await peek.filter({ hasText: "return 1" }).count(), 1);
+  const same = await notice.elementHandle();
+  put("far.js", text(3));
+  await page.waitForTimeout(1500);
+  assert.ok(await same.evaluate((el) => el.isConnected), "the notice came anew");
+  await notice.getByRole("button", { name: "Reload" }).click();
+  await notice.waitFor({ state: "detached" });
+  await opens("v", ".peek");
+  await peek.filter({ hasText: "return 3" }).waitFor();
+  await page.keyboard.press("Escape");
+  // A new file, with a list open that stays.
+  await opens("w", ".usagePanel");
+  put("fresh.js", ["const needle = 1;"]);
+  await file("fresh.js").waitFor({ timeout: 12000 });
+  await page.keyboard.press("Control+p");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("fresh");
+  await page.locator(".finder [role=option]").filter({ hasText: "fresh.js" }).waitFor();
+  assert.equal(await page.locator(".usagePanel").count(), 1);
+  await page.keyboard.press("Enter");
+  await page.locator('.code[aria-label="fresh.js"] .row').first().waitFor();
+  await notice.waitFor({ state: "detached" });
+  // A new text, with Peek open.
+  await opens("v", ".peek");
+  put("fresh.js", ["const thread = 1;"]);
+  await notice.waitFor({ timeout: 12000 });
+  await page.keyboard.press("Control+Shift+f");
+  await page.getByLabel("Search in all files", { exact: true }).fill("thread");
+  await page.locator(".results button").filter({ hasText: "thread" }).first().waitFor();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  for (const name of ["far.js", "near.js", "fresh.js"]) unlinkSync(join(dir, name));
+}
+
 // What a reader opened, and where they are, while an agent goes on in the
 // working tree.
 async function liveTree(page, { dir, put, some, config }) {
@@ -414,6 +472,7 @@ async function liveTree(page, { dir, put, some, config }) {
   await code.locator(".row").filter({ hasText: "changed(2);" }).waitFor();
   await lost.waitFor({ state: "detached" });
   await keepsReading(page, (n) => put("other.js", some("other", n, n)));
+  await tellsOfNewer(page, { dir, put });
   put("runs.js", kept);
   config("unset", "viewer.refresh_ms");
   unlinkSync(join(dir, "other.js"));

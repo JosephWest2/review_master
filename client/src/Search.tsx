@@ -450,6 +450,7 @@ function follows(rows: Rows, at: Point, { side, line, before }: Hit) {
 type Mode = "file" | "all";
 export function searchTools(
   snapshot: () => Comparison,
+  newest: () => Comparison,
   path: () => string | undefined,
   viewer: () => Viewer | undefined,
   compared: () => boolean,
@@ -820,7 +821,7 @@ export function searchTools(
     if (!kind || !value) return;
     const local = kind === "file";
     if (!local) refresh();
-    const at = snapshot();
+    const at = local ? snapshot() : newest();
     const input = {
       ...at,
       text: value,
