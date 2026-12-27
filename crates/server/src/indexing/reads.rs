@@ -52,14 +52,14 @@ impl Reads {
     }
 
     /// Ask the disk about a path, for the time that takes.
-    fn ask<T>(&mut self, path: &Path, ask: impl FnOnce() -> Option<T>) -> Option<T> {
+    pub fn ask<T>(&mut self, path: &Path, ask: impl FnOnce() -> Option<T>) -> Option<T> {
         if !self.spend(path, 1) {
             return None;
         }
         let start = Instant::now();
         let found = ask();
-        let time = start.elapsed().as_micros() as u64;
-        self.spend(path, time * (ALL / MICROSECONDS));
+        let time = start.elapsed().as_nanos() as u64;
+        self.spend(path, time * (ALL / MICROSECONDS) / 1000);
         found
     }
 

@@ -393,26 +393,38 @@ fn lacking_inside(
     inside: &[&Project],
 ) -> Option<String> {
     let repo = Path::new(repo);
-    let mut lacks = |p: &Project| {
-        let root = repo.join(&p.directory);
-        p.recipe.language != "python"
-            && languages::lacking(reads, p.recipe.language, &root, repo, None).is_some()
-    };
-    if inside.is_empty() || !languages::installed(&repo.join(&outer.directory)) && lacks(outer) {
+    if inside.is_empty() {
         return None;
     }
-    let names: Vec<_> = inside
-        .iter()
-        .filter(|p| lacks(p))
-        .map(|p| p.directory.as_str())
-        .collect();
+    let bare = !languages::installed(reads, &repo.join(&outer.directory));
+    let mut lacks = |p: &Project| {
+        let root = repo.join(&p.directory);
+        reads.over = None;
+        let lacks = p.recipe.language != "python"
+            && languages::packages(reads, p.recipe.language, &root, repo, None).is_some();
+        reads.over.take().map_or(Ok(lacks), Err)
+    };
+    if bare && lacks(outer) == Ok(true) {
+        return None;
+    }
+    let mut names = vec![];
+    let mut unread = None;
+    for p in inside {
+        match lacks(p) {
+            Ok(true) => names.push(p.directory.as_str()),
+            Ok(false) => {}
+            Err(file) => unread = unread.or(Some(file)),
+        }
+    }
+    let unread = unread.map(|file| languages::unread(&file));
     let more = match names.len() {
-        0 => return None,
+        0 => return unread,
         n @ 1..=3 => format!("{n}: {}", names.join(", ")),
         n => format!("{n}: {} and {} more", names[..3].join(", "), n - 3),
     };
+    let unread = unread.map(|u| format!(" {u}")).unwrap_or_default();
     Some(format!(
-        "Projects inside this one with packages that are not installed, {more}. Names from those may be missing there. Install their dependencies with the project's package manager, then build the index."
+        "Projects inside this one with packages that are not installed, {more}. Names from those may be missing there. Install their dependencies with the project's package manager, then build the index.{unread}"
     ))
 }
 

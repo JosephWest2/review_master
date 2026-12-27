@@ -2324,6 +2324,66 @@ fn python_finds_the_projects_own_environment_and_its_packages() -> anyhow::Resul
     Ok(())
 }
 
+/// Names through l29 take the disk many times as long as others. macOS allows
+/// 32 links and 1,024 characters.
+fn chain(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::symlink;
+    std::fs::create_dir(dir.join("step"))?;
+    symlink(".", dir.join("l0"))?;
+    for i in 1..30 {
+        let to = format!("{}l{}", "step/../".repeat(50), i - 1);
+        symlink(to, dir.join(format!("l{i}")))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn what_was_not_read_is_not_called_missing() -> anyhow::Result<()> {
+    use std::fs::{create_dir, write};
+    let (_dir, root) = repository(&[("in/a.ts", ""), ("two/package.json", PACKAGE)]);
+    let lacks = |reads: &mut Reads, at: &str| {
+        languages::lacking(reads, "typescript", &root.join(at), &root, None).unwrap()
+    };
+    // One package.json is over the limit, and the other's package is missing.
+    create_dir(root.join("node_modules"))?;
+    let large = format!("{}{PACKAGE}", " ".repeat(1 << 20));
+    write(root.join("in/package.json"), large)?;
+    let project = |at| Project::new(super::recipe("typescript").unwrap(), at);
+    let (outer, one, two) = (project("."), project("in"), project("two"));
+    let inside =
+        |of: &[&Project]| lacking_inside(&mut Reads::default(), root.to_str().unwrap(), &outer, of);
+    let said = inside(&[&one]).unwrap();
+    assert!(said.contains("in/package.json was not read."), "{said}");
+    assert!(!said.contains("nstall their"), "{said}");
+    let said = inside(&[&one, &two]).unwrap();
+    assert!(said.contains("not installed, 1: two."), "{said}");
+    assert!(said.contains("in/package.json was not read."), "{said}");
+    // Looking up each name uses the budget, a fiftieth of it here.
+    chain(&root)?;
+    let hostile = root.join("hostile");
+    create_dir(&hostile)?;
+    std::os::unix::fs::symlink("../l28", hostile.join("node_modules"))?;
+    let names: serde_json::Map<_, _> = (0..20_000).map(|i| (format!("p{i}"), json!("1"))).collect();
+    let package = json!({"dependencies":names}).to_string();
+    write(hostile.join("package.json"), package)?;
+    let mut reads = Reads::default();
+    reads.left /= 50;
+    let said = lacks(&mut reads, "hostile");
+    assert!(said.contains("was not read."), "{said}");
+    assert_eq!(reads.left, 0);
+    // Nor is an environment.
+    let own = root.join(".venv");
+    std::fs::create_dir_all(own.join("lib/python3.13/site-packages"))?;
+    write(own.join("pyvenv.cfg"), "")?;
+    assert_eq!(super::python::nearby(&mut reads, &root, &root), None);
+    let said = languages::lacking(&mut reads, "python", &root, &root, None).unwrap();
+    assert!(
+        said.contains(".venv") && said.contains("was not read."),
+        "{said}"
+    );
+    Ok(())
+}
+
 /// What a hostile repository can put where the project's files are read.
 #[test]
 fn reading_a_project_has_limits_and_takes_no_text_from_elsewhere() -> anyhow::Result<()> {
@@ -2433,14 +2493,8 @@ fn reading_a_project_has_limits_and_takes_no_text_from_elsewhere() -> anyhow::Re
         symlink("python3.13", site.join(format!("../../python{i}")))?;
     }
     refused("pythons");
-    // Each name takes the disk many times as long as another. macOS allows
-    // 32 links and 1,024 characters.
     let site = project("chain")?;
-    symlink(".", site.join("l0"))?;
-    for i in 1..30 {
-        let steps = "x-1.dist-info/../".repeat(50);
-        symlink(format!("{steps}l{}", i - 1), site.join(format!("l{i}")))?;
-    }
+    chain(&site)?;
     write(site.join("many.pth"), "l29/gone\n".repeat(100_000))?;
     // 50 ms of the budget.
     let mut reads = Reads::default();

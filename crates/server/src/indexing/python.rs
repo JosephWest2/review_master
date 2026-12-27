@@ -35,8 +35,11 @@ fn environment(reads: &mut Reads, directory: &Path) -> Option<Rc<Environment>> {
         }
     }
     let found = found.map(Rc::new);
-    let known = &mut reads.environments;
-    known.insert(directory.into(), found.clone());
+    // Not read is not the same as not there.
+    if found.is_some() || reads.over.is_none() {
+        let known = &mut reads.environments;
+        known.insert(directory.into(), found.clone());
+    }
     found
 }
 
@@ -64,7 +67,10 @@ fn layout(reads: &mut Reads, environment: &Path) -> Option<Environment> {
     }
     let mut found: Vec<_> = found
         .into_iter()
-        .filter(|(p, _)| p.join("site-packages").is_dir())
+        .filter(|(p, _)| {
+            let site = reads.metadata(&p.join("site-packages"));
+            site.is_some_and(|m| m.is_dir())
+        })
         .filter_map(|(p, name)| {
             let minor = name.strip_prefix("3.")?.trim_end_matches('t');
             Some((minor.parse::<u32>().ok()?, p))
@@ -75,8 +81,9 @@ fn layout(reads: &mut Reads, environment: &Path) -> Option<Environment> {
     let (minor, python) = found.iter().find(own).or(found.last())?;
     let home = Path::new(setting("home").unwrap_or_default());
     // Homebrew keeps only a link to the interpreter there.
-    let interpreter = home.join(format!("python3.{minor}")).canonicalize();
-    let home = interpreter.as_ref().ok().and_then(|p| p.parent());
+    let interpreter = home.join(format!("python3.{minor}"));
+    let interpreter = reads.ask(&interpreter, || interpreter.canonicalize().ok());
+    let home = interpreter.as_ref().and_then(|p| p.parent());
     let prefix = home.and_then(Path::parent).unwrap_or(environment);
     let name = python.file_name()?;
     let [first, second] = ["lib", "lib64"].map(|lib| prefix.join(lib).join(name));
@@ -85,7 +92,7 @@ fn layout(reads: &mut Reads, environment: &Path) -> Option<Environment> {
     let more = "it shows packages of its interpreter or zipped ones, and only its own Python can list those";
     let mut layout = Environment {
         minor: *minor,
-        library: if first.join("os.py").exists() {
+        library: if reads.metadata(&first.join("os.py")).is_some() {
             first
         } else {
             second
@@ -98,7 +105,7 @@ fn layout(reads: &mut Reads, environment: &Path) -> Option<Environment> {
     links.retain(|p| p.extension().is_some_and(|e| e == "pth"));
     // By what they are, as one has many names.
     let place = |m: std::fs::Metadata| (m.dev(), m.ino());
-    let mut places: HashSet<_> = site.metadata().map(place).into_iter().collect();
+    let mut places: HashSet<_> = reads.metadata(&site).map(place).into_iter().collect();
     for link in links {
         for line in reads.text(&link, MANIFEST).unwrap_or_default().lines() {
             let line = line.trim();

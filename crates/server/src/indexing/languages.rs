@@ -220,8 +220,9 @@ fn declares_packages(reads: &mut Reads, directory: &Path) -> bool {
 }
 
 /// Whether packages are installed for this directory or one above it.
-pub(super) fn installed(root: &Path) -> bool {
-    root.ancestors().any(|d| d.join("node_modules").is_dir())
+pub(super) fn installed(reads: &mut Reads, root: &Path) -> bool {
+    let mut above = root.ancestors().map(|d| d.join("node_modules"));
+    above.any(|d| reads.metadata(&d).is_some_and(|m| m.is_dir()))
 }
 
 /// How many packages the closest package.json names, and how many of them
@@ -236,11 +237,16 @@ fn uninstalled(reads: &mut Reads, root: &Path, repo: &Path) -> Option<(usize, us
         .filter_map(|k| package[k].as_object())
         .flat_map(|d| d.keys())
         .collect();
-    let found = |name: &str| {
-        let mut above = root.ancestors();
-        above.any(|d| d.join("node_modules").join(name).exists())
-    };
-    let missing = named.iter().filter(|name| !found(name)).count();
+    let mut missing = 0;
+    for name in &named {
+        let mut above = root.ancestors().map(|d| d.join("node_modules").join(name));
+        let found = above.any(|d| reads.metadata(&d).is_some());
+        // Not looked up is not missing.
+        if reads.over.is_some() {
+            return None;
+        }
+        missing += usize::from(!found);
+    }
     (missing > 0).then_some((missing, named.len()))
 }
 
@@ -254,16 +260,18 @@ pub(super) fn lacking(
 ) -> Option<String> {
     reads.over = None;
     let lacks = packages(reads, language, root, repo, virtual_env);
-    let Some(file) = reads.over.take() else {
-        return lacks;
-    };
-    let file = file.display();
-    Some(format!(
-        "{file} was not read. It is too large or cannot be read as a file, or there are too many like it. Names from packages that are not installed may be missing."
-    ))
+    reads.over.take().map(|file| unread(&file)).or(lacks)
 }
 
-fn packages(
+pub(super) fn unread(file: &Path) -> String {
+    let file = file.display();
+    format!(
+        "{file} was not read. It is too large or cannot be read as a file, or there are too many like it. Names from packages that are not installed may be missing."
+    )
+}
+
+/// The same, where `reads` can say that something was not read.
+pub(super) fn packages(
     reads: &mut Reads,
     language: &str,
     root: &Path,
@@ -274,7 +282,7 @@ fn packages(
     let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
     match language {
         "typescript" => {
-            let warning = if installed(root) {
+            let warning = if installed(reads, root) {
                 let (missing, all) = uninstalled(reads, root, repo)?;
                 format!(
                     "Packages named in package.json that are not installed: {missing} of {all}. Names from them may be missing. {install}"
@@ -288,7 +296,10 @@ fn packages(
                 )
             };
             // Packages stay in archives that the indexer's compiler does not open.
-            if above.any(|d| d.join(".pnp.cjs").is_file()) {
+            if above.any(|d| {
+                let packed = reads.metadata(&d.join(".pnp.cjs"));
+                packed.is_some_and(|m| m.is_file())
+            }) {
                 return Some("Packages are installed with Yarn Plug'n'Play, which the indexer cannot read. Names from them may be missing.".into());
             }
             Some(warning)
