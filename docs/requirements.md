@@ -27,7 +27,8 @@ A feature that cannot work without setup is justified on this page, and its setu
   because a filter other than Git LFS applies to it, cannot satisfy a blocking gate. An approval
   must cover every byte that will ship.
 - A file that Git calls unchanged is not listed as changed. Where only a filter program could
-  tell, the program is not run, and the explorer says that the file may have changed.
+  tell, the program is not run, and both the person and the agent are told that the file may have
+  changed.
 - Reviews and comments saved by an earlier version stay readable after an upgrade. A person's
   record of past reviews must not be lost to a schema change.
 
