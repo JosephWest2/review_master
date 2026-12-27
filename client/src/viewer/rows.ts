@@ -324,20 +324,26 @@ export class Rows {
   }
 }
 
-// Asks until the daemon answers, and tells of a failure once. Whether it did.
+// Asks until the daemon answers, and tells of a failure once. What was told goes
+// when the answer comes. Whether it did.
 export async function answered(
   ask: () => Promise<unknown>,
   signal: AbortSignal,
-  fail: (e: unknown) => void,
+  fail: (e: unknown) => unknown,
 ) {
+  let told: unknown;
   for (let wait = 250; !signal.aborted; wait = Math.min(2000, 2 * wait)) {
     try {
       await ask();
+      if (typeof told === "function") told();
       return !signal.aborted;
     } catch (e) {
       if (signal.aborted) break;
-      if (wait === 250) fail(e);
-      if (!transient(e)) break;
+      if (!transient(e)) {
+        fail(e);
+        break;
+      }
+      told ??= fail(e);
       await new Promise((resolve) => setTimeout(resolve, wait));
     }
   }
