@@ -255,16 +255,25 @@ fn c_comment_site<'t>(statement: Node<'t>, member: Node<'t>, typedef: bool) -> O
     for _ in 0..64 {
         if node == first {
             // After a macro line without a semicolon the grammar puts the next
-            // declaration's comment inside it. The walk sees one after an attribute.
+            // declaration in the same one. It starts after a blank line or a
+            // comment on lines of its own. The walk sees those at an attribute.
             let start = declaration_start(statement)?.start_byte();
-            let inner = std::iter::successors(first.prev_sibling(), |n| n.prev_sibling())
+            let row = |n: &Node<'_>| (n.start_position().row, n.end_position().row);
+            let inner = std::iter::successors(Some(first), |n| n.prev_sibling())
                 .take(64)
-                .filter(|n| n.kind() == "comment" && n.start_byte() > start)
-                .find_map(|n| {
-                    let (before, after) = (n.prev_sibling()?, n.next_sibling()?);
-                    (before.end_position().row < n.start_position().row
-                        && n.end_position().row < after.start_position().row)
-                        .then_some(after)
+                .take_while(|n| n.start_byte() > start)
+                .find(|n| {
+                    n.prev_sibling().is_some_and(|before| {
+                        let gap = row(n).0 - row(&before).1;
+                        let ended = before.is_error()
+                            && (before.children(&mut before.walk())).any(|n| n.kind() == ";");
+                        ended
+                            || gap > 1
+                            || gap == 1
+                                && before.kind() == "comment"
+                                && (before.prev_sibling())
+                                    .is_some_and(|p| row(&p).1 < row(&before).0)
+                    })
                 });
             return Some(inner.unwrap_or(statement));
         }

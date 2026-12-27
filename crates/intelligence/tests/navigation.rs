@@ -3213,6 +3213,9 @@ fn documentation_beside_macros_and_inline_comments() {
             check_documentation(&[(path, &source, expected)]);
         }
     }
+    // From Godot: after a misread start, an error takes in the declaration before.
+    let source = "virtual Vector<String> list() const;\n// Other.\nvirtual Dictionary other() const;\nvirtual void read(const Dictionary &d);\nprotected:";
+    check_documentation(&[("x.h", source, None)]);
 }
 
 #[test]
