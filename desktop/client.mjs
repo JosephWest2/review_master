@@ -6,7 +6,7 @@ import { listsAndFind } from "./find.mjs";
 import { motion, saved } from "./installation.mjs";
 import { frames, point } from "./navigation.mjs";
 import { removedLines } from "./removed.mjs";
-import { routesApply } from "./responses.mjs";
+import { editorReady, routesApply } from "./responses.mjs";
 import { repositoryIndexes } from "./scip.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
 import { textAndParts } from "./text.mjs";
@@ -1496,7 +1496,7 @@ export async function markdownEditor(page, root, env, repo, configure) {
   const launch = join(env.HOME, "launch");
   configure("set", `editor.command=${JSON.stringify([join(root, "open"), "{path}:{line}"])}`);
   try {
-    await page.locator('button[aria-label="Open in editor"]:enabled').waitFor();
+    await editorReady(page);
     async function check(line, key = true) {
       writeFileSync(launch, "");
       if (key) await page.keyboard.press("o");
@@ -2256,6 +2256,9 @@ Count all three.`,
   await page.getByLabel("Section", { exact: true }).fill("Mine");
   await find("dialog button[type=submit]").click();
   await find(".progress").filter({ hasText: "3/4" }).waitFor();
+  // The key acts on the new item once the page is there.
+  await find("dialog").waitFor({ state: "detached" });
+  await find(".item.current").waitFor();
   await press("x");
   await find(".progress").filter({ hasText: "4/4" }).waitFor();
   await savedChecks(4);
@@ -2282,6 +2285,8 @@ Count all three.`,
     0,
   );
   await button("Record response").press("Enter");
+  // The note is kept until the answer is recorded.
+  await find("dialog").waitFor({ state: "detached" });
   assert.equal(await find(".top .hold .cut").textContent(), "Request changes · Revision 1");
   await code.focus();
   await press("r");
@@ -3156,6 +3161,7 @@ export async function copyReferences(page, { repo, put, commit, agent }) {
   await check("call.ts", 4, "WORKTREE");
   await page.route("**/owner/open_editor", (route) => route.fulfill({ body: "" }));
   await routesApply(page);
+  await editorReady(page);
   const edited = page.waitForRequest("**/owner/open_editor");
   await page.keyboard.press("o");
   const { review_id, path, line } = (await edited).postDataJSON();

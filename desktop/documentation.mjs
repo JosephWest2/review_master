@@ -298,6 +298,11 @@ async function interruptedPreview(page, review, point) {
     await release.promise;
     return route.continue();
   };
+  // The answers have to come from a finished index, which counts all choices.
+  await page.mouse.move(0, 0);
+  await page.goto(review.items[0].url);
+  await point(page, "obj.pick", "pick");
+  await page.locator(".signature .candidateFoot [data-total]").waitFor();
   await page.route(files, partial);
   await page.route(navigation, interrupt);
   await openAfterPoll(page);

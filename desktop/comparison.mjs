@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { saved } from "./installation.mjs";
+import { comparison } from "./responses.mjs";
 
 export async function reviewComparison(page, repo, agent, path) {
   const write = (text) => writeFileSync(join(repo, path), `${text}\n`);
@@ -48,9 +49,12 @@ export async function reviewComparison(page, repo, agent, path) {
   const field = page.getByLabel("Search branches, tags or commits");
   // The refs will insert branches between Working tree and Revision 2.
   const release = Promise.withResolvers();
-  await page.route("**/owner/refs", (route) => release.promise.then(() => route.continue()), {
-    times: 1,
-  });
+  // The tip of a picker asks for refs too, when the pointer rests on it.
+  const hold = async (route) => {
+    if (!route.request().postDataJSON().details) await release.promise;
+    await route.continue();
+  };
+  await page.route("**/owner/refs", hold);
   try {
     await button("Compare with").click();
     // Until they are there, only an exact name comes before the text itself.
@@ -66,6 +70,7 @@ export async function reviewComparison(page, repo, agent, path) {
     release.resolve();
   }
   await page.locator('.picker [title="refs/heads/main"]').waitFor();
+  await page.unroute("**/owner/refs", hold);
   assert.match(await selected.textContent(), /Revision 2/);
   await page.keyboard.press("Enter");
   await source("second snapshot").waitFor();
@@ -85,7 +90,7 @@ export async function reviewComparison(page, repo, agent, path) {
   await page.keyboard.type("1");
   assert.equal(await selected.getAttribute("title"), "refs/heads/1");
   await page.keyboard.press("Enter");
-  await button("Compare with").getByText("1", { exact: true }).waitFor();
+  await comparison(page).getByText("1", { exact: true }).waitFor();
   execFileSync("git", ["branch", "-D", "1"], { cwd: repo });
   // A remote branch is found by its name, before a local one that contains it.
   // Without such a remote branch the text goes to Git.
@@ -103,8 +108,29 @@ export async function reviewComparison(page, repo, agent, path) {
       input: refs.map((ref) => `${command} ${ref}${end}\n`).join(""),
     });
   update("create", " main");
+  // This name at the end says that others were too many to list. The menu says so
+  // where a person sees it, above the rows that scroll.
+  const partial = async (route) => {
+    const response = await route.fetch();
+    const names = await response.json();
+    const json = Array.isArray(names) ? [...names, "refs/tags/.."] : names;
+    await route.fulfill({ response, json });
+  };
+  await page.route("**/owner/refs", partial);
   await button("Compare with").click();
   await page.locator('.picker [title="refs/heads/main"]').waitFor();
+  await page.unroute("**/owner/refs", partial);
+  const told = page.getByText("There are too many names. Only the local branches are listed.");
+  assert.ok(
+    await told.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const at = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      const { scrollHeight, clientHeight } = document.querySelector(".picker .choices");
+      return at === el && el.scrollWidth <= el.clientWidth && scrollHeight > clientHeight;
+    }),
+  );
+  await field.fill("..");
+  assert.equal(await page.locator('.picker [title="refs/tags/.."]').count(), 0);
   assert.equal(await page.locator('.picker [title^="refs/remotes/"]').count(), 0);
   for (const [text, first] of [
     ["gin/main", "gin/main"],
@@ -127,7 +153,7 @@ export async function reviewComparison(page, repo, agent, path) {
   await rows.filter({ hasText: /heads\/release\/0$/ }).waitFor();
   await field.fill("origin/main");
   await page.keyboard.press("Enter");
-  await button("Compare with").getByText("origin/main", { exact: true }).waitFor();
+  await comparison(page).getByText("origin/main", { exact: true }).waitFor();
   update("delete", "");
   await compare("Revision 1");
   await source("first snapshot").waitFor();

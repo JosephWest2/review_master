@@ -325,10 +325,17 @@ export async function behaviourSettings(page, root, env, rvw) {
     announce("Notice 2", "blocking");
     await shows(notices, [told, told]);
     set({ "notify.blocking": false, "notify.non_blocking": true });
+    // Nothing shows that the page has read the settings for one it does not tell.
+    const untold = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/owner/find_settings") &&
+        r.request().postDataJSON().keys?.[0] === "notify.blocking",
+    );
     announce("Notice 3", "blocking");
     announce("Notice 4", "non_blocking");
     told.push("New review · Notice 4");
     await shows(notices, [told, told]);
+    await (await untold).finished();
     // The review's repository can differ.
     set({ "notify.blocking": true, "notify.desktop_alerts": false }, "repo");
     announce("Notice 5", "blocking");

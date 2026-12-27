@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { stallFileLinks } from "./documentation.mjs";
 import { atTheName, moveToName, point, rowKeys } from "./navigation.mjs";
-import { liveBody, routesApply } from "./responses.mjs";
+import { liveBody, routesApply, settles } from "./responses.mjs";
 
 // Small wire fixture independent of the reader's decoder. The two identically
 // named exports are deliberately impossible to distinguish from obj's type.
@@ -256,6 +256,7 @@ async function attachmentChanges(page, review, path, run) {
   const panel = page.locator(".usagePanel");
   const more = panel.getByRole("button", { name: "More uses" });
   const count = panel.locator(".locationCount");
+  const settled = settles(page, "/owner/navigation");
   await oneIndex(page, more, panel);
   for (const change of ["none", "replace", "detach"]) {
     await point(page, "math.compute", "compute");
@@ -296,7 +297,12 @@ async function attachmentChanges(page, review, path, run) {
       await panel.waitFor({ state: "hidden" });
       await pin();
     }
-    const recall = () => page.getByRole("combobox", { name: "Earlier lists" }).selectOption("0");
+    // By its name. Lists that a change closes can come in either order.
+    const recall = async () => {
+      const lists = page.getByRole("combobox", { name: "Earlier lists" });
+      const uses = lists.locator("option").filter({ hasText: "Where used · compute" }).first();
+      await lists.selectOption(await uses.getAttribute("value"));
+    };
     if (change === "none") {
       await recall();
       await panel.getByText("69", { exact: true }).waitFor();
@@ -304,9 +310,13 @@ async function attachmentChanges(page, review, path, run) {
       // Its rows are of the old index. More uses can find that out first.
       const answer = Promise.withResolvers();
       const hold = async (route) => {
-        if (route.request().postDataJSON().action === "attached") await answer.promise;
+        const { action } = route.request().postDataJSON();
+        if (action === "attached" || action === "links") await answer.promise;
         await route.continue();
       };
+      // The links of the new index would tell of it too. A late event has them
+      // read again.
+      await settled();
       await page.route("**/owner/navigation", hold);
       await recall();
       await more.click();
@@ -792,15 +802,30 @@ async function keptRows(page, { read, uses, panels, detach }) {
     if (action === "attachments") for (const side in body) body[side] = mark(body[side]);
     await route.fulfill({ response, json: body });
   };
+  const settled = settles(page, "/owner/navigation");
+  // A page that is still reading links does not look for changes of them.
   const change = async (now) => {
+    await settled();
     left = now;
-    const links = page.waitForResponse(
-      (res) =>
-        res.url().endsWith("/owner/navigation") && res.request().postDataJSON().action === "links",
-    );
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await (await links).finished();
-    await paint(page);
+    let told = false;
+    const links = page
+      .waitForResponse(
+        (res) =>
+          res.url().endsWith("/owner/navigation") &&
+          res.request().postDataJSON().action === "links",
+      )
+      .finally(() => {
+        told = true;
+      });
+    // A look that is under way when the window gets the focus is not repeated.
+    const again = () =>
+      page.evaluate(() => {
+        window.dispatchEvent(new Event("focus"));
+        return new Promise((done) => setTimeout(done, 300));
+      });
+    while (!told) await Promise.race([links, again()]);
+    await links;
+    await settled();
   };
   for (const attached of [true, false]) {
     if (!attached) detach();

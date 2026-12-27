@@ -89,16 +89,26 @@ export function match(
   now: { line: number; source: number }[],
 ) {
   const sources = now.map(({ source }) => source);
-  return now.map(({ line, source }) => {
-    const same = drawings.filter((d) => d.source === source);
-    return (
-      same.find((d) => d.line === line) ??
-      same[0] ??
-      drawings.find(
-        (d) => d.line === line && !sources.some((s) => s === d.source),
-      )
-    );
-  });
+  const left = new Set(drawings);
+  // Each is taken once, and first by the same diagram at the same line.
+  const take = (is: (old: Drawing) => boolean) => {
+    const found = [...left].find(is);
+    if (found) left.delete(found);
+    return found;
+  };
+  const kept = now.map(({ line, source }) =>
+    take((old) => old.source === source && old.line === line),
+  );
+  const moved = now.map(
+    ({ source }, i) => kept[i] ?? take((old) => old.source === source),
+  );
+  return now.map(
+    ({ line }, i) =>
+      moved[i] ??
+      take(
+        (old) => old.line === line && !sources.some((s) => s === old.source),
+      ),
+  );
 }
 
 export function reserve(

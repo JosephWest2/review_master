@@ -503,6 +503,7 @@ export async function browserComments(
   assert.equal(await field.inputValue(), "Held line");
   assert.equal(await push.isChecked(), false);
   await field.press("Control+Enter");
+  await field.waitFor({ state: "detached" });
   await feedback.filter({ hasText: "1 held" }).waitFor();
   await code.locator(".marker.draft").click();
   await preserveReply(held, "Private reply");

@@ -572,8 +572,10 @@ fn too_many_remote_names_leave_the_local_branches() {
         .collect();
     r.file(".git/packed-refs", packed);
     let names = r.reader.refs().unwrap();
-    assert!(names.iter().any(|name| name == "refs/heads/local"));
-    assert!(names.iter().all(|name| name.starts_with("refs/heads/")));
+    assert_eq!(names.last().unwrap(), "refs/tags/..");
+    let listed = &names[..names.len() - 1];
+    assert!(listed.iter().any(|name| name == "refs/heads/local"));
+    assert!(listed.iter().all(|name| name.starts_with("refs/heads/")));
 }
 
 #[test]

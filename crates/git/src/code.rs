@@ -605,15 +605,21 @@ impl Reader {
         details
     }
 
+    /// The names of branches and tags. When there are too many, only the local
+    /// branches, and at the end `refs/tags/..`, which Git allows no ref to be.
     pub fn refs(&self) -> core::Result<Vec<String>> {
         let read = |kinds: &[&str]| {
             let args = [&["for-each-ref", "--format=%(refname)"], kinds].concat();
             self.operation().git(&args, &[], MAX_OUTPUT)
         };
-        // Remote branches and tags can be too many. The local ones count most.
-        let bytes = read(&["refs/heads", "refs/remotes", "refs/tags"])
-            .or_else(|_| read(&["refs/heads"]))
-            .map_err(invalid)?;
+        let all = read(&["refs/heads", "refs/remotes", "refs/tags"]);
+        let bytes = match all {
+            Err(e) if e.root_cause().to_string() == command::TOO_LONG => {
+                read(&["refs/heads"]).map(|names| [&names, b"refs/tags/..".as_slice()].concat())
+            }
+            all => all,
+        }
+        .map_err(invalid)?;
         Ok(bytes
             .split(|b| *b == b'\n')
             .filter_map(|line| std::str::from_utf8(line).ok())

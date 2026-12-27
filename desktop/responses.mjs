@@ -24,6 +24,25 @@ export const layout = (page, name) =>
     .locator('.segment[aria-busy="false"] [aria-pressed="true"]')
     .getByText(name, { exact: true });
 
+// The key for the editor does nothing until the page knows that the file is on disk.
+export const editorReady = (page) =>
+  page.locator('button[aria-label="Open in editor"]:enabled').waitFor();
+
+// Follows the requests to one part of the daemon. The function it returns waits
+// until none is open. An answer can lead to the next request, so there has to be
+// none twice. The stream of events never ends.
+export function settles(page, path) {
+  const open = new Set();
+  page.on("request", (r) => r.url().includes(path) && !/events$/.test(r.url()) && open.add(r));
+  for (const end of ["requestfinished", "requestfailed"]) page.on(end, (r) => open.delete(r));
+  return async () => {
+    for (let quiet = 0; quiet < 2; quiet = open.size ? 0 : quiet + 1)
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+  };
+}
+
 // Right after a page's first route is set, Chrome can still send a request past
 // it. Once one is caught, all later ones are.
 export async function routesApply(page) {

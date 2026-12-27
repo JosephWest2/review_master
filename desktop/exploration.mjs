@@ -205,11 +205,14 @@ export async function testEditor(page, root, env, run, repo, path) {
     // Opening again does not hide an earlier failure.
     const shell = (script) =>
       run("config", "set", `editor.command=${JSON.stringify(["sh", "-c", script])}`);
-    shell("sleep 0.7; exit 13");
+    shell('for i in $(seq 500); do [ -e "$HOME/fail" ] && break; sleep 0.02; done; exit 13');
     await page.keyboard.press("o");
     await page.getByText(/^Opening .* in sh$/).waitFor();
     shell("exit 0");
+    const again = page.waitForRequest("**/owner/open_editor");
     await page.keyboard.press("o");
+    await again;
+    writeFileSync(join(env.HOME, "fail"), "");
     await failed("exit status: 13").waitFor();
     // A new message shows even when the notices are scrolled away from it.
     shell("exit 4");
@@ -967,8 +970,9 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     await comparison(page)
       .filter({ hasText: input.slice(0, 8) })
       .waitFor();
-    await confirmSelection(page, "Compare with", expected);
+    // Without the code there is nothing to give the focus back to.
     await source("old column").waitFor();
+    await confirmSelection(page, "Compare with", expected);
   }
   agent("withdraw", { review_id: tagged.review_id });
 
@@ -1000,20 +1004,21 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   const captured = Promise.withResolvers();
   const release = Promise.withResolvers();
   const finished = Promise.withResolvers();
-  await page.route(
-    "**/owner/refs",
-    async (route) => {
-      try {
-        const response = await route.fetch();
-        captured.resolve();
-        await release.promise;
-        await route.fulfill({ response });
-      } finally {
-        finished.resolve();
-      }
-    },
-    { times: 1 },
-  );
+  let caught = false;
+  // The tip of a picker asks for refs too, when the pointer rests on it.
+  const hold = async (route) => {
+    if (caught || route.request().postDataJSON().details) return route.continue();
+    caught = true;
+    try {
+      const response = await route.fetch();
+      captured.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    } finally {
+      finished.resolve();
+    }
+  };
+  await page.route("**/owner/refs", hold);
   try {
     await button("At").click();
     await captured.promise;
@@ -1029,6 +1034,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     release.resolve();
   }
   await finished.promise;
+  await page.unroute("**/owner/refs", hold);
   await page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );

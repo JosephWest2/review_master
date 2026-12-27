@@ -4,7 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { examples, formattedExamples, openAfterPoll } from "./documentation.mjs";
 import { change, changes, motion } from "./installation.mjs";
-import { comparison, routesApply } from "./responses.mjs";
+import { comparison, editorReady, routesApply } from "./responses.mjs";
 
 export function codeFixture(root, env, rvw) {
   const repo = join(root, "follow");
@@ -2967,7 +2967,8 @@ async function pinnedSplit(page) {
   });
   await edge.dblclick();
   await saved;
-  assert.ok(Math.abs((await aligned()) - start) < 1);
+  const reset = await aligned();
+  assert.ok(Math.abs(reset - start) < 1, `the name is at ${reset} after the reset, not ${start}`);
   await page.keyboard.press("Escape");
 }
 
@@ -5097,6 +5098,7 @@ export async function peekNames(page, review) {
   const editor = "**/owner/open_editor";
   await page.route(editor, (route) => route.fulfill({ body: "" }));
   await routesApply(page);
+  await editorReady(page);
   const edited = page.waitForRequest(editor);
   await press("o");
   const { path: file, line: row4 } = (await edited).postDataJSON();
@@ -5214,6 +5216,7 @@ async function restingPointer(page, review) {
       await press("Escape");
       await page.locator(".blurb").waitFor({ state: "detached" });
     }
+    await editorReady(page);
     const edited = page.waitForRequest(editor);
     await press("o");
     lines.push(String((await edited).postDataJSON().line));

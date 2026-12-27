@@ -11,6 +11,9 @@ use std::{
     thread,
 };
 
+/// What a command that wrote more than its limit says.
+pub(super) const TOO_LONG: &str = "git output limit exceeded";
+
 /// A Git command that failed. Git's own text can quote any file that the
 /// repository's configuration includes, so it stops here: only the reasons
 /// written below go further.
@@ -256,7 +259,7 @@ impl Operation<'_> {
             let limit = limit.min(budget);
             let mut bytes = Vec::new();
             output.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-            ensure!(bytes.len() <= limit, "git output limit exceeded");
+            ensure!(bytes.len() <= limit, TOO_LONG);
             Ok((bytes.len(), bytes))
         })
     }

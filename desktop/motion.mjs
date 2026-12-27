@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { change, motion } from "./installation.mjs";
 import { point } from "./navigation.mjs";
+import { settles } from "./responses.mjs";
 
 const settings = (page) => page.getByRole("dialog", { name: "Settings", exact: true });
 const gear = (page) => page.locator(".top .settingsButton");
@@ -94,12 +95,14 @@ async function plain(page, cdp) {
 }
 
 // Every control changes under the pointer and while it is pressed.
-async function controls(page) {
+async function controls(page, settled) {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("DOM.enable");
   await cdp.send("CSS.enable");
   const check = async (window, least) => {
     await page.mouse.move(600, 8);
+    // A late answer can draw controls again while they are compared.
+    await settled();
     const { count, same } = await plain(page, cdp);
     assert.ok(count >= least, `${window} has ${count} controls`);
     assert.deepEqual(same, [], `${window} has controls without a hover or pressed colour`);
@@ -397,9 +400,10 @@ async function movement(page) {
 
 export async function controlsAndMotion(page, root, env, rvw) {
   const { url, withdraw } = review(root, env, rvw);
+  const settled = settles(page, "/owner/");
   await page.goto(url);
   await page.locator(".source").first().waitFor();
-  await controls(page);
+  await controls(page, settled);
   await movement(page);
   // Later checks count the reviews in the launcher.
   withdraw();

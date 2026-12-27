@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { frames, point } from "./navigation.mjs";
-import { routesApply } from "./responses.mjs";
+import { routesApply, settles } from "./responses.mjs";
 
 const parts = 400;
 const line = (n) => 4 * n + 2;
@@ -91,6 +91,7 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   await page.goto(review.items[0].url);
   await page.locator('.code[aria-label="use.ts"] .source').first().waitFor();
   const reader = () => page.locator(".code").evaluate((el) => el.scrollTop);
+  const settled = settles(page, "/owner/file_rows");
 
   for (const [side, version] of [
     ["base", "old"],
@@ -135,6 +136,8 @@ export async function wholeFileInPeek(page, root, env, rvw) {
       await page.mouse.move(name.left + 2, name.y);
       await page.mouse.move(name.x, name.y);
       await card.filter({ hasText: `Adds ${parts - n - 1} in the ${version} file.` }).waitFor();
+      // Rows can still be on their way after the scrolling.
+      await settled();
       if (n === 1) page.on("request", note);
     }
     page.off("request", note);

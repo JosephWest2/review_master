@@ -247,7 +247,14 @@ export function Selectors(props: {
       const stop = new AbortController();
       request<string[]>("refs", props.snapshot, stop.signal)
         .then((names) => {
-          if (!stop.signal.aborted) setRefs(names);
+          if (stop.signal.aborted) return;
+          // No ref can have this name. It ends a list that is not complete.
+          const some = names.at(-1) === "refs/tags/..";
+          setRefs(some ? names.slice(0, -1) : names);
+          if (some)
+            setError(
+              "There are too many names. Only the local branches are listed.",
+            );
         })
         .catch((e) => {
           if (!stop.signal.aborted) setError(e.message);
@@ -364,6 +371,9 @@ export function Selectors(props: {
               e.stopPropagation();
             }}
           />
+          <Show when={error()}>
+            <div class="hint">{error()}</div>
+          </Show>
           <div class="choices" ref={list}>
             <For each={choices()}>
               {(name, i) => (
@@ -383,9 +393,6 @@ export function Selectors(props: {
                 </button>
               )}
             </For>
-            <Show when={error()}>
-              <div class="hint">{error()}</div>
-            </Show>
           </div>
         </div>
       </Show>
