@@ -906,14 +906,19 @@ export function App() {
   const awaits = (kind: Key["kind"]) => keys().some((key) => key.kind === kind);
   function press(key: Key) {
     // A load that gets no answer does not hold up the next step for good.
-    if (
+    const late =
       loading &&
       key.kind === "step" &&
-      performance.now() - loading.since > 10_000
-    )
+      performance.now() - loading.since > 10_000;
+    if (late) {
+      if (awaits("comparison"))
+        fail("The comparison took too long. Choose it again.");
       stop();
+    }
     setKeys((keys) => [...keys, key]);
     settle();
+    // The step led nowhere. Load the place that the address names again.
+    if (late && !loading && !launcher() && !isCurrent()) reopen();
   }
   const done = (key?: Key) =>
     setKeys((keys) => (key ? keys.filter((other) => other !== key) : keys));
@@ -2479,14 +2484,15 @@ export function App() {
     drop(true);
     moveOn();
   }
+  const reopen = () =>
+    open(history.state?.left ?? history.state ?? link(), "restore");
   // The browser can bring a page back as it was when it was left. What it still
   // waited for then belongs to that visit.
   function comesBack(e: PageTransitionEvent) {
     // One that has nothing to show yet goes on starting.
     if (!e.persisted || (!view() && !launcher())) return;
     // It can have been on its way to another of its own entries.
-    if (loading && !launcher() && !isCurrent())
-      open(history.state?.left ?? history.state ?? link(), "restore");
+    if (loading && !launcher() && !isCurrent()) reopen();
     else stop();
   }
   function leaving() {

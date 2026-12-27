@@ -524,8 +524,8 @@ fn snapshots_remember_the_ref_git_resolved_at_capture() {
     r.git(&["branch", "shared"]);
     let branch = r.reader.capture("shared").unwrap();
     r.git(&["tag", "-a", "shared", "-m", "release", &before]);
-    assert_eq!(branch["requested"], "shared");
-    assert_eq!(branch["requested_ref"], "refs/heads/shared");
+    assert_eq!(branch["requested"], "refs/heads/shared");
+    assert_eq!(branch, r.reader.capture("refs/heads/shared").unwrap());
     assert_eq!(branch["commit"], after);
 
     let review = r
@@ -536,14 +536,14 @@ fn snapshots_remember_the_ref_git_resolved_at_capture() {
     assert_eq!(review.payload["base"]["requested_ref"], "refs/tags/shared");
     assert_eq!(review.payload["base"]["commit"], before);
     assert_eq!(
-        r.reader.capture("shared").unwrap()["requested_ref"],
+        r.reader.capture("shared").unwrap()["requested"],
         "refs/tags/shared"
     );
 
     let remote = "refs/remotes/origin/main";
     r.git(&["update-ref", remote, &before]);
     assert_eq!(
-        r.reader.capture("origin/main").unwrap()["requested_ref"],
+        r.reader.capture("origin/main").unwrap()["requested"],
         remote
     );
     assert!(r.reader.refs().unwrap().iter().any(|name| name == remote));
@@ -559,6 +559,21 @@ fn snapshots_remember_the_ref_git_resolved_at_capture() {
         r.reader.capture(&format!("refs/tags/{after}")).unwrap()["commit"],
         before
     );
+}
+
+#[test]
+fn too_many_remote_names_leave_the_local_branches() {
+    let r = Repo::new();
+    r.file("source", "one");
+    let commit = r.commit();
+    r.git(&["branch", "local"]);
+    let packed: String = (0..150_000)
+        .map(|i| format!("{commit} refs/remotes/origin/{i:0220}\n"))
+        .collect();
+    r.file(".git/packed-refs", packed);
+    let names = r.reader.refs().unwrap();
+    assert!(names.iter().any(|name| name == "refs/heads/local"));
+    assert!(names.iter().all(|name| name.starts_with("refs/heads/")));
 }
 
 #[test]

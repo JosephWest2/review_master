@@ -189,7 +189,7 @@ const tall = [
 ].join("\n");
 
 // A return to a place inside a diagram, before and after it is drawn again.
-async function keepsPlace(page, url) {
+async function keepsPlace(page, url, window) {
   await page.goto(url);
   const doc = page.locator(".document");
   await doc.locator("h2").first().waitFor();
@@ -231,10 +231,13 @@ async function keepsPlace(page, url) {
     await drawing.promise;
     await route.continue();
   });
-  await page.reload();
-  await source.waitFor();
-  await settled();
-  await same("before the drawing");
+  // Left again before it is drawn, it keeps what the reader chose.
+  for (let i = 0; i < 2; i++) {
+    await page.reload();
+    await source.waitFor();
+    await settled();
+    await same("before the drawing");
+  }
   // Meanwhile its source is in view.
   assert.ok(
     await source.evaluate((el) => {
@@ -248,6 +251,38 @@ async function keepsPlace(page, url) {
   await same("after the drawing");
   await figure.getByText("Enlarge").waitFor();
   await page.unroute("**/diagram.html");
+  // Back in a narrower window, the room is as high as the drawing will be there.
+  const height = () => figure.evaluate((el) => el.getBoundingClientRect().height);
+  const size = await window.evaluate((w) => w.getContentSize());
+  const resize = async (width) => {
+    await window.evaluate((w, size) => w.setContentSize(...size), [width, size[1]]);
+    await page.waitForFunction((width) => innerWidth === width, width);
+    await settled();
+  };
+  // Both without the file panel. Where it goes, the document gets wider.
+  await resize(860);
+  await page.locator("aside").waitFor({ state: "hidden" });
+  const wide = await height();
+  await page.goto(new URL("/", url).href);
+  await page.locator(".launcher").waitFor();
+  await resize(560);
+  const narrow = Promise.withResolvers();
+  await page.route("**/diagram.html", async (route) => {
+    await narrow.promise;
+    await route.continue();
+  });
+  await page.goBack();
+  await source.waitFor();
+  await settled();
+  const room = await height();
+  assert.ok(room < wide - 50, `the room is still ${room} high, after ${wide}`);
+  narrow.resolve();
+  await figure.locator("canvas").waitFor({ timeout: 11_000 });
+  await settled();
+  const drawn = await height();
+  assert.ok(Math.abs(drawn - room) <= 1, `a room of ${room} for a drawing of ${drawn}`);
+  await page.unroute("**/diagram.html");
+  await resize(size[0]);
   // Its room goes with what was in it. Sideways it stays as well.
   await figure.locator("summary").click();
   await settled();
@@ -262,19 +297,30 @@ async function keepsPlace(page, url) {
   assert.equal(await view.evaluate((el) => el.scrollLeft), 90);
   // Once it is known that nothing will be drawn, the room goes and the source
   // stays where the reader sees it. The old height is not kept.
-  const plain = doc.locator("article > pre");
+  // One that had a room is in an element of its own.
+  const plain = doc.locator("article > pre, article > :not(.md-diagram) > pre");
   const alone = () =>
     source.evaluate((el) => {
       const { top } = el.closest(".document").getBoundingClientRect();
-      const after = el.nextElementSibling.getBoundingClientRect().top;
+      const block = el.closest("article > *");
+      const after = block.nextElementSibling.getBoundingClientRect().top;
       const box = el.getBoundingClientRect();
       return [box.top - top, after - box.bottom, box.bottom - top];
     });
-  async function undrawn() {
-    const nothing = "<script>onmessage = (e) => e.ports[0].postMessage(null)</script>";
-    await page.route("**/diagram.html", (route) =>
-      route.fulfill({ contentType: "text/html", body: nothing }),
+  // With `waits`, the other diagram has no answer until `answer` is called.
+  const drawsNothing = (waits) =>
+    page.route("**/diagram.html", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<script>onmessage = (e) => {
+          const none = () => e.ports[0].postMessage(null);
+          if (${waits} && e.data.includes("%% A comment")) window.answer = none;
+          else none();
+        }</script>`,
+      }),
     );
+  async function undrawn() {
+    await drawsNothing(false);
     await page.reload();
     await plain.filter({ hasText: "flowchart TD" }).waitFor({ timeout: 11_000 });
     await settled();
@@ -291,15 +337,45 @@ async function keepsPlace(page, url) {
   const [start, , bottom] = await undrawn();
   assert.ok(start < 0, `the source starts in view, at ${start}`);
   assert.ok(Math.abs(bottom - end) <= 4, `source ends at ${bottom}, not ${end}`);
+  // The source of the other one scrolls in its room, and keeps the focus and
+  // what is selected. In a high window either of the two can be tried first.
+  const second = doc.locator("pre").filter({ hasText: "%% A comment" });
+  const kept = () =>
+    second.evaluate((el) => [document.activeElement === el, `${getSelection()}`.length > 200]);
+  await page.unroute("**/diagram.html");
+  await second.scrollIntoViewIfNeeded();
+  await page.reload();
+  await doc
+    .locator(".md-diagram")
+    .filter({ has: page.locator("pre").filter({ hasText: "%% A comment" }) })
+    .locator("canvas")
+    .waitFor({ timeout: 11_000 });
+  await drawsNothing(true);
+  await page.reload();
+  const holder = page.locator(".diagram-frame");
+  await holder.waitFor({ state: "attached" });
+  const frame = await (await holder.elementHandle()).contentFrame();
+  await second.scrollIntoViewIfNeeded();
+  await frame.waitForFunction(() => window.answer);
+  await second.evaluate((el) => {
+    el.focus({ preventScroll: true });
+    getSelection().selectAllChildren(el);
+  });
+  assert.deepEqual(await kept(), [true, true]);
+  await frame.evaluate(() => window.answer());
+  await plain.filter({ hasText: "%% A comment" }).waitFor({ timeout: 11_000 });
+  await settled();
+  assert.deepEqual(await kept(), [true, true]);
   // Lower than that, it is at the top edge and stays there.
   await page.unroute("**/diagram.html");
   await page.reload();
+  await source.scrollIntoViewIfNeeded();
   await figure.locator("canvas").waitFor({ timeout: 11_000 });
   await inside();
-  const [top, gap] = await undrawn();
-  assert.ok(top > -1 && top < 100 && gap < 50, `source at ${top}, with ${gap} below`);
+  const [edge, gap] = await undrawn();
+  assert.ok(edge > -1 && edge < 100 && gap < 50, `source at ${edge}, with ${gap} below`);
   // A low window does not show the other room yet, and it is tried in view only.
-  await doc.locator("pre").filter({ hasText: "%% A comment" }).scrollIntoViewIfNeeded();
+  await second.scrollIntoViewIfNeeded();
   await plain.nth(1).waitFor({ timeout: 11_000 });
   await settled();
   const left = await alone();
@@ -313,6 +389,31 @@ async function keepsPlace(page, url) {
   for (const [i, y] of left.entries())
     assert.ok(Math.abs(again[i] - y) <= 1, `without a room: from ${left} to ${again}`);
   await page.unroute("**/diagram.html");
+  // Find goes to the source of the diagram that fills the pane, with the pointer
+  // in the margin.
+  await page.reload();
+  await figure.locator("canvas").waitFor({ timeout: 11_000 });
+  const line = await figure.evaluate((el) => {
+    const doc = el.closest(".document");
+    const { top, height } = doc.getBoundingClientRect();
+    doc.scrollTop += el.getBoundingClientRect().bottom - top - 0.8 * height;
+    return parseInt(el.dataset.lines, 10);
+  });
+  const pane = await doc.boundingBox();
+  await page.mouse.move(pane.x + 9, pane.y + 90);
+  await page.mouse.move(pane.x + 4, pane.y + 99);
+  await page.keyboard.press("Control+f");
+  await page.locator(".code .source").first().waitFor();
+  await page.locator(".findBar input").first().waitFor();
+  await settled();
+  const first = await page.locator(".code .row").evaluateAll((rows) => {
+    const edge = rows[0].closest(".code").getBoundingClientRect().top;
+    return +rows.find((row) => row.getBoundingClientRect().bottom > edge + 2).dataset.row + 1;
+  });
+  assert.ok(Math.abs(first - line) <= 1, `line ${first} on top, and not ${line}`);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("m");
+  await doc.waitFor();
 }
 
 // Capture fixed milestones from the sandbox while testing. The source can
@@ -345,7 +446,7 @@ function traceDiagram() {
   };
 }
 
-export async function diagrams(page, root, { agent, path: plain }, places = true) {
+export async function diagrams(page, root, { agent, path: plain }, window) {
   const repo = join(root, "thread-test");
   const path = "diagrams.md";
   writeFileSync(join(repo, path), file);
@@ -513,7 +614,7 @@ export async function diagrams(page, root, { agent, path: plain }, places = true
     assert.equal(await doc.locator("canvas").count(), 0);
     assert.equal(requests.filter((r) => r.pathname === "/diagram.html").length, 1);
     assert.ok(!requests.some((r) => r.hostname === "example.invalid"));
-    if (places) await keepsPlace(page, review.items[2].url);
+    if (window) await keepsPlace(page, review.items[2].url, window);
   } finally {
     page.off("request", record);
     page.off("requestfinished", finished);
