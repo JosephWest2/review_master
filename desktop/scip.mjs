@@ -976,7 +976,7 @@ export async function repositoryIndexes(page, fixture) {
     put("mode", "wait");
     put("order.py", "def add(): pass\n");
     mkdirSync(join(repo, "lib"));
-    put("lib/setup.py", "");
+    put("lib/setup.cfg", "");
     put("lib/util.py", "def add(): pass\n");
     put("lib/python.scip", Buffer.from(file("util.py", occurrence(0, 4, 7, "local 1", true))));
     put("order.rs", "fn add() {}\nfn total() { add() }\n");
