@@ -7,7 +7,15 @@ Module.prototype._compile = function (code, file, ...rest) {
     code = code.replace(
       /throw\{currentFilepath:(\w+)\.getFilePath\(\),error:(\w+)\}/,
       "{console.log(`Left out ${$1.getFilePath()}: ${$2}`);return}",
-    );
+    )
+      // include says what Pyright checks, often without the tests. It answers
+      // in other files as well, and leaves out only what exclude names. With
+      // more to find, the usual excludes hold beside the project's own.
+      .replace(
+        /(\w+)\.initializeFromJson\((\w+),/,
+        '$1.wide=Array.isArray($2.include)&&$2.include.push("."),$&',
+      )
+      .replace(/0===(\w+)\.exclude\.length/, "($1.wide||$&)");
   return compile.call(this, code, file, ...rest);
 };
 

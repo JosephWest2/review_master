@@ -4,6 +4,7 @@
 //! never a language's toolchain.
 mod build;
 pub(crate) mod cargo;
+mod go;
 mod install;
 mod languages;
 mod projects;
@@ -15,7 +16,7 @@ pub(crate) use resolution::{Resolution, Seen};
 #[cfg(test)]
 mod tests;
 
-pub(crate) use build::Builds;
+pub(crate) use build::{Builds, once};
 pub(crate) use install::{Transfer, install, installed, remove};
 use projects::{Project, answered, projects};
 use reads::Reads;
@@ -319,16 +320,30 @@ pub(crate) fn describe(recipe: &Recipe, release: &Value, data: &Path) -> Value {
     })
 }
 
-/// The code of a snapshot, to know a later one with the same. A Rust build may
-/// add the lock file itself.
-fn code(snapshot: &rvw_git::Snapshot) -> String {
-    let mut hash = blake3::Hasher::new();
+/// The code of a snapshot for each language, to know a later one with the
+/// same. Source of the others does not count, and a Rust build may add the
+/// lock file itself.
+fn codes(snapshot: &rvw_git::Snapshot) -> HashMap<&'static str, String> {
+    let hashes = RECIPES.iter().map(|r| (r.language, blake3::Hasher::new()));
+    let mut hashes: Vec<_> = hashes.collect();
     for (path, entry) in snapshot.files() {
-        if !path.ends_with("Cargo.lock") {
-            hash.update(format!("{path}\0{} {}\0", entry.mode, entry.id).as_bytes());
+        if path.ends_with("Cargo.lock") {
+            continue;
+        }
+        let line = format!("{path}\0{} {}\0", entry.mode, entry.id);
+        let of = RECIPES
+            .iter()
+            .find(|r| projects::is_source(r.language, path));
+        for (language, hash) in &mut hashes {
+            if of.is_none_or(|r| r.language == *language) {
+                hash.update(line.as_bytes());
+            }
         }
     }
-    hash.finalize().to_string()
+    let hashes = hashes.iter();
+    hashes
+        .map(|(l, h)| (*l, h.finalize().to_string()))
+        .collect()
 }
 
 /// The state of a project without a current index while nothing is built, and
@@ -337,10 +352,10 @@ fn standing<'a>(
     row: &'a Value,
     builds: &'a [build::Build],
     earlier: &[(String, String)],
-    code: &str,
+    codes: &HashMap<&str, String>,
 ) -> (&'static str, Option<&'a str>) {
     let same = |l: &str, p: &str| row["language"] == l && row["project"] == p;
-    let mut tried = builds.iter().filter(|b| b.code == code);
+    let mut tried = builds.iter().filter(|b| codes[b.language] == b.code);
     match tried.find(|b| same(b.language, &b.project)) {
         Some(b) if matches!(b.state, "failed" | "cancelled") => (b.state, b.error.as_deref()),
         _ if row["state"] == "stale" => ("stale", row["error"].as_str()),
@@ -350,6 +365,15 @@ fn standing<'a>(
         ),
         _ => ("not_built", None),
     }
+}
+
+/// The languages with source here that an indexer reads.
+pub(crate) fn sources(snapshot: &rvw_git::Snapshot) -> Vec<&'static str> {
+    let has = |r: &&Recipe| {
+        let mut files = snapshot.files().keys();
+        files.any(|path| projects::is_source(r.language, path))
+    };
+    RECIPES.iter().filter(has).map(|r| r.language).collect()
 }
 
 /// What navigation_status says where a build can help.
@@ -383,10 +407,15 @@ pub fn navigation_requirements(
             let repo = Path::new(entry["repo"].as_str().unwrap_or(repo));
             let root = repo.join(project);
             // The same words as the warning on the finished index.
-            let own = virtual_env
-                .clone()
-                .or_else(|| python::nearby(&mut reads, &root, repo));
+            let own = match language {
+                "go" => go::cache(&get),
+                _ => virtual_env
+                    .clone()
+                    .or_else(|| python::nearby(&mut reads, &root, repo)),
+            };
             let own = own.as_ref().map(|v| v.to_string_lossy());
+            // The failure says which modules it lacked.
+            let own = own.filter(|_| language != "go" || entry["state"] != "failed");
             if let Some(warning) =
                 languages::lacking(&mut reads, language, &root, repo, own.as_deref())
             {
@@ -416,6 +445,48 @@ pub fn navigation_requirements(
             entry.as_object_mut().unwrap().remove("guidance");
         }
     }
+    say_once(status.as_array_mut().into_iter().flatten().collect());
+}
+
+/// A project's directory in a sentence.
+fn place(project: &str) -> &str {
+    match project {
+        "." => "the repository root",
+        directory => directory,
+    }
+}
+
+/// A warning about several projects goes with the first and names the others.
+fn say_once(mut entries: Vec<&mut Value>) {
+    let mut first: HashMap<_, (usize, usize)> = HashMap::new();
+    let mut others: HashMap<_, Vec<String>> = HashMap::new();
+    for (i, entry) in entries.iter_mut().enumerate() {
+        let repo = entry["repo"].clone().to_string();
+        let project = place(entry["project"].as_str().unwrap_or_default()).to_owned();
+        let Some(warnings) = entry.get_mut("warnings").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let mut place = 0;
+        warnings.retain(|warning| {
+            let said = (repo.clone(), warning.to_string());
+            if first.contains_key(&said) {
+                others.entry(said).or_default().push(project.clone());
+                return false;
+            }
+            first.insert(said, (i, place));
+            place += 1;
+            true
+        });
+        if warnings.is_empty() {
+            entry.as_object_mut().unwrap().remove("warnings");
+        }
+    }
+    for (said, projects) in others {
+        let (i, place) = first[&said];
+        let warning = &mut entries[i]["warnings"][place];
+        let text = warning.as_str().unwrap_or_default();
+        *warning = json!(format!("{text} The same for {}.", projects.join(", ")));
+    }
 }
 
 /// A file that an installed package brought.
@@ -436,6 +507,12 @@ fn lacking(
     repo: &Path,
     env: &[(String, String)],
 ) -> Option<String> {
+    if language == "go" {
+        let given = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.into());
+        let cache = go::cache(|name| given(name).or_else(|| std::env::var_os(name)));
+        let cache = cache.as_ref().and_then(|c| c.to_str());
+        return languages::lacking(reads, language, root, repo, cache);
+    }
     languages::lacking(reads, language, root, repo, python_environment(env))
 }
 
@@ -552,6 +629,87 @@ fn partly_covered(
         .collect()
 }
 
+/// For each index, how many files of its project no index answers for, of how
+/// many, and where those are. A file belongs to the closest project listed.
+fn unanswered(
+    snapshot: &rvw_git::Snapshot,
+    entries: &[Value],
+    usable: &[&crate::scip::Database],
+) -> Vec<Option<(usize, usize, String)>> {
+    let key = |e: &Value| {
+        Some((
+            recipe(e["language"].as_str()?)?.language,
+            e["project"].as_str()?.to_owned(),
+        ))
+    };
+    let rows: HashMap<_, _> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| Some((key(e)?, i)))
+        .collect();
+    let mut left = vec![vec![]; entries.len()];
+    // By project and directory: its source files, and those left out.
+    let mut within: HashMap<(usize, &str), [usize; 2]> = HashMap::new();
+    for (path, entry) in snapshot.files() {
+        let of = RECIPES
+            .iter()
+            .find(|r| projects::is_source(r.language, path));
+        let Some(of) = of.filter(|_| matches!(entry.mode, 0o100644 | 0o100755)) else {
+            continue;
+        };
+        let above = || std::iter::successors(parent(path), |d| parent(d));
+        let row = above().find_map(|d| Some((d, *rows.get(&(of.language, d.to_owned()))?)));
+        let Some((project, row)) = row.filter(|(_, row)| entries[*row]["state"] == "attached")
+        else {
+            continue;
+        };
+        let out = crate::scip::owner(usable, path).is_none();
+        if out {
+            left[row].push(path);
+        }
+        for directory in above() {
+            let count = within.entry((row, directory)).or_default();
+            count[0] += 1;
+            count[1] += usize::from(out);
+            if directory == project {
+                break;
+            }
+        }
+    }
+    let describe = |(row, files): (usize, Vec<&String>)| {
+        let project = entries[row]["project"].as_str()?;
+        let all = within.get(&(row, project))?[0];
+        let mut places: HashMap<&str, usize> = HashMap::new();
+        for file in &files {
+            let above = std::iter::successors(parent(file), |d| parent(d));
+            let whole = above.map_while(|d| Some((d, within.get(&(row, d))?)));
+            let whole = whole.filter(|(_, [all, out])| all == out).map(|(d, _)| d);
+            *places.entry(whole.last().unwrap_or(file)).or_default() += 1;
+        }
+        let mut places: Vec<_> = places.into_iter().collect();
+        places.sort_by_key(|(place, count)| (std::cmp::Reverse(*count), *place));
+        let more: usize = places.iter().skip(3).map(|(_, count)| count).sum();
+        let named = places.iter().take(3).map(|(place, count)| match count {
+            1 => (*place).to_owned(),
+            n => format!("{place} ({n})"),
+        });
+        let mut named = named.collect::<Vec<_>>().join(", ");
+        if more > 0 {
+            named.push_str(&format!(" and {more} more files"));
+        }
+        if files.len() < all {
+            named.insert_str(0, ": ");
+        } else {
+            named.clear();
+        }
+        (!files.is_empty()).then(|| (files.len(), all, format!(
+            "Source files without precise answers, {} of {all}{named}. The indexer or the project's configuration leaves them out.",
+            files.len()
+        )))
+    };
+    left.into_iter().enumerate().map(describe).collect()
+}
+
 /// Projects without an index that wait for this one's to hold them.
 fn waiting_inside<'a>(
     outer: &Project,
@@ -581,10 +739,19 @@ impl crate::Api {
             payload: payload.clone(),
             ..Default::default()
         };
-        let Ok((head, _)) = reader.saved(&revision) else {
+        let Ok((head, base)) = reader.saved(&revision) else {
             return json!([]);
         };
         let mut rows = self.indexes(repo, &head);
+        let languages = |rows: &[Value]| -> HashSet<String> {
+            let attached = rows.iter().filter(|r| r["state"] == "attached");
+            attached
+                .map(|r| r["language"].as_str().unwrap_or_default().into())
+                .collect()
+        };
+        let base = base.filter(|b| b.tree() != head.tree());
+        let base = base.map(|b| languages(&self.snapshot_indexes(repo, &b)));
+        let mut compared = HashSet::new();
         // Files of the others have precise answers from an index listed here.
         rows.retain(|row| row["answered"] != true);
         let git = reader.is_worktree_root().unwrap_or(false);
@@ -593,9 +760,11 @@ impl crate::Api {
             let now = reader.clone().unsaved().snapshot("WORKTREE");
             now.map_or(true, |now| now.tree() == head.tree())
         };
-        let builds = self.builds.list(Some(repo)).unwrap_or_default();
+        let mut builds = self.builds.list(Some(repo)).unwrap_or_default();
         let earlier = crate::scip::built(&self.directory, repo);
-        let code = code(&head);
+        let codes = codes(&head);
+        builds.retain(|b| !b.finished() || b.code == codes[b.language]);
+        once(&mut builds);
         let indexers = self.indexers();
         let settings = self.settings();
         // One request builds all of them, so all say the same about it.
@@ -617,7 +786,7 @@ impl crate::Api {
                 _ if !shown => ("other_code", None),
                 _ if tool.is_some_and(|t| t["available"] != true) => ("unavailable", None),
                 _ if builds.iter().any(|b| !b.finished()) => ("building", None),
-                _ => standing(row, &builds, &earlier, &code),
+                _ => standing(row, &builds, &earlier, &codes),
             };
             let mut entry = json!({"language":row["language"],"project":row["project"],"tree":head.tree(),"attached":state == "attached","state":state,"settings":row["settings"]});
             let key = match state {
@@ -625,17 +794,47 @@ impl crate::Api {
                 state => format!("guidance.index.{state}"),
             };
             // It can hold all that an indexer printed, with the cause at its end.
-            let mut reason: Vec<char> = reason.unwrap_or_default().chars().collect();
-            if reason.len() > 400 {
-                reason.splice(100..reason.len() - 300, " … ".chars());
+            let reason = reason.unwrap_or_default();
+            let known = reason.find(" The indexer said: ");
+            let start = known.map_or(100, |at| reason[..at].chars().count());
+            let mut reason: Vec<char> = reason.chars().collect();
+            if reason.len() > start + 300 {
+                reason.splice(start..reason.len() - 300, " … ".chars());
             }
             let reason = String::from_iter(reason);
             let text = settings.text(&key).replace("{download}", &download);
             let text = text.replace("{reason}", &reason);
+            let mut warnings = vec![];
             if BUILDABLE.contains(&state) && row["inside_warning"].is_string() {
-                entry["warnings"] = json!([row["inside_warning"]]);
+                warnings.push(row["inside_warning"].clone());
             }
-            entry["guidance"] = json!(text.trim());
+            // A few files that a project leaves out are normal.
+            let count = |k: &str| row["unanswered"][k].as_u64();
+            let counts = count("files").zip(count("of"));
+            if counts.is_some_and(|(files, of)| files * 10 >= of) {
+                warnings.extend(row["warnings"].as_array().and_then(|w| w.last()).cloned());
+            }
+            let language = row["language"].as_str().unwrap_or_default();
+            let there = base.as_ref().map(|b| b.contains(language));
+            if let Some(there) = there.filter(|there| *there != (state == "attached"))
+                && compared.insert(language.to_owned())
+            {
+                warnings.push(json!(if there {
+                    "This is about the head of the comparison. Its base has an index, so answers are exact there."
+                } else {
+                    "Only the head of the comparison has this index. Answers in its base are approximate."
+                }));
+            }
+            if !warnings.is_empty() {
+                entry["warnings"] = json!(warnings);
+            }
+            // Another one that failed for the same says it.
+            let same =
+                |b: &&build::Build| row["language"] == b.language && row["project"] == b.project;
+            let own = builds.iter().find(same).filter(|_| state == "failed");
+            if !own.is_some_and(|b| b.missing.is_some() && b.supply.is_none()) {
+                entry["guidance"] = json!(text.trim());
+            }
             entry
         };
         rows.iter().map(entry).collect()
@@ -672,7 +871,8 @@ impl crate::Api {
                 let api = self.clone();
                 let (builds, parser) = tokio::task::spawn_blocking(move || {
                     let filter = (!scope.is_empty()).then_some(scope.as_str());
-                    let tried = api.builds.list(filter)?;
+                    let mut tried = api.builds.list(filter)?;
+                    once(&mut tried);
                     let mut entries: Vec<_> = tried.iter().map(|b| json!(b)).collect();
                     let repos = match filter {
                         Some(repo) => [repo.to_owned()].into(),
@@ -692,7 +892,7 @@ impl crate::Api {
                             continue;
                         };
                         let earlier = crate::scip::built(&data, &repo);
-                        let code = code(&snapshot);
+                        let codes = codes(&snapshot);
                         let here = tried.iter().filter(|b| b.repo == repo).cloned();
                         let here: Vec<_> = here.collect();
                         for mut row in api.indexes(&repo, &snapshot) {
@@ -704,7 +904,7 @@ impl crate::Api {
                                         && row["project"] == b.project
                                 });
                                 entry["state"] = json!(running.map_or_else(
-                                    || standing(&row, &here, &earlier, &code).0,
+                                    || standing(&row, &here, &earlier, &codes).0,
                                     |b| b.state,
                                 ));
                                 if row["projects_inside"].is_number() {
@@ -731,11 +931,13 @@ impl crate::Api {
                     let mut parser = json!(parser);
                     navigation_requirements(&mut parser, "", None, |name| {
                         let given = environment.iter().find(|(k, _)| k == name);
-                        // As in a build, only the path can be the daemon's.
+                        // As in a build, all but this can be the daemon's.
                         given.map(|(_, v)| v.into()).or_else(|| {
-                            (name == "PATH").then(|| std::env::var_os(name)).flatten()
+                            let own = || std::env::var_os(name);
+                            (name != "VIRTUAL_ENV").then(own).flatten()
                         })
                     });
+                    say_once(entries.iter_mut().collect());
                     Ok::<_, Error>((entries, parser))
                 })
                 .await
@@ -782,6 +984,8 @@ impl crate::Api {
                     settings,
                 };
                 let (builds, left_out, inside) = self.build(request).await?;
+                let mut builds: Vec<_> = builds.iter().map(|b| json!(b)).collect();
+                say_once(builds.iter_mut().collect());
                 let mut answer = json!({"build":builds[0],"builds":builds,"left_out":left_out});
                 if inside > 0 {
                     answer["note"] = json!(format!(
@@ -866,7 +1070,7 @@ impl crate::Api {
             }
         }
         entries.extend(
-            all.into_iter()
+            all.iter()
                 .zip(stale)
                 .map(|(db, stale)| self.describe_index(repo, snapshot, db, stale)),
         );
@@ -889,6 +1093,18 @@ impl crate::Api {
                 }
             }
         }
+        let without = unanswered(snapshot, &entries, &usable);
+        for (entry, without) in entries.iter_mut().zip(without) {
+            if let Some((files, of, text)) = without {
+                entry["unanswered"] = json!({"files":files,"of":of});
+                let mut warnings = entry["warnings"].take();
+                match warnings.as_array_mut() {
+                    Some(all) => all.push(json!(text)),
+                    None => warnings = json!([text]),
+                }
+                entry["warnings"] = warnings;
+            }
+        }
         entries.sort_by_cached_key(|e| {
             let language = RECIPES.iter().position(|r| e["language"] == r.language);
             let project = e["project"].as_str().unwrap_or_default().to_owned();
@@ -901,22 +1117,22 @@ impl crate::Api {
         &self,
         repo: &str,
         snapshot: &rvw_git::Snapshot,
-        db: crate::scip::Database,
+        db: &crate::scip::Database,
         stale: Option<String>,
     ) -> Value {
         let project = db.project().to_owned();
         let report = db
             .report()
             .unwrap_or_else(|| json!({"commit":"WORKTREE","tree":snapshot.tree()}));
-        let Some((built, r)) = db.built.zip(recipe(&db.language)) else {
+        let Some((built, r)) = db.built.as_ref().zip(recipe(&db.language)) else {
             return json!({"repo":repo, "language":db.language,"project":project,"state":"attached", "indexer":report["tool"], "attached":report});
         };
-        let mut b = build::Build::new(repo.into(), r, built.version);
+        let mut b = build::Build::new(repo.into(), r, built.version.clone());
         b.project = project;
         b.id = built.id;
         b.seconds = built.seconds;
-        b.resolution = built.resolution;
-        b.warnings = built.warnings;
+        b.resolution = built.resolution.clone();
+        b.warnings = built.warnings.clone();
         b.attached = Some(report);
         if let Some(reason) = stale {
             b.state = "stale";
@@ -980,9 +1196,15 @@ impl crate::Api {
             found.push(Project::new(recipe, selected.unwrap_or(".")));
         }
         // Rust may create Cargo.lock, so it goes before the others. What
-        // failed goes after what has not had its turn, longest ago first.
+        // failed goes after what has not had its turn, longest ago first,
+        // unless it lacked something that the person may have supplied.
         let mut failed = self.builds.failed(scope);
-        found.sort_by_cached_key(|p| (failed.get(&p.key()).copied(), p.recipe.language != "rust"));
+        let first = self.builds.first(scope);
+        found.sort_by_cached_key(|p| {
+            let key = p.key();
+            let turn = failed.get(&key).copied();
+            (!first.contains(&key), turn, p.recipe.language != "rust")
+        });
         // The last job of a request is settled before its failure is listed.
         failed.extend(settled.into_iter().flatten().map(|k| (k.clone(), 0)));
         let all = crate::scip::Database::all(&self.directory, scope, &snapshot, None);
@@ -991,7 +1213,7 @@ impl crate::Api {
             .iter()
             .map(|p| index_of(&all, p).filter(|db| db.changed(scope, seen).is_none()))
             .collect();
-        let code = code(&snapshot);
+        let codes = codes(&snapshot);
         let mut builds = vec![];
         let mut left_out = vec![];
         let mut inside = 0;
@@ -1011,7 +1233,7 @@ impl crate::Api {
             let version = release["version"].as_str().unwrap_or_default().into();
             let mut b = build::Build::new(scope.clone(), p.recipe, version);
             b.project.clone_from(&p.directory);
-            b.code.clone_from(&code);
+            b.code.clone_from(&codes[b.language]);
             let root = Path::new(scope).join(&p.directory);
             let given = &request.environment;
             let env = python::chosen(&mut reads, p.recipe, given, &root, Path::new(scope));
@@ -1106,6 +1328,7 @@ impl crate::Api {
                     recheck,
                     allowed: counted || budget > 0,
                     project: b.project.clone(),
+                    named: request.project.is_some(),
                     reader: reader.clone(),
                     recipe,
                     release: settings.value(&recipe.setting()),

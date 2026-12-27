@@ -52,6 +52,9 @@ pub(crate) struct Build {
     /// It has a place within index.max_projects.
     #[serde(skip)]
     pub counted: bool,
+    /// The attempt before this one lacked something too.
+    #[serde(skip)]
+    again: bool,
     /// The caller's values for the names in ENVIRONMENT, for this project.
     #[serde(skip)]
     pub environment: Vec<(String, String)>,
@@ -83,6 +86,7 @@ impl Build {
             code: String::new(),
             reuses: None,
             counted: false,
+            again: false,
             environment: vec![],
         }
     }
@@ -103,6 +107,35 @@ impl Build {
         self.fail(format!("Missing {missing}. {supply}"));
         self.missing = Some(missing.into());
         self.supply = Some(supply.into());
+    }
+}
+
+/// Say once what several builds lacked, with the first of them.
+pub(crate) fn once(builds: &mut [Build]) {
+    for i in 0..builds.len() {
+        let (first, rest) = builds[i..].split_first_mut().unwrap();
+        let (Some(missing), Some(supply)) = (&first.missing, &first.supply) else {
+            continue;
+        };
+        let mut others = vec![];
+        for b in rest {
+            if b.repo == first.repo && b.missing == first.missing && b.supply == first.supply {
+                let said = b.error.take().unwrap_or_default();
+                let own = said.strip_prefix(&format!("Missing {missing}. {supply}"));
+                let own = own.unwrap_or_default();
+                b.error = Some(format!(
+                    "Missing {missing}, as for {}.{own}",
+                    super::place(&first.project)
+                ));
+                b.supply = None;
+                others.push(super::place(&b.project).to_owned());
+            }
+        }
+        if !others.is_empty() {
+            let known = format!("Missing {missing}. {supply}");
+            let named = format!("{known} The same stopped {}.", others.join(", "));
+            first.error = first.error.take().map(|e| e.replacen(&known, &named, 1));
+        }
     }
 }
 
@@ -149,6 +182,8 @@ impl State {
     }
 
     fn reserve(&mut self, build: &mut Build) -> rvw_core::Result<Job> {
+        let mut earlier = self.builds.iter().filter(|b| b.same(build));
+        build.again = earlier.any(|b| b.missing.is_some());
         self.forget(build);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -185,6 +220,8 @@ pub(crate) struct Plan {
     /// Whether the request may still build this when it cannot be reused.
     pub allowed: bool,
     pub project: String,
+    /// The request names the project.
+    pub named: bool,
     pub recipe: &'static Recipe,
     pub release: Value,
     pub data: PathBuf,
@@ -257,6 +294,14 @@ impl Builds {
         let builds = self.list(Some(repo)).unwrap_or_default();
         let failed = builds.iter().filter(|b| b.state == "failed");
         failed.map(|b| (b.key(), b.id)).collect()
+    }
+
+    /// Those of the failed that go first, as what they lacked may be there now.
+    /// Only once, so that the others get their turn.
+    pub(super) fn first(&self, repo: &str) -> std::collections::HashSet<super::Key> {
+        let builds = self.list(Some(repo)).unwrap_or_default();
+        let first = |b: &&Build| b.state == "failed" && b.missing.is_some() && !b.again;
+        builds.iter().filter(first).map(Build::key).collect()
     }
 
     pub(crate) fn detach(&self, repo: &str, language: Option<&str>, project: Option<&str>) {
@@ -437,6 +482,7 @@ impl Builds {
             recheck,
             allowed,
             project,
+            named,
             reader,
             recipe,
             release,
@@ -481,7 +527,9 @@ impl Builds {
                 }
                 let program = super::install(&transfer, recipe, &release, &data, &env)?;
                 let snapshot = reader.snapshot("WORKTREE")?;
-                let code = super::code(&snapshot);
+                let code = super::codes(&snapshot)
+                    .remove(recipe.language)
+                    .unwrap_or_default();
                 let mut separate = vec![];
                 if recipe.language == "typescript" {
                     let below = super::projects::separate(&snapshot, &project);
@@ -490,6 +538,7 @@ impl Builds {
                 let mut inputs =
                     crate::scip::Inputs::capture(&root, snapshot, transfer, recipe.language)?;
                 inputs.built.project = project;
+                inputs.named = named;
                 inputs.built.id = id;
                 inputs.built.version = release["version"].as_str().unwrap_or_default().into();
                 inputs
@@ -536,13 +585,16 @@ impl Builds {
             b.state = "running";
             // It may have been installed while this build was queued.
             b.warnings.clear();
-            b.warnings.extend(super::lacking(
-                &mut super::reads::Reads::default(),
-                recipe.language,
-                &place.directory,
-                &place.repo,
-                &environment,
-            ));
+            // Go itself checks that next.
+            if recipe.language != "go" {
+                b.warnings.extend(super::lacking(
+                    &mut super::reads::Reads::default(),
+                    recipe.language,
+                    &place.directory,
+                    &place.repo,
+                    &environment,
+                ));
+            }
             b.progress = format!("Starting {}", recipe.indexer);
         });
         let output = data.join("indexers").join(format!(".build-{id}.scip"));
@@ -585,6 +637,9 @@ impl Builds {
         self.end(id, |b| match result {
             Ok(_) => b.state = "attached",
             Err(Outcome::Cancelled) => b.state = "cancelled",
+            Err(Outcome::Failed(e)) if e.ends_with("No documents in this SCIP index") => {
+                b.fail(format!("{} found no file to index here. The project's configuration leaves all of them out.", recipe.indexer));
+            }
             Err(Outcome::Failed(e)) => b.fail(e),
             Err(Outcome::Io(e)) => b.fail(format!("Cannot prepare index files in {dir}. {e}")),
             Err(Outcome::Lacks(cause, line)) => {
@@ -775,7 +830,7 @@ impl Builds {
                         &Cause {
                             text: "",
                             missing: "Go packages required by this module",
-                            supply: "Run go mod download in this directory with the project's Go toolchain, then check go list -deps -test ./... and build again.",
+                            supply: "Run go mod download in the module's directory with the project's Go toolchain, then check go list -deps -test ./... and build again.",
                         },
                         log.tail(),
                     ));

@@ -686,6 +686,12 @@ pub(super) fn compile(
     ensure!(metadata.is_file(), "Give a regular SCIP file");
     let bytes = read_index(file, metadata.len(), &limits[0])?;
     let index = wire::read(bytes, limits).context("Cannot read SCIP")?;
+    // A project inside another can be one that the configuration leaves out.
+    // An index that says so keeps it from being built again and again.
+    ensure!(
+        !index.documents.is_empty() || built && project != ".",
+        "No documents in this SCIP index"
+    );
     let mut input = Documents::new();
     let mut skipped = Vec::new();
     let mut paths = Vec::new();
@@ -962,7 +968,10 @@ pub(super) fn compile(
             "No SCIP document matches this snapshot. The first: {first}. Paths in an index start at the directory it was made in, which has to be the repository's root."
         );
     }
-    ensure!(occurrences > 0, "No usable SCIP names in this snapshot");
+    ensure!(
+        occurrences > 0 || documents == 0,
+        "No usable SCIP names in this snapshot"
+    );
     transaction.commit()?;
     Ok(Stats {
         paths,

@@ -212,6 +212,25 @@ pub(crate) fn change(
             if !stats.misplaced.is_empty() {
                 result["misplaced"] = json!(stats.misplaced);
             }
+            // As the closest index this would answer for files that one around
+            // it holds too, and which knows the uses in the rest.
+            if let Some(inputs) = inputs.filter(|i| !i.named) {
+                let mut rows =
+                    conn.prepare("SELECT path FROM files WHERE skipped=0 AND parser=0")?;
+                let mut held = 0;
+                for path in rows.query_map([], |row| row.get::<_, String>(0))? {
+                    held += usize::from(inside(&path?, project));
+                }
+                if existing.iter().any(|db| {
+                    db.language == inputs.built.language
+                        && db.project() != project
+                        && inside(project, db.project())
+                        && db.holds(project) >= held
+                        && db.changed(scope, &mut Default::default()).is_none()
+                }) {
+                    conn.execute("UPDATE files SET parser=1", [])?;
+                }
+            }
             // Save the report with the index. Publishing both takes one rename.
             conn.execute(
                 "CREATE TABLE publication AS SELECT ? AS repo, ? AS report",

@@ -204,6 +204,7 @@ impl Run {
 
     fn plan(&self, memory: u64, time: Duration) -> Plan {
         Plan {
+            named: false,
             recheck: false,
             allowed: true,
             project: ".".into(),
@@ -1807,7 +1808,11 @@ impl Fake {
             fs::set_permissions(file, fs::Permissions::from_mode(0o755))
         };
         executable(&data.path().join("cargo"), "#!/bin/sh\nexit 0\n")?;
-        executable(&data.path().join("go"), "#!/bin/sh\necho '{}'\n")?;
+        let go = "#!/bin/sh\nif test $1 = list; then test ! -f lacks; fi\necho '{}'\n";
+        executable(
+            &data.path().join("go"),
+            &go.replace("lacks;", "lacks || exit 1;"),
+        )?;
         for (lang, arg) in [("rust", 4), ("typescript", 6), ("python", 4), ("go", 3)] {
             let r = super::recipe(lang).unwrap();
             let dir = install::target(r, data.path(), &api.settings().value(&r.setting()));
@@ -1866,7 +1871,7 @@ fn fake_index(root: &Path, project: &str, files: &[&str]) -> std::io::Result<()>
 async fn an_agent_is_told_the_state_of_the_index() -> anyhow::Result<()> {
     let (_dir, root) = repository(&[
         (".gitignore", "wait\nfail\n.venv\n"),
-        ("setup.py", ""),
+        ("requirements.txt", ""),
         ("a.py", "fn add() {}\n"),
     ]);
     fake_index(&root, ".", &["a.py"])?;
@@ -1989,6 +1994,177 @@ async fn an_agent_is_told_the_state_of_the_index() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn an_index_that_adds_nothing_leaves_the_outer_one_to_answer() -> anyhow::Result<()> {
+    let add = "fn add() {}\n";
+    let (_dir, root) = repository(&[
+        ("pyproject.toml", ""),
+        ("a.py", add),
+        // The root index holds one of three here, and its own no more.
+        ("lib/setup.cfg", ""),
+        ("lib/a.py", add),
+        ("lib/b.py", add),
+        ("lib/in/c.py", add),
+        // The configuration leaves this out.
+        ("docs/requirements.txt", ""),
+        ("docs/conf.py", ""),
+    ]);
+    fake_index(&root, ".", &["a.py", "lib/a.py"])?;
+    fake_index(&root, "lib", &["a.py"])?;
+    fake_index(&root, "docs", &[])?;
+    commit(&root);
+    std::fs::write(root.join("notes"), "")?;
+    let fake = Fake::new(&root).await?;
+    fake.build(json!({})).await?;
+    let list = fake.settled().await;
+    assert_eq!(
+        names(&list["builds"]),
+        ["python .", "python docs", "python lib"],
+        "{list}"
+    );
+    assert_eq!(list["parser"], json!([]));
+    let answers = || {
+        let reader = fake.api.code.reader(&fake.scope).unwrap();
+        let snapshot = reader.snapshot("WORKTREE").unwrap();
+        let all = crate::scip::Database::all(fake.data.path(), &fake.scope, &snapshot, None);
+        let all: Vec<_> = all.iter().collect();
+        let owner = crate::scip::owner(&all, "lib/a.py").unwrap();
+        owner.project().to_owned()
+    };
+    assert_eq!(answers(), ".");
+    // Which files have no precise answers is said there and on opening.
+    let left = [
+        None,
+        Some((1, 1, "1 of 1. ")),
+        Some((2, 3, "2 of 3: lib/b.py, lib/in. ")),
+    ];
+    let open = fake.api.explore(json!({"path":root,"compare":"HEAD"}));
+    let open = open.await?["navigation"].clone();
+    for (i, left) in left.iter().enumerate() {
+        let row = &list["builds"][i];
+        let count = left.map(|(files, of, _)| json!({"files":files,"of":of}));
+        assert_eq!(row["unanswered"], json!(count), "{row}");
+        for row in [row, &open[i]] {
+            let said = row["warnings"].to_string();
+            let text = left.map_or("", |(.., text)| text);
+            assert_eq!(said.contains("without precise answers"), left.is_some());
+            assert!(said.contains(text), "{said}");
+        }
+    }
+    let base = "Answers in its base are approximate";
+    assert_eq!(open.to_string().matches(base).count(), 1, "{open}");
+    // One that is asked for by name can know other packages.
+    let detach = (Some("python"), Some("lib".into()));
+    let detach = fake
+        .api
+        .change_index(fake.scope.clone(), "WORKTREE".into(), None, detach);
+    detach.await?;
+    fake.build(json!({"project":"lib"})).await?;
+    fake.settled().await;
+    assert_eq!(answers(), "lib");
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_lacked_something_is_built_first_and_said_once() -> anyhow::Result<()> {
+    let add = "fn add() {}\n";
+    let (_dir, root) = repository(&[
+        (".gitignore", "lacks\n"),
+        ("a/go.mod", ""),
+        ("a/a.go", add),
+        ("b/go.mod", ""),
+        ("b/a.go", add),
+        ("c/go.mod", ""),
+        ("c/a.go", add),
+    ]);
+    for project in ["a", "b", "c"] {
+        fake_index(&root, project, &["a.go"])?;
+    }
+    for project in ["a", "b"] {
+        std::fs::write(root.join(project).join("lacks"), "")?;
+    }
+    let fake = Fake::new(&root).await?;
+    fake.limit(2).await;
+    let build = async || names(&fake.build(json!({})).await.unwrap()["builds"]);
+    assert_eq!(build().await, ["go a", "go b"]);
+    let list = fake.settled().await;
+    assert_eq!(
+        names(&list["builds"]),
+        ["go a failed", "go b failed"],
+        "{list}"
+    );
+    let [first, second] = [0, 1].map(|i| list["builds"][i]["error"].as_str().unwrap());
+    assert!(
+        first.contains("build again. The same stopped b. The indexer said: "),
+        "{first}"
+    );
+    assert!(second.starts_with("Missing Go packages required by this module, as for a. The"));
+    let mut open = fake.api.explore(json!({"path":root})).await?["navigation"].take();
+    super::navigation_requirements(&mut open, &fake.scope, Some(""), |_| {
+        Some(fake.data.path().into())
+    });
+    assert!(
+        open[0]["guidance"].as_str().unwrap().contains("stopped b"),
+        "{open}"
+    );
+    assert_eq!(open[1]["guidance"], Value::Null, "{open}");
+    // The person followed the advice in one of the two.
+    std::fs::remove_file(root.join("a/lacks"))?;
+    assert_eq!(build().await, ["go a", "go b"]);
+    fake.settled().await;
+    // The other had its second chance. What is current takes no place.
+    assert_eq!(build().await, ["go a", "go c", "go b"]);
+    fake.settled().await;
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[test]
+fn go_modules_that_are_not_downloaded_are_known_before_a_build() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        ("cache/example.com/!there@v1.0.0/a.go", ""),
+        ("home/.config/go/env", "GOFLAGS=\nGOMODCACHE=/elsewhere\n"),
+    ]);
+    let cache = root.join("cache");
+    let said = |text: &str| {
+        std::fs::write(root.join("go.mod"), text).unwrap();
+        let place = cache.to_str();
+        languages::lacking(&mut Reads::default(), "go", &root, &root, place).is_some()
+    };
+    let there = "go 1.22\n\nrequire example.com/There v1.0.0\n";
+    let gone = "require (\n\texample.com/There v1.0.0 // used\n\texample.com/gone v1.0.0\n)\n";
+    assert!(!said(there));
+    assert!(said(&format!("{there}{gone}")));
+    // One that others import, one from a directory, and an old go.mod.
+    assert!(!said(&format!(
+        "{there}require example.com/gone v1.0.0 // indirect\n"
+    )));
+    assert!(!said(&format!(
+        "{there}{gone}replace example.com/gone => ../gone\n"
+    )));
+    assert!(!said(&format!("go 1.16\n{gone}")));
+    std::fs::write(root.join("go.work"), "")?;
+    assert!(!said(&format!("{there}{gone}")));
+    let home = root.join("home");
+    let at = |set: &[(&str, &Path)]| {
+        super::go::cache(|name| {
+            let set = set.iter().find(|(k, _)| *k == name);
+            Some(set?.1.as_os_str().to_owned())
+        })
+    };
+    let own = Path::new("/own");
+    assert_eq!(at(&[("GOPATH", own)]), Some("/own/pkg/mod".into()));
+    assert_eq!(at(&[("HOME", own)]), Some("/own/go/pkg/mod".into()));
+    let env = home.join(".config/go/env");
+    assert_eq!(at(&[("GOENV", &env)]), Some("/elsewhere".into()));
+    assert_eq!(
+        at(&[("GOENV", &env), ("GOMODCACHE", own)]),
+        Some(own.into())
+    );
+    Ok(())
+}
+
 /// Also where only one of the indexers has to be fetched.
 #[tokio::test]
 async fn projects_in_two_languages_share_an_offer() -> anyhow::Result<()> {
@@ -2009,6 +2185,14 @@ async fn projects_in_two_languages_share_an_offer() -> anyhow::Result<()> {
     let list = fake.settled().await;
     assert_eq!(list["parser"][1]["state"], "failed", "{list}");
     std::fs::write(root.join("a.py"), "2")?;
+    // The code of the other one is still what failed.
+    let list = fake.settled().await;
+    assert_eq!(
+        names(&list["parser"]),
+        ["typescript . failed", "python ."],
+        "{list}"
+    );
+    std::fs::write(root.join("a.js"), "2")?;
     let offers = async || {
         let open = fake.api.explore(json!({"path":root})).await.unwrap();
         let rows = open["navigation"].as_array().unwrap().clone();
@@ -2303,10 +2487,13 @@ async fn packages_missing_inside_a_project_are_said_before_it_is_built() -> anyh
     let done = fake.settled().await;
     let built = done["builds"][0]["warnings"].to_string();
     assert!(!built.contains("node_modules"), "{done}");
-    for row in done["parser"].as_array().unwrap() {
-        let warned = row["warnings"].is_array();
-        assert_eq!(warned, row["project"] != "none", "{row}");
-    }
+    // Said once for the three that have none.
+    let rows = done["parser"].as_array().unwrap();
+    let warned: Vec<_> = rows.iter().filter(|r| r["warnings"].is_array()).collect();
+    assert_eq!(warned.len(), 1, "{done}");
+    assert_eq!(warned[0]["project"], "a");
+    let text = warned[0]["warnings"][0].as_str().unwrap();
+    assert!(text.ends_with("The same for b, c."), "{text}");
     // The root has packages installed now, all but one of its own. Those of
     // a and a/in are still missing.
     std::fs::create_dir(root.join("node_modules"))?;
@@ -2860,7 +3047,9 @@ const programs=require("child_process");
 const tried=(f)=>{try{return String(f()).trim()}catch(e){return e.message}};
 console.log(programs.execFileSync("sh",["-c","echo ran"],{encoding:"utf8"}).trim());
 for(const f of [()=>programs.spawnSync("sh",["-c","echo ran"]).stdout,()=>programs.execSync("echo ran"),()=>programs.execFileSync("echo",["ran"])])console.log(tried(f));
-console.log(tried(()=>programs.execSync("git rev-parse HEAD",{stdio:"pipe"})).startsWith("Review"))"#,
+console.log(tried(()=>programs.execSync("git rev-parse HEAD",{stdio:"pipe"})).startsWith("Review"));
+for(const d of [{},{include:["src"]},{include:["src"],exclude:["gen"]},{exclude:["gen"]}]){const a={include:[],exclude:[],initializeFromJson(d,m){for(const k of ["include","exclude"])a[k].push(...d[k]??[])}};
+if(d){a.initializeFromJson(d,1);0===a.include.length&&a.include.push("."),0===a.exclude.length&&["usual"].forEach((e=>a.exclude.push(e)))}console.log(`${a.include}|${a.exclude}`)}"#,
     )?;
     let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/indexing/python.cjs");
     for (answer, said) in [
@@ -2874,8 +3063,9 @@ console.log(tried(()=>programs.execSync("git rev-parse HEAD",{stdio:"pipe"})).st
         node.arg("--require").arg(&hook).arg(&script);
         node.env_remove("RVW_PYTHON");
         node.envs(answer.map(|a| ("RVW_PYTHON", a)));
-        let expected =
-            format!("Left out a.py: Error: Debug Failure\nindexed b.py\n{said}\nfalse\n");
+        let expected = format!(
+            "Left out a.py: Error: Debug Failure\nindexed b.py\n{said}\nfalse\n.|usual\nsrc,.|usual\nsrc,.|gen,usual\n.|gen\n"
+        );
         assert_eq!(String::from_utf8(node.output()?.stdout)?, expected);
     }
     Ok(())
@@ -2911,15 +3101,18 @@ async fn what_an_index_will_lack_is_said_before_it_is_built() -> anyhow::Result<
         list.await.unwrap()
     };
     let mut first = list().await["parser"].clone();
-    for row in first.as_array_mut().unwrap() {
-        let warnings = row.as_object_mut().unwrap().remove("warnings");
-        assert!(
-            warnings.unwrap()[0]
-                .as_str()
-                .unwrap()
-                .starts_with("No node_modules")
-        );
-    }
+    let once = |warnings: &Value| {
+        let text = warnings[0].as_str().unwrap();
+        assert!(text.starts_with("No node_modules"), "{text}");
+        assert!(text.ends_with(" The same for web."), "{text}");
+    };
+    once(
+        &first[0]
+            .as_object_mut()
+            .unwrap()
+            .remove("warnings")
+            .unwrap(),
+    );
     assert_eq!(
         first,
         json!([
@@ -2932,10 +3125,8 @@ async fn what_an_index_will_lack_is_said_before_it_is_built() -> anyhow::Result<
         names(&started["builds"]),
         ["typescript .", "typescript web"]
     );
-    for build in started["builds"].as_array().unwrap() {
-        let warnings = build["warnings"].to_string();
-        assert!(warnings.contains("No node_modules"), "{started}");
-    }
+    once(&started["build"]["warnings"]);
+    assert_eq!(started["builds"][1]["warnings"], Value::Null);
     assert_eq!(started["left_out"], json!([]));
     let note = started["note"].as_str().unwrap();
     assert!(note.contains("not named here: 2."), "{note}");
@@ -2955,7 +3146,9 @@ async fn what_an_index_will_lack_is_said_before_it_is_built() -> anyhow::Result<
         names(&done["builds"]),
         ["typescript .", "typescript in/one", "typescript web"]
     );
-    assert!(warned(0) && warned(1) && !warned(2), "{done}");
+    assert!(warned(0) && !warned(1) && !warned(2), "{done}");
+    let text = done["builds"][0]["warnings"].to_string();
+    assert!(text.contains("The same for in/one."), "{text}");
     let left = done["parser"].as_array().unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(

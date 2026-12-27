@@ -86,9 +86,9 @@ pub(crate) struct Built {
     pub format: u32,
 }
 
-/// Count up when an import finds more or other answers in the same export. A
+/// Count up when a build finds more or other answers in the same code. A
 /// build request then builds again. Until that an older index still answers.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 pub(crate) struct Inputs {
     saved: Snapshot,
@@ -96,6 +96,8 @@ pub(crate) struct Inputs {
     stamps: rvw_git::IndexStamps,
     ignored: Hashes,
     pub built: Built,
+    /// It is asked for by name, and not only as others leave it out.
+    pub named: bool,
 }
 
 fn relevant(language: &str, name: &str) -> bool {
@@ -293,6 +295,7 @@ impl Inputs {
                 resolution,
                 ..Default::default()
             },
+            named: false,
         })
     }
 

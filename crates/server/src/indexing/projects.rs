@@ -167,7 +167,7 @@ pub(crate) fn answered(
     held > 0 && held * 2 >= project.sources
 }
 
-fn is_source(language: &str, name: &str) -> bool {
+pub(super) fn is_source(language: &str, name: &str) -> bool {
     let Some((_, ext)) = name.rsplit_once('.') else {
         return false;
     };
