@@ -70,7 +70,13 @@ import {
 } from "./Divider";
 import { Explorer, type ExplorerActions } from "./Explorer";
 import { type Notice, stream } from "./events";
-import { capture, type Exploration, loadView, type Workspace } from "./explore";
+import {
+  capture,
+  type Exploration,
+  goesOn,
+  loadView,
+  type Workspace,
+} from "./explore";
 import { Finder } from "./Finder";
 import { followCode } from "./Follow";
 import { type Location, locationLists } from "./locations";
@@ -361,16 +367,28 @@ export function App() {
   // The runs of removed lines open in New only. They stay open in any
   // layout and while the new file changes, and fold with another file.
   const opened = createMemo(on(path, () => createSignal<Opened>({ runs: [] })));
-  const input = createMemo(() => {
+  function inputAt(at: Comparison) {
     const target = place()?.target;
     if (!target) return;
     const shown = layout();
     const open = opened()[0]();
     return {
-      ...query(snapshot(), target, shown, !place()?.item),
+      ...query(at, target, shown, !place()?.item),
       expanded: shown.layout === "new" && open.runs.length ? open : undefined,
     };
-  });
+  }
+  const input = createMemo(() => inputAt(snapshot()));
+  // Reads what another version shows here, so that the code does not go away
+  // until its rows are there.
+  async function readAhead(at: Comparison) {
+    const wanted = inputAt(at);
+    const here = viewer()?.position();
+    if (!wanted || !here) return;
+    // The page says itself what is wrong when it opens them.
+    await openRows(wanted)
+      .destination(here.side, here.line)
+      .catch(() => {});
+  }
   const active = () =>
     review()?.status === "pending" || review()?.status === "responded";
   const editable = () =>
@@ -1524,6 +1542,20 @@ export function App() {
       return;
     let stopped = false,
       running = false;
+    // When the first version that this one does not show was found.
+    let newer: number | undefined;
+    // Peek, a list, a card and marked text would go with the next version, which
+    // can come every few seconds. A pointer can rest on a name for hours, and
+    // text can stay marked, so those two hold it up for a minute.
+    function reads() {
+      if (follow.peeked() || locations.pins().length) return true;
+      if (Date.now() - (newer ?? 0) > 60_000) return false;
+      const marked = viewer()?.selected();
+      return (
+        !!document.querySelector(".signature") ||
+        (marked ? !marked.clicked : !!`${getSelection()}`)
+      );
+    }
     const timer = setInterval(async () => {
       if (
         running ||
@@ -1546,11 +1578,23 @@ export function App() {
         setWatchError("");
         if (result.changed || comments.visible())
           setPending(result.exploration_id);
-        else
-          changeSnapshot(
-            { ...from, exploration_id: result.exploration_id },
-            "replace",
-          );
+        else {
+          newer ??= Date.now();
+          if (reads()) return;
+          const next = { ...from, exploration_id: result.exploration_id };
+          // First, or the rows ask for an index that starts from nothing.
+          await goesOn(from, next);
+          await readAhead(next);
+          if (
+            stopped ||
+            id !== navigation ||
+            busy() ||
+            comments.visible() ||
+            reads()
+          )
+            await goesOn(next, from);
+          else changeSnapshot(next, "replace");
+        }
       } catch (e) {
         if (!stopped) setWatchError(String(e));
       } finally {

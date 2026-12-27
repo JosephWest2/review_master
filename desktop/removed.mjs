@@ -1,7 +1,67 @@
 import assert from "node:assert/strict";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { point } from "./navigation.mjs";
 import { comparison, layout, routesApply } from "./responses.mjs";
+
+// What is open or marked stays while other files change, and the page goes on
+// after it. The code is on screen in every frame of that.
+async function keepsReading(page, change) {
+  const row = page.locator(".code .row").filter({ hasText: "pick(18)" });
+  let n = 1;
+  const found = () => {
+    const next = page.waitForResponse(
+      async (r) => r.url().endsWith("/owner/explore") && !!(await r.json()).exploration_id,
+      { timeout: 12000 },
+    );
+    change(++n);
+    return next;
+  };
+  await page.evaluate(() => {
+    window.gone = 0;
+    const look = () => {
+      if (!document.querySelector(".code .row")) window.gone++;
+      if (window.gone !== undefined) requestAnimationFrame(look);
+    };
+    look();
+  });
+  const { x, y, height } = await row.boundingBox();
+  for (const [key, open] of [
+    ["", ".signature"],
+    ["w", ".usagePanel"],
+    ["v", ".peek"],
+    ["drag"],
+  ]) {
+    if (key === "drag") {
+      await page.mouse.move(x + 100, y + height / 2);
+      await page.mouse.down();
+      await page.mouse.move(x + 200, y + height / 2, { steps: 4 });
+      await page.mouse.up();
+    } else {
+      await point(page, "pick(18)", "pick");
+      await page.locator(".signature").filter({ hasText: "pick" }).waitFor();
+      if (key) await page.keyboard.press(key);
+      await page.locator(open).first().waitFor();
+    }
+    const version = page.url();
+    await found();
+    await found();
+    // The answer is there before the page acts on it.
+    await page.waitForTimeout(100);
+    assert.equal(page.url(), version, key);
+    if (open) assert.equal(await page.locator(open).count(), 1, open);
+    await page.keyboard.press("Escape");
+    await page.mouse.move(0, 0);
+    await page.waitForURL((url) => url.href !== version, { timeout: 12000 });
+    await row.waitFor();
+  }
+  const gone = await page.evaluate(() => {
+    const { gone } = window;
+    window.gone = undefined;
+    return gone;
+  });
+  assert.equal(gone, 0, "frames without code");
+}
 
 // What a reader opened, and where they are, while an agent goes on in the
 // working tree.
@@ -251,6 +311,7 @@ async function liveTree(page, { dir, put, some, config }) {
   await page.goBack();
   await code.locator(".row").filter({ hasText: "changed(2);" }).waitFor();
   await lost.waitFor({ state: "detached" });
+  await keepsReading(page, (n) => put("other.js", some("other", n, n)));
   put("runs.js", kept);
   config("unset", "viewer.refresh_ms");
   unlinkSync(join(dir, "other.js"));

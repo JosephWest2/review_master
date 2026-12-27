@@ -28,6 +28,12 @@ export function capture(input: {
 }) {
   return request<Capture>("explore", input);
 }
+// The page goes on to a version that a refresh found, and its index is built
+// from the one of the version before. Without this it only takes longer.
+export function goesOn(from: Comparison, { exploration_id }: Comparison) {
+  const follows = exploration_id;
+  return request("explore", { from, follows }).catch(() => {});
+}
 export async function loadView(route: Comparison) {
   const [review, shot] = await Promise.all([
     route.review_id

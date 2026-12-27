@@ -199,6 +199,8 @@ impl Background {
         // while the queue is locked.
         if let Some(left) = left {
             left.hand_on(&self.jobs);
+            // To free a large index takes a second or two.
+            let _ = std::thread::Builder::new().spawn(move || drop(left));
         }
     }
 
@@ -1758,7 +1760,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refresh_moves_on_unless_the_page_stays() {
+    async fn only_a_page_that_goes_on_takes_its_index_along() {
         let root = tempfile::tempdir().unwrap();
         let repo = root.path().join("repo");
         fs::create_dir(&repo).unwrap();
@@ -1788,14 +1790,20 @@ mod tests {
             sent.unwrap();
             assert_eq!(job.left(at, at + PATIENCE), !shown, "{action}");
         }
-        // The page asks before it shows a new version of its own file.
-        for (file, moves) in [("lib.ts", false), ("other.ts", true)] {
+        // It may stay on its version however often that has a newer one.
+        let from = json!({"exploration_id":id});
+        for (file, changed) in [("lib.ts", true), ("other.ts", false)] {
             fs::write(repo.join(file), "let b = 2;\n").unwrap();
-            let refresh = json!({"from":{"exploration_id":id},"refresh":true,"watching":"lib.ts"});
+            let refresh = json!({"from":from,"refresh":true,"watching":"lib.ts"});
             let next = api.explore(refresh).await.unwrap();
-            assert_eq!(next["changed"], !moves);
-            let now = manifests();
-            assert_eq!((now.len(), now == first), (1, !moves), "{file}");
+            assert_eq!(next["changed"], changed);
+            assert_eq!(manifests(), first, "{file}");
+            if !changed {
+                let goes = json!({"from":from,"follows":next["exploration_id"]});
+                api.explore(goes).await.unwrap();
+                let now = manifests();
+                assert_eq!((now.len(), now == first), (1, false));
+            }
             fs::write(repo.join("lib.ts"), "let a = 1;\n").unwrap();
         }
     }
