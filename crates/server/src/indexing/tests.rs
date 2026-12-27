@@ -215,7 +215,9 @@ impl Run {
             recipe: self.recipe,
             release: json!({"version":"1"}),
             data: self.data.path().to_owned(),
-            root: self.data.path().to_owned(),
+            // As every request arrives, by dispatch. macOS links to its
+            // temporary directory.
+            root: self.data.path().canonicalize().unwrap(),
             environment: vec![(
                 "PATH".into(),
                 format!("{}:/usr/bin:/bin", self.data.path().display()),
