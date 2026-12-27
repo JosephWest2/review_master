@@ -507,7 +507,12 @@ export function Explorer(props: {
           setTotal(page.unfiltered_total);
           const omitted = page.omitted.head.count + page.omitted.base.count;
           setWarning(
-            [omitted ? `${omitted} paths omitted` : "", ...page.notices]
+            [
+              omitted ? `${omitted} paths omitted` : "",
+              ...page.notices.map((n) =>
+                n === "MaybeChanged" ? "Filtered files may have changed" : n,
+              ),
+            ]
               .filter(Boolean)
               .join(" · "),
           );

@@ -64,6 +64,10 @@ pub struct Snapshot {
     // with the same mode and id describe the same file.
     stored: BTreeSet<String>,
     raw_filters: BTreeSet<String>,
+    // Filtered files that hold what Git's index has, because an edit that
+    // kept their size would not be known.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    uncertain: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     changing: BTreeSet<String>,
 }

@@ -315,7 +315,11 @@ export function Code(props: {
       );
       if (page.head.limit || page.base.limit)
         info.push(`Plain text · ${page.head.limit ?? page.base.limit}`);
-      if (page.comparison && !page.status)
+      if (
+        page.comparison &&
+        !page.status &&
+        !page.notices.includes("MaybeChanged")
+      )
         info.push("Unchanged in this comparison");
       if (page.previous) info.push(`Renamed from ${page.previous}`);
       if (page.before && page.after && page.before.mode !== page.after.mode)

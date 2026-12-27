@@ -17,6 +17,8 @@ const FLAGS: OFlags = OFlags::RDONLY
 struct Candidate {
     path: String,
     index: Option<Entry>,
+    // The size on disk that Git recorded with the index entry.
+    size: Option<u32>,
     extra: bool,
 }
 
@@ -102,9 +104,14 @@ fn locate<'a>(root: &fs::File, path: &'a str) -> io::Result<Option<(fs::File, &'
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 struct Attributes {
+    // Only a program that is never run here knows what Git would store.
     raw: bool,
     text: bool,
     auto: bool,
+    #[serde(default)]
+    lfs: bool,
+    #[serde(default)]
+    ident: bool,
 }
 
 // Each attempt starts with a fresh lookup. Charge the budget and
@@ -122,6 +129,12 @@ impl FileRead<'_> {
     fn attributes(&self) -> Attributes {
         if disk_mode(&self.stat) == Some(0o120000) {
             Attributes::default()
+        } else if self.attr.ident && self.stat.st_size > (2 * MAX_FILE) as i64 {
+            // Too large to rewrite in memory.
+            Attributes {
+                raw: true,
+                ..Default::default()
+            }
         } else {
             self.attr
         }
@@ -147,6 +160,7 @@ impl FileRead<'_> {
             return Ok((entry, None));
         }
         let mut file = Content::open(parent, name, &self.stat, freeze, op)?;
+        file.normalize(op, &self.stat, self.attributes())?;
         (entry.id, entry.size) = file.verify(
             op,
             self.kind,
@@ -239,11 +253,19 @@ impl Operation<'_> {
         if candidates.is_empty() {
             return Ok(vec![]);
         }
-        let autocrlf = self.text(&["config", "--default", "false", "--get", "core.autocrlf"])?;
-        let auto = matches!(
-            autocrlf.to_ascii_lowercase().as_str(),
-            "true" | "input" | "yes" | "1" | "on"
-        );
+        let config = self.git(&["config", "-z", "--list"], &[], MAX_OUTPUT)?;
+        let config = String::from_utf8_lossy(&config);
+        let settings = || config.split('\0').filter_map(|s| s.split_once('\n'));
+        let auto = settings()
+            .rfind(|(key, _)| *key == "core.autocrlf")
+            .is_some_and(|(_, value)| {
+                matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "true" | "input" | "yes" | "1" | "on"
+                )
+            });
+        // An extension is a program that changes what the pointer names.
+        let extended = settings().any(|(key, _)| key.starts_with("lfs.extension."));
         let mut paths = Vec::new();
         for c in candidates {
             paths.extend_from_slice(c.path.as_bytes());
@@ -255,6 +277,8 @@ impl Operation<'_> {
             "-z",
             "--stdin",
             "filter",
+            "working-tree-encoding",
+            "ident",
             "text",
             "eol",
         ]);
@@ -269,13 +293,21 @@ impl Operation<'_> {
                 );
                 fields.next().context("missing attribute")
             };
-            let raw = !matches!(value(b"filter")?, b"unspecified" | b"unset");
+            let filter = value(b"filter")?;
+            let encoding = value(b"working-tree-encoding")?;
+            let lfs = filter == b"lfs" && !extended;
+            let raw = !lfs && !matches!(filter, b"unspecified" | b"unset")
+                || !matches!(encoding, b"unspecified" | b"unset" | b"set")
+                    && !encoding.eq_ignore_ascii_case(b"utf-8");
+            let ident = value(b"ident")? == b"set";
             let text = value(b"text")?;
             let eol = value(b"eol")?;
             let use_auto = text == b"auto"
                 || (text == b"unspecified" && auto && !matches!(eol, b"crlf" | b"lf"));
             result.push(Attributes {
                 raw,
+                lfs: lfs && !raw,
+                ident: ident && !raw && !lfs,
                 auto: use_auto,
                 text: use_auto
                     || text == b"set"
@@ -362,6 +394,7 @@ impl Operation<'_> {
                     candidates.push(Candidate {
                         path: path.into(),
                         index: Some(entry),
+                        size: (cached[2] != 0).then_some(cached[8]),
                         extra: false,
                     });
                     continue;
@@ -467,6 +500,7 @@ impl Operation<'_> {
             candidates.push(Candidate {
                 path: path.into(),
                 index: None,
+                size: None,
                 extra: !plain,
             });
         }
@@ -608,6 +642,7 @@ impl Operation<'_> {
         if only.is_none() && candidates.iter().any(|c| c.index.is_some()) {
             *cache = Cache::open(store.as_ref(), root);
         }
+        let mut uncertain = Snapshot::default();
         for batch in candidates.chunks(4096) {
             let attrs = if plain {
                 Vec::new()
@@ -705,6 +740,21 @@ impl Operation<'_> {
                 }
                 if attr.raw && c.index.as_ref().is_none_or(|e| e.id != entry.id) {
                     shot.raw_filters.insert(path.clone());
+                    // Every edit that changes the size is certain. For another
+                    // one, keep what Git has and say that it may be out of date.
+                    if let Some(index) = &c.index
+                        && c.size.is_none_or(|n| n == read.stat.st_size as u32)
+                    {
+                        shot.fingerprints.remove(path);
+                        shot.uncertain.insert(path.clone());
+                        let mode = entry.mode;
+                        let index = Entry {
+                            mode,
+                            ..index.clone()
+                        };
+                        uncertain.files.insert(path.clone(), index);
+                        continue;
+                    }
                 }
                 if c.extra {
                     shot.untracked.push(path.clone());
@@ -712,6 +762,14 @@ impl Operation<'_> {
                 shot.files.insert(path.clone(), entry);
             }
         }
+        self.sizes(&mut uncertain.files)?;
+        if only.is_none() {
+            uncertain.stored = std::mem::take(&mut shot.stored);
+            self.preserve_index(&mut uncertain, &protected, &mut remaining)?;
+            shot.stored = uncertain.stored;
+            shot.fingerprints.extend(uncertain.fingerprints);
+        }
+        shot.files.extend(uncertain.files);
         if only.is_none() {
             shot.tree = self.tree_id(&shot.files, kind)?;
         }

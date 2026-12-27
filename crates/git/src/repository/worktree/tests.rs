@@ -60,6 +60,7 @@ fn same_tick_metadata_is_rechecked_in_index_and_cache() {
     let c = Candidate {
         path: "f".into(),
         index: Some(old.clone()),
+        size: None,
         extra: false,
     };
     let mut cache = Cache::default();
@@ -375,6 +376,7 @@ fn coarse_repository_fine_store() {
     let c = Candidate {
         path: "f".into(),
         index: Some(old.clone()),
+        size: None,
         extra: false,
     };
     // Edit 1 at t=S+0.3 s gets the coarse stamp (S, 0). Capture starts at S+0.5 s.
@@ -554,6 +556,27 @@ fn large_touched_file_matches_index_in_one_pass() {
     assert_eq!(shot.files, head.files);
     assert!(shot.changing.is_empty());
     assert_eq!(op.file_bytes, size);
+}
+
+#[test]
+fn an_lfs_file_over_the_budget_is_read_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    fs::write(root.join("image"), "old").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "initial"]);
+    fs::write(root.join(".gitattributes"), "image filter=lfs\n").unwrap();
+    fs::write(root.join("image"), [7; 5000]).unwrap();
+    let store = Arc::new(DirectoryStore::new(tmp.path().join("store")).unwrap());
+    let reader = Reader::new(&root, store).unwrap();
+    for first in [true, false] {
+        let mut op = reader.operation();
+        let shot = op.capture_at(None, 1000, (i64::MAX, 0)).unwrap();
+        assert!(!shot.files["image"].unavailable());
+        assert_eq!(op.file_bytes / 5000, usize::from(first));
+    }
 }
 
 #[test]
