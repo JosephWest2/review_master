@@ -2,18 +2,73 @@ import type { Position } from "../navigation";
 import { type Page, Rows } from "./rows";
 
 // The new line at `line`, in the middle of the ten lines on each side of it. The
-// history keeps them, so long lines are cut.
+// history keeps them, so long lines are cut. Indentation can change around a line.
 const each = 10;
+const textOf = (rows: Rows, line: number) =>
+  rows.at("head", line)?.head?.text.trim().slice(0, 100);
 export const textAround = (rows: Rows, line: number) =>
-  Array.from({ length: 2 * each + 1 }, (_, i) =>
-    rows.at("head", line - each + i)?.head?.text.slice(0, 100),
-  );
+  Array.from({ length: 2 * each + 1 }, (_, i) => textOf(rows, line - each + i));
+
+// Two equal lines, `i` of those around the cursor and `j` of the new ones, and
+// the pair before them.
+interface Pair {
+  i: number;
+  j: number;
+  score: number;
+  before?: Pair;
+}
+
+// Where the middle of `around` is in `texts`, which has it at `expected` if it
+// did not move. The two are lined up in order, as a diff does, and stay as close
+// together as they can: a pair of equal lines counts one, a change of the distance
+// between the two texts costs one, and each new line passed over a hundredth.
+function linedUp(
+  around: (string | undefined)[],
+  texts: (string | undefined)[],
+  expected: number,
+) {
+  const start = expected - each;
+  const cost = (moved: number, passed: number) =>
+    (moved === 0 ? 0 : 1) + passed / 100;
+  // The pairs at each new line.
+  const found: Pair[][] = texts.map(() => []);
+  let best: Pair | undefined;
+  around.forEach((text, i) => {
+    if (text === undefined) return;
+    const pairs: Pair[] = [];
+    texts.forEach((now, j) => {
+      if (now !== text) return;
+      const moved = j - i - start;
+      const pair: Pair = { i, j, score: 1 - cost(moved, Math.abs(moved)) };
+      for (const before of found.slice(Math.max(0, j - 2 * each), j).flat()) {
+        const change = j - i - (before.j - before.i);
+        const score = before.score + 1 - cost(change, j - before.j - 1);
+        if (score > pair.score) Object.assign(pair, { score, before });
+      }
+      pairs.push(pair);
+      if (!best || pair.score > best.score) best = pair;
+    });
+    for (const pair of pairs) found[pair.j].push(pair);
+  });
+  // A few lines can be equal anywhere.
+  if (!best || best.score < 3) return expected;
+  let above: Pair | undefined = best;
+  let below = best;
+  while (above && above.i > each) {
+    below = above;
+    above = above.before;
+  }
+  // The line itself changed or is gone. It is as far from the pair above it as it
+  // was, but not past the pair below it.
+  if (!above) return below.j + each - below.i;
+  const at = above.j + each - above.i;
+  if (above.i === each || below === above) return at;
+  return Math.max(above.j + 1, Math.min(below.j - 1, at));
+}
 
 // Where the line with this text around it is now, at most a page from where it
-// is expected. Edits come on either side of a line, so no other line tells how
-// far it went. A text that is there once says where it is, and one that is there
-// often, such as a brace, says little. Without an answer the line is where it is
-// expected.
+// is expected. Edits come on either side of a line, so no single line tells how
+// far it went. Without an answer it is where it is expected.
 async function foundAgain(
   rows: Rows,
   around: (string | undefined)[],
@@ -26,27 +81,11 @@ async function foundAgain(
   if (around.every((text, i) => text === there[i])) return expected;
   const reach = Rows.pageSize;
   await rows.ensure(row - reach, row + reach);
-  const first = expected - reach - each;
-  const texts = Array.from({ length: 2 * (reach + each) + 1 }, (_, i) =>
-    rows.at("head", first + i)?.head?.text.slice(0, 100),
+  const first = expected - reach;
+  const texts = Array.from({ length: 2 * reach + 1 }, (_, i) =>
+    textOf(rows, first + i),
   );
-  const times = new Map<string | undefined, number>();
-  for (const text of texts) times.set(text, (times.get(text) ?? 0) + 1);
-  let best = { line: expected, sure: 0 };
-  for (let i = 0; i <= 2 * reach; i++) {
-    // From the expected line outwards, so that the nearest of equals counts.
-    const away = i % 2 ? (i + 1) / 2 : -i / 2;
-    const start = reach + away;
-    let sure = 0;
-    around.forEach((text, k) => {
-      if (text !== undefined && text === texts[start + k])
-        sure += 1 / (times.get(text) ?? 1);
-    });
-    // The line itself counts more than all around it.
-    if (sure >= 1 && texts[start + each] === around[each]) sure += each * 3;
-    if (sure >= 1 && sure > best.sure) best = { line: expected + away, sure };
-  }
-  return best.line;
+  return first + linedUp(around, texts, reach);
 }
 
 // A place in an earlier version of the new file, as a place in this one. Lines
@@ -84,6 +123,7 @@ export async function followed(
     if (at?.side === "head") line = at.line;
     else if (active.around)
       line = await foundAgain(rows, active.around, line).catch(() => line);
+    line = Math.max(1, Math.min(page.head.lines, line));
     moved = { ...active, line };
   }
   if (!top) return { ...pos, active: moved };
