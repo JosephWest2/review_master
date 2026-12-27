@@ -2433,17 +2433,18 @@ fn reading_a_project_has_limits_and_takes_no_text_from_elsewhere() -> anyhow::Re
         symlink("python3.13", site.join(format!("../../python{i}")))?;
     }
     refused("pythons");
-    // Each name takes the disk a thousand times as long as another.
+    // Each name takes the disk many times as long as another. macOS allows
+    // 32 links and 1,024 characters.
     let site = project("chain")?;
     symlink(".", site.join("l0"))?;
-    for i in 1..39 {
-        let steps = "x-1.dist-info/../".repeat(200);
+    for i in 1..30 {
+        let steps = "x-1.dist-info/../".repeat(50);
         symlink(format!("{steps}l{}", i - 1), site.join(format!("l{i}")))?;
     }
-    write(site.join("many.pth"), "l38/gone\n".repeat(100_000))?;
-    // Half a second of the budget.
+    write(site.join("many.pth"), "l29/gone\n".repeat(100_000))?;
+    // 50 ms of the budget.
     let mut reads = Reads::default();
-    reads.left /= 20;
+    reads.left /= 200;
     assert_eq!(
         super::python::nearby(&mut reads, &root.join("chain"), &root),
         None
