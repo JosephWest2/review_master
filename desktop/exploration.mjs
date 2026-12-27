@@ -799,6 +799,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await page.keyboard.press("Alt+ArrowLeft");
   await asked;
   await button("Reload").click();
+  await button("Reloading…").waitFor();
   landed.resolve();
   await source("old column").waitFor();
   git("switch", "-q", "main");
