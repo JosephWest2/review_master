@@ -24,8 +24,10 @@ export interface Position {
     lastColumn?: number;
     offset: number;
     headLine?: number;
-    // The nearest unchanged line, at or above it, with its old number.
-    near?: { old: number; line: number };
+    // Its old number, if the line is unchanged.
+    old?: number;
+    // The text of a line in the new file, in the middle of the lines around it.
+    around?: (string | undefined)[];
     marker?: boolean;
   };
 }

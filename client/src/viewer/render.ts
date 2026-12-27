@@ -18,6 +18,7 @@ import {
   repaint,
   strip,
 } from "./paint";
+import { textAround } from "./place";
 import { visibleInk } from "./popover";
 import { removedMarks } from "./removed";
 import { answered, colouring, type Page, Rows, unchanged } from "./rows";
@@ -365,13 +366,6 @@ export function renderCode(
       const old = unchanged(rows.data.get(i));
       if (line && old) same = { old, line, offset: top - heights.top(i) };
     }
-    // An unchanged line at or above the cursor leads to it in another version.
-    let near: { old: number; line: number } | undefined;
-    for (let i = at.row; !near && rows.data.has(i); i--) {
-      const old = unchanged(rows.data.get(i));
-      const line = rows.data.get(i)?.head?.line;
-      if (old && line) near = { old, line };
-    }
     if (cell)
       return {
         line: cell.line,
@@ -395,7 +389,11 @@ export function renderCode(
               column: at.column,
               offset: top - heights.top(at.row),
               headLine: current?.head?.line,
-              near,
+              old: unchanged(current),
+              around:
+                at.side === "head"
+                  ? textAround(rows, selected.line)
+                  : undefined,
               marker: pinned === "marker",
             }
           : undefined,

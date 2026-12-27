@@ -110,6 +110,52 @@ async function liveTree(page, { dir, put, some, config }) {
   put("runs.js", [...mine.slice(0, 35), ...some("between", 1, 3), ...mine.slice(35)]);
   await reload("const between3");
   await code.locator(".row.active").filter({ hasText: "const mine" }).waitFor();
+  // Edits of a long added block come above the cursor, below it or both. An
+  // unchanged line can be in view on one side of it or on none.
+  const [above, below] = [kept.slice(0, 22), kept.slice(22)];
+  const at = (list, i, ...lines) => [...list.slice(0, i), ...lines, ...list.slice(i)];
+  const swap = async (block) => {
+    const old = await code.locator(".block").elementHandle();
+    put("runs.js", [...above, ...block, ...below]);
+    await button.click({ timeout: 12000 });
+    await old.waitForElementState("hidden");
+    await code.locator(".row").first().waitFor();
+  };
+  for (const [size, cursor, top] of [
+    [30, 25, 12],
+    [120, 60, 50],
+  ]) {
+    let block = some("own", 1, size);
+    await swap(block);
+    await code.evaluate((el, rows) => {
+      el.scrollTop = rows * parseFloat(getComputedStyle(el).lineHeight);
+    }, above.length + top);
+    const own = code.locator(".row.active").filter({ hasText: `const own${cursor} ` });
+    await row(`own${cursor}`)
+      .locator(".source")
+      .click({ position: { x: 11, y: 5 } });
+    const held = (await own.boundingBox()).y;
+    const edits = [
+      ["added at the start", (b) => [...some("a", 1, 5), ...b]],
+      ["added after the fifth line", (b) => at(b, 5, ...some("b", 1, 5))],
+      ["removed at the start", (b) => b.slice(5)],
+      ["added at the end", (b) => [...b, ...some("c", 1, 5)]],
+      ["added before the last two", (b) => at(b, b.length - 2, ...some("d", 1, 5))],
+      ["removed at the end", (b) => b.slice(0, -5)],
+      ["added and removed around it", (b) => [...some("e", 1, 4), ...b.slice(0, -3)]],
+    ];
+    // The longer block needs only every other one.
+    for (const [what, edit] of edits.filter((_, i) => size === 30 || i % 2 === 0)) {
+      block = edit(block);
+      await swap(block);
+      const number = above.length + 1 + block.findIndex((l) => l.startsWith(`const own${cursor} `));
+      const text = `${number}+const own${cursor} `;
+      await code.locator(".row").filter({ hasText: text }).waitFor();
+      assert.equal(await own.count(), 1, `${size} lines, ${what}: the cursor left its line`);
+      const now = (await own.boundingBox()).y;
+      assert.ok(Math.abs(now - held) < 1, `${size} lines, ${what}: moved ${now - held} px`);
+    }
+  }
   put("runs.js", [...some("more", 1, 12), ...kept]);
   await reload("54const keep40");
   // The lines at the cursor and all before it are gone.
