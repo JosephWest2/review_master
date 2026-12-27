@@ -63,7 +63,9 @@ impl Index {
         let declares = |d: &Definition| d.kind == Kind::Type && d.owner.is_none();
         // A file that declares the type is built only with that one.
         let own = dir.is_none() && f.named(t).any(|d| declares(d) && !d.local);
-        self.unsure_in_package(place[0], t);
+        if !own {
+            self.unsure_in_package(place[0], t);
+        }
         let here = |o: &File| match own {
             true => std::ptr::eq(o, f),
             false => dir.is_some() || package(f, o),
