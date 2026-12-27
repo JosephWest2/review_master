@@ -435,7 +435,7 @@ impl Grammar {
         } else {
             let tree = Grammar::C.parse(source, deadline)?;
             if !(tree.root_node().has_error()
-                || source.contains(['=', '*', '&']) && conditions::possible(&tree, deadline)?)
+                || source.contains('=') && conditions::possible(&tree, deadline)?)
             {
                 return Grammar::C.extract(source, &tree, deadline);
             }
@@ -449,7 +449,6 @@ impl Grammar {
         let clean_cpp = !tree.root_node().has_error();
         if !bindings.typedefs.is_empty()
             || !bindings.loops.is_empty()
-            || !bindings.uncertain.is_empty()
             || c.as_ref().is_some_and(|t| t.root_node().has_error()) && clean_cpp
         {
             return Grammar::Cpp.extract_tree(source, &cpp, recovered, bindings, deadline);
@@ -1002,9 +1001,6 @@ impl Grammar {
                             // The literal declares the property at this position,
                             // and `namespace a.b` declares `b`.
                             n.receiver = None;
-                        }
-                        if conditions.uncertain.contains(&n.byte) {
-                            def.uncertain_from = n.byte;
                         }
                         def.pos = out.names.len() as u32;
                         let defs = out.definitions.entry(n.name.clone()).or_default();
