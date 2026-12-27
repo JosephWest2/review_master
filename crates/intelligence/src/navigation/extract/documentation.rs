@@ -99,7 +99,11 @@ fn notice(line: &str) -> bool {
             "copyright (c)",
             "copyright 1",
             "copyright 2",
+            "copyright the ",
+            "permission is hereby granted",
+            "this program is free software",
             "licensed under",
+            "licensed to ",
             "this file is distributed under",
             "spdx-",
             "@license",
@@ -108,8 +112,33 @@ fn notice(line: &str) -> bool {
         ],
     ) || {
         let line = line.to_ascii_lowercase();
-        line.contains("generated") && line.contains("do not edit")
+        line.contains("generated")
+            && ["do not edit", "do not modify"]
+                .iter()
+                .any(|s| line.contains(s))
     }
+}
+
+fn legal(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    (["license", "licence", "copyright", "warrant"].iter()).any(|word| line.contains(word))
+}
+
+// JavaScript tools keep a /*! comment in what they build. It is a banner when its
+// first line has a version or names a licence, as in "Lib v2.5.1".
+fn banner(line: &str) -> bool {
+    let digits = |s: &str, at: usize| s.as_bytes().get(at).is_some_and(u8::is_ascii_digit);
+    legal(line)
+        || (line.match_indices('.'))
+            .any(|(i, _)| i > 0 && digits(line, i - 1) && digits(line, i + 1))
+}
+
+// Leave out the paragraph that a notice is in, and what follows it up to the last
+// paragraph that names a licence. The lines are stored backwards.
+fn drop_notice(lines: &mut Vec<&str>) {
+    let last = lines.iter().position(|s| legal(s)).unwrap_or(lines.len());
+    let end = lines[..last].iter().rposition(|s| s.trim().is_empty());
+    lines.truncate(end.unwrap_or(0));
 }
 
 fn typescript_directive(text: &str) -> bool {
@@ -530,17 +559,13 @@ impl Site<'_, '_, '_> {
             {
                 break;
             }
-            // JavaScript tools keep a /*! comment in what they build, for a licence.
-            if raw.starts_with("/*!") && resolve::family(self.grammar) == Grammar::Typescript {
-                break;
-            }
             if let Some(block) = raw.strip_prefix("/*").and_then(|s| s.strip_suffix("*/")) {
                 let rust = self.grammar == Grammar::Rust;
                 let marked = rust && block.starts_with('*') && !block.starts_with("**");
-                let block = if doxygen {
-                    block.strip_prefix('!').unwrap_or(block)
-                } else {
-                    block
+                let kept = resolve::family(self.grammar) == Grammar::Typescript;
+                let (kept, block) = match block.strip_prefix('!') {
+                    Some(text) if doxygen || kept => (kept, text),
+                    _ => (false, block),
                 };
                 // Directives can have irregular margins.
                 let mut body = block
@@ -548,8 +573,12 @@ impl Site<'_, '_, '_> {
                     .map(str::trim_start)
                     .map(|s| s.strip_prefix('*').unwrap_or(s).trim_start())
                     .filter(|s| !s.is_empty());
-                if body.next().is_some_and(|s| directive(self.grammar, s)) {
+                let first = body.next().unwrap_or_default();
+                if directive(self.grammar, first) {
                     continue;
+                }
+                if kept && banner(first) {
+                    break;
                 }
                 if !rust && !lines.is_empty() {
                     break;
@@ -598,8 +627,13 @@ impl Site<'_, '_, '_> {
                 continue;
             }
             if notice(text) {
+                // Doc comments below ordinary ones are a group of their own.
+                if marked == explicit && !fallback_complete {
+                    drop_notice(&mut lines);
+                }
                 // Rust can have its explicit docs above.
-                if self.grammar == Grammar::Rust {
+                if self.grammar == Grammar::Rust && !marked {
+                    fallback_complete = true;
                     continue;
                 }
                 break;
