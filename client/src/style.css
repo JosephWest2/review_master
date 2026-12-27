@@ -1876,6 +1876,18 @@ dialog {
   padding: 0;
   max-height: 90vh;
 }
+/* The field stays in place while the list below it changes. */
+:root dialog.lookup {
+  margin-top: 10vh;
+  max-height: 80vh;
+}
+.lookup .contents {
+  padding: 1rem;
+}
+.lookup input {
+  width: 100%;
+  margin-bottom: 0.5rem;
+}
 .reviewPolicy {
   margin-top: 1.6rem;
 }
