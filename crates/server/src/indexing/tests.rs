@@ -1765,6 +1765,44 @@ async fn an_index_answers_for_every_commit_with_its_tree() -> anyhow::Result<()>
 }
 
 #[tokio::test]
+async fn an_index_attached_by_hand_to_another_commit_outlives_a_build() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        (".gitignore", "index"),
+        ("setup.py", ""),
+        ("a.py", "fn add() {}\n"),
+    ]);
+    fake_index(&root, ".", &["a.py"])?;
+    commit(&root);
+    let fake = Fake::new(&root).await?;
+    let api = &fake.api;
+    let change = async |file| {
+        let (scope, python) = (fake.scope.clone(), (Some("python"), None));
+        api.change_index(scope, "HEAD".into(), file, python).await
+    };
+    change(Some(root.join("index"))).await?;
+    let git = std::process::Command::new("git")
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+        .args(["commit", "-q", "--allow-empty", "-m", "same code"])
+        .current_dir(&root)
+        .status()?;
+    assert!(git.success());
+    fake.build(json!({})).await?;
+    fake.settled().await;
+    let files = || std::fs::read_dir(fake.data.path().join("scip")).unwrap();
+    assert_eq!(files().count(), 2);
+    let snapshot = api.code.reader(&fake.scope)?.snapshot("HEAD")?;
+    let all = crate::scip::Database::all(fake.data.path(), &fake.scope, &snapshot, None);
+    assert!(
+        all.len() == 1 && all[0].built.is_some(),
+        "the newer one answers"
+    );
+    change(None).await?;
+    assert_eq!(files().count(), 0);
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn listing_indexes_stores_nothing() -> anyhow::Result<()> {
     use std::fs;
     let (_dir, root) = repository(&[("setup.py", ""), ("a.py", "fn add() {}\n")]);

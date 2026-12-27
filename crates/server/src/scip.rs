@@ -189,8 +189,12 @@ pub(crate) fn change(
             result["language"] = json!(language);
             result["project"] = json!(project);
             // Keep replacing an older, unsuffixed publication in its original slot.
+            // One attached by hand to another commit stays.
+            let slot = target.with_extension("");
+            let own = |path: &Path| path.to_string_lossy().starts_with(&*slot.to_string_lossy());
             let target = existing
                 .iter()
+                .filter(|db| db.built.is_some() || own(&db.path))
                 .find(|db| db.language == language && db.project() == project)
                 .map(|db| db.path.clone())
                 .unwrap_or_else(|| {
@@ -754,6 +758,25 @@ const CHECK_TARGET: &str = "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM sites
 const SAME_NAME_AT: &str = "SELECT 1 FROM sites
     WHERE file=?1 AND line=CAST(?2 AS INTEGER) AND col=?3 AND last=?4 AND sym=?5";
 
+impl ReaderState {
+    /// The versions that this index gave to code of the repository, where they
+    /// say when it was built and not what the code is. scip-go takes the commit
+    /// or a tag, and "." for another module of a go.work. scip-python takes the
+    /// commit if pyproject.toml has no version.
+    fn versions(&self, language: &str) -> Vec<String> {
+        // What an index defines is always code of its own project.
+        let sql = "SELECT symbol FROM globals JOIN sites ON sym=id WHERE def=1 LIMIT 1";
+        let symbol: Option<String> = self.conn.query_row(sql, [], |r| r.get(0)).ok();
+        let own = symbol.and_then(|s| Some(display::identity(&s)?.1.to_owned()));
+        let commit = |v: &String| v.len() >= 40 && v.bytes().all(|b| b.is_ascii_hexdigit());
+        match language {
+            "go" => own.into_iter().chain([".".into()]).collect(),
+            "python" => own.filter(commit).into_iter().collect(),
+            _ => vec![],
+        }
+    }
+}
+
 impl<'db> File<'db> {
     pub(crate) fn at(indexes: &'db [&'db Database], path: &str, line: Option<u32>) -> Option<Self> {
         let mut file = owner(indexes, path)?.file(path, line).ok()?;
@@ -907,6 +930,9 @@ impl<'db> File<'db> {
             })
             .ok()
             .filter(|key: &String| display::name(key).is_some_and(|n| n.qualified));
+        let versions = self.db.reader.lock().ok()?.versions(&self.db.language);
+        let here = key.as_ref().and_then(|key| display::identity(key));
+        let here = here.is_some_and(|(_, v)| versions.iter().any(|known| known == v));
         let mut targets = vec![];
         let mut count = 0;
         let mut incomplete = false;
@@ -920,11 +946,18 @@ impl<'db> File<'db> {
             let id = if std::ptr::eq(db, self.db) {
                 site.sym
             } else {
-                let Some(id) = key.as_ref().and_then(|k| {
+                let find = |key: &str| {
                     reader
                         .conn
-                        .query_row("SELECT id FROM globals WHERE symbol=?", [k], |r| r.get(0))
+                        .query_row("SELECT id FROM globals WHERE symbol=?", [key], |r| r.get(0))
                         .ok()
+                };
+                let Some(id) = key.as_ref().and_then(|key| {
+                    find(key).or_else(|| {
+                        let versions = here.then(|| reader.versions(&db.language))?;
+                        let mut keys = versions.iter().map(|v| display::with_version(key, v));
+                        keys.find_map(|key| find(&key?))
+                    })
                 }) else {
                     continue;
                 };

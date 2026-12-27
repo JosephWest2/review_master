@@ -3789,6 +3789,92 @@ fn only_qualified_symbols_share_exact_uses_between_indexes() -> Result<()> {
     Ok(())
 }
 
+/// Two projects of one repository, built at different commits of the same code.
+#[test]
+fn uses_are_joined_when_only_the_commit_in_a_symbol_differs() -> Result<()> {
+    let (one, two) = ("1".repeat(40), "2".repeat(40));
+    for (tool, own, used, other, joined) in [
+        (
+            "go",
+            "ex.com/a 111111111111",
+            "ex.com/a 222222222222",
+            "ex.com/b 222222222222",
+            true,
+        ),
+        (
+            "go",
+            "ex.com/a v1.0.0",
+            "ex.com/a 222222222222",
+            "ex.com/b 222222222222",
+            true,
+        ),
+        // go.work, and a release of the module instead of the code here.
+        (
+            "go",
+            "ex.com/a 111111111111",
+            "ex.com/a .",
+            "ex.com/b 222222222222",
+            true,
+        ),
+        (
+            "go",
+            "ex.com/a 111111111111",
+            "ex.com/a v1.0.0",
+            "ex.com/b 222222222222",
+            false,
+        ),
+        (
+            "python",
+            &format!("a {one}"),
+            &format!("a {two}"),
+            &format!("a {two}"),
+            true,
+        ),
+        // These versions are in pyproject.toml, so they are two packages.
+        ("python", "a 1.0", "a 2.0", "a 2.0", false),
+    ] {
+        let f = Fixture::new(&[("a/a", "add\n"), ("b/b", "add\nown\n")]);
+        let symbol = |package: &str, name: &str| format!("scip-{tool} manager {package} {name}().");
+        let [def, r#use, own] = [
+            symbol(own, "add"),
+            symbol(used, "add"),
+            symbol(other, "own"),
+        ];
+        let a = doc("a", vec![record(&def, true, &[0, 0, 3])]);
+        let records = vec![
+            record(&r#use, false, &[0, 0, 3]),
+            record(&own, true, &[1, 0, 3]),
+        ];
+        for (project, doc) in [("a", a), ("b", doc("b", records))] {
+            let root = f.dir.path().join("source");
+            let mut inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), tool)?;
+            inputs.built.project = project.into();
+            let file = f.write_index(&[doc], None, &[])?;
+            change(
+                f.dir.path(),
+                root.to_str().unwrap(),
+                &f.reader,
+                &f.snapshot,
+                Some(&file),
+                Some(&inputs),
+                (None, None),
+                &Default::default(),
+            )?;
+        }
+        let scope = f.dir.path().join("source");
+        let all = Database::all(f.dir.path(), scope.to_str().unwrap(), &f.snapshot, None);
+        let all: Vec<_> = all.iter().collect();
+        for path in ["a/a", "b/b"] {
+            let file = File::at(&all, path, Some(1)).unwrap();
+            let (_, Answer::Matches { targets, .. }) = file.lookup(1, 1, true, 0).unwrap() else {
+                panic!("missing uses in {path}");
+            };
+            assert_eq!(targets.len(), 1 + usize::from(joined), "{def} {use} {path}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn qualification_requires_the_whole_global_symbol() {
     for key in [
