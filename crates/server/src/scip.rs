@@ -27,9 +27,8 @@ use std::{
 
 const LIMIT: usize = 64;
 
-// A clean WORKTREE and the commit it was captured from share an index.
-// Any change to the saved tree (including imports outside the file) breaks
-// the match. The same commit in a separate repository stays independent.
+// The slot of a new index. The commit in its name proves to remove_unused where
+// it was built. It does not limit which snapshots the index answers for.
 pub(crate) fn path(root: &Path, scope: &str, snapshot: &Snapshot) -> PathBuf {
     let commit = snapshot.commit().or(snapshot.checkout()).unwrap_or("");
     root.join("scip")
@@ -156,7 +155,10 @@ pub(crate) fn change(
         !snapshot.tree().is_empty() && snapshot.omitted_count() == 0,
         "SCIP needs a complete saved Git tree"
     );
-    let existing = Database::all(root, scope, snapshot, None);
+    let existing: Vec<_> = stored(root, scope, snapshot)
+        .into_iter()
+        .filter_map(|p| Database::read(p, snapshot, None))
+        .collect();
     let target = path(root, scope, snapshot);
     let mut result =
         json!({"commit":snapshot.commit().unwrap_or("WORKTREE"),"tree":snapshot.tree()});
@@ -244,6 +246,32 @@ pub(crate) fn change(
         result["removed"] = json!(removed);
     }
     Ok(result)
+}
+
+/// The files of all indexes for this tree in this repository, the newest first.
+/// Another tree never matches, as an import outside a file can change its names.
+fn stored(root: &Path, scope: &str, snapshot: &Snapshot) -> Vec<PathBuf> {
+    // The oldest indexes record no tree. They have only their name.
+    let base = path(root, scope, snapshot);
+    let languages = crate::indexing::RECIPES.iter().map(|r| r.language);
+    let mut found: Vec<_> = languages
+        .chain([crate::indexing::PREBUILT])
+        .map(|l| base.with_extension(format!("{l}.sqlite")))
+        .chain(project_files(&base.with_extension("projects")))
+        .collect();
+    found.insert(0, base);
+    let named: std::collections::HashSet<_> = found.iter().cloned().collect();
+    let same = |path: &PathBuf| {
+        let sql = "SELECT 1 FROM publication WHERE repo=? AND json_extract(report,'$.tree')=?";
+        !named.contains(path)
+            && unused::open(path)
+                .and_then(|conn| conn.prepare(sql)?.exists([scope, snapshot.tree()]))
+                .unwrap_or(false)
+    };
+    found.extend(unused::files(root).filter(same));
+    let written = |path: &PathBuf| fs::metadata(path).and_then(|m| m.modified()).ok();
+    found.sort_by_cached_key(|path| std::cmp::Reverse(written(path)));
+    found
 }
 
 fn project_files(directory: &Path) -> Vec<PathBuf> {
@@ -343,18 +371,16 @@ impl Database {
         snapshot: &Snapshot,
         other: Option<&Snapshot>,
     ) -> Vec<Self> {
-        let base = path(root, scope, snapshot);
-        let mut all: Vec<_> = std::iter::once(base.clone())
-            .chain(
-                crate::indexing::RECIPES
+        let mut all: Vec<Self> = vec![];
+        for path in stored(root, scope, snapshot) {
+            if let Some(db) = Self::read(path, snapshot, other)
+                && !all
                     .iter()
-                    .map(|r| r.language)
-                    .chain([crate::indexing::PREBUILT])
-                    .map(|l| base.with_extension(format!("{l}.sqlite"))),
-            )
-            .chain(project_files(&base.with_extension("projects")))
-            .filter_map(|p| Self::read(p, snapshot, other))
-            .collect();
+                    .any(|a| a.language == db.language && a.project() == db.project())
+            {
+                all.push(db);
+            }
+        }
         let typescript = |db: &Self| {
             db.built
                 .as_ref()
