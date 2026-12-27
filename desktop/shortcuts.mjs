@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { point } from "./navigation.mjs";
+import { liveBody } from "./responses.mjs";
 
 const table = Object.values(
   JSON.parse(readFileSync(new URL("../client/src/shortcuts.json", import.meta.url), "utf8")),
@@ -79,14 +81,28 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     for (const reply of reads) await (await reply).finished();
     await page.evaluate(() => new Promise(requestAnimationFrame));
   };
-  // A change from outside, once the settings window shows it.
+  // A change from outside, once the settings window shows it. That is the answer
+  // to the newest read of the list. An older one can still be on its way.
   const elsewhere = async (values) => {
-    const reply = page.waitForResponse(
-      (r) =>
-        r.url().endsWith("/owner/find_settings") && !Object.keys(r.request().postDataJSON()).length,
-    );
+    const lists = (r) => r.url().endsWith("/owner/find_settings") && r.postData() === "{}";
+    let newest;
+    const note = (r) => {
+      if (lists(r)) newest = r;
+    };
+    page.on("request", note);
+    const shown = page.waitForResponse(async (r) => {
+      if (!lists(r.request())) return false;
+      const rows = (await liveBody(r))?.settings ?? [];
+      return (
+        r.request() === newest &&
+        Object.entries(values).every(([id, value]) =>
+          isDeepStrictEqual(rows.find((s) => s.key === `shortcuts.${id}`)?.value, value),
+        )
+      );
+    });
     await live(() => config(values));
-    await (await reply).finished();
+    await shown;
+    page.off("request", note);
     await page.evaluate(() => new Promise(requestAnimationFrame));
   };
   // Whether the page left a key to the browser. `init` can say it is part of a composition.
