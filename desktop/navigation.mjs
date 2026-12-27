@@ -3892,16 +3892,28 @@ export async function listsAtTheName(page, review, window) {
     await press("Control+f");
     await page.locator(".findBar").waitFor();
     await short.focus();
-    await press("s");
-    await page.locator(".code.split").waitFor();
     const room = () => short.evaluate((el) => el.scrollHeight - el.clientHeight);
-    const was = await room();
-    await short.evaluate((el) => {
-      el.parentElement.style.maxHeight = "300px";
-    });
-    await frames(page);
-    assert.ok((await room()) <= was + 1, `${await room()} px of room, ${was} px before`);
+    const lower = async (height) => {
+      await short.evaluate((el, height) => {
+        el.parentElement.style.maxHeight = height;
+      }, height);
+      await frames(page);
+    };
+    // As Find opened, and in another layout, which draws the code again.
+    for (const again of [false, true]) {
+      if (again) {
+        await press("s");
+        await page.locator(".code.split").waitFor();
+      }
+      const was = await room();
+      assert.ok(was > 0);
+      await lower("300px");
+      assert.ok((await room()) <= was + 1, `${await room()} px of room, ${was} px before`);
+      await lower("");
+    }
     await press("Escape");
+    await frames(page);
+    assert.equal(await room(), 0);
     await press("s");
     await page.locator(".code:not(.split)").waitFor();
   } finally {
