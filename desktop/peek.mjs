@@ -126,9 +126,11 @@ export async function wholeFileInPeek(page, root, env, rvw) {
     // nothing more.
     await show(1e9, 4 * parts);
     const asked = [];
-    // The stream of events begins again by itself.
+    // The stream of events begins again by itself. The report for agents of what
+    // is pointed at is still that of `add200`: it waits until nothing has moved
+    // or scrolled for 100 ms, which can be between two of these steps.
     const note = (request) => {
-      if (!request.url().endsWith("/owner/events")) asked.push(request.url());
+      if (!/\/owner\/(events|viewer_state)$/.test(request.url())) asked.push(request.url());
     };
     let name;
     for (const n of [1, 2]) {
