@@ -160,6 +160,23 @@ async function tellsOfNewer(page, { dir, put }) {
   await page.getByLabel("Search in all files", { exact: true }).fill("thread");
   const match = (text) => page.locator(".results button").filter({ hasText: text }).first();
   await match("thread").waitFor();
+  // Searching again finds what came since, and so does a page that goes on.
+  const checked = () =>
+    page.waitForResponse(
+      async (r) => r.url().endsWith("/owner/explore") && !!(await r.json()).exploration_id,
+      { timeout: 12000 },
+    );
+  put("fresh.js", ["const thread = 1;", "const second_thread = 2;"]);
+  await checked();
+  await checked();
+  assert.equal(await match("second_thread").count(), 0, "the search ran by itself");
+  await page.getByRole("button", { name: "All files", exact: true }).click();
+  await match("second_thread").waitFor();
+  // Its text is selected, which holds the page for a minute like marked code.
+  await page.keyboard.press("End");
+  await peek.getByRole("button", { name: "Close" }).click();
+  put("fresh.js", ["const thread = 1;", "const third_thread = 3;"]);
+  await match("third_thread").waitFor({ timeout: 12000 });
   // Its bar stays open, and does not close a list that is opened after it.
   await page.getByLabel("Search in all files", { exact: true }).fill("far();");
   await match("far();").click();

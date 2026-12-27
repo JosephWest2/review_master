@@ -291,8 +291,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - A window on the working tree goes on to each new version by itself. It stays on its version while
   Peek, a list or a jump that waits is open, and up to a minute for a hover card or marked text.
   *Other files changed on disk* over the code then says that a newer one is there. *Reload* goes on
-  at once and closes them. The explorer, *Find a file* and *Search in all files* show the newest
-  version meanwhile; opening a file or a match from there goes on to it.
+  at once and closes them. *Find a file*, *Search in all files* and the explorer show the newest
+  version when you open, use or point at them; opening a file or a match from there goes on to it.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.
 - The toolbar shows a layout or comparison as soon as you choose it, with a key or a click. A
   slow file does not hold a layout up. While a comparison or a place from the history loads,
