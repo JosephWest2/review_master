@@ -148,7 +148,8 @@ export async function readReview(page, root, env, rvw) {
   const at = parts.map((part) => text.indexOf(plain(part)));
   assert.ok(at[0] >= 0 && at.every((n, i) => !i || n > at[i - 1]), text);
   // What is being read stays there when something else about the review changes.
-  const mine = await whole.locator(".markdown").first().elementHandle();
+  const said = whole.locator(".markdown").filter({ hasText: "Both totals show." });
+  const mine = await said.elementHandle();
   agent("amend", { review_id: review.review_id, revision: 3, mode: "non_blocking" });
   await whole.getByText("The agent can continue without an answer.").waitFor();
   assert.ok(await mine.evaluate((el) => el.isConnected));
