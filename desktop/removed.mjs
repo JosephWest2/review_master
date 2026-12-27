@@ -819,15 +819,11 @@ async function linesLeftOut(page, { code, row, y, near, shown, gone, press, butt
     near(await y("keep58"), at + height, "folded");
   };
   await toggle(() => left.click({ position: { x: 60, y: 8 } }));
-  // From the line below it, and from the row.
+  // The line below it has the key. The arrows go past the row.
   await row("keep58").locator(".source").click();
   await toggle(() => press("Shift+U"));
   await press("ArrowUp");
-  await code.locator(".row.active .leftOut").waitFor();
-  await press("Shift+U");
-  await shown("keep23");
-  await press("Shift+U");
-  await gone("keep23");
+  await code.locator(".row.active").filter({ hasText: "const keep22 =" }).waitFor();
   // A draft on one of the lines is on the row.
   const draft = page.locator(".blurb textarea");
   const write = async (text) => {

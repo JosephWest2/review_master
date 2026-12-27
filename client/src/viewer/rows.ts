@@ -237,8 +237,11 @@ export class Rows {
       const count = length(shown);
       return [{ first, row: row - old + first, count, open: true }];
     }
-    // The line below the row that stands for others shows them too.
-    if (this.data.get(row - 1)?.left_out) return this.counted(row - 1);
+    // The line below the row that stands for others shows them too, or the one
+    // above it at the end of the file.
+    const last = row + 2 === this.page?.total;
+    for (const near of last ? [row - 1, row + 1] : [row - 1])
+      if (this.data.get(near)?.left_out) return this.counted(near);
     const runs: Run[] = [];
     const add = (lines: Interval | undefined, at: number) => {
       if (!head || !lines) return;

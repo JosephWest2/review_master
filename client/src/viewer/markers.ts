@@ -216,7 +216,9 @@ export function markerLayer(
         "resolved",
         n > 0 && unseen.every((mark) => mark.kind === "resolved"),
       );
-      node.ariaDescription = n ? `${label} on the lines left out` : null;
+      node.ariaDescription = n
+        ? `${label} on the ${count.matches(".removed") ? "removed" : "unchanged"} lines`
+        : null;
     }
     for (const [box, group] of groups)
       show(box, [{ items: group.map((mark) => ({ mark, row })) }]);

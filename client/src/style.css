@@ -1339,8 +1339,7 @@ main {
 .leftOut.open::before {
   content: "▾ ";
 }
-.leftOut:hover,
-.row.active .leftOut {
+.leftOut:hover {
   color: var(--ink);
   background: color-mix(in srgb, var(--ink) 8%, var(--panel));
 }

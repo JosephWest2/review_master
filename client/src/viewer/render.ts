@@ -143,9 +143,7 @@ export function renderCode(
   let counted = !wrap && !ownRules() && letter(host).fixed;
   const restored =
     options.active !== undefined ? options.position?.active : undefined;
-  // A row for lines left out can come first. The place is then the line below.
-  let active =
-      options.active ?? (options.start || Number(!!rows.data.get(0)?.left_out)),
+  let active = options.active ?? options.start,
     side: Side =
       restored?.side ??
       options.position?.side ??
@@ -613,7 +611,18 @@ export function renderCode(
     const open = which === "base" ? (page.previous ?? page.path) : page.path;
     return open === path ? rows.loaded(which, line) : undefined;
   }
+  // The row for lines left out is no place of its own. The keys go past it.
+  function beside(row: number, up = false) {
+    if (!rows.data.get(row)?.left_out) return row;
+    return (up && row) || row + 1 === total ? row - 1 : row + 1;
+  }
+  // The side a row stands for when none was chosen.
+  const ownSide = (row: Row) => (row.base && !row.head ? "base" : "head");
   function announce() {
+    if (pinned && active !== beside(active)) {
+      active = beside(active);
+      if (destination) destination.row = active;
+    }
     const data = rows.data.get(active);
     // A shared line can represent either side. Apply the same rule on
     // pointer moves, Shift-clicks and the last update of a drag.
@@ -629,7 +638,7 @@ export function renderCode(
     // A change jump has no explicit side and may land on a pure deletion.
     // Wait for its row, preserving explicit split choices and Shift anchors.
     if (data && !selection && inferSide()) {
-      side = data.head ? "head" : "base";
+      side = ownSide(data);
       if (pinned === "change") {
         pinned = "jump";
         if (destination) destination.side = side;
@@ -638,7 +647,7 @@ export function renderCode(
     const node = lines.get(active);
     const spoken = data?.[side] ? side : data?.head ? "head" : "base";
     const cell = data?.[spoken];
-    if (node && (cell || data?.left_out)) {
+    if (node && cell) {
       if (!node.classList.contains("active")) {
         const old = host.querySelector<HTMLElement>(".active");
         if (old) {
@@ -650,7 +659,7 @@ export function renderCode(
         host.setAttribute("aria-activedescendant", node.id);
       }
       if (node.dataset.active !== side) node.dataset.active = side;
-      if (cell) options.report(cell.line, spoken);
+      options.report(cell.line, spoken);
       if (pinned) goneTo();
       if (uncover && pinned) {
         uncover = false;
@@ -1143,7 +1152,7 @@ export function renderCode(
       const row = active;
       const data = rows.data.get(row);
       if (data) {
-        anchor.side = data.head ? "head" : "base";
+        anchor.side = ownSide(data);
         side = anchor.side;
       } else
         pendingSide = rows.ensure(row, row + 1).then(() => {
@@ -1183,7 +1192,8 @@ export function renderCode(
     // Moving line by line keeps the columns being read.
     uncover = mode !== "extend" && mode !== "step";
     origin = pointer;
-    const to = Math.max(0, Math.min(total - 1, row));
+    const end = Math.max(0, Math.min(total - 1, row));
+    const to = mode === "extend" ? end : beside(end, end < active);
     ending = wrap && mode === "step" && to === total - 1;
     if (mode === "extend") {
       const anchor = selection?.anchor ?? { row: active, column: 1, side };
