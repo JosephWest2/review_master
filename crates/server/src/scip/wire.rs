@@ -131,8 +131,8 @@ fn document_path(
     mut record: Bytes,
     sites: &mut u64,
     symbols: &mut u64,
-    site_limit: Limit,
-    symbol_limit: Limit,
+    site_limit: &Limit,
+    symbol_limit: &Limit,
 ) -> Result<String> {
     let mut vectors = 0;
     let mut path = String::new();
@@ -145,12 +145,12 @@ fn document_path(
             }
             2 => {
                 *sites += 1;
-                site_limit.check(*sites)?;
+                site_limit.count(*sites)?;
                 vectors += size_of::<Bytes>();
             }
             3 => {
                 *symbols += 1;
-                symbol_limit.check(*symbols)?;
+                symbol_limit.count(*symbols)?;
                 vectors += size_of::<Symbol>();
             }
             _ => {}
@@ -164,7 +164,7 @@ fn document_path(
     Ok(path)
 }
 
-pub(super) fn read(mut input: Bytes, [_, docs, syms, occurrences]: [Limit; 4]) -> Result<Index> {
+pub(super) fn read(mut input: Bytes, [_, docs, syms, occurrences]: &[Limit; 4]) -> Result<Index> {
     let mut path_bytes = 0;
     let mut metadata = None;
     let mut documents = Vec::new();
@@ -195,7 +195,7 @@ pub(super) fn read(mut input: Bytes, [_, docs, syms, occurrences]: [Limit; 4]) -
                 metadata = Some(Metadata::decode(record)?);
             }
             2 => {
-                docs.check(documents.len() as u64 + 1)?;
+                docs.count(documents.len() as u64 + 1)?;
                 let path =
                     document_path(record.clone(), &mut sites, &mut symbols, occurrences, syms)?;
                 path_bytes += path.capacity();
@@ -207,7 +207,7 @@ pub(super) fn read(mut input: Bytes, [_, docs, syms, occurrences]: [Limit; 4]) -
             }
             _ => {
                 symbols += 1;
-                syms.check(symbols)?;
+                syms.count(symbols)?;
                 external.push(record);
             }
         }

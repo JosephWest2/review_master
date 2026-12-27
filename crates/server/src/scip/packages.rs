@@ -104,9 +104,9 @@ impl Directories {
             let closest = above.find_map(|d| d.join("node_modules").join(name).canonicalize().ok());
             let key = (key, version);
             let copy = closest.filter(|copy| {
-                let manifest = fs::read(copy.join("package.json"));
+                let manifest = crate::indexing::manifest(&copy.join("package.json"));
                 *copy != root.join(&directory)
-                    && manifest.is_ok_and(|m| identity("package.json", &m).as_ref() == Some(&key))
+                    && manifest.is_some_and(|m| identity("package.json", &m).as_ref() == Some(&key))
             });
             saved.insert(key, Package { directory, copy });
         })?;
