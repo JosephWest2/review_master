@@ -58,6 +58,25 @@ function append(root: Branch, file: File) {
   }
   parent.file = file;
 }
+// Adds a file, unless the tree has it already. Gives the folder to sort then.
+function insert(root: Branch, file: File) {
+  let parent = root;
+  const keys = file.path.split(/(?<=\/)/);
+  for (const key of keys) {
+    const next = parent.children.get(key);
+    if (next?.file) return;
+    if (!next) break;
+    parent = next;
+  }
+  append(root, file);
+  return parent;
+}
+// The order in which the daemon lists the files.
+function sort(folder: Branch) {
+  folder.children = new Map(
+    [...folder.children].sort(([a], [b]) => (a < b ? -1 : 1)),
+  );
+}
 
 // Keep the mappings next to the bundled Symbols subset. Try exact filenames
 // before extensions so Cargo.lock and package-lock.json can share a glyph.
@@ -136,6 +155,9 @@ export function Explorer(props: {
   snapshot: Comparison;
   // It is the version on screen, whose index is built next.
   shown: boolean;
+  // What a person chose to look at. It stays while the versions of a working tree
+  // come one after the other.
+  chosen: string;
   scope: string;
   defer: boolean;
   path?: string;
@@ -194,7 +216,11 @@ export function Explorer(props: {
     visit(root(), 0);
     return result;
   });
-  const { scroll: scrolled, place } = rowsInView(
+  const {
+    scroll: scrolled,
+    place,
+    renumbered,
+  } = rowsInView(
     () => tree,
     size,
     setStart,
@@ -239,6 +265,23 @@ export function Explorer(props: {
   // The folders as they were left without a filter, which opens every folder.
   let kept = { scope: props.scope, toggles: toggles() };
   let revealed: string | undefined;
+  // What the tree was last asked for in full, apart from the version.
+  let asked: string | undefined;
+  // Only the files changed. The folders, the row at the top and the chosen one
+  // stay, or the nearest ones that are left.
+  function replace(next: Branch) {
+    const old = flat();
+    const top = tree.clientHeight ? tree.scrollTop / size() : start();
+    const chosen = cursor();
+    setRoot(next);
+    const rows = new Map(flat().map((node, i) => [node.path, i]));
+    const now = (i: number) => {
+      while (i > 0 && !rows.has(old[i].path)) i--;
+      return rows.get(old[i]?.path) ?? 0;
+    };
+    const first = Math.min(Math.floor(top), old.length - 1);
+    renumbered(() => setCursor(now(chosen)), now(first) + top - first);
+  }
   function reveal(path?: string) {
     if (!path) return;
     const toggled = new Map(toggles());
@@ -309,7 +352,25 @@ export function Explorer(props: {
       filter: () => showFilter(true),
     });
   });
+  // The list on screen is older than what was asked for. A small tree is read
+  // before anyone could see the word.
+  const [behind, setBehind] = createSignal(false);
+  let late: ReturnType<typeof setTimeout> | undefined;
+  function caughtUp() {
+    clearTimeout(late);
+    late = undefined;
+    setBehind(false);
+  }
+  // The read under way, and the one after it.
+  let reading:
+    | { of: string; stop: AbortController; next?: () => void }
+    | undefined;
+  onCleanup(() => {
+    caughtUp();
+    reading?.stop.abort();
+  });
   createEffect(() => {
+    late ??= setTimeout(() => setBehind(true), 300);
     if (props.defer) return;
     const snapshot = props.snapshot,
       navigation = untrack(() => props.shown),
@@ -324,9 +385,18 @@ export function Explorer(props: {
     const needle = contains();
     const absent = lacks();
     const contentFilters = Number(!!needle) + Number(!!absent);
+    const question = JSON.stringify([scope, filters, needle, absent]);
     const stop = new AbortController();
     const { signal } = stop;
+    let again = false;
     async function read() {
+      again = question === asked;
+      if (!again) asked = undefined;
+      setFailure("");
+      setScanNotice("");
+      if (filters.include || filters.exclude || contentFilters)
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      if (signal.aborted) return;
       const invalid: Record<string, string> = {};
       const rootNode = branch("", 0);
       rootNode.name = basename(scope);
@@ -337,17 +407,38 @@ export function Explorer(props: {
         paging = true,
         started = false,
         shown = 0;
+      let added = 0;
+      const touched = new Set<Branch>();
       const publish = () => {
+        const partial = scanning || paging;
         if (!started || signal.aborted) return;
-        setRoot(rootNode);
+        if (again && partial) {
+          // New files come at once. What changed or went follows with the rest.
+          if (added) {
+            touched.forEach(sort);
+            touched.clear();
+            setLoaded(loaded() + added);
+            replace(root());
+          }
+          added = 0;
+          return;
+        }
+        if (again) replace(rootNode);
+        else setRoot(rootNode);
         setLoaded(shown);
-        setMore(scanning || paging);
+        setMore(partial);
+        if (!partial) asked = question;
       };
       function add(file: File) {
         append(rootNode, file);
         shown++;
+        const folder = again && insert(root(), file);
+        if (!folder) return;
+        touched.add(folder);
+        added++;
       }
-      if (contentFilters)
+      const scan =
+        contentFilters &&
         search<string>(
           {
             ...snapshot,
@@ -401,15 +492,17 @@ export function Explorer(props: {
         }
         if (signal.aborted) return;
         if (!offset) {
-          revealed = undefined;
-          if (kept.scope !== scope) kept = { scope, toggles: new Map() };
-          else if (!filtered()) kept.toggles = toggles();
-          setCursor(0);
-          // Also when the tree is hidden and cannot scroll.
-          place(0);
           const active =
             Object.values(filters).filter(Boolean).length + contentFilters;
-          setToggles(active ? new Map() : kept.toggles);
+          if (!again) {
+            revealed = undefined;
+            if (kept.scope !== scope) kept = { scope, toggles: new Map() };
+            else if (!filtered()) kept.toggles = toggles();
+            setCursor(0);
+            // Also when the tree is hidden and cannot scroll.
+            place(0);
+            setToggles(active ? new Map() : kept.toggles);
+          }
           setErrors(invalid);
           setCount(active);
           started = true;
@@ -427,13 +520,11 @@ export function Explorer(props: {
             files.set(file.path, file);
             if (matches.has(file.path)) add(file);
           }
-          publish();
         } else {
-          for (const file of page.files) append(rootNode, file);
-          setRoot(rootNode);
-          setLoaded(page.total);
-          setMore(paging);
+          for (const file of page.files) add(file);
+          shown = page.total;
         }
+        publish();
         if (!offset) {
           const initial = page.files.find(
             (file) => file.after && file.after.mode !== 0o120000,
@@ -442,20 +533,30 @@ export function Explorer(props: {
         }
         offset = page.next;
       }
+      await scan;
     }
-    setFailure("");
-    setScanNotice("");
-    const delay = setTimeout(
-      () =>
-        read().catch((e) => {
-          if (!signal.aborted) setFailure(String(e));
-        }),
-      filters.include || filters.exclude || contentFilters ? 100 : 0,
-    );
-    onCleanup(() => {
-      clearTimeout(delay);
+    const run = async () => {
+      reading = { of, stop };
+      try {
+        await read();
+      } catch (e) {
+        if (!signal.aborted) setFailure(String(e));
+      }
+      if (signal.aborted) return;
+      const { next } = reading;
       stop.abort();
-    });
+      reading = undefined;
+      if (next) next();
+      else if (!props.defer) caughtUp();
+    };
+    // Versions can come faster than a large tree is read. The read under way ends
+    // first, and the newest one follows.
+    const of = JSON.stringify([question, untrack(() => props.chosen)]);
+    if (reading?.of === of) reading.next = run;
+    else {
+      reading?.stop.abort();
+      run();
+    }
     void membership;
   });
   const row = () => flat()[cursor()];
@@ -495,6 +596,9 @@ export function Explorer(props: {
           expanded={expanded()}
           toggle={() => setExpanded(!expanded())}
         />
+        <Show when={expanded() && behind() && !more()}>
+          <small class="late">Loading…</small>
+        </Show>
         <button
           type="button"
           class="filter"

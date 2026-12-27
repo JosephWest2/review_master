@@ -290,8 +290,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   you detach them.
 - A window on the working tree goes on to each new version by itself. It stays on its version while
   Peek, a list or a jump that waits is open, and up to a minute for a hover card or marked text.
-  *Other files changed on disk* over the code then says that a newer one is there. *Reload* goes on
-  at once and closes them. *Find a file*, *Search in all files* and the explorer show the newest
+  *Other files changed on disk* over the code, or *Older version* in a narrow window, then says that a
+  newer one is there. *Reload* goes on at once and closes them. *Find a file*, *Search in all files* and the explorer show the newest
   version when you open, use or point at them; opening a file or a match from there goes on to it.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.
 - The toolbar shows a layout or comparison as soon as you choose it, with a key or a click. A

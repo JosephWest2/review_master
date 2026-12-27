@@ -796,6 +796,8 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   // Reload waits for a place that Back is still loading.
   await row("extra.txt").click();
   await source("automatic update").waitFor();
+  writeFileSync(join(repo, "extra.txt"), "changed again");
+  await button("Reload").waitFor({ timeout: 12000 });
   const loads = "**/owner/get_exploration";
   const landed = Promise.withResolvers();
   await page.route(loads, (route) => landed.promise.then(() => route.continue()), { times: 1 });
