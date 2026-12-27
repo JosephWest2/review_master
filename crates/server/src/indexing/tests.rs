@@ -2228,7 +2228,7 @@ fn python_finds_the_projects_own_environment_and_its_packages() -> anyhow::Resul
         json!({"typing-extensions":{"name":"typing_extensions","version":"4.1","files":["typing_extensions.py"]}})
     );
     assert!(lacks(Some(own)).unwrap().contains(".venv: 1 of 2."));
-    let args = ["--project-name", "Shop", "--project-version", "1.0"];
+    let args = ["--project-name=Shop", "--project-version=1.0"];
     assert_eq!(super::python::identity(&app, &root), args);
     // A valid file is no fault of the project, and matters only with settings.
     let unread = || super::python::unread(&app, &root, &python.warnings[0]);

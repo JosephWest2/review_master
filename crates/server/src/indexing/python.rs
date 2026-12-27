@@ -106,7 +106,7 @@ pub(super) fn identity(root: &Path, repo: &Path) -> Vec<String> {
     for (flag, key) in [("--project-name", "name"), ("--project-version", "version")] {
         let of = |t: Option<&toml::Value>| Some(t?.get(key)?.as_str()?.to_owned());
         if let Some(value) = of(table.get("project")).or_else(|| of(poetry)) {
-            args.extend([flag.into(), value]);
+            args.push(format!("{flag}={value}"));
         }
     }
     args
