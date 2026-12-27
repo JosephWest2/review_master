@@ -60,6 +60,7 @@ export function Launcher(props: {
   }
   // The settings decide which reviews come first, or at all.
   const ready = () => props.loaded && answered();
+  const projects = createMemo(() => props.inbox.repositories.filter(matches));
   const pending = createMemo(() => entries(props.inbox.queue));
   const history = createMemo(() => entries(props.inbox.history));
   let input!: HTMLInputElement;
@@ -172,6 +173,7 @@ export function Launcher(props: {
               if (!ready()) return;
               const first = pending()[0] ?? history()[0];
               if (first) props.open(first.review.id);
+              else if (projects().length) props.explore(projects()[0]);
             }
           }}
         />
@@ -264,27 +266,31 @@ export function Launcher(props: {
               <Icon name="settings" />
             </button>
           </div>
-          <small>Choose a repository to filter reviews</small>
-          <Show when={repo()}>
-            <button
-              type="button"
-              class="link"
-              onClick={() => props.explore(repo())}
-            >
-              Explore {basename(repo())}
-            </button>
-          </Show>
-          <For each={props.inbox.repositories.filter(matches)}>
+          <For each={projects()}>
             {(path) => (
-              <button
-                type="button"
-                title={path}
-                aria-pressed={repo() === path}
-                onClick={() => setRepo(repo() === path ? "" : path)}
-              >
-                <strong>{basename(path)}</strong>
-                <small class="cut">{path}</small>
-              </button>
+              <div class="project">
+                <button
+                  type="button"
+                  title={path}
+                  aria-label={`Explore ${basename(path)}`}
+                  onClick={() => props.explore(path)}
+                >
+                  <span class="cut">
+                    <strong>{basename(path)}</strong>
+                    <small class="cut">{path}</small>
+                  </span>
+                  <span>Explore</span>
+                </button>
+                <button
+                  type="button"
+                  title="Show only its reviews"
+                  aria-label={`Show only reviews of ${basename(path)}`}
+                  aria-pressed={repo() === path}
+                  onClick={() => setRepo(repo() === path ? "" : path)}
+                >
+                  <Icon name="filter" />
+                </button>
+              </div>
             )}
           </For>
         </div>
