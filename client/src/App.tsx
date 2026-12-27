@@ -10,6 +10,7 @@ import {
   onMount,
   Show,
   Switch,
+  untrack,
 } from "solid-js";
 import {
   AnswerButtons,
@@ -560,7 +561,7 @@ export function App() {
     wait();
     return message;
   }
-  async function setting(event: Notice) {
+  function setting(event: Notice) {
     if (event.file_diagnostics) {
       void look.refresh();
       return;
@@ -616,10 +617,6 @@ export function App() {
       ]);
       return;
     }
-    // Named as in Settings, or by their keys when that cannot be read.
-    const names = await readSettings((changes ?? []).map((c) => c.key)).catch(
-      () => [],
-    );
     const text = some(
       (changes ?? []).map((c) => {
         // The provider's address can hold a private path.
@@ -627,8 +624,7 @@ export function App() {
           c.key === "assistant.address"
             ? ""
             : ` → ${shorten(typeof c.after === "string" ? c.after : JSON.stringify(c.after))}`;
-        const name = names.find((s) => s.key === c.key)?.label ?? c.key;
-        return `${name}${value}${c.scope ? ` · ${c.scope}` : ""}`;
+        return `${c.label ?? c.key}${value}${c.scope ? ` · ${c.scope}` : ""}`;
       }),
     );
     const notice = passing({
@@ -1470,7 +1466,10 @@ export function App() {
       });
       if (completed(data.entry)) void afterAnswer();
       // Opening the newest revision answers its notice.
-      if (revision.revision === data.entry?.review.latest_revision)
+      if (
+        route.review_id &&
+        revision.revision === data.entry?.review.latest_revision
+      )
         setMessages((messages) =>
           messages.filter((m) => m.review !== route.review_id),
         );
@@ -2494,11 +2493,12 @@ export function App() {
       e.target.matches(".excerpt")
     )
       return;
-    // It also scrolls a long note or a box while the focus is on something inside. A few
+    // It also scrolls a long note, and a box over the code, while the focus is on
+    // something inside. A few
     // pixels are only rounding.
     const note =
       e.target instanceof Element &&
-      e.target.closest(".note.expanded, .summary .contents");
+      e.target.closest(".note.expanded, .summary:not(.indexes) .contents");
     if (
       note &&
       note.scrollHeight > note.clientHeight + 4 &&
@@ -3202,7 +3202,11 @@ export function App() {
                     close={() => setSummary(false)}
                     focus
                   >
-                    <Markdown text={text} events={current()?.note_events} />
+                    {/* A refresh sends the same document again. */}
+                    <Markdown
+                      text={text}
+                      events={untrack(() => current()?.note_events)}
+                    />
                   </Box>
                 )}
               </Show>

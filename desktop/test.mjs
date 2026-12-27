@@ -1878,7 +1878,7 @@ async function installed(t, part, phase) {
   }
   await page.keyboard.press("r");
   await page.locator("dialog .option").first().click();
-  await page.getByRole("button", { name: "Record response", exact: true }).click();
+  await page.getByRole("button", { name: "Record response" }).click();
   const undoButton = top.locator(".hold button");
   await undoButton.waitFor();
   assert.ok(

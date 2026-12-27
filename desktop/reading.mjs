@@ -114,6 +114,7 @@ export async function readReview(page, root, env, rvw) {
   await whole.waitFor({ state: "detached" });
   await page.setViewportSize({ width: 1280, height: 720 });
 
+  execFileSync(rvw, ["config", "set", "review.undo_ms=500"], options);
   // The key that posts a comment records the answer once there is one.
   await page.keyboard.press("r");
   const dialog = page.getByRole("dialog");
@@ -136,18 +137,25 @@ export async function readReview(page, root, env, rvw) {
   await page.goto(new URL(`/r/${review.review_id}`, page.url()).href);
   await page.locator(".note").waitFor();
   await button("Summary").click();
-  const text = (await whole.innerText()).replace(/\s+/g, " ");
+  const plain = (text) => text.replace(/\s/g, "");
+  const text = plain(await whole.textContent());
   const parts = [
     "Your answer to revision 1 · Request changes Keep the old total.",
     "New in revision 3 The agent did not say what changed.",
     "New in revision 2 Both totals show.",
     "The whole review Reads the scale.",
   ];
-  const at = parts.map((part) => text.indexOf(part));
+  const at = parts.map((part) => text.indexOf(plain(part)));
   assert.ok(at[0] >= 0 && at.every((n, i) => !i || n > at[i - 1]), text);
+  // What is being read stays there when something else about the review changes.
+  const mine = await whole.locator(".markdown").first().elementHandle();
+  agent("amend", { review_id: review.review_id, revision: 3, mode: "non_blocking" });
+  await whole.getByText("The agent can continue without an answer.").waitFor();
+  assert.ok(await mine.evaluate((el) => el.isConnected));
   await page.keyboard.press("Escape");
   // The base keeps the name it had in the first revision.
-  assert.equal((await button("main").count()) > 0, true);
+  const base = page.locator('.selector[aria-label="Compare with"]');
+  assert.equal((await base.textContent()).trim(), "main");
 
   // A changed setting is named as in Settings. Its notice goes by itself, but not
   // from under the pointer.
@@ -159,7 +167,7 @@ export async function readReview(page, root, env, rvw) {
   assert.equal(await changed.count(), 1);
   await page.mouse.move(5, 300);
   await changed.waitFor({ state: "detached" });
-  for (const key of ["viewer.usage_rows", "notify.setting_ms"])
+  for (const key of ["review.undo_ms", "viewer.usage_rows", "notify.setting_ms"])
     execFileSync(rvw, ["config", "unset", key], options);
   agent("withdraw", { review_id: review.review_id });
   await page.setViewportSize(size);

@@ -470,6 +470,7 @@ export function Explorer(props: {
             }
           });
       let initial: File | undefined;
+      let removed: File | undefined;
       let opened = false;
       while (offset !== null && !signal.aborted) {
         let page: Page;
@@ -543,9 +544,10 @@ export function Explorer(props: {
           );
           const changed = props.comparison && files.find((file) => file.status);
           initial ??= files[0];
+          removed ??= page.files.find((file) => file.status === "Deleted");
           if (changed || !props.comparison || page.next === null) {
             opened = true;
-            const file = changed || initial;
+            const file = changed || removed || initial;
             if (file) props.first(file.path, !!changed);
           }
         }

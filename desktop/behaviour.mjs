@@ -442,7 +442,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     const answer = async () => {
       await press("r");
       await press("1");
-      await button("Record response").click();
+      await button(/Record response/).click();
     };
     await answer();
     await page.waitForURL((url) => url.href.startsWith(waiting.url));

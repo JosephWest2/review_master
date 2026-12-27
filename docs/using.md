@@ -50,8 +50,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Answering takes a review out of the queue at once, with undo. A new revision brings it back;
   later agent replies only mark its history entry.
 - A new blocking review or revision shows a notice with **Open**, and a desktop notification if
-  the browser already has permission. The desktop window has none. The notice shows the title and
-  mode the review has now, and goes once it is answered or withdrawn. `notify.blocking`,
+  the browser already has permission. The desktop window has none. The notice shows the title, mode
+  and revision the review has now, and goes once you open it or it is answered or withdrawn. `notify.blocking`,
   `notify.non_blocking` and `notify.desktop_alerts` choose what you hear about, also per repository.
 
 ## Reviewing
@@ -59,16 +59,20 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - The header shows a *Blocking* mark on blocking reviews only, *Summary* and the
   review's answers. *Summary* shows why the change is needed, the agent's summary and, on the latest pending revision,
   *Make non-blocking* or *Make blocking* unless policy requires blocking;
-  agents can change the mode too.
+  agents can change the mode too. For a later revision it starts with your last answer and what
+  the agent has said of each revision since.
 - The review name and commit pickers sit to the left of the file path. The reading list keeps
   the author's sections and order, with each file's ranges, check and open threads.
   The header counts what you have read.
   Reopen a review or a repository from the launcher to go to the first unchecked item, at its
   first unticked range if you have read part of it. If every item is checked, or nothing is
-  ticked yet, you start at the top. A link to a specific item still takes you there.
-- The current item's note opens at the top right, below the controls in a narrow window.
-  Scroll inside it to read a long note, or use *Collapse* to give the code more room. While
-  *Collapse* has the focus, `↑`, `↓`, the page keys, `Home` and `End` scroll the note.
+  ticked yet, you start at the top. A link to a specific item still takes you there. A review
+  without a reading list opens at the first change of the first changed file.
+- The current item's note opens at the top right, below the controls in a narrow window, and takes
+  up to 40% of the window's height. *Show all* (`Shift-n`) opens a longer one whole over the code,
+  until you close it or go to another item. You can also scroll inside it, or use *Collapse* to
+  give the code more room. While the focus is in the note, `↑`, `↓`, the page keys, `Home` and
+  `End` scroll it.
 - `j` and `k` move between items. Within a multi-range item, `Shift-j` and `Shift-k` move
   forward and back by starting line, head ranges first, then base ranges. They stop at either
   end. A jump opens the whole source, even from changes only, marks the range in blue and
@@ -88,7 +92,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   plus button adds a path with optional ranges, section and note; your additions survive an
   agent's replacement list.
 - Respond with a header button or `r` and a number, with an optional note, which is kept until you
-  record it, like a comment draft. If required reading is on, every item needs a check first. You
+  record it, like a comment draft. `Ctrl-Enter` records it. If required reading is on, every item needs a check first. You
   can always close without answering, or ask a coding agent to answer for you; the summary shows
   which session did.
 - *Record response* holds the answer for an undo window (`review.undo_ms`, 15 s); then the answer,
@@ -426,7 +430,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - In a review, *Rubric and policy* shows the rules saved with the
   revision. The gear turns amber for a policy change or a review warning.
 - You can also ask a coding agent or use `rvw config` (`search`, `get`, `set`,
-  `unset`, `log`, `undo`). Open windows show who changed what, with **Undo**.
+  `unset`, `log`, `undo`). Open windows show who changed what, with **Undo**, for 15 seconds
+  (`notify.setting_ms`).
 - Your settings are in `review-master/config.toml` in the platform's config directory, and hand
   edits apply at once. Review Master changes only the settings you ask it to change. One unknown
   key, wrong value or line that is not valid TOML refuses the whole file. The last valid settings

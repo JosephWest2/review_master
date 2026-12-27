@@ -66,7 +66,6 @@ export function starting<K extends Key>(key: K) {
 
 export interface SettingValue {
   key: string;
-  label: string;
   value: unknown;
   overrides?: number;
 }

@@ -1000,7 +1000,7 @@ async function schemeColors(page, config) {
   config("set", "--changes", JSON.stringify(changes));
   await settled("One Dark", true);
   assert.equal(await drawn(), "light");
-  const notice = page.locator(".messages > div").filter({ hasText: "viewer.colors." }).first();
+  const notice = page.locator(".messages > div").filter({ hasText: " changed " }).first();
   await notice.filter({ hasText: `and ${colors.length - 5} more` }).waitFor();
   await page.locator(".top .settingsButton").click();
   const preview = page.locator(".appearancePreview");
@@ -1898,11 +1898,11 @@ Count all three.`,
   assert.deepEqual(emphasis[0], emphasis[1]);
   await press("Escape");
   await find(".answers button").first().click();
-  assert.equal(await button("Record response").isDisabled(), true);
+  assert.equal(await button(/Record response/).isDisabled(), true);
   await checkOptions("dialog");
   assert.deepEqual(await find("dialog .option kbd").allTextContents(), ["1", "2"]);
   await find("dialog .option").last().click();
-  assert.equal(await button("Record response").isDisabled(), true);
+  assert.equal(await button(/Record response/).isDisabled(), true);
   await press("Escape");
   await find(".row .head .word").filter({ hasText: "200" }).waitFor();
   await press("s");
@@ -2284,7 +2284,7 @@ Count all three.`,
       .count(),
     0,
   );
-  await button("Record response").press("Enter");
+  await button(/Record response/).press("Enter");
   // The note is kept until the answer is recorded.
   await find("dialog").waitFor({ state: "detached" });
   assert.equal(await find(".top .hold .cut").textContent(), "Request changes · Revision 1");
@@ -2352,7 +2352,7 @@ Count all three.`,
     await recorded.promise;
     await route.continue();
   });
-  await button("Record response").click();
+  await button(/Record response/).click();
   await find("dialog").waitFor({ state: "detached" });
   await code.focus();
   await press("c");
@@ -2407,7 +2407,7 @@ Count all three.`,
   await find(".progress").filter({ hasText: "3/4" }).waitFor();
   await savedChecks(3);
   await find(".answers button").first().click();
-  assert.equal(await button("Record response").isDisabled(), true);
+  assert.equal(await button(/Record response/).isDisabled(), true);
   await press("Escape");
   assert.equal(
     await page.evaluate(async (review_id) => {
@@ -2811,7 +2811,7 @@ Count all three.`,
     await press("Escape");
     await button("Keep left").click();
     await button("Flag this review").click();
-    await button("Record response").click();
+    await button(/Record response/).click();
     await find(".top .hold .cut").filter({ hasText: "Keep left · Revision 1" }).waitFor();
     await find(".top .hold button").click();
     await button("Keep left").waitFor();

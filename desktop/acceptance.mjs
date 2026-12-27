@@ -316,7 +316,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
     await find(".top .answer").filter({ hasText: label }).click();
     await find("dialog textarea").fill(note);
     if (flag) await button("Flag this review").click();
-    await button("Record response").click();
+    await button(/Record response/).click();
   };
   const delivered = (cursor, revision, id, note) => {
     const result = agent("wait", { reviews: [review_id], until: "response", cursor });

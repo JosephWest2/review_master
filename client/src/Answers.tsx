@@ -1,6 +1,7 @@
 import {
   createSignal,
   For,
+  Index,
   type JSX,
   onCleanup,
   onMount,
@@ -367,7 +368,7 @@ export function Summary(props: {
             />
           )}
         </Show>
-        <For
+        <Index
           each={[
             {
               revision: revision().revision,
@@ -379,21 +380,21 @@ export function Summary(props: {
         >
           {(sent) => (
             <>
-              <h3>New in revision {sent.revision}</h3>
-              <Show when={sent.why.trim()}>
+              <h3>New in revision {sent().revision}</h3>
+              <Show when={sent().why.trim()}>
                 <div class="reason">
-                  <Markdown text={sent.why} />
+                  <Markdown text={sent().why} />
                 </div>
               </Show>
               <Show
-                when={sent.notes.trim() || sent.why.trim()}
+                when={sent().notes.trim() || sent().why.trim()}
                 fallback={<small>The agent did not say what changed.</small>}
               >
-                <Markdown text={sent.notes} />
+                <Markdown text={sent().notes} />
               </Show>
             </>
           )}
-        </For>
+        </Index>
         <h3>The whole review</h3>
       </Show>
       <Show when={revision().why.trim()}>
