@@ -1321,6 +1321,29 @@ main {
   height: 4px;
   border-top-width: 2px;
 }
+/* Stands for the unchanged lines that Changes only leaves out. */
+.leftOut {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding-left: 0.9rem;
+  white-space: pre;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  background: var(--panel);
+  cursor: pointer;
+}
+.leftOut::before {
+  content: "▸ ";
+}
+.leftOut.open::before {
+  content: "▾ ";
+}
+.leftOut:hover,
+.row.active .leftOut {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 8%, var(--panel));
+}
 :where(.cell.range) .number:first-child {
   box-shadow: inset 4px 0 var(--range);
 }
@@ -1843,12 +1866,29 @@ pre {
   padding-left: 1rem;
   color: var(--subtle);
 }
-.markdown td,
-.markdown table {
-  border: 1px solid var(--edge);
-  border-collapse: collapse;
-  padding: 0.4em;
+/* The name of a note. */
+.markdown .md-quote > strong {
+  display: block;
 }
+.markdown .md-front_matter {
+  color: var(--muted);
+  font-size: 0.85em;
+}
+/* A wide table scrolls. A word breaks only when it is longer than a line. */
+.markdown table {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.markdown td {
+  border: 1px solid var(--edge);
+  padding: 0.4em;
+  overflow-wrap: break-word;
+  max-width: min(50ch, 100cqw);
+}
+
 .document {
   container-type: inline-size;
   overflow: auto;

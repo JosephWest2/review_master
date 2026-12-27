@@ -69,6 +69,21 @@ pub(crate) fn note_events(items: &mut Value) {
     }
 }
 
+/// The YAML between two `---` at the start of a document. Text between two rules
+/// does not begin with a key.
+fn front_matter(text: &str) -> Option<std::ops::Range<usize>> {
+    let body = text.strip_prefix("---\n")?;
+    let (key, _) = body.split_once(':')?;
+    let named = |c: char| c.is_alphanumeric() || "_-".contains(c);
+    if key.is_empty() || !key.chars().all(named) {
+        return None;
+    }
+    let ended = body
+        .find("\n---\n")
+        .or_else(|| Some(body.strip_suffix("\n---")?.len()))?;
+    Some(4..4 + ended)
+}
+
 fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
     check_size(text.len() as u64)?;
     // Give the parser and the line map the same CommonMark line endings.
@@ -82,13 +97,32 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
     };
     let breaks = text.match_indices('\n').map(|(i, _)| i).collect::<Vec<_>>();
     let line = |i| 1 + breaks.partition_point(|&b| b < i);
-    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let opts = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_GFM;
     let mut events = Vec::<Value>::new();
+    // The parser would also take a rule in the middle of the text for one.
+    let start = front_matter(text).map_or(0, |body| {
+        let lines = [1, line(body.end) + 1];
+        events.extend([
+            json!({"kind":"start","tag":"front_matter","lines":lines}),
+            json!({"kind":"text","text":&text[body.clone()],"lines":lines}),
+            json!({"kind":"end","tag":"front_matter","lines":lines}),
+        ]);
+        (body.end + 5).min(text.len())
+    });
     let mut fence = None;
     let mut code = String::new();
     let deadline = Instant::now() + HIGHLIGHT_TIME;
     let mut remaining = 2 << 20;
-    for (event, span) in Parser::new_ext(text, opts).into_offset_iter() {
+    for (event, span) in Parser::new_ext(&text[start..], opts).into_offset_iter() {
+        let lines = json!([
+            line(start + span.start),
+            line(start + span.end.saturating_sub(1).max(span.start))
+        ]);
+        // GitHub's notes, such as `> [!NOTE]`, begin with their name.
+        let mut heading = None;
         let mut data = match event {
             Event::Start(tag) => {
                 let Some(name) = name(tag.to_end()) else {
@@ -107,6 +141,7 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
                             fence = Some((events.len(), g));
                         }
                     }
+                    Tag::BlockQuote(kind) => heading = kind.map(|kind| format!("{kind:?}")),
                     Tag::List(Some(n)) => data["start"] = json!(n),
                     Tag::Link { dest_url, .. } => {
                         // Reference links can repeat a long destination many times.
@@ -162,11 +197,15 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
         if events.len() >= 32768 {
             return Err(invalid("Too many Markdown elements"));
         }
-        data["lines"] = json!([
-            line(span.start),
-            line(span.end.saturating_sub(1).max(span.start))
-        ]);
+        data["lines"] = lines.clone();
         events.push(data);
+        if let Some(text) = heading {
+            events.extend([
+                json!({"kind":"start","tag":"strong","lines":lines}),
+                json!({"kind":"text","text":text,"lines":lines}),
+                json!({"kind":"end","tag":"strong","lines":lines}),
+            ]);
+        }
     }
     Ok(events)
 }

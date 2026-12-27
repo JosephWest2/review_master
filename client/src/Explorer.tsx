@@ -512,7 +512,11 @@ export function Explorer(props: {
             [
               omitted ? `${omitted} paths omitted` : "",
               page.maybe_changed.count ? "Filtered files may have changed" : "",
-              ...page.notices,
+              ...page.notices.map((notice) =>
+                notice === "RenameLimit"
+                  ? "Too many files to look for renames"
+                  : notice,
+              ),
             ]
               .filter(Boolean)
               .join(" · "),
