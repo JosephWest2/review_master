@@ -2693,27 +2693,60 @@ async fn shallow_attachment_explains_the_worktree_alternative() -> Result<()> {
 }
 
 #[test]
-fn changing_the_checkout_rejects_even_an_identical_tree() {
-    let f = Fixture::new(&[("a.rs", "fn a() {}")]);
-    let root = f.dir.path().join("source");
-    let git = git_at(&root);
-    git(&["init", "-q", "-b", "main"]);
-    git(&["add", "a.rs"]);
-    git(&["commit", "-qm", "start"]);
-    let before = f.reader.snapshot("WORKTREE").unwrap();
-    let inputs = Inputs::capture(&root, before.clone(), Default::default(), "rust").unwrap();
-    git(&["switch", "-qc", "second"]);
-    git(&["commit", "-q", "--allow-empty", "-m", "another checkout"]);
-    let after = f.reader.snapshot("WORKTREE").unwrap();
-    assert_eq!(before.tree(), after.tree());
-    assert_ne!(before.checkout(), after.checkout());
-    assert!(
-        inputs
-            .check_saved(&after)
-            .unwrap_err()
-            .to_string()
-            .contains("Another commit was checked out")
-    );
+fn a_commit_during_a_build_matters_only_if_the_code_differs() -> Result<()> {
+    for (language, new) in [("rust", "new.rs"), ("typescript", "new.ts")] {
+        let f = Fixture::new(&[("a.rs", "one"), ("b.rs", "b")]);
+        let root = f.dir.path().join("source");
+        let scope = root.to_str().unwrap();
+        let git = git_at(&root);
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "start"]);
+        let docs = [doc("b.rs", vec![record("local 1", true, &[0, 0, 1])])];
+        let index = f.write_index(&docs, None, &[])?;
+        let capture = || {
+            let saved = f.reader.snapshot("WORKTREE")?;
+            Inputs::capture(&root, saved, Default::default(), language)
+        };
+        let attach = |inputs: Inputs| -> Result<Snapshot> {
+            let now = f.reader.snapshot("WORKTREE")?;
+            let (dir, none) = (f.dir.path(), (None, None));
+            let settings = Default::default();
+            let (file, inputs) = (Some(&*index), Some(&inputs));
+            change(dir, scope, &f.reader, &now, file, inputs, none, &settings)?;
+            Ok(now)
+        };
+        let answers = |at: &str| -> Result<bool> {
+            let snapshot = f.reader.snapshot(at)?;
+            Ok(Database::open(f.dir.path(), scope, &snapshot, None).is_some())
+        };
+
+        // The commit has what was staged, and the working tree more than that.
+        fs::write(root.join("a.rs"), "two")?;
+        git(&["add", "."]);
+        fs::write(root.join("a.rs"), "three")?;
+        let inputs = capture()?;
+        git(&["commit", "-qm", "staged"]);
+        attach(inputs)?;
+        assert_eq!((answers("HEAD")?, answers("WORKTREE")?), (false, true));
+
+        fs::write(root.join("a.rs"), "four")?;
+        let inputs = capture()?;
+        git(&["commit", "-qam", "all"]);
+        let now = attach(inputs)?;
+        assert!(answers("HEAD")?);
+        // The clean-up finds the commit that is checked out in its name.
+        assert!(path(f.dir.path(), scope, &now).exists());
+
+        let inputs = capture()?;
+        fs::write(root.join(new), "new")?;
+        git(&["add", "."]);
+        git(&["commit", "-qm", "another file"]);
+        let error = attach(inputs).unwrap_err().to_string();
+        assert!(error.contains(&format!("{new} was added")), "{error}");
+        assert!(!answers("HEAD")?);
+    }
+    Ok(())
 }
 
 #[test]
