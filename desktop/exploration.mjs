@@ -59,7 +59,8 @@ async function branchMenus(page, repo, env) {
     });
     assert.equal(await visible(), false);
     await field.press("ArrowDown");
-    assert.equal(await chosen.getAttribute("title"), `refs/heads/${prefix}9`);
+    // The last row sends the text itself to Git.
+    assert.equal(await chosen.getAttribute("title"), "topic/");
     assert.ok(await visible());
     await field.fill("other/" + "x".repeat(90));
     assert.ok(await fits());
@@ -832,6 +833,12 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     const root = document.documentElement;
     const { theme } = root.dataset;
     const style = (name) => getComputedStyle(document.querySelector(`[aria-label="${name}"]`));
+  // The tip goes back to the picker under the pointer when the focus leaves.
+  await reading.hover();
+  await against.focus();
+  await page.locator(".selector[aria-label=At]:not([data-tip])").waitFor();
+  await page.locator(".code").focus();
+  await page.locator(".selector[aria-label=At][data-tip]").waitFor();
     const schemes = [
       "One Dark",
       "GitHub Dark",
@@ -1000,7 +1007,6 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     await button("Compare with").click();
     await picker.fill("switch-new");
     await page.locator('.picker [title="refs/heads/switch-new"]').waitFor();
-    await picker.press("ArrowDown");
     assert.equal(
       await page.locator(".picker .chosen").getAttribute("title"),
       "refs/heads/switch-new",

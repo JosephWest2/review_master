@@ -110,7 +110,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   out in the working tree. A merge base is the common ancestor used for the comparison.
   *None* means no comparison.
   Pick *Working tree*, a branch or, in a review, an earlier revision or the *Saved working tree*
-  from submission, or type a tag, commit or `HEAD~1`.
+  from submission, or type a tag, commit or `HEAD~1`. Enter takes the highlighted row: an exact
+  name first, then names that begin with the text. The last row sends the text itself to Git.
 - With no review open the layout is the same, without answers; the reading list's place shows the
   reviews waiting on the repository and any repository reading list. Opening a waiting review
   here keeps your place if the file exists in the review.
