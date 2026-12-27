@@ -1873,21 +1873,17 @@ pre {
   color: var(--muted);
   font-size: 0.85em;
 }
-/* A wide table scrolls. A word breaks only when it is longer than a line. */
-.markdown table {
-  display: block;
-  width: fit-content;
-  max-width: 100%;
-  overflow-x: auto;
-  border-collapse: collapse;
-}
+/* A word breaks only when it is longer than a line. */
 .markdown td {
-  border: 1px solid var(--edge);
-  padding: 0.4em;
   overflow-wrap: break-word;
   max-width: min(50ch, 100cqw);
 }
-
+.markdown td,
+.markdown table {
+  border: 1px solid var(--edge);
+  border-collapse: collapse;
+  padding: 0.4em;
+}
 .document {
   container-type: inline-size;
   overflow: auto;
