@@ -531,6 +531,7 @@ impl Builds {
             // It may have been installed while this build was queued.
             b.warnings.clear();
             b.warnings.extend(super::lacking(
+                &mut super::reads::Reads::default(),
                 recipe.language,
                 &place.directory,
                 &place.repo,
@@ -819,18 +820,10 @@ impl Builds {
                 // Asking pip fails where there is none, as in an environment
                 // that uv made, or answers for another one on the path.
                 let dir = super::python_environment(environment).map(|dir| root.join(dir));
-                let packages = match &dir {
-                    Some(dir) => {
-                        super::python::packages(dir).map(|found| found.into_values().collect())
-                    }
-                    None => Some(vec![]),
-                };
-                if environment
-                    .iter()
-                    .any(|(k, _)| k == super::python::READ_ONLY)
-                {
-                    let answer = dir.as_deref().and_then(super::python::answer);
-                    let Some(answer) = answer.filter(|_| packages.is_some()) else {
+                let found = dir.as_deref().and_then(super::python::answer);
+                let read_only = |(k, _): &(String, String)| k == super::python::READ_ONLY;
+                if environment.iter().any(read_only) {
+                    let Some((answer, _)) = &found else {
                         return Err(Outcome::Failed(
                             "The project's .venv changed while the build waited. Build again."
                                 .into(),
@@ -838,6 +831,10 @@ impl Builds {
                     };
                     command.env(super::python::READ_ONLY, answer.to_string());
                 }
+                let packages = match (dir, found) {
+                    (None, _) => Some(vec![]),
+                    (_, found) => found.map(|(_, packages)| packages),
+                };
                 if let Some(packages) = packages {
                     command
                         .arg("--environment")

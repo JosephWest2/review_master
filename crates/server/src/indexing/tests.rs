@@ -6,7 +6,7 @@ use std::{
     net::TcpListener,
     os::unix::fs::PermissionsExt,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 fn install(
@@ -2168,7 +2168,15 @@ async fn packages_missing_inside_a_project_are_said_before_it_is_built() -> anyh
 fn packages_count_as_installed_where_node_finds_them() -> anyhow::Result<()> {
     let own = r#"{"dependencies":{"@a/b":"1","c":"1"},"peerDependencies":{"d":"1"}}"#;
     let (_dir, root) = repository(&[("package.json", PACKAGE), ("app/package.json", own)]);
-    let said = || languages::lacking("typescript", &root.join("app"), &root, None);
+    let said = || {
+        languages::lacking(
+            &mut Reads::default(),
+            "typescript",
+            &root.join("app"),
+            &root,
+            None,
+        )
+    };
     let starts = |text: &str| assert!(said().unwrap().starts_with(text), "{:?}", said());
     let install = |at: &str| std::fs::create_dir_all(root.join(at));
     starts("No node_modules.");
@@ -2195,8 +2203,8 @@ fn python_finds_the_projects_own_environment_and_its_packages() -> anyhow::Resul
     // A file in the output says nothing about pip.
     let mut causes = python.causes.iter();
     assert!(causes.all(|c| !"src/pipeline.py".contains(c.text)));
-    let chosen = |env: &[_]| super::python::chosen(python, env, &app, &root);
-    let lacks = |env| languages::lacking("python", &app, &root, env);
+    let chosen = |env: &[_]| super::python::chosen(&mut Reads::default(), python, env, &app, &root);
+    let lacks = |env| languages::lacking(&mut Reads::default(), "python", &app, &root, env);
     assert_eq!(chosen(&given), given);
     assert!(lacks(None).unwrap().starts_with("No active Python virtual"));
     let own = root.join(".venv");
@@ -2235,8 +2243,8 @@ fn python_finds_the_projects_own_environment_and_its_packages() -> anyhow::Resul
     assert_eq!(chosen(&other), other);
     // Neither pip nor a package with a condition is needed.
     assert_eq!(
-        json!(super::python::packages(&own)),
-        json!({"typing-extensions":{"name":"typing_extensions","version":"4.1","files":["typing_extensions.py"]}})
+        json!(super::python::answer(&own).unwrap().1),
+        json!([{"name":"typing_extensions","version":"4.1","files":["typing_extensions.py"]}])
     );
     assert!(lacks(Some(dir)).unwrap().contains(".venv: 1 of 2."));
     // The kinds that setup.py leaves, and one installed for editing.
@@ -2257,17 +2265,17 @@ fn python_finds_the_projects_own_environment_and_its_packages() -> anyhow::Resul
         "easy-install.pth",
         "# note\nimport x\n./old-1.egg\n../../../../src\n./gone\n",
     )?;
-    let found = super::python::packages(&own).unwrap();
-    let files = |name: &str| found[name]["files"].clone();
+    let (mut answer, found) = super::python::answer(&own).unwrap();
+    let package = |name: &str| found.iter().find(|p| p["name"] == name).unwrap();
+    let files = |name: &str| package(name)["files"].clone();
     assert_eq!(files("attrs"), json!(["attr.py"]));
     assert_eq!(files("old"), json!(["old.py"]));
     assert!(
         ["file", "latin", "edited"]
             .iter()
-            .all(|n| found.contains_key(*n))
+            .all(|n| package(n)["version"] == "1")
     );
     assert_eq!(lacks(Some(dir)), None);
-    let mut answer = super::python::answer(&own).unwrap();
     let library = home.canonicalize()?.join("lib/python3.13");
     let sites = ["./old-1.egg", "../../../../src"];
     let mut path = vec![library.clone(), library.join("lib-dynload"), site.clone()];
@@ -2287,7 +2295,7 @@ fn python_finds_the_projects_own_environment_and_its_packages() -> anyhow::Resul
     // Only its own Python can list these. It is not run, so pip is asked if
     // the environment is active, and otherwise it is not used.
     let not_used = || {
-        assert!(super::python::packages(&own).is_none());
+        assert!(super::python::answer(&own).is_none());
         assert_eq!(chosen(&given), given);
         assert!(lacks(None).unwrap().contains(".venv is not used, because"));
     };
@@ -2313,6 +2321,176 @@ fn python_finds_the_projects_own_environment_and_its_packages() -> anyhow::Resul
     assert!(unread().unwrap().contains("although it is valid"));
     write(root.join("pyproject.toml"), "[")?;
     assert!(unread().unwrap().starts_with("Missing readable Python"));
+    Ok(())
+}
+
+/// What a hostile repository can put where the project's files are read.
+#[test]
+fn reading_a_project_has_limits_and_takes_no_text_from_elsewhere() -> anyhow::Result<()> {
+    use std::{fs::write, os::unix::fs::symlink};
+    let (dir, root) = repository(&[("a.py", "")]);
+    let project = |name: &str| -> anyhow::Result<PathBuf> {
+        let site = root.join(name).join(".venv/lib/python3.13/site-packages");
+        std::fs::create_dir_all(site.join("x-1.dist-info"))?;
+        write(root.join(name).join("pyproject.toml"), "")?;
+        write(
+            root.join(name).join(".venv/pyvenv.cfg"),
+            "version = 3.13.1\n",
+        )?;
+        write(site.join("x-1.dist-info/METADATA"), "Name: X\nVersion: 1\n")?;
+        Ok(site)
+    };
+    let python = super::recipe("python").unwrap();
+    // Too much for one file, one that has no size and no end, and one that
+    // is not a file.
+    let large = dir.path().join("large");
+    std::fs::File::create(&large)?.set_len((16 << 20) + 1)?;
+    let mut endless = vec![large.as_path(), Path::new("/dev/zero")];
+    if cfg!(target_os = "linux") {
+        endless.push(Path::new("/proc/self/pagemap"));
+    }
+    let start = Instant::now();
+    let refused = |name: &str| {
+        let at = root.join(name);
+        let env = super::python::chosen(&mut Reads::default(), python, &[], &at, &root);
+        assert_eq!(env, [], "{name}");
+        let said = languages::lacking(&mut Reads::default(), "python", &at, &root, None);
+        let said = said.unwrap();
+        assert!(
+            said.contains(".venv is not used, because its files"),
+            "{name}: {said}"
+        );
+        assert!(super::python::answer(&at.join(".venv")).is_none());
+    };
+    for (i, target) in endless.iter().enumerate() {
+        let inside = [
+            "../../../pyvenv.cfg",
+            "many.pth",
+            "x-1.dist-info/METADATA",
+            "x-1.dist-info/RECORD",
+            "y-1.egg-info",
+        ];
+        for (j, file) in inside.iter().enumerate() {
+            let name = format!("env{i}{j}");
+            let file = project(&name)?.join(file);
+            std::fs::remove_file(&file).ok();
+            symlink(target, file)?;
+            refused(&name);
+        }
+        for (language, file) in [
+            ("typescript", "package.json"),
+            ("python", "requirements.txt"),
+            ("python", "pyproject.toml"),
+        ] {
+            let name = format!("{language}{i}{file}");
+            project(&name)?;
+            let at = root.join(&name);
+            std::fs::remove_file(at.join(file)).ok();
+            symlink(target, at.join(file))?;
+            let own = super::python::nearby(&mut Reads::default(), &at, &root).unwrap();
+            for installed in [false, true] {
+                let said =
+                    languages::lacking(&mut Reads::default(), language, &at, &root, own.to_str());
+                let said = said.unwrap();
+                assert!(said.contains(&format!("{file} was not read.")), "{said}");
+                if !installed {
+                    std::fs::create_dir(at.join("node_modules"))?;
+                }
+            }
+        }
+    }
+    // One directory by thousands of names is read once.
+    let site = project("routes")?;
+    let mut routes = String::new();
+    for i in 0..300 {
+        let name = format!("p{i}-1.dist-info");
+        std::fs::create_dir(site.join(&name))?;
+        write(
+            site.join(&name).join("METADATA"),
+            format!("Name: p{i}\nVersion: 1\n"),
+        )?;
+        for by in ["", "x-1.dist-info/../", "p7-1.dist-info/../"] {
+            routes.push_str(&format!("{by}{name}/..\n"));
+        }
+    }
+    write(site.join("many.pth"), routes)?;
+    let (answer, found) = super::python::answer(&root.join("routes/.venv")).unwrap();
+    assert_eq!(
+        (answer["path"].as_array().unwrap().len() - 2, found.len()),
+        (1, 301)
+    );
+    // Too many directories, too many Pythons and too much in all.
+    let site = project("directories")?;
+    let mut lines = String::new();
+    for i in 0..1001 {
+        std::fs::create_dir(site.join(format!("d{i}")))?;
+        lines.push_str(&format!("d{i}\n"));
+    }
+    write(site.join("many.pth"), lines)?;
+    refused("directories");
+    let site = project("pythons")?;
+    for i in 0..8 {
+        symlink("python3.13", site.join(format!("../../python{i}")))?;
+    }
+    refused("pythons");
+    // Each name takes the disk a thousand times as long as another.
+    let site = project("chain")?;
+    symlink(".", site.join("l0"))?;
+    for i in 1..39 {
+        let steps = "x-1.dist-info/../".repeat(200);
+        symlink(format!("{steps}l{}", i - 1), site.join(format!("l{i}")))?;
+    }
+    write(site.join("many.pth"), "l38/gone\n".repeat(100_000))?;
+    // Half a second of the budget.
+    let mut reads = Reads::default();
+    reads.left /= 20;
+    assert_eq!(
+        super::python::nearby(&mut reads, &root.join("chain"), &root),
+        None
+    );
+    assert_eq!(reads.left, 0);
+    let site = project("links")?;
+    std::fs::File::create(site.join("record"))?.set_len(1 << 20)?;
+    for i in 0..40 {
+        let package = site.join(format!("p{i}-1.dist-info"));
+        std::fs::create_dir(&package)?;
+        symlink("../x-1.dist-info/METADATA", package.join("METADATA"))?;
+        symlink("../record", package.join("RECORD"))?;
+    }
+    reads = Reads::default();
+    reads.left /= 20;
+    assert_eq!(
+        super::python::nearby(&mut reads, &root.join("links"), &root),
+        None
+    );
+    // Generous, for a debug build on a busy machine.
+    assert!(
+        start.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        start.elapsed()
+    );
+
+    // Only what the directory is called gets into the index.
+    let outside = dir.path().join("secret");
+    write(&outside, "Name: hunter6-token\nVersion: hunter7\n")?;
+    let site = project("secret")?;
+    std::fs::remove_file(site.join("x-1.dist-info/METADATA"))?;
+    symlink(&outside, site.join("x-1.dist-info/METADATA"))?;
+    for name in ["y-2-py3.13.egg-info", "z.egg-info"] {
+        std::fs::create_dir(site.join(name))?;
+        symlink(&outside, site.join(name).join("PKG-INFO"))?;
+    }
+    // As uv links them.
+    let real = dir.path().join("real");
+    write(&real, "Name: Real.Name\nVersion: 1.0+a\n")?;
+    std::fs::create_dir(site.join("real_name-1.0_a.dist-info"))?;
+    symlink(&real, site.join("real_name-1.0_a.dist-info/METADATA"))?;
+    let (_, found) = super::python::answer(&root.join("secret/.venv")).unwrap();
+    let found: Vec<_> = found.iter().map(|p| [&p["name"], &p["version"]]).collect();
+    assert_eq!(
+        json!(found),
+        json!([["Real.Name", "1.0+a"], ["x", "1"], ["y", "2"]])
+    );
     Ok(())
 }
 

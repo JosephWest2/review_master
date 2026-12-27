@@ -1,5 +1,6 @@
 //! Node is private to each script installation. Package pins describe the
 //! complete, flat production dependency tree, so no package manager runs.
+use super::reads::{MANIFEST, Reads};
 use super::*;
 
 const NODE: &[(&str, &str, &str)] = &[
@@ -201,8 +202,8 @@ const fn embedded(text: &'static str) -> Cause {
 
 /// Whether a package.json here names a package to install. One that cannot
 /// be read might.
-fn declares_packages(directory: &Path) -> bool {
-    let Ok(text) = std::fs::read(directory.join("package.json")) else {
+fn declares_packages(reads: &mut Reads, directory: &Path) -> bool {
+    let Some(text) = reads.read(&directory.join("package.json"), MANIFEST) else {
         return false;
     };
     let Ok(package) = serde_json::from_slice::<Value>(&text) else {
@@ -226,9 +227,9 @@ pub(super) fn installed(root: &Path) -> bool {
 /// How many packages the closest package.json names, and how many of them
 /// Node would not find. A project can install its own below a directory with
 /// a node_modules for others. Peers and optional packages can be left out.
-fn uninstalled(root: &Path, repo: &Path) -> Option<(usize, usize)> {
+fn uninstalled(reads: &mut Reads, root: &Path, repo: &Path) -> Option<(usize, usize)> {
     let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
-    let text = above.find_map(|d| std::fs::read(d.join("package.json")).ok())?;
+    let text = above.find_map(|d| reads.read(&d.join("package.json"), MANIFEST))?;
     let package: Value = serde_json::from_slice(&text).ok()?;
     let named: HashSet<_> = ["dependencies", "devDependencies"]
         .iter()
@@ -245,6 +246,25 @@ fn uninstalled(root: &Path, repo: &Path) -> Option<(usize, usize)> {
 
 /// What an index of this project would lack, known before it is built.
 pub(super) fn lacking(
+    reads: &mut Reads,
+    language: &str,
+    root: &Path,
+    repo: &Path,
+    virtual_env: Option<&str>,
+) -> Option<String> {
+    reads.over = None;
+    let lacks = packages(reads, language, root, repo, virtual_env);
+    let Some(file) = reads.over.take() else {
+        return lacks;
+    };
+    let file = file.display();
+    Some(format!(
+        "{file} was not read. It is too large or cannot be read as a file, or there are too many like it. Names from packages that are not installed may be missing."
+    ))
+}
+
+fn packages(
+    reads: &mut Reads,
     language: &str,
     root: &Path,
     repo: &Path,
@@ -255,14 +275,14 @@ pub(super) fn lacking(
     match language {
         "typescript" => {
             let warning = if installed(root) {
-                let (missing, all) = uninstalled(root, repo)?;
+                let (missing, all) = uninstalled(reads, root, repo)?;
                 format!(
                     "Packages named in package.json that are not installed: {missing} of {all}. Names from them may be missing. {install}"
                 )
             } else {
                 // A workspace can declare and install packages at its root,
                 // above this project.
-                above.clone().find(|d| declares_packages(d))?;
+                above.clone().find(|d| declares_packages(reads, d))?;
                 format!(
                     "No node_modules. Names from uninstalled packages may be missing. {install}"
                 )
@@ -273,7 +293,7 @@ pub(super) fn lacking(
             }
             Some(warning)
         }
-        "python" => python::lacking(root, repo, virtual_env),
+        "python" => python::lacking(reads, root, repo, virtual_env),
         _ => None,
     }
 }

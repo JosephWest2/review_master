@@ -8,6 +8,7 @@ mod install;
 mod languages;
 mod projects;
 mod python;
+mod reads;
 mod resolution;
 pub(crate) use projects::{Configs, inside, parent, spelled};
 pub(crate) use resolution::{Resolution, Seen};
@@ -17,6 +18,7 @@ mod tests;
 pub(crate) use build::Builds;
 pub(crate) use install::{Transfer, install, installed, remove};
 use projects::{Project, answered, projects};
+use reads::Reads;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -326,6 +328,7 @@ pub fn navigation_requirements(
     repo: &str,
     get: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) {
+    let mut reads = Reads::default();
     let path = get("PATH").unwrap_or_default();
     let virtual_env = get("VIRTUAL_ENV").filter(|v| !v.is_empty());
     let virtual_env = virtual_env.map(PathBuf::from);
@@ -337,9 +340,13 @@ pub fn navigation_requirements(
             let repo = Path::new(entry["repo"].as_str().unwrap_or(repo));
             let root = repo.join(project);
             // The same words as the warning on the finished index.
-            let own = virtual_env.clone().or_else(|| python::nearby(&root, repo));
+            let own = virtual_env
+                .clone()
+                .or_else(|| python::nearby(&mut reads, &root, repo));
             let own = own.as_ref().map(|v| v.to_string_lossy());
-            if let Some(warning) = languages::lacking(language, &root, repo, own.as_deref()) {
+            if let Some(warning) =
+                languages::lacking(&mut reads, language, &root, repo, own.as_deref())
+            {
                 // Another can be there about the projects inside it.
                 let inside = entry["warnings"].take();
                 let inside = inside.as_array().into_iter().flatten().cloned();
@@ -365,20 +372,31 @@ fn python_environment(environment: &[(String, String)]) -> Option<&str> {
     active.map(|(_, v)| v.as_str())
 }
 
-fn lacking(language: &str, root: &Path, repo: &Path, env: &[(String, String)]) -> Option<String> {
-    languages::lacking(language, root, repo, python_environment(env))
+fn lacking(
+    reads: &mut Reads,
+    language: &str,
+    root: &Path,
+    repo: &Path,
+    env: &[(String, String)],
+) -> Option<String> {
+    languages::lacking(reads, language, root, repo, python_environment(env))
 }
 
 /// One line for the projects inside this one that lack packages. They can get
 /// indexes of their own. Where the outer project has no packages at all, the
 /// warning about it is enough for all, as is the one about the Python
 /// environment, which they share.
-fn lacking_inside(repo: &str, outer: &Project, inside: &[&Project]) -> Option<String> {
+fn lacking_inside(
+    reads: &mut Reads,
+    repo: &str,
+    outer: &Project,
+    inside: &[&Project],
+) -> Option<String> {
     let repo = Path::new(repo);
-    let lacks = |p: &Project| {
+    let mut lacks = |p: &Project| {
         let root = repo.join(&p.directory);
         p.recipe.language != "python"
-            && languages::lacking(p.recipe.language, &root, repo, None).is_some()
+            && languages::lacking(reads, p.recipe.language, &root, repo, None).is_some()
     };
     if inside.is_empty() || !languages::installed(&repo.join(&outer.directory)) && lacks(outer) {
         return None;
@@ -733,13 +751,18 @@ impl crate::Api {
             .filter(|(_, projects)| !projects.is_empty())
             .collect();
         let mut waiting = vec![];
+        let mut reads = Reads::default();
         for p in &found {
             if index_of(&all, p).is_none() && covered(p, &found, &current, &failed) {
                 continue;
             }
             let inside = waiting_inside(p, &found, &current, &failed);
             if !inside.is_empty() {
-                waiting.push((p.key(), inside.len(), lacking_inside(repo, p, &inside)));
+                waiting.push((
+                    p.key(),
+                    inside.len(),
+                    lacking_inside(&mut reads, repo, p, &inside),
+                ));
             }
         }
         entries.extend(
@@ -870,6 +893,7 @@ impl crate::Api {
         let mut builds = vec![];
         let mut left_out = vec![];
         let mut inside = 0;
+        let mut reads = Reads::default();
         // Decide reuse on the tree a Rust build leaves behind.
         let mut defer = false;
         for (p, db) in found.iter().zip(&current) {
@@ -887,10 +911,16 @@ impl crate::Api {
             b.project.clone_from(&p.directory);
             let root = Path::new(scope).join(&p.directory);
             let given = &request.environment;
-            let env = python::chosen(p.recipe, given, &root, Path::new(scope));
+            let env = python::chosen(&mut reads, p.recipe, given, &root, Path::new(scope));
+            b.warnings.extend(lacking(
+                &mut reads,
+                b.language,
+                &root,
+                Path::new(scope),
+                &env,
+            ));
             b.warnings
-                .extend(lacking(b.language, &root, Path::new(scope), &env));
-            b.warnings.extend(lacking_inside(scope, p, &within));
+                .extend(lacking_inside(&mut reads, scope, p, &within));
             let reuse = db.and_then(|db| reusable(db, scope, &snapshot, &env));
             if let Some(built) = reuse.filter(|_| !defer) {
                 b.id = built.id;

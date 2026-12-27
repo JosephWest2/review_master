@@ -62,8 +62,9 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
   the daemon's environment plus the caller's `PATH`, toolchain and proxy variables; it can reach
   the network, for dependencies, and any file you can. The repository's files decide only which
   of its own directories are built, never a command or a path outside it. A Python project's
-  `.venv` can come with the repository, so it is only read. Its Python runs only if you activated
-  it. The daemon checks that
+  `.venv` can come with the repository, so it is only read, within a limit. Its Python runs only if
+  you activated it. A link there can bring one thing from a file outside the repository into the
+  index: the version number of a package whose directory name has none. The daemon checks that
   the directory has not become a link just before it starts each process there. Only a program
   already running as you could replace it in the moment between.
   The daemon runs one build at a time. Cancellation, daemon shutdown, `index.timeout_minutes`

@@ -2,57 +2,88 @@
 //! active, the packages in one without pip, and the name of a project whose
 //! pyproject.toml its TOML 0.5 parser rejects.
 use super::*;
-use std::{collections::BTreeMap, fs};
+use reads::{INSTALLED, MANIFEST, Reads};
+use std::{collections::BTreeMap, os::unix::fs::MetadataExt, rc::Rc};
 
 /// What a virtual environment's files say, read without running its Python.
-struct Layout {
+pub(super) struct Environment {
     /// The 13 of Python 3.13.
     minor: u32,
     /// The interpreter's own library.
     library: PathBuf,
     /// Where its packages are, in the order Python looks.
     sites: Vec<PathBuf>,
-    /// Python would show more than that: the packages of the interpreter, or
-    /// one that is a zip file.
-    more: bool,
+    /// Each installed distribution by its normal name, as scip-python expects
+    /// it in --environment.
+    packages: BTreeMap<String, Value>,
+    /// Why the packages may not be all that Python would show.
+    partial: Option<&'static str>,
 }
 
-fn text(path: &Path) -> Option<String> {
-    let bytes = path.is_file().then(|| fs::read(path).ok())??;
-    // The metadata of older packages can have another encoding.
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+fn environment(reads: &mut Reads, directory: &Path) -> Option<Rc<Environment>> {
+    if let Some(known) = reads.environments.get(directory) {
+        return known.clone();
+    }
+    reads.over = None;
+    let mut found = layout(reads, directory);
+    if let Some(environment) = &mut found {
+        environment.packages = packages(reads, &environment.sites);
+        if reads.over.take().is_some() {
+            environment.partial = Some(
+                "its files are more or larger than Review Master reads, or some cannot be read as files",
+            );
+        }
+    }
+    let found = found.map(Rc::new);
+    let known = &mut reads.environments;
+    known.insert(directory.into(), found.clone());
+    found
 }
 
-fn layout(environment: &Path) -> Option<Layout> {
-    let config = text(&environment.join("pyvenv.cfg"))?;
+fn layout(reads: &mut Reads, environment: &Path) -> Option<Environment> {
+    let config = reads.text(&environment.join("pyvenv.cfg"), MANIFEST);
+    if config.is_none() && reads.over.is_none() {
+        return None;
+    }
+    let config = config.unwrap_or_default();
     let setting = |name: &str| {
         let mut lines = config.lines().filter_map(|l| l.split_once('='));
         lines.find(|(k, _)| k.trim() == name).map(|(_, v)| v.trim())
     };
     let version = setting("version").or_else(|| setting("version_info"));
     let version: Option<Vec<_>> = version.map(|v| v.split('.').take(2).collect());
-    let mut found: Vec<_> = fs::read_dir(environment.join("lib"))
-        .ok()?
-        .flatten()
-        .filter(|e| e.path().join("site-packages").is_dir())
-        .filter_map(|e| {
-            let name = e.file_name().into_string().ok()?;
-            let minor = name.strip_prefix("python3.")?.trim_end_matches('t');
-            Some((minor.parse::<u32>().ok()?, name))
+    let pythons = reads.list(&environment.join("lib"));
+    let mut found: Vec<_> = pythons
+        .iter()
+        .filter_map(|p| Some((p, p.file_name()?.to_str()?.strip_prefix("python")?)))
+        .collect();
+    if found.len() > 8 {
+        // Each is an input of the index.
+        reads.over = Some(environment.into());
+        found.truncate(8);
+    }
+    let mut found: Vec<_> = found
+        .into_iter()
+        .filter(|(p, _)| p.join("site-packages").is_dir())
+        .filter_map(|(p, name)| {
+            let minor = name.strip_prefix("3.")?.trim_end_matches('t');
+            Some((minor.parse::<u32>().ok()?, p))
         })
         .collect();
     found.sort();
-    let own = |(minor, _): &&(u32, String)| version == Some(vec!["3", &minor.to_string()]);
-    let (minor, name) = found.iter().find(own).or(found.last())?;
+    let own = |(minor, _): &&(u32, &PathBuf)| version == Some(vec!["3", &minor.to_string()]);
+    let (minor, python) = found.iter().find(own).or(found.last())?;
     let home = Path::new(setting("home").unwrap_or_default());
     // Homebrew keeps only a link to the interpreter there.
     let interpreter = home.join(format!("python3.{minor}")).canonicalize();
     let home = interpreter.as_ref().ok().and_then(|p| p.parent());
     let prefix = home.and_then(Path::parent).unwrap_or(environment);
-    let library = ["lib", "lib64"].map(|lib| prefix.join(lib).join(name));
-    let [first, second] = library;
-    let site = environment.join("lib").join(name).join("site-packages");
-    let mut layout = Layout {
+    let name = python.file_name()?;
+    let [first, second] = ["lib", "lib64"].map(|lib| prefix.join(lib).join(name));
+    let site = python.join("site-packages");
+    let system = setting("include-system-site-packages").is_some_and(|v| v == "true");
+    let more = "it shows packages of its interpreter or zipped ones, and only its own Python can list those";
+    let mut layout = Environment {
         minor: *minor,
         library: if first.join("os.py").exists() {
             first
@@ -60,46 +91,53 @@ fn layout(environment: &Path) -> Option<Layout> {
             second
         },
         sites: vec![site.clone()],
-        more: setting("include-system-site-packages").is_some_and(|v| v == "true"),
+        packages: BTreeMap::new(),
+        partial: system.then_some(more),
     };
-    let mut links: Vec<_> = fs::read_dir(&site)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .collect();
+    let mut links = reads.list(&site);
     links.retain(|p| p.extension().is_some_and(|e| e == "pth"));
-    links.sort();
-    for line in links
-        .iter()
-        .filter_map(|p| text(p))
-        .flat_map(|t| t.lines().map(|l| l.trim().to_owned()).collect::<Vec<_>>())
-    {
-        // Python runs the ones that import. They add no directory.
-        if line.is_empty() || line.starts_with('#') || line.starts_with("import ") {
-            continue;
-        }
-        let path = site.join(line);
-        layout.more |= path.is_file();
-        if path.is_dir() && !layout.sites.contains(&path) {
-            layout.sites.push(path);
+    // By what they are, as one has many names.
+    let place = |m: std::fs::Metadata| (m.dev(), m.ino());
+    let mut places: HashSet<_> = site.metadata().map(place).into_iter().collect();
+    for link in links {
+        for line in reads.text(&link, MANIFEST).unwrap_or_default().lines() {
+            let line = line.trim();
+            // Python runs the ones that import. They add no directory.
+            if line.is_empty() || line.starts_with('#') || line.starts_with("import ") {
+                continue;
+            }
+            let path = site.join(line);
+            let Some(found) = reads.metadata(&path) else {
+                continue;
+            };
+            if !found.is_dir() {
+                layout.partial = Some(more);
+            } else if places.insert(place(found)) {
+                layout.sites.push(path);
+            }
+            if layout.sites.len() > 1000 {
+                reads.over = Some(link);
+                return Some(layout);
+            }
         }
     }
     Some(layout)
 }
 
-/// The project's own environment, where uv, Poetry and python -m venv put it,
-/// and whether its files say all about it.
-fn own(root: &Path, repo: &Path) -> Option<(PathBuf, bool)> {
+/// The project's own environment, where uv, Poetry and python -m venv put it.
+fn own(reads: &mut Reads, root: &Path, repo: &Path) -> Option<(PathBuf, Rc<Environment>)> {
     // The root's own project is "."
     let root: PathBuf = root.components().collect();
     root.ancestors()
         .take_while(|d| d.starts_with(repo))
         .map(|d| d.join(".venv"))
-        .find_map(|d| layout(&d).map(|l| (d, !l.more)))
+        .find_map(|d| environment(reads, &d).map(|e| (d, e)))
 }
 
-pub(super) fn nearby(root: &Path, repo: &Path) -> Option<PathBuf> {
-    own(root, repo).and_then(|(dir, all)| all.then_some(dir))
+/// The same, if its files say all about it.
+pub(super) fn nearby(reads: &mut Reads, root: &Path, repo: &Path) -> Option<PathBuf> {
+    let (directory, environment) = own(reads, root, repo)?;
+    environment.partial.is_none().then_some(directory)
 }
 
 /// Names an environment that nobody made active. It can have come with the
@@ -109,6 +147,7 @@ pub(super) const READ_ONLY: &str = "RVW_PYTHON";
 /// The caller's variables, with the project's environment unless another one
 /// is active.
 pub(super) fn chosen(
+    reads: &mut Reads,
     recipe: &Recipe,
     env: &[(String, String)],
     root: &Path,
@@ -117,7 +156,7 @@ pub(super) fn chosen(
     let mut env = env.to_vec();
     if recipe.language == "python"
         && python_environment(&env).is_none()
-        && let Some(own) = nearby(root, repo)
+        && let Some(own) = nearby(reads, root, repo)
     {
         env.retain(|(k, _)| k != "VIRTUAL_ENV");
         for name in ["VIRTUAL_ENV", READ_ONLY] {
@@ -127,17 +166,24 @@ pub(super) fn chosen(
     env
 }
 
-/// What python.cjs answers where Pyright would run the environment's Python.
-pub(super) fn answer(environment: &Path) -> Option<Value> {
-    let layout = layout(environment)?;
+/// What python.cjs answers where Pyright would run the environment's Python,
+/// and the packages. None if only that Python can list them all.
+pub(super) fn answer(directory: &Path) -> Option<(Value, Vec<Value>)> {
+    let environment = environment(&mut Reads::default(), directory)?;
+    if environment.partial.is_some() {
+        return None;
+    }
     let given = std::env::var_os("PYTHONPATH").unwrap_or_default();
     let mut path: Vec<_> = std::env::split_paths(&given)
         .filter(|p| p.is_absolute())
         .collect();
-    let dynload = layout.library.join("lib-dynload");
-    path.extend([layout.library, dynload]);
-    path.extend(layout.sites);
-    Some(json!({"path":path,"prefix":environment,"major":3,"minor":layout.minor}))
+    path.extend([
+        environment.library.clone(),
+        environment.library.join("lib-dynload"),
+    ]);
+    path.extend(environment.sites.iter().cloned());
+    let answer = json!({"path":path,"prefix":directory,"major":3,"minor":environment.minor});
+    Some((answer, environment.packages.values().cloned().collect()))
 }
 
 /// Names compare without case and with any run of these as one dash.
@@ -146,62 +192,97 @@ fn normal(name: &str) -> String {
     parts.collect::<Vec<_>>().join("-").to_lowercase()
 }
 
-/// Each installed distribution by its normal name, as scip-python expects it
-/// in --environment. None if only its own Python can list them all.
-pub(super) fn packages(environment: &Path) -> Option<BTreeMap<String, Value>> {
-    let layout = layout(environment).filter(|l| !l.more)?;
+/// Which package this is and its version. The metadata can be a link to any
+/// file, and both get into the index. So it may only repeat what the
+/// directory is called, as in typing_extensions-4.1.dist-info. The version
+/// is missing there for a package that setup.py develop installed.
+fn identified(path: &Path, metadata: &str) -> Option<(String, String)> {
+    let of = |key| metadata.lines().find_map(|l| l.strip_prefix(key));
+    let (name, version) = (of("Name: ")?, of("Version: ")?);
+    let egg = path.file_name().is_some_and(|n| n == "EGG-INFO");
+    let called = if egg { path.parent()? } else { path };
+    let called = called.file_stem()?.to_str()?;
+    let called = called.split_once("-py3").map_or(called, |(c, _)| c);
+    let digit = |v: &str| v.starts_with(|c: char| c.is_ascii_digit());
+    let same = |a: &str, b: &str| {
+        a.replace(|c: char| !c.is_alphanumeric(), "_")
+            == b.replace(|c: char| !c.is_alphanumeric(), "_")
+    };
+    let (called, version) = match called.rsplit_once('-').filter(|(_, v)| digit(v)) {
+        Some((called, own)) => (called, if same(own, version) { version } else { own }),
+        None => {
+            let written = |c: char| c.is_ascii_alphanumeric() || ".+!-_".contains(c);
+            (
+                called,
+                Some(version).filter(|v| digit(v) && v.chars().all(written))?,
+            )
+        }
+    };
+    let name = if normal(name) == normal(called) {
+        name
+    } else {
+        called
+    };
+    Some((name.into(), version.into()))
+}
+
+fn packages(reads: &mut Reads, sites: &[PathBuf]) -> BTreeMap<String, Value> {
     let mut found = BTreeMap::new();
-    for site in &layout.sites {
-        let entries = fs::read_dir(site).into_iter().flatten().flatten();
-        let mut entries: Vec<_> = entries.map(|e| e.path()).collect();
-        entries.sort();
-        for path in entries {
-            // The older two come from setup.py, the last one in an .egg.
-            let kind = path.extension().or(path.file_name());
-            if !kind.is_some_and(|k| k == "dist-info" || k == "egg-info" || k == "EGG-INFO") {
-                continue;
-            }
-            let read = |names: &[&str]| names.iter().find_map(|n| text(&path.join(n)));
-            let metadata = read(&["METADATA", "PKG-INFO"]).or_else(|| text(&path));
-            let metadata = metadata.unwrap_or_default();
-            let field = |name| metadata.lines().find_map(|l| l.strip_prefix(name));
-            let (Some(name), Some(version)) = (field("Name: "), field("Version: ")) else {
-                continue;
+    for path in sites
+        .iter()
+        .flat_map(|site| reads.list(site))
+        .collect::<Vec<_>>()
+    {
+        // The older two come from setup.py, the last one in an .egg.
+        let kind = path.extension().or(path.file_name());
+        if !kind.is_some_and(|k| k == "dist-info" || k == "egg-info" || k == "EGG-INFO") {
+            continue;
+        }
+        let mut read = |names: &[&'static str]| {
+            let mut names = names.iter().map(|n| (*n, path.join(n)));
+            names.find_map(|(n, p)| Some((n, reads.text(&p, INSTALLED)?)))
+        };
+        let metadata = read(&["METADATA", "PKG-INFO"]);
+        let list = read(&["RECORD", "installed-files.txt", "SOURCES.txt"]);
+        let metadata = metadata
+            .map(|(_, m)| m)
+            .or_else(|| reads.text(&path, INSTALLED));
+        let Some((name, version)) = metadata.and_then(|m| identified(&path, &m)) else {
+            continue;
+        };
+        // One installed for editing is listed again beside its source.
+        let known = found
+            .entry(normal(&name))
+            .or_insert_with(|| json!({"name":name,"version":version,"files":[]}));
+        let known = known["files"].as_array_mut().unwrap();
+        let (list, files) = list.unwrap_or_default();
+        for file in files.lines().filter_map(|l| l.split(',').next()) {
+            // This one starts from its own directory.
+            let file = match file.strip_prefix("../") {
+                Some(beside) if list == "installed-files.txt" => beside,
+                _ => file,
             };
-            let list = read(&["RECORD", "installed-files.txt", "SOURCES.txt"]).unwrap_or_default();
-            let files = list
-                .lines()
-                .filter_map(|l| l.split(',').next())
-                // installed-files.txt starts from its own directory.
-                .map(|f| match f.strip_prefix("../") {
-                    Some(beside) if path.join(f).is_file() => beside,
-                    _ => f,
-                })
-                .filter(|f| f.ends_with(".py") || f.ends_with(".pyi"))
-                .filter(|f| !f.starts_with(".."));
-            // One installed for editing is listed again beside its source.
-            let known = found
-                .entry(normal(name))
-                .or_insert_with(|| json!({"name":name,"version":version,"files":[]}));
-            known["files"]
-                .as_array_mut()
-                .unwrap()
-                .extend(files.map(Value::from));
+            if (file.ends_with(".py") || file.ends_with(".pyi")) && !file.starts_with("..") {
+                if !reads.spend(&path, 64) {
+                    return found;
+                }
+                known.push(file.into());
+            }
         }
     }
-    Some(found)
+    found
 }
 
 /// The closest pyproject.toml, if it is valid TOML.
-fn pyproject(root: &Path, repo: &Path) -> Option<toml::Table> {
+fn pyproject(reads: &mut Reads, root: &Path, repo: &Path) -> Option<toml::Table> {
     let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
-    let text = above.find_map(|d| fs::read_to_string(d.join("pyproject.toml")).ok())?;
+    let text = above.find_map(|d| reads.text(&d.join("pyproject.toml"), MANIFEST))?;
     text.parse().ok()
 }
 
 /// The project's name and version for its symbols.
 pub(super) fn identity(root: &Path, repo: &Path) -> Vec<String> {
-    let table = pyproject(root, repo).unwrap_or_default();
+    let table = pyproject(&mut Reads::default(), root, repo).unwrap_or_default();
     let poetry = table.get("tool").and_then(|t| t.get("poetry"));
     let mut args = vec![];
     for (flag, key) in [("--project-name", "name"), ("--project-version", "version")] {
@@ -216,7 +297,7 @@ pub(super) fn identity(root: &Path, repo: &Path) -> Vec<String> {
 /// What the indexer missed when it could not parse pyproject.toml. Usually
 /// that is nothing: the file is fine and has no settings for it.
 pub(super) fn unread(root: &Path, repo: &Path, cause: &Cause) -> Option<String> {
-    let Some(table) = pyproject(root, repo) else {
+    let Some(table) = pyproject(&mut Reads::default(), root, repo) else {
         return Some(format!("Missing {}. {}", cause.missing, cause.supply));
     };
     let tool = table.get("tool")?;
@@ -226,16 +307,22 @@ pub(super) fn unread(root: &Path, repo: &Path, cause: &Cause) -> Option<String> 
 
 /// How many packages the project names, and how many of them its environment
 /// lacks. One with a condition may not be meant for this machine.
-fn uninstalled(root: &Path, repo: &Path, environment: &Path) -> Option<(usize, usize)> {
-    let installed = packages(environment)?;
-    let table = pyproject(root, repo).unwrap_or_default();
+fn uninstalled(
+    reads: &mut Reads,
+    root: &Path,
+    repo: &Path,
+    directory: &Path,
+) -> Option<(usize, usize)> {
+    let environment = environment(reads, directory).filter(|e| e.partial.is_none())?;
+    let table = pyproject(reads, root, repo).unwrap_or_default();
     let listed = table.get("project").and_then(|p| p.get("dependencies"));
     let named: Vec<String> = match listed.and_then(|d| d.as_array()) {
         Some(list) => list
             .iter()
             .filter_map(|d| Some(d.as_str()?.to_owned()))
             .collect(),
-        None => fs::read_to_string(root.join("requirements.txt"))
+        None => reads
+            .text(&root.join("requirements.txt"), MANIFEST)
             .unwrap_or_default()
             .lines()
             .map(|l| l.split(" #").next().unwrap_or_default().trim().to_owned())
@@ -251,22 +338,32 @@ fn uninstalled(root: &Path, repo: &Path, environment: &Path) -> Option<(usize, u
         })
         .map(normal)
         .collect();
-    let missing = named.iter().filter(|n| !installed.contains_key(*n)).count();
+    let missing = named
+        .iter()
+        .filter(|n| !environment.packages.contains_key(*n))
+        .count();
     (missing > 0).then_some((missing, named.len()))
 }
 
 /// What an index of this project would lack.
-pub(super) fn lacking(root: &Path, repo: &Path, active: Option<&str>) -> Option<String> {
+pub(super) fn lacking(
+    reads: &mut Reads,
+    root: &Path,
+    repo: &Path,
+    active: Option<&str>,
+) -> Option<String> {
     let Some(environment) = active.map(|e| root.join(e)) else {
-        if let Some((dir, false)) = own(root, repo) {
+        if let Some((directory, environment)) = own(reads, root, repo)
+            && let Some(why) = environment.partial
+        {
             return Some(format!(
-                "{} is not used, because it shows packages of its interpreter or zipped ones, and only its own Python can list those. Names from external packages may be missing. Activate it, then build the index.",
-                dir.display()
+                "{} is not used, because {why}. Names from external packages may be missing. Activate it, then build the index.",
+                directory.display()
             ));
         }
         return Some("No active Python virtual environment, and no .venv in the project. Names from external packages may be missing. Install the project's dependencies in a Python 3.10+ environment, activate it or keep it in .venv, then build the index.".into());
     };
-    let (missing, all) = uninstalled(root, repo, &environment)?;
+    let (missing, all) = uninstalled(reads, root, repo, &environment)?;
     Some(format!(
         "Packages the project names that are not installed in {}: {missing} of {all}. Names from them may be missing. Install the project's dependencies there, then build the index.",
         environment.display()
