@@ -418,8 +418,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   for (const [name, clash] of [
     ["Previous match", "k is also Previous item."],
     ["Previous item", "k is also Previous match."],
-    ["Post comment, push or reply", /p is also Find a file\./],
-    ["Find a file", /p is also Post comment, push or reply\./],
+    ["Post comment, push, reply or answer", /p is also Find a file\./],
+    ["Find a file", /p is also Post comment, push, reply or answer\./],
   ])
     await row(name).getByText(clash).waitFor();
   // A letter works beside a field and is typed in it.

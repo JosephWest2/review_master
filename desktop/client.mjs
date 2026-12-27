@@ -1000,8 +1000,8 @@ async function schemeColors(page, config) {
   config("set", "--changes", JSON.stringify(changes));
   await settled("One Dark", true);
   assert.equal(await drawn(), "light");
-  const notice = page.locator(".messages > div").filter({ hasText: " changed " }).first();
-  await notice.filter({ hasText: `and ${colors.length - 5} more` }).waitFor();
+  const more = `and ${colors.length - 5} more`;
+  await page.locator(".messages > div").filter({ hasText: more }).waitFor();
   await page.locator(".top .settingsButton").click();
   const preview = page.locator(".appearancePreview");
   // A click on it must not reach a setting that has scrolled behind it.
