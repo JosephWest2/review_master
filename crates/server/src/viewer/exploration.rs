@@ -172,6 +172,8 @@ struct Open {
     #[serde(default)]
     refresh: bool,
     watching: Option<String>,
+    // The version that the page goes on to, which it got from a refresh.
+    follows: Option<String>,
 }
 
 fn root(path: &Path) -> Result<(PathBuf, PathBuf)> {
@@ -197,6 +199,9 @@ impl Api {
     pub(crate) async fn explore(&self, input: Value) -> Result<Value> {
         let set_base = input.get("compare").is_some();
         let mut open: Open = decode(input)?;
+        if let (Some(from), Some(id)) = (&mut open.from, &open.follows) {
+            return self.go_on(from, id).await;
+        }
         let report = open.path.is_some().then(|| self.clone());
         let permit = self
             .viewer
@@ -237,8 +242,6 @@ impl Api {
             None
         };
         let code = self.code.clone();
-        let viewer = self.viewer.clone();
-        let indexes = self.directory.clone();
         let directory = self.directory.join("explorations");
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -317,13 +320,6 @@ impl Api {
                     changed = head.files().get(&name) != old_head.files().get(&name)
                         || base.as_ref().and_then(|s| s.files().get(&name))
                             != old_base.as_ref().and_then(|s| s.files().get(&name));
-                    // Otherwise the page stays, and offers the new version.
-                    if open.refresh && !changed {
-                        let versions = [&old.payload, &payload];
-                        let owner = Arc::downgrade(&viewer);
-                        let background = &viewer.background;
-                        background.follow(&repo, &reader, versions, indexes, owner);
-                    }
                 }
             }
             let navigation = report.map(|api| api.navigation_status(&reader, &repo, &payload));
@@ -348,6 +344,26 @@ impl Api {
             }
             result["exploration_id"] = json!(id);
             Ok(result)
+        })
+        .await
+        .map_err(|_| Error::Panic)?
+    }
+
+    /// Builds the index of a version from that of the one the page leaves.
+    async fn go_on(&self, from: &mut Map<String, Value>, id: &str) -> Result<Value> {
+        let (repo, old) = self.viewer_subject(from).await?;
+        let new = self.exploration(id).await?;
+        if new.repo != repo {
+            return Err(invalid("Choose a version of this repository"));
+        }
+        let api = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let reader = api.code.reader(&repo).map_err(read_error)?;
+            let versions = [&old.payload, &new.payload];
+            let owner = Arc::downgrade(&api.viewer);
+            let background = &api.viewer.background;
+            background.follow(&repo, &reader, versions, api.directory.clone(), owner);
+            Ok(json!({}))
         })
         .await
         .map_err(|_| Error::Panic)?

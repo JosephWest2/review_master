@@ -71,10 +71,16 @@ import {
 } from "./Divider";
 import { Explorer, type ExplorerActions } from "./Explorer";
 import { type Notice, stream } from "./events";
-import { capture, type Exploration, loadView, type Workspace } from "./explore";
+import {
+  capture,
+  type Exploration,
+  goesOn,
+  loadView,
+  type Workspace,
+} from "./explore";
 import { Finder } from "./Finder";
 import { followCode } from "./Follow";
-import { type Location, locationLists } from "./locations";
+import { type Location, locationLists, sameSnapshot } from "./locations";
 import { compactWindow, interfaceScale } from "./look";
 import { searchTools } from "./Search";
 import { Selectors } from "./Selectors";
@@ -306,6 +312,40 @@ export function App() {
     {},
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
+  // A version that was found while this one stays on screen. Another snapshot on
+  // screen ends it.
+  const [found, setFound] = createSignal<{
+    from: Comparison;
+    exploration_id?: string;
+    since: number;
+    stays: boolean;
+  }>();
+  const newer = () => {
+    const next = found();
+    return next?.from === snapshot() ? next : undefined;
+  };
+  // Who looks for a file or a text finds what is there now.
+  const newest = createMemo<Comparison>(
+    () => {
+      const next = newer();
+      const exploration_id = next?.exploration_id;
+      return next ? { ...snapshot(), exploration_id } : snapshot();
+    },
+    {},
+    { equals: sameSnapshot },
+  );
+  // The explorer reads another version than the one on screen when a person goes
+  // to it, not each time that one comes.
+  const [looked, setLooked] = createSignal<Record<"from" | "at", Comparison>>();
+  const goesTo = () => setLooked({ from: snapshot(), at: newest() });
+  const listed = createMemo<Comparison>(
+    () => {
+      const last = looked();
+      return last?.from === snapshot() ? last.at : snapshot();
+    },
+    {},
+    { equals: sameSnapshot },
+  );
   // Only reload the tree when its query or the list's file membership
   // changes. In particular a check, title edit or note leaves it intact.
   const scope = createMemo(() => review()?.scope ?? shot()?.repo ?? "");
@@ -362,16 +402,28 @@ export function App() {
   // The runs of removed lines open in New only. They stay open in any
   // layout and while the new file changes, and fold with another file.
   const opened = createMemo(on(path, () => createSignal<Opened>({ runs: [] })));
-  const input = createMemo(() => {
+  function inputAt(at: Comparison) {
     const target = place()?.target;
     if (!target) return;
     const shown = layout();
     const open = opened()[0]();
     return {
-      ...query(snapshot(), target, shown, !place()?.item),
+      ...query(at, target, shown, !place()?.item),
       expanded: shown.layout === "new" && open.runs.length ? open : undefined,
     };
-  });
+  }
+  const input = createMemo(() => inputAt(snapshot()));
+  // Reads what another version shows here, so that the code does not go away
+  // until its rows are there.
+  async function readAhead(at: Comparison) {
+    const wanted = inputAt(at);
+    const here = viewer()?.position();
+    if (!wanted || !here) return;
+    // The page says itself what is wrong when it opens them.
+    await openRows(wanted)
+      .destination(here.side, here.line)
+      .catch(() => {});
+  }
   const active = () =>
     review()?.status === "pending" || review()?.status === "responded";
   const editable = () =>
@@ -1047,7 +1099,12 @@ export function App() {
     });
   }
   function file(path: string) {
-    move({ ...snapshot(), target: { path } });
+    const item = selectedItem();
+    const reading = item && { id: item.id, target: item.target };
+    const next = { ...newest(), target: { path }, reading };
+    if (!newer()) return move(next);
+    dismissSidebar();
+    open(next);
   }
   // Without a value, these turn it on or off.
   function showSplit(on?: boolean) {
@@ -1552,6 +1609,20 @@ export function App() {
       return;
     let stopped = false,
       running = false;
+    // Peek, a list, a jump that waits for the index, a card and marked text would
+    // go with the next version, which can come every few seconds. A pointer can
+    // rest on a name for hours, and text can stay marked, so those two hold it up
+    // for a minute.
+    function reads() {
+      if (follow.waits() || follow.peeked() || locations.pins().length)
+        return true;
+      if (Date.now() - (newer()?.since ?? 0) > 60_000) return false;
+      const marked = viewer()?.selected();
+      return (
+        !!document.querySelector(".signature") ||
+        (marked ? !marked.clicked : !!`${getSelection()}`)
+      );
+    }
     const timer = setInterval(async () => {
       if (
         running ||
@@ -1569,16 +1640,33 @@ export function App() {
         if (stopped || id !== navigation || busy()) return;
         if (result.unchanged) {
           setWatchError("");
+          setFound();
           return;
         }
         setWatchError("");
         if (result.changed || comments.visible())
           setPending(result.exploration_id);
-        else
-          changeSnapshot(
-            { ...from, exploration_id: result.exploration_id },
-            "replace",
-          );
+        else {
+          const { exploration_id } = result;
+          const since = newer()?.since;
+          // A pointer that passes a name does not bring the notice.
+          const stays = since !== undefined;
+          setFound({ from, exploration_id, since: since ?? Date.now(), stays });
+          if (reads()) return;
+          const next = { ...from, exploration_id };
+          // First, or the rows ask for an index that starts from nothing.
+          await goesOn(from, next);
+          await readAhead(next);
+          if (
+            stopped ||
+            id !== navigation ||
+            busy() ||
+            comments.visible() ||
+            reads()
+          )
+            await goesOn(next, from);
+          else changeSnapshot(next, "replace");
+        }
       } catch (e) {
         if (!stopped) setWatchError(String(e));
       } finally {
@@ -1617,6 +1705,7 @@ export function App() {
       if (loading !== load) return;
       if (unchanged) {
         setPending();
+        setFound();
         landed();
         return;
       }
@@ -1633,6 +1722,16 @@ export function App() {
       if (reloading() === mine) setReloading();
     }
   }
+  const ReloadButton = () => (
+    <button
+      type="button"
+      class="link"
+      aria-disabled={reloads()}
+      onClick={reload}
+    >
+      {reloads() ? "Reloading…" : "Reload"}
+    </button>
+  );
   // What a person opens meanwhile would close when the new code comes, and the
   // rest of their typing would run as keys. It stops the Reload, and the button
   // stays. What still waits for the Reload would do the same, so it goes too,
@@ -1726,6 +1825,7 @@ export function App() {
   );
   const search = searchTools(
     snapshot,
+    newest,
     path,
     viewer,
     compared,
@@ -2637,6 +2737,13 @@ export function App() {
                 data-area="side-panel"
                 hidden={!sidebar()}
                 inert={!sidebar()}
+                onPointerEnter={goesTo}
+                onInput={goesTo}
+                // A press can bring the focus, and must not change the rows
+                // under it.
+                onFocusIn={(e) => {
+                  if (!e.currentTarget.matches(":hover")) goesTo();
+                }}
               >
                 <Show when={!review() && waiting().length}>
                   <section class="waiting">
@@ -2712,7 +2819,8 @@ export function App() {
                   </button>
                 </Show>
                 <Explorer
-                  snapshot={snapshot()}
+                  snapshot={listed()}
+                  shown={sameSnapshot(listed(), snapshot())}
                   comparison={compared()}
                   scope={scope()}
                   defer={deferTree()}
@@ -2941,19 +3049,19 @@ export function App() {
                 </Show>
                 <Show when={pending()}>
                   <div class="banner">
-                    Changed on disk{" "}
-                    <button
-                      type="button"
-                      class="link"
-                      aria-disabled={reloads()}
-                      onClick={reload}
-                    >
-                      {reloads() ? "Reloading…" : "Reload"}
-                    </button>
+                    Changed on disk <ReloadButton />
                   </div>
                 </Show>
                 <session.Banner />
                 <search.Bar />
+                <Show when={newer()?.stays && !pending()}>
+                  <div class="otherFiles">
+                    <div class="banner">
+                      Other files changed on disk. This is the version before.{" "}
+                      <ReloadButton />
+                    </div>
+                  </div>
+                </Show>
                 <Code
                   place={openedAt() as Place}
                   badge={[
@@ -3117,7 +3225,7 @@ export function App() {
                 />
               </Match>
               <Match when={panel() === "finder"}>
-                <Finder snapshot={snapshot()} open={file} close={closePanel} />
+                <Finder snapshot={newest()} open={file} close={closePanel} />
               </Match>
               <Match when={panel() === "commands"}>
                 <Palette

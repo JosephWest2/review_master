@@ -333,6 +333,8 @@ pub struct Symbols {
     // With replacement characters, the text may read differently from the
     // original: a character beyond ASCII is code or part of a path.
     misread: bool,
+    /// The file is not UTF-8. An index needs its bytes too, for what they hide.
+    pub replaced: bool,
     package: String,
     csharp: csharp::Facts,
     names: Vec<Occurrence>,

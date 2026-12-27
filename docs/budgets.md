@@ -200,6 +200,27 @@ to build.
 The JavaScript figure counts the startup bundle. It leaves out Electron, CSS, separately loaded
 frames and the server binary.
 
+## A working tree that changes
+
+These have no budget yet. A reader opens a hover card, *Where used* and a definition over and over for
+ten minutes. Meanwhile a script saves three files every 4 s, now and then changes 1,000 or 3,000, and
+commits (2026-12-27, a 4-core Xeon, headless Chromium, both builds side by side, so the times are high;
+median / p95 / max).
+
+| | Go, 14,000 files, before | Now, 8e8f29c2 | Rust, 50,000 files, before | Now |
+| --- | --- | --- | --- | --- |
+| *Where used* answered, of those opened | 8 of 23 | 53 of 53 | 7 of 25 | 56 of 56 |
+| *Where used*, s | 2.0 / 5.0 / 5.0 | 1.9 / 5.0 / 12.5 | 2.0 / 3.5 / 3.5 | 3.5 / 5.0 / 5.0 |
+| Jumps, of the presses of `g` | 3 of 22 | 47 of 53 | 9 of 25 | 56 of 56 |
+| Hover card, ms | 21 / 32 / 35 | 17 / 26 / 33 | 20 / 40 / 43 | 17 / 37 / 68 |
+| Check that finds a change, ms | 607 / 826 / 1,119 | 548 / 716 / 1,000 | 1,290 / 1,578 / 1,743 | 1,254 / 1,525 / 6,954 |
+| Index of a new version, s | 4.5 / 6.0 / 13.2 | 1.9 / 5.1 / 12.0 | 3.4 / 4.6 / 6.6 | 2.5 / 3.7 / 4.8 |
+| Processor, of one core | 95 % | 44 % | 111 % | 79 % |
+| Memory at its peak, MB | 1,389 | 1,290 | 1,182 | 1,189 |
+
+*Where used* on a version that has just come waits for its index. In Go `g` opens a choice instead of
+jumping while 3,000 untracked files leave the index incomplete: the 6 others, and some before.
+
 ## Not yet measured
 
 - **Dictation:** first partial text within 500 ms of starting to speak, with a local provider.

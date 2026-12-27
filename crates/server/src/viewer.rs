@@ -353,7 +353,7 @@ impl Api {
         let command = (name == "open_editor").then(|| self.settings.snapshot().editor());
         let tree = name == "file_tree";
         let lookup = name == "navigation";
-        let stream_rows = name == "file_rows"
+        let index = (tree || name == "file_rows")
             && decode::<bool>(fields.remove("navigation").unwrap_or(Value::Bool(false)))?;
         let code = self.code.clone();
         let viewer = self.viewer.clone();
@@ -373,6 +373,21 @@ impl Api {
                     .map(reply);
             }
             let owner = Arc::downgrade(&viewer);
+            if tree {
+                // Who looks for a file in a version that is not on screen needs
+                // no index of it, and the one on screen may be waited for.
+                if index {
+                    let ask = navigation::Ask::Tree;
+                    let background = &viewer.background;
+                    background
+                        .schedule(scope, &reader, &revision, ask, directory, owner)?
+                        .called_by(shot);
+                }
+                let _permit = permit;
+                return with_view(&reader, &revision, |view| {
+                    tree::page(view, &revision, from_page(input)?).map(reply)
+                });
+            }
             if lookup && input["action"] == "attached" {
                 let _permit = permit;
                 let job = navigation::Subject::new(
@@ -386,7 +401,6 @@ impl Api {
                 return job.attached_ids().map(reply);
             }
             let ask = match input["action"].as_str() {
-                _ if tree => navigation::Ask::Tree,
                 _ if !lookup => navigation::Ask::Rows,
                 Some("links") => navigation::Ask::Links,
                 _ => navigation::Ask::Point,
@@ -398,17 +412,12 @@ impl Api {
             if lookup {
                 let _permit = permit;
                 job.request(from_page(input)?).map(reply)
-            } else if tree {
-                let _permit = permit;
-                with_view(&reader, &revision, |view| {
-                    tree::page(view, &revision, from_page(input)?).map(reply)
-                })
             } else {
                 let (mut bytes, head, base) =
                     viewer
                         .cache
                         .page(&reader, &revision, from_page(input)?, &job)?;
-                if !stream_rows {
+                if !index {
                     return Ok(reply(bytes));
                 }
                 // Yield the complete row page before starting resolution, even

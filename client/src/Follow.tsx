@@ -819,6 +819,7 @@ export function followCode(
     commands,
     anchor,
     peeked,
+    waits: () => !!task,
     Panel,
     follow,
     moved,

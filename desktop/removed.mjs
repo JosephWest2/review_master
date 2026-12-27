@@ -1,7 +1,196 @@
 import assert from "node:assert/strict";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { moveToName, point } from "./navigation.mjs";
 import { comparison, layout, routesApply } from "./responses.mjs";
+
+// What is open or marked stays while other files change, and the page goes on
+// after it. The code is on screen in every frame of that.
+async function keepsReading(page, change) {
+  const row = page.locator(".code .row").filter({ hasText: "pick(18)" });
+  let n = 1;
+  const found = () => {
+    const next = page.waitForResponse(
+      async (r) => r.url().endsWith("/owner/explore") && !!(await r.json()).exploration_id,
+      { timeout: 12000 },
+    );
+    change(++n);
+    return next;
+  };
+  await page.evaluate(() => {
+    window.gone = 0;
+    const look = () => {
+      if (!document.querySelector(".code .row")) window.gone++;
+      if (window.gone !== undefined) requestAnimationFrame(look);
+    };
+    look();
+  });
+  const { x, y, height } = await row.boundingBox();
+  for (const [key, open] of [["", ".signature"], ["w", ".usagePanel"], ["v", ".peek"], ["drag"]]) {
+    if (key === "drag") {
+      await page.mouse.move(x + 100, y + height / 2);
+      await page.mouse.down();
+      await page.mouse.move(x + 200, y + height / 2, { steps: 4 });
+      await page.mouse.up();
+    } else {
+      await point(page, "pick(18)", "pick");
+      await page.locator(".signature").filter({ hasText: "pick" }).waitFor();
+      if (key) await page.keyboard.press(key);
+      await page.locator(open).first().waitFor();
+    }
+    const version = page.url();
+    await found();
+    await found();
+    // The answer is there before the page acts on it.
+    await page.waitForTimeout(100);
+    assert.equal(page.url(), version, key);
+    if (open) assert.equal(await page.locator(open).count(), 1, open);
+    await page.keyboard.press("Escape");
+    await page.mouse.move(0, 0);
+    await page.waitForURL((url) => url.href !== version, { timeout: 12000 });
+    await row.waitFor();
+  }
+  // A jump asked for while the index is not finished waits for it.
+  const ready = Promise.withResolvers();
+  await page.route("**/owner/navigation", async (route) => {
+    await ready.promise;
+    await route.continue();
+  });
+  await page.route("**/owner/file_rows", async (route) => {
+    const response = await route.fetch();
+    const [rows, tail] = (await response.text()).trim().split("\n");
+    if (!tail) return route.fulfill({ response });
+    const links = JSON.parse(tail);
+    links.head = { links: [], pending: true, incomplete: true, next: null };
+    await route.fulfill({ response, body: `${rows}\n${JSON.stringify(links)}\n` });
+  });
+  await routesApply(page);
+  const before = page.url();
+  // The new version is on screen once it asks for its links.
+  const shown = page.waitForRequest(
+    (r) =>
+      r.url().endsWith("/owner/navigation") && !before.includes(r.postDataJSON().exploration_id),
+    { timeout: 12000 },
+  );
+  change(++n);
+  await shown;
+  await moveToName(page, "pick(18)", "pick", "head");
+  await page.keyboard.press("g");
+  const version = page.url();
+  const place = await page.locator("footer").textContent();
+  await found();
+  await found();
+  await page.waitForTimeout(100);
+  assert.equal(page.url(), version, "jump");
+  ready.resolve();
+  await page.waitForFunction(
+    (place) => document.querySelector("footer").textContent !== place,
+    place,
+  );
+  await page.unroute("**/owner/navigation");
+  await page.unroute("**/owner/file_rows");
+  const gone = await page.evaluate(() => {
+    const { gone } = window;
+    window.gone = undefined;
+    return gone;
+  });
+  assert.equal(gone, 0, "frames without code");
+}
+
+// While the page stays on its version it says so, and who looks for a file or a
+// text finds what is there now.
+async function tellsOfNewer(page, { dir, put }) {
+  const text = (n) => [`export function far() { return ${n}; }`];
+  put("far.js", text(1));
+  put("near.js", ['import { far } from "./far.js";', "far();"]);
+  const file = (name) => page.locator(`.file[data-path="${name}"]`);
+  const near = page.locator('.code[aria-label="near.js"] .row').filter({ hasText: "far();" });
+  const notice = page.locator(".otherFiles .banner").filter({ hasText: "the version before" });
+  const opens = async (key, open) => {
+    await file("near.js").click({ timeout: 12000 });
+    await near.waitFor();
+    await point(page, "far();", "far");
+    await page.keyboard.press(key);
+    await page.locator(open).first().waitFor();
+  };
+  // Code in Peek that is old by now.
+  const peek = page.locator(".peek");
+  await opens("v", ".peek");
+  const { y } = await near.boundingBox();
+  put("far.js", text(2));
+  await notice.waitFor({ timeout: 12000 });
+  assert.equal((await near.boundingBox()).y, y, "the notice moved the code");
+  assert.ok(await page.locator(".code").evaluate((el) => el === document.activeElement));
+  assert.ok(await notice.evaluate((el) => el.scrollHeight <= el.clientHeight), "cut off");
+  assert.equal(await peek.filter({ hasText: "return 1" }).count(), 1);
+  const same = await notice.elementHandle();
+  put("far.js", text(3));
+  await page.waitForTimeout(1500);
+  assert.ok(await same.evaluate((el) => el.isConnected), "the notice came anew");
+  await notice.getByRole("button", { name: "Reload" }).click();
+  await notice.waitFor({ state: "detached" });
+  await opens("v", ".peek");
+  await peek.filter({ hasText: "return 3" }).waitFor();
+  await page.keyboard.press("Escape");
+  // A new file, with a list open that stays.
+  await opens("w", ".usagePanel");
+  const trees = [];
+  const listen = (r) => r.url().endsWith("/owner/file_tree") && trees.push(r.postDataJSON());
+  page.on("request", listen);
+  put("fresh.js", ["const needle = 1;"]);
+  await notice.waitFor({ timeout: 12000 });
+  // The explorer reads it when a person goes there, and asks for no index of it.
+  assert.deepEqual(trees, []);
+  await file("near.js").hover();
+  await file("fresh.js").waitFor();
+  assert.deepEqual([...new Set(trees.map((r) => r.navigation))], [false]);
+  page.off("request", listen);
+  await page.keyboard.press("Control+p");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("fresh");
+  await page.locator(".finder [role=option]").filter({ hasText: "fresh.js" }).waitFor();
+  assert.equal(await page.locator(".usagePanel").count(), 1);
+  await page.keyboard.press("Enter");
+  await page.locator('.code[aria-label="fresh.js"] .row').first().waitFor();
+  await notice.waitFor({ state: "detached" });
+  // A new text, with Peek open.
+  await opens("v", ".peek");
+  put("fresh.js", ["const thread = 1;"]);
+  await notice.waitFor({ timeout: 12000 });
+  await page.keyboard.press("Control+Shift+f");
+  await page.getByLabel("Search in all files", { exact: true }).fill("thread");
+  const match = (text) => page.locator(".results button").filter({ hasText: text }).first();
+  await match("thread").waitFor();
+  // Searching again finds what came since, and so does a page that goes on.
+  const checked = () =>
+    page.waitForResponse(
+      async (r) => r.url().endsWith("/owner/explore") && !!(await r.json()).exploration_id,
+      { timeout: 12000 },
+    );
+  put("fresh.js", ["const thread = 1;", "const second_thread = 2;"]);
+  await checked();
+  await checked();
+  assert.equal(await match("second_thread").count(), 0, "the search ran by itself");
+  await page.getByRole("button", { name: "All files", exact: true }).click();
+  await match("second_thread").waitFor();
+  // Its text is selected, which holds the page for a minute like marked code.
+  await page.keyboard.press("End");
+  await peek.getByRole("button", { name: "Close" }).click();
+  put("fresh.js", ["const thread = 1;", "const third_thread = 3;"]);
+  await match("third_thread").waitFor({ timeout: 12000 });
+  // Its bar stays open, and does not close a list that is opened after it.
+  await page.getByLabel("Search in all files", { exact: true }).fill("far();");
+  await match("far();").click();
+  await near.waitFor();
+  await point(page, "far();", "far");
+  await page.keyboard.press("w");
+  const uses = page.locator(".usagePanel");
+  await uses.waitFor();
+  put("fresh.js", ["const last = 1;"]);
+  await notice.waitFor({ timeout: 12000 });
+  assert.equal(await uses.count(), 1, "the search closed the list");
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Escape");
+  for (const name of ["far.js", "near.js", "fresh.js"]) unlinkSync(join(dir, name));
+}
 
 // What a reader opened, and where they are, while an agent goes on in the
 // working tree.
@@ -319,6 +508,8 @@ async function liveTree(page, { dir, put, some, config }) {
   await page.goBack();
   await code.locator(".row").filter({ hasText: "changed(2);" }).waitFor();
   await lost.waitFor({ state: "detached" });
+  await keepsReading(page, (n) => put("other.js", some("other", n, n)));
+  await tellsOfNewer(page, { dir, put });
   put("runs.js", kept);
   config("unset", "viewer.refresh_ms");
   unlinkSync(join(dir, "other.js"));

@@ -7,6 +7,7 @@ use rvw_intelligence::{
     navigation::{GoManifest, Index, Symbols, UnreadFile, jvm_packages},
 };
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     sync::{
         Arc, RwLock, Weak,
@@ -30,6 +31,8 @@ pub struct Blobs {
     // without end. This outlives the index, so no id is an allocation of its
     // own: one small block among those of an index keeps its page in memory.
     fitted: HashSet<blake3::Hash>,
+    // The blobs that no parse reads, with the reason.
+    refused: HashMap<(String, Option<Grammar>), &'static str>,
     /// Estimated retained bytes per side, including the reverse index.
     max_cost: usize,
     /// The estimated bytes of all parsed files that are held, each once.
@@ -45,6 +48,7 @@ impl Default for Blobs {
             parse_time: Some(Duration::from_millis(500)),
             slow: HashMap::new(),
             fitted: HashSet::new(),
+            refused: HashMap::new(),
             max_cost: 2560 << 20,
             shared: Arc::default(),
             own: Arc::default(),
@@ -160,7 +164,10 @@ fn parse(
         Some(grammar) => grammar.symbols(&src, deadline),
         None => Grammar::header_symbols(&src, deadline),
     }
-    .map(|s| Some(Arc::new(s)))
+    .map(|mut symbols| {
+        symbols.replaced = matches!(src, Cow::Owned(_));
+        Some(Arc::new(symbols))
+    })
     .map_err(|limit| match limit {
         Limit::Size => "file or line too long",
         Limit::Timeout => TIME_LIMIT,
@@ -255,6 +262,7 @@ impl Blobs {
     pub fn clear(&mut self) {
         self.parsed = Cache::default();
         self.slow.clear();
+        self.refused.clear();
     }
 
     /// Reads those of `files` once more that are due, one at a time, and gives
@@ -300,6 +308,13 @@ impl Blobs {
             (id.into(), cache_language(path, symbols.grammar())),
             Arc::downgrade(symbols),
         );
+    }
+
+    /// What an index holds of this very blob, if it needs nothing else of it.
+    fn known(&self, path: &str, id: &str) -> Option<Arc<Symbols>> {
+        let key = (id.into(), cache_language(path, navigable(path, None)?));
+        let symbols = self.parsed.get(&key).and_then(Weak::upgrade);
+        symbols.filter(|s| !s.replaced)
     }
 
     /// Only one builder owns this weak cache. Publish one batch at a time,
@@ -455,9 +470,26 @@ impl Blobs {
             if batch.is_empty() {
                 break;
             }
-            let paths = batch.iter().map(|(path, _)| *path).collect::<Vec<_>>();
-            let data = reader.contents(snapshot, &paths)?;
-            for (path, bytes) in paths.iter().zip(&data) {
+            // A tree that changes again and again has a few new files each time.
+            let reuse = |path, id| {
+                (!late.contains(path))
+                    .then(|| self.known(path, id))
+                    .flatten()
+            };
+            let known = batch.iter().map(|(path, id)| reuse(path, id));
+            let known = known.collect::<Vec<_>>();
+            let new = batch
+                .iter()
+                .zip(&known)
+                .filter(|(_, known)| known.is_none());
+            let paths = new.map(|((path, _), _)| *path).collect::<Vec<_>>();
+            let mut read = reader.contents(snapshot, &paths)?.into_iter();
+            let data = known.iter().map(|known| match known {
+                Some(_) => None,
+                None => read.next().flatten(),
+            });
+            let data = data.collect::<Vec<_>>();
+            for ((path, _), bytes) in batch.iter().zip(&data) {
                 if cargo_manifest(path) {
                     index
                         .write()
@@ -480,7 +512,7 @@ impl Blobs {
                 }
             }
             let cache = &self.parsed;
-            let (fitted, parse_time) = (&self.fitted, self.parse_time);
+            let (fitted, parse_time, refused) = (&self.fitted, self.parse_time, &self.refused);
             let process = |i: usize| {
                 let (path, id) = batch[i];
                 if cancel() {
@@ -488,6 +520,14 @@ impl Blobs {
                 }
                 if late.contains(path) {
                     return Err(TIME_LIMIT);
+                }
+                if known[i].is_some() {
+                    return Ok(known[i].clone());
+                }
+                if let Some(grammar) = navigable(path, data[i].as_deref())
+                    && let Some(reason) = refused.get(&(id.into(), cache_language(path, grammar)))
+                {
+                    return Err(*reason);
                 }
                 let time = parse_time.filter(|_| !fitted.contains(&blake3::hash(id.as_bytes())));
                 parse(path, data[i].as_deref(), cache, id, time)
@@ -504,7 +544,7 @@ impl Blobs {
                 }
             };
             let mut parsed = std::thread::scope(|s| {
-                let handles = (1..workers.min(batch.len()))
+                let handles = (1..workers.min(paths.len()))
                     .filter_map(|_| std::thread::Builder::new().spawn_scoped(s, work).ok())
                     .collect::<Vec<_>>();
                 let mut results = work();
@@ -543,6 +583,13 @@ impl Blobs {
                         if let Some(grammar) = navigable(path, bytes) {
                             let file = UnreadFile::skipped(path, grammar, bytes, &cancel);
                             index.write().unwrap().leave_out(file, reason);
+                            if bytes.is_some() && ![TIME_LIMIT, SIZE_LIMIT].contains(&reason) {
+                                if self.refused.len() >= 10_000 {
+                                    self.refused.clear();
+                                }
+                                let key = (id.into(), cache_language(path, grammar));
+                                self.refused.insert(key, reason);
+                            }
                         }
                         if reason == TIME_LIMIT {
                             stats.again.push((path.to_owned(), id.to_owned()));
@@ -553,7 +600,7 @@ impl Blobs {
                     }
                 };
                 if let Some(bytes) = data[i].as_deref()
-                    && std::str::from_utf8(bytes).is_err()
+                    && symbols.replaced
                 {
                     let file = UnreadFile::replaced(path, &symbols, bytes, &cancel);
                     index.write().unwrap().add_unread(file);
@@ -833,6 +880,54 @@ mod tests {
                 polls(&unit.repeat(less)) < polls(&unit.repeat(more)),
                 "{case}"
             );
+        }
+    }
+
+    #[test]
+    fn the_index_of_the_next_version_reads_only_new_files_and_answers_alike() {
+        let root = tempfile::tempdir().unwrap();
+        let put = |name: &str, text: &[u8]| fs::write(root.path().join(name), text).unwrap();
+        put("lib.ts", b"export function work() {}\n");
+        put("use.ts", b"import { work } from './lib';\nwork();\n");
+        put("bytes.ts", b"function size() {}\nf(`${\xe9}`);\nsize();\n");
+        put("refused.ts", b"let a;\0");
+        put("a.css", b"a { --a: 1; }\n");
+        let objects = tempfile::tempdir().unwrap();
+        let store = Arc::new(DirectoryStore::new(objects.path()).unwrap());
+        let reader = Reader::new(root.path(), store).unwrap();
+        let build = |blobs: &mut Blobs| {
+            let shot = reader.snapshot("WORKTREE").unwrap();
+            let index = RwLock::new(Index::default());
+            blobs
+                .build(&reader, &shot, &HashSet::new(), &index, || false)
+                .unwrap();
+            index.into_inner().unwrap()
+        };
+        let mut blobs = blobs();
+        // With room for the code alone.
+        let (_, stats) = limited(root.path(), usize::MAX);
+        blobs.set_limits(None, stats.estimated_bytes - 1);
+        let first = build(&mut blobs);
+        assert_eq!(first.left_out("a.css"), Some(SIZE_LIMIT));
+        blobs.set_limits(None, usize::MAX);
+        let shot = reader.snapshot("WORKTREE").unwrap();
+        for name in ["lib.ts", "bytes.ts", "refused.ts"] {
+            let known = shot.files()[name].id.as_str();
+            assert_eq!(blobs.known(name, known).is_some(), name == "lib.ts");
+        }
+        put("use.ts", b"\nimport { work } from './lib';\nwork();\n");
+        let next = build(&mut blobs);
+        let symbols = |index: &Index| {
+            let (_, symbols) = index.parsed().find(|(path, _)| *path == "lib.ts").unwrap();
+            Arc::as_ptr(symbols)
+        };
+        assert_eq!(symbols(&next), symbols(&first));
+        for index in [next, build(&mut Blobs::without_time_limit())] {
+            let answer = index.lookup("use.ts", 3, 1);
+            assert!(matches!(answer, Answer::Jump { target, .. } if target.path == "lib.ts"));
+            assert_eq!(index.left_out("refused.ts"), Some("not text"));
+            assert_eq!(index.left_out("a.css"), None);
+            assert!(index.unsure_at("bytes.ts", 3, 1));
         }
     }
 

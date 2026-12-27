@@ -87,9 +87,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - The list is curated: a changed file nobody listed is not in it, and the explorer marks it. The
   plus button adds a path with optional ranges, section and note; your additions survive an
   agent's replacement list.
-- Respond with a header button or `r` and a number, with an optional note. If required reading is
-  on, every item needs a check first. You can always close without answering, or ask a coding
-  agent to answer for you; the summary shows which session did.
+- Respond with a header button or `r` and a number, with an optional note, which is kept until you
+  record it, like a comment draft. If required reading is on, every item needs a check first. You
+  can always close without answering, or ask a coding agent to answer for you; the summary shows
+  which session did.
 - *Record response* holds the answer for an undo window (`review.undo_ms`, 15 s); then the answer,
   its note and any held comments reach agents together. When your answer completes the review,
   the launcher opens in the window where you answered, even if you reload or move around
@@ -287,6 +288,11 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   a review, a comment or a page read in the last day shows. If you go back to a removed one, the
   parser answers until you build again. Indexes of commits and those attached by hand stay until
   you detach them.
+- A window on the working tree goes on to each new version by itself. It stays on its version while
+  Peek, a list or a jump that waits is open, and up to a minute for a hover card or marked text.
+  *Other files changed on disk* over the code then says that a newer one is there. *Reload* goes on
+  at once and closes them. *Find a file*, *Search in all files* and the explorer show the newest
+  version when you open, use or point at them; opening a file or a match from there goes on to it.
 - Back and Forward restore the comparison, layout, scroll and the name you followed.
 - The toolbar shows a layout or comparison as soon as you choose it, with a key or a click. A
   slow file does not hold a layout up. While a comparison or a place from the history loads,

@@ -1001,6 +1001,22 @@ main {
   overflow: auto;
   max-height: 32%;
 }
+/* Over the code, which stays where it is. */
+.otherFiles {
+  position: relative;
+  flex: none;
+  height: 0;
+}
+.otherFiles .banner {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: 0;
+  max-width: 100%;
+  max-height: none;
+  border: solid var(--line);
+  border-width: 0 0 1px 1px;
+}
 .note {
   flex: 1 1 26rem;
   margin-left: auto;

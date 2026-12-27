@@ -134,6 +134,8 @@ export interface ExplorerActions {
 }
 export function Explorer(props: {
   snapshot: Comparison;
+  // It is the version on screen, whose index is built next.
+  shown: boolean;
   scope: string;
   defer: boolean;
   path?: string;
@@ -310,6 +312,7 @@ export function Explorer(props: {
   createEffect(() => {
     if (props.defer) return;
     const snapshot = props.snapshot,
+      navigation = untrack(() => props.shown),
       scope = props.scope;
     const filters = {
       include: include(),
@@ -380,7 +383,7 @@ export function Explorer(props: {
         try {
           page = await request<Page>(
             "file_tree",
-            { ...snapshot, ...filters, limit: 4096, offset },
+            { ...snapshot, ...filters, navigation, limit: 4096, offset },
             signal,
           );
         } catch (error) {

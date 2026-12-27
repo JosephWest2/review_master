@@ -16,6 +16,7 @@ import {
   type View,
 } from "./api";
 import { is } from "./commands";
+import { storage } from "./comments/Feedback";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
 import { fades } from "./motion";
@@ -105,6 +106,16 @@ export function Respond(props: {
         o.detail === choice()?.detail,
     );
   let note!: HTMLTextAreaElement;
+  // It outlasts the window like a comment that is not sent.
+  const draft = `rvw.note.${props.view.entry.review.id}`;
+  function keep(text: string) {
+    try {
+      if (text) storage.setItem(draft, text);
+      else storage.removeItem(draft);
+    } catch {
+      // Storage can be full. The text stays in the field.
+    }
+  }
   const [flag, setFlag] = createSignal<boolean>();
   const flagged = () => flag() ?? props.view.entry.flagged;
   function key(e: KeyboardEvent) {
@@ -135,6 +146,7 @@ export function Respond(props: {
         note: note.value || null,
         flag: flag(),
       });
+      keep("");
       props.sent(submitted);
     } catch (e) {
       setError(String(e));
@@ -188,7 +200,12 @@ export function Respond(props: {
         </For>
         <label>
           Note (optional)
-          <textarea data-first={props.option ? true : undefined} ref={note} />
+          <textarea
+            data-first={props.option ? true : undefined}
+            ref={note}
+            value={storage.getItem(draft) ?? ""}
+            onInput={() => keep(note.value)}
+          />
         </label>
         <Flag
           label="Flag this review"

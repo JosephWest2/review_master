@@ -22,6 +22,7 @@ import {
   type Lists,
   type LocationList,
   type Locations,
+  sameSnapshot,
   sameSource,
 } from "./locations";
 import {
@@ -450,6 +451,7 @@ function follows(rows: Rows, at: Point, { side, line, before }: Hit) {
 type Mode = "file" | "all";
 export function searchTools(
   snapshot: () => Comparison,
+  newest: () => Comparison,
   path: () => string | undefined,
   viewer: () => Viewer | undefined,
   compared: () => boolean,
@@ -751,8 +753,23 @@ export function searchTools(
     if (mode() === "all" && results && locations.list() !== results)
       setRefresh((n) => n + 1);
   }
+  // The results in view renew themselves when the page goes on. They never take
+  // the place of a list that was opened after them.
+  createEffect(
+    on(
+      snapshot,
+      (at) => {
+        if (results !== locations.list()) return;
+        if (results && !sameSnapshot(results.snapshot, at))
+          setRefresh((n) => n + 1);
+      },
+      { defer: true },
+    ),
+  );
   function start(next: Mode) {
     if (next === "file") source();
+    else if (results && !sameSnapshot(results.snapshot, newest()))
+      setRefresh((n) => n + 1);
     setMode(next);
     queueMicrotask(() => {
       field?.focus();
@@ -822,7 +839,8 @@ export function searchTools(
     if (!kind || !value) return;
     const local = kind === "file";
     if (!local) refresh();
-    const at = snapshot();
+    // A newer version alone does not start this again.
+    const at = local ? snapshot() : untrack(newest);
     const input = {
       ...at,
       text: value,

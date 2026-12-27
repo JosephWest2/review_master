@@ -68,7 +68,7 @@ function key(d: Draft) {
 }
 type Drafts = Record<string, Draft & { body: string }>;
 // The desktop app has one window, whose drafts outlast it. A tab has its own.
-const storage = desktop ? localStorage : sessionStorage;
+export const storage = desktop ? localStorage : sessionStorage;
 // The page of an earlier build kept those of the window like those of a tab. They must
 // not come back once they are discarded here.
 function keep(drafts: Drafts) {
