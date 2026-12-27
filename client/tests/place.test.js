@@ -119,6 +119,19 @@ test("the cursor finds its line again after edits on any side of it", async () =
   assert.equal(await go(0, tests.slice(1), tests), 1);
   assert.equal(await go(239, tests.slice(0, -1), tests), 238);
 
+  // The whole block is another one, and has only braces in common with the rest.
+  const plain = mark(
+    Array.from(
+      { length: 300 },
+      (_, i) => ["}", ""][(i % 6) - 4] ?? `line${i}();`,
+    ),
+  );
+  const rewritten = plain.map(([i, text]) => [
+    i,
+    Math.abs(i - 150) < 20 ? `new${i}();` : text,
+  ]);
+  assert.equal(await go(150, rewritten, plain), 150, "another block");
+
   // Nothing says where it is, so the cursor stays at its height on the screen.
   const gone = before.map(([i]) => [i, `other${i}();`]);
   assert.equal(await go(304, gone), 304);
