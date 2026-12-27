@@ -922,6 +922,12 @@ mod tests {
         };
         assert_eq!(symbols(&next), symbols(&first));
         assert_eq!(next.left_out("refused.ts"), Some("known"));
+        // One that ran out of time before is used too, once it is known.
+        let shot = reader.snapshot("WORKTREE").unwrap();
+        let index = RwLock::new(Index::default());
+        let late = HashSet::from(["lib.ts"]);
+        let built = blobs.rebuild(&late, &reader, &shot, &HashSet::new(), &index, || false);
+        assert!(built.unwrap().again.is_empty());
         blobs.clear();
         for index in [build(&mut blobs), build(&mut Blobs::without_time_limit())] {
             let answer = index.lookup("use.ts", 3, 1);
