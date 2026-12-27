@@ -58,6 +58,22 @@ function append(root: Branch, file: File) {
   }
   parent.file = file;
 }
+// Puts a file where the daemon would list it, unless the tree has it already.
+function insert(root: Branch, file: File) {
+  let parent = root;
+  const keys = file.path.split(/(?<=\/)/);
+  for (const key of keys) {
+    const next = parent.children.get(key);
+    if (next?.file) return false;
+    if (!next) break;
+    parent = next;
+  }
+  append(root, file);
+  const order = ([a]: [string, Branch], [b]: [string, Branch]) =>
+    a < b ? -1 : 1;
+  parent.children = new Map([...parent.children].sort(order));
+  return true;
+}
 
 // Keep the mappings next to the bundled Symbols subset. Try exact filenames
 // before extensions so Cargo.lock and package-lock.json can share a glyph.
@@ -136,6 +152,9 @@ export function Explorer(props: {
   snapshot: Comparison;
   // It is the version on screen, whose index is built next.
   shown: boolean;
+  // What a person chose to look at. It stays while the versions of a working tree
+  // come one after the other.
+  chosen: string;
   scope: string;
   defer: boolean;
   path?: string;
@@ -330,7 +349,25 @@ export function Explorer(props: {
       filter: () => showFilter(true),
     });
   });
+  // The list on screen is older than what was asked for. A small tree is read
+  // before anyone could see the word.
+  const [behind, setBehind] = createSignal(false);
+  let late: ReturnType<typeof setTimeout> | undefined;
+  function caughtUp() {
+    clearTimeout(late);
+    late = undefined;
+    setBehind(false);
+  }
+  // The read under way, and the one after it.
+  let reading:
+    | { of: string; stop: AbortController; next?: () => void }
+    | undefined;
+  onCleanup(() => {
+    caughtUp();
+    reading?.stop.abort();
+  });
   createEffect(() => {
+    late ??= setTimeout(() => setBehind(true), 300);
     if (props.defer) return;
     const snapshot = props.snapshot,
       navigation = untrack(() => props.shown),
@@ -346,11 +383,17 @@ export function Explorer(props: {
     const absent = lacks();
     const contentFilters = Number(!!needle) + Number(!!absent);
     const question = JSON.stringify([scope, filters, needle, absent]);
-    const again = question === asked;
-    if (!again) asked = undefined;
     const stop = new AbortController();
     const { signal } = stop;
+    let again = false;
     async function read() {
+      again = question === asked;
+      if (!again) asked = undefined;
+      setFailure("");
+      setScanNotice("");
+      if (filters.include || filters.exclude || contentFilters)
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      if (signal.aborted) return;
       const invalid: Record<string, string> = {};
       const rootNode = branch("", 0);
       rootNode.name = basename(scope);
@@ -361,20 +404,32 @@ export function Explorer(props: {
         paging = true,
         started = false,
         shown = 0;
+      let added = 0;
       const publish = () => {
-        const reading = scanning || paging;
-        if (!started || signal.aborted || (again && reading)) return;
+        const partial = scanning || paging;
+        if (!started || signal.aborted) return;
+        if (again && partial) {
+          // New files come at once. What changed or went follows with the rest.
+          if (added) {
+            setLoaded(loaded() + added);
+            replace(root());
+          }
+          added = 0;
+          return;
+        }
         if (again) replace(rootNode);
         else setRoot(rootNode);
         setLoaded(shown);
-        setMore(reading);
-        if (!reading) asked = question;
+        setMore(partial);
+        if (!partial) asked = question;
       };
       function add(file: File) {
         append(rootNode, file);
         shown++;
+        if (again && insert(root(), file)) added++;
       }
-      if (contentFilters)
+      const scan =
+        contentFilters &&
         search<string>(
           {
             ...snapshot,
@@ -457,7 +512,7 @@ export function Explorer(props: {
             if (matches.has(file.path)) add(file);
           }
         } else {
-          for (const file of page.files) append(rootNode, file);
+          for (const file of page.files) add(file);
           shown = page.total;
         }
         publish();
@@ -469,20 +524,30 @@ export function Explorer(props: {
         }
         offset = page.next;
       }
+      await scan;
     }
-    setFailure("");
-    setScanNotice("");
-    const delay = setTimeout(
-      () =>
-        read().catch((e) => {
-          if (!signal.aborted) setFailure(String(e));
-        }),
-      filters.include || filters.exclude || contentFilters ? 100 : 0,
-    );
-    onCleanup(() => {
-      clearTimeout(delay);
+    const run = async () => {
+      reading = { of, stop };
+      try {
+        await read();
+      } catch (e) {
+        if (!signal.aborted) setFailure(String(e));
+      }
+      if (signal.aborted) return;
+      const { next } = reading;
       stop.abort();
-    });
+      reading = undefined;
+      if (next) next();
+      else if (!props.defer) caughtUp();
+    };
+    // Versions can come faster than a large tree is read. The read under way ends
+    // first, and the newest one follows.
+    const of = JSON.stringify([question, untrack(() => props.chosen)]);
+    if (reading?.of === of) reading.next = run;
+    else {
+      reading?.stop.abort();
+      run();
+    }
     void membership;
   });
   const row = () => flat()[cursor()];
@@ -522,6 +587,9 @@ export function Explorer(props: {
           expanded={expanded()}
           toggle={() => setExpanded(!expanded())}
         />
+        <Show when={expanded() && behind() && !more()}>
+          <small class="late">Loading…</small>
+        </Show>
         <button
           type="button"
           class="filter"

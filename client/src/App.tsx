@@ -2824,6 +2824,12 @@ export function App() {
                 <Explorer
                   snapshot={listed()}
                   shown={sameSnapshot(listed(), snapshot())}
+                  chosen={JSON.stringify([
+                    snapshot().review_id,
+                    snapshot().revision,
+                    payload()?.head.requested,
+                    base(),
+                  ])}
                   comparison={compared()}
                   scope={scope()}
                   defer={deferTree()}
