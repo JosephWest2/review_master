@@ -2292,6 +2292,11 @@ export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
     await page.locator("footer").getByText(`head line ${line} `).waitFor();
     await page.unrouteAll({ behavior: "wait" });
   }
+  // A number past any file is only outside of this one.
+  await press("Control+g");
+  await page.getByLabel("Line number").fill("9".repeat(20));
+  await press("Enter");
+  await page.locator(".messages").getByText("Range is outside the file").waitFor();
   // Slow rows are waited for, as long as some come. With all of their requests the
   // rows of `u` take longer than `d` waits for rows that never come.
   await page.goto(url);

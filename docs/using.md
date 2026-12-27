@@ -110,7 +110,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   out in the working tree. A merge base is the common ancestor used for the comparison.
   *None* means no comparison.
   Pick *Working tree*, a branch or, in a review, an earlier revision or the *Saved working tree*
-  from submission, or type a tag, commit or `HEAD~1`.
+  from submission, or type a tag, commit or `HEAD~1`. Enter takes the highlighted row: an exact
+  name first, then names that begin with the text. The last row sends the text itself to Git.
 - With no review open the layout is the same, without answers; the reading list's place shows the
   reviews waiting on the repository and any repository reading list. Opening a waiting review
   here keeps your place if the file exists in the review.
@@ -334,9 +335,11 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   a comment on selected text. If several drafts share a marker, click it to cycle through them.
   A new selection targets that selection. `p` leaves replies and held comments alone. If the
   exact line or selection already has a comment draft, either key keeps its saved toggle.
+  Several drafts from other versions of the code on one line open in turn.
 - A draft stays with the code it was written on. After **Reload**, in another comparison or in a
   newer revision it is on the same lines, also when they moved. If they are gone, **Feedback**
-  lists it as **Outdated**, where you can read, send or discard it. Closing the
+  lists it as **Outdated**, where you can read, send or discard it. In a withdrawn review you
+  can still read, copy and discard your drafts. Closing the
   tab loses drafts. The app keeps them.
 - Posting or holding clears the draft. To discard it, turn off **Push**, erase the text and press Esc.
 - **Send now** (Ctrl or Cmd + Enter) publishes just the selection and any question immediately,

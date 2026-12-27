@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { saved } from "./installation.mjs";
@@ -67,6 +68,19 @@ export async function reviewComparison(page, repo, agent, path) {
   await page.keyboard.type("ision 1");
   assert.match(await selected.textContent(), /Revision 1/);
   await page.keyboard.press("Enter");
+  await source("first snapshot").waitFor();
+  // The exact name of a branch comes before Revision 1, also where that is
+  // chosen, and the highlighted row is the one that Enter takes.
+  execFileSync("git", ["branch", "1", "main"], { cwd: repo });
+  await button("Compare with").click();
+  const branch = page.locator('.picker [title="refs/heads/1"]');
+  await branch.waitFor();
+  await page.keyboard.type("1");
+  assert.equal(await selected.getAttribute("title"), "refs/heads/1");
+  await page.keyboard.press("Enter");
+  await button("Compare with").getByText("1", { exact: true }).waitFor();
+  execFileSync("git", ["branch", "-D", "1"], { cwd: repo });
+  await compare("Revision 1");
   await source("first snapshot").waitFor();
   await button("Previous revision").click();
   await source("second snapshot").waitFor();

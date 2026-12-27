@@ -346,6 +346,28 @@ export async function behaviourSettings(page, root, env, rvw) {
     await shows(notices, [["Blocking review · Notice 5", told[1], "New review · Notice 6"], told]);
     agent("withdraw", { review_id: announced[1] });
     await shows(notices, [["Blocking review · Notice 5", told[1]], told]);
+    // It is away while an answer can still be undone.
+    const refreshed = (word) =>
+      agent("amend", { review_id: announced.at(-1), revision: 1, title: `Notice 5 ${word}` });
+    await page.evaluate((id) => {
+      const send = window.fetch;
+      window.answered = true;
+      window.fetch = async (url, ...rest) => {
+        const response = await send(url, ...rest);
+        if (!window.answered || !url.startsWith("/owner/inbox/")) return response;
+        const inbox = await response.json();
+        const at = inbox.queue.findIndex((e) => e.review.id === id);
+        inbox.history.push(...inbox.queue.splice(at, 1));
+        return Response.json(inbox);
+      };
+    }, announced.at(-1));
+    refreshed("once");
+    await shows(notices, [[told[1]], told]);
+    await page.evaluate(() => {
+      window.answered = false;
+    });
+    refreshed("again");
+    await shows(notices, [["Blocking review · Notice 5", told[1]], told]);
     // Only a working tree is looked at again.
     assert.ok(!(await page.evaluate(() => window.timers.includes(1500))));
     await press("Shift+l");

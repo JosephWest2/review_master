@@ -22,3 +22,10 @@ func use(a string, n uint8) {
     //      ^ outside
     //               ^ nothing
 }
+
+// more.go declares it too, for another build than this file.
+type Solo struct{ only int }
+//                ^ def only
+
+var solo = Solo{only: 1}
+//              ^ jump only
