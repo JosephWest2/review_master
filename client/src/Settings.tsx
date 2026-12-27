@@ -119,6 +119,14 @@ function words(value: string) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+// The registry names an option as it is stored, for agents. Its menu has words.
+function described(s: Setting) {
+  const options: unknown[] = Array.isArray(s.accepted) ? s.accepted : [];
+  return s.description.replace(/\w+_\w+/g, (name) =>
+    options.includes(name) ? `“${words(name)}”` : name,
+  );
+}
+
 // Hands the focus to the field of a row, or to the search field.
 function leave(from: HTMLElement) {
   const field = (area: string) =>
@@ -566,7 +574,7 @@ export function settingsWindow(
             />
           </div>
           <div id={description}>
-            {s.description} {hint(s)}
+            {described(s)} {hint(s)}
             <Show when={s.overrides}>
               {(count) => (
                 <div>
@@ -1040,7 +1048,13 @@ export function settingsWindow(
                         label={`Reset ${name.toLowerCase()}`}
                       />
                     </div>
-                    <Show when={previewed.includes(name)}>
+                    <Show when={name === "Assistant"}>
+                      <p>
+                        The assistant is not built yet, so nothing uses these
+                        settings.
+                      </p>
+                    </Show>
+                    <Show when={!searching() && previewed.includes(name)}>
                       <Preview />
                     </Show>
                     <For each={names(rows(), "section")}>
