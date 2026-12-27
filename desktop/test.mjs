@@ -65,6 +65,7 @@ import {
 } from "./navigation.mjs";
 import { fileNotes, noteFromAnotherComparison, noteReview } from "./notes.mjs";
 import { resizePanes } from "./panes.mjs";
+import { parts } from "./parts.mjs";
 import { wholeFileInPeek } from "./peek.mjs";
 import { placementProbe } from "./probe-placement.mjs";
 import { attachedNavigation } from "./scip.mjs";
@@ -76,6 +77,7 @@ import { ownStylesheet } from "./stylesheet.mjs";
 // Keep one installation and paired session. Only a workflow boundary resets
 // the watchdog. Playwright operations still have their own shorter deadlines.
 const phaseLimit = 90_000;
+const probing = process.env.RVW_PLACEMENT_PROBE;
 
 async function runPhases(report, run) {
   const expired = Promise.withResolvers();
@@ -127,12 +129,22 @@ test("a stalled phase fails even after several long successful workflows", async
   assert.match(reports.at(-1), /^stalled failed \d+ ms$/);
 });
 
-test("installed Review Master", async (t) => {
-  await runPhases(
-    (message) => t.diagnostic(message),
-    (phase) => installed(t, phase),
-  );
-});
+// The probe takes the place of the rest of the part it runs in.
+const chosen = probing ? "1" : process.env.RVW_TEST_PART;
+assert.ok(!chosen || parts[chosen], `There is no part ${chosen} of the desktop tests`);
+for (const part of chosen ? [chosen] : Object.keys(parts))
+  test(`installed Review Master, part ${part}`, async (t) => {
+    const left = new Set(parts[part]);
+    await runPhases(
+      (message) => t.diagnostic(message),
+      (phase) =>
+        installed(t, part, (name) => {
+          phase(name);
+          assert.ok(left.delete(name) || probing, `parts.mjs has no phase "${name}" to run here`);
+        }),
+    );
+    if (!probing) assert.deepEqual([...left], [], "phases of this part that did not run");
+  });
 
 const buttonTitles = (page) =>
   page.evaluate(() =>
@@ -822,13 +834,13 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   start(rvw, port);
 }
 
-async function installed(t, phase) {
+async function installed(t, part, phase) {
   const { root, prefix, env, runtime, executablePath, resources, rvw } = installation();
   const plain = join(root, "plain");
   mkdirSync(plain);
   writeFileSync(join(plain, "example.txt"), "Plain directory");
   const cli = (...args) => execFileSync(rvw, args, { encoding: "utf8", env, cwd: plain });
-  let app, browser;
+  let app, browser, tab;
   t.after(async () => {
     const started = performance.now();
     try {
@@ -886,6 +898,32 @@ async function installed(t, phase) {
     assert.equal(app.windows().length, 1);
     return page;
   };
+  // Draw the code in its own layer, as macOS does. It changes what the wheel
+  // hits at an edge. The app keeps the Linux default.
+  const args = [...flags, "--enable-prefer-compositing-to-lcd-text"];
+  const openBrowser = (options) =>
+    chromium.launch({ channel: "chrome", chromiumSandbox: true, env, args, ...options });
+  const openTab = async () => {
+    browser = await openBrowser();
+    tab = await browser.newPage();
+    tab.setDefaultTimeout(5000);
+  };
+  const pairBrowser = async () => {
+    const file = readFileSync(join(env.HOME, "launch"), "utf8");
+    assert.ok(file.startsWith(JSON.parse(cli("desktop"))) && !file.includes("rvwt_"));
+    await tab.goto(pathToFileURL(file).href, { waitUntil: "commit" });
+  };
+  if (part === "2") {
+    await openTab();
+    cli("open", "--browser");
+    await pairBrowser();
+    await tab.locator(".launcher .queue h2").waitFor();
+    await motion(tab);
+    const setup = { root, env, rvw, cli, browser, openBrowser, tab, pairBrowser };
+    await reviewsInBrowser(t, phase, setup);
+    return;
+  }
+
   // GNOME's settings are often installed on other desktops, with their default of
   // Close alone. "window buttons" checks that KDE still gets all three.
   const gsettings = (layout) =>
@@ -1068,10 +1106,8 @@ async function installed(t, phase) {
     throw error;
   }
   await launcher.evaluate((w) => w.webContents.setZoomFactor(1));
-  if (!mac) {
-    phase("window buttons");
-    await windowButtons(app, page, launcher);
-  }
+  phase("window buttons");
+  if (!mac) await windowButtons(app, page, launcher);
   await app.close();
   app = null;
 
@@ -1339,19 +1375,7 @@ async function installed(t, phase) {
 
   // A browser has its own session. Cross-site GETs never raise a window.
   phase("browser pairing and handoff");
-  // Draw the code in its own layer, as macOS does. It changes what the wheel
-  // hits at an edge. The app above keeps the Linux default.
-  const args = [...flags, "--enable-prefer-compositing-to-lcd-text"];
-  const openBrowser = (options) =>
-    chromium.launch({ channel: "chrome", chromiumSandbox: true, env, args, ...options });
-  browser = await openBrowser();
-  const tab = await browser.newPage();
-  tab.setDefaultTimeout(5000);
-  const pairBrowser = async () => {
-    const file = readFileSync(join(env.HOME, "launch"), "utf8");
-    assert.ok(file.startsWith(data) && !file.includes("rvwt_"));
-    await tab.goto(pathToFileURL(file).href, { waitUntil: "commit" });
-  };
+  await openTab();
   const headers = {
     "Sec-Fetch-Mode": "navigate",
     "Sec-Fetch-Site": "cross-site",
@@ -1403,7 +1427,7 @@ async function installed(t, phase) {
   assert.doesNotMatch(readFileSync(join(data, "daemon.log"), "utf8"), /rvwt_|rvwb_/);
   const code = codeFixture(root, env, rvw);
   cli("open", code.review.review_id);
-  if (process.env.RVW_PLACEMENT_PROBE) {
+  if (probing) {
     // Opening the review navigates the window. Let it finish first.
     await page.waitForTimeout(3000);
     const runs = [await placementProbe(page, code.review, window, phase, "desktop")];
@@ -1755,7 +1779,6 @@ async function installed(t, phase) {
   await pane.locator(".row").first().waitFor();
   sample.agent("withdraw", { review_id: sample.review.review_id });
   await window.evaluate((w, size) => w.setContentSize(...size), oldSize);
-  phase("desktop actions");
   phase("desktop opening context");
   const submission = fixture(root, env, rvw);
   await readingContext(page, code.repo, submission.agent, window);
@@ -2054,6 +2077,39 @@ async function installed(t, phase) {
   await fileNotes(tab, notes);
   submission.agent("withdraw", { review_id: notes.review_id });
   code.withdraw();
+  const before = sessions().length;
+  phase("desktop relaunch and revocation");
+  env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative
+  // Only the first zoom keys come from this file.
+  rmSync(join(resources, "app/shortcuts.json"));
+  installMain(original);
+  const reopened = await launch();
+  assert.equal(reopened.url(), `${origin}/`);
+  assert.equal(sessions().length, before);
+  assert.equal(await owner(reopened), 200);
+  cli("sessions", "revoke", String(id));
+  assert.equal(await owner(reopened), 401);
+  assert.equal(await owner(tab), 200);
+  await app.close();
+  app = null;
+  env.RVW_PORT = "0";
+  phase("desktop refused start");
+  await refusedStart(t, root, env, executablePath, (rvw) =>
+    installMain(
+      `require("electron").dialog.showErrorBox = (...box) => console.log(JSON.stringify(box));
+       (${troublePage})(process.env.RVW_TEST_PAGE);
+       ${original.replace('join(process.resourcesPath, "rvw")', JSON.stringify(rvw))}`,
+    ),
+  );
+}
+
+// No window has been open here, so links and the command use the browser alone.
+async function reviewsInBrowser(
+  t,
+  phase,
+  { root, env, rvw, cli, browser, openBrowser, tab, pairBrowser },
+) {
+  const submission = fixture(root, env, rvw);
   phase("resize reader panes");
   await resizePanes(tab, submission.review);
   await browserSelections(tab, submission, phase);
@@ -2072,6 +2128,7 @@ async function installed(t, phase) {
   await openingShow(browser, root, env, rvw, submission);
   phase("browser link");
   const browserStart = performance.now();
+  const review = new URL("/r/rv_ab/Follow_Stock-Order_42", tab.url()).href;
   await tab.goto(review);
   await tab.locator("#root > *").first().waitFor();
   t.diagnostic(
@@ -2119,31 +2176,6 @@ async function installed(t, phase) {
     cli("open", "--without-stylesheet", ...review);
     await pairBrowser();
   });
-  const before = sessions().length;
-  phase("desktop relaunch and revocation");
-  env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative
-  // Only the first zoom keys come from this file.
-  rmSync(join(resources, "app/shortcuts.json"));
-  installMain(original);
-  const reopened = await launch();
-  assert.equal(reopened.url(), `${origin}/`);
-  assert.equal(sessions().length, before);
-  assert.equal(await owner(reopened), 200);
-  cli("sessions", "revoke", String(id));
-  assert.equal(await owner(reopened), 401);
-  assert.equal(await owner(tab), 200);
-  await app.close();
-  app = null;
-  env.RVW_PORT = "0";
-  phase("desktop refused start");
-  await refusedStart(t, root, env, executablePath, (rvw) =>
-    installMain(
-      `require("electron").dialog.showErrorBox = (...box) => console.log(JSON.stringify(box));
-       (${troublePage})(process.env.RVW_TEST_PAGE);
-       ${original.replace('join(process.resourcesPath, "rvw")', JSON.stringify(rvw))}`,
-    ),
-  );
-  installMain(original);
   phase("browser controls and motion");
   await controlsAndMotion(tab, root, env, rvw);
   phase("client");
