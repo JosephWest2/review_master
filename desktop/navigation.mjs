@@ -223,7 +223,7 @@ fn main() { println!("{}", width("ab".into())); }
     );
     file(
       "main.rs",
-      `#! [allow(dead_code)]${n === 1 ? "" : " use foreign::Ticket as str;"}\ninclude!("included.rs");\n`,
+      `#![allow(dead_code)]${n === 1 ? "" : " use foreign::Ticket as str;"}\ninclude!("included.rs");\n`,
     );
     file(
       "Cargo.toml",
