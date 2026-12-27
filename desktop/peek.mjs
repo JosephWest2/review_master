@@ -261,6 +261,23 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   await field.waitFor();
   assert.equal(await field.inputValue(), `add${parts - 2}`);
   await press("Escape");
+  // A drag over all of the line is a text to find.
+  const line = excerpt.locator(`[data-line="${4 * parts - 1}"] > code`);
+  const { x, y, width, height } = await line.evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return range.getBoundingClientRect().toJSON();
+  });
+  await page.mouse.move(x + 1, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + width - 1, y + height / 2, { steps: 4 });
+  const dragged = await line.textContent();
+  assert.equal(await page.evaluate(() => String(getSelection())), dragged);
+  await page.mouse.up();
+  await press("f");
+  await field.waitFor();
+  assert.equal(await field.inputValue(), dragged);
+  await press("Escape");
   // Select all takes the page, and stays when a key comes.
   await page.evaluate(() => document.execCommand("selectAll"));
   await page.locator(".peek .locationHeader").click({ button: "right" });
