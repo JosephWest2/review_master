@@ -7,6 +7,7 @@ pub(crate) mod cargo;
 mod install;
 mod languages;
 mod projects;
+mod python;
 mod resolution;
 pub(crate) use projects::{Configs, inside, parent, spelled};
 pub(crate) use resolution::{Resolution, Seen};
@@ -326,7 +327,8 @@ pub fn navigation_requirements(
     get: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) {
     let path = get("PATH").unwrap_or_default();
-    let virtual_env = get("VIRTUAL_ENV").is_some_and(|v| !v.is_empty());
+    let virtual_env = get("VIRTUAL_ENV").filter(|v| !v.is_empty());
+    let virtual_env = virtual_env.map(PathBuf::from);
     for entry in status.as_array_mut().into_iter().flatten() {
         if entry["attached"] != true
             && let Some(language) = entry["language"].as_str()
@@ -335,7 +337,9 @@ pub fn navigation_requirements(
             let repo = Path::new(entry["repo"].as_str().unwrap_or(repo));
             let root = repo.join(project);
             // The same words as the warning on the finished index.
-            if let Some(warning) = languages::lacking(language, &root, repo, virtual_env) {
+            let own = virtual_env.clone().or_else(|| python::nearby(&root, repo));
+            let own = own.as_ref().map(|v| v.to_string_lossy());
+            if let Some(warning) = languages::lacking(language, &root, repo, own.as_deref()) {
                 // Another can be there about the projects inside it.
                 let inside = entry["warnings"].take();
                 let inside = inside.as_array().into_iter().flatten().cloned();
@@ -355,15 +359,14 @@ pub fn navigation_requirements(
     }
 }
 
-fn python_environment(environment: &[(String, String)]) -> Option<String> {
-    environment
-        .iter()
-        .find(|(k, v)| k == "VIRTUAL_ENV" && !v.is_empty())
-        .map(|(_, v)| blake3::hash(v.as_bytes()).to_string())
+fn python_environment(environment: &[(String, String)]) -> Option<&str> {
+    let mut given = environment.iter();
+    let active = given.find(|(k, v)| k == "VIRTUAL_ENV" && !v.is_empty());
+    active.map(|(_, v)| v.as_str())
 }
 
 fn lacking(language: &str, root: &Path, repo: &Path, env: &[(String, String)]) -> Option<String> {
-    languages::lacking(language, root, repo, python_environment(env).is_some())
+    languages::lacking(language, root, repo, python_environment(env))
 }
 
 /// One line for the projects inside this one that lack packages. They can get
@@ -374,7 +377,8 @@ fn lacking_inside(repo: &str, outer: &Project, inside: &[&Project]) -> Option<St
     let repo = Path::new(repo);
     let lacks = |p: &Project| {
         let root = repo.join(&p.directory);
-        languages::lacking(p.recipe.language, &root, repo, true).is_some()
+        p.recipe.language != "python"
+            && languages::lacking(p.recipe.language, &root, repo, None).is_some()
     };
     if inside.is_empty() || !languages::installed(&repo.join(&outer.directory)) && lacks(outer) {
         return None;
@@ -882,14 +886,12 @@ impl crate::Api {
             let mut b = build::Build::new(scope.clone(), p.recipe, version);
             b.project.clone_from(&p.directory);
             let root = Path::new(scope).join(&p.directory);
-            b.warnings.extend(lacking(
-                b.language,
-                &root,
-                Path::new(scope),
-                &request.environment,
-            ));
+            let given = &request.environment;
+            let env = python::activated(p.recipe, given, &root, Path::new(scope), &snapshot);
+            b.warnings
+                .extend(lacking(b.language, &root, Path::new(scope), &env));
             b.warnings.extend(lacking_inside(scope, p, &within));
-            let reuse = db.and_then(|db| reusable(db, scope, &snapshot, &request.environment));
+            let reuse = db.and_then(|db| reusable(db, scope, &snapshot, &env));
             if let Some(built) = reuse.filter(|_| !defer) {
                 b.id = built.id;
                 b.reuses = Some(built.id);
@@ -907,6 +909,7 @@ impl crate::Api {
                 b.counted = true;
                 defer |= p.recipe.language == "rust";
             }
+            b.environment = env;
             builds.push(b);
         }
         Ok(Chosen {
@@ -975,7 +978,7 @@ impl crate::Api {
                     release: settings.value(&recipe.setting()),
                     data: api.directory.clone(),
                     root: request.scope.clone().into(),
-                    environment: request.environment.clone(),
+                    environment: b.environment.clone(),
                     memory: (settings.number("index.memory_mb") as u64) << 20,
                     time: Duration::from_secs(settings.number("index.timeout_minutes") as u64 * 60),
                 };

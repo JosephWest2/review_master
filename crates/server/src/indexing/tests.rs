@@ -264,7 +264,7 @@ const GIB: u64 = 1 << 30;
 #[tokio::test]
 async fn a_finished_build_hands_its_output_to_attach() {
     let run = Run::new(
-        "echo 'step one'\necho 'WARN `cargo metadata` failed and returning succeeded result with `--no-deps` error=error: failed to get `missing-path-dep` as a dependency of package `fixture`' >&2\nprintf index > \"$1\"",
+        "echo 'step one'\necho \"Left out $PWD/a.py: Error: Debug Failure\"\necho 'Left out b.py: x'\necho 'WARN `cargo metadata` failed and returning succeeded result with `--no-deps` error=error: failed to get `missing-path-dep` as a dependency of package `fixture`' >&2\nprintf index > \"$1\"",
         &[],
     );
     let build = run.run(GIB, MINUTE, None).await;
@@ -276,6 +276,12 @@ async fn a_finished_build_hands_its_output_to_attach() {
             .iter()
             .any(|w| w.contains("missing-path-dep") && w.contains("will not resolve"))
     );
+    let left = "test-indexer could not finish a.py and 1 more. The parser answers there.";
+    assert!(
+        build.warnings.iter().any(|w| w == left),
+        "{:?}",
+        build.warnings
+    );
     assert!(
         leftovers(&run.data.path().join("indexers"))
             .iter()
@@ -284,8 +290,10 @@ async fn a_finished_build_hands_its_output_to_attach() {
 }
 
 #[tokio::test]
-async fn cancel_timeout_and_memory_each_end_the_whole_process_group() {
-    let wait = "sleep 30 & echo $! > \"$(dirname \"$1\")/../pid\"; wait";
+async fn cancel_timeout_and_memory_each_end_every_process() {
+    // Go starts its compilers in a process group of their own.
+    let wait =
+        "perl -e 'setpgrp; exec qw(sleep 30)' & echo $! > \"$(dirname \"$1\")/../pid\"; wait";
     let grow = "s=x; i=0; while [ $i -lt 26 ]; do s=$s$s; i=$((i+1)); done; sleep 30";
     for (script, memory, time, cancel, says) in [
         (
@@ -544,10 +552,10 @@ async fn slow_or_missing_memory_samples_leave_a_visible_time_only_limit() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn linux_reads_the_group_without_ps() {
-    // SAFETY: getpgrp takes no arguments and changes nothing.
-    let group = unsafe { libc::getpgrp() };
-    assert!(build::resident(Some(group)).await.unwrap() > 0);
+async fn linux_reads_the_session_without_ps() {
+    // SAFETY: getsid changes nothing.
+    let session = unsafe { libc::getsid(0) };
+    assert!(build::resident(Some(session)).await.unwrap() > 0);
     assert!(build::resident(Some(-2)).await.is_none());
 }
 
@@ -747,7 +755,7 @@ async fn a_script_build_uses_private_node_for_each_root_language() {
     let repo = tempfile::tempdir().unwrap();
     let root = repo.path().canonicalize().unwrap();
     let scope = root.to_str().unwrap().to_owned();
-    std::fs::write(root.join(".gitignore"), "base.json\n").unwrap();
+    std::fs::write(root.join(".gitignore"), "base.json\n.venv\n").unwrap();
     std::fs::write(root.join("package.json"), PACKAGE).unwrap();
     std::fs::write(root.join("pyproject.toml"), "").unwrap();
     std::fs::write(root.join("a.py"), "").unwrap();
@@ -772,8 +780,10 @@ if [ "$1" = --require ]; then
     printf '{"files":{"%s/base.json":""}}' "$PWD" > "$RVW_CONFIGS"
     shift 2
 fi
+case "$NODE_OPTIONS" in --max-old-space-size=[1-9]*) ;; *) exit 1 ;; esac
 test -f "$1"
 test "$2" = index
+if test -f full; then echo 'Allocation failed - JavaScript heap out of memory' >&2; exit 134; fi
 test "$3" = --output
 test -f "$5" || { test "$5" = --environment && test -f "$6"; }
 /bin/cp fixture "$4"
@@ -895,6 +905,27 @@ test -f "$5" || { test "$5" = --environment && test -f "$6"; }
         "{message}"
     );
     assert!(message.contains("Activate or recreate"), "{message}");
+    std::fs::write(root.join("full"), "").unwrap();
+    build(json!({"language":"typescript"})).await;
+    let result = list().await;
+    let mut builds = result["builds"].as_array().unwrap().iter();
+    let full = builds.find(|b| b["language"] == "typescript").unwrap();
+    assert_eq!(full["missing"], "memory for the indexer", "{result}");
+    std::fs::remove_file(root.join("full")).unwrap();
+    // The project's own environment is used and then reused without being
+    // active.
+    for dir in ["bin/python", "lib/python3/site-packages"] {
+        std::fs::create_dir_all(root.join(".venv").join(dir)).unwrap();
+    }
+    std::fs::write(root.join(".venv/pyvenv.cfg"), "").unwrap();
+    build(json!({"language":"python"})).await;
+    let result = list().await;
+    let mut builds = result["builds"].as_array().unwrap().iter();
+    let own = builds.find(|b| b["language"] == "python").unwrap();
+    assert_eq!(own["state"], "attached", "{result}");
+    assert_eq!(own["settings"], json!({"VIRTUAL_ENV":root.join(".venv")}));
+    let again = build(json!({"language":"python"})).await;
+    assert_eq!(again["build"]["state"], "attached", "{again}");
     api.shutdown().await;
 }
 
@@ -962,12 +993,14 @@ async fn go_checks_the_callers_toolchain_and_modules_before_indexing() {
             .unwrap();
         let build = &result["builds"][0];
         assert_eq!(build["state"], "failed");
+        // It was told not to fetch anything.
+        assert!(!build["error"].to_string().contains("downloading"));
         assert!(
             build["supply"].as_str().unwrap().contains(remedy),
             "{build}"
         );
         let go = data.path().join("go");
-        std::fs::write(&go, format!("#!/bin/sh\ntest \"$GOPROXY\" = off || exit 0\nif [ \"$1\" = env ]; then echo '{{}}'; exit; fi\necho '{next}' >&2\nexit 1")).unwrap();
+        std::fs::write(&go, format!("#!/bin/sh\ntest \"$GOPROXY\" = off || exit 0\nif [ \"$1\" = env ]; then echo '{{}}'; exit; fi\necho 'go: downloading a v1' >&2\necho '{next}' >&2\nexit 1")).unwrap();
         std::fs::set_permissions(go, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     api.shutdown().await;
@@ -1134,7 +1167,7 @@ env)
 work)
     if test -e "${PATH%%:*}/bad"; then
         echo '{}'
-        echo 'invalid workspace' >&2
+        echo "$4:1: invalid workspace" >&2
         exit 1
     fi
     if test "$3" = -json; then
@@ -1218,7 +1251,8 @@ test -s "$GOWORK.sum"
     fs::write(data.path().join("bad"), "")?;
     let bad = run().await?;
     assert_eq!(bad["state"], "failed");
-    assert!(bad["error"].as_str().unwrap().contains("invalid workspace"));
+    let named = format!("{repo}/go.work:1: invalid workspace");
+    assert!(bad["error"].as_str().unwrap().contains(&named), "{bad}");
     assert!(!data.path().join("list").exists());
     fs::remove_file(data.path().join("bad"))?;
     fs::write(data.path().join("missing"), "")?;
@@ -2117,7 +2151,7 @@ async fn packages_missing_inside_a_project_are_said_before_it_is_built() -> anyh
 fn packages_count_as_installed_where_node_finds_them() -> anyhow::Result<()> {
     let own = r#"{"dependencies":{"@a/b":"1","c":"1"},"peerDependencies":{"d":"1"}}"#;
     let (_dir, root) = repository(&[("package.json", PACKAGE), ("app/package.json", own)]);
-    let said = || languages::lacking("typescript", &root.join("app"), &root, false);
+    let said = || languages::lacking("typescript", &root.join("app"), &root, None);
     let starts = |text: &str| assert!(said().unwrap().starts_with(text), "{:?}", said());
     let install = |at: &str| std::fs::create_dir_all(root.join(at));
     starts("No node_modules.");
@@ -2129,6 +2163,102 @@ fn packages_count_as_installed_where_node_finds_them() -> anyhow::Result<()> {
     std::fs::remove_dir_all(root.join("node_modules"))?;
     std::fs::write(root.join(".pnp.cjs"), "")?;
     starts("Packages are installed with Yarn Plug'n'Play");
+    Ok(())
+}
+
+#[test]
+fn python_finds_the_projects_own_environment_and_its_packages() -> anyhow::Result<()> {
+    use std::fs::write;
+    // scip-python's parser rejects the last line.
+    let config = "[project]\nname = \"Shop\"\nversion = \"1.0\"\ndependencies = [\"Typing_Extensions>=4\", \"attrs\", \"old; python_version < '3'\"]\n[tool.x]\na = [1, \"b\"]\n";
+    let (dir, root) = repository(&[("pyproject.toml", config), ("app/a.py", "")]);
+    let python = super::recipe("python").unwrap();
+    let given = [("PATH".to_owned(), "/bin".to_owned())];
+    let app = root.join("app");
+    // A file in the output says nothing about pip.
+    let mut causes = python.causes.iter();
+    assert!(causes.all(|c| !"src/pipeline.py".contains(c.text)));
+    let snapshot = || {
+        rvw_git::Reader::new(&root, Arc::new(rvw_git::DirectoryStore::new(dir.path())?))?
+            .snapshot("WORKTREE")
+    };
+    let activated = |env: &[_]| -> anyhow::Result<_> {
+        Ok(super::python::activated(
+            python,
+            env,
+            &app,
+            &root,
+            &snapshot()?,
+        ))
+    };
+    let lacks = |env| languages::lacking("python", &app, &root, env);
+    assert_eq!(activated(&given)?, given);
+    assert!(lacks(None).unwrap().starts_with("No active Python virtual"));
+    let own = root.join(".venv");
+    let site = own.join("lib/python3.13/site-packages/typing_extensions-4.1.dist-info");
+    std::fs::create_dir_all(&site)?;
+    std::fs::create_dir_all(own.join("bin"))?;
+    write(own.join("bin/python"), "")?;
+    write(
+        own.join("pyvenv.cfg"),
+        "include-system-site-packages = false\n",
+    )?;
+    write(
+        site.join("METADATA"),
+        "Name: typing_extensions\nVersion: 4.1\n",
+    )?;
+    write(
+        site.join("RECORD"),
+        "typing_extensions.py,sha256=a,1\n../../../bin/x.py,,\nREADME,,\n",
+    )?;
+    let own = own.to_str().unwrap();
+    // The indexer runs its Python, which must not come with the repository.
+    assert_eq!(activated(&given)?, given);
+    write(root.join(".gitignore"), ".venv\n")?;
+    let env = activated(&given)?;
+    assert_eq!(env[0], ("PATH".into(), format!("{own}/bin:/bin")));
+    assert_eq!(env[1], ("VIRTUAL_ENV".into(), own.into()));
+    // An environment that is active decides.
+    let other = [("VIRTUAL_ENV".to_owned(), "/other".to_owned())];
+    assert_eq!(activated(&other)?, other);
+    // Neither pip nor a package with a condition is needed.
+    let packages = super::python::packages(Path::new(own)).unwrap();
+    assert_eq!(
+        json!(packages),
+        json!({"typing-extensions":{"name":"typing_extensions","version":"4.1","files":["typing_extensions.py"]}})
+    );
+    assert!(lacks(Some(own)).unwrap().contains(".venv: 1 of 2."));
+    let args = ["--project-name", "Shop", "--project-version", "1.0"];
+    assert_eq!(super::python::identity(&app, &root), args);
+    // A valid file is no fault of the project, and matters only with settings.
+    let unread = || super::python::unread(&app, &root, &python.warnings[0]);
+    assert_eq!(unread(), None);
+    write(
+        root.join("pyproject.toml"),
+        format!("{config}[tool.pyright]\n"),
+    )?;
+    assert!(unread().unwrap().contains("although it is valid"));
+    write(root.join("pyproject.toml"), "[")?;
+    assert!(unread().unwrap().starts_with("Missing readable Python"));
+    Ok(())
+}
+
+#[test]
+fn a_file_that_stops_pyright_is_left_out() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let script = dir.path().join("scip-python.js");
+    // As in scip-python 0.6.8.
+    std::fs::write(
+        &script,
+        r#"["a.py","b.py"].forEach((p=>{const i={getFilePath:()=>p};try{if(p==="a.py")throw Error("Debug Failure")}catch(e){throw{currentFilepath:i.getFilePath(),error:e}}console.log(`indexed ${p}`)}))"#,
+    )?;
+    let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/indexing/python.cjs");
+    let node = std::process::Command::new("node")
+        .arg("--require")
+        .args([hook, script])
+        .output()?;
+    let said = String::from_utf8(node.stdout)?;
+    assert_eq!(said, "Left out a.py: Error: Debug Failure\nindexed b.py\n");
     Ok(())
 }
 

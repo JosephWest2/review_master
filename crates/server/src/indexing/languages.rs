@@ -9,6 +9,13 @@ const NODE: &[(&str, &str, &str)] = &[
     ("macos", "aarch64", "darwin-arm64"),
 ];
 
+/// Node's own limit, which is the setting unless the machine has less.
+const OUT_OF_MEMORY: Cause = Cause {
+    text: "heap out of memory",
+    missing: "memory for the indexer",
+    supply: "Build a directory with its own configuration, naming it as the project, or raise index.memory_mb if the machine has more, and build again.",
+};
+
 pub(super) const TYPESCRIPT: Recipe = Recipe {
     language: "typescript",
     indexer: "scip-typescript",
@@ -20,6 +27,7 @@ pub(super) const TYPESCRIPT: Recipe = Recipe {
     progress: &["+"],
     needs: &[],
     causes: &[
+        OUT_OF_MEMORY,
         Cause {
             text: "error ts5083",
             missing: "the extended TypeScript configuration",
@@ -66,11 +74,14 @@ pub(super) const PYTHON: Recipe = Recipe {
     args: index,
     progress: &["("],
     needs: &[],
-    causes: &[Cause {
-        text: "pip",
-        missing: "pip for the project's Python environment",
-        supply: "Activate the project's Python 3.10+ environment with pip and its dependencies, then build again.",
-    }],
+    causes: &[
+        OUT_OF_MEMORY,
+        Cause {
+            text: "valid pip command",
+            missing: "pip for the project's Python environment",
+            supply: "Activate the project's Python 3.10+ environment with pip and its dependencies, then build again.",
+        },
+    ],
     warnings: &[Cause {
         text: "could not be parsed",
         missing: "readable Python configuration",
@@ -232,7 +243,7 @@ pub(super) fn lacking(
     language: &str,
     root: &Path,
     repo: &Path,
-    virtual_env: bool,
+    virtual_env: Option<&str>,
 ) -> Option<String> {
     let install = "Install dependencies with the project's package manager, then build the index.";
     let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
@@ -257,9 +268,7 @@ pub(super) fn lacking(
             }
             Some(warning)
         }
-        "python" if !virtual_env => Some(
-            "No active Python virtual environment. Names from external packages may be missing. Activate a Python 3.10+ environment with pip and the project's dependencies, then build the index.".into(),
-        ),
+        "python" => python::lacking(root, repo, virtual_env),
         _ => None,
     }
 }
