@@ -97,7 +97,7 @@ fn invalid(message: impl Into<String>) -> Error {
     Error::Invalid(message.into())
 }
 fn decode<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T> {
-    serde_json::from_value(v).map_err(|e| invalid(e.to_string()))
+    serde_json::from_value(v).map_err(|e| invalid(rvw_core::misfit(&e)))
 }
 /// Only the page asks for these, so what cannot be read comes from another version.
 fn from_page<T: for<'de> Deserialize<'de>>(v: Value) -> Result<T> {

@@ -215,7 +215,7 @@ impl OptionSets {
                 self.sets
                     .get(name)
                     .cloned()
-                    .ok_or_else(|| Error::Invalid(format!("Unknown option set {name}")))?
+                    .ok_or_else(|| Error::Invalid(format!("Unknown option set {}", quoted(name))))?
             }
         };
         let mut ids = BTreeSet::new();
@@ -652,9 +652,81 @@ pub struct Event {
 }
 
 /// A name from a request, as a refusal gives it back: its start, if it is long.
-/// An agent token has 64 characters, so it never comes back whole.
+/// An agent token has 64 characters, so little of it comes back.
 pub fn quoted(name: &str) -> String {
-    let start: String = name.chars().take(40).collect();
+    let start: String = name.chars().take(20).collect();
     let more = if start.len() < name.len() { "…" } else { "" };
     format!("{start:?}{more}")
+}
+
+/// Why a value from a request does not fit. Serde repeats all of it, up to what
+/// it expected in its place, which can be names in the same marks.
+pub fn misfit(error: &serde_json::Error) -> String {
+    let text = error.to_string();
+    let value = text.find(['"', '`']).and_then(|mark| {
+        let ends = ["expected", "there are"].map(|e| format!("{}, {e} ", &text[mark..=mark]));
+        Some((mark + 1, ends.iter().filter_map(|e| text.rfind(e)).max()?))
+    });
+    let long = value.and_then(|(start, end)| {
+        let cut = text.get(start..end)?.char_indices().nth(20)?.0 + start;
+        // Not in the middle of an escaped character.
+        let kept = text[..cut].trim_end_matches('\\');
+        Some(format!("{kept}{}…{}", &text[end..=end], &text[end + 1..]))
+    });
+    long.unwrap_or(text)
+}
+
+#[test]
+fn a_misfit_keeps_what_was_expected() {
+    use serde_json::json;
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "lowercase")]
+    #[allow(dead_code)]
+    enum Side {
+        Head,
+        Base,
+    }
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Place {
+        path: Option<String>,
+        lines: Option<u32>,
+        side: Option<Side>,
+    }
+    let says = |value| misfit(&serde_json::from_value::<Place>(value).unwrap_err());
+    let long = "n".repeat(1000);
+    let cut = "n".repeat(20);
+    for (value, message) in [
+        (
+            json!({"line":1}),
+            "unknown field `line`, expected one of `path`, `lines`, `side`".into(),
+        ),
+        (
+            json!({&long:1}),
+            format!("unknown field `{cut}`…, expected one of `path`, `lines`, `side`"),
+        ),
+        (
+            json!({"side":"both"}),
+            "unknown variant `both`, expected `head` or `base`".into(),
+        ),
+        (
+            json!({"side":long}),
+            format!("unknown variant `{cut}`…, expected `head` or `base`"),
+        ),
+        (
+            json!({"lines":"a, \"b"}),
+            r#"invalid type: string "a, \"b", expected u32"#.into(),
+        ),
+        (
+            json!({"lines":format!("a\", expected `b`, {long}")}),
+            r#"invalid type: string "a\", expected `b`, n"…, expected u32"#.into(),
+        ),
+        (
+            json!({"lines":-1}),
+            "invalid value: integer `-1`, expected u32".into(),
+        ),
+    ] {
+        assert_eq!(says(value), message);
+    }
 }

@@ -1219,9 +1219,12 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     // the resolution of names in it. Even the reader's warm cache must yield.
     fs::write(repo.join(generated), "pub use crate::b::pick;").unwrap();
     let stale = open();
+    assert!(stale.contains("Missing cargo"), "{stale}");
+    let with = std::env::join_paths([&git, &h.root.path().join("bin")]).unwrap();
+    let stale = success(h.agent().env("PATH", with).arg(".").output().unwrap());
     assert!(stale.contains("rvw index build"), "{stale}");
     assert!(
-        stale.contains("\nIndex out of date. g e n erated.rs changed.\n"),
+        stale.contains("navigation: Index out of date. g e n erated.rs changed. Def"),
         "{stale}"
     );
     let answer = h.owner("navigation", json!({"review_id":review["review_id"],"revision":1,"action":"definition","path":"a.rs","side":"head","line":2,"column":12}));

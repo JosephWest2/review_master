@@ -28,6 +28,25 @@ pub(crate) fn repositories(directory: &Path) -> BTreeSet<String> {
         .collect()
 }
 
+/// The language and project of each index built here, for any state of the code.
+pub(crate) fn built(directory: &Path, repo: &str) -> Vec<(String, String)> {
+    let read = |path: PathBuf| {
+        let sql = "SELECT build FROM inputs WHERE repo=?";
+        let built: String = open(&path)
+            .ok()?
+            .query_row(sql, [repo], |r| r.get(0))
+            .ok()?;
+        let built: Built = serde_json::from_str(&built).ok()?;
+        let project = if built.project.is_empty() {
+            ".".into()
+        } else {
+            built.project
+        };
+        Some((built.language, project))
+    };
+    files(directory).filter_map(read).collect()
+}
+
 /// Removes the indexes built for changes that were never committed as they were
 /// and that nothing shows any more. `shown` holds the trees to keep.
 ///

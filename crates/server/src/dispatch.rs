@@ -25,7 +25,7 @@ fn unusable(error: anyhow::Error, otherwise: &str) -> Error {
     }
 }
 fn decode<T: DeserializeOwned>(v: Value) -> Result<T> {
-    serde_json::from_value(v).map_err(|e| invalid(e.to_string()))
+    serde_json::from_value(v).map_err(|e| invalid(rvw_core::misfit(&e)))
 }
 pub(super) fn review(v: &Value) -> Result<Id> {
     core::review_id::parse::<serde_json::Error>(v.as_str().unwrap_or_default())
