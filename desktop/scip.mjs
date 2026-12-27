@@ -305,10 +305,12 @@ async function attachmentChanges(page, review, path, run) {
       // Its rows are of the old index. More uses can find that out first.
       const answer = Promise.withResolvers();
       const hold = async (route) => {
-        if (route.request().postDataJSON().action === "attached") await answer.promise;
+        const { action } = route.request().postDataJSON();
+        if (action === "attached" || action === "links") await answer.promise;
         await route.continue();
       };
-      // The page can still be reading the links of the new index.
+      // The links of the new index would tell of it too. A late event has them
+      // read again.
       await settled();
       await page.route("**/owner/navigation", hold);
       await recall();

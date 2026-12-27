@@ -5216,6 +5216,7 @@ async function restingPointer(page, review) {
       await press("Escape");
       await page.locator(".blurb").waitFor({ state: "detached" });
     }
+    await editorReady(page);
     const edited = page.waitForRequest(editor);
     await press("o");
     lines.push(String((await edited).postDataJSON().line));

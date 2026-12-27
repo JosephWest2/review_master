@@ -755,6 +755,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   const choose = async (name) => {
     await press("Control+Shift+p");
     await page.getByLabel("Find a command").fill(name);
+    // Some commands are there only once the page has the answer to the last one.
+    await palette.locator(".option").filter({ hasText: name }).first().waitFor();
     await press("Enter");
   };
   await press("Control+f");

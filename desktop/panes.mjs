@@ -169,7 +169,8 @@ export async function resizePanes(page, review) {
         await page.setViewportSize(viewport);
       }
       await change(() => edge.dblclick());
-      assert.ok(Math.abs((await measure()) - initial) < 1, name);
+      const reset = await measure();
+      assert.ok(Math.abs(reset - initial) < 1, `${name}: ${reset} after the reset, not ${initial}`);
     });
   }
   await open();

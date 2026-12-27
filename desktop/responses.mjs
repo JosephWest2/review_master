@@ -28,11 +28,12 @@ export const layout = (page, name) =>
 export const editorReady = (page) =>
   page.locator('button[aria-label="Open in editor"]:enabled').waitFor();
 
-// Follows the requests for one path. The function it returns waits until none is
-// open. An answer can lead to the next request, so there has to be none twice.
+// Follows the requests to one part of the daemon. The function it returns waits
+// until none is open. An answer can lead to the next request, so there has to be
+// none twice. The stream of events never ends.
 export function settles(page, path) {
   const open = new Set();
-  page.on("request", (r) => r.url().endsWith(path) && open.add(r));
+  page.on("request", (r) => r.url().includes(path) && !/events$/.test(r.url()) && open.add(r));
   for (const end of ["requestfinished", "requestfailed"]) page.on(end, (r) => open.delete(r));
   return async () => {
     for (let quiet = 0; quiet < 2; quiet = open.size ? 0 : quiet + 1)

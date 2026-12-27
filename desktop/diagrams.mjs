@@ -588,6 +588,8 @@ export async function diagrams(page, root, { agent, path: plain }, window) {
     // Summary also renders the response option. Closing it mid-draw
     // cancels the renderer before the dialog can reuse it.
     const summary = page.locator(".summary");
+    // The first two push the option down when they are drawn.
+    await summary.locator(".md-diagram canvas").nth(1).waitFor();
     await summary.locator(".option").first().scrollIntoViewIfNeeded();
     await summary.locator(".md-diagram canvas").nth(2).waitFor();
     await page.keyboard.press("Escape");

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { saved } from "./installation.mjs";
+import { comparison } from "./responses.mjs";
 
 export async function reviewComparison(page, repo, agent, path) {
   const write = (text) => writeFileSync(join(repo, path), `${text}\n`);
@@ -89,7 +90,7 @@ export async function reviewComparison(page, repo, agent, path) {
   await page.keyboard.type("1");
   assert.equal(await selected.getAttribute("title"), "refs/heads/1");
   await page.keyboard.press("Enter");
-  await button("Compare with").getByText("1", { exact: true }).waitFor();
+  await comparison(page).getByText("1", { exact: true }).waitFor();
   execFileSync("git", ["branch", "-D", "1"], { cwd: repo });
   // A remote branch is found by its name, before a local one that contains it.
   // Without such a remote branch the text goes to Git.
@@ -123,7 +124,7 @@ export async function reviewComparison(page, repo, agent, path) {
   // Many branches leave room for the revisions.
   await field.fill("re");
   const rows = page.locator(".picker .choices button");
-  assert.equal(await page.locator('.picker .choices [title^="refs/"]').count(), 200);
+  assert.equal(await rows.filter({ hasText: "release/" }).count(), 200);
   await rows.filter({ hasText: "Revision 2" }).waitFor();
   // Two of one name say which they are.
   await field.fill("release/0");
@@ -131,7 +132,7 @@ export async function reviewComparison(page, repo, agent, path) {
   await rows.filter({ hasText: /heads\/release\/0$/ }).waitFor();
   await field.fill("origin/main");
   await page.keyboard.press("Enter");
-  await button("Compare with").getByText("origin/main", { exact: true }).waitFor();
+  await comparison(page).getByText("origin/main", { exact: true }).waitFor();
   update("delete", "");
   await compare("Revision 1");
   await source("first snapshot").waitFor();
