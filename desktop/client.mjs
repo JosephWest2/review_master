@@ -3350,23 +3350,22 @@ export async function filesPanel(page, repo, agent) {
       return name && name.left >= panel.getBoundingClientRect().left;
     });
   }
-  // A lower window moves the tree only as far as the chosen last row needs.
-  const lowered = await tree.evaluate(async (el) => {
-    const row = el.querySelector(".cursor");
-    el.style.flex = "none";
-    const { height } = row.getBoundingClientRect();
-    const frames = () =>
-      new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-    el.style.height = `${5 * height}px`;
-    await frames();
-    const before = el.scrollTop;
-    el.style.height = `${4.5 * height}px`;
-    await frames();
-    const moved = el.scrollTop - before;
-    el.style.flex = el.style.height = "";
-    return { moved, height };
-  });
-  assert.ok(Math.abs(lowered.moved - lowered.height / 2) < 2, JSON.stringify(lowered));
+  // A lower window moves the tree only as far as the chosen row needs.
+  const row = (await tree.locator(".cursor").boundingBox()).height;
+  const tall = (rows) =>
+    tree.evaluate((el, height) => {
+      el.style.cssText = height ? `flex: none; height: ${height}px` : "";
+      return new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => done(el.scrollTop))),
+      );
+    }, rows * row);
+  await tall(5);
+  await tree.press("Home");
+  for (let i = 0; i < 4; i++) await tree.press("ArrowDown");
+  assert.equal(await tall(5), 0);
+  const lowered = await tall(4.5);
+  assert.ok(Math.abs(lowered - row / 2) < 2, `${lowered}px for half of ${row}px`);
+  await tall(0);
   // Clicking the current item, or a range of it, opens the folder of its file.
   for (const link of [".item.current .itemLink", ".rangeRow button"]) {
     // A reload of the tree can open it again.

@@ -901,11 +901,12 @@ async function awayDrafts(page, root, agent) {
   const revision = (n) => page.getByLabel("Revision", { exact: true }).selectOption(String(n));
   await page.goto(url);
   await button("Split").click();
-  await write("row5 =", "Posted");
-  await opens("c", "row5 =");
+  await write("row9 =", "Posted");
+  await opens("c", "row9 =");
   await field.press("Control+Enter");
   await field.waitFor({ state: "detached" });
   await write("row20 = 20", "Old side", "base");
+  await write("row9 =", "Beside a comment");
   await write("row5 =", "From the first\nin two lines");
   // A lookup that fails is tried again. Here the time until then is cut short.
   await page.evaluate(() => {
@@ -918,7 +919,7 @@ async function awayDrafts(page, root, agent) {
   revise(lines.join(""));
   await page.route("**/owner/place_drafts", (route) => route.fulfill({ status: 500, body: "{}" }));
   await revision(2);
-  await page.locator(".feedbackButton").filter({ hasText: "2 outdated drafts" }).waitFor();
+  await page.locator(".feedbackButton").filter({ hasText: "3 outdated drafts" }).waitFor();
   await write("row5 =", "From the second");
   await page.unroute("**/owner/place_drafts");
   await page.waitForFunction(() => window.retries.length);
@@ -937,8 +938,8 @@ async function awayDrafts(page, root, agent) {
   await button("Submitted").waitFor();
   await button("Unified").click();
   await page.locator(".code:not(.split) .source").first().waitFor();
-  await page.locator(".code .marker").first().click();
-  assert.match(await field.inputValue(), /^From the /);
+  await page.locator(".code .row").filter({ hasText: "row9 =" }).locator(".marker").click();
+  assert.equal(await field.inputValue(), "Beside a comment");
   await press("Escape");
   await button("Submitted").click();
   await button("Submitted").waitFor({ state: "detached" });
