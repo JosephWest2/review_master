@@ -169,7 +169,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   but do not open.
 - Markdown opens rendered when there is nothing to compare and as source when there is, and you
   can switch. `viewer.markdown` picks one for all, but items with old lines still open as source. Mermaid diagrams are drawn locally. Summaries, notes, comments and annotations render
-  the same way; links show their destination and images their description.
+  the same way; links show their destination and images their description. The keys that scroll
+  code also scroll a rendered file. Find shows its source, and closing Find without going to a
+  match returns to the page.
 - You can read without a mouse, and screen readers hear the active row's side, line and text.
 
 ## Pointing and navigating
@@ -183,6 +185,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   the code or beside it.
 - Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
   or `f` to search the open file. A right click keeps its browser action.
+- A jump to a definition, a use, a range, a comment or an agent's place shows some lines above it. When
+  the place is in view already, the code does not move.
 - Peek opens at the bottom, on the marked definition with a few lines above it, and scrolls
   through the whole file by itself. Names in it have the same cards and can be selected the same
   way, and their lists open in it. `v` on one of them shows that definition instead. In a
@@ -291,9 +295,11 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - A window on the working tree goes on to each new version by itself. It stays on its version while
   Peek, a list or a jump that waits is open, and up to a minute for a hover card or marked text.
   *Other files changed on disk* over the code, or *Older version* in a narrow window, then says that a
-  newer one is there. *Reload* goes on at once and closes them. *Find a file*, *Search in all files* and the explorer show the newest
+  newer one is there. *Reload*, also a command, goes on at once and closes them. With no comparison, a
+  file that was renamed meanwhile offers its new name. *Find a file*, *Search in all files* and the explorer show the newest
   version when you open, use or point at them; opening a file or a match from there goes on to it.
-- Back and Forward restore the comparison, layout, scroll and the name you followed.
+- Back and Forward restore the comparison, layout, scroll and the name you followed, also after a
+  page reload.
 - The toolbar shows a layout or comparison as soon as you choose it, with a key or a click. A
   slow file does not hold a layout up. While a comparison or a place from the history loads,
   what you choose takes effect after it, and the keys for the next and previous item, Back and

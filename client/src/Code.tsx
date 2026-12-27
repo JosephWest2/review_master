@@ -526,8 +526,9 @@ export function Code(props: {
         row =
           file.loaded(active.side, active.line) ??
           (await file.locate(active.side, active.line));
-        // What is above it shows too.
-        if (row !== undefined) await file.ensure(row - 40, row + 1);
+        // A jump also shows what is above it.
+        const above = active.offset === undefined ? 40 : 0;
+        if (row !== undefined) await file.ensure(row - above, row + 1);
       }
       if (abort.signal.aborted) return;
       setMessage("");

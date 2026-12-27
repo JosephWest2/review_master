@@ -1,0 +1,160 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { frames, point } from "./navigation.mjs";
+
+// Moving through code and documents leaves each place as it was, and shows what is
+// above the place a jump goes to.
+export async function keepsThePlace(page, root, env, rvw) {
+  const repo = join(root, "places");
+  const options = { cwd: repo, env };
+  const git = (...args) => execFileSync("git", args, options);
+  const put = (name, lines) => writeFileSync(join(repo, name), `${lines.join("\n")}\n`);
+  mkdirSync(repo);
+  git("init", "-q", "-b", "main");
+  const work = (i) => [
+    `// Step ${i} of the work.`,
+    i % 3 ? "// Short." : `// ${"This remark wraps. ".repeat(30)}`,
+    `export function work${i}() {}`,
+    "",
+  ];
+  const steps = Array.from({ length: 80 }, (_, i) => i);
+  put("long.ts", steps.flatMap(work));
+  put("other.ts", steps.flatMap(work));
+  put("use.ts", ['import { work40, work79 } from "./long";', "work40();", "work79();"]);
+  const part = (i) => [`## Part ${i}`, "", "Some words. ".repeat(60), ""];
+  put("guide.md", steps.flatMap(part));
+  git("add", ".");
+  const who = ["-c", "user.name=Example", "-c", "user.email=test@example.invalid"];
+  git(...who, "commit", "-qm", "Places");
+  execFileSync(rvw, [repo], options);
+  const launch = readFileSync(join(env.HOME, "launch"), "utf8");
+  await page.goto(pathToFileURL(launch).href, { waitUntil: "commit" });
+  await page.waitForURL((url) => url.hash.startsWith("#explore="));
+
+  const press = (key) => page.keyboard.press(key);
+  const code = page.locator(".code");
+  const guide = page.locator(".document");
+  const shows = (name) => page.locator(`.code[aria-label="${name}"] .source`).first().waitFor();
+  const open = async (name) => {
+    await page.locator(`.file[data-path="${name}"]`).click();
+    if (name !== "guide.md") return shows(name);
+    await guide.locator("h2").first().waitFor();
+    await frames(page);
+  };
+  const scroll = async (pane, top) => {
+    await pane.evaluate((el, top) => el.scrollTo(0, top), top);
+    await frames(page);
+  };
+  const top = (pane) => pane.evaluate((el) => el.scrollTop);
+  const at = async (name, expected, what) => {
+    await shows(name);
+    await frames(page);
+    assert.ok(Math.abs((await top(code)) - expected) <= 1, `${what}: ${await top(code)}`);
+  };
+
+  // Back and Forward, with the keys and with the buttons of the browser.
+  for (const [back, forward] of [
+    [() => press("Alt+ArrowLeft"), () => press("Alt+ArrowRight")],
+    [() => page.goBack(), () => page.goForward()],
+  ]) {
+    await open("long.ts");
+    await scroll(code, 700);
+    await open("other.ts");
+    await scroll(code, 1100);
+    await back();
+    await at("long.ts", 700, "back");
+    await scroll(code, 900);
+    await forward();
+    await at("other.ts", 1100, "forward");
+    await page.reload();
+    await at("other.ts", 1100, "reload");
+    await back();
+    await at("long.ts", 900, "back to a place that was scrolled since");
+  }
+
+  // A jump puts its line a third of the way down, also below lines that wrap. The
+  // end of the file can be in the way.
+  const stands = async (line) => {
+    await code.locator(".row.active").filter({ hasText: line }).waitFor();
+    await frames(page);
+    return code.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const row = el.querySelector(".row.active").getBoundingClientRect();
+      const first = document.elementFromPoint(box.left + 200, box.top + 4);
+      return { at: (row.top - box.top) / el.clientHeight, above: !!first.closest(".row") };
+    });
+  };
+  for (const wrap of [false, true]) {
+    if (wrap) await press("y");
+    await open("use.ts");
+    await point(page, "work40()", "work40");
+    await press("g");
+    const { at, above } = await stands("function work40()");
+    assert.ok(at > 0.25 && at < 0.35 && above, `${at} of the pane, wrapped: ${wrap}`);
+    await press("Alt+ArrowLeft");
+    await shows("use.ts");
+    await point(page, "work79()", "work79");
+    await press("g");
+    assert.ok((await stands("function work79()")).at > 0.5);
+  }
+  await press("y");
+  // The next result does not move the code when it is in view already.
+  await press("Control+Shift+f");
+  await page.locator(".findBar input").first().fill("function work5");
+  await page.locator(".locations").filter({ hasText: "other.ts" }).waitFor();
+  await press("F8");
+  await press("F8");
+  await stands("function work50()");
+  const before = await top(code);
+  assert.ok(before > 0);
+  await press("F8");
+  await stands("function work51()");
+  assert.equal(await top(code), before);
+  await press("Escape");
+  await press("Escape");
+
+  // A document takes the keys at once, and its end is the end.
+  await open("guide.md");
+  await press("PageDown");
+  await page.waitForFunction(() => document.querySelector(".document").scrollTop > 100);
+  await press("End");
+  await frames(page);
+  assert.ok(await guide.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop < 2));
+  await press("Home");
+  assert.equal(await top(guide), 0);
+  // Find shows the source. Without a jump, closing it brings the document back.
+  await scroll(guide, 1500);
+  const heading = () =>
+    guide.evaluate((el) => {
+      const pane = el.getBoundingClientRect().top;
+      const next = [...el.querySelectorAll("h2")].find((h) => h.getBoundingClientRect().top > pane);
+      return [next.textContent, Math.round(next.getBoundingClientRect().top - pane)];
+    });
+  const was = await heading();
+  await press("Control+f");
+  await shows("guide.md");
+  await press("Escape");
+  await guide.locator("h2").first().waitFor();
+  await frames(page);
+  assert.deepEqual(await heading(), was);
+
+  // Commands say when nothing matches, close on the first Escape, and reload.
+  const commands = page.getByLabel("Find a command");
+  await press("?");
+  await commands.fill("no such command");
+  await page.getByText("No matching commands").waitFor();
+  await press("Escape");
+  await commands.waitFor({ state: "detached" });
+  await open("other.ts");
+  await scroll(code, 700);
+  renameSync(join(repo, "other.ts"), join(repo, "renamed.ts"));
+  await page.getByText("Changed on disk").waitFor({ timeout: 15_000 });
+  await press("?");
+  await commands.fill("reload what");
+  await press("Enter");
+  await page.getByRole("button", { name: "Open renamed.ts" }).click();
+  await at("renamed.ts", 700, "renamed");
+}
