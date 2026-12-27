@@ -2263,6 +2263,11 @@ Count all three.`,
   await press("1");
   const note = find("dialog textarea");
   await note.fill("Ready to land.");
+  await page.reload();
+  await find(".answers button").first().waitFor();
+  await code.focus();
+  await press("r");
+  await press("1");
   const before = await code.evaluate((el) => el.scrollTop);
   agent("amend", { review_id, revision: 1, title: "Autumn harvest", mode: "non_blocking" });
   await find(".toolbar h1").filter({ hasText: "Autumn harvest" }).waitFor();
@@ -2283,6 +2288,7 @@ Count all three.`,
   await find("dialog")
     .getByText("Recording this response replaces your held answer to revision 1.")
     .waitFor();
+  assert.equal(await note.inputValue(), "");
   await press("Escape");
   await button("Summary").click();
   assert.equal(await find(".summary .reviewMode").count(), 0);
