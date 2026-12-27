@@ -343,6 +343,7 @@ impl Symbols {
             unsafe_loader: false,
             parse_error: false,
             misread: false,
+            replaced: false,
             uncertain_bindings: false,
             rust_uses: Vec::new(),
             rust_unread: Vec::new(),
