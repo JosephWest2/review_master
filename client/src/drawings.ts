@@ -10,6 +10,12 @@ export interface Drawing {
   fit?: boolean;
   open?: boolean;
   left?: number;
+  // Which diagram it is, and its size, with the part of the height that depends
+  // on the width of the window.
+  source?: number;
+  width?: string;
+  canvas?: [number, number];
+  view?: number;
 }
 
 // Diagrams that are not drawn again yet. Until then the
@@ -17,11 +23,21 @@ export interface Drawing {
 // scrolls in it.
 export const reserved = new WeakMap<Element, Drawing>();
 
+function hash(text: string) {
+  let sum = 0;
+  for (let i = 0; i < text.length; i++)
+    sum = (sum * 31 + text.charCodeAt(i)) | 0;
+  return sum;
+}
+const sourceOf = (node: Element) => hash(node.textContent ?? "");
+
 const lineOf = (node: HTMLElement) => Number(node.dataset.lines?.split("-")[0]);
 
 export function drawings(doc: Element): Drawing[] {
   return [...doc.querySelectorAll<HTMLElement>(".md-diagram")].map((figure) => {
     const view = figure.querySelector(".diagram-view");
+    const canvas = view?.querySelector("canvas");
+    const pre = figure.querySelector("pre");
     return (
       reserved.get(figure) ?? {
         line: lineOf(figure),
@@ -29,6 +45,10 @@ export function drawings(doc: Element): Drawing[] {
         fit: view?.classList.contains("fit"),
         open: figure.querySelector("details")?.open,
         left: view?.scrollLeft,
+        source: pre ? sourceOf(pre) : undefined,
+        width: figure.style.getPropertyValue("--drawing-width"),
+        canvas: canvas ? [canvas.width, canvas.height] : undefined,
+        view: view?.getBoundingClientRect().height,
       }
     );
   });
@@ -49,25 +69,67 @@ export function release(pre: HTMLElement) {
     (room.bottom < view.top + view.height / 2 && last.nextElementSibling) ||
     pre;
   const { top } = held.getBoundingClientRect();
-  // An estimated height would move what is held once it is drawn.
-  pre.classList.add("drawn");
-  figure.replaceWith(pre);
+  // The source stays where it is in the page. Moving it would drop its focus and
+  // the text selected in it. It is drawn at once, because an estimated height
+  // would move what is held, and such a block keeps the margins inside it.
+  figure.className = "drawn";
+  figure.style.cssText = `margin: ${getComputedStyle(pre).margin}`;
+  pre.style.margin = "0";
+  // It took the focus as something that scrolls, and that ends now.
+  if (document.activeElement === pre) pre.tabIndex = -1;
   // A room that starts in view has text above it, which stays by itself.
   if (room.top < view.top)
     doc.scrollTop += held.getBoundingClientRect().top - top;
 }
 
-export function reserve(doc: Element, { drawings }: Place["scrolled"] & {}) {
-  const kept = new Map(drawings?.map((drawing) => [drawing.line, drawing]));
-  if (!kept.size) return;
-  for (const pre of doc.querySelectorAll<HTMLElement>("pre[data-diagram]")) {
-    const drawing = kept.get(lineOf(pre));
+// What each diagram takes over. The file can have changed: an edited diagram is
+// still at its line, but another one can be there while the old one has moved.
+export function match(
+  drawings: Drawing[],
+  now: { line: number; source: number }[],
+) {
+  const sources = now.map(({ source }) => source);
+  return now.map(({ line, source }) => {
+    const same = drawings.filter((d) => d.source === source);
+    return (
+      same.find((d) => d.line === line) ??
+      same[0] ??
+      drawings.find(
+        (d) => d.line === line && !sources.some((s) => s === d.source),
+      )
+    );
+  });
+}
+
+export function reserve(
+  doc: Element,
+  { drawings = [] }: Place["scrolled"] & {},
+) {
+  const all = [...doc.querySelectorAll<HTMLElement>("pre[data-diagram]")];
+  const kept = match(
+    drawings,
+    all.map((pre) => ({ line: lineOf(pre), source: sourceOf(pre) })),
+  );
+  for (const [i, pre] of all.entries()) {
+    const drawing = kept[i];
     if (!drawing) continue;
     const figure = element("figure", "md-diagram reserved");
     figure.dataset.lines = pre.dataset.lines;
-    figure.style.height = `${drawing.height}px`;
-    reserved.set(figure, drawing);
     pre.replaceWith(figure);
+    let { height } = drawing;
+    // The window can have another width now, and the drawing another height.
+    if (drawing.canvas && drawing.view) {
+      figure.style.setProperty("--drawing-width", drawing.width ?? "");
+      const view = element("div", `diagram-view${drawing.fit ? " fit" : ""}`);
+      const canvas = document.createElement("canvas");
+      [canvas.width, canvas.height] = drawing.canvas;
+      view.append(canvas);
+      figure.append(view);
+      height += view.getBoundingClientRect().height - drawing.view;
+      view.remove();
+    }
+    figure.style.height = `${height}px`;
+    reserved.set(figure, drawing);
     figure.append(pre);
   }
 }
