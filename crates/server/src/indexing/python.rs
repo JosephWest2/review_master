@@ -436,9 +436,10 @@ fn install(
     if locked.is_none() && member && above.any(|d| reads.metadata(&d.join("uv.lock")).is_some()) {
         locked = locks.first();
     }
-    let at = root.display();
+    // The window shows the same warning of several projects once.
+    let at = "In the project's directory run";
     if let Some((_, command)) = locked {
-        return Some(format!("In {at} run `{command}`, then build the index."));
+        return Some(format!("{at} `{command}`, then build the index."));
     }
     let mut files: Vec<_> = reads
         .list(root)
@@ -475,9 +476,7 @@ fn install(
         g if g.is_empty() => g,
         g => format!(" With pip 25.1 or newer, `--group` adds one of its dependency groups: {g}."),
     };
-    Some(format!(
-        "In {at} run `{command}`, then build the index.{groups}"
-    ))
+    Some(format!("{at} `{command}`, then build the index.{groups}"))
 }
 
 /// What an index of this project would lack.
