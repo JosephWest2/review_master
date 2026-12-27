@@ -365,6 +365,15 @@ fn accepts_use(g: Grammar, n: &Occurrence, kind: Kind) -> bool {
             })
 }
 
+/// Whether a Go name read as a type can be a value of its package. The grammar
+/// can't tell in `new(archive.Uncompressed)` or `table[level.High][level.Low]`.
+fn go_value_as_type(g: Grammar, n: &Occurrence, kind: Kind) -> bool {
+    g == Grammar::Go
+        && n.role == Role::Type
+        && n.receiver.is_some()
+        && matches!(kind, Kind::Constant | Kind::Variable | Kind::Function)
+}
+
 /// The candidates of a name, ranked once for all uses that differ only in the
 /// type of their receiver.
 pub(super) struct Ranked<'a> {
@@ -1541,6 +1550,7 @@ impl Index {
                     path: &f.path,
                     name,
                     role: n.role,
+                    declares: g == Grammar::Go && n.kind == OccurrenceKind::Definition,
                     // Beyond this its text does not matter below, except
                     // where `scope` tells the uses apart.
                     receiver: n.receiver.as_deref().map(|r| match r {
@@ -1716,6 +1726,16 @@ impl Index {
         }
     }
 
+    /// Whether a use leads to the declaration at `to` and nowhere else.
+    fn jumps_to(&self, f: &File, n: &Occurrence, to: Option<&Location<'_>>) -> bool {
+        match self.resolve(f, n, Expansion::Names) {
+            Answer::Jump { target, .. } => {
+                to.is_some_and(|to| (to.path, to.span) == (target.path, target.span))
+            }
+            _ => false,
+        }
+    }
+
     pub fn references(&self, path: &str, line: u32, column: u32, offset: usize) -> Answer<'_> {
         self.references_in(path, line, column, offset, |_| true)
     }
@@ -1796,11 +1816,15 @@ impl Index {
                         // An assignment can declare a Python type alias. Resolving
                         // its import must keep uses in annotations. A TypeScript
                         // enum member is both a value and a type.
-                        !matches!(
-                            (family(f.symbols.grammar), site.role, kind),
+                        let g = f.symbols.grammar;
+                        let accepted = matches!(
+                            (family(g), site.role, kind),
                             (Grammar::Python, Role::Type, Kind::Variable)
                                 | (Grammar::Typescript, Role::Type, Kind::Constant)
-                        ) && !accepts_use(f.symbols.grammar, site, kind)
+                        ) || accepts_use(g, site, kind)
+                            || go_value_as_type(g, site, kind)
+                                && self.jumps_to(f, site, target.as_ref());
+                        !accepted
                     })
                 {
                     continue;

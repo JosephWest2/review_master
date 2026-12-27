@@ -563,13 +563,28 @@ fn check_response(report: &mut Report, fixture: &Fixture, index: &Index) {
         .collect::<Vec<_>>();
     for _ in 0..2 {
         let mut page = Candidates::default();
+        let places = |targets: &[Location]| {
+            let mut places = (targets.iter())
+                .map(|t| format!("{}:{:?}", t.path, t.span))
+                .collect::<Vec<_>>();
+            places.sort();
+            places
+        };
         for (path, id) in &names {
             let (line, column) = (id.span().line, id.span().columns[0]);
             let link = id.preload(&mut page);
             let alone = index.lookup(path, line, column);
             let same = match (&link.answer, &alone) {
-                // Names can share a ranked list whose order fits another.
-                (Answer::Candidates { .. }, Answer::Matches { .. }) => true,
+                // Names can share a ranked list whose order fits another. A
+                // Rust associated type's own declaration can get the list of
+                // another one.
+                (Answer::Candidates { .. }, Answer::Matches { .. }) if path.ends_with(".rs") => {
+                    true
+                }
+                (Answer::Candidates { id }, Answer::Matches { targets, .. }) => {
+                    matches!(&page.answers()[*id], Answer::Matches { targets: shared, .. }
+                        if places(shared) == places(targets))
+                }
                 (answer, alone) => format!("{answer:?}") == format!("{alone:?}"),
             };
             if !same || link.incomplete != index.unsure_at(path, line, column) {

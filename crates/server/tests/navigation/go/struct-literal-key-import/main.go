@@ -21,5 +21,8 @@ func build(key, value string) {
 // An alias of a struct from another package.
 type Person = user_model.User
 
+var attr = Attr{Size: 1}
+//              ^ list stub-size, user-size
+
 var person = Person{Name: Name()}
 //                  ^ jump user-name
