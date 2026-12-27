@@ -3,9 +3,10 @@ import { test } from "node:test";
 import { load } from "./load.js";
 
 test("names are in the order of the daemon", async () => {
-  const { byCodePoint } = await load("api.ts");
+  const { inOrder } = await load("api.ts");
   const names = ["a", "a-b", "a/", "ab", "é", "Ａ", "😀", "😀a", "😁"];
-  assert.deepEqual([...names].reverse().sort(byCodePoint), names);
+  const files = new Map(names.map((name) => [name]).reverse());
+  assert.deepEqual([...inOrder(files).keys()], names);
 });
 
 test("agents without a name are short and told apart", async () => {

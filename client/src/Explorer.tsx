@@ -1,4 +1,5 @@
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -8,7 +9,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { basename, byCodePoint, type Comparison, request } from "./api";
+import { basename, type Comparison, inOrder, request } from "./api";
 import { behaviour, starting } from "./behaviour";
 import { Count } from "./Count";
 import { closes, control } from "./commands";
@@ -71,13 +72,6 @@ function insert(root: Branch, file: File) {
   append(root, file);
   return parent;
 }
-// The order in which the daemon lists the files.
-function sort(folder: Branch) {
-  folder.children = new Map(
-    [...folder.children].sort(([a], [b]) => byCodePoint(a, b)),
-  );
-}
-
 // Keep the mappings next to the bundled Symbols subset. Try exact filenames
 // before extensions so Cargo.lock and package-lock.json can share a glyph.
 const icons = new Map<string, string>();
@@ -418,7 +412,8 @@ export function Explorer(props: {
         if (again && partial) {
           // New files come at once. What changed or went follows with the rest.
           if (added) {
-            touched.forEach(sort);
+            for (const folder of touched)
+              folder.children = inOrder(folder.children);
             touched.clear();
             setLoaded(loaded() + added);
             replace(root());
@@ -681,13 +676,15 @@ export function Explorer(props: {
           <button
             type="button"
             class="btn"
-            onClick={() => {
-              setContains("");
-              setLacks("");
-              setInclude("");
-              setExclude("");
-              setChanged(false);
-            }}
+            onClick={() =>
+              batch(() => {
+                setContains("");
+                setLacks("");
+                setInclude("");
+                setExclude("");
+                setChanged(false);
+              })
+            }
           >
             Clear
           </button>

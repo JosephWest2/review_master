@@ -226,22 +226,23 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   await file("text.js").waitFor();
   await loading.waitFor({ state: "detached" });
   await page.unroute("**/owner/search", search);
-  // The first of several pages does not have them all either. Another read would put
-  // that right.
-  const checked = Promise.withResolvers();
+  // The first of several pages does not have them all either. One read gives them.
   let reads = 0;
   const pages = async (route) => {
     const input = route.request().postDataJSON();
-    if (!input.offset && reads++) await checked.promise;
-    await route.continue({ postData: { ...input, limit: 10 } }).catch(() => {});
+    if (!input.offset) reads++;
+    await route.continue({ postData: { ...input, limit: 10 } });
   };
   await page.route(url, pages);
+  const ended = page.waitForResponse(
+    async (r) => r.url().endsWith("/owner/file_tree") && (await r.json()).next === null,
+  );
   await page.getByRole("button", { name: "Clear", exact: true }).click();
   await panel.click();
   const many = page.getByRole("treeitem", { name: "many" }).locator(".count");
   await many.filter({ hasText: `${readdirSync(join(dir, "many")).length}` }).waitFor();
-  checked.resolve();
-  await loading.waitFor({ state: "detached" });
+  await ended;
+  assert.equal(reads, 1);
   await page.unroute(url, pages);
   // A read that hears nothing for a minute does not hold up the newest version. One
   // that hears of a page goes on.
