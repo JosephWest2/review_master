@@ -296,6 +296,7 @@ export function feedback(
         if (!stop.signal.aborted)
           retry = window.setTimeout(() => setAgain((n) => n + 1), 5000);
       });
+    // Each lookup that fails would otherwise add a timer of its own.
     onCleanup(() => {
       stop.abort();
       clearTimeout(retry);
