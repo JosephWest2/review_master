@@ -99,6 +99,8 @@ milliseconds unless a row says otherwise.
   files 24.7 / 24.9 and 24.8 / 25.2, 2,000 indexed Rust files 117.1 / 119.2 and 27.5 / 28.0,
   8,000 files 102.7 / 200.9 and 27.7 / 28.7, 60 TypeScript files of 400 lines read heavily
   45.7 / 46.6 and 34.9 / 36.5. The first page after the rest took 12 to 40 ms, before 5 to 6.
+- After 20 submissions of 5,000 lines in a repository of 50,000 files, one after another and with
+  nobody reading, the daemon idles at 21 MB (2026-12-26, #116, same kind of machine).
 
 ## Index size
 

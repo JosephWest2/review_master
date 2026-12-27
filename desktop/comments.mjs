@@ -473,6 +473,10 @@ export async function browserComments(
   await page
     .getByText("Agents can read your 2 held comments once this response is recorded.")
     .waitFor();
+  const described = await page
+    .getByRole("button", { name: "Record response" })
+    .evaluate((el) => document.getElementById(el.getAttribute("aria-describedby"))?.textContent);
+  assert.match(described, /your 2 held comments once/);
   await press("Escape");
   assert.ok(!author().some((t) => t.comments[0].body.startsWith("Whole")));
   await feedback.click();

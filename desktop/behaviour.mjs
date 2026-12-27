@@ -331,13 +331,23 @@ export async function behaviourSettings(page, root, env, rvw) {
       ["Blocking review · Notice 2", "Blocking review · Notice 5", told[1]],
       told,
     ]);
+    // A notice follows its review, and goes with it.
+    agent("amend", {
+      review_id: announced[1],
+      revision: 1,
+      title: "Notice 6",
+      mode: "non_blocking",
+    });
+    await shows(notices, [["Blocking review · Notice 5", told[1], "New review · Notice 6"], told]);
+    agent("withdraw", { review_id: announced[1] });
+    await shows(notices, [["Blocking review · Notice 5", told[1]], told]);
     // Only a working tree is looked at again.
     assert.ok(!(await page.evaluate(() => window.timers.includes(1500))));
     await press("Shift+l");
     await find(".repos strong").getByText("choices", { exact: true }).click();
     await button("Explore choices").click();
     await page.waitForFunction(() => window.timers.includes(1500));
-    for (const id of announced) agent("withdraw", { review_id: id });
+    for (const id of announced) if (id !== announced[1]) agent("withdraw", { review_id: id });
 
     // Files, notes and the summary as the next review opens.
     set({
