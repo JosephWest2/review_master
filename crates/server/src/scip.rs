@@ -7,7 +7,7 @@ mod packages;
 mod unused;
 pub(crate) use inputs::{Built, Inputs};
 pub(crate) use packages::navigation;
-pub(crate) use unused::{remove_unused, repositories};
+pub(crate) use unused::{built, remove_unused, repositories};
 #[cfg(test)]
 mod tests;
 mod wire;

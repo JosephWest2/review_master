@@ -232,7 +232,10 @@ pub(crate) async fn request(
     if matches!(name, "explore" | "get_context" | "show" | "annotate")
         && let Some(status) = value.get_mut("navigation")
     {
-        rvw_server::navigation_requirements(status, &repo, |name| std::env::var_os(name));
+        let lacks = crate::data::settings().text("guidance.index.missing");
+        rvw_server::navigation_requirements(status, &repo, Some(&lacks), |name| {
+            std::env::var_os(name)
+        });
     }
     Ok(value)
 }

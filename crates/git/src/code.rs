@@ -120,7 +120,7 @@ fn invalid(e: anyhow::Error) -> core::Error {
     if exhausted(&e) {
         return core::Error::Descriptors;
     }
-    let message = e.to_string();
+    let message = e.downcast_ref().map_or_else(|| e.to_string(), core::misfit);
     if message.starts_with("git ") {
         return core::Error::Invalid(
             "Cannot read the local Git repository. Check for bad configuration or missing objects."

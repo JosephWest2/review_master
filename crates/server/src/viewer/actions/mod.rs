@@ -276,7 +276,7 @@ impl Api {
         let payload = rev.payload.clone();
         result["navigation"] = tokio::task::spawn_blocking(move || {
             let reader = api.code.reader(&scope).map_err(read_error)?;
-            Ok::<_, Error>(api.navigation_status(&reader, &scope, &payload))
+            Ok::<_, Error>(api.navigation_status(&reader, &scope, &payload, false))
         })
         .await
         .map_err(|_| Error::Panic)??;

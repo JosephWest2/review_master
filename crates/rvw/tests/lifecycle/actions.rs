@@ -514,12 +514,15 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
         "end your reply by offering one, in a sentence that says",
         "Build it once they agree, or at once if their request or standing instructions",
         "minutes",
-        "\nMissing cargo, from a Rust toolchain. An index needs cargo, which rustup installs (https://rustup.rs).\n",
-        "\nMissing the Go toolchain. An index needs the Go version in go.mod (https://go.dev/dl/), with go on PATH.\n",
+        "approximate. Missing cargo, from a Rust toolchain. An index needs cargo, which rustup installs (https://rustup.rs). Tell",
+        "approximate. Missing the Go toolchain. An index needs the Go version in go.mod (https://go.dev/dl/), with go on PATH. Tell",
+        "build scripts and macros and downloads the indexer first. Build it",
         "\nNo node_modules. Names from uninstalled packages may be missing.",
     ] {
         assert!(text.contains(expected), "{text}");
     }
+    // TypeScript and Python need the same.
+    assert_eq!(text.matches("No index covers").count(), 1, "{text}");
     let list = h.rvw(&["index", "list", "--repo", "."]);
     let script = &list["parser"][1];
     assert!(
@@ -574,12 +577,12 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
     let entry = &context["navigation"][0];
     assert_eq!(entry["attached"], false);
     assert!(text.contains(entry["guidance"].as_str().unwrap()));
-    assert!(entry["missing"].as_str().unwrap().contains("cargo"));
-    assert!(entry["supply"].as_str().unwrap().contains("rustup"));
+    assert!(entry["guidance"].as_str().unwrap().contains("rustup"));
     attached_files_leave_nothing_to_offer(&h);
     h.rvw(&["config", "set", "guidance.navigation=Custom"]);
     let show = mcp.call("show", json!({"repo":repo,"at":"working-tree"}));
-    assert_eq!(show["navigation"][0]["guidance"], "Custom");
+    let mut rows = show["navigation"].as_array().unwrap().iter();
+    assert!(rows.any(|r| r["guidance"] == "Custom"));
     assert!(open().contains("Custom"));
     for args in [
         &["--help"][..],
@@ -596,10 +599,12 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
 /// An attached file is stored for the root, and as `prebuilt` when its producer
 /// is unknown, so it can answer for a project that it does not name.
 fn attached_files_leave_nothing_to_offer(h: &Home) {
-    const OFFER: &str = "No index covers this code yet";
+    const OFFER: &str = "No index covers this code as it is now";
+    let path = [h.root.path().into(), h.root.path().join("tools")];
+    let path = std::env::join_paths(path).unwrap();
     let open = |name: &str| {
         let mut command = h.agent();
-        command.env("PATH", h.root.path()).arg(".");
+        command.env("PATH", &path).arg(".");
         success(
             command
                 .current_dir(h.root.path().join(name))
@@ -652,8 +657,7 @@ fn attached_files_leave_nothing_to_offer(h: &Home) {
             text.contains(&format!("python navigation: {OFFER}")),
             "{text}"
         );
-        assert!(!text.contains("The parser answers for this language.\ngo"));
-        assert_eq!(text.matches("The parser answers").count(), 1, "{text}");
+        assert_eq!(text.matches("approximate").count(), 1, "{text}");
     }
 }
 
@@ -727,6 +731,10 @@ fn standing_instructions_reach_agents_on_both_interfaces() {
     );
     let submitted = mcp.call("submit_review", submit);
     assert_eq!(submitted["standing_instructions"], expected);
+    // Some agents asked for the sessions next and stopped there.
+    let sessions = h.agent().arg("sessions").output().unwrap();
+    assert!(String::from_utf8_lossy(&sessions.stderr).contains(TEXT));
+    assert!(parse(&success(sessions)).is_array());
     assert_eq!(
         mcp.call("show", json!({"repo":repo}))["standing_instructions"],
         expected
