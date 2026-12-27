@@ -80,7 +80,7 @@ import {
 } from "./explore";
 import { Finder } from "./Finder";
 import { followCode } from "./Follow";
-import { type Location, locationLists } from "./locations";
+import { type Location, locationLists, sameSnapshot } from "./locations";
 import { compactWindow, interfaceScale } from "./look";
 import { searchTools } from "./Search";
 import { Selectors } from "./Selectors";
@@ -332,7 +332,19 @@ export function App() {
       return next ? { ...snapshot(), exploration_id } : snapshot();
     },
     {},
-    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+    { equals: sameSnapshot },
+  );
+  // The explorer reads another version than the one on screen when a person goes
+  // to it, not each time that one comes.
+  const [looked, setLooked] = createSignal<Record<"from" | "at", Comparison>>();
+  const goesTo = () => setLooked({ from: snapshot(), at: newest() });
+  const listed = createMemo<Comparison>(
+    () => {
+      const last = looked();
+      return last?.from === snapshot() ? last.at : snapshot();
+    },
+    {},
+    { equals: sameSnapshot },
   );
   // Only reload the tree when its query or the list's file membership
   // changes. In particular a check, title edit or note leaves it intact.
@@ -2719,6 +2731,13 @@ export function App() {
                 data-area="side-panel"
                 hidden={!sidebar()}
                 inert={!sidebar()}
+                onPointerEnter={goesTo}
+                onInput={goesTo}
+                // A press can bring the focus, and must not change the rows
+                // under it.
+                onFocusIn={(e) => {
+                  if (!e.currentTarget.matches(":hover")) goesTo();
+                }}
               >
                 <Show when={!review() && waiting().length}>
                   <section class="waiting">
@@ -2794,7 +2813,8 @@ export function App() {
                   </button>
                 </Show>
                 <Explorer
-                  snapshot={newest()}
+                  snapshot={listed()}
+                  shown={sameSnapshot(listed(), snapshot())}
                   comparison={compared()}
                   scope={scope()}
                   defer={deferTree()}

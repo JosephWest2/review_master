@@ -134,8 +134,17 @@ async function tellsOfNewer(page, { dir, put }) {
   await page.keyboard.press("Escape");
   // A new file, with a list open that stays.
   await opens("w", ".usagePanel");
+  const trees = [];
+  const listen = (r) => r.url().endsWith("/owner/file_tree") && trees.push(r.postDataJSON());
+  page.on("request", listen);
   put("fresh.js", ["const needle = 1;"]);
-  await file("fresh.js").waitFor({ timeout: 12000 });
+  await notice.waitFor({ timeout: 12000 });
+  // The explorer reads it when a person goes there, and asks for no index of it.
+  assert.deepEqual(trees, []);
+  await file("near.js").hover();
+  await file("fresh.js").waitFor();
+  assert.deepEqual([...new Set(trees.map((r) => r.navigation))], [false]);
+  page.off("request", listen);
   await page.keyboard.press("Control+p");
   await page.getByRole("combobox", { name: "Find a file" }).fill("fresh");
   await page.locator(".finder [role=option]").filter({ hasText: "fresh.js" }).waitFor();
@@ -149,9 +158,20 @@ async function tellsOfNewer(page, { dir, put }) {
   await notice.waitFor({ timeout: 12000 });
   await page.keyboard.press("Control+Shift+f");
   await page.getByLabel("Search in all files", { exact: true }).fill("thread");
-  await page.locator(".results button").filter({ hasText: "thread" }).first().waitFor();
-  await page.keyboard.press("Escape");
-  await page.keyboard.press("Escape");
+  const match = (text) => page.locator(".results button").filter({ hasText: text }).first();
+  await match("thread").waitFor();
+  // Its bar stays open, and does not close a list that is opened after it.
+  await page.getByLabel("Search in all files", { exact: true }).fill("far();");
+  await match("far();").click();
+  await near.waitFor();
+  await point(page, "far();", "far");
+  await page.keyboard.press("w");
+  const uses = page.locator(".usagePanel");
+  await uses.waitFor();
+  put("fresh.js", ["const last = 1;"]);
+  await notice.waitFor({ timeout: 12000 });
+  assert.equal(await uses.count(), 1, "the search closed the list");
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Escape");
   for (const name of ["far.js", "near.js", "fresh.js"]) unlinkSync(join(dir, name));
 }
 

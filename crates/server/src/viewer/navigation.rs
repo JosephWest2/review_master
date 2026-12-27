@@ -1797,12 +1797,20 @@ mod tests {
             let refresh = json!({"from":from,"refresh":true,"watching":"lib.ts"});
             let next = api.explore(refresh).await.unwrap();
             assert_eq!(next["changed"], changed);
+            let mut tree = json!({"exploration_id":next["exploration_id"],"limit":9,"offset":0});
+            api.viewer_request("file_tree", tree.clone()).await.unwrap();
+            // Nor when a person looks at the names of files in that one.
             assert_eq!(manifests(), first, "{file}");
             if !changed {
                 let goes = json!({"from":from,"follows":next["exploration_id"]});
                 api.explore(goes).await.unwrap();
                 let now = manifests();
                 assert_eq!((now.len(), now == first), (1, false));
+                // A page without code asks for its index with the names.
+                api.viewer.background.jobs.lock().unwrap().clear();
+                tree["navigation"] = json!(true);
+                api.viewer_request("file_tree", tree).await.unwrap();
+                assert_eq!(manifests(), now);
             }
             fs::write(repo.join("lib.ts"), "let a = 1;\n").unwrap();
         }
