@@ -3847,6 +3847,7 @@ fn limits() -> [Limit; 4] {
         key,
         value,
         ceiling,
+        reached: Default::default(),
     })
 }
 
@@ -3890,21 +3891,17 @@ fn import_limits_defaults_ceilings_and_remedies() {
             if let Ok(s) = setting {
                 assert_eq!(s.number(key), n);
             }
-            for value in [default, ceiling] {
-                let result = Limit { value, ..limit }.check(n as u64);
-                assert_eq!(result.is_ok(), n <= value);
-                if let Err(e) = result {
-                    let msg = e.to_string();
-                    for part in [
-                        key,
-                        &n.to_string(),
-                        &value.to_string(),
-                        &ceiling.to_string(),
-                        "narrower scope",
-                    ] {
-                        assert!(msg.contains(part), "{msg}");
-                    }
-                    assert_eq!(msg.contains("Raise"), n <= ceiling);
+            limit.reached.set(0);
+            let result = limit.count(n as u64);
+            assert_eq!(result.is_ok(), n <= ceiling);
+            if let Err(e) = result {
+                let msg = e.to_string();
+                for part in [
+                    &format!("{key}={ceiling}"),
+                    &n.to_string(),
+                    "narrower scope",
+                ] {
+                    assert!(msg.contains(part), "{msg}");
                 }
             }
         }
@@ -3913,10 +3910,9 @@ fn import_limits_defaults_ceilings_and_remedies() {
 
 #[test]
 fn import_limits_check_both_file_size_and_actual_read() {
-    let limit = Limit {
-        value: 4,
-        ..limits()[0]
-    };
+    let [mut limit, ..] = limits();
+    limit.ceiling = 4;
+    let limit = &limit;
     for n in [3, 4, 5] {
         let bytes = vec![0; n];
         assert_eq!(
@@ -3965,9 +3961,14 @@ fn import_limits_count_across_documents_and_external_records_before_filtering() 
         }
         let id = f.open().id;
         let e = run(key, n - 1).unwrap_err();
-        assert!(format!("{e:#}").contains(key), "{e:#}");
+        let needs = format!("needs {key}={n} (now {}).", n - 1);
+        assert!(e.to_string().contains(&needs), "{e:#}");
         assert_eq!(id, f.open().id);
     }
+    // All of them are known after one attempt.
+    let e = run("index.max_symbols = 1\nindex.max_documents", 1).unwrap_err();
+    let needs = "needs index.max_documents=2 (now 1) and index.max_symbols=2 (now 1).";
+    assert!(e.to_string().contains(needs), "{e:#}");
     // Reference-only identities are interned separately. Repeated local names in
     // distinct documents above cannot share one identity.
     for (docs, external, key) in [
@@ -3998,7 +3999,7 @@ fn import_limits_count_across_documents_and_external_records_before_filtering() 
 #[test]
 fn import_limits_reject_truncation_and_expansion_before_decoding() {
     let error = |bytes: Vec<u8>| {
-        wire::read(bytes.into(), limits())
+        wire::read(bytes.into(), &limits())
             .err()
             .unwrap()
             .to_string()
@@ -4057,7 +4058,7 @@ fn import_limits_bound_pages_even_for_small_exports_with_large_excerpts() -> Res
     assert!(fs::metadata(&file)?.len() < 10_000);
     let e = output(&mut conn, reserve + page * 16, |db| {
         let place = (f.dir.path(), ".");
-        import::compile(&file, place, false, &f.reader, &f.snapshot, db, limits()).map(|_| ())
+        import::compile(&file, place, false, &f.reader, &f.snapshot, db, &limits()).map(|_| ())
     })
     .unwrap_err();
     assert!(e.to_string().contains("16 pages"), "{e:#}");

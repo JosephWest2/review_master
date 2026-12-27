@@ -20,10 +20,11 @@ fn import_limits_account_for_symbol_strings_even_from_the_snapshot() -> Result<(
         locals: Default::default(),
         symbols: Vec::new(),
         strings: Strings::default(),
-        limit: Limit {
+        limit: &Limit {
             key: "index.max_symbols",
             value: 10,
             ceiling: 10,
+            reached: Default::default(),
         },
     };
     import.intern("abc".into())?;
