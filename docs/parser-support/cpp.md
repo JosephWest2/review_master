@@ -46,12 +46,12 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Documentation on ho
 | Range-for variable and structured binding | `for (auto& [key, value] : pairs(code)) use(key);` | Yes, in the loop body. The range expression sees the outer names. | Works | `cpp.def.range-for-binding` |
 | Variable declared in a condition | `if (auto *n = next()) use(n);` | Yes, for the whole statement. In `if (int value = value + 1)` the initializer's `value` is the new variable, as C++ defines. | Works | `cpp.def.condition-declaration` |
 | Variable declared in a `for` condition | `for (; Node *node = next; next = node->next)` | Yes, in the condition, update and body. | Works | `cpp.def.for-condition-declaration` |
-| Parenthesised declarator in a condition | `while (Number(*value) = 7)` | A declaration when `Number` is a type in the file, a call when it is a value, and a list of both when unknown. | To be removed | `cpp.def.grouped-condition-declarator` [#338](https://github.com/JosephWest2/review_master/issues/338) |
+| Parenthesised declarator in a condition | `while (Number(*value) = 7)` | No. It is read as a call, so `value` is not declared, and a use gets an outer `value` or nothing. | Not supported | `cpp.def.grouped-condition-declarator` |
 | Lambda init-capture | `[value = value + 10] { use(value); }` | Yes, in the lambda body. The initializer reads the outer name. | Works | `cpp.def.lambda-init-capture` |
-| Direct-initialized capture | `auto f{[&value(other)] { return value; }};` | Yes, as for an init-capture. | To be removed | `cpp.def.lambda-direct-init-capture` [#338](https://github.com/JosephWest2/review_master/issues/338) |
+| Direct-initialized capture | `[op{std::move(op)}] { op(); }` | Yes, as for an init-capture. Folly, Proxygen and ClickHouse use it. | Works | `cpp.def.lambda-direct-init-capture` |
 | Capture list with a syntax error | `auto f = [value()] { return value; };` | A list of the possible capture and the enclosing declaration. | Works | `cpp.def.damaged-capture-list` |
 | Callback typedef with a suffix | `typedef auto (*F)(int value) noexcept -> decltype(value);` | Yes. `F` is a type, and `value` in the suffix jumps to the parameter. | Works | `cpp.def.callback-typedef-recovery` |
-| A comment between `#` and a directive | `# /* old */ undef Number` in a file with syntax errors | The file is read as if the comment were not there. † | To be removed | `cpp.def.comment-between-hash-and-directive` [#338](https://github.com/JosephWest2/review_master/issues/338) |
+| A comment between `#` and a directive | `# /* old */ undef Number` in a file with syntax errors | The line is not read as a directive, and its words are ordinary names. | Not supported | `cpp.def.comment-between-hash-and-directive` |
 
 ## Uses
 

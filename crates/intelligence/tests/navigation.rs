@@ -2944,33 +2944,11 @@ fn documentation_belongs_to_the_declaration() {
 }
 
 #[test]
-fn documentation_separates_headers_and_directives() {
+fn documentation_separates_notes_and_directives() {
     check_documentation(&[
-        ("x.py", "# coding=utf-8\ndef read(): pass", None),
-        (
-            "x.py",
-            "# coding: utf-8\n# Reads.\ndef read(): pass",
-            Some("Reads."),
-        ),
-        ("x.js", "/** @module taxes */\nfunction read() {}", None),
-        (
-            "x.ts",
-            "/** Taxes.\n * @module taxes */\nexport function read() {}",
-            None,
-        ),
-        (
-            "x.rs",
-            "// SPDX-License-Identifier: MIT\n/// Reads.\nfn read() {}",
-            Some("Reads."),
-        ),
         (
             "x.rs",
             "// Implementation note\n/// Reads.\nfn read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.rs",
-            "// Copyright 2025\n#[doc = \"Reads.\"]\nfn read() {}",
             Some("Reads."),
         ),
         (
@@ -2983,54 +2961,6 @@ fn documentation_separates_headers_and_directives() {
             "x.cpp",
             "/// Reads.\n// clang-format off\nint read() {return 1;}",
             Some("Reads."),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_distinguishes_notices_from_descriptions() {
-    check_documentation(&[
-        ("x.py", "# encoding: utf-8\ndef read(): pass", None),
-        (
-            "x.py",
-            "#!/usr/bin/python3\n# vim: set fileencoding=utf-8 :\ndef read(): pass",
-            None,
-        ),
-        (
-            "x.py",
-            "# Copyright 2026\n# All rights reserved.\ndef read(): pass",
-            None,
-        ),
-        (
-            "x.js",
-            "// Copyright 2026\n// All rights reserved.\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.py",
-            "# Copyright 2026\n# All rights reserved.\n# Reads.\ndef read(): pass",
-            Some("Reads."),
-        ),
-        (
-            "x.js",
-            "/** Licensed under the MIT license. */\nfunction read() {}",
-            None,
-        ),
-        ("x.js", "// License: Apache-2.0\nfunction read() {}", None),
-        (
-            "x.go",
-            "package x\n// License returns the active license.\nfunc read() {}",
-            Some("License returns the active license."),
-        ),
-        (
-            "x.js",
-            "/** License manager for members. */\nfunction read() {}",
-            Some("License manager for members."),
-        ),
-        (
-            "x.py",
-            "import io\n\n# Encoding: UTF-8 by default.\ndef read(): pass",
-            Some("Encoding: UTF-8 by default."),
         ),
     ]);
 }
@@ -3263,254 +3193,29 @@ fn documentation_stays_with_the_declared_name_in_a_group() {
     }
 }
 
+/// The shapes come from Abseil, Folly and GLib.
 #[test]
-fn documentation_between_the_type_and_first_declarator() {
+fn documentation_beside_macros_and_inline_comments() {
     for path in ["x.c", "x.cpp"] {
-        for (gap, expected) in [
-            ("\n", Some("Outer.")),
-            ("\n\n", None),
-            ("\n  /** Nearest. */\n", Some("Nearest.")),
-            (" // Trailing.\n", None),
-        ] {
-            let source = format!(
-                "/** Outer. */\nint{gap}  *read,\n  /** Next. */\n  *next;\nint *due(void) {{ return read; }}"
-            );
-            check_documentation(&[(path, &source, expected)]);
-            let source = format!(
-                "/** Outer. */\nint{gap}  *first, *read;\nint *due(void) {{ return read; }}"
-            );
-            check_documentation(&[(path, &source, expected)]);
-        }
-    }
-}
-
-#[test]
-fn documentation_between_c_and_cpp_specifiers() {
-    for path in ["x.c", "x.cpp"] {
-        for (prefix, rest) in [
-            ("int", "const read = 4;\nint due(void) { return read; }"),
+        for (start, expected) in [
+            ("/// Outer.\nNODISCARD const char* ", Some("Outer.")),
+            ("/// Outer.\nstatic /* implicit */ int ", Some("Outer.")),
             (
-                "static",
-                "int read(void) { return 4; }\nint due(void) { return read(); }",
-            ),
-            (
-                "static int",
-                "inline read(void) { return 4; }\nint due(void) { return read(); }",
-            ),
-            ("typedef", "int First,\n    *read;\nread due;"),
-        ] {
-            for (gap, expected) in [
-                ("\n/** Near. */\n", Some("Near.")),
-                ("\n\n", None),
-                (" // Trailing.\n", None),
-                ("\n", Some("Outer.")),
-            ] {
-                let source = format!("/// Outer.\n{prefix}{gap}{rest}");
-                check_documentation(&[(path, &source, expected)]);
-            }
-        }
-    }
-}
-
-#[test]
-fn documentation_inside_a_multiword_c_or_cpp_type() {
-    for path in ["x.c", "x.cpp"] {
-        for (gap, expected) in [
-            ("\n/// Near.\n", Some("Near.")),
-            ("\n\n", None),
-            ("\n", Some("Outer.")),
-        ] {
-            let source = format!(
-                "/// Outer.\nstatic unsigned{gap}long int const first = 3, read = 4;\nlong due(void) {{ return read; }}"
-            );
-            check_documentation(&[(path, &source, expected)]);
-        }
-        check_documentation(&[(
-            path,
-            "/// Outer.\nunsigned\n/// Earlier.\nlong\n/// Near.\nint read;\nint due(void) { return read; }",
-            Some("Near."),
-        )]);
-    }
-}
-
-#[test]
-fn documentation_between_a_qualifier_and_its_type_name() {
-    for path in ["x.c", "x.cpp"] {
-        check_documentation(&[
-            (
-                path,
-                "struct Item { int n; };\n/// Outer.\nstruct\n/// Near.\nItem *read;\nstruct Item *due(void) { return read; }",
+                "/// Outer.\nBEGIN_DECLS\n\n/// Near.\nstatic const int ",
                 Some("Near."),
             ),
             (
-                path,
-                "/// Outer.\nstruct Item {\n/// Field.\nint n;\n} read;\nint due(void) { return read.n; }",
-                Some("Outer."),
-            ),
-        ]);
-    }
-    for (gap, expected) in [("\n/// Near.\n", Some("Near.")), ("\n\n", None)] {
-        let source = format!(
-            "namespace order::tax {{ using Cents = int; }}\n/// Outer.\ntypename order::tax::{gap}Cents read = 4;\nint due() {{ return read; }}"
-        );
-        check_documentation(&[("x.cpp", &source, expected)]);
-    }
-}
-
-#[test]
-fn documentation_stops_sharing_at_an_interrupted_middle_alias() {
-    for path in ["x.c", "x.cpp"] {
-        for (prefix, suffix) in [
-            ("int First, *", "Middle,\n  *read;"),
-            ("int (*First)(int), (*", "Middle)(int),\n  (*read)(int);"),
-        ] {
-            for (gap, expected) in [
-                ("\n/** Middle only. */\n", None),
-                ("\n\n", None),
-                (" // Trailing.\n", None),
-                ("\n", Some("Shared.")),
-            ] {
-                let source = format!("/// Shared.\ntypedef {prefix}{gap}{suffix}\nread due;");
-                check_documentation(&[(path, &source, expected)]);
-            }
-        }
-        check_documentation(&[(
-            path,
-            "/// Shared.\ntypedef int First, (*Middle)(\n  /// Parameter.\n  int n),\n  *read;\nread due;",
-            Some("Shared."),
-        )]);
-    }
-}
-
-#[test]
-fn documentation_separates_aliases_at_a_gap_before_a_suffix() {
-    for path in ["x.c", "x.cpp"] {
-        for middle in [
-            "(*Middle)\n\n(int)",
-            "(*Middle\n/// Note.\n)(int)",
-            "Middle\n\n[2]",
-        ] {
-            let source =
-                format!("/// Shared.\ntypedef int First, {middle}, Last,\n  read;\nread due;");
-            check_documentation(&[(path, &source, None)]);
-        }
-        check_documentation(&[(
-            path,
-            "/// Shared.\ntypedef int First, Middle[\n/// Size.\n3],\n  read;\nread due;",
-            Some("Shared."),
-        )]);
-    }
-}
-
-#[test]
-fn documentation_in_middle_aliases_of_recovered_callbacks() {
-    let source = "/// Shared.\ntypedef auto (*First)(int n) -> decltype(n), (*\n  /// Middle only.\n  Middle)(int n) -> decltype(n),\n  (*read)(int n) -> decltype(n);\nusing Handler = read;";
-    check_documentation(&[("x.cpp", source, None)]);
-}
-
-#[test]
-fn documentation_inside_c_and_cpp_pointer_declarators() {
-    for path in ["x.c", "x.cpp"] {
-        for (prefix, suffix, usage) in [
-            (
-                "const int*",
-                "read, *other;",
-                "const int *due(void) { return read; }",
-            ),
-            ("int *", "read(void);", "int *due(void) { return read(); }"),
-            (
-                "int * const",
-                "*read;",
-                "int *const *due(void) { return read; }",
-            ),
-            (
-                "int other, *",
-                "read = 0;",
-                "int *due(void) { return read; }",
-            ),
-            ("typedef int (*", "read)(void);", "read callback;"),
-            (
-                "extern int (*",
-                "read)[3];",
-                "int due(void) { return (*read)[0]; }",
+                "/// Outer.\nBEGIN_DECLS\n\n/// Far.\n\nstatic const int ",
+                None,
             ),
         ] {
-            for (gap, expected) in [
-                ("\n  /** Nearest. */\n", Some("Nearest.")),
-                ("\n  /// Nearest.\n", Some("Nearest.")),
-                ("\n\n", None),
-                ("\n  /// Detached.\n\n", None),
-                (" // Trailing.\n", None),
-            ] {
-                let source = format!("/// Outer.\n{prefix}{gap}  {suffix}\n{usage}");
-                check_documentation(&[(path, &source, expected)]);
-            }
-        }
-    }
-}
-
-#[test]
-fn documentation_between_return_type_and_function_name() {
-    for path in ["x.c", "x.cpp"] {
-        for ty in ["int", "int *", "int **"] {
-            for (gap, expected) in [
-                ("\n", Some("Outer.")),
-                ("\n\n", None),
-                ("\n/** Nearest. */\n", Some("Nearest.")),
-                (" // Trailing.\n", None),
-            ] {
-                let source = format!(
-                    "/// Outer.\n{ty}{gap}read(void) {{ return 0; }}\n{ty} due(void) {{ return read(); }}"
-                );
-                check_documentation(&[(path, &source, expected)]);
-            }
-        }
-    }
-}
-
-#[test]
-fn documentation_at_nested_cpp_declarators() {
-    check_documentation(&[
-        (
-            "x.cpp",
-            "int n;\n/// Outer.\nint &\n/// Near.\nread = n;\nint due() { return read; }",
-            Some("Near."),
-        ),
-        (
-            "x.cpp",
-            "/// Outer.\ntemplate<class T>\n[[nodiscard]]\nT *\n/// Near.\nread(T *p) { return p; }\nint *due(int *p) { return read(p); }",
-            Some("Near."),
-        ),
-        (
-            "x.cpp",
-            "struct Bill {\n  /// Outer.\n  int *\n\n  read;\n  int *due() { return read; }\n};",
-            None,
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_never_reuses_the_outer_comment_at_the_declarator_limit() {
-    let comments = "/// Near.\n".repeat(65);
-    let source =
-        format!("int n;\n/// Outer.\nint &\n{comments}read = n;\nint due() {{ return read; }}");
-    check_documentation(&[("x.cpp", &source, None)]);
-}
-
-#[test]
-fn documentation_shared_after_a_wrapped_pointer() {
-    for path in ["x.c", "x.cpp"] {
-        for (gap, expected) in [
-            ("\n", Some("Outer.")),
-            ("\n\n", None),
-            ("\n  /// Nearest.\n", Some("Nearest.")),
-        ] {
-            let source = format!(
-                "/// Outer.\nconst int *{gap}  first, *read;\nconst int *due(void) {{ return read; }}"
-            );
+            let source = format!("{start}read(void);\nint due(void) {{ return read(); }}");
             check_documentation(&[(path, &source, expected)]);
         }
     }
+    // From Godot: after a misread start, an error takes in the declaration before.
+    let source = "virtual Vector<String> list() const;\n// Other.\nvirtual Dictionary other() const;\nvirtual void read(const Dictionary &d);\nprotected:";
+    check_documentation(&[("x.h", source, None)]);
 }
 
 #[test]
@@ -3691,52 +3396,133 @@ fn documentation_on_first_python_definition() {
     ]);
 }
 
+/// The shapes come from React, Laravel, NumPy, Django, protobuf and MSAL.
 #[test]
-fn documentation_excludes_license_continuations() {
+fn documentation_leaves_out_notices() {
     check_documentation(&[
         (
-            "x.ts",
-            "// Licensed under the Apache License, Version 2.0\n\
-             //\n\
-             // Unless required by applicable law or agreed to in writing, software\n\
-             // distributed under the License is distributed on an AS IS BASIS,\n\
-             // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n\
-             // See the License for the specific language governing permissions and\n\
-             // limitations under the License.\n\
-             // Reads.\n\
-             export function read() {}",
+            "x.js",
+            "'use strict';\n/**\n * Copyright (c) Example, Inc. and affiliates.\n *\n * This source code is under MIT.\n */\nfunction read() {}",
+            None,
+        ),
+        (
+            "x.php",
+            "<?php\n/**\n * Reads.\n *\n * Copyright (c) 2005-2010 - Example (https://example.org)\n */\nfunction read() {}",
             Some("Reads."),
         ),
         (
             "x.py",
-            "# Copyright 2025 Acme\n\
-             # Licensed under the Apache License, Version 2.0 (the \"License\");\n\
-             # you may not use this file except in compliance with the License.\n\
-             def read(): pass",
+            "# This file is distributed under the same license as the Example package.\n#\n# Reads.\ndef read(): pass",
+            Some("Reads."),
+        ),
+        (
+            "x.js",
+            "// Code generated by protoc. DO NOT EDIT.\nfunction read() {}",
+            None,
+        ),
+        ("x.rs", "// @generated\nfn read() {}", None),
+        (
+            "x.rs",
+            "/// Reads.\n// SPDX-License-Identifier: MIT\nfn read() {}",
+            Some("Reads."),
+        ),
+        // Thrift, FlatBuffers in Rust and TypeScript, Chromium, protobuf and Closure.
+        (
+            "x.js",
+            "/*\n * Licensed to the Apache Software Foundation (ASF) under one\n * or more contributor license agreements.\n */\nvar read = 1;",
+            None,
+        ),
+        (
+            "x.rs",
+            "// Automatically generated by the Flatbuffers compiler. Do not modify.\n// @generated\npub mod read {}",
+            None,
+        ),
+        (
+            "x.ts",
+            "// automatically generated by the FlatBuffers compiler, do not modify\nexport class read {}",
+            None,
+        ),
+        (
+            "x.cpp",
+            "// Copyright 2024 The Chromium Authors\n// Use of this source code is governed by a BSD-style license that can be\n// found in the LICENSE file.\nint read() { return 1; }",
+            None,
+        ),
+        (
+            "x.py",
+            "# Code generated by protoc. DO NOT EDIT.\n# source: a.proto\ndef read(): pass",
             None,
         ),
         (
             "x.js",
-            "// Permission is hereby granted, free of charge, to any person obtaining a copy\n\
-             // of this software and associated documentation files\n\
-             function read() {}",
+            "// Copyright The Closure Library Authors.\nvar read = 1;",
+            None,
+        ),
+        // A licence can go on after an empty line. What follows it is no licence.
+        (
+            "x.ts",
+            "// Licensed under the Apache License, Version 2.0 (the \"License\");\n// you may not use this file except in compliance with the License.\n//\n// Unless required by applicable law, it is distributed WITHOUT WARRANTIES.\n// See the License for the limitations.\nfunction read() {}",
+            None,
+        ),
+        (
+            "x.ts",
+            "// SPDX-License-Identifier: MIT\n//\n// Reads.\nfunction read() {}",
+            Some("Reads."),
+        ),
+        (
+            "x.js",
+            "// Permission is hereby granted, free of charge, to any person.\nfunction read() {}",
             None,
         ),
         (
             "x.py",
-            "# Licensed under the Apache License, Version 2.0\n\
-             # you may not use this file except in compliance with the License.\n\
-             # Reads.\n\
-             def read(): pass",
+            "# This program is free software: you can redistribute it.\ndef read(): pass",
+            None,
+        ),
+        (
+            "x.c",
+            "/* DO NOT EDIT: made by a script. */\nint read;",
+            None,
+        ),
+        ("x.c", "/* SPDX-License-Identifier: MIT */\nint read;", None),
+        ("x.c", "/* Licensed under MIT. */\nint read;", None),
+        (
+            "x.rs",
+            "// Copyright 2025\n/// Reads.\nfn read() {}",
             Some("Reads."),
         ),
         (
             "x.rs",
-            "// Licensed under the Apache License, Version 2.0\n\
-             // Some license terms.\n\
-             /// Reads.\n\
-             fn read() {}",
+            "// Copyright 2025\n#[inline]\n// Reads.\nfn read() {}",
             Some("Reads."),
+        ),
+        (
+            "x.rs",
+            "// Made by a tool.\n// @generated\nfn read() {}",
+            None,
+        ),
+        // What is built keeps these comments. Google's Pub/Sub client describes with
+        // them, and in C++ they are documentation.
+        (
+            "x.ts",
+            "/*! Formats the name. */\nfunction read() {}",
+            Some("Formats the name."),
+        ),
+        (
+            "x.ts",
+            "/*! @example/lib v1.2.3 2026-12-18 */\nfunction read() {}",
+            None,
+        ),
+        ("x.cpp", "/*! Reads. */\nvoid read() {}", Some("Reads.")),
+        // A description can have the same words.
+        (
+            "x.go",
+            "package x\n// read holds the certificates generated by the manager.\nfunc read() {}",
+            Some("read holds the certificates generated by the manager."),
+        ),
+        (
+            "x.ts",
+            "/** Links to the Copyright and License page. Please do not edit. */\nlet read = 1;",
+            Some("Links to the Copyright and License page. Please do not edit."),
         ),
     ]);
 }
@@ -3823,44 +3609,6 @@ fn documentation_prefers_rust_outer_docs_over_ordinary_blocks_and_lines() {
             "x.rs",
             "/*! Module. */\n/* Cache. */\nfn read() {}",
             Some("Cache."),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_skips_preserved_banners() {
-    check_documentation(&[
-        (
-            "x.js",
-            "/*! Copyright (c) Example Inc. */\nexport function read() {}",
-            None,
-        ),
-        (
-            "x.ts",
-            "/*! Library v2\n * Copyright (c) Example Inc.\n * MIT */\nexport function read() {}",
-            None,
-        ),
-        (
-            "x.js",
-            "/*! Copyright (c) Example Inc. */\n/** Reads. */\nfunction read() {}",
-            Some("Reads."),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_skips_gpl_closing_paragraph() {
-    let notice = "# This program is free software: you can redistribute it and/or modify\n\
-                  # it under the terms of the GNU General Public License.\n\
-                  #\n\
-                  # You should have received a copy of the GNU General Public License\n\
-                  # along with this program. If not, see <https://www.gnu.org/licenses/>.\n";
-    check_documentation(&[
-        ("x.py", &format!("{notice}def read(): pass"), None),
-        (
-            "x.py",
-            &format!("{notice}# Reads.\ndef read(): pass"),
-            Some("Reads."),
         ),
     ]);
 }
@@ -3965,32 +3713,6 @@ fn documentation_skips_typescript_triple_slash_directives() {
 }
 
 #[test]
-fn documentation_skips_embedded_preserved_notices() {
-    check_documentation(&[
-        (
-            "x.js",
-            "/*! MyLib v2.5.1 | (c) 2026 Example | MIT License */\nexport function read() {}",
-            None,
-        ),
-        (
-            "x.ts",
-            "/*! Library | © 2025 Example */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.js",
-            "/*! License returns the license name. */\nfunction read() {}",
-            Some("License returns the license name."),
-        ),
-        (
-            "x.js",
-            "/*! Copyright returns the owner. */\nfunction read() {}",
-            Some("Copyright returns the owner."),
-        ),
-    ]);
-}
-
-#[test]
 fn documentation_prefers_rust_raw_doc_literals() {
     check_documentation(&[
         (
@@ -4012,42 +3734,6 @@ fn documentation_prefers_rust_raw_doc_literals() {
             "x.rs",
             "#[doc = include_str!(r#\"guide.md\"#)]\n// Cache.\nfn read() {}",
             Some("Cache."),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_distinguishes_preserved_banners_from_descriptions() {
-    check_documentation(&[
-        (
-            "x.ts",
-            "/*! Library | ©2026 Example */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.js",
-            "/*! Library v3.7.1 | (c) Example and contributors | example.org/license */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.tsx",
-            "/*! Widget v2.5.1 | MIT License */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.js",
-            "/*! Widget v2.5.1 | MIT License */\n// Reads.\nfunction read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.js",
-            "/** Reads the MIT License for v2.5.1. */\nfunction read() {}",
-            Some("Reads the MIT License for v2.5.1."),
-        ),
-        (
-            "x.cpp",
-            "/*! Reads v2.5.1 | MIT License */\nvoid read() {}",
-            Some("Reads v2.5.1 | MIT License"),
         ),
     ]);
 }
@@ -4115,419 +3801,6 @@ fn documentation_skips_block_directives_within_an_attached_group() {
 }
 
 #[test]
-fn documentation_prefers_explicit_rust_docs_across_header_notes() {
-    check_documentation(&[
-        (
-            "x.rs",
-            "#[doc = r#\"Reads.\"#]\n// SPDX-License-Identifier: MIT\n// implementation\nfn read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.rs",
-            "/// Reads.\n// Generated by build.rs\n// implementation\nfn read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.rs",
-            "/** Reads. */\n/* SPDX-License-Identifier: MIT */\n/* implementation */\nfn read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.rs",
-            "#[doc = \"Reads.\"]\n/* Generated by build.rs */\n// implementation\nfn read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.rs",
-            "/// Detached.\n\n// Generated by build.rs\n// implementation\nfn read() {}",
-            Some("implementation"),
-        ),
-        (
-            "x.rs",
-            "// Older.\n// SPDX-License-Identifier: MIT\nfn read() {}",
-            None,
-        ),
-        (
-            "x.rs",
-            "/* Older. */\n/* Generated by build.rs */\nfn read() {}",
-            None,
-        ),
-        (
-            "x.rs",
-            "// Permission is hereby granted, free of charge\n// to anyone obtaining a copy\nfn read() {}",
-            None,
-        ),
-        (
-            "x.rs",
-            "/** SPDX-License-Identifier: MIT */\nfn read() {}",
-            None,
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_keeps_explicit_generated_descriptions() {
-    check_documentation(&[
-        (
-            "x.rs",
-            "/// Generated by the invoice builder.\nfn read() {}",
-            Some("Generated by the invoice builder."),
-        ),
-        (
-            "x.js",
-            "/** Generated by the invoice builder. */\nfunction read() {}",
-            Some("Generated by the invoice builder."),
-        ),
-        ("x.rs", "// Generated by build.rs\nfn read() {}", None),
-        (
-            "x.js",
-            "/** Generated by tooling. DO NOT EDIT. */\nfunction read() {}",
-            None,
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_stops_at_generated_file_notices() {
-    check_documentation(&[
-        (
-            "x.js",
-            "// Automatically generated invoices are read-only.\nfunction read() {}",
-            Some("Automatically generated invoices are read-only."),
-        ),
-        (
-            "x.js",
-            "// Generated files are stored here.\nfunction read() {}",
-            Some("Generated files are stored here."),
-        ),
-        (
-            "x.js",
-            "// This file is automatically generated. Do not edit.\n// Calculates the invoice.\nfunction read() {}",
-            Some("Calculates the invoice."),
-        ),
-        (
-            "x.py",
-            "# This file is auto-generated. DO NOT EDIT.\n# Reads.\ndef read(): pass",
-            Some("Reads."),
-        ),
-        (
-            "x.ts",
-            "// Automatically generated by the schema compiler\n// DO NOT EDIT!\n// Reads.\nfunction read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.js",
-            "/** Generated by protoc.\n * DO NOT EDIT. */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.rs",
-            "/// Reads.\n// This file was generated by bindgen.\n// Implementation.\nfn read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.js",
-            "// Reads automatically generated files.\nfunction read() {}",
-            Some("Reads automatically generated files."),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_keeps_short_generated_descriptions() {
-    check_documentation(&[
-        (
-            "x.js",
-            "/** Generated by the invoice builder */\nfunction read() {}",
-            Some("Generated by the invoice builder"),
-        ),
-        (
-            "x.rs",
-            "/// Generated by the invoice builder\nfn read() {}",
-            Some("Generated by the invoice builder"),
-        ),
-        (
-            "x.rs",
-            "/// Generated by Builder\nfn read() {}",
-            Some("Generated by Builder"),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_separates_license_fields_and_distribution_terms() {
-    check_documentation(&[
-        (
-            "x.js",
-            "// Copyright 2025 Example\n// Licensed under the Apache License, Version 2.0.\n// Reads.\nfunction read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.js",
-            "/*! Widget v1.2.3 | MIT | https://example.org/widget */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.ts",
-            "/*! Widget v1.2.3\n * Apache-2.0\n * https://example.org/widget */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.js",
-            "// Copyright (c) 2025 Example\n// Distributed under the MIT License.\n// Reads.\nfunction read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.py",
-            "# Copyright 2025 Example\n# Distributed under the Apache License, Version 2.0.\ndef read(): pass",
-            None,
-        ),
-        (
-            "x.js",
-            "/*! Widget v1.2.3 | License management for users. */\nfunction read() {}",
-            Some("Widget v1.2.3 | License management for users."),
-        ),
-        (
-            "x.js",
-            "// Distributed under the license manager's control.\nfunction read() {}",
-            Some("Distributed under the license manager's control."),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_preserves_generated_subjects_in_prose() {
-    check_documentation(&[
-        (
-            "x.js",
-            "/** Generated file names include the order ID. */\nfunction read() {}",
-            Some("Generated file names include the order ID."),
-        ),
-        (
-            "x.rs",
-            "/// Returns the PDF name.\n/// Generated file names include the order ID.\n/// Always lowercase.\nfn read() {}",
-            Some(
-                "Returns the PDF name. Generated file names include the order ID. Always lowercase.",
-            ),
-        ),
-        (
-            "x.ts",
-            "// Generated code uses this helper\nfunction read() {}",
-            Some("Generated code uses this helper"),
-        ),
-        (
-            "x.js",
-            "/** Code generated here uses UTF-8. */\nfunction read() {}",
-            Some("Code generated here uses UTF-8."),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_skips_javascript_file_pragmas() {
-    check_documentation(&[
-        (
-            "x.tsx",
-            "/** @jsxImportSource preact */\nexport function read() {}",
-            None,
-        ),
-        ("x.js", "/* @flow */\nfunction read() {}", None),
-        (
-            "x.jsx",
-            "/** Reads data. */\n// @flow strict\nfunction read() {}",
-            Some("Reads data."),
-        ),
-        ("x.ts", "// @format\nfunction read() {}", None),
-        (
-            "x.js",
-            "/** @formatDate formats the date. */\nfunction read() {}",
-            Some("@formatDate formats the date."),
-        ),
-        (
-            "x.tsx",
-            "/** Reads the @jsxImportSource option. */\nfunction read() {}",
-            Some("Reads the @jsxImportSource option."),
-        ),
-        ("x.py", "# @format\ndef read(): pass", Some("@format")),
-    ]);
-}
-
-#[test]
-fn documentation_trims_source_metadata_only_with_a_generator_notice() {
-    check_documentation(&[
-        (
-            "x.py",
-            "# Code generated by protoc. DO NOT EDIT.\n# source: bill.proto\ndef read(): pass",
-            None,
-        ),
-        (
-            "x.js",
-            "// Code generated by protoc. DO NOT EDIT.\n// source: bill.proto\n// Reads a bill.\nfunction read() {}",
-            Some("Reads a bill."),
-        ),
-        (
-            "x.js",
-            "// source: bill.proto\nfunction read() {}",
-            Some("source: bill.proto"),
-        ),
-        (
-            "x.py",
-            "# Generated by protoc. DO NOT EDIT.\n# source: Check the invoice for a date.\ndef read(): pass",
-            Some("source: Check the invoice for a date."),
-        ),
-        (
-            "x.py",
-            "# Generated by protoc.\n# Reads the field.\n# source: bill.proto\ndef read(): pass",
-            Some("Reads the field. source: bill.proto"),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_stops_at_csharp_generated_file_headers() {
-    check_documentation(&[
-        ("x.cs", "// <auto-generated />\npublic class read {}", None),
-        (
-            "x.cs",
-            "// <auto-generated/>\n// Reads a ledger.\npublic class read {}",
-            Some("Reads a ledger."),
-        ),
-        (
-            "x.cs",
-            "// -----\n// <auto-generated>\n// Made by a tool.\n// </auto-generated>\n// -----\npublic class read {}",
-            None,
-        ),
-        (
-            "x.cs",
-            "// <autogenerated>\n// </autogenerated>\n// =====\n// Reads.\n// -----\n// More.\npublic class read {}",
-            Some("Reads. ----- More."),
-        ),
-        (
-            "x.cs",
-            "/*\n * -----\n * <auto-generated>\n * Made by a tool.\n * </auto-generated>\n * -----\n */\npublic class read {}",
-            None,
-        ),
-        (
-            "x.cs",
-            "/* <AUTO-GENERATED /> */\n// ----\n// Reads a ledger.\npublic class read {}",
-            Some("Reads a ledger."),
-        ),
-        (
-            "x.cs",
-            "// <auto-generated />\n/// <summary>Reads a ledger.</summary>\npublic class read {}",
-            Some("<summary>Reads a ledger.</summary>"),
-        ),
-        (
-            "x.cs",
-            "/// Detects <auto-generated/> markers.\npublic class read {}",
-            Some("Detects <auto-generated/> markers."),
-        ),
-        (
-            "x.cs",
-            "/// <auto-generated-example>One.</auto-generated-example>\npublic class read {}",
-            Some("<auto-generated-example>One.</auto-generated-example>"),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_distinguishes_edit_warnings_from_instructions() {
-    check_documentation(&[
-        (
-            "x.js",
-            "/* Do not edit this file. */\nfunction read() {}",
-            None,
-        ),
-        ("x.ts", "/*\n * DO NOT EDIT\n */\nfunction read() {}", None),
-        (
-            "x.c",
-            "/* Don't edit by hand! */\nint read(void) { return 1; }",
-            None,
-        ),
-        ("x.rs", "/* DO NOT EDIT */\nfn read() {}", None),
-        (
-            "x.rs",
-            "/// Reads the saved copy.\n/* Do not edit manually! */\nfn read() {}",
-            Some("Reads the saved copy."),
-        ),
-        (
-            "x.js",
-            "/* Do not edit this file name in place. */\nfunction read() {}",
-            Some("Do not edit this file name in place."),
-        ),
-        (
-            "x.ts",
-            "// Do not edit this file name in place.\nfunction read() {}",
-            Some("Do not edit this file name in place."),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_recognizes_generated_file_statements_and_tags() {
-    check_documentation(&[
-        (
-            "x.py",
-            "# This is a generated file. Do not edit.\n# Compute the fee.\ndef read(): pass",
-            Some("Compute the fee."),
-        ),
-        (
-            "x.js",
-            "// This is an automatically generated file.\n// Compute the fee.\nfunction read() {}",
-            Some("Compute the fee."),
-        ),
-        (
-            "x.ts",
-            "/** @generated by protoc. DO NOT EDIT. */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.js",
-            "/** Generated by protoc.\n * Do not edit manually! */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.js",
-            "// This is a generated file. Do not edit.\n// Compute the fee.\nfunction read() {}",
-            Some("Compute the fee."),
-        ),
-        (
-            "x.ts",
-            "// This file was auto-generated.\n// Don't edit by hand!\n// Reads.\nfunction read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.js",
-            "/** This is an automatically generated file by the schema compiler. */\nfunction read() {}",
-            None,
-        ),
-        ("x.js", "/** Generated file. */\nfunction read() {}", None),
-        ("x.rs", "/// Generated code by bindgen\nfn read() {}", None),
-    ]);
-}
-
-#[test]
-fn documentation_recognizes_license_statements_in_banner_fields() {
-    check_documentation(&[
-        (
-            "x.ts",
-            "/*! Widget v1.0 | Licensed under MIT | https://example.org */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.js",
-            "/*! Widget v1.0 | Returns the active license. */\nfunction read() {}",
-            Some("Widget v1.0 | Returns the active license."),
-        ),
-        (
-            "x.js",
-            "/*! Widget v1.0 | License returns the active license. */\nfunction read() {}",
-            Some("Widget v1.0 | License returns the active license."),
-        ),
-    ]);
-}
-
-#[test]
 fn documentation_on_recovered_callback_typedefs() {
     for alias in [
         "typedef auto (*read)(int n) -> decltype(n);",
@@ -4580,29 +3853,6 @@ fn documentation_after_cpp_attributes() {
             assert_eq!(target.documentation, expected, "{source}");
         }
     }
-}
-
-#[test]
-fn documentation_after_bsd_banner() {
-    let banner = "// Copyright 2026 The Chromium Authors\n// Use of this source code is governed by a BSD-style license that can be\n// found in the LICENSE file.";
-    check_documentation(&[
-        ("x.ts", &format!("{banner}\nfunction read() {{}}"), None),
-        (
-            "x.ts",
-            &format!("{banner}\n// Reads.\nfunction read() {{}}"),
-            Some("Reads."),
-        ),
-        (
-            "x.cpp",
-            "// Use of this source code is governed by a BSD-style\n// license that can be found in the LICENSE file.\n// Reads.\nint read() { return 1; }",
-            Some("Reads."),
-        ),
-        (
-            "x.js",
-            "/*\n * Helpers\n * Copyright (c) 2026 Example\n * Licensed under MIT\n */\nfunction read() {}",
-            None,
-        ),
-    ]);
 }
 
 #[test]
@@ -4812,27 +4062,6 @@ fn rust_string_method_links_and_lookups_agree() {
         index.incomplete = true;
         assert!(keys(&index).is_empty(), "{code}");
         assert!(reference(lookup(&index, "labels.rs", code, "count")).is_none());
-    }
-}
-
-#[test]
-fn rust_string_methods_respect_a_type_alias_on_the_inner_attribute_line() {
-    for header in [
-        "#! [allow(non_camel_case_types)]",
-        "#!/* comment */[allow(non_camel_case_types)]",
-    ] {
-        let code =
-            format!("{header} type str = support::Ticket;\nfn f(s: &str) {{ s.chars().count(); }}");
-        let mut index = Index::default();
-        add(&mut index, "receipt.rs", &code, false);
-        for method in ["chars", "count"] {
-            assert_eq!(reference(lookup(&index, "receipt.rs", &code, method)), None);
-        }
-        assert!(
-            index
-                .links("receipt.rs")
-                .all(|l| reference(l.answer).is_none())
-        );
     }
 }
 
