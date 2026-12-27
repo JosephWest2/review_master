@@ -226,31 +226,64 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   await file("text.js").waitFor();
   await loading.waitFor({ state: "detached" });
   await page.unroute("**/owner/search", search);
-  // The first of several pages does not have them all either.
-  await page.route(url, slow);
+  // The first of several pages does not have them all either. Another read would put
+  // that right.
+  const checked = Promise.withResolvers();
+  let reads = 0;
+  const pages = async (route) => {
+    const input = route.request().postDataJSON();
+    if (!input.offset && reads++) await checked.promise;
+    await route.continue({ postData: { ...input, limit: 10 } }).catch(() => {});
+  };
+  await page.route(url, pages);
   await page.getByRole("button", { name: "Clear", exact: true }).click();
   await panel.click();
   const many = page.getByRole("treeitem", { name: "many" }).locator(".count");
   await many.filter({ hasText: `${readdirSync(join(dir, "many")).length}` }).waitFor();
-  await page.unroute(url, slow);
-  // A read that hears nothing for a minute does not hold up the newest version.
+  checked.resolve();
+  await loading.waitFor({ state: "detached" });
+  await page.unroute(url, pages);
+  // A read that hears nothing for a minute does not hold up the newest version. One
+  // that hears of a page goes on.
+  await page.evaluate(() => {
+    window.clock = Date.now;
+  });
+  const later = () =>
+    page.evaluate(() => {
+      const now = Date.now;
+      Date.now = () => now() + 61_000;
+    });
+  const first = Promise.withResolvers();
   let asks = 0;
-  const silent = () => {
+  let hears = false;
+  // Without its route a request would go on.
+  const silent = async (route) => {
+    const input = route.request().postDataJSON();
+    if (hears) return route.continue();
+    if (input.offset) return;
     asks++;
+    await first.promise;
+    await route.continue({ postData: { ...input, limit: 10 } }).catch(() => {});
   };
   await page.route(url, silent);
   await moved(() => put("text.js", ["4;"]));
   await loading.waitFor();
+  await later();
+  const second = page.waitForRequest((r) => !!r.postDataJSON()?.offset);
+  first.resolve();
+  await second;
   await moved(() => put("text.js", ["5;"]));
-  assert.equal(asks, 1);
-  await page.unroute(url, silent);
-  await page.evaluate(() => {
-    const now = Date.now;
-    Date.now = () => now() + 61_000;
-  });
-  await moved(() => put("aaa.js", ["6;"]));
+  await moved(() => put("text.js", ["6;"]));
+  assert.equal(asks, 1, "a read that hears was given up");
+  hears = true;
+  await later();
+  await moved(() => put("aaa.js", ["7;"]));
   await file("aaa.js").waitFor();
   await loading.waitFor({ state: "detached" });
+  await page.unroute(url, silent);
+  await page.evaluate(() => {
+    Date.now = window.clock;
+  });
 }
 
 // While the page stays on its version it says so, and who looks for a file or a
