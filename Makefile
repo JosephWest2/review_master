@@ -4,7 +4,7 @@ build: client
 	cargo build --locked --workspace --release
 
 test: client
-	node --test client/tests/*.test.js
+	node --test client/tests/*.test.js desktop/parts.test.mjs
 	cargo test --locked --workspace
 
 lint: client
@@ -56,6 +56,8 @@ desktop: desktop-build
 desktop-install: build notices desktop/node_modules/.installed
 	node desktop/package.mjs "$(PREFIX)"
 
+# PART=1 or PART=2 runs one part. desktop/parts.mjs says what is in each.
+desktop-test: export RVW_TEST_PART := $(PART)
 desktop-test: build notices desktop/node_modules/.installed
 	node --test desktop/notices.test.mjs
 	$(HEADLESS) node --test desktop/test.mjs

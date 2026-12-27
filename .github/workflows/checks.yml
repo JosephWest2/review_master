@@ -24,9 +24,16 @@ permissions:
   contents: read
 
 jobs:
+  # The parts run at the same time, each with a build of its own, which takes less time
+  # than waiting for a job that builds for all of them.
   check:
-    name: ${{ inputs.runner }}
+    name: ${{ inputs.runner }}, ${{ matrix.part }}
     runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # desktop/parts.mjs says what is in each part of the desktop tests.
+        part: [checks, desktop 1, desktop 2]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -42,11 +49,14 @@ jobs:
       - run: rustc --version
       - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ inputs.save-rust-cache }}
+          # The parts share one key. Only "checks" compiles all that is in it.
+          save-if: ${{ inputs.save-rust-cache && matrix.part == 'checks' }}
       - run: make lint
+        if: matrix.part == 'checks'
       - run: make test
+        if: matrix.part == 'checks'
       - name: Exercise the pre-2.45 transport guard with Ubuntu's Git
-        if: runner.os == 'Linux'
+        if: matrix.part == 'checks' && runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           version=$(apt-cache madison git | awk '$3 ~ /^1:2[.]43[.]/ {print $3; exit}')
@@ -63,7 +73,9 @@ jobs:
       - run: make notices
       - name: Install X11 test tools
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils
       - name: Let the packaged Chromium sandbox create its user namespace
         run: |
           if [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true) == 1 ]]; then
@@ -81,14 +93,13 @@ jobs:
             echo "RVW_TEST_PARENT=$parent" >> "$GITHUB_ENV"
           fi
       - name: Test the packaged desktop application
-        id: desktop
+        if: matrix.part != 'checks'
         env:
           DEBUG: pw:browser
-        run: make desktop-test
-      # Acceptance runs whenever the desktop tests ran, so a desktop failure does not hide
-      # an acceptance result. The job still fails if either fails.
+          PART: ${{ matrix.part }}
+        run: make desktop-test PART="${PART#desktop }"
       - name: Run the acceptance workflow
-        if: ${{ !cancelled() && steps.desktop.outcome != 'skipped' }}
+        if: matrix.part == 'checks'
         env:
           DEBUG: pw:browser
         run: make acceptance
@@ -99,3 +110,17 @@ jobs:
             sudo apparmor_parser -R "$RVW_TEST_PARENT/desktop.profile"
             rm -rf "$RVW_TEST_PARENT"
           fi
+
+  # The one result to read. It fails when a part failed, was cancelled or was skipped.
+  result:
+    name: ${{ inputs.runner }}
+    needs: check
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions: {}
+    env:
+      RESULT: ${{ needs.check.result }}
+    steps:
+      - run: |
+          echo "The parts together: $RESULT"
+          [[ $RESULT == success ]]
