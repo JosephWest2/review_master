@@ -162,6 +162,11 @@ export function App() {
   const waiting = () => inbox().queue.filter((e) => e.review.scope === scope());
   const payload = () => shot()?.revision.payload ?? rev()?.payload;
   const git = () => shot()?.git ?? true;
+  // Whether a side is the working tree, which can change.
+  const live = () => {
+    const { head, base } = shot()?.revision.payload ?? {};
+    return !!head?.live || !!base?.live;
+  };
   const [place, setTarget] = createSignal<Place>();
   // The place the file was opened at. An amendment changes only the target.
   const [openedAt, setOpenedAt] = createSignal<Place>();
@@ -1638,13 +1643,7 @@ export function App() {
     const watching = path();
     // It was said of the file that was open before.
     setPending();
-    if (
-      !current ||
-      ![current.revision.payload.head, current.revision.payload.base].some(
-        (s) => s?.live,
-      )
-    )
-      return;
+    if (!current || !live()) return;
     let stopped = false,
       running = false;
     // Peek, a list, a jump that waits for the index, a card and marked text would
@@ -1761,8 +1760,6 @@ export function App() {
       if (reloading() === mine) setReloading();
     }
   }
-  // Whether the button for it is on screen.
-  const offersReload = () => !!pending() || !!newer()?.stays;
   const ReloadButton = () => (
     <button
       type="button"
@@ -2389,7 +2386,7 @@ export function App() {
       {
         id: "reload",
         run: () => void reload(),
-        enabled: offersReload(),
+        enabled: live(),
       },
       { id: "reveal_file", run: () => reveal() },
       { id: "filter_files", run: () => reveal(true) },

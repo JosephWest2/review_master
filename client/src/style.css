@@ -1242,10 +1242,8 @@ main {
 .panThumb:active {
   background: color-mix(in srgb, var(--ink) 55%, var(--panel));
 }
-.code:focus-visible,
-.document:focus-visible {
-  /* The active line and its gutter already show the keyboard target. A document
-     fills the pane and has the keyboard whenever it opens. */
+.code:focus-visible {
+  /* The active line and its gutter already show the keyboard target. */
   outline: none;
 }
 .row {
@@ -1857,6 +1855,10 @@ pre {
   flex: 1;
   min-height: 0;
   padding: 2rem;
+}
+/* It fills the pane, and has the keyboard whenever it opens. */
+.document:focus-visible {
+  outline: none;
 }
 .document article {
   max-width: 75ch;
