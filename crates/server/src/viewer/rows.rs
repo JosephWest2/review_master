@@ -297,7 +297,7 @@ impl Cache {
                 .iter()
                 .map(|r| r.text.capacity() + r.ending.capacity() + 32)
                 .sum::<usize>();
-        Ok(self.files.insert(key, file, size, 10 << 20))
+        Ok(self.files.insert(key, file, size, 32 << 20))
     }
 
     fn side(
@@ -939,6 +939,28 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::{fs, path::Path};
+
+    // Without it, each page reads and compares all of the file again.
+    #[test]
+    fn a_long_file_is_kept_between_its_pages() {
+        let root = tempfile::tempdir().unwrap();
+        let objects = tempfile::tempdir().unwrap();
+        let store = Arc::new(rvw_git::DirectoryStore::new(objects.path()).unwrap());
+        let reader = Reader::new(root.path(), store).unwrap();
+        fs::write(
+            root.path().join("long.ts"),
+            "f(1, \"ab\");\n".repeat(100_000),
+        )
+        .unwrap();
+        let head = reader.capture("WORKTREE").unwrap();
+        let revision = Revision {
+            payload: json!({ "head": head }),
+            ..Default::default()
+        };
+        let cache = Cache::default();
+        let read = || cache.file(&reader, &revision, "long.ts", None).unwrap();
+        assert!(Arc::ptr_eq(&read(), &read()));
+    }
 
     // c.hl.header-uses-c-query
     #[test]
