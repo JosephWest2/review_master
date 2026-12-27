@@ -891,8 +891,7 @@ impl Api {
                 if details {
                     return Ok(reader.comparison_details(&revision.payload));
                 }
-                let (names, partial) = reader.refs()?;
-                Ok(json!({"names":names,"partial":partial}))
+                Ok(json!(reader.refs()?))
             })
             .await
             .map_err(|_| Error::Panic)?;

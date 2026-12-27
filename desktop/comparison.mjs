@@ -108,8 +108,29 @@ export async function reviewComparison(page, repo, agent, path) {
       input: refs.map((ref) => `${command} ${ref}${end}\n`).join(""),
     });
   update("create", " main");
+  // This name at the end says that others were too many to list. The menu says so
+  // where a person sees it, above the rows that scroll.
+  const partial = async (route) => {
+    const response = await route.fetch();
+    const names = await response.json();
+    const json = Array.isArray(names) ? [...names, "refs/tags/.."] : names;
+    await route.fulfill({ response, json });
+  };
+  await page.route("**/owner/refs", partial);
   await button("Compare with").click();
   await page.locator('.picker [title="refs/heads/main"]').waitFor();
+  await page.unroute("**/owner/refs", partial);
+  const told = page.getByText("There are too many names. Only the local branches are listed.");
+  assert.ok(
+    await told.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const at = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      const { scrollHeight, clientHeight } = document.querySelector(".picker .choices");
+      return at === el && el.scrollWidth <= el.clientWidth && scrollHeight > clientHeight;
+    }),
+  );
+  await field.fill("..");
+  assert.equal(await page.locator('.picker [title="refs/tags/.."]').count(), 0);
   assert.equal(await page.locator('.picker [title^="refs/remotes/"]').count(), 0);
   for (const [text, first] of [
     ["gin/main", "gin/main"],

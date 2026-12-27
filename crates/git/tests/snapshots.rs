@@ -546,7 +546,7 @@ fn snapshots_remember_the_ref_git_resolved_at_capture() {
         r.reader.capture("origin/main").unwrap()["requested"],
         remote
     );
-    assert!(r.reader.refs().unwrap().0.iter().any(|name| name == remote));
+    assert!(r.reader.refs().unwrap().iter().any(|name| name == remote));
 
     r.git(&["tag", &after, &before]);
     for name in ["HEAD", &after, "main^0"] {
@@ -571,10 +571,11 @@ fn too_many_remote_names_leave_the_local_branches() {
         .map(|i| format!("{commit} refs/remotes/origin/{i:0220}\n"))
         .collect();
     r.file(".git/packed-refs", packed);
-    let (names, partial) = r.reader.refs().unwrap();
-    assert!(partial);
-    assert!(names.iter().any(|name| name == "refs/heads/local"));
-    assert!(names.iter().all(|name| name.starts_with("refs/heads/")));
+    let names = r.reader.refs().unwrap();
+    assert_eq!(names.last().unwrap(), "refs/tags/..");
+    let listed = &names[..names.len() - 1];
+    assert!(listed.iter().any(|name| name == "refs/heads/local"));
+    assert!(listed.iter().all(|name| name.starts_with("refs/heads/")));
 }
 
 #[test]
