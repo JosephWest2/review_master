@@ -1,13 +1,30 @@
-// One failed check inside Pyright ends the whole index. Leave out the file it
-// happened in, as Pyright's own checker does, and go on with the next.
+// Two faults of scip-python. One failed check inside Pyright ends the whole
+// index. Leave out the file it happened in, as Pyright's own checker does, and go
+// on with the next. And all names from one "import *" get the symbol of the first
+// of them, so go on to what each one is.
 const { Module } = require("node:module");
+function named(visitor, declaration) {
+  const { node } = declaration;
+  if (!node?.isWildcardImport) return declaration;
+  const found = visitor.evaluator.resolveAliasDeclaration(declaration, true, true);
+  // A module (node type 36) has no name of its own, and outside the project
+  // scip-python names a type better than a place.
+  if (found?.node && found.node.nodeType !== 36 && visitor.getPackageInfo(found.node, found.moduleName))
+    return found;
+  visitor.globalSymbols.delete(node.id);
+  visitor.documentSymbols.delete(node.id);
+  return declaration;
+}
 const compile = Module.prototype._compile;
 Module.prototype._compile = function (code, file, ...rest) {
   if (file.endsWith("scip-python.js"))
-    code = code.replace(
-      /throw\{currentFilepath:(\w+)\.getFilePath\(\),error:(\w+)\}/,
-      "{console.log(`Left out ${$1.getFilePath()}: ${$2}`);return}",
-    );
+    code = code
+      .replace(
+        /throw\{currentFilepath:(\w+)\.getFilePath\(\),error:(\w+)\}/,
+        "{console.log(`Left out ${$1.getFilePath()}: ${$2}`);return}",
+      )
+      .replace(/emitDeclaration\((\w+),(\w+)\)\{/, "$&$2=named(this,$2);")
+      .concat(`\n${named}`);
   return compile.call(this, code, file, ...rest);
 };
 
