@@ -37,7 +37,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Modules and use](#m
 | Lifetime | `fn f<'s>(s: &'s str)` | `&'s` jumps to `<'s>` on the function, `impl` or type that declares it, not to the parameter `s`. Inside a macro call (`vec![s as &'s str]`) it is read as a plain name, so it can still jump to `s` or give a list. `'static` gets nothing. | Works | `rust.def.lifetimes` |
 | Loop label | `let outer = 1; 'outer: loop { break 'outer; }` | `break 'outer` jumps to `'outer:`, never to `let outer` or a `fn outer`. | Works | `rust.def.loop-labels` |
 | Items a macro creates | `bitflags! { struct Flags: u32 { const A = 1; } }` then `Flags::A` | No. Nothing, or a list of unrelated names spelled the same. † | Not supported | `rust.def.macro-generated-items` |
-| A line starting `#! [` | `#! [allow(dead_code)] use shop::Ticket as str;` | Read as an inner attribute, so the items on that line are coloured and navigable. | To be removed | `rust.def.spaced-inner-attribute-recovery` [#340](https://github.com/JosephWest2/review_master/issues/340) |
+| A line starting `#! [` | `#! [allow(dead_code)] use shop::Ticket as str;` | Read as a `#!` line, so the items on that line are missing. | Not supported | `rust.def.spaced-inner-attribute` |
 
 ## Uses
 

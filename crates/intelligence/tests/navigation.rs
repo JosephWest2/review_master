@@ -3946,35 +3946,6 @@ fn documentation_skips_block_directives_within_an_attached_group() {
 }
 
 #[test]
-fn documentation_skips_javascript_file_pragmas() {
-    check_documentation(&[
-        (
-            "x.tsx",
-            "/** @jsxImportSource preact */\nexport function read() {}",
-            None,
-        ),
-        ("x.js", "/* @flow */\nfunction read() {}", None),
-        (
-            "x.jsx",
-            "/** Reads data. */\n// @flow strict\nfunction read() {}",
-            Some("Reads data."),
-        ),
-        ("x.ts", "// @format\nfunction read() {}", None),
-        (
-            "x.js",
-            "/** @formatDate formats the date. */\nfunction read() {}",
-            Some("@formatDate formats the date."),
-        ),
-        (
-            "x.tsx",
-            "/** Reads the @jsxImportSource option. */\nfunction read() {}",
-            Some("Reads the @jsxImportSource option."),
-        ),
-        ("x.py", "# @format\ndef read(): pass", Some("@format")),
-    ]);
-}
-
-#[test]
 fn documentation_on_recovered_callback_typedefs() {
     for alias in [
         "typedef auto (*read)(int n) -> decltype(n);",
@@ -4236,27 +4207,6 @@ fn rust_string_method_links_and_lookups_agree() {
         index.incomplete = true;
         assert!(keys(&index).is_empty(), "{code}");
         assert!(reference(lookup(&index, "labels.rs", code, "count")).is_none());
-    }
-}
-
-#[test]
-fn rust_string_methods_respect_a_type_alias_on_the_inner_attribute_line() {
-    for header in [
-        "#! [allow(non_camel_case_types)]",
-        "#!/* comment */[allow(non_camel_case_types)]",
-    ] {
-        let code =
-            format!("{header} type str = support::Ticket;\nfn f(s: &str) {{ s.chars().count(); }}");
-        let mut index = Index::default();
-        add(&mut index, "receipt.rs", &code, false);
-        for method in ["chars", "count"] {
-            assert_eq!(reference(lookup(&index, "receipt.rs", &code, method)), None);
-        }
-        assert!(
-            index
-                .links("receipt.rs")
-                .all(|l| reference(l.answer).is_none())
-        );
     }
 }
 

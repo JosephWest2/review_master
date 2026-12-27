@@ -161,23 +161,6 @@ fn rust_doc<'a>(item: Node<'_>, source: &'a str) -> Option<&'a str> {
     }
 }
 
-// Match complete file pragmas, not documentation about an option.
-fn js_pragma(text: &str) -> bool {
-    let mut words = text.split_whitespace();
-    matches!(
-        (words.next(), words.next(), words.next()),
-        (Some("@format" | "@noflow"), None, None)
-            | (
-                Some("@flow"),
-                None | Some("strict" | "strict-local" | "weak"),
-                None
-            )
-            | (Some("@jsxImportSource"), Some(_), None)
-            | (Some("istanbul" | "c8"), Some("ignore"), Some("next"))
-            if words.next().is_none()
-    )
-}
-
 fn directive(grammar: Grammar, text: &str) -> bool {
     let trimmed = text.trim_start();
     match grammar {
@@ -203,8 +186,10 @@ fn directive(grammar: Grammar, text: &str) -> bool {
         Grammar::Javascript | Grammar::Jsx | Grammar::Typescript | Grammar::Tsx => {
             trimmed.starts_with("eslint-")
                 || trimmed.starts_with("@ts-")
-                || trimmed.trim_end() == "prettier-ignore"
-                || js_pragma(trimmed)
+                || matches!(
+                    trimmed.trim_end(),
+                    "prettier-ignore" | "istanbul ignore next" | "c8 ignore next"
+                )
         }
         Grammar::C | Grammar::Cpp => trimmed.starts_with("clang-format"),
         Grammar::Go => {

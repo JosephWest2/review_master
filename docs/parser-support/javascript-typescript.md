@@ -123,8 +123,8 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports and exports
 
 | Comment | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
-| Lint and type-check comments | `// eslint-disable-next-line`, `// @ts-ignore`, `// prettier-ignore` | Skipped, so the doc above shows. `// biome-ignore` and `/* global */` are shown as text. | Limit | `js.doc.lint-directives` |
-| File pragmas | `/** @jsxImportSource preact */`, `@flow` | Skipped. | To be removed | `js.doc.file-pragmas` [#340](https://github.com/JosephWest2/review_master/issues/340) |
+| Lint and type-check comments | `// eslint-disable-next-line`, `// @ts-ignore`, `// prettier-ignore`, `/* istanbul ignore next */` | Skipped, so the doc above shows. `// biome-ignore` and `/* global */` are shown as text. | Limit | `js.doc.lint-directives` |
+| File pragmas | `/** @jsxImportSource preact */`, `@flow` | Shown as text. | Works | `js.doc.file-pragmas` |
 | TypeScript triple-slash directives | `/// <reference types="node" />` | Skipped in `.ts` and `.tsx`, shown as text in `.js`. | Works | `ts.doc.triple-slash-directives` |
 | A comment after `export default` | `/** Outer. */` `export default` `// Nearest.` `function read() {}` | The nearest comment. | Works | `js.doc.export-and-default` |
 | A decorated exported class | `/** Outer. */` `export default @sealed` `class read {}` | The nearest comment, across the decorators. | Works | `js.doc.decorated-exported-class` |

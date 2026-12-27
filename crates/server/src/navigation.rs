@@ -2184,29 +2184,6 @@ mod tests {
     }
 
     #[test]
-    fn rust_string_methods_keep_items_after_a_spaced_inner_attribute() {
-        let plain = r#"include!("receipt.rs");"#;
-        let alias = "use support::Ticket as str;";
-        rust_receiver_sides(
-            RECEIPT,
-            &[("Cargo.toml", "[package]\nname='shop'\nedition='2024'")],
-            "src/main.rs",
-            &[
-                (&format!("#! [allow(dead_code)]\n{plain}"), true),
-                (&format!("#! [allow(dead_code)] {alias}\n{plain}"), false),
-                (
-                    &format!("#!/* [ /* | */ */[allow(dead_code)] {plain}\n{alias}"),
-                    false,
-                ),
-                (
-                    &format!("#!/usr/bin/env rust-script [allow(dead_code)] {alias}\n{plain}"),
-                    true,
-                ),
-            ],
-        );
-    }
-
-    #[test]
     fn rust_string_methods_carry_root_aliases_through_included_declarations() {
         let package = "[package]\nname='shop'\nedition='2024'";
         let include = r#"include!("../../src/list.in");"#;
@@ -3161,10 +3138,6 @@ mod tests {
             &[
                 ("extern crate foreign as std; mod receipt;", true),
                 ("#![no_std] mod receipt;", false),
-                ("#! [no_std]\nmod receipt;", false),
-                ("#!/* note */[cfg_attr(all(), no_std)]\nmod receipt;", false),
-                ("#! [allow(no_std)]\nmod receipt;", true),
-                ("#!/usr/bin/env rust-script [no_std]\nmod receipt;", true),
                 (
                     "#![cfg_attr(feature = \"small\", no_std)] mod receipt;",
                     false,
