@@ -261,9 +261,9 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   await field.waitFor();
   assert.equal(await field.inputValue(), `add${parts - 2}`);
   await press("Escape");
-  // A drag over all of the line is a text to find.
-  const line = excerpt.locator(`[data-line="${4 * parts - 1}"] > code`);
-  const { x, y, width, height } = await line.evaluate((el) => {
+  // A drag over all of a line is a text to find.
+  const last = excerpt.locator(`[data-line="${4 * parts - 2}"] > code`);
+  const { x, y, width, height } = await last.evaluate((el) => {
     const range = document.createRange();
     range.selectNodeContents(el);
     return range.getBoundingClientRect().toJSON();
@@ -271,7 +271,7 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   await page.mouse.move(x + 1, y + height / 2);
   await page.mouse.down();
   await page.mouse.move(x + width - 1, y + height / 2, { steps: 4 });
-  const dragged = await line.textContent();
+  const dragged = await last.textContent();
   assert.equal(await page.evaluate(() => String(getSelection())), dragged);
   await page.mouse.up();
   await press("f");
