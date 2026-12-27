@@ -3870,6 +3870,38 @@ export async function listsAtTheName(page, review, window) {
       "the list left its side of the comparison",
     );
     await press("Escape");
+    // Find takes the first line out of view. A list open there stays, also in
+    // another layout.
+    await file.evaluate((el) => el.scrollTo(0, 0));
+    await frames(page);
+    await point(page, "function tally", "tally");
+    await press("w");
+    await results.locator("button").first().waitFor();
+    await press("Control+f");
+    await page.locator(".findBar").waitFor();
+    await file.focus();
+    await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+    await results.locator("button").first().waitFor();
+    await press("Escape");
+    await press("Escape");
+    // A pane that gets lower gets no more empty room below a short file.
+    await page.goto(review.items[1].url);
+    const short = page.locator('.code[aria-label="more.ts"]');
+    await short.locator(".source").first().waitFor();
+    await press("Control+f");
+    await page.locator(".findBar").waitFor();
+    await short.focus();
+    await press("s");
+    await page.locator(".code.split").waitFor();
+    const room = () => short.evaluate((el) => el.scrollHeight - el.clientHeight);
+    const was = await room();
+    await short.evaluate((el) => {
+      el.parentElement.style.maxHeight = "300px";
+    });
+    await frames(page);
+    assert.ok((await room()) <= was + 1, `${await room()} px of room, ${was} px before`);
+    await press("Escape");
     await press("s");
     await page.locator(".code:not(.split)").waitFor();
   } finally {

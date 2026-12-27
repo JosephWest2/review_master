@@ -26,6 +26,8 @@ export interface Position {
     headLine?: number;
     // Its old number, if the line is unchanged.
     old?: number;
+    // The text of a line in the new file, in the middle of the lines around it.
+    around?: (string | undefined)[];
     marker?: boolean;
   };
 }

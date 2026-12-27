@@ -1,5 +1,108 @@
 import type { Position } from "../navigation";
-import type { Page, Rows } from "./rows";
+import { type Page, Rows } from "./rows";
+
+// The new line at `line`, in the middle of the ten lines on each side of it. The
+// history keeps them, so long lines are cut. Indentation can change around a line.
+const each = 10;
+const textOf = (rows: Rows, line: number) =>
+  rows.at("head", line)?.head?.text.trim().slice(0, 100);
+export const textAround = (rows: Rows, line: number) =>
+  Array.from({ length: 2 * each + 1 }, (_, i) => textOf(rows, line - each + i));
+
+// Two equal lines, `i` of those around the cursor and `j` of the new ones, and
+// the pair before them.
+interface Pair {
+  i: number;
+  j: number;
+  score: number;
+  before?: Pair;
+}
+
+// Where the middle of `around` is in `texts`, which has it at `expected` if it
+// did not move. The two are lined up in order, as a diff does, and stay as close
+// together as they can: a pair of equal lines counts one, a change of the distance
+// between the two texts costs one, and each new line passed over a hundredth.
+function linedUp(
+  around: (string | undefined)[],
+  texts: (string | undefined)[],
+  expected: number,
+) {
+  const start = expected - each;
+  const passed = 1 / 100;
+  // The last pair at each distance, and the best one at each new line.
+  const straight = new Map<number, Pair>();
+  const ends: (Pair | undefined)[] = [];
+  let best: Pair | undefined;
+  around.forEach((text, i) => {
+    if (text === undefined) return;
+    const pairs: Pair[] = [];
+    // The best pair above the new line, and what is left of its score there.
+    let lead: Pair | undefined;
+    let left = 0;
+    texts.forEach((now, j) => {
+      if (now === text) {
+        const moved = Math.abs(j - i - start);
+        const pair: Pair = { i, j, score: moved && -1 - moved * passed };
+        const go = (before: Pair | undefined, score: number) => {
+          if (before && score > pair.score)
+            Object.assign(pair, { before, score });
+        };
+        const last = straight.get(j - i);
+        if (last) go(last, last.score - (j - last.j - 1) * passed);
+        go(lead, left - 1);
+        pair.score += 1;
+        pairs.push(pair);
+        if (!best || pair.score > best.score) best = pair;
+      }
+      left -= passed;
+      const end = ends[j];
+      if (end && (!lead || end.score > left)) {
+        lead = end;
+        left = end.score;
+      }
+    });
+    for (const pair of pairs) {
+      straight.set(pair.j - i, pair);
+      if (pair.score > (ends[pair.j]?.score ?? -Infinity)) ends[pair.j] = pair;
+    }
+  });
+  // A few lines can be equal anywhere.
+  if (!best || best.score < 3) return expected;
+  let above: Pair | undefined = best;
+  let below = best;
+  while (above && above.i > each) {
+    below = above;
+    above = above.before;
+  }
+  // The line itself changed or is gone. It is as far from the pair above it as it
+  // was, but not past the pair below it.
+  if (!above) return below.j + each - below.i;
+  const at = above.j + each - above.i;
+  if (above.i === each || below === above) return at;
+  return Math.max(above.j + 1, Math.min(below.j - 1, at));
+}
+
+// Where the line with this text around it is now, at most a page from where it
+// is expected. Edits come on either side of a line, so no single line tells how
+// far it went. Without an answer it is where it is expected.
+async function foundAgain(
+  rows: Rows,
+  around: (string | undefined)[],
+  expected: number,
+) {
+  const row = await rows.locate("head", expected);
+  if (row === undefined) return expected;
+  await rows.ensure(row - each, row + each + 1);
+  const there = textAround(rows, expected);
+  if (around.every((text, i) => text === there[i])) return expected;
+  const reach = Rows.pageSize;
+  await rows.ensure(row - reach, row + reach);
+  const first = expected - reach;
+  const texts = Array.from({ length: 2 * reach + 1 }, (_, i) =>
+    textOf(rows, first + i),
+  );
+  return first + linedUp(around, texts, reach);
+}
 
 // A place in an earlier version of the new file, as a place in this one. Lines
 // can be added or removed above it. The old file is still the same, so an
@@ -10,8 +113,8 @@ export async function followed(
   pos: Position,
 ): Promise<Position> {
   const { same, active, baseId, headId } = pos;
-  if (!same || headId === page.after?.id || baseId !== page.before?.id)
-    return pos;
+  if (!same && !active?.around) return pos;
+  if (headId === page.after?.id || baseId !== page.before?.id) return pos;
   // Without new lines there is nothing to carry over.
   if (!page.head.lines) return pos;
   const cell = async (line: number) => {
@@ -22,29 +125,33 @@ export async function followed(
     if (row?.head) return { side: "head" as const, line: row.head.line };
     if (row?.base) return { side: "base" as const, line: row.base.line };
   };
-  const top = await cell(same.old);
-  if (!top) return pos;
-  const shift = top.side === "head" ? top.line - same.line : 0;
+  const top = same && (await cell(same.old));
+  const shift = same && top?.side === "head" ? top.line - same.line : 0;
   // A line that is only in the new file can be gone, with those before or
   // after it.
   const near = (line: number) =>
     Math.max(1, Math.min(page.head.lines, line + shift));
-  const headLine = active?.headLine && near(active.headLine);
+  // The cursor stays on its side. An old line keeps its number there.
+  let moved = active;
+  if (active?.side === "head") {
+    const at = active.old ? await cell(active.old) : undefined;
+    let line = near(active.line);
+    if (at?.side === "head") line = at.line;
+    else if (active.around)
+      line = await foundAgain(rows, active.around, line).catch(() => line);
+    line = Math.max(1, Math.min(page.head.lines, line));
+    moved = { ...active, line };
+  }
+  if (!top) return { ...pos, active: moved };
   // An old line that is still on screen keeps its number.
   const stays =
     pos.side === "base" && (await rows.locate("base", pos.line)) !== undefined;
-  // The cursor stays on its side. An old line keeps its number there.
-  const moves = active?.side === "head";
-  const at = moves && active.old ? await cell(active.old) : undefined;
   return {
     ...pos,
     ...(!stays && { ...top, offset: same.offset }),
-    active: active && {
-      ...active,
-      headLine,
-      ...(moves && {
-        line: at?.side === "head" ? at.line : near(active.line),
-      }),
+    active: moved && {
+      ...moved,
+      headLine: moved.headLine && near(moved.headLine),
     },
   };
 }

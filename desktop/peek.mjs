@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { frames, point } from "./navigation.mjs";
+import { routesApply } from "./responses.mjs";
 
 const parts = 400;
 const line = (n) => 4 * n + 2;
@@ -234,6 +235,66 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   await press("c");
   await title.getByText(`counts.ts · head lines ${began}–${ended}`).waitFor();
   await press("Escape");
+  // A triple click marks a line with its number, which is not copied. `f` takes
+  // the name under the pointer.
+  const mark = async (n, name) => {
+    await show(1e9, 4 * parts);
+    const { x, y } = await box(n, name);
+    await page.mouse.click(x, y, { clickCount: 3 });
+  };
+  await mark(4 * parts, "}");
+  await page.evaluate(() => {
+    window.copied = undefined;
+  });
+  await press("ControlOrMeta+c");
+  await page.waitForFunction(() => window.copied);
+  assert.equal(await page.evaluate(() => window.copied), "}");
+  await mark(4 * parts - 1, `add${parts - 2}`);
+  await press("f");
+  const field = page.getByLabel("Search in the file", { exact: true });
+  await field.waitFor();
+  assert.equal(await field.inputValue(), `add${parts - 2}`);
+  await press("Escape");
+  // Select all takes the page, and stays when a key comes.
+  await page.evaluate(() => document.execCommand("selectAll"));
+  await press("ControlOrMeta+c");
+  assert.match(await page.evaluate(() => String(getSelection())), /Open definition/);
+  await page.evaluate(() => getSelection().removeAllRanges());
+
+  // With no room beside the name, its card leaves all of Peek in view.
+  await excerpt.evaluate((el) => {
+    el.style.width = "24rem";
+  });
+  await show(1e9, 4 * parts);
+  const named = await box(4 * parts - 1, `add${parts - 2}`);
+  await page.mouse.move(named.x - 2, named.y);
+  await page.mouse.move(named.x, named.y);
+  await card.waitFor();
+  await frames(page);
+  const [shown, whole] = [await card.boundingBox(), await page.locator(".peek").boundingBox()];
+  assert.ok(shown.y + shown.height <= whole.y, JSON.stringify({ shown, whole }));
+  await press("Escape");
+
+  // Rows that failed to load come once the daemon answers, with one message.
+  await page.reload();
+  await page.locator('.code[aria-label="use.ts"] .source').first().waitFor();
+  await point(page, "add200(1)", "add200");
+  await press("v");
+  await excerpt.locator(".definition").waitFor();
+  const rows = "**/owner/file_rows";
+  let failed = 0;
+  await page.route(rows, (route) => {
+    failed++;
+    return route.fulfill({ status: 503, body: "{}" });
+  });
+  await routesApply(page);
+  await excerpt.evaluate((el) => el.scrollTo(0, 0));
+  const message = page.locator(".messages").getByText("Cannot complete file_rows (503)");
+  await message.waitFor();
+  while (failed < 2) await frames(page);
+  assert.equal(await message.count(), 1);
+  await page.unroute(rows);
+  await excerpt.locator('[data-line="1"]').waitFor();
   await press("Escape");
   agent("withdraw", { review_id: review.review_id });
 }

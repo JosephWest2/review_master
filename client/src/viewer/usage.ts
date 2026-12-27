@@ -263,6 +263,8 @@ export function placeNavigation(
   // Rows arrived or the pane changed while the name was out of view.
   let stale = false;
   let away = false;
+  // The list was in view when the layout or the file changed.
+  let kept = false;
   // The keyboard passes over a list that is wholly out of its pane.
   let seen: IntersectionObserver | undefined;
   function reach(shown: boolean) {
@@ -520,6 +522,7 @@ export function placeNavigation(
           fixed !== undefined &&
           (state.wants ?? "place") === "place"
         ) {
+          kept ||= !panel.inert;
           if (!viewer()) {
             style.display = "none";
             return;
@@ -533,6 +536,9 @@ export function placeNavigation(
           follow();
           pan();
         } else if (changed) {
+          // Another layout can have the name just out of view.
+          if (kept && line()) state.wants = "list";
+          kept = false;
           fixed = undefined;
           if (viewer()) {
             if (size !== measure()) spot = undefined;
