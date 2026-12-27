@@ -1806,6 +1806,12 @@ mod tests {
             }
             fs::write(repo.join("lib.ts"), "let a = 1;\n").unwrap();
         }
+        // Another repository cannot get its files.
+        let elsewhere = root.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let other = api.explore(json!({"path":elsewhere})).await.unwrap();
+        let goes = json!({"from":from,"follows":other["exploration_id"]});
+        assert!(api.explore(goes).await.is_err());
     }
 
     // Three pages, each with a file that does not fit in a first build beside
