@@ -3261,12 +3261,6 @@ async fn resolution_changes_during_and_after_typescript_indexing() -> Result<()>
     );
     let opened = nav.api.explore(json!({"path":root})).await?;
     assert_eq!(opened["navigation"][0]["attached"], false, "{opened}");
-    assert!(
-        opened["navigation"][0]["reason"]
-            .as_str()
-            .unwrap()
-            .ends_with("base.json changed.")
-    );
     nav.api.shutdown().await;
     Ok(())
 }

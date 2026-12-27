@@ -1110,7 +1110,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         Auto,
         TEXT,
         json!(
-            "No index covers this code yet, so definitions and uses are approximate. If the person is going to read code here, end your reply by offering one, in a sentence that says what they gain (exact definitions and uses), about how long it takes (seconds for a small project, minutes and several GB of memory for a large one) and that it runs the project's own build scripts and macros. Build it once they agree, or at once if their request or standing instructions ask for an index or for exact definitions: rvw index build (build_index). It runs in the background and can start before browser pairing finishes."
+            "No index covers this code as it is now, so definitions and uses are approximate. If the person is going to read code here, end your reply by offering one, in a sentence that says what they gain (exact definitions and uses), about how long it takes (seconds for a small project, minutes and several GB of memory for a large one) and that it runs the project's own build scripts and macros. Build it once they agree, or at once if their request or standing instructions ask for an index or for exact definitions: rvw index build (build_index). It runs in the background and can start before browser pairing finishes."
         ),
         json!("text"),
         "Guidance when a project opens without a precise index.",
@@ -1119,6 +1119,71 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
         false,
     );
+    for (state, text, help) in [
+        (
+            "attached",
+            "Precise index attached.",
+            "Definitions and uses are exact.",
+        ),
+        (
+            "stale",
+            "{reason} Definitions and uses are approximate until it is built again. If the person is going to read code here, offer that, or do it at once if their request or standing instructions ask for an index: rvw index build (build_index).",
+            "The index is of an earlier state. {reason} says what changed.",
+        ),
+        (
+            "building",
+            "An index is being built, so there is nothing to offer or to start. Definitions and uses are approximate until it is attached. rvw index list --wait (list_indexers with wait) returns when the build ends.",
+            "A build is running or queued.",
+        ),
+        (
+            "failed",
+            "The last index build failed, so definitions and uses are approximate. Tell the person why, and build again only once that has changed: {reason}",
+            "The last build failed. {reason} is its error.",
+        ),
+        (
+            "cancelled",
+            "The last index build was cancelled, so definitions and uses are approximate. Build one if the person asks for it: rvw index build (build_index).",
+            "The last build was cancelled.",
+        ),
+        (
+            "missing",
+            "No index can be built here yet, so definitions and uses are approximate. Missing {missing}. {supply} Tell the person, or install it if they have asked for that.",
+            "A program that the build needs is not there. {missing} names it and {supply} says where it comes from.",
+        ),
+        (
+            "other_code",
+            "Definitions and uses are approximate here. This code differs from the working tree, and an index is built only for that.",
+            "The code shown is not the one in the working tree.",
+        ),
+        (
+            "no_git",
+            "Definitions and uses are approximate here. An index needs a Git working tree, and this directory is in none.",
+            "The directory is not in a Git repository.",
+        ),
+        (
+            "unavailable",
+            "Definitions and uses are approximate here. The indexer for this language has no release for this platform.",
+            "No index can be built for the language on this machine.",
+        ),
+        (
+            "download",
+            "The first build also downloads the indexer.",
+            "Added where a build can help and its indexer is not installed.",
+        ),
+    ] {
+        add(
+            &format!("guidance.index.{state}"),
+            In("Agent guidance / State of the index", &title(state)),
+            TEXT,
+            json!(text),
+            json!("text"),
+            help,
+            "precise navigation scip",
+            "global",
+            false,
+            false,
+        );
+    }
     for op in operations::OPERATIONS {
         add(
             &format!("guidance.tools.{}", op.name),

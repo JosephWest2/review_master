@@ -43,14 +43,23 @@ A new operation goes into `crates/server/src/operations.rs` and into this table.
 Opening a path with `rvw .` prints how the window or browser opens, then navigation. It starts
 the browser after that, and nothing waits for pairing.
 `get_context`, `show` and `annotate` return the same information in `navigation` on both
-interfaces. Each entry names a project with an indexer by language and directory, and says
-whether an index is attached to the displayed snapshot. Without one, `guidance.navigation`
-asks the agent to offer the person who will read the code an index, with its gain and cost, and to
-build it once they agree. It appears once for all of them, and not in a directory without Git, where
-a build is refused. A project is left out when indexes stored for another language or directory
+interfaces. Each entry names a project with an indexer by language and directory, with the
+`state` of its index for the displayed snapshot. `guidance` says what that means and what to do.
+An entry has none if one before it says the same. The texts are settings:
+
+| `state` | Setting | An offer |
+| --- | --- | --- |
+| `not_built`, `stale` | `guidance.navigation`, `guidance.index.stale` | Yes. The person agrees before the build runs, or has already asked for an index |
+| `failed`, `cancelled` | `guidance.index.` and the state | No. With the start and the end of the error, which `list_indexers` has in full |
+| `building` | `guidance.index.building` | No. Any build in this repository counts, as only one runs at a time |
+| `attached` | `guidance.index.attached` | No |
+| `other_code`, `no_git`, `unavailable` | `guidance.index.` and the state | No. No build would help for this code |
+
+If the caller's path and its usual install directory lack a tool that the build needs,
+`guidance.index.missing` takes the place of the text.
+A project is left out when indexes stored for another language or directory
 answer for at least half of its source, as an attached file can.
-A tool missing from the caller's path and its usual install directory appears in `missing` with its
-remedy in `supply`. Packages that are not installed appear in `warnings`, as in the answer to a build request and under `parser` in `list_indexers`.
+Packages that are not installed appear in `warnings`, as in the answer to a build request and under `parser` in `list_indexers`.
 
 The indexer languages are `rust`, `typescript` (also `javascript`), `python` and `go`.
 A build [finds the projects](using.md#precise-index-projects) in the repository and runs one
@@ -208,7 +217,8 @@ help, as last saved when a client connects. Together with Review Master's defaul
 they stay within 2,048 characters, where some clients stop reading; `get_guidelines` has the
 full guidance. `standing_instructions` in the result of
 `submit_review`, of `show` with `repo` and of any other call that opens a project always has the
-current text; `rvw .` prints it last, because agents overlooked it above the rest. Other
+current text; `rvw .` prints it last, because agents overlooked it above the rest, and
+`rvw sessions` prints it on standard error, because some stopped there. Other
 results leave it out, so reading and steering cost nothing extra. Without it, whether to build
 an index is the person's choice.
 

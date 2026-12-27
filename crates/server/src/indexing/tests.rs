@@ -1861,6 +1861,119 @@ fn fake_index(root: &Path, project: &str, files: &[&str]) -> std::io::Result<()>
     std::fs::write(root.join(project).join("index"), docs.collect::<String>())
 }
 
+/// One statement for each state, and an offer only where a build would help.
+#[tokio::test]
+async fn an_agent_is_told_the_state_of_the_index() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        (".gitignore", "wait\nfail\n.venv\n"),
+        ("setup.py", ""),
+        ("a.py", "fn add() {}\n"),
+    ]);
+    fake_index(&root, ".", &["a.py"])?;
+    let git = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        let done = git.arg("-C").arg(&root).args(args).output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    git(&["add", "-A"]);
+    let commit = [
+        "-c",
+        "user.name=a",
+        "-c",
+        "user.email=a",
+        "commit",
+        "-qm",
+        "a",
+    ];
+    git(&commit);
+    std::fs::write(root.join("a.py"), "fn add() {}\n#\n")?;
+    git(&[&commit[..], &["-a"]].concat());
+    let fake = Fake::new(&root).await?;
+    let told = async |at: Option<&str>| {
+        let mut input = json!({"path":root});
+        if let Some(at) = at {
+            input["at"] = json!(at);
+        }
+        let mut shot = fake.api.explore(input).await.unwrap();
+        let rows = &mut shot["navigation"];
+        // As the CLI and the MCP server do.
+        super::navigation_requirements(
+            rows,
+            root.to_str().unwrap(),
+            Some("Lacks {missing}"),
+            |_| None,
+        );
+        assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+        let text = rows[0]["guidance"].as_str().unwrap().to_owned();
+        assert!(!text.contains(['{', '}']), "{text}");
+        let offered = text.contains("If the person is going to read code here");
+        // It has no environment, which only matters to a build.
+        let helps = ["not_built", "stale", "failed", "cancelled"];
+        let helps = helps.iter().any(|s| rows[0]["state"] == *s);
+        assert_eq!(rows[0]["warnings"].is_array(), helps, "{rows}");
+        (rows[0]["state"].as_str().unwrap().to_owned(), offered, text)
+    };
+    let expect =
+        |(state, offered, text): (String, bool, String), wanted: &str, offer: bool, says: &str| {
+            assert_eq!((&*state, offered), (wanted, offer), "{text}");
+            assert!(text.contains(says), "{text}");
+        };
+    expect(told(None).await, "not_built", true, "No index covers");
+    // An index of the working tree would not answer there.
+    expect(
+        told(Some("HEAD~1")).await,
+        "other_code",
+        false,
+        "differs from the working tree",
+    );
+    expect(
+        told(Some("HEAD")).await,
+        "not_built",
+        true,
+        "No index covers",
+    );
+    std::fs::write(root.join("wait"), "")?;
+    fake.build(json!({})).await?;
+    expect(told(None).await, "building", false, "is being built");
+    std::fs::remove_file(root.join("wait"))?;
+    fake.settled().await;
+    expect(
+        told(None).await,
+        "attached",
+        false,
+        "Precise index attached.",
+    );
+    std::fs::write(root.join("a.py"), "fn add() {}\n##\n")?;
+    expect(told(None).await, "stale", true, "another state of the code");
+    std::fs::write(root.join("fail"), "")?;
+    fake.build(json!({})).await?;
+    fake.settled().await;
+    expect(
+        told(None).await,
+        "failed",
+        false,
+        "scip-python stopped without an index",
+    );
+    std::fs::remove_file(root.join("fail"))?;
+    std::fs::write(root.join("wait"), "")?;
+    fake.build(json!({})).await?;
+    let cancel = crate::operations::Action::CancelBuild;
+    fake.api
+        .indexing(cancel, fake.scope.clone(), json!({}))
+        .await?;
+    fake.settled().await;
+    expect(told(None).await, "cancelled", false, "was cancelled");
+    std::fs::remove_dir_all(root.join(".git"))?;
+    expect(
+        told(None).await,
+        "no_git",
+        false,
+        "needs a Git working tree",
+    );
+    fake.api.shutdown().await;
+    Ok(())
+}
+
 /// Each project and, unless it was built, what became of it.
 fn names(rows: &Value) -> Vec<String> {
     let rows = rows.as_array().unwrap().iter();
@@ -1924,7 +2037,7 @@ async fn one_request_builds_each_project_below_the_root() -> anyhow::Result<()> 
     let open = api.explore(json!({"path":root})).await?;
     let rows = open["navigation"].as_array().unwrap();
     assert_eq!(rows.len(), 5);
-    assert_eq!(rows.iter().filter(|r| r["guidance"].is_string()).count(), 1);
+    assert!(rows.iter().all(|r| r["state"] == "not_built"));
     let started = build(json!({})).await?;
     assert_eq!(
         names(&started["builds"]),
@@ -2290,7 +2403,7 @@ fn python_finds_the_projects_own_environment_and_its_packages() -> anyhow::Resul
     assert_eq!(lacks(Some(dir)), None);
     // Opening the project says the same.
     let mut opened = json!([{"language":"python","project":"app"}]);
-    super::navigation_requirements(&mut opened, root.to_str().unwrap(), |_| None);
+    super::navigation_requirements(&mut opened, root.to_str().unwrap(), None, |_| None);
     assert_eq!(opened[0]["warnings"], Value::Null, "{opened}");
     let library = home.canonicalize()?.join("lib/python3.13");
     let sites = ["./old-1.egg", "../../../../src"];

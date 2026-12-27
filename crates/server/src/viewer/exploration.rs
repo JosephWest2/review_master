@@ -322,7 +322,9 @@ impl Api {
                             != old_base.as_ref().and_then(|s| s.files().get(&name));
                 }
             }
-            let navigation = report.map(|api| api.navigation_status(&reader, &repo, &payload));
+            let fresh = payload["head"]["requested"] == "WORKTREE";
+            let navigation =
+                report.map(|api| api.navigation_status(&reader, &repo, &payload, fresh));
             let mut result = json!({"changed":changed});
             if let Some(status) = navigation {
                 result["repo"] = json!(repo);

@@ -389,7 +389,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - *Your standing instructions* under *Agent guidance* tells every agent what you always want, such
   as "Always use a SCIP indexer. Install it as needed." Agents get it as your instruction when
   they connect, open a project or submit a review. Without
-  that, an agent may offer an index when you are going to read code that has none, and builds it
+  that, an agent may offer an index when you are going to read code that has none or an old one, and builds it
   once you agree. Also:
   `rvw config set guidance.custom_instructions="…"`.
 - The gear opens Settings. Choose a group from the list, or search all of them by name,

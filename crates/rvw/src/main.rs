@@ -27,6 +27,7 @@ mod log;
 mod mcp;
 
 use anyhow::{Context, Result, ensure};
+use clap::error::{ContextKind, ContextValue};
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use rvw_server::operations::{Action, OPERATIONS, Operation, RequestJson};
 use serde_json::{Value, json};
@@ -585,7 +586,16 @@ async fn run() -> Result<ExitCode> {
             ExitCode::FAILURE
         });
     }
-    let matches = cli().get_matches();
+    let matches = cli().try_get_matches().unwrap_or_else(|mut e| {
+        // It repeats an argument that nothing expects, such as a pasted token.
+        if let Some(ContextValue::String(text)) = e.get(ContextKind::InvalidArg)
+            && text.chars().count() > 40
+        {
+            let start = text.chars().take(20).collect::<String>() + "…";
+            e.insert(ContextKind::InvalidArg, ContextValue::String(start));
+        }
+        e.exit()
+    });
     let mut explicit =
         std::iter::successors(Some(&matches), |m| m.subcommand().map(|(_, sub)| sub))
             .filter_map(|m| m.get_one::<String>("identity"));
@@ -652,35 +662,20 @@ async fn run() -> Result<ExitCode> {
                     " ",
                 )
             };
-            let [project, reason] =
-                ["project", "reason"].map(|key| entry[key].as_str().map(one_line));
+            let [project, state, guidance] =
+                ["project", "state", "guidance"].map(|key| entry[key].as_str().map(one_line));
             let place = match project.as_deref() {
                 None | Some(".") => String::new(),
                 Some(project) => format!(" in {project}"),
             };
-            say!(
-                "{language} navigation{place}: {}",
-                entry["guidance"]
-                    .as_str()
-                    .or(reason.as_deref())
-                    .unwrap_or("Precise index attached.")
-            );
+            // An entry before it says what to do about the same state.
+            let text = guidance.or(state.map(|s| s.replace('_', " ")));
+            say!("{language} navigation{place}: {}", text.unwrap_or_default());
             if let Some(tree) = entry["tree"].as_str() {
                 say!("Tree {tree}");
             }
             if let Some(settings) = entry["settings"].as_object() {
                 say!("Built with {}", json!(settings));
-            }
-            if entry["guidance"].is_string()
-                && let Some(reason) = reason
-            {
-                say!("{reason}");
-            }
-            if let Some(missing) = entry["missing"].as_str() {
-                say!(
-                    "Missing {missing}. {}",
-                    entry["supply"].as_str().unwrap_or_default()
-                );
             }
             for warning in entry["warnings"].as_array().into_iter().flatten() {
                 say!("{}", one_line(warning.as_str().unwrap_or_default()));
@@ -713,6 +708,13 @@ async fn run() -> Result<ExitCode> {
                 "sessions".into()
             };
             daemon::ensure_running().await?;
+            // Agents have asked for the sessions and stopped there. This does
+            // not go into the JSON.
+            if command == "sessions"
+                && let Some(text) = data::settings().standing_instructions()
+            {
+                note!("{text}");
+            }
             let text = control::endpoint(&data::directory()?, &command).await?;
             reply(text, command.starts_with("revoke"))?;
         }
