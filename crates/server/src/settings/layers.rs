@@ -349,21 +349,29 @@ impl User {
         self.validate_noting(&mut Rejected::new())
     }
     fn validate_noting(&self, rejected: &mut Rejected) -> Result<()> {
-        let mut result = Ok(());
+        let mut problems: Vec<String> = vec![];
         for scope in self.0.keys() {
-            let view = View::new(self, scope);
-            let place = place(scope);
-            let next = view.options_noting(rejected).map(drop).map_err(|e| {
-                let problems: Vec<_> = e
-                    .to_string()
-                    .lines()
-                    .map(|l| format!("{place}{l}"))
-                    .collect();
-                invalid(problems.join("\n"))
-            });
-            result = both(result, next);
+            let mut own = Rejected::new();
+            if let Err(error) = View::new(self, scope).options_noting(&mut own) {
+                for line in error.to_string().lines() {
+                    // Every section also has the mistakes outside all of them.
+                    let here = own.values().flatten().any(|r| r["reason"] == line);
+                    let place = if here { place(scope) } else { String::new() };
+                    let problem = format!("{place}{line}");
+                    if !problems.contains(&problem) {
+                        problems.push(problem);
+                    }
+                }
+            }
+            for (key, rows) in own {
+                rejected.entry(key).or_default().extend(rows);
+            }
         }
-        result
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid(problems.join("\n")))
+        }
     }
 }
 
