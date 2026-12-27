@@ -938,7 +938,7 @@ export async function awayDrafts(page, root, { agent }) {
   await button("Submitted").waitFor();
   await button("Unified").click();
   await page.locator(".code:not(.split) .source").first().waitFor();
-  await page.locator(".code .row").filter({ hasText: "row9 =" }).locator(".marker").click();
+  await page.locator(".code .row").filter({ hasText: "row9 =" }).locator(".marker.draft").click();
   assert.equal(await field.inputValue(), "Beside a comment");
   await press("Escape");
   await button("Submitted").click();
@@ -1210,6 +1210,12 @@ export async function feedbackList(page, root, { agent }) {
     assert.equal(await field.inputValue(), "Unsent reply");
     await field.fill("");
     await press("Escape");
+    // The file does not wait for the places of its drafts.
+    await page
+      .locator(".code .row")
+      .filter({ hasText: "function delay" })
+      .locator(".marker.draft")
+      .waitFor();
     await source("function delay").hover();
     await press("c");
     assert.equal(await field.inputValue(), "Unsent comment");
@@ -1219,20 +1225,25 @@ export async function feedbackList(page, root, { agent }) {
     await press("Shift+ArrowDown");
     await press("c");
     await topic.filter({ hasText: "head lines 2–3" }).waitFor();
-    const placed = page.waitForResponse("**/owner/place_drafts");
-    agent("add-items", { review_id, revision: 2, items: [{ path }] });
-    await (await placed).finished();
-    await page.evaluate(
-      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
-    );
+    const placed = async (act) => {
+      const answer = page.waitForResponse("**/owner/place_drafts");
+      await act();
+      await (await answer).finished();
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+    };
+    await placed(() => agent("add-items", { review_id, revision: 2, items: [{ path }] }));
     await topic.filter({ hasText: "head lines 2–3" }).waitFor();
     assert.equal(await field.inputValue(), "");
     await press("Escape");
     await press("Escape");
     // Compared with the revision they were written on, they open on the new
-    // side too. On the old side the draft is at its own line.
+    // side too, once it is placed. On the old side the draft is at its own line.
     await button("Compare with").click();
-    await page.locator(".picker button").filter({ hasText: "Revision 1" }).first().click();
+    await placed(() =>
+      page.locator(".picker button").filter({ hasText: "Revision 1" }).first().click(),
+    );
     await button("Submitted").waitFor();
     await button("Split").click();
     const pane = (side) =>
