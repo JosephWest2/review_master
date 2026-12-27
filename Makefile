@@ -64,5 +64,5 @@ desktop-test: build notices desktop/node_modules/.installed
 
 .PHONY: acceptance
 acceptance: export RVW_TEST_MAKE := $(MAKE)
-acceptance:
+acceptance: desktop/node_modules/.installed
 	$(HEADLESS) node --test desktop/acceptance.mjs
