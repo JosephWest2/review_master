@@ -553,6 +553,7 @@ export function App() {
       act("undo_settings", { id: event.id }),
     );
   }
+  const waits = (id: string) => inbox().queue.find((e) => e.review.id === id);
   async function announce({ review: r }: Entry) {
     const blocking = r.mode === "blocking";
     const keys = [
@@ -572,10 +573,9 @@ export function App() {
       // A review an agent waits on is worth a notice without its settings.
     }
     if (!told) return;
-    const listed = () => inbox().queue.find((e) => e.review.id === r.id);
-    if (!listed()) return;
+    if (!waits(r.id)) return;
     const title = () => {
-      const { mode, title } = listed()?.review ?? r;
+      const { mode, title } = waits(r.id)?.review ?? r;
       return `${mode === "blocking" ? "Blocking review" : "New review"} · ${title}`;
     };
     setMessages((messages) => [
@@ -679,7 +679,12 @@ export function App() {
     setInbox(next);
     setMessages((messages) =>
       messages.filter(
-        (m) => !m.review || next.queue.some((e) => e.review.id === m.review),
+        // An answer that can be undone brings the notice back.
+        (m) =>
+          !m.review ||
+          [...next.queue, ...next.history].some(
+            (e) => e.review.id === m.review && e.review.status === "pending",
+          ),
       ),
     );
     setInitialized(true);
@@ -1568,6 +1573,11 @@ export function App() {
   // only half written. Look again, which takes seconds in a large repository.
   async function reload() {
     if (reloading() !== undefined) return;
+    // Back and Forward show their place first.
+    if (loading && !isCurrent()) {
+      const run = () => payload()?.head.live && void reload();
+      return press({ kind: "step", run });
+    }
     const from = snapshot();
     const load = begin();
     load.looks = true;
@@ -3115,7 +3125,11 @@ export function App() {
                       e.preventDefault();
                       const dialog = e.currentTarget;
                       const form = new FormData(dialog);
-                      const line = Number(form.get("line"));
+                      // Past any file, but still a number for the daemon.
+                      const line = Math.min(
+                        Number(form.get("line")),
+                        Number.MAX_SAFE_INTEGER,
+                      );
                       const side =
                         form.get("side") === "base" ? "base" : "head";
                       const v = viewer();
@@ -3220,7 +3234,11 @@ export function App() {
             <span>{unread()}</span>
           </div>
         </Show>
-        <For each={messages().filter((m) => m.text !== offline())}>
+        <For
+          each={messages().filter(
+            (m) => m.text !== offline() && (!m.review || waits(m.review)),
+          )}
+        >
           {(message) => {
             const dismiss = () => {
               setMessages((items) => items.filter((m) => m !== message));

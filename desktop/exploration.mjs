@@ -789,7 +789,17 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await atTip("has moved").waitFor();
   assert.ok((await reading.getAttribute("aria-description")).includes(capturedHead));
   assert.match(await button("Open in editor").getAttribute("aria-description"), /may differ/);
+  // Reload waits for a place that Back is still loading.
+  await row("extra.txt").click();
+  await source("automatic update").waitFor();
+  const loads = "**/owner/get_exploration";
+  const landed = Promise.withResolvers();
+  await page.route(loads, (route) => landed.promise.then(() => route.continue()), { times: 1 });
+  const asked = page.waitForRequest(loads);
+  await page.keyboard.press("Alt+ArrowLeft");
+  await asked;
   await button("Reload").click();
+  landed.resolve();
   await source("old column").waitFor();
   git("switch", "-q", "main");
   run(`${path}:3`, "--at", "HEAD", "--compare", "HEAD~1");
@@ -823,6 +833,12 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
       el === reading,
     );
   }
+  // The tip goes back to the picker under the pointer when the focus leaves.
+  await reading.hover();
+  await against.focus();
+  await page.locator(".selector[aria-label=At]:not([data-tip])").waitFor();
+  await page.locator(".code").focus();
+  await page.locator(".selector[aria-label=At][data-tip]").waitFor();
   const editor = button("Open in editor");
   assert.match(await editor.getAttribute("aria-description"), /reading a snapshot/);
   // Keyboard focus looks different from the outline of the side being read.
@@ -833,12 +849,6 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     const root = document.documentElement;
     const { theme } = root.dataset;
     const style = (name) => getComputedStyle(document.querySelector(`[aria-label="${name}"]`));
-  // The tip goes back to the picker under the pointer when the focus leaves.
-  await reading.hover();
-  await against.focus();
-  await page.locator(".selector[aria-label=At]:not([data-tip])").waitFor();
-  await page.locator(".code").focus();
-  await page.locator(".selector[aria-label=At][data-tip]").waitFor();
     const schemes = [
       "One Dark",
       "GitHub Dark",
