@@ -183,7 +183,11 @@ impl Operation<'_> {
         let mut op = self.reader.operation();
         op.deadline = self.deadline;
         let view = Comparison::build(&mut op, head, Some(base))?;
-        ensure!(!view.changes.is_empty(), "no changes between snapshots");
+        ensure!(
+            !view.changes.is_empty(),
+            "no changes between snapshots{}",
+            head.doubt()
+        );
         // The comparison accounts for worktree fingerprints even when bytes
         // were too large to store. Include both names of a policy rename.
         let paths: BTreeSet<_> = view
@@ -291,6 +295,11 @@ impl Operation<'_> {
                 same(&now, &head),
                 "head {name} is not the code in revision {number}, {advice}"
             );
+            ensure!(
+                now.uncertain.is_empty(),
+                "head {name} may not be the code in revision {number}, {advice}{}",
+                now.doubt()
+            );
             // Its history can differ, and with it the merge base.
             head = now;
         }
@@ -351,6 +360,10 @@ impl Operation<'_> {
             if !head.changing.is_empty() {
                 after["changing_count"] = json!(head.changing.len());
                 after["changing"] = json!(head.changing.iter().take(32).collect::<Vec<_>>());
+            }
+            if !head.uncertain.is_empty() {
+                after["maybe_changed_count"] = json!(head.uncertain.len());
+                after["maybe_changed"] = json!(head.uncertain.iter().take(32).collect::<Vec<_>>());
             }
         }
         Ok(Prepared {

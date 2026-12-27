@@ -203,6 +203,41 @@ impl Content {
         Ok(())
     }
 
+    // Undo what Git does on checkout, where that needs no other program.
+    pub fn normalize(
+        &mut self,
+        op: &mut Operation<'_>,
+        stat: &Stat,
+        attr: Attributes,
+    ) -> Result<()> {
+        let mut bytes = Vec::new();
+        if attr.lfs {
+            let mut sha = gix_hash::hasher(Kind::Sha256);
+            self.stream(op, |chunk| {
+                sha.update(chunk);
+                let room = MAX_POINTER.saturating_sub(bytes.len());
+                bytes.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            })?;
+            // Git LFS stores an empty file and a pointer as they are.
+            if self.size != 0 && (self.size >= MAX_POINTER as u64 || !pointer(&bytes)) {
+                let (id, size) = (finish(sha)?, self.size);
+                bytes = format!(
+                    "version https://git-lfs.github.com/spec/v1\noid sha256:{id}\nsize {size}\n"
+                )
+                .into_bytes();
+            }
+        } else if attr.ident {
+            self.stream(op, |chunk| bytes.extend_from_slice(chunk))?;
+            bytes = collapse_ident(&bytes);
+        } else {
+            return Ok(());
+        }
+        self.unchanged(stat)?;
+        self.size = bytes.len() as u64;
+        self.source = Source::Memory(Cursor::new(bytes));
+        Ok(())
+    }
+
     // Hash raw bytes first. A Git blob header includes the canonical length,
     // so only files needing CRLF conversion need a second verification pass.
     pub fn verify(
@@ -309,6 +344,54 @@ impl Content {
         ensure!(remaining == 0, Changed);
         Ok(())
     }
+}
+
+// Git LFS looks for a pointer only in a file smaller than this.
+const MAX_POINTER: usize = 1024;
+
+fn pointer(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let mut lines = text
+        .strip_suffix('\n')
+        .unwrap_or(text)
+        .split('\n')
+        .filter(|l| !l.starts_with("ext-"));
+    matches!(
+        lines.next(),
+        Some(
+            "version https://git-lfs.github.com/spec/v1"
+                | "version https://hawser.github.com/spec/v1"
+                | "version http://git-media.io/v/2"
+        )
+    ) && lines
+        .next()
+        .and_then(|l| l.strip_prefix("oid sha256:"))
+        .is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        && lines
+            .next()
+            .and_then(|l| l.strip_prefix("size "))
+            .is_some_and(|n| n.parse::<u64>().is_ok())
+        && lines.next().is_none()
+}
+
+// `$Id: anything on one line$` becomes `$Id$`.
+fn collapse_ident(mut rest: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rest.len());
+    while let Some(at) = rest.windows(4).position(|w| w == b"$Id:") {
+        let (before, tail) = rest.split_at(at + 3);
+        out.extend_from_slice(before);
+        rest = match tail.iter().position(|b| matches!(b, b'$' | b'\n')) {
+            Some(end) if tail[end] == b'$' => {
+                out.push(b'$');
+                &tail[end + 1..]
+            }
+            _ => tail,
+        };
+    }
+    out.extend_from_slice(rest);
+    out
 }
 
 fn hasher_for_size(kind: Kind, size: u64) -> gix_hash::Hasher {

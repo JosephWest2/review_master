@@ -495,3 +495,44 @@ fn a_refusal_shortens_the_name_of_a_field() {
         "{reply}"
     );
 }
+
+/// Only a Git filter could tell whether the file changed, and it is not run.
+#[test]
+fn an_agent_learns_which_files_may_have_changed() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let refused = |args: &[&str]| {
+        let out = h.agent().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+    };
+    h.git(&["config", "filter.nb.clean", "sed s/OUT.*//"]);
+    fs::write(repo.join(".gitattributes"), "*.nb filter=nb\n").unwrap();
+    fs::write(repo.join("a.nb"), "limit = 1\nOUT xxxx\n").unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "notebook"]);
+    h.project("review.blocking_paths=['a.nb']");
+    fs::write(repo.join("a.nb"), "limit = 9\nOUT xxxx\n").unwrap();
+    let submit = ["submit", "--head", "WORKTREE", "--base", "HEAD"];
+    let error = refused(&submit);
+    assert!(
+        error.contains("no changes between snapshots. But these files may have changed")
+            && error.contains("a.nb"),
+        "{error}"
+    );
+
+    fs::write(repo.join("f"), "another").unwrap();
+    let receipt = h.rvw(&[&submit[..], &["--mode", "non_blocking"]].concat());
+    assert_eq!(receipt["mode"], "blocking");
+    let codes = receipt["warnings"].as_array().unwrap();
+    let warning = codes.iter().find(|w| w["code"] == "maybe_changed").unwrap();
+    assert_eq!(warning["paths"], json!(["a.nb"]));
+    assert!(warning["message"].as_str().unwrap().contains("git add"));
+    let id = receipt["review_id"].as_str().unwrap();
+    let status = h.rvw(&["status", id]);
+    assert_eq!(status["revision"]["head"]["maybe_changed"], json!(["a.nb"]));
+    // Nor is the working tree known to be what the revision holds.
+    let amend = ["amend", id, "--revision", "1", "--title", "New", "--head"];
+    let error = refused(&[&amend[..], &["WORKTREE"]].concat());
+    assert!(error.contains("may not be the code"), "{error}");
+}

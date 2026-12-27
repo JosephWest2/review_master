@@ -521,6 +521,14 @@ impl Database {
         if !current || self.extra.is_none() || self.changed(scope, &mut Seen::new()).is_some() {
             return false;
         }
+        // An equal tree says nothing about a source that may have changed.
+        let sources = self.paths.iter().map(|(name, ..)| name);
+        if sources
+            .into_iter()
+            .any(|name| snapshot.uncertain().contains(name))
+        {
+            return false;
+        }
         let Some(language) = self
             .built
             .as_ref()

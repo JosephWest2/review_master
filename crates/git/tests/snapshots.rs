@@ -2944,3 +2944,157 @@ async fn corrupt_historical_blob_does_not_block_revision() {
         .unwrap();
     assert_eq!(two.revision.items[0].target["missing"], true);
 }
+
+/// Git's index can no longer vouch for the file.
+fn touch(r: &Repo, name: &str) {
+    fs::File::open(r.path.join(name))
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+}
+
+#[test]
+fn lfs_files_are_compared_by_their_pointer() {
+    let r = Repo::new();
+    // The SHA-256 of "abc", from FIPS 180-2.
+    let abc = "version https://git-lfs.github.com/spec/v1\noid sha256:\
+        ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nsize 3\n";
+    let mut extended = abc.replace("oid", "ext-0-a sha256:0\noid");
+    extended.pop();
+    for (name, text) in [("a", abc), ("b", abc), ("empty", ""), ("held", &extended)] {
+        r.file(name, text);
+    }
+    r.commit();
+    r.file(
+        ".gitattributes",
+        "* filter=lfs text eol=crlf\n.git* !filter\n",
+    );
+    r.commit();
+    r.file("a", "abc");
+    r.file("b", "abcd");
+    r.file("new", "abc");
+    touch(&r, "empty");
+    touch(&r, "held");
+    let changes = || {
+        let (head, base) = (r.shot("WORKTREE"), r.shot("HEAD"));
+        let view = r.reader.compare(&head, Some(&base)).unwrap();
+        assert!(view.notices.is_empty());
+        let paths = view.changed_paths().unwrap().keys().cloned();
+        (
+            paths.collect::<Vec<_>>(),
+            view.rows("b").unwrap(),
+            r.shot("WORKTREE").files()["new"].id.clone(),
+        )
+    };
+    let (paths, rows, new) = changes();
+    assert_eq!(paths, ["b", "new"]);
+    assert_eq!(rows.notices, [Notice::Lfs(3), Notice::Lfs(4)]);
+    assert_eq!(new, r.git(&["rev-parse", "HEAD:a"]));
+
+    // An extension changes what the pointer names, so that is not known.
+    r.git(&["config", "lfs.extension.x.clean", "false"]);
+    assert!(changes().1.notices.contains(&Notice::RawFilter));
+}
+
+#[test]
+fn an_expanded_ident_is_not_a_change() {
+    let r = Repo::new();
+    r.file("file", "a $Id$ $Id: open\n$Id$\n");
+    r.file(".gitattributes", "file ident\n");
+    r.commit();
+    r.file("file", "a $Id: 1 $ $Id: open\n$Id: 2 $\n");
+    let (head, base) = (r.shot("WORKTREE"), r.shot("HEAD"));
+    let view = r.reader.compare(&head, Some(&base)).unwrap();
+    assert!(view.changed_paths().unwrap().is_empty());
+}
+
+#[test]
+fn filtered_files_of_the_same_size_may_have_changed() {
+    let r = Repo::new();
+    r.file(
+        ".gitattributes",
+        "sed filter=external\nwide working-tree-encoding=UTF-16BE\n",
+    );
+    r.git(&["config", "filter.external.clean", "printf stored"]);
+    r.file("sed", "plain text");
+    r.file("wide", b"\0w\0i\0d\0e");
+    r.commit();
+    touch(&r, "sed");
+    touch(&r, "wide");
+    let base = r.shot("HEAD");
+    let head = r.shot("WORKTREE");
+    assert_eq!(head.tree(), base.tree());
+    let view = r.reader.compare(&head, Some(&base)).unwrap();
+    assert!(view.changed_paths().unwrap().is_empty());
+    let rows = view.rows("sed").unwrap();
+    assert_eq!(rows.notices, [Notice::RawFilter, Notice::MaybeChanged]);
+    let prepared = r.code().prepare(core::Prepare {
+        scope: r.scope(),
+        number: 1,
+        payload: json!({"head":"WORKTREE"}),
+        previous: None,
+    });
+    assert!(prepared.unwrap().identity.is_none());
+
+    // The executable bit is certain all the same.
+    let path = r.path.join("wide");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let head = r.shot("WORKTREE");
+    let view = r.reader.compare(&head, Some(&base)).unwrap();
+    let paths: Vec<_> = view.changed_paths().unwrap().keys().collect();
+    assert_eq!(paths, ["wide"]);
+    assert_eq!(head.files()["wide"].id, base.files()["wide"].id);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+    r.file("sed", "longer plain text");
+    r.file("wide", "short");
+    let head = r.shot("WORKTREE");
+    assert!(head.uncertain().is_empty());
+    let view = r.reader.compare(&head, Some(&base)).unwrap();
+    assert_eq!(view.changed_paths().unwrap().len(), 2);
+    assert_eq!(view.rows("sed").unwrap().notices, [Notice::RawFilter]);
+}
+
+#[test]
+fn an_index_entry_without_a_size_decides_nothing_about_a_filtered_file() {
+    let r = Repo::new();
+    r.file(".gitattributes", "* filter=external\n.git* !filter\n");
+    r.git(&["config", "filter.external.clean", "printf stored"]);
+    r.file("file", "plain text");
+    r.commit();
+    // Git leaves the size and times out of an entry that it reads from a tree.
+    r.git(&["read-tree", "--empty"]);
+    r.git(&["read-tree", "HEAD"]);
+    // `git add -N` leaves them out as well, and an empty blob for the file.
+    r.file("new", "one\ntwo\n");
+    r.git(&["add", "-N", "new"]);
+    let (head, base) = (r.shot("WORKTREE"), r.shot("HEAD"));
+    assert_eq!(head.uncertain().iter().collect::<Vec<_>>(), ["file"]);
+    let view = r.reader.compare(&head, Some(&base)).unwrap();
+    let paths: Vec<_> = view.changed_paths().unwrap().keys().collect();
+    assert_eq!(paths, ["new"]);
+    assert_eq!(view.rows("new").unwrap().rows.len(), 2);
+}
+
+#[tokio::test]
+async fn a_target_that_may_have_changed_is_read_again() {
+    let r = Repo::new();
+    r.file(".gitattributes", "sed filter=external\n");
+    r.git(&["config", "filter.external.clean", "printf stored"]);
+    r.file("sed", "plain text");
+    r.file("other", "text");
+    r.commit();
+    let db = r.store().await;
+    let payload = json!({"head":"WORKTREE"});
+    let items = ["sed", "other"].map(|path| item(json!({"path":path})));
+    let one = r.submission(payload.clone(), items.to_vec());
+    let one = db.submit("s".into(), None, one).await.unwrap();
+    for item in ["it_1", "it_2"] {
+        db.check(one.review, 1, item.into(), true).await.unwrap();
+    }
+    r.file("sed", "plain-text");
+    let two = db.revise("s".into(), None, next(one.review, payload.clone()));
+    let two = two.await.unwrap();
+    assert_eq!(two.carried, ["it_2"]);
+    assert!(two.revision.changed.contains("it_1"));
+}

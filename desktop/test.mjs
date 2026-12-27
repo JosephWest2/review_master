@@ -42,7 +42,7 @@ import {
   zoomComments,
 } from "./comments.mjs";
 import { diagrams } from "./diagrams.mjs";
-import { exploration, lateColours } from "./exploration.mjs";
+import { exploration, filteredFiles, lateColours } from "./exploration.mjs";
 import { flags, installation, mac, motion } from "./installation.mjs";
 import { controlsAndMotion } from "./motion.mjs";
 import {
@@ -2147,6 +2147,8 @@ async function reviewsInBrowser(
   await exploration(tab, root, env, rvw, pairBrowser, submission, phase);
   phase("late colours");
   await lateColours(tab, root, env, rvw, pairBrowser);
+  phase("filtered files");
+  await filteredFiles(tab, root, env, rvw, pairBrowser);
   phase("viewer comparison");
   await viewerComparison(tab, root, env, rvw, submission);
   phase("checked ranges");

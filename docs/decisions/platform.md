@@ -115,7 +115,7 @@ the pin refs. The daemon reads working-tree files itself. The gitoxide crates (`
 **Reason.** Git is complete and correct for every repository format. One batched process avoids a
 process per read, and a stalled read can be stopped, even during pack decompression. Reading the
 working tree through Git could run a configured clean filter, so the daemon opens those files
-itself, without following symlinks.
+itself, without following symlinks. It works out Git LFS pointers and `ident` without the filter.
 
 **What would change it.** Nothing foreseen.
 

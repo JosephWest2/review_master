@@ -64,6 +64,10 @@ pub struct Snapshot {
     // with the same mode and id describe the same file.
     stored: BTreeSet<String>,
     raw_filters: BTreeSet<String>,
+    // Filtered files that hold what Git's index has, because an edit that
+    // kept their size would not be known.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    uncertain: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     changing: BTreeSet<String>,
 }
@@ -96,6 +100,25 @@ impl Snapshot {
         if self.omitted.len() < 32 {
             self.omitted.push(path.chars().take(4096).collect());
         }
+    }
+    /// Filtered files whose content on disk may differ from what is here.
+    pub fn uncertain(&self) -> &BTreeSet<String> {
+        &self.uncertain
+    }
+    /// The end of a refusal that would otherwise claim to know these files.
+    fn doubt(&self) -> String {
+        if self.uncertain.is_empty() {
+            return String::new();
+        }
+        let names: Vec<_> = self.uncertain.iter().take(8).map(String::as_str).collect();
+        let more = match self.uncertain.len() - names.len() {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        format!(
+            ". But these files may have changed. Only their Git filter or encoding could tell, and it is not run here. Stage them with git add, and ask again a few seconds later: {}{more}",
+            names.join(", ")
+        )
     }
     pub fn omitted_count(&self) -> usize {
         self.omitted_count

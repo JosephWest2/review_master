@@ -160,6 +160,10 @@ request. Items the reader added stay the reader's ([D33](decisions/reviews.md#d3
 long waits as `rvw wait` in the background. Everything works through plain tool calls; nothing
 depends on server notifications, sampling, tasks or input requests, because client support varies.
 
+**Files that may have changed.** Where only a Git filter or encoding could tell, `submit` and
+`revise` warn `maybe_changed` (side, count, sample paths), `head.maybe_changed` keeps the paths in
+`get_review`, and a refusal for want of changes names them. `git add` settles it.
+
 **What is next.** While a blocking review has no answer, `next` in the result of `submit_review`,
 `amend_review`, `submit_revision` and `get_review` gives the call that waits, for the agent's
 interface, and the number of open discussions. Questions, requests and the answer reach the agent

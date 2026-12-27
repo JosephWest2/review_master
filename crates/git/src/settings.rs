@@ -74,13 +74,17 @@ impl Policy {
                 .chain(path.match_indices('/').map(|(i, _)| &path[..i]))
                 .any(|p| paths.contains(p))
         };
-        head.files.iter().any(|(path, e)| {
-            matches(path) && (e.unavailable() || base.and_then(|b| b.files.get(path)) != Some(e))
-        }) || base.is_some_and(|b| {
-            b.files
-                .keys()
-                .any(|p| !head.files.contains_key(p) && matches(p))
-        })
+        // Nor can a file that may have changed.
+        head.uncertain.iter().any(|path| matches(path))
+            || head.files.iter().any(|(path, e)| {
+                matches(path)
+                    && (e.unavailable() || base.and_then(|b| b.files.get(path)) != Some(e))
+            })
+            || base.is_some_and(|b| {
+                b.files
+                    .keys()
+                    .any(|p| !head.files.contains_key(p) && matches(p))
+            })
     }
 }
 

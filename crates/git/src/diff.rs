@@ -25,6 +25,7 @@ pub enum Notice {
     Submodule,
     Lfs(u64),
     RawFilter,
+    MaybeChanged,
     Changing,
     RenameLimit,
 }
@@ -272,6 +273,11 @@ impl<'a> Comparison<'a> {
             || self.base.is_some_and(|s| s.raw_filters.contains(previous))
         {
             result.notices.push(Notice::RawFilter);
+        }
+        if self.at.uncertain.contains(path)
+            || self.base.is_some_and(|s| s.uncertain.contains(previous))
+        {
+            result.notices.push(Notice::MaybeChanged);
         }
         let data = |entry: Option<&Entry>| -> &[u8] {
             entry

@@ -310,12 +310,21 @@ export function Code(props: {
         [page.head, page.base]
           .map((side) => side.language ?? side.syntax?.name)
           .find(Boolean) ?? "Text";
-      const info = page.notices.map((n) =>
-        typeof n === "string" ? n : JSON.stringify(n),
-      );
+      const doubtful = page.notices.includes("MaybeChanged");
+      const info = page.notices
+        .filter((n) => !doubtful || n !== "RawFilter")
+        .map((n) =>
+          n === "MaybeChanged"
+            ? "May have changed. Only its Git filter or encoding could tell, so this is what Git's index has"
+            : n === "RawFilter"
+              ? "Shown as on disk, without its Git filter or encoding"
+              : typeof n === "string"
+                ? n
+                : JSON.stringify(n),
+        );
       if (page.head.limit || page.base.limit)
         info.push(`Plain text · ${page.head.limit ?? page.base.limit}`);
-      if (page.comparison && !page.status)
+      if (page.comparison && !page.status && !doubtful)
         info.push("Unchanged in this comparison");
       if (page.previous) info.push(`Renamed from ${page.previous}`);
       if (page.before && page.after && page.before.mode !== page.after.mode)
@@ -397,11 +406,13 @@ export function Code(props: {
           return;
         }
         setMessage(
-          page.notices.length
-            ? `No source rows · ${(page.after ?? page.before)?.size ?? 0} bytes`
-            : input.changes_only
-              ? "No changes to show. Choose Whole file for context."
-              : "Empty file",
+          doubtful && input.changes_only && !page.status
+            ? "This file may have changed. Choose Whole file to see what Git's index has."
+            : page.notices.length
+              ? `No source rows · ${(page.after ?? page.before)?.size ?? 0} bytes`
+              : input.changes_only
+                ? "No changes to show. Choose Whole file for context."
+                : "Empty file",
         );
         return;
       }

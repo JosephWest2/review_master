@@ -30,6 +30,7 @@ interface Page {
   next: number | null;
   files: File[];
   omitted: { head: { count: number }; base: { count: number } };
+  maybe_changed: { count: number; paths: string[] };
   notices: string[];
 }
 interface Branch {
@@ -184,6 +185,7 @@ export function Explorer(props: {
   const [size, setSize] = createSignal(21);
   const [height, setHeight] = createSignal(400);
   const [warning, setWarning] = createSignal("");
+  const [doubtful, setDoubtful] = createSignal("");
   const filtered = () => count() > 0;
   const opened = (node: Branch) =>
     toggles().get(node.path) ?? (node.depth === 0 || filtered());
@@ -507,9 +509,18 @@ export function Explorer(props: {
           setTotal(page.unfiltered_total);
           const omitted = page.omitted.head.count + page.omitted.base.count;
           setWarning(
-            [omitted ? `${omitted} paths omitted` : "", ...page.notices]
+            [
+              omitted ? `${omitted} paths omitted` : "",
+              page.maybe_changed.count ? "Filtered files may have changed" : "",
+              ...page.notices,
+            ]
               .filter(Boolean)
               .join(" · "),
+          );
+          const { count, paths } = page.maybe_changed;
+          const more = count - paths.length;
+          setDoubtful(
+            [...paths, ...(more ? [`and ${more} more`] : [])].join("\n"),
           );
         }
         paging = page.next !== null;
@@ -693,7 +704,7 @@ export function Explorer(props: {
       <Show
         when={expanded() && (filtered() || more() || warning() || failure())}
       >
-        <div class="hint">
+        <div class="hint" title={doubtful() || undefined}>
           <Show when={!failure()} fallback={failure()}>
             <Show when={filtered() && total()} fallback={`${loaded()} files`}>
               <Count n={loaded()} total={total()} unit="files" />
