@@ -464,6 +464,7 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
       if (name.startsWith("full")) localStorage.removeItem(name);
   });
   // With room again, a change of a draft leaves no older copy that could come back.
+  await page.locator(".code .marker.draft").first().waitFor();
   await page.keyboard.press("c");
   await comment.press("End");
   await comment.press("Backspace");
