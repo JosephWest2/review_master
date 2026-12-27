@@ -245,9 +245,18 @@ export function Selectors(props: {
       if (!side) return;
       // Refs belong to this opening, even if the next menu uses the same snapshot.
       const stop = new AbortController();
-      request<string[]>("refs", props.snapshot, stop.signal)
-        .then((names) => {
-          if (!stop.signal.aborted) setRefs(names);
+      request<{ names: string[]; partial: boolean }>(
+        "refs",
+        props.snapshot,
+        stop.signal,
+      )
+        .then(({ names, partial }) => {
+          if (stop.signal.aborted) return;
+          setRefs(names);
+          if (partial)
+            setError(
+              "There are too many names. Only the local branches are listed.",
+            );
         })
         .catch((e) => {
           if (!stop.signal.aborted) setError(e.message);

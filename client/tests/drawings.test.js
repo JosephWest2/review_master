@@ -13,4 +13,8 @@ test("a diagram keeps its state where it moves, and an edited one at its line", 
   assert.deepEqual(takes([3, 1]), [old]);
   assert.deepEqual(takes([3, 2]), [old]);
   assert.deepEqual(takes([3, 2], [9, 1]), [undefined, old]);
+  // Of two that are equal only one takes it.
+  assert.deepEqual(takes([3, 1], [9, 1]), [old, undefined]);
+  assert.deepEqual(takes([5, 1], [9, 1]), [old, undefined]);
+  assert.deepEqual(takes([1, 1], [3, 1]), [undefined, old]);
 });

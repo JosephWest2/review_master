@@ -605,20 +605,23 @@ impl Reader {
         details
     }
 
-    pub fn refs(&self) -> core::Result<Vec<String>> {
+    /// The names of branches and tags, and whether some had to be left out.
+    pub fn refs(&self) -> core::Result<(Vec<String>, bool)> {
         let read = |kinds: &[&str]| {
             let args = [&["for-each-ref", "--format=%(refname)"], kinds].concat();
             self.operation().git(&args, &[], MAX_OUTPUT)
         };
         // Remote branches and tags can be too many. The local ones count most.
-        let bytes = read(&["refs/heads", "refs/remotes", "refs/tags"])
-            .or_else(|_| read(&["refs/heads"]))
-            .map_err(invalid)?;
-        Ok(bytes
+        let (bytes, partial) = match read(&["refs/heads", "refs/remotes", "refs/tags"]) {
+            Ok(all) => (all, false),
+            Err(_) => (read(&["refs/heads"]).map_err(invalid)?, true),
+        };
+        let names = bytes
             .split(|b| *b == b'\n')
             .filter_map(|line| std::str::from_utf8(line).ok())
             .filter(|s| !s.is_empty())
             .map(String::from)
-            .collect())
+            .collect();
+        Ok((names, partial))
     }
 }
