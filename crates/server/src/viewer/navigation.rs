@@ -1165,6 +1165,7 @@ fn links(
     let mut docs = Vec::new();
     let mut choices = Vec::new();
     let mut lists = Candidates::default();
+    let mut comments = HashMap::new();
     let skip = if semantic.is_some() { offset } else { 0 };
     let all = merged(
         index.identifiers(path, offset - skip),
@@ -1186,10 +1187,12 @@ fn links(
             Entry::Ready(mut link) => {
                 if let Answer::Jump { target, .. } = &mut link.answer
                     && target.documentation.is_none()
-                    && let Some(declared) = index.declaration(target)
                 {
-                    target.documentation = declared.documentation;
-                    target.documentation_lines = declared.documentation_lines;
+                    // Many names share a declaration. Its path is one string.
+                    let place = (target.path.as_ptr(), target.span);
+                    let find = || index.comment(target).unwrap_or_default();
+                    (target.documentation, target.documentation_lines) =
+                        *comments.entry(place).or_insert_with(find);
                 }
                 link
             }

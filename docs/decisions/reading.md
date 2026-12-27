@@ -239,11 +239,12 @@ where a library is compiled against an installed copy of itself: the index does 
 means. Only the namespace `std` is external.
 
 A precise answer wins. Where the index has nothing, or only a symbol that is known to be
-uncertain, the reader gets what the parser alone would give, with its badge. scip-python writes
-`from . import types` as the standard library's `types`, so a module name that could be another module
-of the project counts as uncertain. A list of uses that is known to lack some says so. Faults
-of a pinned indexer that would need guessing here are mended as it loads (`python.cjs`,
-`configs.cjs`), because it knows the types. Look at both when a pin moves.
+uncertain, the reader gets what the parser alone would give, with its badge. A list of uses that is
+known to lack some says so. scip-python writes `from . import types` as the standard library's
+`types`, so a module name that could be another module of the project is uncertain.
+
+Faults of a pinned indexer that could only be guessed at here are mended as it loads (`python.cjs`,
+`configs.cjs`), because it knows the types. Check both when a pin moves.
 
 **Status.** Proposed; built for Rust, TypeScript, JavaScript, Python and Go ([#491](https://github.com/JosephWest2/review_master/issues/491)).
 

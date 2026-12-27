@@ -387,7 +387,7 @@ fn a_rust_module_leads_to_its_file_and_a_crate_to_its_root() -> Result<()> {
     );
     assert_eq!(led(&f, "main.rs", &[(1, 5)])?, ["lib.rs:[1, 0]"]);
     // The file is a target, and no name in it.
-    assert_eq!(led(&f, "config.rs", &[(1, 1)])?, [""]);
+    assert_eq!(f.open().file("config.rs", None)?.links().count(), 0);
     Ok(())
 }
 
@@ -398,7 +398,7 @@ fn a_python_module_leads_to_its_file_unless_it_can_be_another() -> Result<()> {
         ("pkg/types.py", "x = 1\n"),
         (
             "use.py",
-            "import pkg, os.path\nfrom pkg import types\nimport types\nfrom . import types\nimport pkg.types\nimport pkg.types\n",
+            "import pkg, os.path\nfrom pkg import types\nimport types\nfrom . import types\nimport pkg.types\nimport pkg.types\nfrom .types import x\n",
         ),
     ]);
     let module = |name: &str| format!("scip-python python p 1 {name}/__init__:");
@@ -419,6 +419,7 @@ fn a_python_module_leads_to_its_file_unless_it_can_be_another() -> Result<()> {
                 record(&types, false, &[4, 7, 16]),
                 // As installed from this source.
                 record(&types.replace("p 1", "p 2"), false, &[5, 7, 16]),
+                record(&short, false, &[6, 5, 11]),
             ],
         ),
     ];
@@ -435,6 +436,7 @@ fn a_python_module_leads_to_its_file_unless_it_can_be_another() -> Result<()> {
         ((5, 12), types),
         ((6, 8), ""),
         ((6, 12), ""),
+        ((7, 7), ""),
     ] {
         assert_eq!(led(&f, "use.py", &[at])?, [to], "{at:?}");
     }

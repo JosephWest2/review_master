@@ -467,6 +467,9 @@ impl Import<'_> {
         )?;
         let mut missing =
             conn.prepare_cached("INSERT OR IGNORE INTO sites VALUES(?1,0,1,1,?2,0,NULL,NULL)")?;
+        // Without a word to check, for a module.
+        let mut named =
+            conn.prepare_cached("INSERT OR IGNORE INTO sites VALUES(?1,?2,?3,?4,?5,?6,NULL,NULL)")?;
         let mut unnamed = conn.prepare_cached("INSERT OR IGNORE INTO unnamed VALUES(?1,?2)")?;
         let mut used = None;
         let mut placed = false;
@@ -519,29 +522,19 @@ impl Import<'_> {
                     self.symbols[sym].file = Some(id);
                     let first = clipped(source.lines[0].trim(), 256);
                     lines.execute(params![id, 1, first])?;
-                    put.execute(params![id, 1, 1, 0, sym, true, None::<&str>, None::<&str>])?;
+                    named.execute(params![id, 1, 1, 0, sym, true])?;
                 }
                 continue;
             }
-            // "import a.b" names a and a.b, each at its own word.
+            // "import a.b" names a and a.b, each at its own word. A relative
+            // name is left whole, and so to the parser.
             let (mut first, mut word) = (first, word);
             while let Some((before, rest)) = word.split_once('.')
-                && module
-                && word.is_ascii()
+                && (module && word.is_ascii() && !before.is_empty())
             {
                 if let Some(key) = display::outer_module(&site.symbol, rest) {
                     let (sym, to) = (self.intern(key)?, first + before.len());
-                    let site = params![
-                        id,
-                        line + 1,
-                        first + 1,
-                        to,
-                        sym,
-                        false,
-                        None::<&str>,
-                        None::<&str>
-                    ];
-                    put.execute(site)?;
+                    named.execute(params![id, line + 1, first + 1, to, sym, false])?;
                 }
                 (first, word) = (first + before.len() + 1, rest);
             }
@@ -1012,7 +1005,7 @@ pub(super) fn compile(
         let mut leave = transaction.prepare_cached(
             "UPDATE files SET parser=1 WHERE id=?1 AND NOT EXISTS (
             SELECT 1 FROM sites JOIN symbols s ON s.id=sym
-            WHERE file=?1 AND line>0 AND word IS NOT '' AND s.name<>'') RETURNING path",
+            WHERE file=?1 AND line>0 AND last>0 AND word IS NOT '' AND s.name<>'') RETURNING path",
         )?;
         let mut found = leave.query([id])?;
         if let Some(row) = found.next()? {

@@ -797,6 +797,9 @@ impl<'db> File<'db> {
     /// What the index says about a Go package, if this name is one at a use. The
     /// import above it is the better answer than each file of the package.
     pub(crate) fn package(&self, span: Span) -> Option<&str> {
+        if self.db.language != "go" {
+            return None;
+        }
         let site = self.site(span.line, span.columns[0])?;
         let symbol = &self.data.symbols[&site.sym];
         (symbol.package && !site.definition).then_some(&symbol.help)

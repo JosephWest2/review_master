@@ -244,9 +244,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   version can match any version of the same name.
   Definition jumps use only the index covering the calling file. A declaration or overload
   in a separate index can be missing from the answer.
-- Where an index has less than the parser, you get the parser's: the comment of a declaration that the
-  index does not describe, and the import for the name of a Go package. In Rust and Python the name of a module
-  leads to its file.
+- Where an index has less than the parser, you get the parser's: the comment of a declaration that
+  the index does not describe, and the import for the name of a Go package. In Rust and Python the
+  name of a module leads to its file.
 - `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python
   and Go [project in the repository](#precise-index-projects), one at a time. The first build fetches the
   indexer and a private Node runtime where needed. Builds can run project code and take minutes.

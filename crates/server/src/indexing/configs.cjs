@@ -5,6 +5,8 @@ const path = require("node:path");
 const ts = require("node:module").createRequire(process.argv[1])("typescript");
 // The indexer looks up a key of an object literal in the type that is expected
 // there. A union has it only if each member does, as in "boolean | Options".
+// Nothing else calls getDeclarations: a JSX attribute takes the first of
+// "declarations", which could be the wrong one.
 const type = ts.objectAllocator.getTypeConstructor().prototype;
 const { getProperty } = type;
 type.getProperty = function (name) {
