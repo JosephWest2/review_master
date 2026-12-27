@@ -221,8 +221,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   standard globals. For some Python functions the definition opens bundled source, read-only.
 - Click **Indexes** on the status line, which also says what answers for the file (*Parser* or
   *SCIP*), or press `Shift-i` for *Repository indexes*. The panel opens on the side you were
-  reading. Choose *head* or *base* to see that snapshot's indexes and skipped files. Tab to an action. Keep reading with the panel open, or press
-  `Esc` to close it. It refreshes on focus and follows running builds, whoever starts them.
+  reading. Choose *head* or *base* to see that snapshot's indexes and skipped files. Tab to an
+  action. Keep reading with the panel open, or press `Esc` to close it. It refreshes on focus and
+  follows running builds, whoever starts them.
 - *Install* gets an indexer for all repositories. *Remove indexer* leaves its indexes in place.
   Each language lists its projects by directory. *Detach* removes one project's index from the
   selected snapshot. *Build* and *Rebuild* always use the working tree on disk. The panel

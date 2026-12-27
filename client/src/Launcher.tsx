@@ -60,7 +60,9 @@ export function Launcher(props: {
   }
   // The settings decide which reviews come first, or at all.
   const ready = () => props.loaded && answered();
-  const projects = createMemo(() => props.inbox.repositories.filter(matches));
+  const repositories = createMemo(() =>
+    props.inbox.repositories.filter(matches),
+  );
   const pending = createMemo(() => entries(props.inbox.queue));
   const history = createMemo(() => entries(props.inbox.history));
   let input!: HTMLInputElement;
@@ -173,7 +175,7 @@ export function Launcher(props: {
               if (!ready()) return;
               const first = pending()[0] ?? history()[0];
               if (first) props.open(first.review.id);
-              else if (projects().length) props.explore(projects()[0]);
+              else if (repositories().length) props.explore(repositories()[0]);
             }
           }}
         />
@@ -266,9 +268,9 @@ export function Launcher(props: {
               <Icon name="settings" />
             </button>
           </div>
-          <For each={projects()}>
+          <For each={repositories()}>
             {(path) => (
-              <div class="project">
+              <div class="repository">
                 <button
                   type="button"
                   title={path}

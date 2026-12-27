@@ -123,7 +123,7 @@ button.selector[aria-busy="true"] {
   max-height: 50vh;
   overflow: auto;
 }
-.picker .choices button {
+.picker .choices :where(button) {
   display: flex;
   width: 100%;
   align-items: baseline;

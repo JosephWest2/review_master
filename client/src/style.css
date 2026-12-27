@@ -2057,30 +2057,30 @@ textarea {
   border-top: 1px solid var(--edge);
   margin-top: 1rem;
 }
-/* Its two buttons fill it: one opens the project, the other filters the reviews. */
-.project {
+/* Its two buttons fill it: one explores the repository, the other filters the reviews. */
+.repository {
   display: flex;
   border: 1px solid var(--line);
   border-radius: 0.65rem;
   margin-top: 0.8rem;
   overflow: hidden;
 }
-.project button {
+.repository :where(button) {
   --rest: var(--raised);
   --over: color-mix(in srgb, var(--ink) 12%, var(--rest));
   border-radius: 0;
   padding: 0.8rem 1rem;
 }
-.project button:first-child {
+.repository :where(button:first-child) {
   flex: 1;
   justify-content: space-between;
   text-align: left;
   gap: 1rem;
 }
-.project button > span:last-child {
+.repository :where(button > span:last-child) {
   color: var(--blue);
 }
-.project button + button {
+.repository :where(button + button) {
   border-left: 1px solid var(--line);
 }
 .launcher header button {
@@ -2088,7 +2088,7 @@ textarea {
   padding-inline: 1.3rem;
   border-radius: 0;
 }
-.project button[aria-pressed="true"] {
+.repository button[aria-pressed="true"] {
   --rest: var(--highlight);
   color: var(--blue);
 }
