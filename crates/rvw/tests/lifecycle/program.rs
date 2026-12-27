@@ -6,7 +6,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 // a link, and a part of one is written by a process that has ended.
 fn part(of: &Path, bytes: usize, to: &Path) {
     let bytes = bytes.to_string();
-    let script = r#"head -c "$1" "$2" > "$3" && chmod 755 "$3""#;
+    // The head of macOS refuses 0 bytes.
+    let script = r#": > "$3" && { [ "$1" = 0 ] || head -c "$1" "$2" > "$3"; } && chmod 755 "$3""#;
     let mut shell = Command::new("/bin/sh");
     shell.args(["-c", script, "sh", &bytes]).args([of, to]);
     assert!(shell.status().unwrap().success());
