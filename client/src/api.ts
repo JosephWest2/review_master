@@ -12,6 +12,9 @@ export class OwnerError extends Error {
   }
 }
 
+// How many requests for rows were answered.
+export let rowReplies = 0;
+
 export function transient(error: unknown) {
   return (
     error instanceof TypeError ||
@@ -33,6 +36,7 @@ export async function response(
   signal?: AbortSignal,
 ) {
   const response = await owner(action, input, signal);
+  if (action === "file_rows") rowReplies++;
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new OwnerError(
