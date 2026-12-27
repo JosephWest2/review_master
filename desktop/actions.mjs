@@ -787,7 +787,8 @@ export async function viewerActions(
     writeFileSync(file, saved.replace("new value", "lost"));
     await page.getByRole("button", { name: "Reload", exact: true }).click({ timeout: 12000 });
     await page.getByText("Unverified notes").waitFor();
-    assert.equal(await strip.count(), 1);
+    // Only one is left. It comes with the code, which can be after the notes.
+    await strip.waitFor();
     writeFileSync(file, saved);
   }
   const clear = { ...target, set: notes.set, clear: true };
