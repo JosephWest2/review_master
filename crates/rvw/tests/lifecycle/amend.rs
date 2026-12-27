@@ -493,7 +493,6 @@ fn a_refusal_shortens_the_name_of_a_field() {
     let said = String::from_utf8_lossy(&argument.stderr);
     assert!(said.contains(&format!("'{}…'", "n".repeat(20))), "{said}");
     // Nor does a value that does not fit come back whole.
-    let short = short.replace('\\', "");
     for (operation, field) in [
         ("submit_review", json!({"options":long})),
         (
@@ -513,7 +512,9 @@ fn a_refusal_shortens_the_name_of_a_field() {
             .extend(field.as_object().unwrap().clone());
         let reply = h.post(&format!("api/{operation}"), &headers, &body.to_string());
         assert!(reply.len() < 1000, "{operation} {}", reply.len());
-        assert!(reply.replace('\\', "").contains(&short), "{reply}");
+        let cut = |mark| reply.contains(&format!("{}{mark}…", "n".repeat(20)));
+        assert!(cut("\\\"") || cut("`"), "{reply}");
+        assert!(!reply.contains(&"n".repeat(21)), "{reply}");
     }
     let twice = format!(r#"{{"{token}":1,"{token}":2}}"#);
     let reply = h.post("api/list_reviews", &headers, &twice);
