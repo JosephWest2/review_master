@@ -219,12 +219,14 @@ put its cost on the reader.
 A prebuilt or older attachment without this evidence can still be read, but a build request
 builds afresh.
 
-An agent that edits and builds would leave one index for each state of the working tree, so a build
-[removes those nobody can expect](../using.md#pointing-and-navigating). A file goes only on proof
-that it is no commit's: its name matches a commit in the checkout's reflog, and no commit there has
-its tree. That is all the commit in the name is for. An index answers for each snapshot with its
-tree, because names depend on the code and not on its history. In doubt it stays. An open window saves a snapshot for each change it notices, so
-a saved snapshot counts for a day after a page last read it, or always once it has a comment.
+An index answers for each snapshot with the tree it was built for, whatever the commit, because names
+depend on the code and not on its history. Its file name still holds the commit it was built on, for
+the clean-up. An agent that edits and builds would leave one index for each state of the working
+tree, so a build [removes those nobody can expect](../using.md#pointing-and-navigating). A file goes
+only on proof that it is no commit's: its name matches a commit in the checkout's reflog, and no
+commit there has its tree. In doubt it stays. An open window saves a snapshot for each change it
+notices, so a saved snapshot counts for a day after a page last read it, or always once it has a
+comment.
 
 A definition whose name is not the text at its place is how an index of other source shows, so
 the import leaves that file to the parser. In an index built here the sources were compared, and
