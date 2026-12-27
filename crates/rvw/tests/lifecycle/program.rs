@@ -1,11 +1,24 @@
 use super::*;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
+// A program that this process has open for writing cannot start, and a child
+// that another test forks meanwhile keeps it open. So a whole one comes back as
+// a link, and a part of one is written by a process that has ended.
+fn part(of: &Path, bytes: usize, to: &Path) {
+    let bytes = bytes.to_string();
+    let script = r#"head -c "$1" "$2" > "$3" && chmod 755 "$3""#;
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", script, "sh", &bytes]).args([of, to]);
+    assert!(shell.status().unwrap().success());
+}
+
 /// An update replaces the program under an agent that runs `rvw mcp`.
 #[test]
 fn mcp_starts_the_daemon_from_a_replaced_program() {
     let h = Home::repo();
     let program = h.bin.path().join("rvw");
+    let whole = h.bin.path().join("whole");
+    fs::hard_link(&program, &whole).unwrap();
     let mut mcp = Mcp::new(&h);
     // An answer shows that the process runs before its file goes.
     mcp.send("tools/call", json!({"name":"unknown"}));
@@ -23,7 +36,7 @@ fn mcp_starts_the_daemon_from_a_replaced_program() {
             "{line}"
         );
     }
-    fs::copy(env!("CARGO_BIN_EXE_rvw"), &program).unwrap();
+    fs::hard_link(&whole, &program).unwrap();
     mcp.send("tools/call", list);
     let result = mcp.receive();
     assert_eq!(result["isError"], false, "{result}");
@@ -87,25 +100,22 @@ fn a_program_that_cannot_start_leaves_the_daemon_running() {
     let program = h.bin.path().join("rvw");
     h.rvw(&["list", "--all"]);
     let socket = fs::metadata(h.data().join("daemon.sock")).unwrap();
-    let whole = fs::read(&program).unwrap();
-    for (part, mode) in [
-        (0, 0o755),
-        (whole.len() / 5, 0o755),
-        (whole.len() - 1, 0o644),
-    ] {
+    let whole = h.bin.path().join("whole");
+    fs::hard_link(&program, &whole).unwrap();
+    let size = fs::metadata(&whole).unwrap().len() as usize;
+    for (bytes, mode) in [(0, 0o755), (size / 5, 0o755), (size - 1, 0o644)] {
         let mut mcp = Mcp::new(&h);
         mcp.send("tools/call", json!({"name":"unknown"}));
         mcp.output.read_line(&mut String::new()).unwrap();
         fs::remove_file(&program).unwrap();
-        fs::write(&program, &whole[..part]).unwrap();
+        part(&whole, bytes, &program);
         fs::set_permissions(&program, fs::Permissions::from_mode(mode)).unwrap();
         let list = json!({"name":"list_reviews","arguments":{"all_repositories":true}});
         mcp.send("tools/call", list);
         let result = mcp.receive();
-        assert_eq!(result["isError"], false, "{part} {result}");
+        assert_eq!(result["isError"], false, "{bytes} {result}");
         fs::remove_file(&program).unwrap();
-        fs::write(&program, &whole).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::hard_link(&whole, &program).unwrap();
     }
     let now = fs::metadata(h.data().join("daemon.sock")).unwrap();
     assert_eq!(
