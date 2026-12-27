@@ -345,7 +345,7 @@ export function Selectors(props: {
           </div>
           <input
             aria-label="Search branches, tags or commits"
-            placeholder="Search…"
+            placeholder="Branch, tag, commit or HEAD~5"
             ref={(el) => queueMicrotask(() => el.focus())}
             value={text()}
             onInput={(e) => {
