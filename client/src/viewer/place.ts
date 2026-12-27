@@ -52,7 +52,7 @@ function linedUp(
         const last = straight.get(j - i);
         if (last) go(last, last.score - (j - last.j - 1) * passed);
         go(lead, left - 1);
-        pair.score += i === each || /\w/.test(text) ? 1 : 0.5;
+        pair.score += i === each || /[\p{L}\p{N}]/u.test(text) ? 1 : 0.5;
         pairs.push(pair);
         if (!best || pair.score > best.score) best = pair;
       }

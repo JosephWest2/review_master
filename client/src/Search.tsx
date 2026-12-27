@@ -533,8 +533,9 @@ export function searchTools(
       ".peek .excerpt [data-line] > code",
     );
     // A triple click marks a whole line. The name under the pointer counts.
-    const picked =
-      from && `${target?.peek}` !== from.textContent && target?.peek;
+    const whole =
+      from?.matches(":hover") && `${target?.peek}` === from.textContent;
+    const picked = from && !whole && target?.peek;
     const caret = picked
       ? { offsetNode: picked.startContainer, offset: picked.startOffset }
       : pointer &&
