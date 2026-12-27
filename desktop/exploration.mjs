@@ -85,7 +85,8 @@ async function branchMenus(page, repo, env) {
     .filter({ hasText: `${prefix}9` })
     .waitFor();
   await compare.click();
-  await last.waitFor();
+  // The chosen branch is listed before the others arrive.
+  await list.getByTitle(`refs/heads/${prefix}0`).waitFor();
   assert.match(await last.textContent(), /●/);
   assert.ok(
     await list.getByTitle("None", { exact: true }).evaluate((el) => el.matches(":first-child")),
@@ -799,6 +800,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await page.keyboard.press("Alt+ArrowLeft");
   await asked;
   await button("Reload").click();
+  await button("Reloading…").waitFor();
   landed.resolve();
   await source("old column").waitFor();
   git("switch", "-q", "main");
