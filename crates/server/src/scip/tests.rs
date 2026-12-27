@@ -3592,6 +3592,7 @@ async fn the_index_built_closest_around_a_file_answers_for_it() -> Result<()> {
         .resolution
         .capture(&root, &root, "typescript", &[])?;
     inputs.built.project = "web".into();
+    inputs.named = true;
     // Paths start at the project. One leaves the repository.
     let mut a = used("a.ts");
     a.text = source.into();
