@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { stallFileLinks } from "./documentation.mjs";
 import { atTheName, moveToName, point, rowKeys } from "./navigation.mjs";
-import { liveBody, routesApply } from "./responses.mjs";
+import { liveBody, routesApply, settles } from "./responses.mjs";
 
 // Small wire fixture independent of the reader's decoder. The two identically
 // named exports are deliberately impossible to distinguish from obj's type.
@@ -256,6 +256,7 @@ async function attachmentChanges(page, review, path, run) {
   const panel = page.locator(".usagePanel");
   const more = panel.getByRole("button", { name: "More uses" });
   const count = panel.locator(".locationCount");
+  const settled = settles(page, "/owner/navigation");
   await oneIndex(page, more, panel);
   for (const change of ["none", "replace", "detach"]) {
     await point(page, "math.compute", "compute");
@@ -307,6 +308,8 @@ async function attachmentChanges(page, review, path, run) {
         if (route.request().postDataJSON().action === "attached") await answer.promise;
         await route.continue();
       };
+      // The page can still be reading the links of the new index.
+      await settled();
       await page.route("**/owner/navigation", hold);
       await recall();
       await more.click();
@@ -792,15 +795,29 @@ async function keptRows(page, { read, uses, panels, detach }) {
     if (action === "attachments") for (const side in body) body[side] = mark(body[side]);
     await route.fulfill({ response, json: body });
   };
+  const settled = settles(page, "/owner/navigation");
+  // A page that is still reading links does not look for changes of them.
   const change = async (now) => {
+    await settled();
     left = now;
-    const links = page.waitForResponse(
-      (res) =>
-        res.url().endsWith("/owner/navigation") && res.request().postDataJSON().action === "links",
-    );
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await (await links).finished();
-    await paint(page);
+    let told = false;
+    const links = page
+      .waitForResponse(
+        (res) =>
+          res.url().endsWith("/owner/navigation") &&
+          res.request().postDataJSON().action === "links",
+      )
+      .finally(() => {
+        told = true;
+      });
+    // A look that is under way when the window gets the focus is not repeated.
+    while (!told)
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event("focus"));
+        return new Promise(requestAnimationFrame);
+      });
+    await links;
+    await settled();
   };
   for (const attached of [true, false]) {
     if (!attached) detach();

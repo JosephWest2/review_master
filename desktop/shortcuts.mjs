@@ -605,7 +605,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   assert.equal(await launcher.inputValue(), "weigh");
   assert.ok(!(await left({ key: "o", ctrlKey: true })));
   await gone(launcher);
-  await current("code.js");
+  await shown("code.js");
   if (window) {
     const zoom = async (key, done, ...how) => {
       await strike(key, ...how);

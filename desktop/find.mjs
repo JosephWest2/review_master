@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { frames, moveToName, point } from "./navigation.mjs";
-import { routesApply } from "./responses.mjs";
+import { editorReady, routesApply } from "./responses.mjs";
 
 // What a person reads in a list and what the keys act on there, and how `f`
 // leaves the Find bar.
@@ -186,6 +186,7 @@ farAway();
   await press("Escape");
   await page.route("**/owner/open_editor", (route) => route.fulfill({ body: "" }));
   await routesApply(page);
+  await editorReady(page);
   const edited = page.waitForRequest("**/owner/open_editor");
   await press("o");
   assert.equal((await edited).postDataJSON().line, 4);

@@ -1593,9 +1593,16 @@ async function startupRecovery(browser, env, agent, mcp, repo, path) {
         return route.continue();
       });
       const file = readFileSync(join(env.HOME, "launch"), "utf8");
-      const ready = persistent
-        ? page.waitForResponse((r) => r.url().endsWith("/owner/viewer_close") && r.ok())
-        : reported(page, "label 5");
+      // The retries come first, and have a time of their own.
+      let seen = 0;
+      const retried = page.waitForRequest(
+        (r) => r.url().endsWith(`/owner/${action}`) && ++seen === 4,
+      );
+      const ready = retried.then(() =>
+        persistent
+          ? page.waitForResponse((r) => r.url().endsWith("/owner/viewer_close") && r.ok())
+          : reported(page, "label 5"),
+      );
       await Promise.all([ready, page.goto(pathToFileURL(file).href, { waitUntil: "commit" })]);
       if (persistent) {
         assert.equal(attempts, 4, endpoint);
