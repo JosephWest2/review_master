@@ -65,6 +65,8 @@ test("the cursor finds its line again after edits on any side of it", async () =
       ["both", insert(insert(before, 330, more(3)), 6, alike)],
       ["lines right above it", insert(before, cursor, more(3))],
       ["lines right below it", insert(before, cursor + 1, more(3))],
+      ["a long block right above it", insert(before, cursor, more(150))],
+      ["a long block right below it", insert(before, cursor + 1, more(150))],
     ])
       assert.equal(
         await go(cursor, after),

@@ -28,27 +28,43 @@ function linedUp(
   expected: number,
 ) {
   const start = expected - each;
-  const cost = (moved: number, passed: number) =>
-    (moved === 0 ? 0 : 1) + passed / 100;
-  // The pairs at each new line.
-  const found: Pair[][] = texts.map(() => []);
+  const passed = 1 / 100;
+  // The last pair at each distance, and the best one at each new line.
+  const straight = new Map<number, Pair>();
+  const ends: (Pair | undefined)[] = [];
   let best: Pair | undefined;
   around.forEach((text, i) => {
     if (text === undefined) return;
     const pairs: Pair[] = [];
+    // The best pair above the new line, and what is left of its score there.
+    let lead: Pair | undefined;
+    let left = 0;
     texts.forEach((now, j) => {
-      if (now !== text) return;
-      const moved = j - i - start;
-      const pair: Pair = { i, j, score: 1 - cost(moved, Math.abs(moved)) };
-      for (const before of found.slice(Math.max(0, j - 2 * each), j).flat()) {
-        const change = j - i - (before.j - before.i);
-        const score = before.score + 1 - cost(change, j - before.j - 1);
-        if (score > pair.score) Object.assign(pair, { score, before });
+      if (now === text) {
+        const moved = Math.abs(j - i - start);
+        const pair: Pair = { i, j, score: moved && -1 - moved * passed };
+        const go = (before: Pair | undefined, score: number) => {
+          if (before && score > pair.score)
+            Object.assign(pair, { before, score });
+        };
+        const last = straight.get(j - i);
+        if (last) go(last, last.score - (j - last.j - 1) * passed);
+        go(lead, left - 1);
+        pair.score += 1;
+        pairs.push(pair);
+        if (!best || pair.score > best.score) best = pair;
       }
-      pairs.push(pair);
-      if (!best || pair.score > best.score) best = pair;
+      left -= passed;
+      const end = ends[j];
+      if (end && (!lead || end.score > left)) {
+        lead = end;
+        left = end.score;
+      }
     });
-    for (const pair of pairs) found[pair.j].push(pair);
+    for (const pair of pairs) {
+      straight.set(pair.j - i, pair);
+      if (pair.score > (ends[pair.j]?.score ?? -Infinity)) ends[pair.j] = pair;
+    }
   });
   // A few lines can be equal anywhere.
   if (!best || best.score < 3) return expected;
