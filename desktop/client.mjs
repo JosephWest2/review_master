@@ -1916,6 +1916,36 @@ Count all three.`,
   }
   await find(".split .base .word").filter({ hasText: "100" }).dblclick();
   await copied("100");
+  // What was marked last is copied, here by the browser itself.
+  await find(".toolbar h1").dblclick();
+  await page.evaluate(() => {
+    window.copied = undefined;
+    const marked = () => {
+      window.marked = String(getSelection());
+    };
+    window.addEventListener("copy", marked, { once: true });
+  });
+  await press(process.platform === "darwin" ? "Meta+c" : "Control+c");
+  const marked = await page.waitForFunction(() => window.marked);
+  assert.match(await marked.jsonValue(), /^\w+\s*$/);
+  assert.equal(await page.evaluate(() => window.copied), undefined);
+  // Lines that the keyboard marks after that count again.
+  await find(".code").focus();
+  await press("Control+a");
+  await press("Control+c");
+  await page.waitForFunction(() => window.copied);
+  await find(".split .base .word").filter({ hasText: "100" }).dblclick();
+  await copied("100");
+  // A double click beside any text marks only such a gap, which does not show.
+  const unseen = await find(".top .spacer").evaluate((gap) => {
+    const range = document.createRange();
+    range.selectNode(gap);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    return !getSelection().isCollapsed && !String(getSelection()).trim();
+  });
+  assert.ok(unseen);
+  await copied("100");
   const plan = join(repo, "src/plan.rs");
   await find(".toolbar .path").click();
   await find(".messages .brief")
@@ -2621,6 +2651,35 @@ Count all three.`,
   await find(".top .link").filter({ hasText: "newer revision 2" }).waitFor();
   assert.equal(await picker.inputValue(), "1");
   assert.equal(await picker.locator("option").count(), 2);
+  // A file that is opened first keeps the revision, and the picker says so. Back
+  // waits for the other revision and then leaves it, or its place if it fails.
+  const loads = "**/owner/get_review";
+  const shows = async (revision) => {
+    const control = await picker.elementHandle();
+    await page.waitForFunction(([el, n]) => el.value === n, [control, revision]);
+  };
+  for (const [meanwhile, fails] of [
+    [() => find(".tree").getByText("compare.txt").click(), false],
+    [() => press("Alt+ArrowLeft"), false],
+    [() => press("d"), true],
+  ]) {
+    const release = Promise.withResolvers();
+    const pause = async (route) => {
+      await release.promise;
+      if (fails) await route.fulfill({ status: 500, body: "{}" });
+      else await route.continue();
+    };
+    await page.route(loads, pause, { times: 1 });
+    const asked = page.waitForRequest(loads);
+    await picker.selectOption("2");
+    await asked;
+    await find(".code").focus();
+    await meanwhile();
+    release.resolve();
+    await shows("1");
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  await page.waitForFunction(() => /Revision 1/.test(document.querySelector("footer").textContent));
   await button("Summary").click();
   assert.equal(await find(".summary .reviewMode").count(), 0);
   await press("Escape");
