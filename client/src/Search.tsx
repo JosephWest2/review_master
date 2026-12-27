@@ -498,6 +498,7 @@ export function searchTools(
   let seen: Place["match"];
   function arrive(at?: Place["match"]) {
     moved = true;
+    rendered = undefined;
     seen = at;
     setMatch();
   }
@@ -668,7 +669,8 @@ export function searchTools(
     if (before) before[option] = on;
     set(on);
   }
-  let rendered: ReturnType<typeof source>;
+  // How to go back to the document that Find opened on. A jump leaves it.
+  let rendered: { back: () => void; jumps: number } | undefined;
   function stop() {
     rendered = undefined;
     batch(() => {
@@ -785,8 +787,10 @@ export function searchTools(
     ),
   );
   function start(next: Mode) {
-    if (next === "file") rendered = source() ?? rendered;
-    else if (results && !sameSnapshot(results.snapshot, newest()))
+    if (next === "file") {
+      const back = source();
+      if (back) rendered = { back, jumps: locations.jumped() };
+    } else if (results && !sameSnapshot(results.snapshot, newest()))
       setRefresh((n) => n + 1);
     setMode(next);
     queueMicrotask(() => {
@@ -795,11 +799,10 @@ export function searchTools(
     });
   }
   function close() {
-    // Without a jump, the reader is still where the document was.
-    const back = match() ? undefined : rendered;
+    const from = rendered;
     stop();
     viewer()?.focus();
-    back?.();
+    if (from?.jumps === locations.jumped()) from.back();
   }
   function dismissPin(pin: Locations) {
     locations.close(pin);

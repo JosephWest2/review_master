@@ -141,6 +141,19 @@ export async function keepsThePlace(page, root, env, rvw) {
   await frames(page);
   assert.deepEqual(await heading(), was);
 
+  // After a jump, here to a line, the source stays.
+  await press("Control+f");
+  await shows("guide.md");
+  await code.focus();
+  await press("Control+g");
+  await page.getByRole("dialog", { name: "Go to line" }).locator("input").fill("40");
+  await press("Enter");
+  await code.locator(".row.active").filter({ hasText: "40" }).waitFor();
+  await press("Escape");
+  await page.locator(".findBar").waitFor({ state: "detached" });
+  await frames(page);
+  assert.equal(await guide.count(), 0);
+
   // Commands say when nothing matches, close on the first Escape, and reload.
   const commands = page.getByLabel("Find a command");
   await press("?");
