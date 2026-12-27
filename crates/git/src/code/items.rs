@@ -441,7 +441,11 @@ impl Operation<'_> {
                     inherited || echoed_missing.is_some(),
                     "unknown file or range outside {}{}",
                     t.path,
-                    head.doubt()
+                    if head.uncertain.contains(&t.path) {
+                        head.doubt()
+                    } else {
+                        String::new()
+                    }
                 );
                 t.missing = true;
             }

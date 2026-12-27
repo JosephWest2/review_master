@@ -35,7 +35,7 @@ fn safe_name<'a>(shot: &mut Snapshot, bytes: &'a [u8]) -> Option<&'a str> {
 
 // --debug appends five stat lines *after* the NUL-terminated name. Keep
 // this parser separate from path parsing and fail closed on format changes.
-// The flag marks what `git add -N` left: an empty blob in place of the file.
+// The flag marks what `git add -N` left: an empty blob for a file, and no stat.
 fn cached_stat(input: &mut &[u8]) -> Result<([u32; 9], bool)> {
     let end = input
         .iter()
@@ -400,11 +400,7 @@ impl Operation<'_> {
                     candidates.push(Candidate {
                         path: path.into(),
                         index: Some(entry),
-                        size: (placeholder || cached[2] != 0).then_some(if placeholder {
-                            0
-                        } else {
-                            cached[8]
-                        }),
+                        size: (placeholder || cached[2] != 0).then_some(cached[8]),
                         extra: false,
                     });
                     continue;

@@ -511,6 +511,7 @@ fn an_agent_learns_which_files_may_have_changed() {
     fs::write(repo.join("a.nb"), "limit = 1\nOUT xxxx\n").unwrap();
     h.git(&["add", "."]);
     h.git(&["commit", "-qm", "notebook"]);
+    h.project("review.blocking_paths=['a.nb']");
     fs::write(repo.join("a.nb"), "limit = 9\nOUT xxxx\n").unwrap();
     let submit = ["submit", "--head", "WORKTREE", "--base", "HEAD"];
     let error = refused(&submit);
@@ -521,7 +522,8 @@ fn an_agent_learns_which_files_may_have_changed() {
     );
 
     fs::write(repo.join("f"), "another").unwrap();
-    let receipt = h.rvw(&submit);
+    let receipt = h.rvw(&[&submit[..], &["--mode", "non_blocking"]].concat());
+    assert_eq!(receipt["mode"], "blocking");
     let codes = receipt["warnings"].as_array().unwrap();
     let warning = codes.iter().find(|w| w["code"] == "maybe_changed").unwrap();
     assert_eq!(warning["paths"], json!(["a.nb"]));
@@ -533,9 +535,4 @@ fn an_agent_learns_which_files_may_have_changed() {
     let amend = ["amend", id, "--revision", "1", "--title", "New", "--head"];
     let error = refused(&[&amend[..], &["WORKTREE"]].concat());
     assert!(error.contains("may not be the code"), "{error}");
-
-    h.project("review.blocking_paths=['a.nb']");
-    fs::write(repo.join("a.nb"), "limit = 8\nOUT xxxx\n").unwrap();
-    let receipt = h.rvw(&[&submit[..], &["--mode", "non_blocking"]].concat());
-    assert_eq!(receipt["mode"], "blocking");
 }
