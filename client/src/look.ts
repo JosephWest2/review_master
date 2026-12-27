@@ -379,5 +379,13 @@ export function rowsInView(
       if (row !== before) keep = whole;
     }),
   );
-  return { scroll, place, placed, settle };
+  // Other rows came or went. The chosen one has another number, but nobody chose
+  // it again, so it may be as far out of view as it was.
+  function renumbered(change: () => void, row: number) {
+    const before = keep;
+    change();
+    keep = before;
+    place(row);
+  }
+  return { scroll, place, placed, settle, renumbered };
 }

@@ -194,7 +194,11 @@ export function Explorer(props: {
     visit(root(), 0);
     return result;
   });
-  const { scroll: scrolled, place } = rowsInView(
+  const {
+    scroll: scrolled,
+    place,
+    renumbered,
+  } = rowsInView(
     () => tree,
     size,
     setStart,
@@ -239,6 +243,23 @@ export function Explorer(props: {
   // The folders as they were left without a filter, which opens every folder.
   let kept = { scope: props.scope, toggles: toggles() };
   let revealed: string | undefined;
+  // What the tree was last asked for in full, apart from the version.
+  let asked: string | undefined;
+  // Only the files changed. The folders, the row at the top and the chosen one
+  // stay, or the nearest ones that are left.
+  function replace(next: Branch) {
+    const old = flat();
+    const top = tree.clientHeight ? tree.scrollTop / size() : start();
+    const chosen = cursor();
+    setRoot(next);
+    const rows = new Map(flat().map((node, i) => [node.path, i]));
+    const now = (i: number) => {
+      while (i > 0 && !rows.has(old[i].path)) i--;
+      return rows.get(old[i]?.path) ?? 0;
+    };
+    const first = Math.min(Math.floor(top), old.length - 1);
+    renumbered(() => setCursor(now(chosen)), now(first) + top - first);
+  }
   function reveal(path?: string) {
     if (!path) return;
     const toggled = new Map(toggles());
@@ -324,6 +345,9 @@ export function Explorer(props: {
     const needle = contains();
     const absent = lacks();
     const contentFilters = Number(!!needle) + Number(!!absent);
+    const question = JSON.stringify([scope, filters, needle, absent]);
+    const again = question === asked;
+    if (!again) asked = undefined;
     const stop = new AbortController();
     const { signal } = stop;
     async function read() {
@@ -338,10 +362,13 @@ export function Explorer(props: {
         started = false,
         shown = 0;
       const publish = () => {
-        if (!started || signal.aborted) return;
-        setRoot(rootNode);
+        const reading = scanning || paging;
+        if (!started || signal.aborted || (again && reading)) return;
+        if (again) replace(rootNode);
+        else setRoot(rootNode);
         setLoaded(shown);
-        setMore(scanning || paging);
+        setMore(reading);
+        if (!reading) asked = question;
       };
       function add(file: File) {
         append(rootNode, file);
@@ -401,15 +428,17 @@ export function Explorer(props: {
         }
         if (signal.aborted) return;
         if (!offset) {
-          revealed = undefined;
-          if (kept.scope !== scope) kept = { scope, toggles: new Map() };
-          else if (!filtered()) kept.toggles = toggles();
-          setCursor(0);
-          // Also when the tree is hidden and cannot scroll.
-          place(0);
           const active =
             Object.values(filters).filter(Boolean).length + contentFilters;
-          setToggles(active ? new Map() : kept.toggles);
+          if (!again) {
+            revealed = undefined;
+            if (kept.scope !== scope) kept = { scope, toggles: new Map() };
+            else if (!filtered()) kept.toggles = toggles();
+            setCursor(0);
+            // Also when the tree is hidden and cannot scroll.
+            place(0);
+            setToggles(active ? new Map() : kept.toggles);
+          }
           setErrors(invalid);
           setCount(active);
           started = true;
@@ -427,13 +456,11 @@ export function Explorer(props: {
             files.set(file.path, file);
             if (matches.has(file.path)) add(file);
           }
-          publish();
         } else {
           for (const file of page.files) append(rootNode, file);
-          setRoot(rootNode);
-          setLoaded(page.total);
-          setMore(paging);
+          shown = page.total;
         }
+        publish();
         if (!offset) {
           const initial = page.files.find(
             (file) => file.after && file.after.mode !== 0o120000,
