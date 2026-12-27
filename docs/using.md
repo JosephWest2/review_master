@@ -111,7 +111,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   *None* means no comparison.
   Pick *Working tree*, a branch or, in a review, an earlier revision or the *Saved working tree*
   from submission, or type a tag, commit or `HEAD~1`. Enter takes the highlighted row: an exact
-  name first, then names that begin with the text. The last row sends the text itself to Git.
+  name first, then names that begin with the text. The last row sends the text itself to Git. Typing also
+  finds tags and remote branches, such as `origin/main`.
 - With no review open the layout is the same, without answers; the reading list's place shows the
   reviews waiting on the repository and any repository reading list. Opening a waiting review
   here keeps your place if the file exists in the review.
