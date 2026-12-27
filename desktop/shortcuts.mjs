@@ -806,7 +806,6 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await choose("Send future comments immediately");
   // From the repository to the review and a document.
   await press("Shift+l");
-  await page.locator(".repos button", { hasText: "pears" }).click();
   await button("Explore pears").click();
   await gone(launcher);
   await press("Shift+l");

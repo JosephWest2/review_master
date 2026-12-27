@@ -33,6 +33,9 @@ async function branchMenus(page, repo, env) {
         return rows.every((row, i) => !i || row.top >= rows[i - 1].bottom);
       }),
     );
+    // A name on one line makes a row of about two lines at most.
+    const row = await list.locator("button").first().boundingBox();
+    assert.ok(row.height < 36, `a row takes ${row.height} px`);
     for (let i = 0; i < 14; i++) await field.press("ArrowDown");
     assert.ok(await list.evaluate((el) => el.scrollTop > 0));
     await field.fill("topic/");
