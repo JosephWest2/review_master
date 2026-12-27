@@ -353,9 +353,8 @@ impl Symbols {
             rust_vague: Vec::new(),
             rust_attributes: Vec::new(),
             rust_module_paths: false,
-            rust_exports: RustScope::default(),
+            rust_calls: HashMap::new(),
             uncertain_names: HashSet::new(),
-            rust_methods: None,
             written_members: HashSet::new(),
             js_this: HashMap::new(),
             js_derived: HashSet::new(),
@@ -547,10 +546,6 @@ impl Grammar {
         let mut out = Symbols {
             parse_error: tree.root_node().has_error(),
             uncertain_bindings: tree.root_node().has_error(),
-            // A caller can supply the imports for an included method call.
-            rust_methods: (self == Grammar::Rust
-                && (source.contains("chars") || source.contains("include")))
-            .then(Box::default),
             ..Symbols::empty(self)
         };
         if !self.navigable() {
@@ -563,11 +558,6 @@ impl Grammar {
         if self == Grammar::Python {
             out.python_all = python::read_all(tree.root_node(), source);
             out.python_deleted = python::module_deletions(tree.root_node(), source);
-        }
-        if self == Grammar::Rust && out.uncertain_bindings {
-            // A parse error or truncated import list can hide any binding.
-            // Actual globs below have a known scope at each include! site.
-            out.rust_exports.prelude_overridden = true;
         }
         // C++ read with the C grammar: only C++ writes `::` outside comments,
         // strings and the operand lists of inline assembly.
@@ -598,8 +588,6 @@ impl Grammar {
         let mut external = false;
         let mut loop_writes = Vec::new();
         let mut php_block_variables = Vec::new();
-        let mut oversized_rust_names = Vec::new();
-        let mut rust_modules = rust::Modules::default();
         let mut count = 0;
         let mut last = 0;
         let mut column = 1;
@@ -619,22 +607,12 @@ impl Grammar {
             }
             let field = cursor.field_name().unwrap_or("");
             if self == Grammar::Rust {
-                if kind == "mod_item" {
-                    if let Some(body) = node.child_by_field_name("body") {
-                        out.rust_inline.push(range(body));
-                    } else {
-                        out.rust_exports.modules = true;
-                        rust_modules.declare(node, &stack, source, &mut out);
-                    }
-                }
-                if kind == "macro_invocation"
-                    && let Some(methods) = &mut out.rust_methods
-                    && let Some(path) = rust::included_file(node, source)
+                if kind == "mod_item"
+                    && let Some(body) = node.child_by_field_name("body")
                 {
-                    methods.includes.push((rust::scope(&stack), path));
+                    out.rust_inline.push(range(body));
                 }
                 out.rust_open |= rust::opens(node, &stack, source);
-                rust::record_root(&mut out, node, &stack, source);
             }
             if self == Grammar::CSharp {
                 out.csharp.record(node, source, ty(kind))?;
@@ -965,14 +943,8 @@ impl Grammar {
                     site.usage(&mut n, &mut pool);
                     if self == Grammar::Rust {
                         rust::namespace(&mut out, node, field, &stack, source);
-                    }
-                    if let Some(methods) = &mut out.rust_methods {
-                        if let Some(raw) = token.strip_prefix("r#") {
-                            // The same binding can be spelled with or without r#.
-                            methods.uncertain.insert(intern(&mut pool, raw));
-                        }
                         if let Some(receiver) = site.rust_receiver(&n, &out.names) {
-                            methods.calls.insert(n.byte, receiver);
+                            out.rust_calls.insert(n.byte, receiver);
                         }
                     }
                     // A closure's `use ($x)` names the enclosing `$x`, even
@@ -993,7 +965,6 @@ impl Grammar {
                         &mut shadows,
                         &mut loop_writes,
                         &mut namespaces,
-                        &mut rust_modules,
                     );
                     if js
                         && matches!(kind, "identifier" | "shorthand_property_identifier_pattern")
@@ -1072,8 +1043,6 @@ impl Grammar {
                     }
                     out.names.push(n);
                 }
-            } else if symbol && out.rust_methods.is_some() {
-                oversized_rust_names.push(&source[node.byte_range()]);
             }
             if cursor.goto_first_child() {
                 stack.push(Edge { node, field });
@@ -1130,12 +1099,6 @@ impl Grammar {
                         {
                             out.uncertain_names.insert(n.name.clone());
                         }
-                    }
-                    if let Some(methods) = &mut out.rust_methods
-                        && !methods.calls.is_empty()
-                        && (!oversized_rust_names.is_empty() || !source.is_ascii())
-                    {
-                        methods.check_spellings(&pool, &oversized_rust_names, deadline)?;
                     }
                     // `foreach ($xs as &$x)`, `foreach ($xs as [$a, $b])` and
                     // `catch (E $e)` declare the variable for their block.
@@ -3218,7 +3181,6 @@ impl<'t, 's> Site<'_, 't, 's> {
         shadows: &mut Vec<(std::ops::Range<u32>, Name)>,
         loop_writes: &mut Vec<usize>,
         namespaces: &mut Namespaces,
-        rust_modules: &mut rust::Modules,
     ) {
         use Grammar::*;
         let family = resolve::family(self.grammar);
@@ -3253,51 +3215,8 @@ impl<'t, 's> Site<'_, 't, 's> {
                     };
                     break;
                 }
-                // A capitalized pattern can be a constant or a new binding.
-                // Navigation deliberately doesn't choose one in this case.
-                (Rust, "match_pattern", "") | (Rust, "let_condition", "pattern")
-                    if self.field != "type"
-                        && n.name.starts_with(char::is_uppercase)
-                        && let Some(methods) = &mut symbols.rust_methods =>
-                {
-                    methods.uncertain.insert(n.name.clone());
-                    break;
-                }
-                (Rust, "extern_crate_declaration", _)
-                    if let Some(methods) = &mut symbols.rust_methods =>
-                {
-                    methods.uncertain.insert(n.name.clone());
-                    break;
-                }
                 (Rust, "attribute", _) if matches!(&*n.name, "path" | "r#path") => {
                     symbols.rust_module_paths = true;
-                    rust_modules.attribute(self, i);
-                    break;
-                }
-                (Rust, "attribute", _)
-                    if matches!(&*n.name, "no_std" | "r#no_std")
-                        && matches!(&self.ancestors[..i], [_, item] if item.node.kind() == "inner_attribute_item")
-                        && let Some(name) = edge.node.named_child(0) =>
-                {
-                    // A crate root can select the core prelude for its
-                    // children. In cfg_attr the first argument is the
-                    // condition, only a later one can set no_std.
-                    symbols.rust_exports.no_std |= self.node == name
-                        || matches!(&self.source[name.byte_range()], "cfg_attr" | "r#cfg_attr")
-                            && std::iter::successors(self.node.prev_sibling(), |s| {
-                                s.prev_sibling()
-                            })
-                            .find(|s| !s.is_extra())
-                            .is_some_and(|s| s.kind() == ",");
-                    break;
-                }
-                (Rust, "attribute", _)
-                    if &*n.name == "no_implicit_prelude"
-                        && let Some(methods) = &mut symbols.rust_methods =>
-                {
-                    methods
-                        .uncertain
-                        .extend(["String".into(), "Iterator".into()]);
                     break;
                 }
                 (Typescript, "for_in_statement", "left")

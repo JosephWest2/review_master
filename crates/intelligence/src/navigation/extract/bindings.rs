@@ -1569,7 +1569,7 @@ impl<'t, 's> Site<'_, 't, 's> {
             } else {
                 u32::MAX
             },
-            rust_string: if out.rust_methods.is_some() {
+            rust_string: if g == Grammar::Rust {
                 rust::string_binding(p, self.node, self.source)
             } else {
                 None
