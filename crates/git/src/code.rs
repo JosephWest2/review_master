@@ -611,10 +611,11 @@ impl Reader {
                     "for-each-ref",
                     "--format=%(refname)",
                     "refs/heads",
+                    "refs/remotes",
                     "refs/tags",
                 ],
                 &[],
-                4 << 20,
+                MAX_OUTPUT,
             )
             .map_err(invalid)?;
         Ok(bytes

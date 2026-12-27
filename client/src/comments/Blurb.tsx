@@ -52,8 +52,8 @@ export function Blurb(props: {
   const ready = () =>
     props.active && !props.pending && (props.push || !!body().trim());
   // Of a review that takes no more comments, a draft can still be read,
-  // copied and discarded.
-  const written = !!props.draft || props.push;
+  // copied and discarded. One that is being written keeps its field.
+  const written = props.active || !!props.draft || props.push;
   const submit = () => {
     if (ready()) props.send(body());
   };
@@ -236,7 +236,7 @@ export function Blurb(props: {
           </>
         )}
       </Show>
-      <Show when={props.active || written}>
+      <Show when={written}>
         <textarea
           ref={input}
           rows={props.thread ? 2 : 4}

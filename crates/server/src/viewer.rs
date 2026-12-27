@@ -45,6 +45,8 @@ pub(super) struct Viewer {
     capacity: Arc<tokio::sync::Semaphore>,
     /// Text needs no snapshot, so it never holds up a file.
     text: Arc<tokio::sync::Semaphore>,
+    /// Where drafts are now. Nobody waits for that to read a file.
+    drafts: Arc<tokio::sync::Semaphore>,
     /// Helpers that colour. A few at once leave room to read other files.
     quick: tokio::sync::Semaphore,
     slow: tokio::sync::Semaphore,
@@ -79,6 +81,7 @@ impl Default for Viewer {
             searches: Arc::new(tokio::sync::Semaphore::new(2)),
             capacity: Arc::new(tokio::sync::Semaphore::new(2)),
             text: Arc::new(tokio::sync::Semaphore::new(1)),
+            drafts: Arc::new(tokio::sync::Semaphore::new(1)),
             quick: tokio::sync::Semaphore::new(2),
             slow: tokio::sync::Semaphore::new((cores / 2).clamp(1, 4)),
             cache: Default::default(),

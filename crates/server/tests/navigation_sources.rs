@@ -135,7 +135,7 @@ fn a_replaced_import_path_counts_as_unread() {
     assert_eq!(answer(&latin), (false, true));
 }
 
-// The same for a module that is forwarded and a Rust file that is included.
+// The same for a module that is forwarded.
 // With `export *` another module can take its place, and `require` falls back
 // to the local line.
 #[test]
@@ -167,13 +167,6 @@ fn a_replaced_forwarding_path_counts_as_unread() {
             ("\u{e9}.js", b"module.exports = { run() {} };"),
         ];
         assert_eq!(unsure(&files, "use.js"), replaced);
-        let lib = [
-            b"fn go() {\nrun(); }\ninclude!(\"",
-            name,
-            b".rs\");\nfn run() {}",
-        ]
-        .concat();
-        assert_eq!(unsure(&[("src/lib.rs", &lib)], "src/lib.rs"), replaced);
     }
 }
 

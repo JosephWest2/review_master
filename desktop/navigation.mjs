@@ -114,21 +114,7 @@ export function codeFixture(root, env, rvw) {
       i < 6 ? `//${" words".repeat(34)}` : `// line ${i + 1}`,
     ).join("\n"),
   );
-  file("lib.rs", "pub mod fmt { pub use foreign::Extension as Write; }\n");
   file("stock.go", 'package stock\n\nimport "errors"\n\nvar errStock = errors.New("none")\n');
-  file(
-    "included.rs",
-    "fn width_of_text(description: &str) -> usize {\n    description.chars().count()\n}\n",
-  );
-  file(
-    "receipt.rs",
-    `use core::fmt::Write;
-fn width(description: String) -> usize {
-    description.chars().count()
-}
-fn main() { println!("{}", width("ab".into())); }
-`,
-  );
   for (const { path, source } of examples) file(path, source.join("\n"));
   const counts = Array.from({ length: 50 }, (_, i) => `countCalls(${i + 1});`);
   counts[49] += ` // ${"detail ".repeat(90)}`;
@@ -222,25 +208,6 @@ fn main() { println!("{}", width("ab".into())); }
       ].join("\n"),
     );
     file(
-      "main.rs",
-      `#![allow(dead_code)]${n === 1 ? "" : " use foreign::Ticket as str;"}\ninclude!("included.rs");\n`,
-    );
-    file(
-      "Cargo.toml",
-      `[package]
-name = "shop"
-edition = "2024"
-[lib]
-name = "${n === 1 ? "shop" : "core"}"
-path = "lib.rs"
-[[bin]]
-name = "receipt"
-path = "receipt.rs"
-[dependencies]
-foreign = "1"
-`,
-    );
-    file(
       "labels.rs",
       [
         "fn length(label: &str) -> usize {",
@@ -315,8 +282,6 @@ foreign = "1"
       { path: "scroll.ts" },
       { path: "sales.py" },
       { path: "labels.rs" },
-      { path: "receipt.rs" },
-      { path: "included.rs" },
       ...examples.map(({ path }) => ({ path })),
       { path: "rn.ts" },
       { path: "page.scss" },
@@ -4255,28 +4220,6 @@ export async function bundledReferences(page, { review, repo }, window) {
     assert.equal(await dialog.count(), 0);
     await press("Escape");
 
-    // Both files are unchanged. On the head, the package library changes
-    // and the caller of include! imports a competing str.
-    for (const item of [review.items[7], review.items[8]]) {
-      await page.goto(item.url);
-      await page.locator(`.code[aria-label="${item.path}"] .source`).first().waitFor();
-      if (!(await page.locator(".code.split").count())) await press("s");
-      await page.locator(".code.split").waitFor();
-      await point(page, "fn width", "usize");
-      await card.waitFor();
-      for (const method of ["chars", "count"]) {
-        await point(page, "description.chars()", method, "base");
-        await card.locator(".provenance").filter({ hasText: "Rust 1.95" }).waitFor();
-        assert.ok((await card.locator("code").textContent()).includes(`::${method}(`));
-        await moveToName(page, "description.chars()", method, "head");
-        await card.locator(".provenance").filter({ hasText: "Unresolved" }).waitFor();
-        assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
-        assert.equal(await card.locator("code").textContent(), method);
-      }
-    }
-    await press("s");
-    await page.locator(".code:not(.split)").waitFor();
-
     await resize(610, 900);
     await explore("labels.rs");
     if (!window) await changeDelay(page, 400);
@@ -5541,13 +5484,17 @@ async function peekLists(page, review) {
   assert.equal(await panels.count(), 3);
 
   // Over a list, w shows the uses of its name, also when the reader has another
-  // file or comparison open.
+  // file or comparison open. The same commit can be another exploration the next
+  // time: "main" is sent as typed until the branches have arrived.
   const definitions = async () => {
     await open("main.ts");
+    const explored = page.waitForResponse("**/owner/explore");
     await read("main");
+    const { exploration_id } = await (await explored).json();
     await point(page, "obj.find", "find");
     await press("g");
     await ready();
+    return ["main.ts", 6, exploration_id];
   };
   const usesOfList = async () => {
     await panels.last().locator(".candidateHeading").hover();
@@ -5562,19 +5509,18 @@ async function peekLists(page, review) {
       .waitFor();
     return [path, line, exploration_id];
   };
-  await definitions();
+  let from = await definitions();
   await row.click();
   await page.locator('.code[aria-label="extra.ts"] .source').first().waitFor();
   await frames(page);
-  const asked = await usesOfList();
-  assert.deepEqual(asked.slice(0, 2), ["main.ts", 6]);
-  await definitions();
+  assert.deepEqual(await usesOfList(), from);
+  from = await definitions();
   await away();
   await press("Escape");
   await read("earlier");
   await uses("math.compute", "compute");
   await recall("Definitions · find");
-  assert.deepEqual(await usesOfList(), asked);
+  assert.deepEqual(await usesOfList(), from);
 
   // A sideways swipe over the results leaves the code where it is.
   await open("receipt.ts");
