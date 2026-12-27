@@ -1340,6 +1340,13 @@ export async function followExploration(page, { repo, review }) {
     timeout: 10000,
   });
   await peek("head", 3);
+  // Without an index, a use in a file that is not open shows its line too.
+  await press("Escape");
+  await point(page, "math.compute", "compute");
+  await press("w");
+  const use = page.locator(".usageGroup button").filter({ hasText: "return value + 3;" });
+  await use.waitFor();
+  assert.match(await use.getAttribute("title"), /^lib\.ts · line 1 · export function compute/);
 }
 
 // A skipped file leaves a list and "Index incomplete" only on the names it spells.
