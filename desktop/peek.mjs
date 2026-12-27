@@ -206,11 +206,12 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   );
   await page.mouse.move(start.x, pane.y + 50);
   await page.mouse.up();
-  const until = Number(
-    await page.evaluate(
-      () => getSelection().focusNode.parentElement.closest("[data-line]")?.dataset.line,
-    ),
-  );
+  // The browser can end it in the text or, at the start of a line, in its row.
+  const until = await page.evaluate(() => {
+    const { focusNode } = getSelection();
+    const at = focusNode instanceof Element ? focusNode : focusNode.parentElement;
+    return Number(at.closest("[data-line]")?.dataset.line);
+  });
   const top = (await inView())[0][0];
   assert.ok(top <= until && until < old, `${until} is not between ${top} and ${old}`);
   let taken;
@@ -226,11 +227,12 @@ export async function wholeFileInPeek(page, root, env, rvw) {
     assert.equal(text, taken);
   }
   const began = until + 1 - taken.split("\n").length;
+  const ended = taken.endsWith("\n") ? until - 1 : until;
   assert.ok(began === top || began === top - 1, `${began} instead of ${top}`);
   await press("f");
   await page.getByText("To find what is marked").waitFor();
   await press("c");
-  await title.getByText(`counts.ts · head lines ${began}–${until}`).waitFor();
+  await title.getByText(`counts.ts · head lines ${began}–${ended}`).waitFor();
   await press("Escape");
   await press("Escape");
   agent("withdraw", { review_id: review.review_id });
