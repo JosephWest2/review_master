@@ -93,7 +93,11 @@ async function delayReply(page, action, match, start, during) {
     await during();
     const arrived = page.waitForResponse((res) => res.request() === held);
     release.resolve();
-    await (await arrived).finished();
+    const response = await arrived;
+    // The reader drops the rest of a stream of rows, and Playwright can then wait
+    // for its end for ever. The answer to a later request comes after that body.
+    if (action === "file_rows") await page.evaluate(() => fetch("/").then((r) => r.text()));
+    else await response.finished();
     await paint(page);
   } finally {
     release.resolve();

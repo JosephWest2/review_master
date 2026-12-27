@@ -1,6 +1,6 @@
 //! One index build at a time, in the daemon's background. The indexer runs
-//! in its own process group so that cancelling, a bound or stopping the
-//! daemon ends the processes still in that group.
+//! in its own session so that cancelling, a bound or stopping the daemon ends
+//! the processes still in that session.
 use super::{Cause, Format, Recipe, install::Transfer};
 use serde::Serialize;
 use serde_json::Value;
@@ -49,6 +49,9 @@ pub(crate) struct Build {
     /// It has a place within index.max_projects.
     #[serde(skip)]
     pub counted: bool,
+    /// The caller's values for the names in ENVIRONMENT, for this project.
+    #[serde(skip)]
+    pub environment: Vec<(String, String)>,
 }
 
 fn settings<S: serde::Serializer>(r: &super::Resolution, serializer: S) -> Result<S::Ok, S::Error> {
@@ -76,6 +79,7 @@ impl Build {
             started: Some(Instant::now()),
             reuses: None,
             counted: false,
+            environment: vec![],
         }
     }
     pub(super) fn key(&self) -> super::Key {
@@ -182,7 +186,6 @@ pub(crate) struct Plan {
     pub data: PathBuf,
     pub root: PathBuf,
     pub reader: rvw_git::Reader,
-    /// The caller's values for the names in ENVIRONMENT.
     pub environment: Vec<(String, String)>,
     pub memory: u64,
     pub time: Duration,
@@ -528,6 +531,7 @@ impl Builds {
             // It may have been installed while this build was queued.
             b.warnings.clear();
             b.warnings.extend(super::lacking(
+                &mut super::reads::Reads::default(),
                 recipe.language,
                 &place.directory,
                 &place.repo,
@@ -625,10 +629,24 @@ impl Builds {
         let mut warnings = vec![];
         let mut configs = vec![];
         let mut trace = None;
-        if recipe.language == "typescript" {
+        // Node stops at 2 to 4 GB by itself, long before the setting.
+        let mut options = format!("--max-old-space-size={}", heap(memory) >> 20);
+        let hook = match recipe.language {
+            "typescript" => Some(include_str!("configs.cjs")),
+            "python" => Some(include_str!("python.cjs")),
+            _ => None,
+        };
+        if let Some(text) = hook {
             let hook = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
-            std::fs::write(hook.path(), include_str!("configs.cjs"))?;
-            command.arg("--require").arg(hook.path());
+            std::fs::write(hook.path(), text)?;
+            if recipe.language == "python" {
+                // In quotes, these two are the characters Node unescapes.
+                let path = hook.path().to_string_lossy();
+                let path = path.replace('\\', r"\\").replace('"', "\\\"");
+                options.push_str(&format!(" \"--require={path}\""));
+            } else {
+                command.arg("--require").arg(hook.path());
+            }
             configs.push(hook);
         }
         let mut config = |value| {
@@ -638,6 +656,7 @@ impl Builds {
             Ok::<_, Outcome>(path)
         };
         if let Format::Node(script) = recipe.format {
+            command.env("NODE_OPTIONS", options);
             command.arg(program.parent().unwrap().join("package").join(script));
         }
         command.args((recipe.args)(root, output));
@@ -709,7 +728,13 @@ impl Builds {
                         std::os::unix::fs::symlink(&vendor, work.path().join("vendor"))
                             .map_err(|e| setup("vendored Go modules", &vendor, e))?;
                     }
-                    let spec = go(&["work", "edit", "-json", dest]).await?;
+                    // Name the file that the person can correct.
+                    let spec = go(&["work", "edit", "-json", dest])
+                        .await
+                        .map_err(|e| match e {
+                            Outcome::Failed(e) => Outcome::Failed(e.replace(dest, file)),
+                            e => e,
+                        })?;
                     let edits =
                         relocate(&spec, base, file).map_err(|e| Outcome::Failed(e.to_string()))?;
                     if !edits.is_empty() {
@@ -744,7 +769,7 @@ impl Builds {
                         &Cause {
                             text: "",
                             missing: "Go packages required by this module",
-                            supply: "Run go mod download with the project's Go toolchain, then check go list -deps -test ./... and build again.",
+                            supply: "Run go mod download in this directory with the project's Go toolchain, then check go list -deps -test ./... and build again.",
                         },
                         log.tail(),
                     ));
@@ -791,10 +816,31 @@ impl Builds {
                     });
                 }
             }
-            "python" if super::python_environment(environment).is_none() => {
-                command
-                    .arg("--environment")
-                    .arg(config(serde_json::json!([]))?);
+            "python" => {
+                // Asking pip fails where there is none, as in an environment
+                // that uv made, or answers for another one on the path.
+                let dir = super::python_environment(environment).map(|dir| root.join(dir));
+                let found = dir.as_deref().and_then(super::python::answer);
+                let read_only = |(k, _): &(String, String)| k == super::python::READ_ONLY;
+                if environment.iter().any(read_only) {
+                    let Some((answer, _)) = &found else {
+                        return Err(Outcome::Failed(
+                            "The project's .venv changed while the build waited. Build again."
+                                .into(),
+                        ));
+                    };
+                    command.env(super::python::READ_ONLY, answer.to_string());
+                }
+                let packages = match (dir, found) {
+                    (None, _) => Some(vec![]),
+                    (_, found) => found.map(|(_, packages)| packages),
+                };
+                if let Some(packages) = packages {
+                    command
+                        .arg("--environment")
+                        .arg(config(Value::Array(packages))?);
+                }
+                command.args(super::python::identity(root, &place.repo));
             }
             "rust" if resolution.cargo.asked => {
                 let cargo = super::cargo::packages(|| {
@@ -836,8 +882,25 @@ impl Builds {
         warnings.extend(
             log.causes(recipe.warnings)
                 .into_iter()
-                .map(|(c, _)| format!("Missing {}. {}", c.missing, c.supply)),
+                .filter_map(|(c, line)| match recipe.language {
+                    "python" if line.contains("pyproject.toml") => {
+                        super::python::unread(root, &place.repo, c)
+                    }
+                    _ => Some(format!("Missing {}. {}", c.missing, c.supply)),
+                }),
         );
+        if let [first, more @ ..] = &log.left_out[..] {
+            let first = Path::new(first);
+            let first = first.strip_prefix(&place.repo).unwrap_or(first).display();
+            let more = match more.len() {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            warnings.push(format!(
+                "{} could not finish {first}{more}. The parser answers there.",
+                recipe.indexer
+            ));
+        }
         if let Some(line) = log
             .head
             .iter()
@@ -878,8 +941,14 @@ impl Builds {
             .env("RUST_LIB_BACKTRACE", "0")
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
-            .process_group(0)
             .kill_on_drop(true);
+        // SAFETY: setsid is async-signal-safe and touches no memory.
+        unsafe {
+            command.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            });
+        }
         // A link could have replaced a directory since it was saved, or
         // while the indexer was downloaded.
         if place.directory.canonicalize().ok().as_ref() != Some(&place.expected) {
@@ -956,6 +1025,19 @@ impl Builds {
     }
 }
 
+/// The heap an indexer on Node may use: the setting, but no more than three
+/// quarters of the machine's memory.
+fn heap(memory: u64) -> u64 {
+    // SAFETY: sysconf has no pointer arguments.
+    let has = |name| u64::try_from(unsafe { libc::sysconf(name) }).unwrap_or(0);
+    let machine = has(libc::_SC_PHYS_PAGES) * has(libc::_SC_PAGESIZE);
+    if machine == 0 {
+        memory
+    } else {
+        memory.min(machine / 4 * 3)
+    }
+}
+
 // Let Go parse and rewrite the workspace, preserving its other directives.
 fn relocate(spec: &Value, base: &Path, file: &str) -> std::io::Result<Vec<String>> {
     let mut edits = vec![];
@@ -1022,6 +1104,8 @@ struct Log {
     last: String,
     /// When rust-analyzer last reported a build script or a dependency.
     loaded: Option<SystemTime>,
+    /// Files python.cjs left out.
+    left_out: Vec<String>,
 }
 
 impl Log {
@@ -1029,6 +1113,16 @@ impl Log {
         let line: String = line.chars().take(400).collect();
         if self.head.len() < 10_000 {
             self.head.push(line.clone());
+        }
+        if let Some((file, _)) = line
+            .strip_prefix("Left out ")
+            .and_then(|l| l.split_once(": "))
+        {
+            self.left_out.push(file.to_owned());
+        }
+        // Go says this about modules it was told not to fetch.
+        if line.starts_with("go: downloading ") {
+            return;
         }
         if line.starts_with("rust-analyzer: Loading ") {
             self.loaded = Some(SystemTime::now());
@@ -1073,60 +1167,68 @@ pub(super) fn find(program: &str, homes: &[&str], path: &std::ffi::OsStr) -> Opt
         })
 }
 
-#[cfg(target_os = "linux")]
-pub(super) async fn resident(group: Option<i32>) -> Option<u64> {
-    let group = group?;
-    tokio::task::spawn_blocking(move || {
-        // SAFETY: sysconf has no pointer arguments and getpgid only queries a PID.
+/// The processes in the session this one leads, with the memory each holds.
+/// Go runs its compilers in a process group of their own, so a group would
+/// leave them out.
+fn members(leader: i32) -> Option<Vec<(i32, u64)>> {
+    // SAFETY: getsid only queries a PID.
+    let ours = |pid: &i32| unsafe { libc::getsid(*pid) } == leader;
+    let mut found = vec![];
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: sysconf has no pointer arguments.
         let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
-        let mut total = 0;
         for entry in std::fs::read_dir("/proc").ok()? {
             let entry = entry.ok()?;
-            let Ok(pid) = entry.file_name().to_str()?.parse::<i32>() else {
+            let name = entry.file_name();
+            let pid = name.to_str().and_then(|n| n.parse().ok());
+            let Some(pid) = pid.filter(ours) else {
                 continue;
             };
-            if unsafe { libc::getpgid(pid) } != group {
-                continue;
-            }
             let stat = match std::fs::read_to_string(entry.path().join("statm")) {
                 Ok(s) => s,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(_) => return None,
             };
-            total += stat.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+            let pages: u64 = stat.split_whitespace().nth(1)?.parse().ok()?;
+            found.push((pid, pages * page));
         }
-        (total > 0).then_some(total * page)
-    })
-    .await
-    .ok()?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut ps = std::process::Command::new("/bin/ps");
+        let out = ps.args(["-A", "-o", "pid=,rss="]).output().ok()?;
+        for line in std::str::from_utf8(&out.stdout).ok()?.lines() {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse().ok()?;
+            if ours(&pid) {
+                found.push((pid, fields.next()?.parse::<u64>().ok()? << 10));
+            }
+        }
+    }
+    Some(found)
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(super) async fn resident(group: Option<i32>) -> Option<u64> {
-    let group = group?;
-    let out = tokio::process::Command::new("/bin/ps")
-        .args(["-A", "-o", "pgid=,rss="])
-        .kill_on_drop(true)
-        .output()
-        .await
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let mut total = 0;
-    for line in std::str::from_utf8(&out.stdout).ok()?.lines() {
-        let mut fields = line.split_whitespace();
-        if fields.next()?.parse::<i32>().ok()? == group {
-            total += fields.next()?.parse::<u64>().ok()? << 10;
-        }
-    }
+pub(super) async fn resident(leader: Option<i32>) -> Option<u64> {
+    let leader = leader?;
+    let found = tokio::task::spawn_blocking(move || members(leader));
+    let total = found.await.ok()??.iter().map(|(_, bytes)| bytes).sum();
     (total > 0).then_some(total)
 }
 
-fn kill(group: i32) {
-    // SAFETY: a negative pid names the group the indexer leads.
-    unsafe {
-        libc::kill(-group, libc::SIGKILL);
+fn kill(leader: i32) {
+    // SAFETY: these are processes the indexer started, and a negative PID
+    // names the group it leads. One being started now can appear later.
+    for _ in 0..10 {
+        unsafe { libc::kill(-leader, libc::SIGKILL) };
+        let left = members(leader).unwrap_or_default();
+        let left: Vec<_> = left.iter().filter(|(_, bytes)| *bytes > 0).collect();
+        if left.is_empty() {
+            return;
+        }
+        for (pid, _) in left {
+            unsafe { libc::kill(*pid, libc::SIGKILL) };
+        }
     }
 }
 

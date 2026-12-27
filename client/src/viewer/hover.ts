@@ -33,6 +33,8 @@ function place(hint: HTMLElement, range: Range) {
       // Peek occupies the area below this reader. A card can still use
       // the code pane without covering the excerpt or its controls.
       float: inPeek || !document.querySelector(".peek"),
+      // Leave the heading of Peek and the definition in view.
+      roof: host.closest(".peek")?.getBoundingClientRect().top,
       fit: candidate
         ? (room) => {
             for (let n = 5; n > 1; n--) {

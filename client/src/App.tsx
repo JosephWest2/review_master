@@ -28,6 +28,7 @@ import {
   removeItem,
   request,
   response,
+  rowReplies,
   type Side,
   type Target,
   transient,
@@ -968,11 +969,16 @@ export function App() {
   // Whether the rows to come are those of a Reload.
   let rereads = false;
   let drew = () => {};
-  // Some rows never come.
+  // Some rows never come. While others do, the daemon is only slow.
   const drawing = () =>
     new Promise<void>((done) => {
       drew = done;
-      setTimeout(done, 2000);
+      const wait = (seen: number) =>
+        setTimeout(
+          () => (rowReplies === seen ? done() : wait(rowReplies)),
+          2000,
+        );
+      wait(rowReplies);
     });
   const hasRows = ({ target }: Place) => !!target && !target.missing;
   function move(next: Place, initial = false, from?: Place) {

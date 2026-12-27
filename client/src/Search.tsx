@@ -15,6 +15,7 @@ import { insert } from "solid-js/web";
 import type { Comparison, Interval } from "./api";
 import { starting } from "./behaviour";
 import { type Command, choice, closes, is } from "./commands";
+import { rangeAnchor } from "./comments/model";
 import { DefinitionResults } from "./DefinitionResults";
 import type { followCode } from "./Follow";
 import {
@@ -652,6 +653,10 @@ export function searchTools(
       restore();
     });
   }
+  function wholeLine(range?: Range) {
+    const [first, last] = rangeAnchor(range)?.lines ?? [];
+    return first === last;
+  }
   // Like `*` in Vim: the name under the pointer, a focused name or a
   // one-line selection, as a whole word with its case.
   function findName() {
@@ -665,7 +670,8 @@ export function searchTools(
     const peeked = peekWord(aim);
     const marked = aim?.peek?.startContainer.parentElement;
     if (marked?.closest(".peek [data-line]") && !aim?.clicked)
-      if (!peeked?.selected)
+      if (!peeked?.selected && !(peeked && wholeLine(aim?.peek)))
+        // A triple click marks a whole line. The name under the pointer counts.
         return fail(
           "To find what is marked, mark a name or text of one line that starts with one.",
         );
@@ -1021,7 +1027,7 @@ export function searchTools(
     const height = bar.offsetHeight;
     if (block) {
       const top = code.scrollTop + height;
-      block.style.minHeight = `${top + code.clientHeight}px`;
+      block.style.minHeight = `calc(100% + ${top}px)`;
       code.scrollTop = top;
     }
     onCleanup(() => {

@@ -1,5 +1,6 @@
 //! Node is private to each script installation. Package pins describe the
 //! complete, flat production dependency tree, so no package manager runs.
+use super::reads::{MANIFEST, Reads};
 use super::*;
 
 const NODE: &[(&str, &str, &str)] = &[
@@ -8,6 +9,13 @@ const NODE: &[(&str, &str, &str)] = &[
     ("macos", "x86_64", "darwin-x64"),
     ("macos", "aarch64", "darwin-arm64"),
 ];
+
+/// Node's own limit, which is the setting unless the machine has less.
+const OUT_OF_MEMORY: Cause = Cause {
+    text: "heap out of memory",
+    missing: "memory for the indexer",
+    supply: "Build a directory with its own configuration, naming it as the project, or raise index.memory_mb if the machine has more, and build again.",
+};
 
 pub(super) const TYPESCRIPT: Recipe = Recipe {
     language: "typescript",
@@ -20,6 +28,7 @@ pub(super) const TYPESCRIPT: Recipe = Recipe {
     progress: &["+"],
     needs: &[],
     causes: &[
+        OUT_OF_MEMORY,
         Cause {
             text: "error ts5083",
             missing: "the extended TypeScript configuration",
@@ -66,11 +75,14 @@ pub(super) const PYTHON: Recipe = Recipe {
     args: index,
     progress: &["("],
     needs: &[],
-    causes: &[Cause {
-        text: "pip",
-        missing: "pip for the project's Python environment",
-        supply: "Activate the project's Python 3.10+ environment with pip and its dependencies, then build again.",
-    }],
+    causes: &[
+        OUT_OF_MEMORY,
+        Cause {
+            text: "valid pip command",
+            missing: "pip for the project's Python environment",
+            supply: "Activate the project's Python 3.10+ environment with pip and its dependencies, then build again.",
+        },
+    ],
     warnings: &[Cause {
         text: "could not be parsed",
         missing: "readable Python configuration",
@@ -190,8 +202,8 @@ const fn embedded(text: &'static str) -> Cause {
 
 /// Whether a package.json here names a package to install. One that cannot
 /// be read might.
-fn declares_packages(directory: &Path) -> bool {
-    let Ok(text) = std::fs::read(directory.join("package.json")) else {
+fn declares_packages(reads: &mut Reads, directory: &Path) -> bool {
+    let Some(text) = reads.read(&directory.join("package.json"), MANIFEST) else {
         return false;
     };
     let Ok(package) = serde_json::from_slice::<Value>(&text) else {
@@ -208,63 +220,91 @@ fn declares_packages(directory: &Path) -> bool {
 }
 
 /// Whether packages are installed for this directory or one above it.
-pub(super) fn installed(root: &Path) -> bool {
-    root.ancestors().any(|d| d.join("node_modules").is_dir())
+pub(super) fn installed(reads: &mut Reads, root: &Path) -> bool {
+    let mut above = root.ancestors().map(|d| d.join("node_modules"));
+    above.any(|d| reads.metadata(&d).is_some_and(|m| m.is_dir()))
 }
 
 /// How many packages the closest package.json names, and how many of them
 /// Node would not find. A project can install its own below a directory with
 /// a node_modules for others. Peers and optional packages can be left out.
-fn uninstalled(root: &Path, repo: &Path) -> Option<(usize, usize)> {
+fn uninstalled(reads: &mut Reads, root: &Path, repo: &Path) -> Option<(usize, usize)> {
     let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
-    let text = above.find_map(|d| std::fs::read(d.join("package.json")).ok())?;
+    let text = above.find_map(|d| reads.read(&d.join("package.json"), MANIFEST))?;
     let package: Value = serde_json::from_slice(&text).ok()?;
     let named: HashSet<_> = ["dependencies", "devDependencies"]
         .iter()
         .filter_map(|k| package[k].as_object())
         .flat_map(|d| d.keys())
         .collect();
-    let found = |name: &str| {
-        let mut above = root.ancestors();
-        above.any(|d| d.join("node_modules").join(name).exists())
-    };
-    let missing = named.iter().filter(|name| !found(name)).count();
+    let mut missing = 0;
+    for name in &named {
+        let mut above = root.ancestors().map(|d| d.join("node_modules").join(name));
+        let found = above.any(|d| reads.metadata(&d).is_some());
+        // Not looked up is not missing.
+        if reads.over.is_some() {
+            return None;
+        }
+        missing += usize::from(!found);
+    }
     (missing > 0).then_some((missing, named.len()))
 }
 
 /// What an index of this project would lack, known before it is built.
 pub(super) fn lacking(
+    reads: &mut Reads,
     language: &str,
     root: &Path,
     repo: &Path,
-    virtual_env: bool,
+    virtual_env: Option<&str>,
+) -> Option<String> {
+    reads.over = None;
+    let lacks = packages(reads, language, root, repo, virtual_env);
+    reads.over.take().map(|file| unread(&file)).or(lacks)
+}
+
+pub(super) fn unread(file: &Path) -> String {
+    let file = file.display();
+    format!(
+        "{file} was not read. It is too large or cannot be read as a file, or there are too many like it. Names from packages that are not installed may be missing."
+    )
+}
+
+/// The same, where `reads` can say that something was not read.
+pub(super) fn packages(
+    reads: &mut Reads,
+    language: &str,
+    root: &Path,
+    repo: &Path,
+    virtual_env: Option<&str>,
 ) -> Option<String> {
     let install = "Install dependencies with the project's package manager, then build the index.";
     let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
     match language {
         "typescript" => {
-            let warning = if installed(root) {
-                let (missing, all) = uninstalled(root, repo)?;
+            let warning = if installed(reads, root) {
+                let (missing, all) = uninstalled(reads, root, repo)?;
                 format!(
                     "Packages named in package.json that are not installed: {missing} of {all}. Names from them may be missing. {install}"
                 )
             } else {
                 // A workspace can declare and install packages at its root,
                 // above this project.
-                above.clone().find(|d| declares_packages(d))?;
+                above.clone().find(|d| declares_packages(reads, d))?;
                 format!(
                     "No node_modules. Names from uninstalled packages may be missing. {install}"
                 )
             };
             // Packages stay in archives that the indexer's compiler does not open.
-            if above.any(|d| d.join(".pnp.cjs").is_file()) {
+            if above.any(|d| {
+                let packed = reads.metadata(&d.join(".pnp.cjs"));
+                packed.is_some_and(|m| m.is_file())
+            }) {
                 return Some("Packages are installed with Yarn Plug'n'Play, which the indexer cannot read. Names from them may be missing.".into());
             }
             Some(warning)
         }
-        "python" if !virtual_env => Some(
-            "No active Python virtual environment. Names from external packages may be missing. Activate a Python 3.10+ environment with pip and the project's dependencies, then build the index.".into(),
-        ),
+        "python" => python::lacking(reads, root, repo, virtual_env),
         _ => None,
     }
 }

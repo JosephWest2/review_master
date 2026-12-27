@@ -493,10 +493,12 @@ fn a_document_that_does_not_fit_its_file_leaves_that_file_to_the_parser() {
         panic!()
     };
     assert_eq!((target.path, target.span.line), ("b.py", 1));
-    // An export of another tree matches nothing, and says why.
+    // An export of another tree, or of a directory in this one, matches
+    // nothing, and says why.
     let error = f.attach(&[bad_symbol]).unwrap_err().to_string();
     assert!(
-        error.contains("No SCIP document matches this snapshot"),
+        error.contains("No SCIP document matches this snapshot")
+            && error.contains("the repository's root"),
         "{error}"
     );
 }

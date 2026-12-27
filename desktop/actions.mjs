@@ -787,7 +787,8 @@ export async function viewerActions(
     writeFileSync(file, saved.replace("new value", "lost"));
     await page.getByRole("button", { name: "Reload", exact: true }).click({ timeout: 12000 });
     await page.getByText("Unverified notes").waitFor();
-    assert.equal(await strip.count(), 1);
+    // Only one is left. It comes with the code, which can be after the notes.
+    await strip.waitFor();
     writeFileSync(file, saved);
   }
   const clear = { ...target, set: notes.set, clear: true };
@@ -2336,6 +2337,22 @@ export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
   await page.getByLabel("Line number").fill("9".repeat(20));
   await press("Enter");
   await page.locator(".messages").getByText("Range is outside the file").waitFor();
+  // Slow rows are waited for, as long as some come. With all of their requests the
+  // rows of `u` take longer than `d` waits for rows that never come.
+  await page.goto(url);
+  await page.locator(".code .row").first().waitFor();
+  await page.route("**/owner/file_rows", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    await route.continue();
+  });
+  await routesApply(page);
+  await page.locator('[data-item="old"] .itemLink').click();
+  await page.locator('[data-item="old"].current').waitFor();
+  await press("u");
+  await press("d");
+  await compared(false);
+  await page.locator("footer").getByText("head line 310 ").waitFor({ timeout: 15000 });
+  await page.unrouteAll({ behavior: "wait" });
   // Back leads out of this page, and can fail. The keys go on.
   await page.goto(url);
   await page.locator(".code .row").first().waitFor();

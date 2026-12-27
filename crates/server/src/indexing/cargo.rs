@@ -1,4 +1,5 @@
 //! Which packages in the repository Cargo builds a project from.
+use super::reads::{INSTALLED, Reads};
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashSet},
@@ -96,7 +97,7 @@ pub(crate) async fn packages(cargo: impl Fn() -> Command) -> Packages {
     let current = ["update", "--workspace", "--offline", "--locked"];
     complete &= run(&current).await.is_some();
     let read = |file: &str| {
-        let text = std::fs::read_to_string(root.join(file)).ok()?;
+        let text = Reads::default().text(&root.join(file), INSTALLED)?;
         toml::from_str::<Value>(&text).ok()
     };
     // The lock file does not say where the replacement is. Cargo takes this

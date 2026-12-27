@@ -7,6 +7,8 @@ pub(crate) mod cargo;
 mod install;
 mod languages;
 mod projects;
+mod python;
+mod reads;
 mod resolution;
 pub(crate) use projects::{Configs, inside, parent, spelled};
 pub(crate) use resolution::{Resolution, Seen};
@@ -16,6 +18,7 @@ mod tests;
 pub(crate) use build::Builds;
 pub(crate) use install::{Transfer, install, installed, remove};
 use projects::{Project, answered, projects};
+use reads::Reads;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -325,8 +328,10 @@ pub fn navigation_requirements(
     repo: &str,
     get: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) {
+    let mut reads = Reads::default();
     let path = get("PATH").unwrap_or_default();
-    let virtual_env = get("VIRTUAL_ENV").is_some_and(|v| !v.is_empty());
+    let virtual_env = get("VIRTUAL_ENV").filter(|v| !v.is_empty());
+    let virtual_env = virtual_env.map(PathBuf::from);
     for entry in status.as_array_mut().into_iter().flatten() {
         if entry["attached"] != true
             && let Some(language) = entry["language"].as_str()
@@ -335,7 +340,13 @@ pub fn navigation_requirements(
             let repo = Path::new(entry["repo"].as_str().unwrap_or(repo));
             let root = repo.join(project);
             // The same words as the warning on the finished index.
-            if let Some(warning) = languages::lacking(language, &root, repo, virtual_env) {
+            let own = virtual_env
+                .clone()
+                .or_else(|| python::nearby(&mut reads, &root, repo));
+            let own = own.as_ref().map(|v| v.to_string_lossy());
+            if let Some(warning) =
+                languages::lacking(&mut reads, language, &root, repo, own.as_deref())
+            {
                 // Another can be there about the projects inside it.
                 let inside = entry["warnings"].take();
                 let inside = inside.as_array().into_iter().flatten().cloned();
@@ -355,42 +366,65 @@ pub fn navigation_requirements(
     }
 }
 
-fn python_environment(environment: &[(String, String)]) -> Option<String> {
-    environment
-        .iter()
-        .find(|(k, v)| k == "VIRTUAL_ENV" && !v.is_empty())
-        .map(|(_, v)| blake3::hash(v.as_bytes()).to_string())
+fn python_environment(environment: &[(String, String)]) -> Option<&str> {
+    let mut given = environment.iter();
+    let active = given.find(|(k, v)| k == "VIRTUAL_ENV" && !v.is_empty());
+    active.map(|(_, v)| v.as_str())
 }
 
-fn lacking(language: &str, root: &Path, repo: &Path, env: &[(String, String)]) -> Option<String> {
-    languages::lacking(language, root, repo, python_environment(env).is_some())
+fn lacking(
+    reads: &mut Reads,
+    language: &str,
+    root: &Path,
+    repo: &Path,
+    env: &[(String, String)],
+) -> Option<String> {
+    languages::lacking(reads, language, root, repo, python_environment(env))
 }
 
 /// One line for the projects inside this one that lack packages. They can get
 /// indexes of their own. Where the outer project has no packages at all, the
 /// warning about it is enough for all, as is the one about the Python
 /// environment, which they share.
-fn lacking_inside(repo: &str, outer: &Project, inside: &[&Project]) -> Option<String> {
+fn lacking_inside(
+    reads: &mut Reads,
+    repo: &str,
+    outer: &Project,
+    inside: &[&Project],
+) -> Option<String> {
     let repo = Path::new(repo);
-    let lacks = |p: &Project| {
-        let root = repo.join(&p.directory);
-        languages::lacking(p.recipe.language, &root, repo, true).is_some()
-    };
-    if inside.is_empty() || !languages::installed(&repo.join(&outer.directory)) && lacks(outer) {
+    if inside.is_empty() {
         return None;
     }
-    let names: Vec<_> = inside
-        .iter()
-        .filter(|p| lacks(p))
-        .map(|p| p.directory.as_str())
-        .collect();
+    let bare = !languages::installed(reads, &repo.join(&outer.directory));
+    let mut lacks = |p: &Project| {
+        let root = repo.join(&p.directory);
+        reads.over = None;
+        let lacks = p.recipe.language != "python"
+            && languages::packages(reads, p.recipe.language, &root, repo, None).is_some();
+        reads.over.take().map_or(Ok(lacks), Err)
+    };
+    if bare && lacks(outer) == Ok(true) {
+        return None;
+    }
+    let mut names = vec![];
+    let mut unread = None;
+    for p in inside {
+        match lacks(p) {
+            Ok(true) => names.push(p.directory.as_str()),
+            Ok(false) => {}
+            Err(file) => unread = unread.or(Some(file)),
+        }
+    }
+    let unread = unread.map(|file| languages::unread(&file));
     let more = match names.len() {
-        0 => return None,
+        0 => return unread,
         n @ 1..=3 => format!("{n}: {}", names.join(", ")),
         n => format!("{n}: {} and {} more", names[..3].join(", "), n - 3),
     };
+    let unread = unread.map(|u| format!(" {u}")).unwrap_or_default();
     Some(format!(
-        "Projects inside this one with packages that are not installed, {more}. Names from those may be missing there. Install their dependencies with the project's package manager, then build the index."
+        "Projects inside this one with packages that are not installed, {more}. Names from those may be missing there. Install their dependencies with the project's package manager, then build the index.{unread}"
     ))
 }
 
@@ -729,13 +763,18 @@ impl crate::Api {
             .filter(|(_, projects)| !projects.is_empty())
             .collect();
         let mut waiting = vec![];
+        let mut reads = Reads::default();
         for p in &found {
             if index_of(&all, p).is_none() && covered(p, &found, &current, &failed) {
                 continue;
             }
             let inside = waiting_inside(p, &found, &current, &failed);
             if !inside.is_empty() {
-                waiting.push((p.key(), inside.len(), lacking_inside(repo, p, &inside)));
+                waiting.push((
+                    p.key(),
+                    inside.len(),
+                    lacking_inside(&mut reads, repo, p, &inside),
+                ));
             }
         }
         entries.extend(
@@ -866,6 +905,7 @@ impl crate::Api {
         let mut builds = vec![];
         let mut left_out = vec![];
         let mut inside = 0;
+        let mut reads = Reads::default();
         // Decide reuse on the tree a Rust build leaves behind.
         let mut defer = false;
         for (p, db) in found.iter().zip(&current) {
@@ -882,14 +922,18 @@ impl crate::Api {
             let mut b = build::Build::new(scope.clone(), p.recipe, version);
             b.project.clone_from(&p.directory);
             let root = Path::new(scope).join(&p.directory);
+            let given = &request.environment;
+            let env = python::chosen(&mut reads, p.recipe, given, &root, Path::new(scope));
             b.warnings.extend(lacking(
+                &mut reads,
                 b.language,
                 &root,
                 Path::new(scope),
-                &request.environment,
+                &env,
             ));
-            b.warnings.extend(lacking_inside(scope, p, &within));
-            let reuse = db.and_then(|db| reusable(db, scope, &snapshot, &request.environment));
+            b.warnings
+                .extend(lacking_inside(&mut reads, scope, p, &within));
+            let reuse = db.and_then(|db| reusable(db, scope, &snapshot, &env));
             if let Some(built) = reuse.filter(|_| !defer) {
                 b.id = built.id;
                 b.reuses = Some(built.id);
@@ -907,6 +951,7 @@ impl crate::Api {
                 b.counted = true;
                 defer |= p.recipe.language == "rust";
             }
+            b.environment = env;
             builds.push(b);
         }
         Ok(Chosen {
@@ -975,7 +1020,7 @@ impl crate::Api {
                     release: settings.value(&recipe.setting()),
                     data: api.directory.clone(),
                     root: request.scope.clone().into(),
-                    environment: request.environment.clone(),
+                    environment: b.environment.clone(),
                     memory: (settings.number("index.memory_mb") as u64) << 20,
                     time: Duration::from_secs(settings.number("index.timeout_minutes") as u64 * 60),
                 };
