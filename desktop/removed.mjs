@@ -183,7 +183,7 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   await page.unroute("**/owner/file_rows", hold);
   // One that a person chose does not wait.
   gate = Promise.withResolvers();
-  await moved(() => put("other.js", ["2;"]));
+  await moved(() => put("second.js", ["2;"]));
   await loading.waitFor();
   const other = page.waitForRequest((r) => r.url().endsWith("/file_tree"));
   await page.keyboard.press("d");
@@ -197,7 +197,7 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   await panel.click();
   const contains = page.getByLabel("Contains", { exact: true });
   await contains.fill("2;");
-  await file("other.js").waitFor();
+  await file("second.js").waitFor();
   await page.locator(".files .hint").filter({ hasNotText: "Loading" }).waitFor();
   let searches = 0;
   const found = Promise.withResolvers();
@@ -382,7 +382,7 @@ async function tellsOfNewer(page, { dir, put }) {
   await page.keyboard.press("Enter");
   await near.first().waitFor();
   await file("near.js").waitFor();
-  for (const name of ["a.js", "far.js", "near.js", "fresh.js", "other.js", "text.js", "many"])
+  for (const name of ["a.js", "far.js", "near.js", "fresh.js", "second.js", "text.js", "many"])
     rmSync(join(dir, name), { recursive: true });
 }
 
