@@ -790,11 +790,11 @@ test "$3" = --output
 case "$NODE_OPTIONS" in
 *' "--require='*) # python
     hook=${NODE_OPTIONS#*--require=}
-    /bin/grep -q 'Left out' "${hook%\"}"
+    /usr/bin/grep -q 'Left out' "${hook%\"}"
     test "$5" = --environment
     test "$7" = --project-name=shop
     if test -d .venv; then
-        /bin/grep -q '"name":"dep"' "$6"
+        /usr/bin/grep -q '"name":"dep"' "$6"
         # Its own Python is not run.
         case "$RVW_PYTHON" in *'"minor":13,'*) ;; *) exit 1 ;; esac
         case "$PATH" in *.venv*) exit 1 ;; esac
