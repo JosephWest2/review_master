@@ -52,7 +52,7 @@ async function keepsReading(page, change) {
   }
   // A name that was clicked does not hold the page. What opens while it reads ahead
   // does, and the version on screen gets its index back.
-  await row.locator(".source").last().click();
+  await page.mouse.click(...(await point(page, "pick(18)", "pick")));
   await page.mouse.move(0, 0);
   const moves = [];
   const listen = (r) => r.postDataJSON()?.follows && moves.push(r.postDataJSON());
