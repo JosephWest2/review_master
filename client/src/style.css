@@ -2081,6 +2081,11 @@ textarea {
   pointer-events: auto;
 }
 /* A toast that goes away by itself leaves the code under it usable. */
+/* A drag that began beside a notice goes on under it. The notices come last in the
+   page, so a selection would run up to them. */
+:root:active .messages:not(:active) > div {
+  pointer-events: none;
+}
 .messages > .brief {
   pointer-events: none;
 }
