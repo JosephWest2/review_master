@@ -1005,11 +1005,27 @@ main {
 .otherFiles {
   position: relative;
   flex: none;
+  z-index: 1;
   height: 0;
+  container-type: inline-size;
+}
+.otherFiles .narrow {
+  display: none;
+}
+/* The first line can still be read, or scrolled into view. */
+@container (max-width: 48rem) {
+  .otherFiles .wide {
+    display: none;
+  }
+  .otherFiles .narrow {
+    display: inline;
+  }
+  .otherFiles .banner {
+    padding: 0 0.5rem;
+  }
 }
 .otherFiles .banner {
   position: absolute;
-  z-index: 1;
   top: 0;
   right: 0;
   max-width: 100%;

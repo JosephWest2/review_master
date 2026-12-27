@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { moveToName, point } from "./navigation.mjs";
 import { comparison, layout, routesApply } from "./responses.mjs";
@@ -50,6 +50,36 @@ async function keepsReading(page, change) {
     await page.waitForURL((url) => url.href !== version, { timeout: 12000 });
     await row.waitFor();
   }
+  // A name that was clicked does not hold the page. What opens while it reads ahead
+  // does, and the version on screen gets its index back.
+  await row.locator(".source").last().click();
+  await page.mouse.move(0, 0);
+  const moves = [];
+  const listen = (r) => r.postDataJSON()?.follows && moves.push(r.postDataJSON());
+  page.on("request", listen);
+  const rows = Promise.withResolvers();
+  const hold = async (route) => {
+    await rows.promise;
+    await route.continue();
+  };
+  await page.route("**/owner/file_rows", hold);
+  await routesApply(page);
+  const ahead = page.waitForRequest("**/owner/file_rows", { timeout: 12000 });
+  change(++n);
+  await ahead;
+  const stayed = page.url();
+  await point(page, "pick(18)", "pick");
+  await page.keyboard.press("w");
+  await page.locator(".usagePanel").waitFor();
+  const back = page.waitForRequest((r) => r.postDataJSON()?.follows);
+  rows.resolve();
+  await back;
+  assert.equal(moves[1].follows, moves[0].from.exploration_id);
+  assert.equal(page.url(), stayed);
+  page.off("request", listen);
+  await page.unroute("**/owner/file_rows", hold);
+  await page.keyboard.press("Escape");
+  await page.mouse.move(0, 0);
   // A jump asked for while the index is not finished waits for it.
   const ready = Promise.withResolvers();
   await page.route("**/owner/navigation", async (route) => {
@@ -123,6 +153,15 @@ async function tellsOfNewer(page, { dir, put }) {
   assert.ok(await page.locator(".code").evaluate((el) => el === document.activeElement));
   assert.ok(await notice.evaluate((el) => el.scrollHeight <= el.clientHeight), "cut off");
   assert.equal(await peek.filter({ hasText: "return 1" }).count(), 1);
+  // It leaves the first line of a narrow pane readable.
+  const covers = await notice.evaluate((el) => {
+    const pane = el.closest("main");
+    pane.style.maxWidth = "440px";
+    const part = el.offsetWidth / pane.offsetWidth;
+    pane.style.maxWidth = "";
+    return part;
+  });
+  assert.ok(covers < 0.5, `the notice covers ${covers} of a narrow pane`);
   const same = await notice.elementHandle();
   put("far.js", text(3));
   await page.waitForTimeout(1500);
@@ -172,8 +211,7 @@ async function tellsOfNewer(page, { dir, put }) {
   assert.equal(await match("second_thread").count(), 0, "the search ran by itself");
   await page.getByRole("button", { name: "All files", exact: true }).click();
   await match("second_thread").waitFor();
-  // Its text is selected, which holds the page for a minute like marked code.
-  await page.keyboard.press("End");
+  // Its text is selected, and does not hold the page like marked code.
   await peek.getByRole("button", { name: "Close" }).click();
   put("fresh.js", ["const thread = 1;", "const third_thread = 3;"]);
   await match("third_thread").waitFor({ timeout: 12000 });
@@ -189,7 +227,55 @@ async function tellsOfNewer(page, { dir, put }) {
   await notice.waitFor({ timeout: 12000 });
   assert.equal(await uses.count(), 1, "the search closed the list");
   for (let i = 0; i < 3; i++) await page.keyboard.press("Escape");
-  for (const name of ["far.js", "near.js", "fresh.js"]) unlinkSync(join(dir, name));
+  // The notice of a file goes with it, and the page goes on.
+  await file("near.js").click();
+  await near.waitFor();
+  put("near.js", ['import { far } from "./far.js";', "far();", "far(2);"]);
+  const own = page.locator(".banner").filter({ hasText: /^Changed on disk/ });
+  await own.waitFor({ timeout: 12000 });
+  await file("far.js").click();
+  await own.waitFor({ state: "detached" });
+  // The explorer stays where a person scrolled it when files come above.
+  mkdirSync(join(dir, "many"));
+  for (let i = 10; i < 90; i++) put(`many/${i}.js`, ["1;"]);
+  await page.getByRole("treeitem", { name: "many" }).click({ timeout: 12000 });
+  const tree = page.getByRole("tree");
+  const { height } = await file("far.js").boundingBox();
+  let top = 40 * height;
+  await tree.evaluate((el, top) => {
+    el.scrollTop = top;
+  }, top);
+  const middle = file("many/50.js");
+  const { y: there } = await middle.boundingBox();
+  const stays = async () => {
+    top += height;
+    await page.waitForFunction(
+      (top) => Math.abs(document.querySelector("[role=tree]").scrollTop - top) < 2,
+      top,
+      { timeout: 12000 },
+    );
+    assert.ok(Math.abs((await middle.boundingBox()).y - there) < 2, "the explorer moved");
+  };
+  await page.mouse.move(0, 0);
+  // It also comes above the chosen row, which is out of view.
+  put("a.js", ["1;"]);
+  await stays();
+  await page.locator(".code .row").filter({ hasText: "far()" }).waitFor();
+  await point(page, "function far()", "far");
+  await page.keyboard.press("w");
+  await uses.waitFor();
+  put("many/02.js", ["1;"]);
+  await notice.waitFor({ timeout: 12000 });
+  await tree.hover();
+  await stays();
+  // Another file is shown there.
+  await page.keyboard.press("Control+p");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("near.js");
+  await page.keyboard.press("Enter");
+  await near.first().waitFor();
+  await file("near.js").waitFor();
+  for (const name of ["a.js", "far.js", "near.js", "fresh.js", "many"])
+    rmSync(join(dir, name), { recursive: true });
 }
 
 // What a reader opened, and where they are, while an agent goes on in the

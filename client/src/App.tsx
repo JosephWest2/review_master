@@ -1600,6 +1600,8 @@ export function App() {
     const from = snapshot();
     const current = shot();
     const watching = path();
+    // It was said of the file that was open before.
+    setPending();
     if (
       !current ||
       ![current.revision.payload.head, current.revision.payload.base].some(
@@ -1620,7 +1622,8 @@ export function App() {
       const marked = viewer()?.selected();
       return (
         !!document.querySelector(".signature") ||
-        (marked ? !marked.clicked : !!`${getSelection()}`)
+        // Not the text that is selected in a field.
+        (marked ? !marked.clicked : !(getSelection()?.isCollapsed ?? true))
       );
     }
     const timer = setInterval(async () => {
@@ -3057,8 +3060,10 @@ export function App() {
                 <Show when={newer()?.stays && !pending()}>
                   <div class="otherFiles">
                     <div class="banner">
-                      Other files changed on disk. This is the version before.{" "}
-                      <ReloadButton />
+                      <span class="wide">
+                        Other files changed on disk. This is the version before.
+                      </span>
+                      <span class="narrow">Older version</span> <ReloadButton />
                     </div>
                   </div>
                 </Show>
