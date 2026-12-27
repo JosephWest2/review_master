@@ -22,6 +22,9 @@ export interface Row {
   head_anchor?: number;
   // The old line of an unchanged line, where New only leaves it out.
   kept?: number;
+  // The unchanged lines, by their old numbers, that Changes only leaves out
+  // here, or shows below. The row has no line of its own.
+  left_out?: Interval;
   // The first and last old line of a run of removed lines counted here.
   removed_before?: Interval;
   removed_after?: Interval;
@@ -39,26 +42,26 @@ export interface Marks {
 // The old line of a line that is in both files.
 export const unchanged = (row?: Row) =>
   row?.kept ?? (row?.head && !row.changed ? row.base?.line : undefined);
-// The runs of removed lines to show in New only. Each is named by its first old
-// line, so it stays open while the new file changes around it. The names count
-// only in the old file they were read from.
+// The runs of removed lines to show in New only, and of unchanged ones in Changes
+// only. Each is named by its first old line, so it stays open while the new file
+// changes around it. The names count only in the old file they were read from.
 export interface Opened {
   base?: string;
   runs: number[];
 }
 export const length = ([first, last]: Interval) => last - first + 1;
-// A run in New only. Its lines are, or would be, the rows from `row` on.
+// Lines that are left out. They are, or would be, the rows from `row` on.
 export interface Run {
   first: number;
   row: number;
   count: number;
   open: boolean;
 }
-// Where a line is. New only has another line on the row of an old one it
-// leaves out: the new version, or the line that counts the removed ones.
+// Where a line is. One that is left out has the row of its new version, or the
+// one that counts the removed or unchanged lines.
 export interface Found {
   row: number;
-  old?: "replaced" | "removed";
+  old?: "replaced" | "removed" | "unchanged";
 }
 interface Meta {
   language: string | null;
@@ -221,15 +224,21 @@ export class Rows {
   private counted(row: number): Run[] {
     const data = this.data.get(row);
     if (!data) return [];
-    const { head, base, removed_before, removed_after } = data;
-    const shown =
-      base &&
-      this.page?.removed?.find(([a, b]) => a <= base.line && base.line <= b);
+    const { head, base, left_out, removed_before, removed_after } = data;
+    if (left_out) {
+      const [first] = left_out;
+      const open = this.open.includes(first);
+      return [{ first, row: row + 1, count: length(left_out), open }];
+    }
+    const old = base?.line ?? data.kept ?? 0;
+    const shown = this.page?.removed?.find(([a, b]) => a <= old && old <= b);
     if (shown) {
       const [first] = shown;
       const count = length(shown);
-      return [{ first, row: row - base.line + first, count, open: true }];
+      return [{ first, row: row - old + first, count, open: true }];
     }
+    // The line below the row that stands for others shows them too.
+    if (this.data.get(row - 1)?.left_out) return this.counted(row - 1);
     const runs: Run[] = [];
     const add = (lines: Interval | undefined, at: number) => {
       if (!head || !lines) return;

@@ -42,8 +42,8 @@ export function markerLayer(
   root.append(layer);
   let byLine = new Map<string, Marker[]>();
   const located = new Map<string, Found | undefined>();
-  // Those of old lines that New only leaves out. The count of removed lines
-  // is marked, as no mark is about the line beside it.
+  // Those of lines that are left out. The count of the lines is marked, as no
+  // mark is about the line beside it.
   const hidden = new Map<string, Found>();
   type Located = { mark: Marker; row: number };
   let overview: Located[] = [];
@@ -201,12 +201,12 @@ export function markerLayer(
       if (at.row !== row) continue;
       const marks = byLine.get(key) ?? [];
       const box = node.children[0];
-      if (at.old === "removed") unseen.push(...marks);
+      if (at.old !== "replaced") unseen.push(...marks);
       else groups.set(box, [...(groups.get(box) ?? []), ...marks]);
     }
     // Nothing looks for it in the other layouts, or without such a comment.
     const count =
-      hidden.size > 0 && node.querySelector<HTMLElement>(".removed");
+      hidden.size > 0 && node.querySelector<HTMLElement>(".removed, .leftOut");
     if (count) {
       const n = unseen.length;
       const label = howMany(unseen);
@@ -216,7 +216,7 @@ export function markerLayer(
         "resolved",
         n > 0 && unseen.every((mark) => mark.kind === "resolved"),
       );
-      node.ariaDescription = n ? `${label} on the removed lines` : null;
+      node.ariaDescription = n ? `${label} on the lines left out` : null;
     }
     for (const [box, group] of groups)
       show(box, [{ items: group.map((mark) => ({ mark, row })) }]);

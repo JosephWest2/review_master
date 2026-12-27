@@ -21,7 +21,14 @@ import {
 import { textAround } from "./place";
 import { visibleInk } from "./popover";
 import { removedMarks } from "./removed";
-import { answered, colouring, type Page, Rows, unchanged } from "./rows";
+import {
+  answered,
+  colouring,
+  type Page,
+  type Row,
+  Rows,
+  unchanged,
+} from "./rows";
 import { copy, shade, sourceRange, word, wordAt } from "./selection";
 import { sideways } from "./sideways";
 import {
@@ -83,8 +90,8 @@ interface Options {
   beginJump: () => () => void;
   fail: (e: unknown) => void;
   report: (line: number, side: Side) => void;
-  // Open these runs of removed lines in New only, or fold them if all are
-  // open, at the place found in the new rows.
+  // Open these runs of lines, or fold them if all are open, at the place found
+  // in the new rows.
   expand: (
     runs: number[],
     place: (next: Rows) => Promise<Position | undefined>,
@@ -136,7 +143,9 @@ export function renderCode(
   let counted = !wrap && !ownRules() && letter(host).fixed;
   const restored =
     options.active !== undefined ? options.position?.active : undefined;
-  let active = options.active ?? options.start,
+  // A row for lines left out can come first. The place is then the line below.
+  let active =
+      options.active ?? (options.start || Number(!!rows.data.get(0)?.left_out)),
     side: Side =
       restored?.side ??
       options.position?.side ??
@@ -341,7 +350,13 @@ export function renderCode(
     const bottom = top + host.clientHeight;
     // A page above the visible rows may still be in flight.
     let row = heights.row(top);
-    while (row < total && heights.top(row) < bottom && !rows.data.has(row))
+    // The row for lines left out has none of its own.
+    const empty = (at?: Row) => !at?.head && !at?.base;
+    while (
+      row < total &&
+      heights.top(row) < bottom &&
+      empty(rows.data.get(row))
+    )
       row++;
     if (row >= total || heights.top(row) >= bottom) return;
     const data = rows.data.get(row);
@@ -623,7 +638,7 @@ export function renderCode(
     const node = lines.get(active);
     const spoken = data?.[side] ? side : data?.head ? "head" : "base";
     const cell = data?.[spoken];
-    if (node && cell) {
+    if (node && (cell || data?.left_out)) {
       if (!node.classList.contains("active")) {
         const old = host.querySelector<HTMLElement>(".active");
         if (old) {
@@ -635,7 +650,7 @@ export function renderCode(
         host.setAttribute("aria-activedescendant", node.id);
       }
       if (node.dataset.active !== side) node.dataset.active = side;
-      options.report(cell.line, spoken);
+      if (cell) options.report(cell.line, spoken);
       if (pinned) goneTo();
       if (uncover && pinned) {
         uncover = false;
@@ -655,8 +670,8 @@ export function renderCode(
     } else host.removeAttribute("aria-activedescendant");
     markName();
   }
-  // Show or fold the removed lines counted on this row. They open below
-  // the rule, so the rule and the code above it stay in place.
+  // Show or fold the lines counted on this row. They open below the rule or
+  // the row itself, so that and the code above it stay in place.
   function toggleRemoved(row: number) {
     const runs = rows.runs(row);
     const [first] = runs;
@@ -666,10 +681,16 @@ export function renderCode(
       // Earlier clicks can have moved the run in the new layout.
       const [found] = await next.find([{ side: "base", line: first.first }]);
       if (!found) return;
-      const at = found.row;
+      // Folded, unchanged lines leave a row that has no line. The place is that
+      // of the line below it, or above it at the end of the file.
+      const last = found.row + 1 === next.page?.total;
+      const at = found.row + (found.old !== "unchanged" ? 0 : last ? -1 : 1);
       // Folded, the lines below the last one are counted on it.
       const below = first.first + first.count - 1 === page.base.lines;
-      const old = first.row - (found.old && below ? 1 : 0);
+      const old =
+        found.old === "unchanged"
+          ? first.row + at - found.row - 1
+          : first.row - (found.old && below ? 1 : 0);
       // Folding a run from inside it can remove every row on screen. The
       // line after the run then replaces the one it was folded from.
       const top = host.scrollTop;
@@ -708,6 +729,18 @@ export function renderCode(
         active: { side, line, column: 1, offset, headLine },
       };
     });
+  }
+  // Goes to a line that Changes only leaves out, and shows those around it.
+  async function open(at: NonNullable<Position["active"]>) {
+    const [found] = await rows.find([at]);
+    if (!found) return;
+    await rows.ensure(found.row, found.row + 1);
+    const runs = rows.runs(found.row).filter((r) => !r.open);
+    if (signal.aborted || !runs.length) return;
+    options.expand(
+      runs.map((r) => r.first),
+      async () => ({ side: at.side, line: at.line, active: at }),
+    );
   }
   function load(first: number, end: number) {
     fetching = answered(() => rows.ensure(first, end), signal, options.fail);
@@ -949,13 +982,13 @@ export function renderCode(
       load(end, Math.min(total, end + 193));
     }
   }
-  // Rows with removed lines name the key that shows them.
+  // Rows with lines left out name the key that shows them.
   createRoot((dispose) => {
     signal.addEventListener("abort", dispose);
     const named = createMemo(() => tip("", "removed_lines"));
     const rename = () => {
       for (const [i, node] of lines) {
-        if (!node.querySelector(".removed")) continue;
+        if (!node.querySelector(".removed, .leftOut")) continue;
         node.remove();
         lines.delete(i);
         hits.delete(i);
@@ -2076,6 +2109,7 @@ export function renderCode(
       };
     },
     position,
+    open,
     context,
     change,
     destroy() {

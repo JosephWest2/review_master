@@ -52,7 +52,12 @@
   border-radius: 0.2rem;
   box-shadow: 0 0 0 2px var(--note);
 }
+.leftOut[data-comments]::after {
+  content: " · " attr(data-comments);
+  color: var(--note);
+}
 .removed.resolved,
+.leftOut.resolved,
 .marker.resolved {
   --note: var(--muted);
 }

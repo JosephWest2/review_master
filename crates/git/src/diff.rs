@@ -36,7 +36,7 @@ pub struct Row {
     pub text: String,
     pub ending: String,
 }
-#[derive(Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct SplitRow<'a> {
     pub left: Option<&'a Row>,
     pub right: Option<&'a Row>,
