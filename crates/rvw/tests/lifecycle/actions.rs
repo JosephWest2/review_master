@@ -179,7 +179,12 @@ fn show_keeps_only_the_selected_earlier_revision() {
         1,
     );
     let show = |flag, value| h.rvw(&["show", "--view", &view, "--review", id, flag, value]);
-    for compare in ["none", "saved", "base"] {
+    // The answer names a branch in full, as after a choice in the menu.
+    for (compare, named) in [
+        ("none", "none"),
+        ("saved", "refs/heads/saved"),
+        ("base", ""),
+    ] {
         let moved = show("--at", "working-tree");
         assert_eq!(moved["snapshot"]["base_revision"], 1);
         assert_eq!(moved["compare"], 1);
@@ -191,7 +196,7 @@ fn show_keeps_only_the_selected_earlier_revision() {
             if compare == "base" {
                 assert_eq!(result["base_commit"], receipt["base"]["commit"]);
             } else {
-                assert_eq!(result["compare"], compare);
+                assert_eq!(result["compare"], named);
             }
         }
         show("--compare", "1");

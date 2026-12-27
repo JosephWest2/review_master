@@ -160,7 +160,9 @@ export function Selectors(props: {
       const at = full.indexOf(query);
       if (at < 0) return;
       const ref = typeof name === "string" && name !== "WORKTREE";
-      if (full !== query) {
+      // To Git the name of a remote alone is its main branch.
+      if (name === `refs/remotes/${typed}/HEAD`) ranked[2].push(name);
+      else if (full !== query) {
         const rows = ranked[at ? 4 : 3];
         if (ref && rows.length >= most) return;
         // The start of a commit's ID names it, and no other part.
@@ -189,14 +191,29 @@ export function Selectors(props: {
     // Git can know the text too, as a commit or as a ref that has not arrived.
     // A whole ID is always the commit, whatever a ref is called.
     const exact = [...shown[0], ...shown[1]];
-    if (objectId.test(typed) ? !exact.includes(typed) : !exact.length) {
-      const first = !refs().length || /^(@|HEAD|[0-9a-f]{7,64})$/.test(typed);
+    const sent = query === "head" ? "HEAD" : typed;
+    if (
+      objectId.test(typed)
+        ? !exact.includes(typed)
+        : !exact.length && sent !== active
+    ) {
+      const first = !refs().length || /^(@|HEAD|[0-9a-f]{7,64})$/.test(sent);
       // "origin/main" is not meant to find "merge-origin/main".
       const place = first ? 0 : typed.includes("/") ? 4 : 5;
-      shown.splice(place, 0, [typed]);
+      shown.splice(place, 0, [sent]);
     }
     return shown.flat();
   });
+  // Labels of more than one row, such as a local branch "origin/main" beside
+  // the remote one. Those rows say which they are.
+  const shared = createMemo(() => {
+    const labels = choices().map((name) => label(name));
+    return new Set(labels.filter((name, i) => labels.indexOf(name) !== i));
+  });
+  const rowLabel = (name: Choice) =>
+    typeof name === "string" && shared().has(label(name))
+      ? name.replace(/^refs\//, "")
+      : label(name);
   const index = createMemo(() => {
     // Refs can arrive between keystrokes and move earlier revisions down.
     const start = text().trim() ? undefined : selected();
@@ -361,7 +378,7 @@ export function Selectors(props: {
                     fallback={name}
                   >
                     <span>{name === selected() ? "●" : "○"}</span>
-                    {label(name)}
+                    {rowLabel(name)}
                   </Show>
                 </button>
               )}
