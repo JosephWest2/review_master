@@ -409,9 +409,10 @@ impl Import<'_> {
     }
 
     /// scip-python calls the module of "from . import types" just "types", as
-    /// it does the standard library's. Such a name is left to the parser, and
-    /// the list of the module it can mean lacks it. Pairs of both.
-    fn relative_modules(&self) -> Vec<(usize, usize)> {
+    /// it does the standard library's, and gives a package installed from its
+    /// own source another version. Such a name is left to the parser, and the
+    /// list of the module it can mean lacks it. Pairs of both.
+    fn uncertain_modules(&self) -> Vec<(usize, usize)> {
         let python = self
             .globals
             .iter()
@@ -425,9 +426,9 @@ impl Import<'_> {
         for (name, ids) in &names {
             for &id in ids.iter().filter(|&&id| self.symbols[id].file.is_some()) {
                 let tails = name.match_indices('.').map(|(dot, _)| &name[dot + 1..]);
-                for short in tails.filter_map(|tail| names.get(tail)).flatten() {
-                    found.push((*short, id));
-                }
+                let short = tails.filter_map(|tail| names.get(tail)).flatten();
+                let same = ids.iter().filter(|&&other| other != id);
+                found.extend(short.chain(same).map(|&other| (other, id)));
             }
         }
         found
@@ -521,6 +522,28 @@ impl Import<'_> {
                     put.execute(params![id, 1, 1, 0, sym, true, None::<&str>, None::<&str>])?;
                 }
                 continue;
+            }
+            // "import a.b" names a and a.b, each at its own word.
+            let (mut first, mut word) = (first, word);
+            while let Some((before, rest)) = word.split_once('.')
+                && module
+                && word.is_ascii()
+            {
+                if let Some(key) = display::outer_module(&site.symbol, rest) {
+                    let (sym, to) = (self.intern(key)?, first + before.len());
+                    let site = params![
+                        id,
+                        line + 1,
+                        first + 1,
+                        to,
+                        sym,
+                        false,
+                        None::<&str>,
+                        None::<&str>
+                    ];
+                    put.execute(site)?;
+                }
+                (first, word) = (first + before.len() + 1, rest);
             }
             let property = self.typescript && site.symbol.ends_with(':');
             let derive = site.symbol.starts_with("rust-analyzer ") && site.symbol.ends_with(':');
@@ -869,7 +892,7 @@ pub(super) fn compile(
             [sym],
         )?;
     }
-    for (short, module) in import.relative_modules() {
+    for (short, module) in import.uncertain_modules() {
         transaction.execute("DELETE FROM sites WHERE sym=? AND def=0", [short])?;
         transaction.execute(
             "INSERT OR IGNORE INTO sites VALUES(?1,0,1,1,?2,0,NULL,NULL)",

@@ -398,7 +398,7 @@ fn a_python_module_leads_to_its_file_unless_it_can_be_another() -> Result<()> {
         ("pkg/types.py", "x = 1\n"),
         (
             "use.py",
-            "import pkg, os.path\nfrom pkg import types\nimport types\nfrom . import types\n",
+            "import pkg, os.path\nfrom pkg import types\nimport types\nfrom . import types\nimport pkg.types\nimport pkg.types\n",
         ),
     ]);
     let module = |name: &str| format!("scip-python python p 1 {name}/__init__:");
@@ -416,26 +416,32 @@ fn a_python_module_leads_to_its_file_unless_it_can_be_another() -> Result<()> {
                 record(&types, false, &[1, 16, 21]),
                 record(&short, false, &[2, 7, 12]),
                 record(&short, false, &[3, 14, 19]),
+                record(&types, false, &[4, 7, 16]),
+                // As installed from this source.
+                record(&types.replace("p 1", "p 2"), false, &[5, 7, 16]),
             ],
         ),
     ];
     f.change(&f.write_index(&docs, Some("scip-python"), &[])?)?;
-    let names = [(1, 8), (1, 13), (2, 17), (3, 8), (4, 15)];
-    assert_eq!(
-        led(&f, "use.py", &names)?,
-        [
-            "pkg/__init__.py:[1, 0]",
-            "python-stdlib::os.path",
-            "pkg/types.py:[1, 0]",
-            "",
-            ""
-        ]
-    );
+    let [pkg, types] = ["pkg/__init__.py:[1, 0]", "pkg/types.py:[1, 0]"];
+    for (at, to) in [
+        ((1, 8), pkg),
+        ((1, 13), "python-stdlib::os"),
+        ((1, 16), "python-stdlib::os.path"),
+        ((2, 17), types),
+        ((3, 8), ""),
+        ((4, 15), ""),
+        ((5, 8), pkg),
+        ((5, 12), types),
+        ((6, 8), ""),
+        ((6, 12), ""),
+    ] {
+        assert_eq!(led(&f, "use.py", &[at])?, [to], "{at:?}");
+    }
     let db = f.open();
     let file = db.file("use.py", None)?;
-    // The relative import can be a use of pkg.types, and of nothing else.
-    let marked = [8, 17].map(|column| file.page(if column == 8 { 1 } else { 2 }, column, true, 0));
-    assert_eq!(marked.map(|page| page.unwrap().3), [false, true]);
+    // The relative import can be a use of pkg.types.
+    assert!(file.page(2, 17, true, 0).unwrap().3);
     Ok(())
 }
 
