@@ -532,6 +532,7 @@ export function placeNavigation(
           same = !!line() && form === shape();
         }
         if (same) {
+          kept = false;
           state.wants = "place";
           follow();
           pan();

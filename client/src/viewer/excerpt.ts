@@ -69,7 +69,9 @@ export function renderExcerpt(
       node.dataset.head = String(row.head.line);
     const code = document.createElement("code");
     highlight(code, cell.text, cell.tokens);
-    node.append(element("span", "", String(n)), code);
+    const number = element("span", "");
+    number.dataset.number = String(n);
+    node.append(number, code);
     lines.set(n, node);
     hits.set(n, rowHit(node, row, n, false, false, height));
     return node;
@@ -319,7 +321,7 @@ export function renderExcerpt(
     },
     { signal },
   );
-  // The browser would copy only the lines in the page, with their numbers.
+  // Of several lines the browser would copy only those in the page.
   document.addEventListener(
     "copy",
     (e) => {
@@ -330,10 +332,7 @@ export function renderExcerpt(
       const range = text.getRangeAt(0);
       const start = lineOf(range.startContainer);
       const end = lineOf(range.endContainer);
-      if (!start || !end) return;
-      // Part of one line has no number in it.
-      const { commonAncestorContainer: whole } = range;
-      if (start === end && !whole.contains(start.firstChild)) return;
+      if (!start || !end || start === end) return;
       e.preventDefault();
       writeClipboard(marked(range)).catch(fail);
     },

@@ -403,11 +403,12 @@ export function App() {
   // Every read fails for the same reason in a browser that is not paired.
   const repeats = (text: string) => !!offline() && text.endsWith(offline());
   const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
-  const fail = (e: unknown) =>
-    setMessages((messages) => [
-      ...messages,
-      { text: reason(e), unreached: e instanceof TypeError },
-    ]);
+  // What it returns takes the message back.
+  const fail = (e: unknown) => {
+    const message = { text: reason(e), unreached: e instanceof TypeError };
+    setMessages((messages) => [...messages, message]);
+    return () => setMessages((items) => items.filter((m) => m !== message));
+  };
   // A new toast replaces the one on screen. A kept one stays until dismissed.
   // It comes first and in view, because the stack of notices can scroll.
   let notices!: HTMLElement;
