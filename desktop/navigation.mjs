@@ -2967,7 +2967,8 @@ async function pinnedSplit(page) {
   });
   await edge.dblclick();
   await saved;
-  assert.ok(Math.abs((await aligned()) - start) < 1);
+  const reset = await aligned();
+  assert.ok(Math.abs(reset - start) < 1, `the name is at ${reset} after the reset, not ${start}`);
   await page.keyboard.press("Escape");
 }
 
