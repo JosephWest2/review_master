@@ -570,7 +570,9 @@ impl Reader {
             let (id, reference) = op.resolve_local(name).map_err(invalid)?;
             (op.commit(&id).map_err(invalid)?, reference)
         };
-        let mut side = op.save(&snapshot, name, reference).map_err(invalid)?;
+        // A branch is the same place whether its short or its full name was sent.
+        let name = reference.as_deref().unwrap_or(name);
+        let mut side = op.save(&snapshot, name, None).map_err(invalid)?;
         if name == "WORKTREE" {
             side["live"] = Value::Bool(true);
             side["checkout"] = json!(snapshot.checkout());
@@ -604,19 +606,13 @@ impl Reader {
     }
 
     pub fn refs(&self) -> core::Result<Vec<String>> {
-        let bytes = self
-            .operation()
-            .git(
-                &[
-                    "for-each-ref",
-                    "--format=%(refname)",
-                    "refs/heads",
-                    "refs/remotes",
-                    "refs/tags",
-                ],
-                &[],
-                MAX_OUTPUT,
-            )
+        let read = |kinds: &[&str]| {
+            let args = [&["for-each-ref", "--format=%(refname)"], kinds].concat();
+            self.operation().git(&args, &[], MAX_OUTPUT)
+        };
+        // Remote branches and tags can be too many. The local ones count most.
+        let bytes = read(&["refs/heads", "refs/remotes", "refs/tags"])
+            .or_else(|_| read(&["refs/heads"]))
             .map_err(invalid)?;
         Ok(bytes
             .split(|b| *b == b'\n')
