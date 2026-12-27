@@ -2309,6 +2309,27 @@ export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
   });
   await press("j");
   await second.waitFor();
+  await page.locator(".messages").getByText("The comparison took too long.").waitFor();
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  // Back to a comparison that does not come either. A step that leads nowhere
+  // asks for it again, so that the page ends where the address says.
+  await page.locator('[data-item="old"] .itemLink').click();
+  await page.locator('[data-item="old"].current').waitFor();
+  await page.locator(".code .row").first().waitFor();
+  await press("d");
+  await compared(false);
+  await page.locator("footer").getByText("head line").waitFor();
+  await page.route("**/owner/get_review", () => {}, { times: 1 });
+  await routesApply(page);
+  const back = page.waitForRequest("**/owner/get_review");
+  await press("Alt+ArrowLeft");
+  await back;
+  await page.evaluate(() => {
+    const now = performance.now.bind(performance);
+    performance.now = () => now() + 10_000;
+  });
+  await press("j");
+  await compared(true);
   await page.unrouteAll({ behavior: "ignoreErrors" });
   // A number past any file is only outside of this one.
   await press("Control+g");
