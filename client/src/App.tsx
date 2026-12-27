@@ -3205,11 +3205,9 @@ export function App() {
                   aria-expanded={!!indexes()}
                   onClick={toggleIndexes}
                 >
-                  {indexed() === undefined
-                    ? "Indexes"
-                    : indexed()
-                      ? "SCIP"
-                      : "Parser"}
+                  Indexes
+                  {indexed() !== undefined &&
+                    (indexed() ? " · SCIP" : " · Parser")}
                 </button>
               </Show>
             </footer>
