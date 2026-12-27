@@ -916,10 +916,11 @@ main {
   overflow: auto;
   white-space: nowrap;
 }
-/* Room that is left goes to the title, up to its text, and to the path. */
+/* The bar wraps before it cuts a title shorter than this. Room that is left
+   goes to the title, up to its text, and to the path. */
 .toolbar h1 {
   color: var(--ink);
-  flex: 1 1 9rem;
+  flex: 1 1 min(18rem, 40%);
   max-width: max-content;
   padding-inline: var(--bar-inset);
 }
@@ -942,8 +943,7 @@ main {
   gap: 0;
 }
 .pathSlot {
-  /* The same for every usual name, so that the bar keeps its height from file to file. */
-  flex: 1 1 12rem;
+  flex: 1 1 8rem;
   /* The file name always fits. The bar wraps before it would be cut. */
   min-width: min-content;
   display: flex;
