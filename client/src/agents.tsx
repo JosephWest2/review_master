@@ -9,6 +9,7 @@ import {
   Show,
 } from "solid-js";
 import {
+  by,
   type Comparison,
   type Interval,
   request,
@@ -60,11 +61,6 @@ export interface ShowAction extends Author {
   files: Filters | null;
   // Whether it names a comparison, which can be the one on screen.
   compare: boolean;
-}
-function by(author: Author) {
-  return author.agent === author.session
-    ? author.agent
-    : `${author.agent} · ${author.session}`;
 }
 function entry(p: Checked): Location {
   const target: Target = {

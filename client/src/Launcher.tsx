@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, on, onMount, Show } from "solid-js";
 import { Flag, Hold } from "./Answers";
-import { basename, type Entry, type Inbox } from "./api";
+import { basename, by, type Entry, type Inbox } from "./api";
 import { answered, starting } from "./behaviour";
 import { Count } from "./Count";
 import { is } from "./commands";
@@ -79,8 +79,8 @@ export function Launcher(props: {
                   </Show>
                   {r()?.title}
                   <small class="cut">
-                    {basename(r()?.scope ?? "")} · {r()?.agent} · {r()?.session}{" "}
-                    · Revision {r()?.latest_revision}
+                    {basename(r()?.scope ?? "")} · {by(r())} · Revision{" "}
+                    {r()?.latest_revision}
                   </small>
                 </span>
                 <Show when={r()?.mode === "blocking"}>
