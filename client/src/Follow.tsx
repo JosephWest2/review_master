@@ -118,8 +118,7 @@ export function followCode(
 ) {
   function incomplete(side: Side) {
     const [path, ...more] = omitted(side);
-    if (!path)
-      return "Index incomplete: some files were not read, such as very large ones";
+    if (!path) return "Index incomplete: some files were not read";
     return `Index incomplete without ${path}${more.length ? " and others" : ""}`;
   }
   const [peek, setPeek] = createSignal<Peek>();

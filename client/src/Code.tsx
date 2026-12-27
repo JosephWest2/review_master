@@ -526,8 +526,8 @@ export function Code(props: {
         row =
           file.loaded(active.side, active.line) ??
           (await file.locate(active.side, active.line));
-        if (row !== undefined && !file.data.has(row))
-          await file.ensure(row, row + 1);
+        // What is above it shows too.
+        if (row !== undefined) await file.ensure(row - 40, row + 1);
       }
       if (abort.signal.aborted) return;
       setMessage("");
