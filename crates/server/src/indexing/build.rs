@@ -1187,7 +1187,8 @@ fn members(leader: i32) -> Option<Vec<(i32, u64)>> {
             };
             let stat = match std::fs::read_to_string(entry.path().join("statm")) {
                 Ok(s) => s,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                // It ended before this opened the file, or before it read it.
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => continue,
                 Err(_) => return None,
             };
             let pages: u64 = stat.split_whitespace().nth(1)?.parse().ok()?;

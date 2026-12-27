@@ -260,14 +260,17 @@ pub(super) fn lacking(
 ) -> Option<String> {
     reads.over = None;
     let lacks = packages(reads, language, root, repo, virtual_env);
-    reads.over.take().map(|file| unread(&file)).or(lacks)
+    reads.over.take().map(|file| unread(reads, &file)).or(lacks)
 }
 
-pub(super) fn unread(file: &Path) -> String {
+pub(super) fn unread(reads: &Reads, file: &Path) -> String {
     let file = file.display();
-    format!(
-        "{file} was not read. It is too large or cannot be read as a file, or there are too many like it. Names from packages that are not installed may be missing."
-    )
+    let why = if reads.slow() {
+        "Reading the files before it took too long, as on a slow disk."
+    } else {
+        "It is too large or cannot be read as a file, or there are too many like it."
+    };
+    format!("{file} was not read. {why} Names from packages that are not installed may be missing.")
 }
 
 /// The same, where `reads` can say that something was not read.

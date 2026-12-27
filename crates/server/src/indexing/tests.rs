@@ -2223,14 +2223,18 @@ fn python_finds_the_projects_own_environment_and_its_packages() -> anyhow::Resul
         &format!("{dist}/RECORD"),
         "typing_extensions.py,sha256=a,1\n../../../bin/x.py,,\nREADME,,\n",
     )?;
-    // One that an older Python left is not read.
-    std::fs::create_dir_all(own.join("lib/python3.9/site-packages"))?;
+    // What another Python left is not read.
+    std::fs::create_dir_all(own.join("lib/python3.14/site-packages"))?;
     let home = root.join("home");
     std::fs::create_dir_all(home.join("bin"))?;
     std::fs::create_dir_all(home.join("lib/python3.13"))?;
     write(home.join("bin/python3.13"), "")?;
     write(home.join("lib/python3.13/os.py"), "")?;
-    let settings = format!("home = {}\nversion = 3.13.1\n", home.join("bin").display());
+    // Homebrew has a link there.
+    let brew = root.join("brew/bin");
+    std::fs::create_dir_all(&brew)?;
+    std::os::unix::fs::symlink(home.join("bin/python3.13"), brew.join("python3.13"))?;
+    let settings = format!("home = {}\nversion = 3.13.1\n", brew.display());
     write(own.join("pyvenv.cfg"), &settings)?;
     // It can come with the repository, so its programs are not on the PATH.
     let env = chosen(&given);
@@ -2241,6 +2245,8 @@ fn python_finds_the_projects_own_environment_and_its_packages() -> anyhow::Resul
     // An environment that is active decides.
     let other = [("VIRTUAL_ENV".to_owned(), "/other".to_owned())];
     assert_eq!(chosen(&other), other);
+    let empty = [("VIRTUAL_ENV".to_owned(), String::new())];
+    assert_eq!(chosen(&empty), env[1..]);
     // Neither pip nor a package with a condition is needed.
     assert_eq!(
         json!(super::python::answer(&own).unwrap().1),
@@ -2260,22 +2266,32 @@ fn python_finds_the_projects_own_environment_and_its_packages() -> anyhow::Resul
     put("file-1.egg-info", &meta("file"))?;
     put("old-1.egg/EGG-INFO/PKG-INFO", &meta("old"))?;
     put("old-1.egg/EGG-INFO/SOURCES.txt", "setup.cfg\nold.py\n")?;
+    // The source says more than the environment about that one.
+    put("edited-1.dist-info/METADATA", &meta("edited"))?;
     put("../../../../src/edited.egg-info/PKG-INFO", &meta("edited"))?;
+    put("../../../../src/edited.egg-info/SOURCES.txt", "edited.py\n")?;
+    put("a.txt", "../../../../src\n")?;
+    put("z.pth", "../../../../src\n")?;
     put(
         "easy-install.pth",
-        "# note\nimport x\n./old-1.egg\n../../../../src\n./gone\n",
+        "# note\nimport x\n\n./old-1.egg\n./gone\n",
     )?;
     let (mut answer, found) = super::python::answer(&own).unwrap();
     let package = |name: &str| found.iter().find(|p| p["name"] == name).unwrap();
     let files = |name: &str| package(name)["files"].clone();
     assert_eq!(files("attrs"), json!(["attr.py"]));
     assert_eq!(files("old"), json!(["old.py"]));
+    assert_eq!(files("edited"), json!(["edited.py"]));
     assert!(
         ["file", "latin", "edited"]
             .iter()
             .all(|n| package(n)["version"] == "1")
     );
     assert_eq!(lacks(Some(dir)), None);
+    // Opening the project says the same.
+    let mut opened = json!([{"language":"python","project":"app"}]);
+    super::navigation_requirements(&mut opened, root.to_str().unwrap(), |_| None);
+    assert_eq!(opened[0]["warnings"], Value::Null, "{opened}");
     let library = home.canonicalize()?.join("lib/python3.13");
     let sites = ["./old-1.egg", "../../../../src"];
     let mut path = vec![library.clone(), library.join("lib-dynload"), site.clone()];
@@ -2292,6 +2308,12 @@ fn python_finds_the_projects_own_environment_and_its_packages() -> anyhow::Resul
         answer,
         json!({"path":null,"prefix":own,"major":3,"minor":13})
     );
+    // uv has another word for the version.
+    write(
+        own.join("pyvenv.cfg"),
+        settings.replace("version", "version_info"),
+    )?;
+    assert_eq!(super::python::answer(&own).unwrap().0["minor"], 13);
     // Only its own Python can list these. It is not run, so pip is asked if
     // the environment is active, and otherwise it is not used.
     let not_used = || {
@@ -2369,7 +2391,10 @@ fn what_was_not_read_is_not_called_missing() -> anyhow::Result<()> {
     let mut reads = Reads::default();
     reads.left /= 50;
     let said = lacks(&mut reads, "hostile");
-    assert!(said.contains("was not read."), "{said}");
+    assert!(
+        said.contains("was not read. Reading the files before it took too long"),
+        "{said}"
+    );
     assert_eq!(reads.left, 0);
     // Nor is an environment.
     let own = root.join(".venv");
@@ -2381,6 +2406,112 @@ fn what_was_not_read_is_not_called_missing() -> anyhow::Result<()> {
         said.contains(".venv") && said.contains("was not read."),
         "{said}"
     );
+    Ok(())
+}
+
+#[test]
+fn python_says_what_the_projects_files_say_about_its_packages() -> anyhow::Result<()> {
+    let build = "[build-system]\nrequires = []\n";
+    let me = "[project]\nname = \"Me\"\ndependencies = [\"me[all]\", \"attrs\"]\n";
+    let groups = "[dependency-groups]\ndev = []\n\"a`b\" = []\ntests = []\n";
+    let groups = &[me, groups, &"n".repeat(40), " = []\n"].concat();
+    let many: String = (0..5000).map(|i| format!("g{i} = []\n")).collect();
+    let many = &[me, "[dependency-groups]\n", &many].concat();
+    let own = "into its own .venv, which counts once no other environment is active, then build the index.";
+    for (files, says) in [
+        (
+            vec![("pyproject.toml", &**groups), ("uv.lock", "")],
+            "The project has a uv.lock with the dependency groups dev, tests and more. Install its packages with uv",
+        ),
+        (
+            vec![("pyproject.toml", me), ("../uv.lock", "")],
+            "The project has a uv.lock further up. Install its packages with uv",
+        ),
+        // That lock file is of another project.
+        (
+            vec![
+                ("requirements.txt", ""),
+                ("../uv.lock", ""),
+                ("../pyproject.toml", me),
+            ],
+            "The project has requirements.txt. Install its packages",
+        ),
+        (
+            vec![("poetry.lock", "")],
+            "has a poetry.lock. Install its packages with Poetry",
+        ),
+        (
+            vec![("pdm.lock", "")],
+            "has a pdm.lock. Install its packages with PDM",
+        ),
+        (
+            vec![("Pipfile.lock", "")],
+            "has a Pipfile.lock. Install its packages with Pipenv",
+        ),
+        (
+            vec![
+                ("requirements.txt", ""),
+                ("requirements-dev.txt", ""),
+                ("requirements`x.txt", ""),
+                ("setup.py", ""),
+            ],
+            "The project has requirements-dev.txt, requirements.txt, setup.py and more. Install its packages",
+        ),
+        // Of another directory, or only settings.
+        (
+            vec![
+                ("pyproject.toml", "[tool.x]"),
+                ("../poetry.lock", ""),
+                ("../setup.py", ""),
+            ],
+            "may be missing. Install its packages",
+        ),
+        (
+            vec![("pyproject.toml", build)],
+            "The project has pyproject.toml. Install its packages",
+        ),
+    ] {
+        let (_dir, root) = repository(&[("app/a.py", "")]);
+        let app = root.join("app");
+        for (name, text) in &files {
+            std::fs::write(app.join(name), text)?;
+        }
+        let said = languages::lacking(&mut Reads::default(), "python", &app, &root, None).unwrap();
+        assert!(said.contains(&format!("{says} {own}")), "{files:?} {said}");
+    }
+    let (_dir, root) = repository(&[("pyproject.toml", many)]);
+    let said = languages::lacking(&mut Reads::default(), "python", &root, &root, None).unwrap();
+    assert!(said.contains(" and more. ") && said.len() < 500, "{said}");
+    // An environment that is there, and what is no package in either file.
+    let (_dir, root) = repository(&[("pyproject.toml", me), ("requirements.txt", "")]);
+    let own = root.join(".venv");
+    std::fs::create_dir_all(own.join("lib/python3.13t/site-packages"))?;
+    std::fs::write(own.join("pyvenv.cfg"), "version_info = 3.13.1\n")?;
+    let lacks =
+        || languages::lacking(&mut Reads::default(), "python", &root, &root, own.to_str()).unwrap();
+    assert!(lacks().contains(": 1 of 1."), "{}", lacks());
+    assert!(
+        lacks().contains("Install its packages into its own .venv,"),
+        "{}",
+        lacks()
+    );
+    // Another one that is active is what the build uses.
+    let other = root.join("other");
+    std::fs::create_dir_all(other.join("lib/python3.13/site-packages"))?;
+    std::fs::write(other.join("pyvenv.cfg"), "")?;
+    let said = languages::lacking(
+        &mut Reads::default(),
+        "python",
+        &root,
+        &root,
+        other.to_str(),
+    );
+    let place = "into the active environment if that is meant for this project, or else into its own .venv,";
+    assert!(said.unwrap().contains(place));
+    std::fs::write(root.join("pyproject.toml"), "[project]\nname = \"Me\"\n")?;
+    let lines = "attrs==1 # why; not\nsix\t# why\nurl @ https://x.y/z\nme[all]\n-r other.txt\n--no-index\nhttps://x.y/z\ngit+https://x.y/z\ndist/a.whl\nb-1-py3-none-any.whl\n\n";
+    std::fs::write(root.join("requirements.txt"), lines)?;
+    assert!(lacks().contains(": 3 of 3."), "{}", lacks());
     Ok(())
 }
 
@@ -2531,6 +2662,10 @@ fn reading_a_project_has_limits_and_takes_no_text_from_elsewhere() -> anyhow::Re
     let site = project("secret")?;
     std::fs::remove_file(site.join("x-1.dist-info/METADATA"))?;
     symlink(&outside, site.join("x-1.dist-info/METADATA"))?;
+    let sentence = dir.path().join("sentence");
+    write(&sentence, "Name: w\nVersion: 7 secret words\n")?;
+    std::fs::create_dir(site.join("w.egg-info"))?;
+    symlink(&sentence, site.join("w.egg-info/PKG-INFO"))?;
     for name in ["y-2-py3.13.egg-info", "z.egg-info"] {
         std::fs::create_dir(site.join(name))?;
         symlink(&outside, site.join(name).join("PKG-INFO"))?;
@@ -2557,15 +2692,26 @@ fn the_hook_leaves_out_a_file_that_stops_pyright_and_answers_for_python() -> any
     std::fs::write(
         &script,
         r#"["a.py","b.py"].forEach((p=>{const i={getFilePath:()=>p};try{if(p==="a.py")throw Error("Debug Failure")}catch(e){throw{currentFilepath:i.getFilePath(),error:e}}console.log(`indexed ${p}`)}));
-const run=()=>require("child_process").execFileSync("sh",["-c","echo ran"],{encoding:"utf8"}).trim();console.log(run())"#,
+const programs=require("child_process");
+const tried=(f)=>{try{return String(f()).trim()}catch(e){return e.message}};
+console.log(programs.execFileSync("sh",["-c","echo ran"],{encoding:"utf8"}).trim());
+for(const f of [()=>programs.spawnSync("sh",["-c","echo ran"]).stdout,()=>programs.execSync("echo ran"),()=>programs.execFileSync("echo",["ran"])])console.log(tried(f));
+console.log(tried(()=>programs.execSync("git rev-parse HEAD",{stdio:"pipe"})).startsWith("Review"))"#,
     )?;
     let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/indexing/python.cjs");
-    for (answer, said) in [(None, "ran"), (Some("{}"), "{}")] {
+    for (answer, said) in [
+        (None, "ran\nran\nran\nran"),
+        (
+            Some("{}"),
+            "{}\nReview Master does not run sh\nReview Master does not run echo ran\nReview Master does not run echo",
+        ),
+    ] {
         let mut node = std::process::Command::new("node");
         node.arg("--require").arg(&hook).arg(&script);
         node.env_remove("RVW_PYTHON");
         node.envs(answer.map(|a| ("RVW_PYTHON", a)));
-        let expected = format!("Left out a.py: Error: Debug Failure\nindexed b.py\n{said}\n");
+        let expected =
+            format!("Left out a.py: Error: Debug Failure\nindexed b.py\n{said}\nfalse\n");
         assert_eq!(String::from_utf8(node.output()?.stdout)?, expected);
     }
     Ok(())

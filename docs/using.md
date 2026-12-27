@@ -565,8 +565,8 @@ previous index in place.
 | `index.max_symbols` | 500,000 | 750,000 |
 | `index.max_occurrences` | 3,000,000 | 4,000,000 |
 
-The result names the first limit exceeded and the value reached. Raise that setting up
-to its maximum or export a narrower project. Symbols count both descriptions (including
+The result names every setting that is too low and the value the index needs. For that the
+import goes on past a setting, up to its maximum. Raise them or export a narrower project. Symbols count both descriptions (including
 external ones) and distinct identities, each against the same limit.
 
 The result counts skipped files and gives up to ten paths with reasons. Files missing

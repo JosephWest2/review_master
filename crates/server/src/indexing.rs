@@ -366,6 +366,11 @@ pub fn navigation_requirements(
     }
 }
 
+/// A file that an installed package brought.
+pub(crate) fn manifest(path: &Path) -> Option<Vec<u8>> {
+    Reads::default().read(path, reads::INSTALLED)
+}
+
 fn python_environment(environment: &[(String, String)]) -> Option<&str> {
     let mut given = environment.iter();
     let active = given.find(|(k, v)| k == "VIRTUAL_ENV" && !v.is_empty());
@@ -416,7 +421,7 @@ fn lacking_inside(
             Err(file) => unread = unread.or(Some(file)),
         }
     }
-    let unread = unread.map(|file| languages::unread(&file));
+    let unread = unread.map(|file| languages::unread(reads, &file));
     let more = match names.len() {
         0 => return unread,
         n @ 1..=3 => format!("{n}: {}", names.join(", ")),

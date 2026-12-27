@@ -24,7 +24,10 @@ const MICROSECONDS: u64 = 10_000_000;
 
 pub(super) struct Reads {
     pub left: u64,
-    /// What was not read because of a limit.
+    /// How much of the budget is used, and waiting for the disk took.
+    used: u64,
+    waited: u64,
+    /// The first that was not read because of a limit.
     pub over: Option<PathBuf>,
     /// Projects share them, and a large one takes a while.
     pub environments: HashMap<PathBuf, Option<Rc<Environment>>>,
@@ -34,6 +37,8 @@ impl Default for Reads {
     fn default() -> Self {
         Self {
             left: ALL,
+            used: 0,
+            waited: 0,
             over: None,
             environments: HashMap::new(),
         }
@@ -45,8 +50,9 @@ impl Reads {
     pub fn spend(&mut self, path: &Path, bytes: u64) -> bool {
         let left = self.left.checked_sub(bytes);
         self.left = left.unwrap_or(0);
+        self.used += bytes;
         if left.is_none() {
-            self.over = Some(path.into());
+            self.over.get_or_insert_with(|| path.into());
         }
         left.is_some()
     }
@@ -59,8 +65,15 @@ impl Reads {
         let start = Instant::now();
         let found = ask();
         let time = start.elapsed().as_nanos() as u64;
-        self.spend(path, time * (ALL / MICROSECONDS) / 1000);
+        let time = time * (ALL / MICROSECONDS) / 1000;
+        self.waited += time;
+        self.spend(path, time);
         found
+    }
+
+    /// Whether time was the limit. Later the same files can be fast.
+    pub fn slow(&self) -> bool {
+        self.left == 0 && self.waited > self.used / 2
     }
 
     pub fn metadata(&mut self, path: &Path) -> Option<fs::Metadata> {
@@ -86,7 +99,7 @@ impl Reads {
         {
             return Some(bytes);
         }
-        self.over = Some(path.into());
+        self.over.get_or_insert_with(|| path.into());
         None
     }
 
