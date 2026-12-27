@@ -459,3 +459,39 @@ fn a_repeated_field_is_refused_and_named_wherever_json_is_given() {
     }
     assert_eq!(h.rvw(&["status", id]), before);
 }
+
+/// A refusal gives the start of a name back, and no credential.
+#[test]
+fn a_refusal_shortens_the_name_of_a_field() {
+    let h = Home::repo();
+    h.rvw(&["list", "--all"]);
+    let token = h.secret("token");
+    let headers = format!("Authorization: Bearer {token}\r\nX-Rvw-Session: author\r\n");
+    let long = "n".repeat(300_000);
+    let short = format!("{}\\\"…", "n".repeat(40));
+    let repo = json!(h.root.path().join("repo"));
+    for (operation, body) in [
+        ("list_reviews", format!(r#"{{"{long}":1,"{long}":2}}"#)),
+        ("list_reviews", format!(r#"{{"{long}":1}}"#)),
+        (
+            "submit_review",
+            format!(r#"{{"repo":{repo},"head":"HEAD","items":[{{"path":"f","{long}":1}}]}}"#),
+        ),
+        (
+            "submit_review",
+            format!(
+                r#"{{"repo":{repo},"head":"HEAD","options":[{{"id":"{long}","label":"b","{long}":1}}]}}"#
+            ),
+        ),
+    ] {
+        let reply = h.post(&format!("api/{operation}"), &headers, &body);
+        assert!(reply.len() < 1000, "{}", reply.len());
+        assert!(reply.contains(&short), "{reply}");
+    }
+    let twice = format!(r#"{{"{token}":1,"{token}":2}}"#);
+    let reply = h.post("api/list_reviews", &headers, &twice);
+    assert!(
+        !reply.contains(&token[..8]) && reply.contains("credential"),
+        "{reply}"
+    );
+}

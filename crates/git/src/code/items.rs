@@ -35,7 +35,8 @@ impl Target {
         let mut names = value.as_object().into_iter().flat_map(|t| t.keys());
         if let Some(name) = names.find(|name| !known.contains(&name.as_str())) {
             anyhow::bail!(
-                "Unknown field {name:?} in an item. An item takes path, note, lines, base_lines, section and id."
+                "Unknown field {} in an item. An item takes path, note, lines, base_lines, section and id.",
+                rvw_core::quoted(name)
             );
         }
         let mut t: Self = serde_json::from_value(value.clone())?;
