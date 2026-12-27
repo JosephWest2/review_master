@@ -818,11 +818,12 @@ async function keptRows(page, { read, uses, panels, detach }) {
         told = true;
       });
     // A look that is under way when the window gets the focus is not repeated.
-    while (!told)
-      await page.evaluate(() => {
+    const again = () =>
+      page.evaluate(() => {
         window.dispatchEvent(new Event("focus"));
         return new Promise((done) => setTimeout(done, 300));
       });
+    while (!told) await Promise.race([links, again()]);
     await links;
     await settled();
   };
