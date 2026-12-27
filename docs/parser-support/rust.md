@@ -13,7 +13,7 @@ When the type is wrapped (`t: Box<Widget>`) or inferred (`let w = Widget::new()`
 Wrong today: `crate::` resolves against the wrong root in crates without `src/`. Macros are not expanded, and `mod` declarations and `#[path]` are not followed.
 
 Reference cards cover `str::chars`, `Iterator::count` and the primitive types. A card shows unless
-the file declares or imports the same name, or another file declares a method of that name.
+the file declares or imports the name, or, for the two methods, any file of the repository declares it.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Modules and use](#modules-and-use), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
