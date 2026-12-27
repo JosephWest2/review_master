@@ -1975,8 +1975,8 @@ async function installed(t, part, phase) {
   await search.focus();
   let closers = 0;
   // The first stops can be the window buttons, the resolved reviews and the
-  // repositories.
-  for (let i = 0; i < 24; i++) {
+  // repositories, with two buttons each.
+  for (let i = 0; i < 40; i++) {
     await page.keyboard.press("Shift+Tab");
     if (!(await page.locator(".launcher .resolve:focus").count())) continue;
     closers++;
