@@ -34,6 +34,7 @@ import {
 import { behaviourSettings } from "./behaviour.mjs";
 import { exerciseClient, reviewSettings } from "./client.mjs";
 import {
+  awayDrafts,
   browserComments,
   desktopComment,
   feedbackList,
@@ -2102,6 +2103,7 @@ async function installed(t, phase) {
   phase("browser feedback before file selection");
   await initialFeedback(tab, root, submission);
   await feedbackList(tab, root, submission);
+  await awayDrafts(tab, root, submission);
   phase("published discussions");
   await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);
   phase("browser diagrams");

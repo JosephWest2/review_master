@@ -2292,6 +2292,11 @@ export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
     await page.locator("footer").getByText(`head line ${line} `).waitFor();
     await page.unrouteAll({ behavior: "wait" });
   }
+  // A number past any file is only outside of this one.
+  await press("Control+g");
+  await page.getByLabel("Line number").fill("9".repeat(20));
+  await press("Enter");
+  await page.locator(".messages").getByText("Range is outside the file").waitFor();
   // Back leads out of this page, and can fail. The keys go on.
   await page.goto(url);
   await page.locator(".code .row").first().waitFor();

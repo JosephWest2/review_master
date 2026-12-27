@@ -264,6 +264,7 @@ export function feedback(
     Record<string, { anchor?: Anchor; gone?: boolean } | null>
   >({});
   createEffect(on(snapshot, () => setPlaces({})));
+  const [again, setAgain] = createSignal(0);
   createEffect(() => {
     const at = snapshot();
     view();
@@ -275,6 +276,8 @@ export function feedback(
       setPlaces({});
       return;
     }
+    again();
+    let retry: number;
     const stop = new AbortController();
     const found = (at: (i: number) => ReturnType<typeof places>[string]) => {
       if (!stop.signal.aborted)
@@ -287,9 +290,16 @@ export function feedback(
       stop.signal,
     )
       .then((all) => found((i) => all[i]))
-      // Their text can still be read.
-      .catch(() => found(() => ({ gone: true })));
-    onCleanup(() => stop.abort());
+      .catch(() => {
+        // Their text can still be read.
+        found(() => ({ gone: true }));
+        if (!stop.signal.aborted)
+          retry = window.setTimeout(() => setAgain((n) => n + 1), 5000);
+      });
+    onCleanup(() => {
+      stop.abort();
+      clearTimeout(retry);
+    });
   });
   // Where the code of a comment draft is on screen. The left pane can show the
   // revision it was written on, and the other side can have the code too.
@@ -324,8 +334,17 @@ export function feedback(
       ),
     );
   }
+  // The old side of a renamed file can go by either name.
+  const named = (a: Anchor) =>
+    describe(
+      a?.side === "base" && onPage(a)
+        ? { ...a, path: source()?.path ?? a.path }
+        : a,
+    );
   const same = (a: Anchor, b: Anchor) =>
-    describe(a) === describe(b) && (a?.side ?? "head") === (b?.side ?? "head");
+    named(a) === named(b) && (a?.side ?? "head") === (b?.side ?? "head");
+  // The draft that was opened last. The key goes on to the next one there.
+  let latest: string | undefined;
   // Peek can show code of another snapshot than the reader.
   function create(at: Anchor, row?: number, push = false, shown = snapshot()) {
     let dest = destination(shown);
@@ -338,14 +357,15 @@ export function feedback(
     }
     const draft = { destination: dest, anchor, push };
     // The places of the other drafts are those in the reader.
-    const found =
-      saved[key(draft)] ??
-      (sameSnapshot(shown, snapshot())
-        ? Object.values(saved).find((d) => spots(d).some((a) => same(a, at)))
-        : undefined);
+    const others = sameSnapshot(shown, snapshot())
+      ? Object.values(saved).filter((d) => spots(d).some((a) => same(a, at)))
+      : [];
+    const turn = others.findIndex((d) => key(d) === latest) + 1;
+    const found = saved[key(draft)] ?? others[turn % others.length];
     resume(found ?? draft, row, at);
   }
   function resume(d: Draft, row?: number, now?: Anchor) {
+    latest = key(d);
     show({ ...d, now, gone: !now && places()[key(d)]?.gone }, row);
   }
   async function comment(push = false) {
@@ -548,7 +568,9 @@ export function feedback(
       });
     }
     for (const d of Object.values(drafts())) {
-      const [a] = spots(d);
+      // Beside comments on the line of both sides, the draft comes first.
+      const all = spots(d);
+      const a = viewer()?.rows.input.layout === "split" ? all[0] : all.at(-1);
       if (!a?.lines || !onPage(a)) continue;
       if (a.side === "base" && !page.comparison) continue;
       result.push({
