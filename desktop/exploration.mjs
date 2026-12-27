@@ -205,7 +205,7 @@ export async function testEditor(page, root, env, run, repo, path) {
     // Opening again does not hide an earlier failure.
     const shell = (script) =>
       run("config", "set", `editor.command=${JSON.stringify(["sh", "-c", script])}`);
-    shell('until [ -e "$HOME/fail" ]; do sleep 0.02; done; exit 13');
+    shell('for i in $(seq 500); do [ -e "$HOME/fail" ] && break; sleep 0.02; done; exit 13');
     await page.keyboard.press("o");
     await page.getByText(/^Opening .* in sh$/).waitFor();
     shell("exit 0");
