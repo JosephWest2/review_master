@@ -154,7 +154,8 @@ async function changeDuringLookup(page, attach) {
       await delayReply(
         page,
         key === "w" ? "navigation" : "file_rows",
-        (input) => (key === "w" ? input.action === "references" : input.limit === 18),
+        (input) =>
+          key === "w" ? input.action === "references" : input.path === current && input.navigation,
         () => page.keyboard.press(key),
         async () => {
           const updated = page.waitForResponse(

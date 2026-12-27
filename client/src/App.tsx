@@ -2307,10 +2307,10 @@ export function App() {
       )
         viewer()?.focus();
     }
-    // The browser scrolls a focused Peek with the arrow keys, whichever
-    // commands have them.
+    // The browser scrolls a focused Peek with these keys, whichever commands
+    // have them.
     if (
-      e.key.startsWith("Arrow") &&
+      /^(Arrow.+|Page(Up|Down)|Home|End)$/.test(e.key) &&
       e.target instanceof Element &&
       e.target.matches(".excerpt")
     )

@@ -1,4 +1,5 @@
-::highlight(follow) {
+::highlight(follow),
+::highlight(follow-peek) {
   text-decoration: underline;
   text-decoration-color: var(--jump);
 }
@@ -268,6 +269,9 @@
   white-space: pre;
   tab-size: var(--tab-width, 4);
   padding-block: 0.5rem;
+  max-height: calc(var(--shown) * 1lh + 1rem);
+  overflow-anchor: none;
+  --gutter: calc((var(--digits) + 1.5) * var(--code-unit));
 }
 /* Keep the bar in sight where the system would hide it. */
 @supports selector(::-webkit-scrollbar) {
@@ -291,22 +295,29 @@
 .excerpt:has(.locations) {
   min-height: 13rem;
 }
-/* Long lines move under their numbers. */
-.excerpt > [data-line] {
+/* Only the lines in view are in the page. They leave room for the widest. */
+.excerptLines {
+  display: flow-root;
+  width: max-content;
+  min-width: max(100%, calc(var(--widest) + var(--gutter)));
+}
+.excerptLines > [data-line] {
+  height: 1lh;
   width: max-content;
   min-width: 100%;
   background: var(--panel);
 }
-.excerpt > [data-line]:first-child {
+.excerptLines > .definition {
   background: var(--highlight);
 }
-.excerpt > [data-line] > span {
+/* Long lines move under their numbers. */
+.excerptLines > [data-line] > span {
   position: sticky;
   left: 0;
   background: inherit;
   display: inline-block;
   text-align: right;
-  min-width: calc(5 * var(--code-unit));
+  min-width: var(--gutter);
   padding-right: calc(1.5 * var(--code-unit));
   color: var(--muted);
 }

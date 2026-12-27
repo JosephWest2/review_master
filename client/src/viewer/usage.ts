@@ -504,7 +504,7 @@ export function placeNavigation(
   open();
   watch();
   host.addEventListener("scroll", returned);
-  code.addEventListener("rvw-rows", painted);
+  host.addEventListener("rvw-rows", painted);
   code.addEventListener("rvw-across", pan);
   document.addEventListener("rvw-font", refont);
   return {
@@ -548,7 +548,7 @@ export function placeNavigation(
       observer?.disconnect();
       seen?.disconnect();
       host.removeEventListener("scroll", returned);
-      code.removeEventListener("rvw-rows", painted);
+      host.removeEventListener("rvw-rows", painted);
       code.removeEventListener("rvw-across", pan);
       document.removeEventListener("rvw-font", refont);
     },

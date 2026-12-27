@@ -13,37 +13,36 @@ import type { CodeTarget, Preview } from "./target";
 // Alternatives are one-line previews and can use a narrower gap than a
 // full signature. Show as many as fit, at least one.
 function place(hint: HTMLElement, range: Range) {
-  const cell =
-    range.startContainer.parentElement?.closest<HTMLElement>(".cell");
-  const host = cell?.closest<HTMLElement>(".code");
-  const side = cell?.dataset.side ?? "head";
-  if (!cell || !host) return;
+  const name = range.startContainer.parentElement;
+  const host = name?.closest<HTMLElement>(".code, .excerpt");
+  const side = name?.closest<HTMLElement>(".cell")?.dataset.side ?? "head";
+  if (!host) return;
+  const inPeek = host.matches(".excerpt");
+  const pane = () => {
+    const pane = paneOf(host, side);
+    // Peek is low. A card for a name in it can reach over the code above.
+    return inPeek ? { ...pane, top: Math.min(6, pane.top) } : pane;
+  };
   const candidate = hint.classList.contains("candidateCard");
   // Choices are narrower than a signature's minimum width.
   if (candidate) hint.style.minWidth = `${Math.min(260, innerWidth - 16)}px`;
   // A card above or below the source has its own layout. Measure it so.
   const at = () =>
-    placeCard(
-      hint,
-      visibleInk(host, range),
-      paneOf(host, side),
-      inkEdge(host, side),
-      {
-        width: candidate ? 260 : 320,
-        // Peek occupies the area below this reader. A card can still use
-        // the code pane without covering the excerpt or its controls.
-        float: !document.querySelector(".peek"),
-        fit: candidate
-          ? (room) => {
-              for (let n = 5; n > 1; n--) {
-                showChoices(hint, n);
-                if (hint.offsetHeight <= room) return;
-              }
-              showChoices(hint, 1);
+    placeCard(hint, visibleInk(host, range), pane(), inkEdge(host, side), {
+      width: candidate ? 260 : 320,
+      // Peek occupies the area below this reader. A card can still use
+      // the code pane without covering the excerpt or its controls.
+      float: inPeek || !document.querySelector(".peek"),
+      fit: candidate
+        ? (room) => {
+            for (let n = 5; n > 1; n--) {
+              showChoices(hint, n);
+              if (hint.offsetHeight <= room) return;
             }
-          : undefined,
-      },
-    );
+            showChoices(hint, 1);
+          }
+        : undefined,
+    });
   hint.style.height = "";
   const was = hint.classList.contains("aboveSource");
   at();
@@ -61,9 +60,9 @@ function place(hint: HTMLElement, range: Range) {
   const code = hint.querySelector<HTMLElement>(".declaration");
   if (!code || code.scrollHeight <= code.clientHeight) return;
   const functions = code.querySelectorAll(".t-function");
-  const name = range.toString();
+  const text = range.toString();
   const symbol =
-    Array.from(functions).find((span) => span.textContent === name) ??
+    Array.from(functions).find((span) => span.textContent === text) ??
     (functions.length === 1 ? functions[0] : undefined);
   if (!symbol) return;
   const box = symbol.getBoundingClientRect();
@@ -234,7 +233,11 @@ function preview(link: Link, name: string, path: string, language?: string) {
 
 // Use the same scalar-to-DOM mapping as selection, including names
 // split across syntax and changed-word runs. No markup in the source.
-export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
+export function hover(
+  rows: Rows,
+  lines: Map<number, HTMLElement>,
+  underline = "follow",
+) {
   let visible: { hint: HTMLElement; range: Range; dirty: boolean } | undefined;
   function layoutChanged() {
     if (visible) visible.dirty = true;
@@ -271,7 +274,7 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
   }
   function clear() {
     hide();
-    if (last) CSS.highlights.delete("follow");
+    if (last) CSS.highlights.delete(underline);
     last = undefined;
   }
   function take(
@@ -334,7 +337,7 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       link.answer.kind !== "name_only" &&
       link.answer.kind !== "none"
     )
-      CSS.highlights.set("follow", new Highlight(range));
+      CSS.highlights.set(underline, new Highlight(range));
     last = { node, side, link, rest };
     if (!rest) return;
     const display = (still = replace) => {

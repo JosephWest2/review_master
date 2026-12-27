@@ -179,8 +179,11 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   Drag to select text or double-click a word. Ctrl or Cmd + C copies what was marked last, in
   the code or beside it.
 - Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
-  or `f` to search the open file. In Peek you can select a name the same way, and its list opens
-  in the excerpt. A right click keeps its browser action.
+  or `f` to search the open file. A right click keeps its browser action.
+- Peek opens at the bottom, on the marked definition with a few lines above it, and scrolls
+  through the whole file by itself. Names in it have the same cards and can be selected the same
+  way, and their lists open in it. `v` on one of them shows that definition instead. In a
+  comparison it shows only the side of the name. `viewer.peek_lines` sets how many lines it shows.
 - Shift-click extends a selection. Ctrl-click (Cmd-click on macOS) follows a name directly, in Peek too.
   Alt+Left goes back. A pointer resting on a list stays inactive until it moves, even when a
   zoom uncovers code under it.

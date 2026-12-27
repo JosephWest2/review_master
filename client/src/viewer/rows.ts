@@ -271,6 +271,11 @@ export class Rows {
   loaded(side: Side, line: number) {
     return this.offsets[side].get(line);
   }
+  // The row with this line, if it is loaded.
+  at(side: Side, line: number) {
+    const row = this.loaded(side, line);
+    return row === undefined ? undefined : this.data.get(row);
+  }
   // A jump needs the actual text for wrapping and panel placement. A
   // marker only needs its row number, so keep locate cheap for markers.
   async destination(side: Side, line: number) {
@@ -317,4 +322,40 @@ export class Rows {
     });
     return page.rows[0]?.[side]?.selected ? page.offset : undefined;
   }
+}
+
+// Asks for the colours that come after the text, for each page as it loads.
+export function colouring(
+  rows: Rows,
+  signal: AbortSignal,
+  paint: (page: Page) => void,
+) {
+  let running = false;
+  return async () => {
+    if (running) return;
+    running = true;
+    const wait = { soon: 100, failed: 5000 };
+    const most = { soon: 1000, failed: 300_000 };
+    try {
+      // This includes pages that load in the meantime.
+      for (const page of rows.plain) {
+        // The requests are short, because a browser has few connections and
+        // the text of a file may need one.
+        for (;;) {
+          const state = await rows.colour(page, signal);
+          if (signal.aborted) return;
+          if (state === "done") break;
+          await new Promise((resolve) => setTimeout(resolve, wait[state]));
+          if (signal.aborted) return;
+          const next = wait[state] * (state === "soon" ? 1.25 : 2);
+          wait[state] = Math.min(next, most[state]);
+        }
+        paint(page);
+      }
+    } catch {
+      // The code stays plain. The next page or visit asks again.
+    } finally {
+      running = false;
+    }
+  };
 }

@@ -1,0 +1,239 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { frames, point } from "./navigation.mjs";
+
+const parts = 400;
+const line = (n) => 4 * n + 2;
+// Four lines for each function: its comment, its head, its body and its end.
+function source(name) {
+  const lines = [];
+  for (let i = 0; i < parts; i++)
+    lines.push(
+      `/** Adds ${i} in the ${name} file. */`,
+      `export function add${i}(count: number) {`,
+      `  return ${i ? `add${i - 1}(count)` : "count"} + ${i};`,
+      "}",
+    );
+  return `${lines.join("\n")}\n`;
+}
+
+function fixture(root, env, rvw) {
+  const repo = join(root, "peek");
+  const options = { cwd: repo, env: { ...env, RVW_SESSION: "peek" }, encoding: "utf8" };
+  const git = (...args) => execFileSync("git", args, options);
+  // The desktop and the browser each read a review of their own.
+  if (!existsSync(repo)) {
+    mkdirSync(repo);
+    git("init", "-q", "-b", "main");
+    // Not "head": where case does not count in file names, that is HEAD.
+    for (const name of ["old", "new", "next"]) {
+      const use = `import { add200 } from "./counts";\n// ${name}\nadd200(1);\n`;
+      const counts = name === "next" ? "// Nothing here.\n" : source(name);
+      writeFileSync(join(repo, "counts.ts"), counts);
+      writeFileSync(join(repo, "use.ts"), use);
+      git("add", ".");
+      const who = ["-c", "user.name=Example", "-c", "user.email=test@example.invalid"];
+      git(...who, "commit", "-qm", name);
+      git("branch", name);
+    }
+  }
+  return (op, body) => {
+    const input = JSON.stringify(body);
+    return JSON.parse(execFileSync(rvw, [op, "--json", "--input", "-"], { ...options, input }));
+  };
+}
+
+// Peek holds the whole of one side of a file, and names in it have cards.
+export async function wholeFileInPeek(page, root, env, rvw) {
+  const agent = fixture(root, env, rvw);
+  const review = agent("submit", {
+    repo: join(root, "peek"),
+    head: "new",
+    base: "old",
+    title: "Whole file in Peek",
+    mode: "non_blocking",
+    items: [{ path: "use.ts" }],
+  });
+  const press = (key) => page.keyboard.press(key);
+  const excerpt = page.locator(".peek .excerpt");
+  const card = page.locator(".signature");
+  // The lines in view, in the order of the page.
+  const inView = () =>
+    excerpt.evaluate((el) => {
+      const pane = el.getBoundingClientRect();
+      return Array.from(el.querySelectorAll("[data-line]"), (row) => [
+        Number(row.dataset.line),
+        row.querySelector("code").textContent,
+        row.getBoundingClientRect(),
+      ])
+        .filter(([, , box]) => box.top >= pane.top && box.bottom <= pane.bottom)
+        .map(([n, text]) => [n, text]);
+    });
+  const show = async (top, n) => {
+    await excerpt.evaluate((el, top) => el.scrollTo(0, top), top);
+    await excerpt.locator(`[data-line="${n}"]`).waitFor();
+    await frames(page);
+  };
+  const box = async (n, name) =>
+    excerpt.locator(`[data-line="${n}"] > code`).evaluate((code, name) => {
+      const nodes = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+      while (nodes.nextNode() && !nodes.currentNode.data.includes(name));
+      const range = document.createRange();
+      const at = nodes.currentNode.data.indexOf(name);
+      range.setStart(nodes.currentNode, at);
+      range.setEnd(nodes.currentNode, at + name.length);
+      const { left, right, top, bottom } = range.getBoundingClientRect();
+      return { left, right, x: (left + right) / 2, y: (top + bottom) / 2 };
+    }, name);
+  await page.goto(review.items[0].url);
+  await page.locator('.code[aria-label="use.ts"] .source').first().waitFor();
+  const reader = () => page.locator(".code").evaluate((el) => el.scrollTop);
+
+  for (const [side, version] of [
+    ["base", "old"],
+    ["head", "new"],
+  ]) {
+    if (!(await page.locator(".code.split").count())) await press("s");
+    await page.locator(".code.split").waitFor();
+    await point(page, "add200(1)", "add200", side);
+    await press("v");
+    await excerpt.locator(".definition").waitFor();
+    // It opens with the comment above the definition in view.
+    const text = source(version).split("\n");
+    const opened = await inView();
+    const at = opened.findIndex(([n]) => n === line(200));
+    assert.ok(at > 0 && at < opened.length - 3, JSON.stringify(opened));
+    assert.equal(await excerpt.locator(".definition").getAttribute("data-line"), `${line(200)}`);
+    const before = await reader();
+    for (const [top, n] of [
+      [0, 1],
+      [1e9, 4 * parts],
+      [100 * 20, 100],
+    ]) {
+      await show(top, n);
+      const seen = await inView();
+      assert.ok(seen.length > 2);
+      for (const [n, code] of seen) assert.equal(code, text[n - 1], `${side} ${n}`);
+      assert.ok((await excerpt.locator("[data-line]").count()) < 100);
+    }
+    assert.equal(await reader(), before);
+
+    // Cards far from the definition. Once there is one, the pointer asks for
+    // nothing more.
+    await show(1e9, 4 * parts);
+    const asked = [];
+    const note = (request) => asked.push(request.url());
+    let name;
+    for (const n of [1, 2]) {
+      name = await box(4 * (parts - n) + 3, `add${parts - n - 1}`);
+      await page.mouse.move(name.left + 2, name.y);
+      await page.mouse.move(name.x, name.y);
+      await card.filter({ hasText: `Adds ${parts - n - 1} in the ${version} file.` }).waitFor();
+      if (n === 1) page.on("request", note);
+    }
+    page.off("request", note);
+    assert.deepEqual(asked, []);
+    // Beside the names there is none, whatever the reader has behind Peek.
+    await page.mouse.move(name.right + 300, name.y);
+    await card.waitFor({ state: "detached" });
+    await press("Escape");
+    await page.locator(".peek").waitFor({ state: "detached" });
+  }
+
+  // A new revision leaves an open Peek on the file it was opened in.
+  await point(page, "add200(1)", "add200");
+  await press("v");
+  await excerpt.locator(".definition").waitFor();
+  agent("revise", { review_id: review.review_id, head: "next" });
+  await page.getByText("Revision 2").first().waitFor();
+  await show(0, 1);
+  assert.equal((await inView())[0][1], "/** Adds 0 in the new file. */");
+
+  // A selection keeps its start when that is scrolled away, and is copied and
+  // commented on whole.
+  await page.evaluate(() => {
+    navigator.clipboard.write = async ([item]) => {
+      window.copied = await (await item.getType("text/plain")).text();
+    };
+  });
+  const from = await box(2, "add0");
+  await page.mouse.move(from.left + 1, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.right - 1, from.y, { steps: 3 });
+  await page.mouse.up();
+  await show(1e9, 4 * parts);
+  const to = await box(4 * parts - 2, "count");
+  await page.keyboard.down("Shift");
+  await page.mouse.click(to.right - 1, to.y);
+  await page.keyboard.up("Shift");
+  assert.ok((await excerpt.locator("[data-line]").count()) < 100);
+  await press("ControlOrMeta+c");
+  await page.waitForFunction(() => window.copied);
+  const all = source("new");
+  const end = all.indexOf("count", all.indexOf(`add${parts - 1}(`)) + "count".length;
+  assert.equal(await page.evaluate(() => window.copied), all.slice(all.indexOf("add0"), end));
+  await press("c");
+  const title = page.locator(".blurbTitle b");
+  await title.getByText(`counts.ts · head lines 2–${4 * parts - 2}`).waitFor();
+  await press("Escape");
+  // A drag that leaves Peek ends with the last line in view, not beyond it.
+  await show(100 * 20, 100);
+  const start = await box(102, "add25");
+  await page.mouse.move(start.left + 1, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x, (await page.locator("footer").boundingBox()).y + 8, { steps: 4 });
+  await page.mouse.up();
+  const last = await page.evaluate(
+    () => getSelection().focusNode.parentElement.closest("[data-line]").dataset.line,
+  );
+  const seen = (await inView()).at(-1)[0];
+  assert.ok(last - seen === 0 || last - seen === 1, `${last} after ${seen}`);
+  // One that starts in the heading starts with the first line that was in view.
+  // Peek scrolls while the pointer is at its edge, so here the drag ends above
+  // the lines that were in view at first. A later scroll changes nothing, and a
+  // comment is on the same lines.
+  await show(101 * 20, 102);
+  const pane = await excerpt.boundingBox();
+  const old = (await inView())[0][0];
+  await page.mouse.move(start.x, pane.y - 2);
+  await page.mouse.down();
+  await page.mouse.move(start.x, pane.y + 6, { steps: 4 });
+  await page.waitForFunction(
+    (top) => document.querySelector(".peek .excerpt").scrollTop < top,
+    (101 - 8) * 20,
+  );
+  await page.mouse.move(start.x, pane.y + 50);
+  await page.mouse.up();
+  // The browser can end it in the text or, at the start of a line, in its row.
+  const until = await page.evaluate(() => {
+    const { focusNode } = getSelection();
+    const at = focusNode instanceof Element ? focusNode : focusNode.parentElement;
+    return Number(at.closest("[data-line]")?.dataset.line);
+  });
+  const top = (await inView())[0][0];
+  assert.ok(top <= until && until < old, `${until} is not between ${top} and ${old}`);
+  let taken;
+  for (const at of [101 * 20, 1e9]) {
+    await show(at, at === 1e9 ? 4 * parts : 102);
+    await page.evaluate(() => {
+      window.copied = undefined;
+    });
+    await press("ControlOrMeta+c");
+    await page.waitForFunction(() => window.copied);
+    const text = await page.evaluate(() => window.copied);
+    taken ??= text;
+    assert.equal(text, taken);
+  }
+  const began = until + 1 - taken.split("\n").length;
+  const ended = taken.endsWith("\n") ? until - 1 : until;
+  assert.ok(began === top || began === top - 1, `${began} instead of ${top}`);
+  await press("f");
+  await page.getByText("To find what is marked").waitFor();
+  await press("c");
+  await title.getByText(`counts.ts · head lines ${began}–${ended}`).waitFor();
+  await press("Escape");
+  await press("Escape");
+  agent("withdraw", { review_id: review.review_id });
+}

@@ -90,6 +90,18 @@ milliseconds unless a row says otherwise.
   text of a cold 1,500-line Rust file takes 99 to 117 ms beside them, and 65 to 81 ms alone.
 - Scroll: the budget counts main-thread work, the part the harness can attribute to the
   application. No row was blank in 720 samples per tree.
+- Peek scrolls the whole file (2026-12-26, 87e8fa3a, a 4-core Xeon at 2.30 GHz, slower than the machine
+  above, headless Chrome). It keeps the budgets for opening and scrolling the reader. Generated
+  TypeScript, median / p95 / max in ms: 21 repeated opens from the key to the next frame, and 237
+  frames of 120 pixels each.
+
+  | File | Open, before | Open | Scroll Peek | Scroll the reader |
+  | --- | --- | --- | --- | --- |
+  | 5,000 lines | 19.2 / 20.1 / 21.3 | 20.9 / 25.6 / 27.6 | 4.06 / 4.79 / 6.94 | 4.23 / 5.13 / 9.85 |
+  | 30,000 lines | 19.3 / 21.3 / 22.4 | 20.6 / 22.0 / 24.0 | 3.88 / 4.71 / 13.03 | 4.38 / 5.59 / 7.43 |
+
+  The first open of the longer file took 243 ms before and 234 ms now, because the daemon reads it then.
+  No frame was blank.
 - The location list is the viewer's share of the assistant's budget, run over MCP `show` with no
   model. The provider's time before the tool call is outside the budget.
 - Idle memory is the daemon alone after 75 s without activity, during which the in-memory index
@@ -182,7 +194,7 @@ to build.
 
 | Budget | Target | Latest | Measured |
 | --- | --- | --- | --- |
-| Client JavaScript at startup, compressed | Under 200 KB | 130,075 bytes at gzip level 9 | 2026-12-25, 24da1eba |
+| Client JavaScript at startup, compressed | Under 200 KB | 133,997 bytes at gzip level 9 | 2026-12-26, 87e8fa3a |
 | Setup from install to first review | One command, `rvw install`, no configuration | Passes in every `make acceptance` run | — |
 
 The JavaScript figure counts the startup bundle. It leaves out Electron, CSS, separately loaded

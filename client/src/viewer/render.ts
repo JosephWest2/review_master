@@ -20,7 +20,7 @@ import {
 } from "./paint";
 import { visibleInk } from "./popover";
 import { removedMarks } from "./removed";
-import { type Page, Rows, unchanged } from "./rows";
+import { colouring, type Page, Rows, unchanged } from "./rows";
 import { copy, shade, sourceRange, word, wordAt } from "./selection";
 import { sideways } from "./sideways";
 import {
@@ -718,43 +718,18 @@ export function renderCode(
       },
     );
   }
-  let colouring = false;
-  async function colour() {
-    if (colouring) return;
-    colouring = true;
-    const wait = { soon: 100, failed: 5000 };
-    const most = { soon: 1000, failed: 300_000 };
-    try {
-      // This includes pages that load in the meantime.
-      for (const page of rows.plain) {
-        // The requests are short, because a browser has few connections and
-        // the text of a file may need one.
-        for (;;) {
-          const state = await rows.colour(page, signal);
-          if (signal.aborted) return;
-          if (state === "done") break;
-          await new Promise((resolve) => setTimeout(resolve, wait[state]));
-          if (signal.aborted) return;
-          const next = wait[state] * (state === "soon" ? 1.25 : 2);
-          wait[state] = Math.min(next, most[state]);
-        }
-        page.rows.forEach((row, i) => {
-          const at = page.offset + i;
-          const node = lines.get(at);
-          if (!node) return;
-          repaint(node, row);
-          hits.set(at, rowHit(node, row, at, split, counted, heights.line));
-        });
-        // It holds on to the text that was replaced.
-        hint.clear();
-        draw(pinned && visible(active) ? active : heights.row(host.scrollTop));
-      }
-    } catch {
-      // The code stays plain. The next page or visit asks again.
-    } finally {
-      colouring = false;
-    }
-  }
+  const colour = colouring(rows, signal, (page) => {
+    page.rows.forEach((row, i) => {
+      const at = page.offset + i;
+      const node = lines.get(at);
+      if (!node) return;
+      repaint(node, row);
+      hits.set(at, rowHit(node, row, at, split, counted, heights.line));
+    });
+    // It holds on to the text that was replaced.
+    hint.clear();
+    draw(pinned && visible(active) ? active : heights.row(host.scrollTop));
+  });
   function readAhead(edge: number, step: 1 | -1, lead: number) {
     // A jump can leave holes between cached pages. Find the nearest one.
     for (let distance = 0; distance < lead; distance++) {
@@ -1084,7 +1059,7 @@ export function renderCode(
     (e) => {
       if (
         e.target instanceof Element &&
-        e.target.closest(".peek .excerpt > [data-line] > code") &&
+        e.target.closest(".peek .excerpt [data-line] > code") &&
         beginCodePress(e) &&
         (e.metaKey || e.ctrlKey)
       ) {
@@ -1117,7 +1092,7 @@ export function renderCode(
         e.detail === 1 &&
         e.target instanceof Element &&
         e.target.closest(
-          ".peek > .locationHeader, .peek .excerpt > [data-line] > span",
+          ".peek > .locationHeader, .peek .excerpt [data-line] > span",
         ) &&
         getSelection()?.isCollapsed
       )
