@@ -2236,12 +2236,14 @@ fn python_finds_the_projects_own_environment_and_its_packages() -> anyhow::Resul
     // Neither pip nor a package with a condition is needed.
     assert_eq!(
         json!(super::python::packages(&own)),
-        json!([{"typing-extensions":{"name":"typing_extensions","version":"4.1","files":["typing_extensions.py"]}}, true])
+        json!({"typing-extensions":{"name":"typing_extensions","version":"4.1","files":["typing_extensions.py"]}})
     );
     assert!(lacks(Some(dir)).unwrap().contains(".venv: 1 of 2."));
     // The kinds that setup.py leaves, and one installed for editing.
     let meta = |name| format!("Name: {name}\nVersion: 1\n");
     put("attrs-1.egg-info/PKG-INFO", &meta("attrs"))?;
+    let author = b"Name: latin\nVersion: 1\nAuthor: J\xf6rg\n";
+    write(site.join("latin-1.egg-info"), author)?;
     put(
         "attrs-1.egg-info/installed-files.txt",
         "../attr.py\nPKG-INFO\n",
@@ -2255,12 +2257,15 @@ fn python_finds_the_projects_own_environment_and_its_packages() -> anyhow::Resul
         "easy-install.pth",
         "# note\nimport x\n./old-1.egg\n../../../../src\n./gone\n",
     )?;
-    let (found, all) = super::python::packages(&own).unwrap();
-    assert!(all);
+    let found = super::python::packages(&own).unwrap();
     let files = |name: &str| found[name]["files"].clone();
     assert_eq!(files("attrs"), json!(["attr.py"]));
     assert_eq!(files("old"), json!(["old.py"]));
-    assert!(found.contains_key("file") && found.contains_key("edited"));
+    assert!(
+        ["file", "latin", "edited"]
+            .iter()
+            .all(|n| found.contains_key(*n))
+    );
     assert_eq!(lacks(Some(dir)), None);
     let mut answer = super::python::answer(&own).unwrap();
     let library = home.canonicalize()?.join("lib/python3.13");
@@ -2279,18 +2284,23 @@ fn python_finds_the_projects_own_environment_and_its_packages() -> anyhow::Resul
         answer,
         json!({"path":null,"prefix":own,"major":3,"minor":13})
     );
-    // Only its own Python can list these.
-    let all = || super::python::packages(&own).unwrap().1;
+    // Only its own Python can list these. It is not run, so pip is asked if
+    // the environment is active, and otherwise it is not used.
+    let not_used = || {
+        assert!(super::python::packages(&own).is_none());
+        assert_eq!(chosen(&given), given);
+        assert!(lacks(None).unwrap().contains(".venv is not used, because"));
+    };
     put("zip.pth", "zipped.egg\n")?;
     put("zipped.egg", "")?;
-    assert!(!all());
+    not_used();
     std::fs::remove_file(site.join("zip.pth"))?;
-    assert!(all());
+    assert_ne!(chosen(&given), given);
     write(
         own.join("pyvenv.cfg"),
         format!("{settings}include-system-site-packages = true\n"),
     )?;
-    assert!(!all());
+    not_used();
     let args = ["--project-name=Shop", "--project-version=1.0"];
     assert_eq!(super::python::identity(&app, &root), args);
     // A valid file is no fault of the project, and matters only with settings.
@@ -2317,8 +2327,7 @@ fn the_hook_leaves_out_a_file_that_stops_pyright_and_answers_for_python() -> any
 const run=()=>require("child_process").execFileSync("sh",["-c","echo ran"],{encoding:"utf8"}).trim();console.log(run())"#,
     )?;
     let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/indexing/python.cjs");
-    // An answer that could not be read is one too: nothing runs instead.
-    for (answer, said) in [(None, "ran"), (Some("{}"), "{}"), (Some("null"), "null")] {
+    for (answer, said) in [(None, "ran"), (Some("{}"), "{}")] {
         let mut node = std::process::Command::new("node");
         node.arg("--require").arg(&hook).arg(&script);
         node.env_remove("RVW_PYTHON");

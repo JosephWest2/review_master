@@ -18,7 +18,9 @@ struct Layout {
 }
 
 fn text(path: &Path) -> Option<String> {
-    path.is_file().then(|| fs::read_to_string(path).ok())?
+    let bytes = path.is_file().then(|| fs::read(path).ok())??;
+    // The metadata of older packages can have another encoding.
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn layout(environment: &Path) -> Option<Layout> {
@@ -85,14 +87,19 @@ fn layout(environment: &Path) -> Option<Layout> {
     Some(layout)
 }
 
-/// The project's own environment, where uv, Poetry and python -m venv put it.
-pub(super) fn nearby(root: &Path, repo: &Path) -> Option<PathBuf> {
+/// The project's own environment, where uv, Poetry and python -m venv put it,
+/// and whether its files say all about it.
+fn own(root: &Path, repo: &Path) -> Option<(PathBuf, bool)> {
     // The root's own project is "."
     let root: PathBuf = root.components().collect();
     root.ancestors()
         .take_while(|d| d.starts_with(repo))
         .map(|d| d.join(".venv"))
-        .find(|d| layout(d).is_some())
+        .find_map(|d| layout(&d).map(|l| (d, !l.more)))
+}
+
+pub(super) fn nearby(root: &Path, repo: &Path) -> Option<PathBuf> {
+    own(root, repo).and_then(|(dir, all)| all.then_some(dir))
 }
 
 /// Names an environment that nobody made active. It can have come with the
@@ -140,9 +147,9 @@ fn normal(name: &str) -> String {
 }
 
 /// Each installed distribution by its normal name, as scip-python expects it
-/// in --environment, and whether that is all of them.
-pub(super) fn packages(environment: &Path) -> Option<(BTreeMap<String, Value>, bool)> {
-    let layout = layout(environment)?;
+/// in --environment. None if only its own Python can list them all.
+pub(super) fn packages(environment: &Path) -> Option<BTreeMap<String, Value>> {
+    let layout = layout(environment).filter(|l| !l.more)?;
     let mut found = BTreeMap::new();
     for site in &layout.sites {
         let entries = fs::read_dir(site).into_iter().flatten().flatten();
@@ -166,12 +173,9 @@ pub(super) fn packages(environment: &Path) -> Option<(BTreeMap<String, Value>, b
                 .lines()
                 .filter_map(|l| l.split(',').next())
                 // installed-files.txt starts from its own directory.
-                .map(|f| {
-                    if path.join(f).is_file() {
-                        f.strip_prefix("../").unwrap_or(f)
-                    } else {
-                        f
-                    }
+                .map(|f| match f.strip_prefix("../") {
+                    Some(beside) if path.join(f).is_file() => beside,
+                    _ => f,
                 })
                 .filter(|f| f.ends_with(".py") || f.ends_with(".pyi"))
                 .filter(|f| !f.starts_with(".."));
@@ -185,7 +189,7 @@ pub(super) fn packages(environment: &Path) -> Option<(BTreeMap<String, Value>, b
                 .extend(files.map(Value::from));
         }
     }
-    Some((found, !layout.more))
+    Some(found)
 }
 
 /// The closest pyproject.toml, if it is valid TOML.
@@ -223,9 +227,7 @@ pub(super) fn unread(root: &Path, repo: &Path, cause: &Cause) -> Option<String> 
 /// How many packages the project names, and how many of them its environment
 /// lacks. One with a condition may not be meant for this machine.
 fn uninstalled(root: &Path, repo: &Path, environment: &Path) -> Option<(usize, usize)> {
-    let (installed, true) = packages(environment)? else {
-        return None;
-    };
+    let installed = packages(environment)?;
     let table = pyproject(root, repo).unwrap_or_default();
     let listed = table.get("project").and_then(|p| p.get("dependencies"));
     let named: Vec<String> = match listed.and_then(|d| d.as_array()) {
@@ -256,6 +258,12 @@ fn uninstalled(root: &Path, repo: &Path, environment: &Path) -> Option<(usize, u
 /// What an index of this project would lack.
 pub(super) fn lacking(root: &Path, repo: &Path, active: Option<&str>) -> Option<String> {
     let Some(environment) = active.map(|e| root.join(e)) else {
+        if let Some((dir, false)) = own(root, repo) {
+            return Some(format!(
+                "{} is not used, because it shows packages of its interpreter or zipped ones, and only its own Python can list those. Names from external packages may be missing. Activate it, then build the index.",
+                dir.display()
+            ));
+        }
         return Some("No active Python virtual environment, and no .venv in the project. Names from external packages may be missing. Install the project's dependencies in a Python 3.10+ environment, activate it or keep it in .venv, then build the index.".into());
     };
     let (missing, all) = uninstalled(root, repo, &environment)?;
