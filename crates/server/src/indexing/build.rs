@@ -43,6 +43,9 @@ pub(crate) struct Build {
     pub(super) resolution: super::Resolution,
     #[serde(skip)]
     started: Option<Instant>,
+    /// What it was built from. See [`super::code`].
+    #[serde(skip)]
+    pub code: String,
     /// The index that answered this request without a build.
     #[serde(skip)]
     pub(super) reuses: Option<u64>,
@@ -77,6 +80,7 @@ impl Build {
             attached: None,
             resolution: Default::default(),
             started: Some(Instant::now()),
+            code: String::new(),
             reuses: None,
             counted: false,
             environment: vec![],
@@ -477,6 +481,7 @@ impl Builds {
                 }
                 let program = super::install(&transfer, recipe, &release, &data, &env)?;
                 let snapshot = reader.snapshot("WORKTREE")?;
+                let code = super::code(&snapshot);
                 let mut separate = vec![];
                 if recipe.language == "typescript" {
                     let below = super::projects::separate(&snapshot, &project);
@@ -491,10 +496,10 @@ impl Builds {
                     .built
                     .resolution
                     .capture(&root, &directory, recipe.language, &env)?;
-                anyhow::Ok(Ok((program, inputs, separate)))
+                anyhow::Ok(Ok((program, inputs, separate, code)))
             }
         });
-        let (program, mut inputs, separate) = tokio::select! {
+        let (program, mut inputs, separate, code) = tokio::select! {
             biased;
             _ = cancel.notify.notified() => return self.end(id, |b| b.state = "cancelled"),
             result = installing => match result {
@@ -511,6 +516,7 @@ impl Builds {
             },
         };
         place.separate = separate;
+        self.update(id, |b| b.code = code);
         let given = |name: &str| environment.iter().find(|(k, _)| k == name).map(|(_, v)| v);
         let mut path = given("PATH")
             .map(Into::into)

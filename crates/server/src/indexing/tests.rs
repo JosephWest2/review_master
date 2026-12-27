@@ -1715,7 +1715,7 @@ async fn listing_indexes_stores_nothing() -> anyhow::Result<()> {
     fs::write(root.join("a.py"), "fn add() {}\nchanged again\n")?;
     fs::write(root.join("new.py"), "untracked")?;
     let list = fake.settled().await;
-    assert_eq!(list["parser"][0]["state"], "not_built", "{list}");
+    assert_eq!(list["parser"][0]["state"], "stale", "{list}");
     let saved: Vec<_> = fs::read_dir(&objects)?.flatten().collect();
     assert!(saved.is_empty(), "{saved:?}");
     fake.api.shutdown().await;
@@ -1911,6 +1911,13 @@ async fn an_agent_is_told_the_state_of_the_index() -> anyhow::Result<()> {
         let helps = ["not_built", "stale", "failed", "cancelled"];
         let helps = helps.iter().any(|s| rows[0]["state"] == *s);
         assert_eq!(rows[0]["warnings"].is_array(), helps, "{rows}");
+        // The list uses the same words for the working tree.
+        if helps && at.is_none() {
+            let list = crate::operations::Action::ListIndexers;
+            let list = fake.api.indexing(list, fake.scope.clone(), json!({}));
+            let list = list.await.unwrap();
+            assert_eq!(list["parser"][0]["state"], rows[0]["state"], "{list}");
+        }
         (rows[0]["state"].as_str().unwrap().to_owned(), offered, text)
     };
     let expect =
@@ -1954,6 +1961,12 @@ async fn an_agent_is_told_the_state_of_the_index() -> anyhow::Result<()> {
         false,
         "scip-python stopped without an index",
     );
+    // That says nothing about other code, and still holds for this.
+    std::fs::write(root.join("a.py"), "fn add() {}\n#\n#\n")?;
+    expect(told(None).await, "stale", true, "another state of the code");
+    std::fs::write(root.join("a.py"), "fn add() {}\n##\n")?;
+    std::fs::write(root.join("Cargo.lock"), "")?;
+    expect(told(None).await, "failed", false, "stopped without");
     std::fs::remove_file(root.join("fail"))?;
     std::fs::write(root.join("wait"), "")?;
     fake.build(json!({})).await?;
@@ -1963,6 +1976,8 @@ async fn an_agent_is_told_the_state_of_the_index() -> anyhow::Result<()> {
         .await?;
     fake.settled().await;
     expect(told(None).await, "cancelled", false, "was cancelled");
+    std::fs::write(root.join("a.py"), "fn add() {}\n")?;
+    expect(told(None).await, "stale", true, "sentence that says");
     std::fs::remove_dir_all(root.join(".git"))?;
     expect(
         told(None).await,
@@ -1970,6 +1985,42 @@ async fn an_agent_is_told_the_state_of_the_index() -> anyhow::Result<()> {
         false,
         "needs a Git working tree",
     );
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+/// Also where only one of the indexers has to be fetched.
+#[tokio::test]
+async fn projects_in_two_languages_share_an_offer() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        ("setup.py", ""),
+        ("a.py", ""),
+        ("package.json", "{}"),
+        ("a.js", ""),
+        (".gitignore", "wait\nfail\n"),
+    ]);
+    let fake = Fake::new(&root).await?;
+    // Python is queued. What fails is the code that is there when its turn comes.
+    std::fs::write(root.join("wait"), "")?;
+    fake.build(json!({})).await?;
+    std::fs::write(root.join("a.py"), "1")?;
+    std::fs::write(root.join("fail"), "")?;
+    std::fs::remove_file(root.join("wait"))?;
+    let list = fake.settled().await;
+    assert_eq!(list["parser"][1]["state"], "failed", "{list}");
+    std::fs::write(root.join("a.py"), "2")?;
+    let offers = async || {
+        let open = fake.api.explore(json!({"path":root})).await.unwrap();
+        let rows = open["navigation"].as_array().unwrap().clone();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["guidance"], rows[1]["guidance"]);
+        rows[0]["guidance"].as_str().unwrap().contains("downloads")
+    };
+    assert!(!offers().await);
+    let remove = crate::operations::Action::RemoveIndexer;
+    let python = json!({"language":"python"});
+    fake.api.indexing(remove, String::new(), python).await?;
+    assert!(offers().await);
     fake.api.shutdown().await;
     Ok(())
 }
@@ -2268,7 +2319,7 @@ async fn packages_missing_inside_a_project_are_said_before_it_is_built() -> anyh
             &stale["state"],
             &stale["projects_inside"]
         ),
-        (&json!("."), &json!("not_built"), &json!(5))
+        (&json!("."), &json!("stale"), &json!(5))
     );
     let warnings = [0, 1].map(|i| stale["warnings"][i].as_str().unwrap());
     assert!(warnings[0].contains("1 of 1"), "{stale}");

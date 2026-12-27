@@ -50,7 +50,7 @@ An entry has none if one before it says the same. The texts are settings:
 | `state` | Setting | An offer |
 | --- | --- | --- |
 | `not_built`, `stale` | `guidance.navigation`, `guidance.index.stale` | Yes. The person agrees before the build runs, or has already asked for an index |
-| `failed`, `cancelled` | `guidance.index.` and the state | No. With the start and the end of the error, which `list_indexers` has in full |
+| `failed`, `cancelled` | `guidance.index.` and the state | No. With the start and the end of the error, which `list_indexers` has in full. They hold for the code that the build ran on |
 | `building` | `guidance.index.building` | No. Any build in this repository counts, as only one runs at a time |
 | `attached` | `guidance.index.attached` | No |
 | `other_code`, `no_git`, `unavailable` | `guidance.index.` and the state | No. No build would help for this code |
@@ -69,7 +69,7 @@ queued. `builds` reports each project and `build` gives the first. A request bui
 `note` counts the projects inside those named. Each gets a build of its own if the outer index
 leaves it out. `partly_covered` in `list_indexers` names those an index answers for with fewer
 than nine in ten of their files.
-Wait with `list_indexers` or `rvw index list --wait`, optionally with a number of seconds. With `repo`, its `parser` names the projects without an index, as `not_built` if none was tried. An index attached as `prebuilt` does not count there, though it can answer for their files.
+Wait with `list_indexers` or `rvw index list --wait`, optionally with a number of seconds. With `repo`, its `parser` names the projects without a current index, with the same `state`. An index attached as `prebuilt` does not count there, though it can answer for their files.
 Cancelling stops the remaining work for the repository.
 
 Set `language` (`--language` on the command line) to build, attach or detach just one, and

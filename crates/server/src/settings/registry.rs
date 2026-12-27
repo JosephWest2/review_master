@@ -1110,7 +1110,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         Auto,
         TEXT,
         json!(
-            "No index covers this code as it is now, so definitions and uses are approximate. If the person is going to read code here, end your reply by offering one, in a sentence that says what they gain (exact definitions and uses), about how long it takes (seconds for a small project, minutes and several GB of memory for a large one) and that it runs the project's own build scripts and macros. Build it once they agree, or at once if their request or standing instructions ask for an index or for exact definitions: rvw index build (build_index). It runs in the background and can start before browser pairing finishes."
+            "No index covers this code as it is now, so definitions and uses are approximate. If the person is going to read code here, end your reply by offering one, in a sentence that says what they gain (exact definitions and uses), about how long it takes (seconds for a small project, minutes and several GB of memory for a large one) and that it runs the project's own build scripts and macros{download}. Build it once they agree, or at once if their request or standing instructions ask for an index or for exact definitions: rvw index build (build_index). It runs in the background and can start before browser pairing finishes."
         ),
         json!("text"),
         "Guidance when a project opens without a precise index.",
@@ -1127,7 +1127,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ),
         (
             "stale",
-            "{reason} Definitions and uses are approximate until it is built again. If the person is going to read code here, offer that, or do it at once if their request or standing instructions ask for an index: rvw index build (build_index).",
+            "{reason} Definitions and uses are approximate until it is built again. If the person is going to read code here, end your reply by offering that, in a sentence that says what they gain (exact definitions and uses), about how long it takes (seconds for a small project, minutes for a large one) and that it runs the project's own build scripts and macros{download}. Build it once they agree, or at once if their request or standing instructions ask for an index: rvw index build (build_index).",
             "The index is of an earlier state. {reason} says what changed.",
         ),
         (
@@ -1167,8 +1167,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ),
         (
             "download",
-            "The first build also downloads the indexer.",
-            "Added where a build can help and its indexer is not installed.",
+            " and downloads the indexer first",
+            "Takes the place of {download} in an offer if an indexer is not installed.",
         ),
     ] {
         add(

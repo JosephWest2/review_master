@@ -516,7 +516,7 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
         "minutes",
         "approximate. Missing cargo, from a Rust toolchain. An index needs cargo, which rustup installs (https://rustup.rs). Tell",
         "approximate. Missing the Go toolchain. An index needs the Go version in go.mod (https://go.dev/dl/), with go on PATH. Tell",
-        "The first build also downloads the indexer.",
+        "build scripts and macros and downloads the indexer first. Build it",
         "\nNo node_modules. Names from uninstalled packages may be missing.",
     ] {
         assert!(text.contains(expected), "{text}");
@@ -582,7 +582,7 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
     h.rvw(&["config", "set", "guidance.navigation=Custom"]);
     let show = mcp.call("show", json!({"repo":repo,"at":"working-tree"}));
     let mut rows = show["navigation"].as_array().unwrap().iter();
-    assert!(rows.any(|r| r["guidance"] == "Custom The first build also downloads the indexer."));
+    assert!(rows.any(|r| r["guidance"] == "Custom"));
     assert!(open().contains("Custom"));
     for args in [
         &["--help"][..],

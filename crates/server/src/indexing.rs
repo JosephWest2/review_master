@@ -319,6 +319,39 @@ pub(crate) fn describe(recipe: &Recipe, release: &Value, data: &Path) -> Value {
     })
 }
 
+/// The code of a snapshot, to know a later one with the same. A Rust build may
+/// add the lock file itself.
+fn code(snapshot: &rvw_git::Snapshot) -> String {
+    let mut hash = blake3::Hasher::new();
+    for (path, entry) in snapshot.files() {
+        if !path.ends_with("Cargo.lock") {
+            hash.update(format!("{path}\0{} {}\0", entry.mode, entry.id).as_bytes());
+        }
+    }
+    hash.finalize().to_string()
+}
+
+/// The state of a project without a current index while nothing is built, and
+/// the reason. An attempt counts for the code that it ran on.
+fn standing<'a>(
+    row: &'a Value,
+    builds: &'a [build::Build],
+    earlier: &[(String, String)],
+    code: &str,
+) -> (&'static str, Option<&'a str>) {
+    let same = |l: &str, p: &str| row["language"] == l && row["project"] == p;
+    let mut tried = builds.iter().filter(|b| b.code == code);
+    match tried.find(|b| same(b.language, &b.project)) {
+        Some(b) if matches!(b.state, "failed" | "cancelled") => (b.state, b.error.as_deref()),
+        _ if row["state"] == "stale" => ("stale", row["error"].as_str()),
+        _ if earlier.iter().any(|(l, p)| same(l, p)) => (
+            "stale",
+            Some("Index out of date. It was built for another state of the code."),
+        ),
+        _ => ("not_built", None),
+    }
+}
+
 /// What navigation_status says where a build can help.
 const BUILDABLE: [&str; 4] = ["not_built", "stale", "failed", "cancelled"];
 
@@ -562,35 +595,31 @@ impl crate::Api {
         };
         let builds = self.builds.list(Some(repo)).unwrap_or_default();
         let earlier = crate::scip::built(&self.directory, repo);
+        let code = code(&head);
         let indexers = self.indexers();
         let settings = self.settings();
+        // One request builds all of them, so all say the same about it.
+        let fetches = |i: &Value| {
+            i["installed"] != true
+                && rows
+                    .iter()
+                    .any(|r| r["state"] != "attached" && r["language"] == i["language"])
+        };
+        let download = match indexers.iter().any(fetches) {
+            true => settings.text("guidance.index.download"),
+            false => String::new(),
+        };
         let entry = |row: &Value| {
-            let same =
-                |b: &&build::Build| row["language"] == b.language && row["project"] == b.project;
-            let last = builds.iter().find(same);
-            let error = last
-                .and_then(|b| b.error.as_deref())
-                .or(row["error"].as_str());
-            let (language, project) = (row["language"].as_str(), row["project"].as_str());
-            let before = |(l, p): &(String, String)| {
-                Some(l.as_str()) == language && Some(p.as_str()) == project
-            };
             let tool = indexers.iter().find(|i| i["language"] == row["language"]);
-            let (state, reason) = match last.map(|b| b.state) {
-                _ if row["state"] == "attached" => ("attached", None),
+            let (state, reason) = match row["state"].as_str() {
+                Some("attached") => ("attached", None),
                 _ if !git => ("no_git", None),
                 _ if !shown => ("other_code", None),
                 _ if tool.is_some_and(|t| t["available"] != true) => ("unavailable", None),
                 _ if builds.iter().any(|b| !b.finished()) => ("building", None),
-                Some(state @ ("failed" | "cancelled")) => (state, error),
-                _ if row["state"] == "stale" => ("stale", error),
-                _ if earlier.iter().any(before) => (
-                    "stale",
-                    Some("Index out of date. It was built for another state of the code."),
-                ),
-                _ => ("not_built", None),
+                _ => standing(row, &builds, &earlier, &code),
             };
-            let mut entry = json!({"language":language,"project":project,"tree":head.tree(),"attached":state == "attached","state":state,"settings":row["settings"]});
+            let mut entry = json!({"language":row["language"],"project":row["project"],"tree":head.tree(),"attached":state == "attached","state":state,"settings":row["settings"]});
             let key = match state {
                 "not_built" => "guidance.navigation".into(),
                 state => format!("guidance.index.{state}"),
@@ -601,14 +630,10 @@ impl crate::Api {
                 reason.splice(100..reason.len() - 300, " … ".chars());
             }
             let reason = String::from_iter(reason);
-            let mut text = settings.text(&key).replace("{reason}", &reason);
-            if BUILDABLE.contains(&state) {
-                if row["inside_warning"].is_string() {
-                    entry["warnings"] = json!([row["inside_warning"]]);
-                }
-                if tool.is_some_and(|t| t["installed"] != true) {
-                    text = format!("{text} {}", settings.text("guidance.index.download"));
-                }
+            let text = settings.text(&key).replace("{download}", &download);
+            let text = text.replace("{reason}", &reason);
+            if BUILDABLE.contains(&state) && row["inside_warning"].is_string() {
+                entry["warnings"] = json!([row["inside_warning"]]);
             }
             entry["guidance"] = json!(text.trim());
             entry
@@ -647,12 +672,8 @@ impl crate::Api {
                 let api = self.clone();
                 let (builds, parser) = tokio::task::spawn_blocking(move || {
                     let filter = (!scope.is_empty()).then_some(scope.as_str());
-                    let mut entries: Vec<_> = api
-                        .builds
-                        .list(filter)?
-                        .into_iter()
-                        .map(|b| json!(b))
-                        .collect();
+                    let tried = api.builds.list(filter)?;
+                    let mut entries: Vec<_> = tried.iter().map(|b| json!(b)).collect();
                     let repos = match filter {
                         Some(repo) => [repo.to_owned()].into(),
                         None => crate::scip::repositories(&data),
@@ -670,17 +691,22 @@ impl crate::Api {
                         let Ok(snapshot) = reader.unsaved().snapshot("WORKTREE") else {
                             continue;
                         };
+                        let earlier = crate::scip::built(&data, &repo);
+                        let code = code(&snapshot);
+                        let here = tried.iter().filter(|b| b.repo == repo).cloned();
+                        let here: Vec<_> = here.collect();
                         for mut row in api.indexes(&repo, &snapshot) {
                             if row["state"] != "attached" {
                                 let mut entry = json!({"repo":repo,"language":row["language"],"project":row["project"]});
-                                let attempt = entries[..builds].iter().find(|b| {
-                                    ["repo", "language", "project"].iter().all(|k| b[k] == entry[k])
+                                let running = here.iter().find(|b| {
+                                    !b.finished()
+                                        && row["language"] == b.language
+                                        && row["project"] == b.project
                                 });
-                                entry["state"] = match attempt {
-                                    Some(b) => b["state"].clone(),
-                                    None if row["state"] == "parser" => json!("not_built"),
-                                    None => row["state"].clone(),
-                                };
+                                entry["state"] = json!(running.map_or_else(
+                                    || standing(&row, &here, &earlier, &code).0,
+                                    |b| b.state,
+                                ));
                                 if row["projects_inside"].is_number() {
                                     entry["projects_inside"] = row["projects_inside"].clone();
                                 }
@@ -965,6 +991,7 @@ impl crate::Api {
             .iter()
             .map(|p| index_of(&all, p).filter(|db| db.changed(scope, seen).is_none()))
             .collect();
+        let code = code(&snapshot);
         let mut builds = vec![];
         let mut left_out = vec![];
         let mut inside = 0;
@@ -984,6 +1011,7 @@ impl crate::Api {
             let version = release["version"].as_str().unwrap_or_default().into();
             let mut b = build::Build::new(scope.clone(), p.recipe, version);
             b.project.clone_from(&p.directory);
+            b.code.clone_from(&code);
             let root = Path::new(scope).join(&p.directory);
             let given = &request.environment;
             let env = python::chosen(&mut reads, p.recipe, given, &root, Path::new(scope));
