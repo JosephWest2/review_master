@@ -3,6 +3,16 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const ts = require("node:module").createRequire(process.argv[1])("typescript");
+// The indexer looks up a key of an object literal in the type that is expected
+// there. A union has it only if each member does, as in "boolean | Options".
+const type = ts.objectAllocator.getTypeConstructor().prototype;
+const { getProperty } = type;
+type.getProperty = function (name) {
+  const found = getProperty.call(this, name);
+  if (found || !this.isUnion()) return found;
+  const all = this.types.flatMap((t) => getProperty.call(t, name)?.declarations ?? []);
+  return all.length ? { getDeclarations: () => [...new Set(all)] } : undefined;
+};
 const inputs = Object.create(null);
 function configIO(file, action) {
   try { return action(file); }
