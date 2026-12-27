@@ -1054,7 +1054,7 @@ export function settingsWindow(
                         settings.
                       </p>
                     </Show>
-                    <Show when={!searching() && previewed.includes(name)}>
+                    <Show when={name === group() && previewed.includes(name)}>
                       <Preview />
                     </Show>
                     <For each={names(rows(), "section")}>
