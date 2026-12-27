@@ -46,7 +46,7 @@ pub struct Build {
     version: Version,
     hash: String,
     /// The file to start this build from.
-    program: Option<PathBuf>,
+    pub program: Option<PathBuf>,
     pub port: std::sync::OnceLock<u16>,
     pub repair: Option<u16>,
 }
@@ -145,8 +145,10 @@ impl Build {
             return true;
         };
         let mut command = tokio::process::Command::from(crate::daemon_command(program));
-        let output = command.arg("--version").kill_on_drop(true).output().await;
-        output.is_ok_and(|o| o.status.success() && o.stdout.starts_with(b"rvw "))
+        let output = command.arg("--version").kill_on_drop(true).output();
+        // As long as the start itself may take, for a system that checks it first.
+        let output = timeout(crate::daemon::START, output).await;
+        matches!(output, Ok(Ok(o)) if o.status.success() && o.stdout.starts_with(b"rvw "))
     }
 
     fn can_reuse(&self, daemon: &Version) -> bool {
@@ -177,6 +179,21 @@ fn unanswered() -> anyhow::Error {
 
 // Hold the startup lock across this exchange. None requests an explicit stop.
 pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
+    if let Some(running) = exchange(socket, desired, false).await? {
+        return Ok(running);
+    }
+    // The daemon stays until there is a program to take its place. It would not
+    // hold the connection for as long as that can take.
+    if let Some(build) = desired
+        && !build.runs().await
+    {
+        return Ok(true);
+    }
+    Ok(exchange(socket, desired, true).await?.unwrap_or(false))
+}
+
+/// None if the daemon has to be replaced and may not be yet.
+async fn exchange(socket: &Path, desired: Option<&Build>, replace: bool) -> Result<Option<bool>> {
     timeout(TIMEOUT, async {
         let mut stream = match UnixStream::connect(socket).await {
             Ok(stream) => stream,
@@ -186,7 +203,7 @@ pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
                     io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
                 ) =>
             {
-                return Ok(false);
+                return Ok(Some(false));
             }
             Err(e) => return Err(e.into()),
         };
@@ -194,9 +211,11 @@ pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
         let dir = socket.parent().context("Missing daemon directory")?;
         let mark = dir.join(REPLACING);
         if let Some(build) = desired {
-            // The daemon stays until there is a program to take its place.
-            if build.can_reuse(&daemon) || !build.runs().await {
-                return Ok(true);
+            if build.can_reuse(&daemon) {
+                return Ok(Some(true));
+            }
+            if !replace {
+                return Ok(None);
             }
             let port = build.port(dir)?;
             let bound = daemon
@@ -219,7 +238,7 @@ pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
             matches!(line(&mut stream).await?.as_str(), ".\n" | "."),
             "unexpected daemon response"
         );
-        Ok(false)
+        Ok(Some(false))
     })
     .await
     .map_err(|_| unanswered())?

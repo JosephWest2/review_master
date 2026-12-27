@@ -21,7 +21,7 @@ use crate::{
 
 /// Longer than the 5 s that the daemon waits for a lock on the database, so that
 /// it can usually say itself what held it up. See `late` for when it cannot.
-const START: Duration = Duration::from_secs(10);
+pub const START: Duration = Duration::from_secs(10);
 
 /// What the log has before the reason that the daemon ended.
 const FAILED: &str = "rvw serve: ";
@@ -311,6 +311,35 @@ mod tests {
         );
         drop(holder);
         assert!(text().contains("timed out"));
+    }
+
+    // The clock is paused, so that no time passes.
+    #[tokio::test(start_paused = true)]
+    async fn a_program_that_never_answers_gets_the_time_of_a_start() -> Result<()> {
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let (socket, hangs) = (dir.path().join("daemon.sock"), dir.path().join("rvw"));
+        // This process may not have a program open that it starts.
+        let script = r#"printf '#!/bin/sh\nexec sleep 60\n' > "$1" && chmod 755 "$1""#;
+        let mut shell = std::process::Command::new("/bin/sh");
+        ensure!(
+            shell
+                .args(["-c", script, "sh"])
+                .arg(&hangs)
+                .status()?
+                .success()
+        );
+        let daemon = UnixListener::bind(&socket)?;
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = daemon.accept().await {
+                let _ = stream.write_all(b"0.0.1+old.1\n").await;
+            }
+        });
+        let mut build = Build::fixture("0.1.0", "new");
+        build.program = Some(hangs);
+        let begun = tokio::time::Instant::now();
+        assert!(control::running(&socket, Some(&build)).await?);
+        assert!(begun.elapsed() >= START);
+        Ok(())
     }
 
     #[tokio::test]
