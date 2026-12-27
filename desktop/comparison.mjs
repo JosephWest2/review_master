@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { saved } from "./installation.mjs";
@@ -44,6 +45,7 @@ export async function reviewComparison(page, repo, agent, path) {
   assert.ok(await source("live edit").isVisible(), await page.locator(".code").textContent());
   assert.equal(await source("third snapshot").count(), 0);
   assert.equal((await button("At").textContent()).trim(), "Working tree");
+  const field = page.getByLabel("Search branches, tags or commits");
   // The refs will insert branches between Working tree and Revision 2.
   const release = Promise.withResolvers();
   await page.route("**/owner/refs", (route) => release.promise.then(() => route.continue()), {
@@ -51,6 +53,12 @@ export async function reviewComparison(page, repo, agent, path) {
   });
   try {
     await button("Compare with").click();
+    // Until they are there, only an exact name comes before the text itself.
+    await page.keyboard.type("REVISION 1");
+    assert.match(await selected.textContent(), /Revision 1/);
+    await field.fill("Revision");
+    assert.equal(await selected.getAttribute("title"), "Revision");
+    await field.fill("");
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowDown");
     assert.match(await selected.textContent(), /Revision 2/);
@@ -67,6 +75,51 @@ export async function reviewComparison(page, repo, agent, path) {
   await page.keyboard.type("ision 1");
   assert.match(await selected.textContent(), /Revision 1/);
   await page.keyboard.press("Enter");
+  await source("first snapshot").waitFor();
+  // The exact name of a branch comes before Revision 1, also where that is
+  // chosen, and the highlighted row is the one that Enter takes.
+  execFileSync("git", ["branch", "1", "main"], { cwd: repo });
+  await button("Compare with").click();
+  const branch = page.locator('.picker [title="refs/heads/1"]');
+  await branch.waitFor();
+  await page.keyboard.type("1");
+  assert.equal(await selected.getAttribute("title"), "refs/heads/1");
+  await page.keyboard.press("Enter");
+  await button("Compare with").getByText("1", { exact: true }).waitFor();
+  execFileSync("git", ["branch", "-D", "1"], { cwd: repo });
+  // A remote branch is found by its name, before a local one that contains it.
+  // Without such a remote branch the text goes to Git.
+  const refs = [
+    "refs/remotes/origin/main",
+    "refs/heads/merge-origin/main",
+    ...Array.from({ length: 230 }, (_, i) => `refs/heads/release/${i}`),
+  ];
+  const update = (command, end) =>
+    execFileSync("git", ["update-ref", "--stdin"], {
+      cwd: repo,
+      input: refs.map((ref) => `${command} ${ref}${end}\n`).join(""),
+    });
+  update("create", " main");
+  await button("Compare with").click();
+  await page.locator('.picker [title="refs/heads/main"]').waitFor();
+  assert.equal(await page.locator('.picker [title^="refs/remotes/"]').count(), 0);
+  for (const [text, first] of [
+    ["gin/main", "gin/main"],
+    ["origin/main", refs[0]],
+  ]) {
+    await field.fill(text);
+    assert.equal(await selected.getAttribute("title"), first);
+  }
+  // Many branches leave room for the revisions.
+  await field.fill("re");
+  const rows = page.locator(".picker .choices button");
+  assert.equal(await rows.filter({ hasText: "release/" }).count(), 200);
+  await rows.filter({ hasText: "Revision 2" }).waitFor();
+  await field.fill("origin/main");
+  await page.keyboard.press("Enter");
+  await button("Compare with").getByText("origin/main", { exact: true }).waitFor();
+  update("delete", "");
+  await compare("Revision 1");
   await source("first snapshot").waitFor();
   await button("Previous revision").click();
   await source("second snapshot").waitFor();

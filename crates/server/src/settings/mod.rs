@@ -443,7 +443,8 @@ impl Manager {
                 .await?;
             let before = std::mem::replace(&mut *self.diagnostics.lock().unwrap(), diagnostics);
             if let Some(error) = error.filter(|e| before.0.as_ref() != Some(e)) {
-                eprintln!("{error}");
+                let known = &self.diagnostics.lock().unwrap().1;
+                eprintln!("{}", layers::logged(&self.dir, &error, known));
             }
         }
         let (source, (mut file, retired)) = read?;

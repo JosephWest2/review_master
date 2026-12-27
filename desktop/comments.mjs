@@ -855,6 +855,121 @@ async function zoomBackBeforeNextFrame(page, zoom) {
 }
 
 // The same list in the installed reader and a paired browser.
+// Drafts written on other snapshots than the one on screen.
+export async function awayDrafts(page, root, { agent }) {
+  const repo = join(root, "away-drafts");
+  mkdirSync(repo);
+  const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+  const lines = Array.from({ length: 30 }, (_, i) => `const row${i} = ${i};\n`);
+  const commit = (name, text) => {
+    writeFileSync(join(repo, name), text);
+    git("add", "-A");
+    git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "Change");
+  };
+  git("init", "-qb", "main");
+  commit("before.js", lines.join(""));
+  git("mv", "before.js", "after.js");
+  lines[20] = "const row20 = 'new';\n";
+  commit("after.js", lines.join(""));
+  const { review_id, url } = agent("submit", {
+    repo,
+    head: "HEAD",
+    base: "HEAD~1",
+    mode: "non_blocking",
+    items: [{ path: "after.js" }],
+  });
+  const revise = (text) => {
+    commit("after.js", text);
+    agent("revise", { review_id, head: "HEAD", base: "main~2", notes: "More" });
+  };
+  const press = (key) => page.keyboard.press(key);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const field = page.locator(".blurb textarea");
+  const row = (text, side = "head") =>
+    page.locator(`.code [data-side=${side}] .source`).filter({ hasText: text }).first();
+  const opens = async (key, line, side) => {
+    await row(line, side).hover();
+    await press(key);
+    return field.inputValue();
+  };
+  const write = async (line, text, side) => {
+    assert.equal(await opens("c", line, side), "");
+    await field.fill(text);
+    await press("Escape");
+    await field.waitFor({ state: "detached" });
+  };
+  const revision = (n) => page.getByLabel("Revision", { exact: true }).selectOption(String(n));
+  await page.goto(url);
+  await button("Split").click();
+  await write("row9 =", "Posted");
+  await opens("c", "row9 =");
+  await field.press("Control+Enter");
+  await field.waitFor({ state: "detached" });
+  await write("row20 = 20", "Old side", "base");
+  await write("row9 =", "Beside a comment");
+  await write("row5 =", "From the first\nin two lines");
+  // A lookup that fails is tried again. Here the time until then is cut short.
+  await page.evaluate(() => {
+    const start = window.setTimeout;
+    window.setTimeout = (run, ms, ...rest) =>
+      ms === 5000 ? window.retries.push(run) : start(run, ms, ...rest);
+    window.retries = [];
+  });
+  lines.push("added(1);\n");
+  revise(lines.join(""));
+  await page.route("**/owner/place_drafts", (route) => route.fulfill({ status: 500, body: "{}" }));
+  await revision(2);
+  await page.locator(".feedbackButton").filter({ hasText: "3 outdated drafts" }).waitFor();
+  await write("row5 =", "From the second");
+  await page.unroute("**/owner/place_drafts");
+  await page.waitForFunction(() => window.retries.length);
+  await page.evaluate(() => {
+    for (const run of window.retries) run();
+  });
+  await page.locator(".feedbackButton").filter({ hasNotText: "outdated" }).waitFor();
+  // The old side of a renamed file, whichever name its place has.
+  for (const key of ["c", "p"]) {
+    assert.equal(await opens(key, "row20 = 20", "base"), "Old side", key);
+    await press("Escape");
+  }
+  // Beside the comment that stands on both sides, the first click opens the draft.
+  await button("Compare with").click();
+  await page.locator(".picker button").filter({ hasText: "Revision 1" }).first().click();
+  await button("Submitted").waitFor();
+  await button("Unified").click();
+  await page.locator(".code:not(.split) .source").first().waitFor();
+  await page.locator(".code .row").filter({ hasText: "row9 =" }).locator(".marker").click();
+  assert.equal(await field.inputValue(), "Beside a comment");
+  await press("Escape");
+  await button("Submitted").click();
+  await button("Submitted").waitFor({ state: "detached" });
+  // With two drafts from elsewhere on a line, the key takes them in turn.
+  lines.push("added(2);\n");
+  revise(lines.join(""));
+  await revision(3);
+  await row("added(2)").waitFor({ state: "attached" });
+  await page.locator(".code .marker.draft").first().waitFor();
+  const both = [await opens("c", "row5 =")];
+  await press("Escape");
+  both.push(await opens("c", "row5 ="));
+  await press("Escape");
+  assert.deepEqual(both.toSorted(), ["From the first\nin two lines", "From the second"]);
+  // In a withdrawn review a draft can be read and discarded, and not posted. One
+  // that is being written stays in its box.
+  await opens("c", "row12 =");
+  await page.keyboard.type("Half");
+  agent("withdraw", { review_id });
+  await page.locator(".top .response").filter({ hasText: "withdrawn" }).waitFor();
+  await page.keyboard.type(" and the rest");
+  assert.equal(await field.inputValue(), "Half and the rest");
+  await press("Escape");
+  await page.locator(".code .marker.draft").first().click();
+  assert.match(await field.inputValue(), /^From the /);
+  assert.ok(await page.locator(".blurbActions .primary").isDisabled());
+  await field.fill("");
+  await press("Escape");
+}
+
 export async function feedbackList(page, root, { agent }) {
   const repo = join(root, "thread-test");
   const path = "backoff.js";
@@ -909,6 +1024,21 @@ export async function feedbackList(page, root, { agent }) {
     await page.locator(".code").focus();
     await press("t");
     await list.waitFor();
+    // Large text in a narrow window does not make the menu scroll sideways.
+    const viewport = page.viewportSize();
+    if (viewport) {
+      await page.setViewportSize({ width: 320, height: 700 });
+      const wider = await page.locator(".feedbackMenu").evaluate((menu) => {
+        const { style } = document.documentElement;
+        const before = style.getPropertyValue("--interface-scale");
+        style.setProperty("--interface-scale", "1.5");
+        const wider = menu.scrollWidth - menu.clientWidth;
+        style.setProperty("--interface-scale", before);
+        return wider;
+      });
+      assert.equal(wider, 0);
+      await page.setViewportSize(viewport);
+    }
     await press("Escape");
     assert.ok(await page.locator(".code").evaluate((el) => el === document.activeElement));
     await source("function delay").hover();

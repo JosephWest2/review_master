@@ -571,6 +571,7 @@ export function App() {
       act("undo_settings", { id: event.id }),
     );
   }
+  const waits = (id: string) => inbox().queue.find((e) => e.review.id === id);
   async function announce({ review: r }: Entry) {
     const blocking = r.mode === "blocking";
     const keys = [
@@ -590,10 +591,9 @@ export function App() {
       // A review an agent waits on is worth a notice without its settings.
     }
     if (!told) return;
-    const listed = () => inbox().queue.find((e) => e.review.id === r.id);
-    if (!listed()) return;
+    if (!waits(r.id)) return;
     const title = () => {
-      const { mode, title } = listed()?.review ?? r;
+      const { mode, title } = waits(r.id)?.review ?? r;
       return `${mode === "blocking" ? "Blocking review" : "New review"} · ${title}`;
     };
     setMessages((messages) => [
@@ -697,7 +697,12 @@ export function App() {
     setInbox(next);
     setMessages((messages) =>
       messages.filter(
-        (m) => !m.review || next.queue.some((e) => e.review.id === m.review),
+        // An answer that can be undone brings the notice back.
+        (m) =>
+          !m.review ||
+          [...next.queue, ...next.history].some(
+            (e) => e.review.id === m.review && e.review.status === "pending",
+          ),
       ),
     );
     setInitialized(true);
@@ -825,7 +830,7 @@ export function App() {
   // for it, and for those before it, so that quick presses end where slow ones
   // do. The toolbar shows at once what they lead to. Buttons press them too.
   interface Key {
-    kind: "layout" | "comparison" | "step";
+    kind: "layout" | "comparison" | "step" | "reload";
     run: () => void;
     look?: (now: Look) => Partial<Look>;
     // A button says which layout, and that also holds for the next comparison.
@@ -838,6 +843,7 @@ export function App() {
   let loading:
     | {
         id: number;
+        since: number;
         key?: Key;
         travels?: boolean;
         // It only looks for changes yet, and then takes over what is on screen.
@@ -863,6 +869,13 @@ export function App() {
   const ahead = createMemo(() => keys().reduce(after, lookNow()));
   const awaits = (kind: Key["kind"]) => keys().some((key) => key.kind === kind);
   function press(key: Key) {
+    // A load that gets no answer does not hold up the next step for good.
+    if (
+      loading &&
+      key.kind === "step" &&
+      performance.now() - loading.since > 10_000
+    )
+      stop();
     setKeys((keys) => [...keys, key]);
     settle();
   }
@@ -908,7 +921,9 @@ export function App() {
     if (!acting) {
       runs();
       setReloading();
-      setKeys((keys) => keys.filter((key) => key.kind !== "step"));
+      setKeys((keys) =>
+        keys.filter(({ kind }) => kind === "layout" || kind === "comparison"),
+      );
       queueMicrotask(settle);
     }
     return ++navigation;
@@ -916,6 +931,7 @@ export function App() {
   function begin() {
     const load: NonNullable<typeof loading> = {
       id: moveOn(),
+      since: performance.now(),
       key: acting?.key,
     };
     runs(load);
@@ -1612,8 +1628,14 @@ export function App() {
   const [reloading, setReloading] = createSignal<number>();
   // What was found when the button came can be old by now, or a file that was
   // only half written. Look again, which takes seconds in a large repository.
+  const reloads = () => reloading() !== undefined || awaits("reload");
   async function reload() {
-    if (reloading() !== undefined) return;
+    if (reloads() && !acting) return;
+    // Back and Forward show their place first.
+    if (loading && !isCurrent()) {
+      const run = () => payload()?.head.live && void reload();
+      return press({ kind: "reload", run });
+    }
     const from = snapshot();
     const load = begin();
     load.looks = true;
@@ -2956,10 +2978,10 @@ export function App() {
                     <button
                       type="button"
                       class="link"
-                      aria-disabled={reloading() !== undefined}
+                      aria-disabled={reloads()}
                       onClick={reload}
                     >
-                      {reloading() === undefined ? "Reload" : "Reloading…"}
+                      {reloads() ? "Reloading…" : "Reload"}
                     </button>
                   </div>
                 </Show>
@@ -3161,7 +3183,11 @@ export function App() {
                       e.preventDefault();
                       const dialog = e.currentTarget;
                       const form = new FormData(dialog);
-                      const line = Number(form.get("line"));
+                      // Past any file, but still a number for the daemon.
+                      const line = Math.min(
+                        Number(form.get("line")),
+                        Number.MAX_SAFE_INTEGER,
+                      );
                       const side =
                         form.get("side") === "base" ? "base" : "head";
                       const v = viewer();
@@ -3266,7 +3292,11 @@ export function App() {
             <span>{unread()}</span>
           </div>
         </Show>
-        <For each={messages().filter((m) => m.text !== offline())}>
+        <For
+          each={messages().filter(
+            (m) => m.text !== offline() && (!m.review || waits(m.review)),
+          )}
+        >
           {(message) => {
             const dismiss = () => {
               setMessages((items) => items.filter((m) => m !== message));

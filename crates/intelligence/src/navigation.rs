@@ -703,6 +703,8 @@ struct RankKey<'a> {
     path: &'a str,
     name: &'a str,
     role: Role,
+    /// A Go declaration, whose list can hold fields that no bare use names.
+    declares: bool,
     receiver: Option<&'a str>,
     qualified: bool,
     /// The type arguments of a C# use, and the namespace it is in.

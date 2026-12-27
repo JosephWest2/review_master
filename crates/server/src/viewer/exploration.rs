@@ -505,11 +505,14 @@ impl Api {
         let code = self.code.clone();
         let permit = self
             .viewer
-            .capacity
+            .drafts
             .clone()
             .acquire_owned()
             .await
             .expect("viewer remains open");
+        // Dropped with the request, when nobody waits for the answer any more.
+        let asked = Arc::new(());
+        let asks = Arc::downgrade(&asked);
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let place = |(from, data)| -> Result<_> {
@@ -520,6 +523,9 @@ impl Api {
             };
             let mut places = vec![];
             for draft in work {
+                if asks.strong_count() == 0 {
+                    break;
+                }
                 places.push(match draft {
                     None => Value::Null,
                     Some(draft) => match draft.map(place).transpose()?.flatten() {

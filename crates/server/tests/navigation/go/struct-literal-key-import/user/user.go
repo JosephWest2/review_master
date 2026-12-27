@@ -2,7 +2,14 @@
 package user
 
 type User struct{ Name string }
+//   ^ def user-type
 //                ^ def user-name
+
+type Attr struct{ Size int }
+//                ^ def user-size
+
+const Limit = 10
+//    ^ def user-limit
 
 type Labels map[string]string
 

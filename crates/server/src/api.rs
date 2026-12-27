@@ -448,13 +448,15 @@ const CREDENTIAL: &str =
     "Input refused because it looks like it contains a Review Master credential";
 
 fn parse(api: &Api, body: &Bytes) -> Result<Value, String> {
-    let value = operations::RequestJson::unique(body).map_err(|error| {
-        if error.is_data() {
-            error.to_string()
+    let operations::RequestJson { value, repeated } =
+        serde_json::from_slice(body).map_err(|_| "Expected a JSON object")?;
+    if let Some(field) = repeated {
+        return Err(if api.sensitive(&field) {
+            CREDENTIAL.into()
         } else {
-            "Expected a JSON object".to_owned()
-        }
-    })?;
+            operations::duplicate(&field)
+        });
+    }
     if !value.is_object() {
         return Err("Expected a JSON object".into());
     }

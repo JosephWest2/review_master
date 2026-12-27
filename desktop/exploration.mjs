@@ -59,7 +59,8 @@ async function branchMenus(page, repo, env) {
     });
     assert.equal(await visible(), false);
     await field.press("ArrowDown");
-    assert.equal(await chosen.getAttribute("title"), `refs/heads/${prefix}9`);
+    // The last row sends the text itself to Git.
+    assert.equal(await chosen.getAttribute("title"), "topic/");
     assert.ok(await visible());
     await field.fill("other/" + "x".repeat(90));
     assert.ok(await fits());
@@ -84,7 +85,8 @@ async function branchMenus(page, repo, env) {
     .filter({ hasText: `${prefix}9` })
     .waitFor();
   await compare.click();
-  await last.waitFor();
+  // The chosen branch is listed before the others arrive.
+  await list.getByTitle(`refs/heads/${prefix}0`).waitFor();
   assert.match(await last.textContent(), /●/);
   assert.ok(
     await list.getByTitle("None", { exact: true }).evaluate((el) => el.matches(":first-child")),
@@ -788,7 +790,18 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await atTip("has moved").waitFor();
   assert.ok((await reading.getAttribute("aria-description")).includes(capturedHead));
   assert.match(await button("Open in editor").getAttribute("aria-description"), /may differ/);
+  // Reload waits for a place that Back is still loading.
+  await row("extra.txt").click();
+  await source("automatic update").waitFor();
+  const loads = "**/owner/get_exploration";
+  const landed = Promise.withResolvers();
+  await page.route(loads, (route) => landed.promise.then(() => route.continue()), { times: 1 });
+  const asked = page.waitForRequest(loads);
+  await page.keyboard.press("Alt+ArrowLeft");
+  await asked;
   await button("Reload").click();
+  await button("Reloading…").waitFor();
+  landed.resolve();
   await source("old column").waitFor();
   git("switch", "-q", "main");
   run(`${path}:3`, "--at", "HEAD", "--compare", "HEAD~1");
@@ -822,6 +835,12 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
       el === reading,
     );
   }
+  // The tip goes back to the picker under the pointer when the focus leaves.
+  await reading.hover();
+  await against.focus();
+  await page.locator(".selector[aria-label=At]:not([data-tip])").waitFor();
+  await page.locator(".code").focus();
+  await page.locator(".selector[aria-label=At][data-tip]").waitFor();
   const editor = button("Open in editor");
   assert.match(await editor.getAttribute("aria-description"), /reading a snapshot/);
   // Keyboard focus looks different from the outline of the side being read.
@@ -1000,7 +1019,6 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     await button("Compare with").click();
     await picker.fill("switch-new");
     await page.locator('.picker [title="refs/heads/switch-new"]').waitFor();
-    await picker.press("ArrowDown");
     assert.equal(
       await page.locator(".picker .chosen").getAttribute("title"),
       "refs/heads/switch-new",

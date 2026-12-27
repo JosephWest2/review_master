@@ -112,6 +112,11 @@ pub(super) const GO: Recipe = Recipe {
             supply: "Run go mod download all in the module and build again.",
         },
         Cause {
+            text: "but go.work lists go",
+            missing: "the Go version that a module needs in go.work",
+            supply: "With at least that Go version on PATH, run go work use . in the module's directory and build again.",
+        },
+        Cause {
             text: "requires go",
             missing: "the Go version required by go.mod",
             supply: "Put that Go toolchain on PATH and build again.",

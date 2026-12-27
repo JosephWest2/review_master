@@ -937,6 +937,9 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
         matches!(&answer, Answer::Jump { target, .. } if target.span.line == 4),
         "{answer:?}"
     );
+    // A manifest or a test file says nothing about the name of a package.
+    index.add_unread(skipped("gone/go.mod", b""));
+    index.add_unread(skipped("gone/cut_test.go", b"<<<<<<< HEAD\npackage gone\n"));
     // What it declares is sure unless the clause of a file of the other package can't be read.
     assert!(!index.unsure_at("app/two.go", 8, 15));
     index.add_unread(skipped("gone/cut.go", b"<<<<<<< HEAD\npackage gone\n"));
@@ -965,6 +968,13 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
     };
     let lines = targets.iter().map(|t| t.span.line).collect::<Vec<_>>();
     assert_eq!(lines, [4, 5]);
+    // The clause of a vendored file can be unread too. No `modules.txt` says
+    // that the package is there.
+    let source = "package app\n\nimport \"ex.org/foo\"\n\nvar _ = foo.Run()\n";
+    add(&mut index, "app/foo.go", source, false);
+    assert!(!index.unsure_at("app/foo.go", 5, 13));
+    index.add_unread(skipped("vendor/ex.org/foo/foo.go", b"<<<<<<< HEAD\n"));
+    assert!(index.unsure_at("app/foo.go", 5, 13));
     // A file whose text was not read is in its directory too.
     let source = "package app\n\nimport \"shut\"\n\nvar _ = shut.Make()\n";
     add(&mut index, "app/shut.go", source, false);
@@ -982,17 +992,61 @@ fn a_go_package_name_is_external_only_where_that_is_certain() {
 #[test]
 fn a_replaced_line_of_a_go_file_can_declare_a_name() {
     let mut index = Index::default();
-    let source = "package a\n\nfunc Sum() {}\nfunc Cap() {}\nvar _, _ = Sum(), Cap()\n";
+    let source = "package a\n\nfunc Sum() {}\nfunc Cap() {}\nfunc Größe() {}\nvar _, _, _ = Sum(), Cap(), Größe()\n";
     add(&mut index, "a/a.go", source, false);
+    let user = "package b\n\nimport \"a\"\n\nvar _ = a.Cap()\n";
+    add(&mut index, "b/b.go", user, false);
     let bytes = b"package a\n\n// Sum\xe9 \nfunc use() { Cap() }\n";
     let text = String::from_utf8_lossy(bytes);
     let deadline = Instant::now() + Duration::from_secs(5);
     let symbols = Grammar::Go.symbols(&text, deadline).unwrap();
     index.add_unread(UnreadFile::replaced("a/b.go", &symbols, bytes, || false));
-    let answer = lookup(&index, "a/a.go", source, "Sum");
-    assert!(matches!(answer, Answer::Matches { .. }), "{answer:?}");
+    // One beyond ASCII can be spelled with the bytes that were replaced.
+    for name in ["Sum", "Größe"] {
+        let answer = lookup(&index, "a/a.go", source, name);
+        assert!(matches!(answer, Answer::Matches { .. }), "{answer:?}");
+    }
     let answer = lookup(&index, "a/a.go", source, "Cap");
     assert!(matches!(answer, Answer::Jump { .. }), "{answer:?}");
+    // The name of its package is known.
+    assert!(!index.unsure_at("b/b.go", 5, 11));
+}
+
+#[test]
+fn references_of_a_go_value_include_one_read_as_a_type_and_no_type() {
+    let mut index = Index::default();
+    let types = "package k8s\n\ntype Pod struct{}\ntype Max int\ntype Any int\n";
+    add(&mut index, "k8s/types.go", types, false);
+    let build = "package build\n\nimport \"k8s\"\n\n\
+        func Pod() *k8s.Pod { return nil }\nconst Max = 1\nvar Any = 2\n";
+    add(&mut index, "build/build.go", build, false);
+    let app = "package app\n\nimport (\n\"build\"\n\"k8s\"\n)\n\n\
+        var a, b, c = new(k8s.Pod), new(k8s.Max), new(k8s.Any)\n\
+        var d, e, f = new(build.Pod), new(build.Max), new(build.Any)\n";
+    add(&mut index, "app/app.go", app, false);
+    for (line, column) in [(5, 6), (6, 7), (7, 5)] {
+        let Answer::Matches { targets, .. } = index.references("build/build.go", line, column, 0)
+        else {
+            panic!()
+        };
+        // Not the types of that name in the other package.
+        let uses: Vec<_> = targets.iter().map(|t| (t.path, t.span.line)).collect();
+        assert_eq!(uses, [("app/app.go", 9)], "{line}");
+    }
+}
+
+// Going back over every block of generated code would take time that grows with its square.
+#[test]
+fn a_go_assignment_is_looked_for_among_the_last_thousand_declarations() {
+    for (blocks, found) in [(990, true), (1010, false)] {
+        let blocks = "{ err := g(); h(err) }\n".repeat(blocks);
+        let source = format!("package a\nfunc f() {{\nerr := g()\n{blocks}a, err := g()\n}}\n");
+        let mut index = Index::default();
+        add(&mut index, "a.go", &source, false);
+        let answer = lookup(&index, "a.go", &source, "err");
+        let jump = matches!(&answer, Answer::Jump { target, .. } if target.span.line == 3);
+        assert_eq!(jump, found, "{answer:?}");
+    }
 }
 
 #[test]
