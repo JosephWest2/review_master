@@ -1527,7 +1527,7 @@ impl Index {
             // A star import can supply the name instead.
             return if !(self.unsure_unqualified(f, name)
                 || g == Grammar::Python && self.python_star_may_supply(f, n))
-                && let Some(key) = builtin(self, f, n)
+                && let Some(key) = builtin(f, n)
             {
                 Answer::Outside {
                     path: None,
