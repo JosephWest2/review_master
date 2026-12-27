@@ -21,7 +21,9 @@ interface Pair {
 // Where the middle of `around` is in `texts`, which has it at `expected` if it
 // did not move. The two are lined up in order, as a diff does, and stay as close
 // together as they can: a pair of equal lines counts one, a change of the distance
-// between the two texts costs one, and each new line passed over a hundredth.
+// between the two texts costs one, and each new line passed over a hundredth. A
+// line without a word, such as a brace, is everywhere and counts a half, unless it
+// is the line itself.
 function linedUp(
   around: (string | undefined)[],
   texts: (string | undefined)[],
@@ -50,7 +52,7 @@ function linedUp(
         const last = straight.get(j - i);
         if (last) go(last, last.score - (j - last.j - 1) * passed);
         go(lead, left - 1);
-        pair.score += 1;
+        pair.score += i === each || /[\p{L}\p{N}]/u.test(text) ? 1 : 0.5;
         pairs.push(pair);
         if (!best || pair.score > best.score) best = pair;
       }
@@ -67,7 +69,7 @@ function linedUp(
     }
   });
   // A few lines can be equal anywhere.
-  if (!best || best.score < 3) return expected;
+  if (!best || best.score < 2.5) return expected;
   let above: Pair | undefined = best;
   let below = best;
   while (above && above.i > each) {

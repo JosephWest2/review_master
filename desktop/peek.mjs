@@ -125,7 +125,10 @@ export async function wholeFileInPeek(page, root, env, rvw) {
     // nothing more.
     await show(1e9, 4 * parts);
     const asked = [];
-    const note = (request) => asked.push(request.url());
+    // The stream of events begins again by itself.
+    const note = (request) => {
+      if (!request.url().endsWith("/owner/events")) asked.push(request.url());
+    };
     let name;
     for (const n of [1, 2]) {
       name = await box(4 * (parts - n) + 3, `add${parts - n - 1}`);
@@ -179,18 +182,25 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   const title = page.locator(".blurbTitle b");
   await title.getByText(`counts.ts · head lines 2–${4 * parts - 2}`).waitFor();
   await press("Escape");
-  // A drag that leaves Peek ends with the last line in view, not beyond it.
+  // A drag that leaves Peek ends with the last line in view, not beyond it, and
+  // upwards with the first one.
   await show(100 * 20, 100);
   const start = await box(102, "add25");
-  await page.mouse.move(start.left + 1, start.y);
-  await page.mouse.down();
-  await page.mouse.move(start.x, (await page.locator("footer").boundingBox()).y + 8, { steps: 4 });
-  await page.mouse.up();
-  const last = await page.evaluate(
-    () => getSelection().focusNode.parentElement.closest("[data-line]").dataset.line,
-  );
-  const seen = (await inView()).at(-1)[0];
-  assert.ok(last - seen === 0 || last - seen === 1, `${last} after ${seen}`);
+  for (const [out, edge] of [
+    [(await page.locator("footer").boundingBox()).y + 8, -1],
+    [(await page.locator(".peek").boundingBox()).y - 8, 0],
+  ]) {
+    await page.evaluate(() => getSelection().removeAllRanges());
+    await page.mouse.move(start.left + 1, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x, out, { steps: 4 });
+    await page.mouse.up();
+    const last = await page.evaluate(
+      () => getSelection().focusNode.parentElement.closest("[data-line]").dataset.line,
+    );
+    const seen = (await inView()).at(edge)[0];
+    assert.ok(Math.abs(last - seen) <= 1, `${last} instead of ${seen}`);
+  }
   // One that starts in the heading starts with the first line that was in view.
   // Peek scrolls while the pointer is at its edge, so here the drag ends above
   // the lines that were in view at first. A later scroll changes nothing, and a
@@ -235,21 +245,17 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   await press("c");
   await title.getByText(`counts.ts · head lines ${began}–${ended}`).waitFor();
   await press("Escape");
-  // A triple click marks a line with its number, which is not copied. `f` takes
+  // Two or three clicks mark a brace, or its line, without the number. `f` takes
   // the name under the pointer.
-  const mark = async (n, name) => {
+  const mark = async (n, name, clickCount) => {
     await show(1e9, 4 * parts);
-    const { x, y } = await box(n, name);
-    await page.mouse.click(x, y, { clickCount: 3 });
+    const { left, y } = await box(n, name);
+    await page.mouse.click(left + 2, y, { clickCount });
+    return page.evaluate(() => String(getSelection()));
   };
-  await mark(4 * parts, "}");
-  await page.evaluate(() => {
-    window.copied = undefined;
-  });
-  await press("ControlOrMeta+c");
-  await page.waitForFunction(() => window.copied);
-  assert.equal(await page.evaluate(() => window.copied), "}");
-  await mark(4 * parts - 1, `add${parts - 2}`);
+  assert.equal(await mark(4 * parts, "}", 2), "}");
+  assert.equal(await mark(4 * parts, "}", 3), "}");
+  await mark(4 * parts - 1, `add${parts - 2}`, 3);
   await press("f");
   const field = page.getByLabel("Search in the file", { exact: true });
   await field.waitFor();
@@ -257,6 +263,7 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   await press("Escape");
   // Select all takes the page, and stays when a key comes.
   await page.evaluate(() => document.execCommand("selectAll"));
+  await page.locator(".peek .locationHeader").click({ button: "right" });
   await press("ControlOrMeta+c");
   assert.match(await page.evaluate(() => String(getSelection())), /Open definition/);
   await page.evaluate(() => getSelection().removeAllRanges());
@@ -273,6 +280,22 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   await frames(page);
   const [shown, whole] = [await card.boundingBox(), await page.locator(".peek").boundingBox()];
   assert.ok(shown.y + shown.height <= whole.y, JSON.stringify({ shown, whole }));
+  await excerpt.evaluate((el) => el.scrollBy(0, -40));
+  await card.waitFor({ state: "detached" });
+  // Larger text keeps the first line in view, and a larger pane is filled.
+  await show(100 * 20, 100);
+  const [[kept]] = await inView();
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty("--code-size", "1.3rem");
+    document.dispatchEvent(new Event("rvw-font"));
+  });
+  await frames(page);
+  const [[now]] = await inView();
+  assert.ok(Math.abs(now - kept) <= 1, `${now} instead of ${kept}`);
+  await excerpt.evaluate((el) => {
+    el.style.maxHeight = el.parentElement.style.maxHeight = "80rem";
+  });
+  await excerpt.locator(`[data-line="${kept + 35}"]`).waitFor();
   await press("Escape");
 
   // Rows that failed to load come once the daemon answers, with one message.
@@ -291,10 +314,11 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   await excerpt.evaluate((el) => el.scrollTo(0, 0));
   const message = page.locator(".messages").getByText("Cannot complete file_rows (503)");
   await message.waitFor();
-  while (failed < 2) await frames(page);
+  while (failed < 3) await frames(page);
   assert.equal(await message.count(), 1);
   await page.unroute(rows);
   await excerpt.locator('[data-line="1"]').waitFor();
+  await message.waitFor({ state: "detached" });
   await press("Escape");
   agent("withdraw", { review_id: review.review_id });
 }

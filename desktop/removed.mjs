@@ -753,6 +753,27 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   }
   await press("Escape");
   await list.waitFor({ state: "detached" });
+  // One that is scrolled away stays away in another layout, also after removed
+  // lines were folded and opened below it.
+  await press("Home");
+  await uses("keep1");
+  await count(15);
+  await gone("old1");
+  await count(15);
+  await shown("old1");
+  await press("End");
+  await shown("keep60");
+  await button("Split").click();
+  await code.locator(".base .source").first().waitFor();
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
+  assert.equal(await list.isVisible(), false);
+  await button("New only").click();
+  await shown("keep60");
+  await press("Home");
+  await press("Escape");
+  await list.waitFor({ state: "detached" });
   // A list at an old name goes when its line folds, and comes back with it.
   await uses("old5");
   await stays("old5", async () => {
