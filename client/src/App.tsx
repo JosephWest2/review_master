@@ -1544,11 +1544,13 @@ export function App() {
       running = false;
     // When the first version that this one does not show was found.
     let newer: number | undefined;
-    // Peek, a list, a card and marked text would go with the next version, which
-    // can come every few seconds. A pointer can rest on a name for hours, and
-    // text can stay marked, so those two hold it up for a minute.
+    // Peek, a list, a jump that waits for the index, a card and marked text would
+    // go with the next version, which can come every few seconds. A pointer can
+    // rest on a name for hours, and text can stay marked, so those two hold it up
+    // for a minute.
     function reads() {
-      if (follow.peeked() || locations.pins().length) return true;
+      if (follow.waits() || follow.peeked() || locations.pins().length)
+        return true;
       if (Date.now() - (newer ?? 0) > 60_000) return false;
       const marked = viewer()?.selected();
       return (

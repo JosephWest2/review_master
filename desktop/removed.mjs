@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { point } from "./navigation.mjs";
+import { moveToName, point } from "./navigation.mjs";
 import { comparison, layout, routesApply } from "./responses.mjs";
 
 // What is open or marked stays while other files change, and the page goes on
@@ -55,6 +55,46 @@ async function keepsReading(page, change) {
     await page.waitForURL((url) => url.href !== version, { timeout: 12000 });
     await row.waitFor();
   }
+  // A jump asked for while the index is not finished waits for it.
+  const ready = Promise.withResolvers();
+  await page.route("**/owner/navigation", async (route) => {
+    await ready.promise;
+    await route.continue();
+  });
+  await page.route("**/owner/file_rows", async (route) => {
+    const response = await route.fetch();
+    const [rows, tail] = (await response.text()).trim().split("\n");
+    if (!tail) return route.fulfill({ response });
+    const links = JSON.parse(tail);
+    links.head = { links: [], pending: true, incomplete: true, next: null };
+    await route.fulfill({ response, body: `${rows}\n${JSON.stringify(links)}\n` });
+  });
+  await routesApply(page);
+  const before = page.url();
+  // The new version is on screen once it asks for its links.
+  const shown = page.waitForRequest(
+    (r) =>
+      r.url().endsWith("/owner/navigation") &&
+      !before.includes(r.postDataJSON().exploration_id),
+    { timeout: 12000 },
+  );
+  change(++n);
+  await shown;
+  await moveToName(page, "pick(18)", "pick", "head");
+  await page.keyboard.press("g");
+  const version = page.url();
+  const place = await page.locator("footer").innerText();
+  await found();
+  await found();
+  await page.waitForTimeout(100);
+  assert.equal(page.url(), version, "jump");
+  ready.resolve();
+  await page.waitForFunction(
+    (place) => document.querySelector("footer").innerText !== place,
+    place,
+  );
+  await page.unroute("**/owner/navigation");
+  await page.unroute("**/owner/file_rows");
   const gone = await page.evaluate(() => {
     const { gone } = window;
     window.gone = undefined;
