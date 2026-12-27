@@ -1142,6 +1142,10 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ),
         ("range_outside_change", "This range is outside the change."),
         ("paths_omitted", "Some paths could not be captured."),
+        (
+            "maybe_changed",
+            "These files may have changed. Only their Git filter or encoding could tell, and it is not run here, so the reader sees what Git's index has, and an approval cannot open the gate. If you edited one, stage it with git add and submit again a few seconds later.",
+        ),
     ] {
         add(
             &format!("guidance.warnings.{code}"),

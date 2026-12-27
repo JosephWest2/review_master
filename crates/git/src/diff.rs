@@ -207,10 +207,6 @@ impl<'a> Comparison<'a> {
                 }
             }
         }
-        let mut uncertain = at.uncertain.iter().chain(&old.uncertain);
-        if uncertain.any(|p| !view.changes.contains_key(view.canonical(p))) {
-            view.notices.push(Notice::MaybeChanged);
-        }
         op.check()?;
         Ok(view)
     }

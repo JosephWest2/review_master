@@ -35,7 +35,8 @@ fn safe_name<'a>(shot: &mut Snapshot, bytes: &'a [u8]) -> Option<&'a str> {
 
 // --debug appends five stat lines *after* the NUL-terminated name. Keep
 // this parser separate from path parsing and fail closed on format changes.
-fn cached_stat(input: &mut &[u8]) -> Result<[u32; 9]> {
+// The flag marks what `git add -N` left: an empty blob in place of the file.
+fn cached_stat(input: &mut &[u8]) -> Result<([u32; 9], bool)> {
     let end = input
         .iter()
         .enumerate()
@@ -54,7 +55,9 @@ fn cached_stat(input: &mut &[u8]) -> Result<[u32; 9]> {
     for field in &mut fields {
         *field = numbers.next().context("invalid index stat")?.parse()?;
     }
-    Ok(fields)
+    let (_, flags) = text.rsplit_once("flags: ").context("missing index flags")?;
+    let flags = u32::from_str_radix(flags.trim(), 16)?;
+    Ok((fields, flags & 0x2000_0000 != 0))
 }
 
 fn clean(stat: &Stat, cached: [u32; 9], mode: u32, index_time: (i64, i64)) -> bool {
@@ -353,7 +356,7 @@ impl Operation<'_> {
                 .context("missing index path")?;
             let record = &input[..n];
             input = &input[n + 1..];
-            let cached = cached_stat(&mut input)?;
+            let (cached, placeholder) = cached_stat(&mut input)?;
             let tab = record
                 .iter()
                 .position(|b| *b == b'\t')
@@ -390,11 +393,18 @@ impl Operation<'_> {
                 else {
                     continue;
                 };
-                if !verify::older(&stat, before) || !clean(&stat, cached, mode, index_time) {
+                if placeholder
+                    || !verify::older(&stat, before)
+                    || !clean(&stat, cached, mode, index_time)
+                {
                     candidates.push(Candidate {
                         path: path.into(),
                         index: Some(entry),
-                        size: (cached[2] != 0).then_some(cached[8]),
+                        size: (placeholder || cached[2] != 0).then_some(if placeholder {
+                            0
+                        } else {
+                            cached[8]
+                        }),
                         extra: false,
                     });
                     continue;

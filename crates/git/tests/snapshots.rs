@@ -3026,7 +3026,6 @@ fn filtered_files_of_the_same_size_may_have_changed() {
     assert_eq!(head.tree(), base.tree());
     let view = r.reader.compare(&head, Some(&base)).unwrap();
     assert!(view.changed_paths().unwrap().is_empty());
-    assert_eq!(view.notices, [Notice::MaybeChanged]);
     let rows = view.rows("sed").unwrap();
     assert_eq!(rows.notices, [Notice::RawFilter, Notice::MaybeChanged]);
     let prepared = r.code().prepare(core::Prepare {
@@ -3037,11 +3036,65 @@ fn filtered_files_of_the_same_size_may_have_changed() {
     });
     assert!(prepared.unwrap().identity.is_none());
 
+    // The executable bit is certain all the same.
+    let path = r.path.join("wide");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    let head = r.shot("WORKTREE");
+    let view = r.reader.compare(&head, Some(&base)).unwrap();
+    let paths: Vec<_> = view.changed_paths().unwrap().keys().collect();
+    assert_eq!(paths, ["wide"]);
+    assert_eq!(head.files()["wide"].id, base.files()["wide"].id);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
     r.file("sed", "longer plain text");
     r.file("wide", "short");
     let head = r.shot("WORKTREE");
+    assert!(head.uncertain().is_empty());
     let view = r.reader.compare(&head, Some(&base)).unwrap();
-    assert!(view.notices.is_empty());
     assert_eq!(view.changed_paths().unwrap().len(), 2);
     assert_eq!(view.rows("sed").unwrap().notices, [Notice::RawFilter]);
+}
+
+#[test]
+fn an_index_entry_without_a_size_decides_nothing_about_a_filtered_file() {
+    let r = Repo::new();
+    r.file(".gitattributes", "* filter=external\n.git* !filter\n");
+    r.git(&["config", "filter.external.clean", "printf stored"]);
+    r.file("file", "plain text");
+    r.commit();
+    // Git leaves the size and times out of an entry that it reads from a tree.
+    r.git(&["read-tree", "--empty"]);
+    r.git(&["read-tree", "HEAD"]);
+    // `git add -N` leaves them out as well, and an empty blob for the file.
+    r.file("new", "one\ntwo\n");
+    r.git(&["add", "-N", "new"]);
+    let (head, base) = (r.shot("WORKTREE"), r.shot("HEAD"));
+    assert_eq!(head.uncertain().iter().collect::<Vec<_>>(), ["file"]);
+    let view = r.reader.compare(&head, Some(&base)).unwrap();
+    let paths: Vec<_> = view.changed_paths().unwrap().keys().collect();
+    assert_eq!(paths, ["new"]);
+    assert_eq!(view.rows("new").unwrap().rows.len(), 2);
+}
+
+#[tokio::test]
+async fn a_target_that_may_have_changed_is_read_again() {
+    let r = Repo::new();
+    r.file(".gitattributes", "sed filter=external\n");
+    r.git(&["config", "filter.external.clean", "printf stored"]);
+    r.file("sed", "plain text");
+    r.file("other", "text");
+    r.commit();
+    let db = r.store().await;
+    let payload = json!({"head":"WORKTREE"});
+    let items = ["sed", "other"].map(|path| item(json!({"path":path})));
+    let one = r.submission(payload.clone(), items.to_vec());
+    let one = db.submit("s".into(), None, one).await.unwrap();
+    for item in ["it_1", "it_2"] {
+        db.check(one.review, 1, item.into(), true).await.unwrap();
+    }
+    r.file("sed", "plain-text");
+    let two = db.revise("s".into(), None, next(one.review, payload.clone()));
+    let two = two.await.unwrap();
+    assert_eq!(two.carried, ["it_2"]);
+    assert!(two.revision.changed.contains("it_1"));
 }

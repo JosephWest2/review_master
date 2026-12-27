@@ -1184,3 +1184,24 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await page.setViewportSize(viewport);
   assert.deepEqual(errors, []);
 }
+
+// Only a Git filter could tell whether the file changed, and it is not run.
+export async function filteredFiles(page, root, env, rvw, pair) {
+  const repo = join(root, "filtered");
+  mkdirSync(repo);
+  const git = (...args) => execFileSync("git", args, { cwd: repo, env });
+  git("init", "-q");
+  git("config", "filter.nb.clean", "sed s/OUT.*//");
+  writeFileSync(join(repo, ".gitattributes"), "*.nb filter=nb\n");
+  writeFileSync(join(repo, "a.nb"), "limit = 1\nOUT x\n");
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "one");
+  writeFileSync(join(repo, "a.nb"), "limit = 9\nOUT x\n");
+  execFileSync(rvw, ["a.nb", "--compare", "HEAD"], { cwd: repo, env });
+  await pair();
+  const hint = page.locator(".hint").filter({ hasText: "Filtered files may have changed" });
+  await hint.waitFor();
+  assert.equal(await hint.getAttribute("title"), "a.nb");
+  await page.getByText("May have changed. Only its Git filter or encoding could tell").waitFor();
+  assert.equal(await page.getByText(/RawFilter|MaybeChanged|Unchanged in/).count(), 0);
+}

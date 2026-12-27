@@ -165,10 +165,13 @@ impl Comparison<'_> {
         result: &mut ItemChanges,
     ) -> Result<()> {
         for (side, shot) in [("head", Some(self.at)), ("base", self.base)] {
-            if let Some(shot) = shot
-                && shot.omitted_count > 0
-            {
+            let Some(shot) = shot else { continue };
+            if shot.omitted_count > 0 {
                 result.warnings.push(json!({"code":"paths_omitted","side":side,"count":shot.omitted_count,"paths":shot.omitted}));
+            }
+            if !shot.uncertain.is_empty() {
+                let paths: Vec<_> = shot.uncertain.iter().take(32).collect();
+                result.warnings.push(json!({"code":"maybe_changed","side":side,"count":shot.uncertain.len(),"paths":paths}));
             }
         }
         if self.base.is_none() {
@@ -436,8 +439,9 @@ impl Operation<'_> {
             if !t.missing && !view.validate(self, t)? {
                 ensure!(
                     inherited || echoed_missing.is_some(),
-                    "unknown file or range outside {}",
-                    t.path
+                    "unknown file or range outside {}{}",
+                    t.path,
+                    head.doubt()
                 );
                 t.missing = true;
             }
@@ -447,6 +451,7 @@ impl Operation<'_> {
                 let mut differs = |by_range| -> Result<bool> {
                     Ok(t.missing
                         || view.entries(&t.path).1.is_some_and(Entry::unavailable)
+                        || head.uncertain.contains(&t.path)
                         || match &old {
                             Some(old) => {
                                 history(old.content(self, before, by_range))?

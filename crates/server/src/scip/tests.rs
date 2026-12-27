@@ -2192,6 +2192,9 @@ fn what_cargo_writes_during_a_build_is_allowed_but_then_part_of_the_index() {
     .unwrap();
     let mut db = Database::open(f.dir.path(), scope, &after, None).unwrap();
     assert!(db.reusable(scope, &f.snapshot));
+    let mut filtered = json!(f.snapshot);
+    filtered["uncertain"] = json!(["a.rs"]);
+    assert!(!db.reusable(scope, &serde_json::from_value(filtered).unwrap()));
     // An older index still answers, but a build request builds again.
     let format = std::mem::take(&mut db.built.as_mut().unwrap().format);
     assert!(!db.reusable(scope, &f.snapshot));

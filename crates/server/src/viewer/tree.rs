@@ -109,8 +109,11 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         unfiltered_total: usize,
         files: Vec<File<'a>>,
         omitted: Value,
+        maybe_changed: Value,
         notices: &'a [rvw_git::Notice],
     }
+    let shots = std::iter::once(view.at).chain(view.base);
+    let uncertain: BTreeSet<_> = shots.flat_map(Snapshot::uncertain).collect();
     json(Page {
         comparison: changes.is_some(),
         offset,
@@ -119,6 +122,7 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         unfiltered_total,
         files,
         omitted: json!({"head":omitted(Some(view.at)),"base":omitted(view.base)}),
+        maybe_changed: json!({"count":uncertain.len(),"paths":uncertain.iter().take(32).collect::<Vec<_>>()}),
         notices: &view.notices,
     })
 }
