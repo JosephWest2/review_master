@@ -468,7 +468,7 @@ fn a_refusal_shortens_the_name_of_a_field() {
     let token = h.secret("token");
     let headers = format!("Authorization: Bearer {token}\r\nX-Rvw-Session: author\r\n");
     let long = "n".repeat(300_000);
-    let short = format!("{}\\\"…", "n".repeat(40));
+    let short = format!("{}\\\"…", "n".repeat(20));
     let repo = json!(h.root.path().join("repo"));
     for (operation, body) in [
         ("list_reviews", format!(r#"{{"{long}":1,"{long}":2}}"#)),
@@ -487,6 +487,33 @@ fn a_refusal_shortens_the_name_of_a_field() {
         let reply = h.post(&format!("api/{operation}"), &headers, &body);
         assert!(reply.len() < 1000, "{}", reply.len());
         assert!(reply.contains(&short), "{reply}");
+        assert!(!reply.contains(&"n".repeat(21)), "{reply}");
+    }
+    let argument = h.agent().args(["submit", &long[..64]]).output().unwrap();
+    let said = String::from_utf8_lossy(&argument.stderr);
+    assert!(said.contains(&format!("'{}…'", "n".repeat(20))), "{said}");
+    // Nor does a value that does not fit come back whole.
+    let short = short.replace('\\', "");
+    for (operation, field) in [
+        ("submit_review", json!({"options":long})),
+        (
+            "submit_review",
+            json!({"items":[{"path":"f","lines":long}]}),
+        ),
+        ("show", json!({"locations":[long]})),
+        ("show", json!({"locations":[{&long:1}]})),
+        ("build_index", json!({"project":long})),
+    ] {
+        let mut body = json!({"repo":h.root.path().join("repo")});
+        if operation == "submit_review" {
+            body["head"] = json!("HEAD");
+        }
+        body.as_object_mut()
+            .unwrap()
+            .extend(field.as_object().unwrap().clone());
+        let reply = h.post(&format!("api/{operation}"), &headers, &body.to_string());
+        assert!(reply.len() < 1000, "{operation} {}", reply.len());
+        assert!(reply.replace('\\', "").contains(&short), "{reply}");
     }
     let twice = format!(r#"{{"{token}":1,"{token}":2}}"#);
     let reply = h.post("api/list_reviews", &headers, &twice);

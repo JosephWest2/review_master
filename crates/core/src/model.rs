@@ -215,7 +215,7 @@ impl OptionSets {
                 self.sets
                     .get(name)
                     .cloned()
-                    .ok_or_else(|| Error::Invalid(format!("Unknown option set {name}")))?
+                    .ok_or_else(|| Error::Invalid(format!("Unknown option set {}", quoted(name))))?
             }
         };
         let mut ids = BTreeSet::new();
@@ -652,9 +652,25 @@ pub struct Event {
 }
 
 /// A name from a request, as a refusal gives it back: its start, if it is long.
-/// An agent token has 64 characters, so it never comes back whole.
+/// An agent token has 64 characters, so little of it comes back.
 pub fn quoted(name: &str) -> String {
-    let start: String = name.chars().take(40).collect();
+    let start: String = name.chars().take(20).collect();
     let more = if start.len() < name.len() { "…" } else { "" };
     format!("{start:?}{more}")
+}
+
+/// Why a value from a request does not fit. Serde repeats all of it, between
+/// the first mark and what it expected.
+pub fn misfit(error: &serde_json::Error) -> String {
+    let text = error.to_string();
+    let value = text.find(['"', '`']).and_then(|start| {
+        let mark = &text[start..=start];
+        let end = text.rfind(&format!("{mark}, "))?;
+        (start < end).then_some((start, end))
+    });
+    let Some((start, end)) = value else {
+        return text;
+    };
+    let value = quoted(&text[start + 1..end]);
+    format!("{}{value}{}", &text[..start], &text[end + 1..])
 }
