@@ -185,7 +185,9 @@ the finished outer index, since manifests do not say it reliably: Cargo, npm, pn
 workspaces each have their own rules, and the indexers do not all follow them.
 For TypeScript the index also records which nested configurations the compiler used, because the
 same import can name another file under another one, and a wrong jump is worse than the parser's
-answer.
+answer. For the same reason tests that a `tsconfig.json` excludes stay with the parser and are
+counted. Pyright's `include` changes no answer, only what is checked, so scip-python gets the
+whole project. `exclude` holds, because it also keeps out generated code.
 Builds do not run side by side: one indexer can take several gigabytes.
 
 The path command and viewer tools report navigation for the displayed snapshot when a

@@ -223,7 +223,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   `Esc` to close it. It refreshes on focus and follows running builds, whoever starts them.
 - *Install* gets an indexer for all repositories. *Remove indexer* leaves its indexes in place.
   Each language lists its projects by directory. *Detach* removes one project's index from the
-  selected snapshot. *Build* and *Rebuild* always use the working tree on disk. The panel
+  selected snapshot. *Build* and *Rebuild* always use the working tree on disk, and are not
+  offered while you look at other code. The panel
   says when a build request reused a current index, until the working tree no longer has it.
   Only matching snapshots gain its answers. *Cancel build* also cancels queued projects
   in this repository.
@@ -249,9 +250,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - The project supplies Cargo or Go and its modules. The Go indexer has no Intel Mac release.
   Go workspace checksum writes go to a private copy. For missing module checksums, run
   `go mod download all` in the module to populate `go.sum`, then build again.
-  Install the project's JavaScript packages, and its Python packages in an environment that is
-  active or in a `.venv` of the project, for names from dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the build
-  request say so before the build runs. With no TypeScript
+  Install the project's JavaScript packages, download its Go modules, and put its Python
+  packages in an environment that is active or in a `.venv` of the project, for names from
+  dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the
+  build request say so before the build runs. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
 - If the checkout or an input differs at the end, the build discards the result, names a file
   that differs and asks you to build again. A file the indexer reached through a link to a
@@ -550,9 +552,15 @@ builds the directories that also hold source of that language.
   for them too, except for files their config leaves out, such as tests. The indexer does not
   follow `references` in a `jsconfig.json`. A directory without a config uses the closest one
   above it.
+- An inner project's own index is used only if it answers for more of its files than the outer one.
+- Python files that `include` in the Pyright settings leaves out, often the tests, are indexed too.
+  Those in `exclude` are not. The panel and `rvw index list` count the files of a project without
+  precise answers and name the largest directories.
 - One request builds up to `index.max_projects`, largest first. Current indexes do not count
   towards it, so building again continues with the rest, then with those that failed, longest ago
-  first. When a Rust build writes `Cargo.lock`, an index that was current needs a new build.
+  first. One whose failure named something missing goes first, once, so that following the advice
+  and building again builds it. When a Rust build writes `Cargo.lock`, an index that was current
+  needs a new build.
   Beyond the limit it is listed as cancelled, with the reason.
 
 ### Precise index limits

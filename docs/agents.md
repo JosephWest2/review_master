@@ -59,7 +59,10 @@ If the caller's path and its usual install directory lack a tool that the build 
 `guidance.index.missing` takes the place of the text.
 A project is left out when indexes stored for another language or directory
 answer for at least half of its source, as an attached file can.
-Packages that are not installed appear in `warnings`, as in the answer to a build request and under `parser` in `list_indexers`.
+Packages and Go modules that are not installed appear in `warnings`, as in the answer to a build
+request and under `parser` in `list_indexers`. So do a tenth or more of a project's files without
+precise answers, and a comparison where only one side has an index. What concerns several projects
+is said with the first and names the others.
 
 The indexer languages are `rust`, `typescript` (also `javascript`), `python` and `go`.
 A build [finds the projects](using.md#precise-index-projects) in the repository and runs one
@@ -68,7 +71,8 @@ queued. `builds` reports each project and `build` gives the first. A request bui
 `index.max_projects`; `left_out` names the rest, and building again continues with them.
 `note` counts the projects inside those named. Each gets a build of its own if the outer index
 leaves it out. `partly_covered` in `list_indexers` names those an index answers for with fewer
-than nine in ten of their files.
+than nine in ten of their files. `unanswered` counts a project's files that no index answers for, and
+`warnings` names where they are.
 Wait with `list_indexers` or `rvw index list --wait`, optionally with a number of seconds. With `repo`, its `parser` names the projects without a current index, with the same `state`. An index attached as `prebuilt` does not count there, though it can answer for their files.
 Cancelling stops the remaining work for the repository.
 
