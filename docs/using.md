@@ -223,14 +223,16 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   `Esc` to close it. It refreshes on focus and follows running builds, whoever starts them.
 - *Install* gets an indexer for all repositories. *Remove indexer* leaves its indexes in place.
   Each language lists its projects by directory. *Detach* removes one project's index from the
-  selected snapshot. *Build* and *Rebuild* always use the working tree on disk. The panel
+  selected snapshot. *Build* and *Rebuild* always use the working tree on disk, and are not
+  offered while you look at other code. The panel
   says when a build request reused a current index, until the working tree no longer has it.
   Only matching snapshots gain its answers. *Cancel build* also cancels queued projects
   in this repository.
 - An agent can attach a SCIP index built from a snapshot (`rvw index attach <rev> <file>` or
   MCP `attach_index`). Each side of a comparison uses its own snapshot's indexes.
   A current index that covers a file answers for the names it knows and the status line shows
-  **SCIP**. Of several, the one built in the closest directory around the file answers.
+  **SCIP**. Of several, the one built in the closest directory around the file answers, except
+  [where a build made an inner one by itself](#precise-index-projects).
   Elsewhere, including files held by two equally close indexes, the parser answers. *Where used* combines uses across indexes only for identical global
   SCIP symbols with a scheme, package manager, package name and valid descriptors.
   Possible uses from the parser follow in files no index answers for.
@@ -253,9 +255,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - The project supplies Cargo or Go and its modules. The Go indexer has no Intel Mac release.
   Go workspace checksum writes go to a private copy. For missing module checksums, run
   `go mod download all` in the module to populate `go.sum`, then build again.
-  Install the project's JavaScript packages, and its Python packages in an environment that is
-  active or in a `.venv` of the project, for names from dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the build
-  request say so before the build runs. With no TypeScript
+  Install the project's JavaScript packages, download its Go modules, and put its Python
+  packages in an environment that is active or in a `.venv` of the project, for names from
+  dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the
+  build request say so before the build runs. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
 - You can commit while an index builds. If a file or another input differs at the end, or a file was
   changed and changed back, the build discards the result, names a file and asks you to build again.
@@ -558,9 +561,18 @@ builds the directories that also hold source of that language.
   for them too, except for files their config leaves out, such as tests. The indexer does not
   follow `references` in a `jsconfig.json`. A directory without a config uses the closest one
   above it.
+- When an inner project was built only because the outer index leaves much of it out, its index
+  answers just where the outer one has no answer. Name the project with `--project` to let its own
+  index answer for all its files.
+- Python files that `include` in the Pyright settings leaves out, often the tests, are indexed too
+  if Git does not ignore them. Those in `exclude` are not, and nothing is added when the settings
+  use `extends`. The panel and `rvw index list` count the files of a project without
+  precise answers, without vendored code, and name the largest directories.
 - One request builds up to `index.max_projects`, largest first. Current indexes do not count
   towards it, so building again continues with the rest, then with those that failed, longest ago
-  first. When a Rust build writes `Cargo.lock`, an index that was current needs a new build.
+  first. One whose failure named something missing goes first, once, so that following the advice
+  and building again builds it. When a Rust build writes `Cargo.lock`, an index that was current
+  needs a new build.
   Beyond the limit it is listed as cancelled, with the reason.
 
 ### Precise index limits

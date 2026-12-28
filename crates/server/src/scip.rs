@@ -305,8 +305,8 @@ pub(crate) struct Database {
 
 // An open file can be read repeatedly as the parser catches up or a
 // continuation arrives. Keep just its decoded records, never a whole index.
-/// The place of the index in the list, and the symbol there if it is defined.
-type Other = (usize, Option<Arc<Symbol>>);
+/// The place of the index in the list, and the symbol there.
+type Other = (usize, Arc<Symbol>);
 
 struct ReaderState {
     conn: Connection,
@@ -315,9 +315,9 @@ struct ReaderState {
     /// The saved packages that a name can lead to, each with its version and
     /// directory. An empty version stands for any.
     packages: HashMap<String, Vec<(String, String)>>,
-    /// What other indexes said about names without a definition here, while
+    /// What the indexes of other modules said about names without a definition here, while
     /// the same ones answer. Reading them again would double the time of a file.
-    others: (Vec<String>, HashMap<usize, Other>),
+    others: (Vec<String>, HashMap<usize, Option<Other>>),
     last: Option<(String, Arc<Contents>)>,
 }
 
@@ -357,10 +357,12 @@ pub(crate) struct File<'a> {
     db: &'a Database,
     indexes: &'a [&'a Database],
     data: Arc<Contents>,
-    /// Names that another index has the definition of.
-    others: HashMap<usize, Other>,
+    /// Names that the index of another module has the definition of.
+    modules: HashMap<usize, Other>,
     /// Places already looked up. Thousands of lists can share the same ones.
     free: RefCell<HashMap<(usize, Span), bool>>,
+    /// Another index that holds the file, for names this one lacks.
+    rest: Option<Box<File<'a>>>,
 }
 struct Contents {
     sites: Vec<Site>,
@@ -454,6 +456,19 @@ impl Database {
             .map(|b| b.project.as_str())
             .filter(|p| !p.is_empty())
             .unwrap_or(".")
+    }
+
+    /// Whether the project of one is in that of the other.
+    fn nested(&self, other: &Self) -> bool {
+        let (a, b) = (self.project(), other.project());
+        self.language == other.language && a != b && (inside(a, b) || inside(b, a))
+    }
+
+    /// Whether it was made for what this one around it leaves out.
+    fn fills(&self, outer: &Self) -> bool {
+        self.built.as_ref().is_some_and(|b| b.automatic)
+            && self.nested(outer)
+            && inside(self.project(), outer.project())
     }
 
     /// The go.work it was built with.
@@ -587,8 +602,9 @@ impl Database {
                 db: self,
                 indexes: &[],
                 data: data.clone(),
-                others: Default::default(),
+                modules: Default::default(),
                 free: Default::default(),
+                rest: None,
             });
         }
         let data = Arc::new(reader.load(path, line)?);
@@ -598,9 +614,10 @@ impl Database {
         Ok(File {
             db: self,
             data,
-            others: Default::default(),
+            modules: Default::default(),
             indexes: &[],
             free: Default::default(),
+            rest: None,
         })
     }
 }
@@ -799,14 +816,17 @@ impl Database {
 }
 
 /// The index that answers for a file: of those that hold it, the one built
-/// closest around it. The parser answers where two are equally close.
+/// closest around it. The parser answers where two are equally close. One that
+/// a build made only because the index around it leaves out much of a project
+/// answers for what that leaves out: the outer one knows more of the code.
 pub(crate) fn owner<'a>(indexes: &[&'a Database], path: &str) -> Option<&'a Database> {
     let depth = |db: &Database| match db.project() {
         "." => 1,
         p if inside(path, p) => 1 + p.len(),
         _ => 0,
     };
-    let owners = || indexes.iter().copied().filter(|db| db.covers(path));
+    let holders = || indexes.iter().copied().filter(|db| db.covers(path));
+    let owners = || holders().filter(|db| !holders().any(|outer| db.fills(outer)));
     let closest = owners().map(depth).max()?;
     let mut owners = owners().filter(|db| depth(db) == closest);
     let first = owners.next()?;
@@ -866,40 +886,64 @@ impl ReaderState {
 
 impl<'db> File<'db> {
     pub(crate) fn at(indexes: &'db [&'db Database], path: &str, line: Option<u32>) -> Option<Self> {
-        let mut file = owner(indexes, path)?.file(path, line).ok()?;
-        file.indexes = indexes;
-        file.others = file.others(path);
+        let open = |db: &'db Database| {
+            let mut file = db.file(path, line).ok()?;
+            file.indexes = indexes;
+            file.modules = file.modules();
+            Some(file)
+        };
+        let owner = owner(indexes, path)?;
+        let mut file = open(owner)?;
+        // Other features can bring code in the same file, and one built for more
+        // projects knows more names.
+        let others = indexes.iter().copied();
+        let others = others.filter(|db| db.covers(path) && db.nested(owner));
+        let closest = others.max_by_key(|db| db.project().len());
+        file.rest = closest.and_then(open).map(Box::new);
         Some(file)
     }
 
-    /// The definitions that another index built here has for names without one
-    /// in this index. Only where it is certain that they are the ones meant.
-    fn others(&self, path: &str) -> HashMap<usize, Other> {
+    /// The index with the answer for the name here, and the name in it. That is
+    /// the other index where the owner has none, or knows only that it comes
+    /// from elsewhere.
+    fn name(&self, line: u32, column: u32) -> Option<(&Self, &Site)> {
+        let own = self.site(line, column).map(|site| (self, site));
+        let Some(rest) = self.rest.as_deref() else {
+            return own;
+        };
+        let rest = rest.site(line, column).map(|site| (rest, site));
+        let answer = |name: Option<(&Self, &Site)>| {
+            let answer = name.and_then(|(file, site)| file.definition(site))?;
+            Some(!matches!(answer, Answer::External { .. }))
+        };
+        if answer(rest) > answer(own) {
+            rest
+        } else {
+            own
+        }
+    }
+
+    /// The definitions in other modules of the repository that have an index,
+    /// for names without one in this index.
+    fn modules(&self) -> HashMap<usize, Other> {
         let mut found = HashMap::new();
         let symbols = self.data.symbols.iter();
         let mut missing = symbols
             .filter_map(|(sym, symbol)| Some((*sym, symbol.saved.as_deref()?)))
             .peekable();
-        if missing.peek().is_none() {
+        if self.db.language != "go" || missing.peek().is_none() {
             return found;
         }
-        let built = |db: &Database| db.built.is_some() && db.language == self.db.language;
-        let others = || {
-            let others = self.indexes.iter().copied().enumerate();
-            others.filter(|(_, db)| built(db) && !std::ptr::eq(*db, self.db))
-        };
-        // An index of more projects that holds this file too was built from the
-        // same packages.
-        let holds = others().filter(|(_, db)| db.covers(path));
-        let around = holds.max_by_key(|(_, db)| db.project().len());
-        // A Go project says which directory a module path stands for.
-        let go = self.db.language == "go";
+        // The project says which directory a module path stands for.
         let module = |directory: &str| {
-            let (i, db) = others().find(|(_, db)| db.project() == directory)?;
+            let mut all = self.indexes.iter().copied().enumerate();
+            let (i, db) = all.find(|(_, db)| {
+                db.built.is_some() && db.language == "go" && db.project() == directory
+            })?;
             let version = db.reader.lock().unwrap().version(true, "go")?;
-            Some((i, db, Some(version)))
+            Some((i, db, version))
         };
-        let mut packages = HashMap::new();
+        let mut modules = HashMap::new();
         let ids: Vec<_> = self.indexes.iter().map(|db| db.id.clone()).collect();
         // Not locked meanwhile, as another request can go the other way.
         let (before, mut known) = std::mem::take(&mut self.db.reader.lock().unwrap().others);
@@ -907,34 +951,31 @@ impl<'db> File<'db> {
             known.clear();
         }
         for (sym, (key, directory)) in missing {
-            let package = packages.entry(directory).or_insert_with(|| match go {
-                true => module(directory),
-                false => around.map(|(i, db)| (i, db, None)),
-            });
-            let Some((i, db, version)) = package else {
+            let module = modules
+                .entry(directory)
+                .or_insert_with(|| module(directory));
+            let Some((i, db, version)) = module else {
                 continue;
             };
-            if known.get(&sym).is_none_or(|(from, _)| from != i) {
-                let key = version.as_ref().map_or_else(
-                    || Some(key.clone()),
-                    |version| display::with_version(key, version),
-                );
+            let symbol = known.entry(sym).or_insert_with(|| {
                 let reader = db.reader.lock().unwrap();
-                let symbol = key.and_then(|key| reader.symbol(reader.find(&key)?).ok());
-                let symbol = symbol.filter(|symbol| !symbol.definitions.is_empty());
-                known.insert(sym, (*i, symbol.map(Arc::new)));
+                let id = reader.find(&display::with_version(key, version)?)?;
+                let symbol = reader.symbol(id).ok()?;
+                (!symbol.definitions.is_empty()).then(|| (*i, Arc::new(symbol)))
+            });
+            if let Some(symbol) = symbol {
+                found.insert(sym, symbol.clone());
             }
-            found.insert(sym, known[&sym].clone());
         }
         self.db.reader.lock().unwrap().others = (ids, known);
         found
     }
 
     fn definition<'a>(&'a self, site: &'a Site) -> Option<Answer<'a>> {
-        let own = || (self.db, &self.data.symbols[&site.sym]);
-        let other = self.others.get(&site.sym);
-        let other = other.and_then(|(i, symbol)| Some((self.indexes[*i], symbol.as_ref()?)));
-        let (db, info) = other.unwrap_or_else(own);
+        let (db, info) = match self.modules.get(&site.sym) {
+            Some((i, symbol)) => (self.indexes[*i], symbol),
+            None => (self.db, &self.data.symbols[&site.sym]),
+        };
         let help = site.note.as_deref().unwrap_or(&info.help);
         let documentation = (!help.is_empty()).then_some(help);
         let signature = (!info.signature.is_empty()).then_some(info.signature.as_str());
@@ -970,14 +1011,32 @@ impl<'db> File<'db> {
         }
     }
 
-    pub(crate) fn links(&self) -> impl Iterator<Item = Link<'_>> {
-        self.data.sites.iter().filter_map(|site| {
-            Some(Link {
-                span: site.span,
-                answer: self.definition(site)?,
-                doc: None,
-                incomplete: false,
-            })
+    pub(crate) fn links(&self) -> Box<dyn Iterator<Item = Link<'_>> + '_> {
+        let own = self.data.sites.iter().map(move |site| (self, site));
+        let Some(rest) = self.rest.as_deref() else {
+            return Box::new(own.filter_map(Self::link));
+        };
+        let start = |s: &Site| (s.span.line, s.span.columns[0]);
+        let inner = rest.data.sites.iter().map(|site| (rest, site));
+        let mut sites: Vec<_> = own.chain(inner).collect();
+        sites.retain(|(file, site)| {
+            let (line, column) = start(site);
+            let name = self.name(line, column);
+            name.is_some_and(|(answers, _)| std::ptr::eq(answers, *file))
+        });
+        sites.sort_by_key(|(_, site)| start(site));
+        sites.dedup_by(|(_, b), (_, a)| {
+            a.span.line == b.span.line && b.span.columns[0] <= a.span.columns[1]
+        });
+        Box::new(sites.into_iter().filter_map(Self::link))
+    }
+
+    fn link<'a>((file, site): (&'a Self, &'a Site)) -> Option<Link<'a>> {
+        Some(Link {
+            span: site.span,
+            answer: file.definition(site)?,
+            doc: None,
+            incomplete: false,
         })
     }
 
@@ -994,12 +1053,12 @@ impl<'db> File<'db> {
     // proposed destination belongs to a different symbol. An omitted
     // declaration must still agree with the available descriptor fields.
     pub(crate) fn can_define(&self, span: Span, index: &Index, target: &Location<'_>) -> bool {
-        let Some(site) = self.site(span.line, span.columns[0]) else {
+        let Some((this, site)) = self.name(span.line, span.columns[0]) else {
             return false;
         };
         // Reject namesakes from the symbol we already loaded. A single
         // dependency use can have dozens of parser candidates.
-        let symbol = &self.data.symbols[&site.sym];
+        let symbol = &this.data.symbols[&site.sym];
         let Some(fallback) = &symbol.fallback else {
             return false;
         };
@@ -1007,7 +1066,7 @@ impl<'db> File<'db> {
         // TypeScript names others from the project it was run in.
         let (file, from) = match fallback.path.strip_prefix('/') {
             Some(file) => (file, "."),
-            None => (fallback.path.as_str(), self.db.project()),
+            None => (fallback.path.as_str(), this.db.project()),
         };
         let package = fallback.package.as_deref();
         if package.is_some_and(|directory| !inside(target.path, directory)) {
@@ -1037,16 +1096,16 @@ impl<'db> File<'db> {
             return false;
         }
         // The index often misses the declaring file as a whole.
-        let Some(file) = self.db.id(target.path) else {
+        let Some(file) = this.db.id(target.path) else {
             return true;
         };
         let (line, [start, end]) = (target.span.line, target.span.columns);
-        let mut free = self.free.borrow_mut();
+        let mut free = this.free.borrow_mut();
         let free = *free
             .entry((file, target.span))
-            .or_insert_with(|| self.exists(CHECK_TARGET, params![file, line, start, end]));
+            .or_insert_with(|| this.exists(CHECK_TARGET, params![file, line, start, end]));
         free || symbol.saved.as_ref().is_some_and(|saved| {
-            let reader = self.db.reader.lock().unwrap();
+            let reader = this.db.reader.lock().unwrap();
             reader
                 .keys_at(file, target.span)
                 .iter()
@@ -1066,23 +1125,23 @@ impl<'db> File<'db> {
     /// file, or the target is the line that declares this very module. That a
     /// target is not ruled out is no reason.
     pub(crate) fn favors(&self, span: Span, index: &Index, target: &Location<'_>) -> bool {
-        let Some(site) = self.site(span.line, span.columns[0]) else {
+        let Some((this, site)) = self.name(span.line, span.columns[0]) else {
             return false;
         };
-        let fallback = &self.data.symbols[&site.sym].fallback;
+        let fallback = &this.data.symbols[&site.sym].fallback;
         if fallback
             .as_ref()
             .is_some_and(|f| !f.path.is_empty() || f.package.is_some())
         {
-            return self.can_define(span, index, target);
+            return this.can_define(span, index, target);
         }
         if target.kind != Some(Kind::Module) {
             return false;
         }
         // rust-analyzer links the name in "mod escape;" to the module.
         let (line, [start, end]) = (target.span.line, target.span.columns);
-        self.db.id(target.path).is_some_and(|file| {
-            self.exists(SAME_NAME_AT, params![file, line, start, end, site.sym])
+        this.db.id(target.path).is_some_and(|file| {
+            this.exists(SAME_NAME_AT, params![file, line, start, end, site.sym])
         })
     }
 
@@ -1173,14 +1232,14 @@ impl<'db> File<'db> {
         uses: bool,
         offset: usize,
     ) -> Option<(Span, Answer<'_>, usize, bool)> {
-        let site = self.site(line, column)?;
+        let (this, site) = self.name(line, column)?;
         if !uses {
-            return Some((site.span, self.definition(site)?, 0, false));
+            return Some((site.span, this.definition(site)?, 0, false));
         }
         // An unverified local id without a definition or documentation
         // does not own the name in the hover stream or the uses list.
-        self.definition(site)?;
-        let (mut targets, exact, incomplete) = self.uses(site, offset)?;
+        this.definition(site)?;
+        let (mut targets, exact, incomplete) = this.uses(site, offset)?;
         let truncated = targets.len() > LIMIT;
         targets.truncate(LIMIT);
         Some((
