@@ -525,8 +525,29 @@ async function followsOnlyItsLines(page, { dir, put, some }) {
     await button.waitFor({ state: "detached", timeout: 12000 });
     const moved = rows.locator(`.row[data-row="${line}"]`);
     await moved.waitFor();
-    assert.ok(Math.abs((await moved.boundingBox()).y - y) < 1, `${name} did not go on`);
+    const by = (await moved.boundingBox()).y - y;
+    assert.ok(Math.abs(by) < 0.1, `${name} moved by ${by} px as it went on`);
   }
+  // At other lines the page looks again soon, however long it was to wait.
+  await page.locator('.file[data-path="twice.js"]').click();
+  const rows = page.locator('.code[aria-label="twice.js"] .row');
+  await rows.first().waitFor();
+  await code.evaluate((el) => el.scrollTo(0, 0));
+  put("twice.js", [
+    "changed();",
+    ...some("one", 1, 100),
+    ...block,
+    ...some("two", 1, 100),
+    ...block,
+  ]);
+  await button.waitFor({ timeout: 12000 });
+  await page.evaluate(() => {
+    const now = performance.now();
+    performance.now = () => now;
+  });
+  await code.evaluate((el) => el.scrollTo(0, 60 * parseFloat(getComputedStyle(el).lineHeight)));
+  await button.waitFor({ state: "detached", timeout: 12000 });
+  await page.evaluate(() => delete performance.now);
   await code.evaluate((el) => {
     el.style.maxHeight = "";
   });
@@ -616,6 +637,18 @@ async function liveTree(page, { dir, git, put, some, config }, phase) {
   await page.mouse.move(left + 5, foot + 5, { steps: 20 });
   await comment.click();
   await page.locator(".blurbTitle").filter({ hasText: "runs.js · head line 31" }).waitFor();
+  await page.keyboard.press("Escape");
+  // Also after a layout that does not show it.
+  await row("keep30")
+    .locator(".source")
+    .click({ position: { x: 380, y: 5 } });
+  await page.keyboard.press("z");
+  await code.locator(".leftOut").first().waitFor();
+  await page.keyboard.press("z");
+  await row("keep30").waitFor();
+  await page.mouse.move(left + 5, foot + 5, { steps: 20 });
+  await comment.click();
+  await page.locator(".blurbTitle").filter({ hasText: "runs.js · head line 40" }).waitFor();
   await page.keyboard.press("Escape");
   // A line of the block is back. Both parts of it stay open.
   put("runs.js", [...kept.slice(0, 21), ...some("old", 8, 8), ...kept.slice(21)]);
