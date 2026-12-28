@@ -3746,6 +3746,7 @@ export function App() {
                   wrap={wrap()}
                   rendered={rendered()}
                   editorPath={setEditorPath}
+                  openEditor={editorReason() ? undefined : openEditor}
                   source={setSource}
                   viewer={(v) => {
                     // Leaving a file dismisses its comments. Arriving in the

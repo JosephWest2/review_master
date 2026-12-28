@@ -1363,6 +1363,65 @@ async function appearance(page, dialog) {
 
 // The unwrapped file fits on screen. Resetting its height index while
 // changing fonts would clamp the scroll position before measuring the wraps.
+// Generated JSON of 3 MB, written again in another order. A comparison that is quadratic
+// there, or one for each range, would take longer than Git operations may.
+async function generatedFiles(page, { dir, git, agent, run, rvw }) {
+  mkdirSync(dir);
+  const put = (name, text) => writeFileSync(join(dir, name), text);
+  const entry = (i) => `  {\n    "id": ${i},\n    "name": "item ${i}",\n    "tags": []\n  },\n`;
+  const entries = (swap) => Array.from({ length: 50000 }, (_, i) => entry(i ^ swap)).join("");
+  put("api.json", `[\n${entries(0)}]\n`);
+  put("line.js", "a");
+  git("-C", dir, "init", "-q", "-b", "main");
+  git("-C", dir, "add", ".");
+  git("-C", dir, "commit", "-qm", "Before");
+  put("api.json", `[\n${entries(1)}]\n`);
+  put("line.js", "a".repeat(2_200_000));
+  put("new.json", " \n".repeat(600_000));
+  const lines = (i) => [[3000 * i + 3, 3000 * i + 4]];
+  const review = agent("submit", {
+    repo: dir,
+    head: "WORKTREE",
+    base: "HEAD",
+    mode: "non_blocking",
+    items: Array.from({ length: 60 }, (_, i) => ({ path: "api.json", lines: lines(i) })),
+  });
+  await page.goto(review.url);
+  const row = (text) => page.locator(".code .row").filter({ hasText: text });
+  await row('"id": 1,').first().waitFor();
+  await page.locator(".banner").filter({ hasText: "Plain text · too long to colour" }).waitFor();
+  // With large text the lines are taller than what a browser draws, and the page says
+  // that the end is missing. It is back with the text as it was, in the open file.
+  const cut = page.locator(".banner").filter({ hasText: "The end of this file does not show" });
+  const looks = ["viewer.code_scale", "viewer.line_spacing"];
+  run(rvw, ["config", "set", `${looks[0]}=300`]);
+  run(rvw, ["config", "set", `${looks[1]}=200`]);
+  await cut.waitFor();
+  for (const key of looks) run(rvw, ["config", "unset", key]);
+  await cut.waitFor({ state: "detached" });
+  await page.keyboard.press("End");
+  await row('"id": 49998,').first().waitFor();
+  const anchor = JSON.stringify({ path: "api.json", lines: [250_001, 250_001] });
+  const at = ["--review", review.review_id, "--revision", "1", "--anchor", anchor];
+  run(rvw, ["thread", "start", ...at, "--body", "Why?", "--session", "helper"]);
+  const { threads } = JSON.parse(run(rvw, ["status", review.review_id]));
+  assert.equal(threads[0].original.quote, "  },");
+  // What does not show says why, and offers the editor.
+  await page.route("**/owner/open_editor", (route) => route.fulfill({ body: "" }));
+  await routesApply(page);
+  for (const [path, reason] of [
+    ["new.json", "1.2 MB, over the 1 MB for a file that Git does not track. "],
+    ["line.js", "Changed, but too large to compare. One line has 2.1 MB, over the 2 MB "],
+  ]) {
+    await page.locator(`.file[data-path="${path}"]`).click();
+    const empty = page.locator(".empty").filter({ hasText: reason });
+    const edited = page.waitForRequest("**/owner/open_editor");
+    await empty.getByRole("button", { name: "Open in editor" }).click();
+    assert.equal((await edited).postDataJSON().path, path);
+  }
+  await page.unroute("**/owner/open_editor");
+}
+
 async function wrappedAppearance(page, { repo, put, agent }) {
   const path = "wrapped.js";
   put(path, `const n = 1;\n${`// ${"word ".repeat(120)}\n`.repeat(11)}`);
@@ -2863,6 +2922,7 @@ Count all three.`,
   await find(".code .source").filter({ hasText: "Revised" }).waitFor();
   page.off("request", record);
   assert.equal(requests.filter(([action]) => action === "markdown").length, 1);
+  await generatedFiles(page, { dir: join(root, "generated"), git, agent, run, rvw });
   await wrappedAppearance(page, { repo, put, agent });
   await motion(page);
   const config = (...args) => run(rvw, ["config", ...args]);

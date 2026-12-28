@@ -608,6 +608,7 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
         .collect::<String>();
     fs::write(repo.join("lines"), &old).unwrap();
     fs::write(repo.join("deleted"), "gone").unwrap();
+    fs::write(repo.join("binary"), b"\0").unwrap();
     fs::write(repo.join("old.rs"), "fn pear() {}").unwrap();
     h.git(&["add", "."]);
     h.git(&["commit", "-qm", "before"]);
@@ -636,7 +637,7 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     let tree = h.owner("file_tree", request.clone());
     let files = tree["files"].as_array().unwrap();
     assert_eq!(files.len(), 6);
-    assert_eq!(files[0]["status"], "Added");
+    assert_eq!(files[0]["status"], "Modified");
     assert_eq!(files[1]["status"], "Deleted");
     assert_eq!(files[2]["status"], Value::Null);
     assert_eq!(files[4]["items"], json!(["focus"]));
@@ -666,11 +667,18 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     assert_eq!(rename["head"]["language"], "python");
     assert_eq!(page("deleted")["rows"][0]["base"]["text"], "gone");
     assert_eq!(page("f")["rows"][0]["changed"], false);
-    for (path, notice) in [("binary", "Binary"), ("huge", "Large")] {
+    for (path, notice, reason) in [
+        ("binary", "Binary", "Binary file, 5 bytes"),
+        (
+            "huge",
+            "Large",
+            "One line has 2.1 MB, over the 2 MB that this view shows",
+        ),
+    ] {
         let p = page(path);
         assert_eq!(p["notices"], json!([notice]));
+        assert_eq!(p["reason"], reason);
         assert_eq!(p["rows"], json!([]));
-        assert!(p["after"]["size"].as_u64().unwrap() > 0);
     }
     request["path"] = json!("lines");
     request["marks"] = json!(true);

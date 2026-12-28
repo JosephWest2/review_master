@@ -83,7 +83,7 @@ impl Comparison<'_> {
         if target.whole() {
             return Ok(true);
         }
-        let file = self.render(op, &target.path)?;
+        let file = self.read(op, &target.path)?;
         let before = file.rows.iter().filter_map(|r| r.base).max().unwrap_or(0);
         let after = file.rows.iter().filter_map(|r| r.head).max().unwrap_or(0);
         Ok(target.lines.iter().all(|[_, end]| *end <= after)
@@ -103,7 +103,7 @@ impl Comparison<'_> {
         if target.whole() && !self.changes.contains_key(path) {
             return Ok(serde_json::to_string(&b)?);
         }
-        let file = self.render(op, path)?;
+        let file = self.read(op, path)?;
         if file.notices.iter().any(|n| {
             matches!(
                 n,
@@ -193,8 +193,8 @@ impl Comparison<'_> {
             let mut added = BTreeSet::new();
             let mut removed = BTreeSet::new();
             if self.changes.contains_key(*path) {
-                let file = self.render(op, path)?;
-                for row in file.rows {
+                let file = self.read(op, path)?;
+                for row in &file.rows {
                     match (row.base, row.head) {
                         (None, Some(n)) => {
                             added.insert(n);
@@ -302,13 +302,15 @@ fn move_lines(
     if before == after {
         return Ok(true);
     }
-    let file = view.render(op, path)?;
+    let file = view.read(op, path)?;
+    let ends: BTreeSet<_> = ranges.iter().flatten().copied().collect();
     let mut map = BTreeMap::new();
     for row in file.split() {
         if let (Some(old), Some(new)) = (
             row.left.and_then(|r| r.base),
             row.right.and_then(|r| r.head),
-        ) {
+        ) && ends.contains(&old)
+        {
             map.insert(old, new);
         }
     }

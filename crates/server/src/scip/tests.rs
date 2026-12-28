@@ -4676,7 +4676,7 @@ fn import_limits_skip_a_large_saved_source_and_verify_the_rest() -> Result<()> {
     assert_eq!(result["skipped"], 1);
     assert_eq!(
         result["skipped_files"][0],
-        "a.go: 4 bytes exceed git.diff_bytes=3. Too large for navigation. Definitions open at the top of this file."
+        "a.go: 4 bytes, over the 3 that an index reads. Too large for navigation. Definitions open at the top of this file."
     );
     let db = Database::open(f.dir.path(), scope, &f.snapshot, None).unwrap();
     assert!(!db.covers("a.go"));
