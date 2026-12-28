@@ -108,6 +108,12 @@ fn files_and_folders_count_alike_in_a_commit_and_a_working_tree() {
         let error = reader(4).snapshot(at).unwrap_err().to_string();
         assert!(error.contains("files and folders"), "{at}: {error}");
     }
+    // The folders of a file that no commit has yet.
+    fs::create_dir_all(r.path.join("new/folder")).unwrap();
+    r.file("new/folder/four", "four");
+    assert_eq!(reader(8).snapshot("WORKTREE").unwrap().files().len(), 4);
+    let error = reader(7).snapshot("WORKTREE").unwrap_err().to_string();
+    assert!(error.contains("files and folders"), "{error}");
 }
 
 #[test]
