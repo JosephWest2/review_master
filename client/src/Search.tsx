@@ -1238,9 +1238,8 @@ export function searchTools(
       return `${shown.index() + 1} / ${count} · ${place}`;
     }
     if (!list || list.pending || list.status === "Searching…") return "";
-    return [list.title, `${count} found`, list.status]
-      .filter(Boolean)
-      .join(" · ");
+    const places = count === 1 ? "1 place" : `${count} places`;
+    return [list.title, places, list.status].filter(Boolean).join(" · ");
   };
   const Panel = () => (
     <>
