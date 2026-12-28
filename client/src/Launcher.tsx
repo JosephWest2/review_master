@@ -309,7 +309,10 @@ export function Launcher(props: {
             <Show when={!pending().length}>
               <p class="hint">
                 <Show
-                  when={props.inbox.queue.length + props.inbox.history.length}
+                  when={
+                    search() ||
+                    props.inbox.queue.length + props.inbox.history.length
+                  }
                   fallback={
                     <>
                       Reviews come from a coding agent. Connect yours with{" "}
@@ -318,7 +321,9 @@ export function Launcher(props: {
                     </>
                   }
                 >
-                  No pending reviews
+                  {search() && !history().length
+                    ? "Nothing matches"
+                    : "No pending reviews"}
                 </Show>
               </p>
             </Show>
@@ -381,8 +386,8 @@ export function Launcher(props: {
           </For>
           <Show when={ready() && !repositories().length}>
             <p class="hint">
-              Type the path of a folder above to open it, or run{" "}
-              <code>rvw .</code> in it.
+              {search() && "Nothing matches. "}Type the path of a folder above
+              to open it, or run <code>rvw .</code> in it.
             </p>
           </Show>
           <Show when={desktop}>

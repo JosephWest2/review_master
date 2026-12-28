@@ -56,6 +56,7 @@ pub struct Api {
     pub(super) desktop: desktop::Desktop,
     pub(super) builds: Arc<indexing::Builds>,
     pub(super) watches: Arc<indexing::Watches>,
+    pub(super) folders: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Api {
@@ -93,6 +94,7 @@ impl Api {
             desktop: Default::default(),
             builds: Default::default(),
             watches: Default::default(),
+            folders: Default::default(),
         })
     }
 
@@ -507,7 +509,7 @@ async fn inbox(State(api): State<Api>, Path(after): Path<String>, headers: Heade
             Ok(json!({
                 "queue": queue,
                 "history": history,
-                "repositories": api.store.repositories().await?,
+                "repositories": api.repositories().await?,
                 "cursor": cursor,
                 "arrivals": arrivals,
             }))

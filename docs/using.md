@@ -43,7 +43,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   The count starts at zero the first time this window reads the launcher list from a store.
 - Type the path of a folder in the launcher to open it, `~` included, or click *Open a folder…* in
   the desktop window.
-- `Shift+l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
+- `Shift+l` opens the launcher: reviews from every repository, and agents beside repositories. The
+  repository you opened last is the first, and one whose folder is gone is at the end. Sort,
   search or filter by mode (*Blocking* or *Non-blocking*). Each entry shows who asked and from
   which session.
 - Click a repository to explore it. The filter button beside it shows only its reviews. `Enter` in
@@ -72,12 +73,13 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   *Make non-blocking* or *Make blocking* unless policy requires blocking;
   agents can change the mode too. For a later revision it starts with your last answer and what
   the agent has said of each revision since.
-- The review name and commit pickers sit to the left of the file path. The reading list keeps
+- The review name and commit pickers sit to the left of the file path or above it. The reading list keeps
   the author's sections and order, with each file's ranges, check and open threads.
   The header counts what you have read.
   Reopen a review or a repository from the launcher to go to the first unchecked item, at its
   first unticked range if you have read part of it. If every item is checked, or nothing is
-  ticked yet, you start at the top. A link to a specific item still takes you there. A review
+  ticked yet, you start at the top. A link to a specific item still takes you there. An item
+  without line ranges opens at the first change of its file. A review
   without a reading list opens at the first change of the first changed file.
 - The current item's note opens at the top right, below the controls in a narrow window, and takes
   up to 40% of the window's height, less while Peek is open. A note with a diagram takes all of
@@ -86,7 +88,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   close it or go to another item. You can also scroll inside it, or use *Collapse* to give the code
   more room. While the focus is in the note, `↑`, `↓`, the page keys, `Home` and
   `End` scroll it.
-- `j` and `k` move between items. Within a multi-range item, `Shift-j` and `Shift-k` move
+- `j` and `k` move between items. At the end they say how many are not read. `x` there goes on
+  to the first of those, and says so. A held `x` checks off one item. Within a multi-range item, `Shift-j` and `Shift-k` move
   forward and back by starting line, head ranges first, then base ranges. They stop at either
   end. A jump opens the whole source, even from changes only, marks the range in blue and
   shows its number above the code. `Alt-Down` and `Alt-Up` still move between changes.

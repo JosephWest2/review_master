@@ -31,13 +31,19 @@ impl Store {
         }).await
     }
 
+    /// Every repository there is something of, the last used first.
     pub async fn repositories(&self) -> Result<Vec<String>> {
         self.read(|db| {
             let mut q = db.sql.prepare(
-                "SELECT name AS scope FROM scopes UNION SELECT scope FROM reviews UNION SELECT scope FROM reading_lists ORDER BY scope",
+                "SELECT name,rowid AS used FROM scopes UNION ALL SELECT scope,0 FROM reviews
+                 UNION ALL SELECT scope,0 FROM reading_lists ORDER BY used DESC,name",
             )?;
-            Ok(q.query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?)
+            let mut all: Vec<String> = q
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut seen = std::collections::BTreeSet::new();
+            all.retain(|name| seen.insert(name.clone()));
+            Ok(all)
         })
         .await
     }

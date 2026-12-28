@@ -770,6 +770,12 @@ main {
 .itemLink small {
   font-size: 0.84rem;
 }
+/* It gives up its room before a mark such as "Changed" is out of view. */
+.itemLink .folder {
+  width: 2.5rem;
+  flex: 1 1 auto;
+  text-align: right;
+}
 .item.read,
 .rangeRow.read {
   color: var(--muted);
@@ -968,13 +974,28 @@ main {
   overflow: auto;
   white-space: nowrap;
 }
+/* From here on there is room beside a note for the layout buttons and the name of
+   a file on one row. */
+@container window (width >= 101.5rem) {
+  .toolbar {
+    flex-basis: clamp(34rem, 100cqw - var(--panel-width) - 26.5rem, 53rem);
+  }
+}
 /* The bar wraps before it cuts a title shorter than this. Room that is left
-   goes to the title, up to its text, and to the path. */
+   goes to the title, up to its text, and to the row of the file. */
 .toolbar h1 {
   color: var(--ink);
   flex: 1 1 min(18rem, 40%);
   max-width: max-content;
   padding-inline: var(--bar-inset);
+}
+/* The path and what shows the file. It has the same width for each file, so that
+   the bar has as many rows for the next one and the code stays where it is. */
+.fileBar {
+  display: flex;
+  flex-wrap: wrap;
+  flex: 1 1 55rem;
+  min-width: 0;
 }
 /* They wrap together. A bar too narrow for all of them breaks between them. */
 .tools {
@@ -988,18 +1009,27 @@ main {
   gap: 0.5rem;
   padding-left: 0.5rem;
 }
-.bar :is(.segment, .answers, .hold, .pathSlot, .tools, .against) {
+.bar :is(.segment, .answers, .hold, .fileBar, .pathSlot, .tools, .against) {
   align-self: stretch;
 }
 .bar .answers {
   gap: 0;
 }
 .pathSlot {
-  flex: 1 1 8rem;
+  flex: 1 1 0;
   /* The file name always fits. The bar wraps before it would be cut. */
   min-width: min-content;
   display: flex;
   justify-content: center;
+}
+/* Here a short name still fits beside the commits. */
+@container window (max-width: 41.85rem) {
+  .fileBar {
+    display: contents;
+  }
+  .pathSlot {
+    flex-basis: 8rem;
+  }
 }
 .pathSlot > .path {
   /* Only the folders give up room, starting from the far end. */

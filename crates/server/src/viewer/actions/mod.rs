@@ -227,13 +227,13 @@ impl Api {
             .reserve(&repo, review_id, v["view"].as_str())
             .await?;
         let opening = existing.is_none();
-        let window = if let Some(w) = existing {
+        let mut window = if let Some(w) = existing {
             w
         } else {
             let shot = if let Some(revision) = latest {
                 json!({"review_id":v["review_id"],"revision":revision})
             } else {
-                let mut input = json!({"repo":repo});
+                let mut input = json!({"repo":repo,"agent":true});
                 if let Some(at) = v.get("at") {
                     input["at"] = reference(at);
                 }
@@ -288,6 +288,7 @@ impl Api {
         if agent.trim().is_empty() {
             return Err(invalid("Give an agent name or omit it to use the session"));
         }
+        window.agent.clone_from(&agent);
         if action == Action::Show {
             // It is about the one before.
             result.as_object_mut().unwrap().remove("not_shown");
