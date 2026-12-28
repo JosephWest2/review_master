@@ -52,6 +52,14 @@ pub(super) fn identity(mut symbol: &str) -> Option<(&str, &str)> {
     Some((name, component(&mut symbol)?))
 }
 
+/// The same name with another version of its package.
+pub(super) fn with_version(symbol: &str, version: &str) -> Option<String> {
+    let (_, old) = identity(symbol)?;
+    let at = old.as_ptr() as usize - symbol.as_ptr() as usize;
+    let rest = &symbol[at + old.len()..];
+    Some(format!("{}{version}{rest}", &symbol[..at]))
+}
+
 fn simple(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"_$+-".contains(&b)
 }

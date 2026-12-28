@@ -95,6 +95,7 @@ export const parts = {
     "exploration reference names",
     "late colours",
     "filtered files",
+    "index after a commit",
     "viewer comparison",
     "checked ranges",
     "layouts while loading",
