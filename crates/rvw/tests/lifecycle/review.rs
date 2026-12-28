@@ -383,7 +383,12 @@ fn run(stdio: bool) {
         second["base"]["requested_commit"],
         first["base"]["requested_commit"]
     );
-    assert_eq!(second["base"]["requested"], first["base"]["requested"]);
+    // Its name, HEAD~1, means the first head by now.
+    assert_eq!(first["base"]["requested"], "HEAD~1");
+    assert_eq!(
+        second["base"]["requested"],
+        first["base"]["requested_commit"]
+    );
     let approve = json!({"review_id":id,"revision":2,"option":"approve"});
     hold("600000");
     home.owner("respond", approve.clone());

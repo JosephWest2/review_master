@@ -430,14 +430,21 @@ impl Kind for Code {
                 .entry("compare")
                 .or_insert_with(|| base["compare"].clone());
         }
-        let mut prepared = self
-            .reader(request.scope)
-            .and_then(|reader| reader.operation().prepare(payload, self.policy.as_ref()))
+        let reader = self.reader(request.scope).map_err(invalid)?;
+        let mut prepared = reader
+            .operation()
+            .prepare(payload, self.policy.as_ref())
             .map_err(invalid)?;
-        // It is the commit of the revision before, under the name that one had.
-        for name in ["requested", "requested_ref"] {
-            if let Some(value) = kept.and_then(|base| base.get(name)) {
-                prepared.payload["base"][name] = value.clone();
+        // The commit of the revision before keeps the name that one gave it only
+        // while the name still means it. HEAD~1 is another commit after a fix.
+        if let Some(base) = kept
+            && let Some(name) = base["requested"].as_str()
+            && let Ok((id, reference)) = reader.operation().resolve(name)
+            && base["requested_commit"] == id
+        {
+            prepared.payload["base"]["requested"] = json!(name);
+            if let Some(reference) = reference {
+                prepared.payload["base"]["requested_ref"] = json!(reference);
             }
         }
         Ok(prepared)

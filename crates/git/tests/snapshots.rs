@@ -634,6 +634,71 @@ fn merge_base_direct_and_independent_repeatable_pins() {
 }
 
 #[test]
+fn a_kept_base_has_its_name_only_while_that_means_it() {
+    // What a revision without a base says of it: its name, ref and commit.
+    let revise = |r: &Repo, head: &str, first: &core::Revision| {
+        let prepared = r
+            .code()
+            .prepare(core::Prepare {
+                scope: r.scope(),
+                number: 2,
+                payload: json!({ "head": head }),
+                previous: Some(first),
+            })
+            .unwrap();
+        let base = prepared.payload["base"].clone();
+        assert_eq!(
+            base["requested_commit"],
+            first.payload["base"]["requested_commit"]
+        );
+        (base["requested"].clone(), base["requested_ref"].clone())
+    };
+    let named = |name: &str| (json!(name), Value::Null);
+
+    // A fix on top.
+    let r = Repo::new();
+    r.file("a", "1");
+    let start = r.commit();
+    r.file("a", "2");
+    let change = r.commit();
+    let first = r
+        .prepare(json!({"head":"HEAD","base":"HEAD~1"}), 1)
+        .unwrap();
+    assert_eq!(revise(&r, "HEAD", &first), named("HEAD~1"));
+    r.file("a", "3");
+    r.commit();
+    assert_eq!(revise(&r, "HEAD", &first), named(&start));
+
+    // The working tree, committed in between.
+    r.git(&["reset", "-q", "--hard", &change]);
+    r.file("a", "4");
+    let first = r
+        .prepare(json!({"head":"WORKTREE","base":"HEAD"}), 1)
+        .unwrap();
+    assert_eq!(revise(&r, "WORKTREE", &first), named("HEAD"));
+    r.commit();
+    r.file("a", "5");
+    assert_eq!(revise(&r, "WORKTREE", &first), named(&change));
+    r.commit();
+
+    // A branch that is rebased on what came to main.
+    r.git(&["switch", "-q", "-c", "feat"]);
+    r.file("feat", "1");
+    r.commit();
+    let first = r.prepare(json!({"head":"feat","base":"main"}), 1).unwrap();
+    let main = first.payload["base"]["requested_commit"].as_str().unwrap();
+    assert_eq!(
+        revise(&r, "feat", &first),
+        (json!("main"), json!("refs/heads/main"))
+    );
+    r.git(&["switch", "-q", "main"]);
+    r.file("b", "1");
+    r.commit();
+    r.git(&["rebase", "-q", "main", "feat"]);
+    assert_eq!(revise(&r, "feat", &first), named(main));
+}
+
+#[test]
 fn missing_objects_shallow_unrelated_and_empty_diffs() {
     let r = Repo::new();
     r.file("a", "a");
