@@ -843,7 +843,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await zoom("0", 1);
   await open();
   await captureCopy();
-  await page.mouse.move(690, 420);
+  await page.mouse.move(690, 430);
   await press("Home");
   await press("ArrowDown");
   await labels.locator(".active").filter({ hasText: "second line" }).waitFor();
@@ -851,7 +851,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await zoom("-", 1);
   await page.mouse.wheel(0, 120);
   await page.waitForFunction(() => document.querySelector(".code").scrollTop >= 119);
-  const hovered = await postUnderPointer([690, 420], "head", path, "Scrolled after zoom");
+  const hovered = await postUnderPointer([690, 430], "head", path, "Scrolled after zoom");
   await press("Shift+ArrowDown");
   await press(process.platform === "darwin" ? "Meta+c" : "Control+c");
   await page.waitForFunction(() => window.copied);
@@ -862,7 +862,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   // A busy renderer can finish the whole zoom round trip before the frame
   // that checks the pointer again. Hold that frame until zoom is back at 100%.
   await open();
-  await page.mouse.move(690, 420);
+  await page.mouse.move(690, 430);
   await press("Home");
   await press("ArrowDown");
   await labels.locator(".active").filter({ hasText: "second line" }).waitFor();
@@ -874,15 +874,15 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await press("Escape");
   await page.mouse.wheel(0, 120);
   await page.waitForFunction(() => document.querySelector(".code").scrollTop >= 119);
-  await postUnderPointer([690, 420], "head", path, "Scrolled after a quick zoom round trip");
+  await postUnderPointer([690, 430], "head", path, "Scrolled after a quick zoom round trip");
   // Wrapped rows are taller than a line. With the mouse resting on the code
   // while wrap mode opens a new viewer, a resize or a late zoom recheck must
   // leave the same line under it, and so must a zoom after a click.
   await open();
-  await page.mouse.move(690, 420);
+  await page.mouse.move(690, 430);
   await press("y");
   await page.locator(".code.wrap").waitFor();
-  const under = (y = 420) =>
+  const under = (y = 430) =>
     page.evaluate((y) => document.elementFromPoint(690, y).closest(".row").dataset.row, y);
   const frames = () =>
     page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
