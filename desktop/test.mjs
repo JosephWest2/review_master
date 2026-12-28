@@ -568,6 +568,9 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     assert.equal(failure, "ERR_CONNECTION_REFUSED");
   };
   // Someone who begins to type while a page is on its way keeps the old page.
+  await page.evaluate(() => {
+    window.before = true;
+  });
   const starts = await app.evaluateHandle(({ BrowserWindow }) => ({
     load: new Promise((done) =>
       BrowserWindow.getAllWindows()[0].webContents.once("did-start-navigation", () => done()),
