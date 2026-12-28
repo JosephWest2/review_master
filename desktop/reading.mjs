@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { change } from "./installation.mjs";
 import { frames } from "./navigation.mjs";
 
@@ -67,24 +68,49 @@ export async function readReview(page, root, env, rvw) {
   const review = submit("Weigh the harvest", [
     { path: "basket/count.txt", note: "One line." },
     { path: "store/count.txt", note: long },
-    { path: "count.txt" },
+    { path: "count.txt", note: "```mermaid\nflowchart TD\n  A --> B --> C --> D\n```" },
   ]);
   const notice = notices.filter({ hasText: "Weigh the harvest" });
   await notice.waitFor();
   await page.goto(review.items[0].url);
   await page.locator(".note").waitFor();
   await page.goto(`${new URL(page.url()).origin}/`);
+  execFileSync(rvw, ["open", "--browser"], options);
+  const second = await page.context().browser().newPage();
+  const launch = readFileSync(join(env.HOME, "launch"), "utf8");
+  await second.goto(pathToFileURL(launch).href, { waitUntil: "commit" });
+  await second.locator(".launcher .entry").first().waitFor();
   const other = submit("Another harvest");
-  const told = notices.filter({ hasText: "Blocking review · Another harvest" });
+  const about = { hasText: "Blocking review · Another harvest" };
+  const told = notices.filter(about);
   await told.waitFor();
+  const toldThere = second.locator(".messages > div").filter(about);
+  await toldThere.waitFor();
   await page.locator(".entry button").filter({ hasText: "Another harvest" }).first().click();
   // Without a list it opens at the first change, not at the first file.
   await page.locator('.code[aria-label="basket/count.txt"] .row.active').waitFor();
   assert.match(await page.locator(".code .row.active").textContent(), /90.*line 90/);
   await told.waitFor({ state: "detached" });
+  await toldThere.waitFor({ state: "detached" });
+  await second.close();
   agent("revise", { review_id: other.review_id, head: "change" });
   await notices.filter({ hasText: "Blocking review · Revision 2 · Another harvest" }).waitFor();
   agent("withdraw", { review_id: other.review_id });
+
+  // A diagram that is drawn after the code is shown does not move it.
+  const drawn = Promise.withResolvers();
+  const later = (route) => drawn.promise.then(() => route.continue());
+  await page.route("**/diagram.html", later);
+  await page.goto(review.items[2].url);
+  const code = page.locator('.code[aria-label="count.txt"]');
+  await code.locator(".source").first().waitFor();
+  await page.locator(".note.expanded pre").waitFor();
+  const before = await code.boundingBox();
+  drawn.resolve();
+  await page.locator(".note canvas").waitFor();
+  await frames(page);
+  assert.deepEqual(await code.boundingBox(), before);
+  await page.unroute("**/diagram.html", later);
 
   // Files of one name show their folders, and one without a folder shows none.
   await page.goto(review.items[0].url);
@@ -101,14 +127,14 @@ export async function readReview(page, root, env, rvw) {
   assert.equal(await button("Show all").count(), 0);
   await page.keyboard.press("j");
   await button("Show all").waitFor();
-  const [note, code] = await heights();
-  assert.ok(note > 0.35 * 720 && code > note, `${note} px of note over ${code} px of code`);
+  const [note, below] = await heights();
+  assert.ok(note > 0.35 * 720 && below > note, `${note} px of note over ${below} px of code`);
   // One action shows it whole over the code, which stays where it is. The keys
   // scroll it, and the next entry closes it.
   await button("Show all").click();
   const whole = page.locator(".summary .contents");
   await whole.locator("canvas").waitFor();
-  assert.deepEqual(await heights(), [note, code]);
+  assert.deepEqual(await heights(), [note, below]);
   // Closing it leaves the focus where it was.
   const focused = (selector) =>
     page.waitForFunction((s) => document.activeElement.matches(s), selector);
