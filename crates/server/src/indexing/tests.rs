@@ -842,7 +842,7 @@ esac
     assert_eq!(parser.len(), 1);
     assert_eq!(
         (&parser[0]["project"], &parser[0]["state"]),
-        (&json!("."), &json!("failed"))
+        (&json!("."), &json!("not_built"))
     );
     std::fs::remove_dir(root.join("base.json")).unwrap();
     // Reused, and listed ahead of what failed.
@@ -985,15 +985,16 @@ async fn go_checks_the_callers_toolchain_and_modules_before_indexing() {
         .await
         .unwrap();
     let embed = "ui/serve.go:15:12: pattern build/*: no matching files found";
-    let unlisted = "pattern ./...: directory prefix . does not contain modules listed in go.work or their selected dependencies";
     let older = "go: module . listed in go.work file requires go >= 1.27.0, but go.work lists go 1.24; to update it:";
     // What go says next, so the advice is for the message before.
     for (remedy, next) in [
         ("go.dev", "a.go:3:8: module lookup disabled by GOPROXY=off"),
         ("go mod download", embed),
-        ("Build or generate them", unlisted),
-        ("go work use .", older),
-        ("version on PATH, run go work use .", unlisted),
+        ("Build or generate them", older),
+        (
+            "version on PATH, run go work use .",
+            "go: go.mod file not found",
+        ),
         ("Name a directory", "go: errors parsing go.mod:"),
         ("", ""),
     ] {
@@ -1109,6 +1110,13 @@ fn resolution_keeps_install_markers_python_versions_and_go_selection() -> anyhow
     assert_eq!(python.changed(&mut Seen::new()), None);
     fs::write(packages.join("single.py"), "")?;
     assert!(python.changed(&mut Seen::new()).is_some());
+    // Packages that are installed only after the build.
+    let mut python = Resolution::default();
+    python.capture(root, root, "python", &[])?;
+    fs::create_dir(root.join(".venv"))?;
+    assert_eq!(python.changed(&mut Seen::new()), None);
+    fs::write(root.join(".venv/pyvenv.cfg"), "")?;
+    assert!(python.changed(&mut Seen::new()).is_some());
     let mut go = Resolution::default();
     go.capture(root, root, "go", &env)?;
     for name in ["GOOS", "GOARCH", "GOFLAGS", "GOWORK"] {
@@ -1199,10 +1207,13 @@ work)
     fi
     if test "$3" = -json; then
         if test -e "${PATH%%:*}/missing"; then
-            echo '{"Use":[{"DiskPath":"./unavailable"}]}'
+            echo '{"Use":[{"DiskPath":"."},{"DiskPath":"./unavailable"}]}'
             exit 0
         fi
-        test "$4" != "$PWD/go.work"
+        if test -e "${PATH%%:*}/alone"; then
+            echo '{"Use":[{"DiskPath":"./other"}]}'
+            exit 0
+        fi
         echo '{"Use":[{"DiskPath":"."}],"Replace":[{"Old":{"Path":"example.org/other"},"New":{"Path":"../local path"}}]}'
     else
         test "$3" = -dropuse=.
@@ -1213,7 +1224,7 @@ work)
 list)
     echo called > "${PATH%%:*}/list"
     if test "$GOWORK" = off; then
-        test "$GOFLAGS" = -mod=readonly
+        test -e "${PATH%%:*}/alone" || test "$GOFLAGS" = -mod=readonly
         echo "missing go.sum entry for module providing package github.com/google/uuid" >&2
         exit 1
     fi
@@ -1305,6 +1316,11 @@ test -s "$GOWORK.sum"
             .contains("go mod download all")
     );
     fs::remove_file(data.path().join("plain"))?;
+    // go.work lists another module only, so this one is built without it.
+    fs::write(data.path().join("alone"), "")?;
+    let alone = run().await?;
+    assert!(alone["missing"].to_string().contains("go.sum"), "{alone}");
+    fs::remove_file(data.path().join("alone"))?;
     let built = run().await?;
     assert_eq!(built["state"], "attached", "{built}");
     assert_eq!(git(&["status", "--porcelain"]), "");
@@ -1774,6 +1790,51 @@ async fn an_index_answers_for_every_commit_with_its_tree() -> anyhow::Result<()>
     Ok(())
 }
 
+// An agent works in one, and Git does not ignore it by itself.
+#[tokio::test]
+async fn a_worktree_inside_the_repository_is_not_its_code() -> anyhow::Result<()> {
+    use std::fs;
+    let (_dir, root) = repository(&[
+        (".gitignore", "index\nwait\n"),
+        ("setup.py", ""),
+        ("a.py", "fn add() {}\n"),
+    ]);
+    fake_index(&root, ".", &["a.py"])?;
+    commit(&root);
+    let fake = Fake::new(&root).await?;
+    fake.build(json!({})).await?;
+    let state = |list: Value| list["builds"][0]["state"].clone();
+    assert_eq!(state(fake.settled().await), "attached");
+    let mut git = std::process::Command::new("git");
+    git.args("worktree add -q --detach trees/one".split(' '));
+    assert!(git.current_dir(&root).status()?.success());
+    assert_eq!(state(fake.settled().await), "attached");
+    let api = &fake.api;
+    let python = (Some("python"), None);
+    api.change_index(fake.scope.clone(), "WORKTREE".into(), None, python)
+        .await?;
+    fs::write(root.join("wait"), "")?;
+    fake.build(json!({})).await?;
+    // Once it runs, it knows the files.
+    while state(
+        api.indexing(
+            crate::operations::Action::ListIndexers,
+            fake.scope.clone(),
+            json!({}),
+        )
+        .await?,
+    ) != "running"
+    {
+        tokio::task::yield_now().await;
+    }
+    fs::write(root.join("trees/one/a.py"), "edited")?;
+    fs::remove_file(root.join("wait"))?;
+    let list = fake.settled().await;
+    assert_eq!(list["builds"][0]["state"], "attached", "{list}");
+    fake.api.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_index_attached_by_hand_to_another_commit_outlives_a_build() -> anyhow::Result<()> {
     let (_dir, root) = repository(&[
@@ -2091,6 +2152,25 @@ async fn an_agent_is_told_the_state_of_the_index() -> anyhow::Result<()> {
     std::fs::write(root.join("Cargo.lock"), "")?;
     expect(told(None).await, "failed", false, "stopped without");
     std::fs::remove_file(root.join("fail"))?;
+    std::fs::write(root.join("wait"), "")?;
+    // The error of this one says to build again, so that is offered.
+    fake.build(json!({})).await?;
+    let list = async || {
+        let list = crate::operations::Action::ListIndexers;
+        let list = fake.api.indexing(list, fake.scope.clone(), json!({}));
+        list.await.unwrap()["builds"].clone()
+    };
+    while list().await[0]["state"] != "running" {
+        tokio::task::yield_now().await;
+    }
+    std::fs::create_dir(root.join(".venv"))?;
+    std::fs::write(root.join(".venv/a.py"), "")?;
+    std::fs::remove_file(root.join("wait"))?;
+    fake.settled().await;
+    let error = list().await[0]["error"].to_string();
+    assert!(error.contains(".venv/a.py was added"), "{error}");
+    expect(told(None).await, "stale", true, "another state of the code");
+    std::fs::remove_dir_all(root.join(".venv"))?;
     std::fs::write(root.join("wait"), "")?;
     fake.build(json!({})).await?;
     let cancel = crate::operations::Action::CancelBuild;

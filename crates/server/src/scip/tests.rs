@@ -5223,6 +5223,76 @@ async fn a_go_name_leads_to_the_module_that_the_project_reads() -> Result<()> {
     Ok(())
 }
 
+// A vendored release has no index of its own. A module that go.work puts in
+// place of another has one, and scip-go names it by its path here.
+#[tokio::test]
+async fn a_go_name_leads_to_the_copy_here_that_go_builds() -> Result<()> {
+    let own = "222222222222";
+    let listed = "# ex.com/a v1.0.0\n## explicit\nex.com/a\n";
+    let work = "use ./b\nreplace ex.com/a => ./a\n";
+    for (name, file, text, directory, version, expected) in [
+        (
+            "vendored",
+            "b/vendor/modules.txt",
+            listed,
+            "b/vendor/ex.com/a",
+            "v1.0.0",
+            "jump resolved",
+        ),
+        (
+            "another release",
+            "b/vendor/modules.txt",
+            listed,
+            "b/vendor/ex.com/a",
+            "v1.1.0",
+            "external",
+        ),
+        ("replaced", "go.work", work, "a", own, "jump scip"),
+    ] {
+        let source = format!("{directory}/a.go");
+        let mut files = vec![
+            (
+                "b/go.mod",
+                "module ex.com/b\ngo 1.21\nrequire ex.com/a v1.0.0\n",
+            ),
+            (
+                "b/b.go",
+                "package b\nimport \"ex.com/a\"\nfunc Go() { a.Add() }\n",
+            ),
+            (file, text),
+            (&source, "package a\nfunc Add() {}\n"),
+        ];
+        if name == "replaced" {
+            files.push(("a/go.mod", "module ex.com/a\n"));
+        }
+        let f = Fixture::new(&files);
+        let path = f.dir.path().canonicalize()?.join("source/a");
+        let add = |module: &str| format!("scip-go gomod {module} {version} `ex.com/a`/Add().");
+        let go = format!("scip-go gomod ex.com/b {own} `ex.com/b`/Go().");
+        let module = match name {
+            "replaced" => path.to_str().unwrap(),
+            _ => "ex.com/a",
+        };
+        let calls = vec![
+            record(&go, true, &[2, 5, 7]),
+            record(&add(module), false, &[2, 14, 17]),
+        ];
+        let mut all = vec![("go", "b", vec![doc("b.go", calls)])];
+        if name == "replaced" {
+            let add = record(&add("ex.com/a"), true, &[1, 5, 8]);
+            all.push(("go", "a", vec![doc("a.go", vec![add])]));
+        }
+        let nav = built(&f, &all, "b/b.go").await?;
+        let (kind, found) = places(&nav, 3, 15).await?;
+        assert_eq!(kind, expected, "{name}");
+        if kind != "external" {
+            assert_eq!(found, [format!("{source}:2")], "{name}");
+        }
+        nav.api.shutdown().await;
+    }
+    Ok(())
+}
+
 // axum-extra in axum has its own index beside the one of the workspace.
 #[tokio::test]
 async fn a_rust_name_of_another_crate_here_is_not_external() -> Result<()> {
