@@ -193,8 +193,25 @@ export function renderCode(
     restored !== undefined && options.position?.offset === undefined;
   let ending = false;
   let origin: typeof pointer;
-  // The line that was last clicked or gone to.
+  // The line that was last clicked or gone to. Another layout of the same text
+  // keeps it.
   let pressed: Point | undefined;
+  const { pressed: click, headId, baseId } = options.position ?? {};
+  if (
+    click &&
+    (click.side === "head"
+      ? headId === page.after?.id
+      : baseId === page.before?.id)
+  ) {
+    const row = rows.loaded(click.side, click.line);
+    if (row !== undefined) pressed = { row, side: click.side, column: 1 };
+  }
+  // Where the mouse was then.
+  let pressedAt: typeof pointer;
+  // The keys go on from there, line by line. The code then moves no more than the
+  // next line needs.
+  let fromClick = false,
+    near = false;
   // The pointer rests on something over the code, such as a list.
   let covered = false;
   // A list open at a name is inside the scroller, but is not code.
@@ -390,6 +407,10 @@ export function renderCode(
       const old = unchanged(rows.data.get(i));
       if (line && old) same = { old, line, offset: top - heights.top(i) };
     }
+    const click =
+      pressed && visible(pressed.row)
+        ? rows.data.get(pressed.row)?.[pressed.side]
+        : undefined;
     if (cell)
       return {
         line: cell.line,
@@ -406,6 +427,10 @@ export function renderCode(
         headOffset,
         offset: top - heights.top(row),
         left: across.offsets(),
+        pressed:
+          pressed && click
+            ? { side: pressed.side, line: click.line }
+            : undefined,
         active: selected
           ? {
               side: at.side,
@@ -1232,6 +1257,7 @@ export function renderCode(
     lastColumn?: number,
   ) {
     openingScroll = undefined;
+    if (!near) fromClick = false;
     afterJump = options.beginJump();
     // Moving line by line keeps the columns being read.
     uncover = mode !== "extend" && mode !== "step";
@@ -1260,11 +1286,14 @@ export function renderCode(
     };
     nameTarget = false;
     const start = heights.top(active);
-    if (
-      start < host.scrollTop ||
-      start + heights.line > host.scrollTop + host.clientHeight
-    )
-      host.scrollTop = standing(active);
+    const under = near ? heights.top(active + 1) : start + heights.line;
+    const pane = host.clientHeight;
+    // The sums and the browser round. Less than a pixel hides no line.
+    const above = start < host.scrollTop - 1;
+    if (above || under > host.scrollTop + pane + 1) {
+      const edge = above ? start : Math.min(start, under - pane);
+      host.scrollTop = near ? edge : standing(active);
+    }
     focus();
     draw();
     if (mode === "line" || mode === "step" || (which && !mode))
@@ -1558,6 +1587,7 @@ export function renderCode(
       column = p.column;
       pressed = p;
       pointer = pointerAt(e);
+      pressedAt = pointer;
       if (e.detail >= 2) {
         selection =
           e.detail === 2
@@ -1600,7 +1630,7 @@ export function renderCode(
         Math.hypot(pointer.x - origin.x, pointer.y - origin.y) <= 4
       )
         return;
-      pinned = false;
+      pinned = fromClick = false;
       point(e.clientX, e.clientY, true);
     },
     { signal },
@@ -1620,7 +1650,21 @@ export function renderCode(
   function moveToRow(row: number) {
     jump(row, split ? side : undefined, 1, "step");
   }
+  // The keys start from a line that was clicked, until the mouse moves on. A
+  // clicked name and marked text stay while they scroll.
+  function startAtClick() {
+    if (pinned || !pressed || !visible(pressed.row)) return;
+    if (selection && highlighted(selection)) return;
+    if (!pointer || !pressedAt) return;
+    if (Math.hypot(pointer.x - pressedAt.x, pointer.y - pressedAt.y) > 4)
+      return;
+    ({ row: active, side, column } = pressed);
+    pinned = "jump";
+    origin = pointer;
+    fromClick = true;
+  }
   function moveLine(direction: number, extend: boolean) {
+    startAtClick();
     if (!pinned && !extend) {
       host.scrollBy(0, direction * heights.line);
       return;
@@ -1636,8 +1680,13 @@ export function renderCode(
       )
         row += direction;
       if (row < 0 || row >= total) return;
+      near = fromClick;
       jump(row, which, 1, "extend");
-    } else moveToRow(row);
+    } else {
+      near = fromClick;
+      moveToRow(row);
+    }
+    near = false;
   }
   // Marks the name that the keys went to.
   function shadeName() {
@@ -1654,6 +1703,7 @@ export function renderCode(
     });
   }
   function moveName(direction: number) {
+    startAtClick();
     if (!pinned) {
       across.by(side, direction * 40);
       return;
