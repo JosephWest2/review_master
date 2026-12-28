@@ -128,13 +128,71 @@ export async function desktopComment(page) {
 }
 
 // A command that opens another page while someone writes only offers it.
-export async function openWhileTyping(page, cli) {
+export async function openWhileTyping(page, cli, { agent, path }, repo, folder, reportPaint) {
   const field = page.locator(".blurb textarea");
   const here = page.url();
   await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
   await page.keyboard.press("c");
-  await field.pressSequentially("Half a ");
-  assert.match(cli("open"), /window/);
+  await field.waitFor();
+  const another = page.locator(".messages .bar").filter({ hasText: "Another page" });
+  const dismiss = async () => {
+    await another.getByLabel("Dismiss").click();
+    await another.waitFor({ state: "detached" });
+  };
+  // Also with nothing written yet.
+  assert.match(cli("open"), /typing/);
+  await dismiss();
+  await page.keyboard.type("Half a ");
+  assert.equal(await field.inputValue(), "Half a ");
+  // The offer of a review leaves its own notice alone, and goes when the review does.
+  const { review_id } = agent("submit", {
+    repo,
+    head: "HEAD",
+    title: "Soon withdrawn",
+    items: [{ path }],
+    mode: "blocking",
+  });
+  const about = page.locator(".messages .bar").filter({ hasText: "Soon withdrawn" });
+  await about.filter({ hasText: "Blocking review" }).waitFor();
+  assert.match(cli("open", review_id), /typing/);
+  await about.filter({ hasText: "Ready to open" }).waitFor();
+  assert.equal(await about.filter({ hasText: "Blocking review" }).count(), 1);
+  agent("withdraw", { review_id });
+  await about.filter({ hasText: "Ready to open" }).waitFor({ state: "detached" });
+  // An agent hears it too.
+  const { opening, offered, view } = agent("context", { repo: folder });
+  assert.deepEqual([opening, offered], [true, true]);
+  // Until the page is open, each answer says so.
+  const again = agent("context", { repo: folder, view });
+  assert.deepEqual([again.opening, again.offered], [false, true]);
+  // Once the notice is gone, so is the page, and the agent hears it. The daemon notices the
+  // end of a request.
+  const gone = async (view) => {
+    for (const end = Date.now() + 5000; ; await new Promise((done) => setTimeout(done, 50))) {
+      try {
+        const { offered } = agent("context", { repo: folder, view });
+        assert.ok(Date.now() < end, `still there, offered: ${offered}`);
+      } catch (error) {
+        if (!/no longer showing/.test(error.stdout)) throw error;
+        return;
+      }
+    }
+  };
+  await dismiss();
+  await gone(view);
+  // A link in a paired browser takes the place of the notice.
+  const offers = () => {
+    const { offered, view } = agent("context", { repo: folder });
+    assert.equal(offered, true);
+    return view;
+  };
+  const replaced = offers();
+  await page.evaluate(async () => {
+    const { owner } = await import("/session.js");
+    await owner("open_link", { path: "/r/rv_fff0" });
+  });
+  await gone(replaced);
+  assert.match(cli("open"), /typing/);
   assert.equal(page.url(), here);
   await page.keyboard.type("text");
   assert.equal(await field.inputValue(), "Half a text");
@@ -145,8 +203,31 @@ export async function openWhileTyping(page, cli) {
   await page.locator(".code .marker.draft").first().click();
   assert.equal(await field.inputValue(), "Half a text");
   await field.fill("");
-  await field.press("Escape");
-  await field.waitFor({ state: "detached" });
+  // Nobody has to say that the page with the notice went away. The pages after it take keys
+  // once they are painted.
+  const paint = await page.addInitScript(reportPaint);
+  for (const leave of ["goBack", "reload"]) {
+    const left = offers();
+    await another.waitFor();
+    await field.press("Escape");
+    await field.waitFor({ state: "detached" });
+    await page[leave]();
+    await gone(left);
+    if (leave === "goBack") await page.goForward();
+    await page.locator(".source[data-presented], .source [data-presented]").first().waitFor();
+    await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
+    await page.keyboard.press("c");
+    await field.waitFor();
+  }
+  await paint.dispose();
+  // Opened, it is a page like any other.
+  const last = offers();
+  await another.getByRole("button", { name: "Open", exact: true }).click();
+  await page.locator(".source").filter({ hasText: "Plain directory" }).first().waitFor();
+  const open = agent("context", { repo: folder, view: last });
+  assert.deepEqual([open.opening, open.offered], [false, undefined]);
+  await page.goBack();
+  await page.locator(".source").filter({ hasText: "label 2" }).first().waitFor();
 }
 
 // With a push editor open, the line follows a wait that starts and one that stops.

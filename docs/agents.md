@@ -42,6 +42,9 @@ A new operation goes into `crates/server/src/operations.rs` and into this table.
 
 Opening a path with `rvw .` prints how the window or browser opens, then navigation. It starts
 the browser after that, and nothing waits for pairing.
+While the person types in the window, a notice there offers the page instead of opening it. The
+command line says so, and `get_context`, `show` and `annotate` answer with `offered` while the
+notice is there. If it goes without being opened, the `view` ends with it.
 `get_context`, `show` and `annotate` return the same information in `navigation` on both
 interfaces. Each entry names a project with an indexer by language and directory, with the
 `state` of its index for the displayed snapshot. `guidance` says what that means and what to do.

@@ -130,6 +130,7 @@ function restrict(contents, origin, connected, ready) {
   session.setPermissionCheckHandler(() => false);
   session.on("will-download", (event) => event.preventDefault());
   session.webRequest.onBeforeRequest(async ({ url, resourceType }, answer) => {
+    if (url === NOWHERE) return answer({});
     const own = webURL(url)?.origin === origin;
     if (own && resourceType === "mainFrame") {
       do await ready();
@@ -176,16 +177,31 @@ async function pair(contents, ticket) {
   });
 }
 
-// Resolves once the page is there. `loadURL` also settles on what the page before
+// A download, and `restrict` refuses those. Loading it takes the place of a load that is
+// under way and leaves the page as it is. `contents.stop()` would also cut the page's own
+// requests, such as the one that saves a draft.
+const NOWHERE = "data:application/octet-stream,";
+
+// Resolves once the page is there, or with "offered" when the one before it stays
+// because someone began to type in it. `loadURL` also settles on what the page before
 // it does: that one can still finish, or be stopped by this one.
 function open(contents, { href }) {
   return new Promise((resolve, reject) => {
     let arrived = false;
+    let how;
     const listeners = {
       "did-navigate": () => {
         arrived = true;
+        how = undefined;
       },
       whole: () => arrived && settle(),
+      // If the page still arrives, it goes on to its usual end.
+      stay: async () => {
+        if (arrived) return;
+        how = "offered";
+        await contents.loadURL(NOWHERE).catch(() => {});
+        if (!arrived) settle();
+      },
       // Something else that the person opened took its place.
       "did-fail-load": (_event, code, _description, url, isMainFrame) => {
         if (isMainFrame && url === href && code === -3) settle();
@@ -200,7 +216,7 @@ function open(contents, { href }) {
     function settle(error) {
       for (const [event, listener] of Object.entries(listeners)) contents.off(event, listener);
       if (error) reject(error);
-      else resolve();
+      else resolve(how);
     }
     for (const [event, listener] of Object.entries(listeners)) contents.on(event, listener);
     contents.loadURL(href).catch(() => {});
@@ -221,6 +237,7 @@ function zoom(contents, way) {
   if (next !== undefined) contents.setZoomFactor(next / 100);
 }
 ipcMain.on("zoom", ({ sender }, way) => zoom(sender, way));
+ipcMain.on("stay", ({ sender }) => sender.emit("stay"));
 
 // The page says which keys zoom, once it has the settings. They work whatever it
 // is doing, and also on a page that failed to load.
@@ -433,6 +450,7 @@ async function run() {
         path = url.pathname;
       }
       if (first) path ??= last.path ?? "/";
+      let how;
       if (path) {
         const page = webURL(origin + path);
         if (!path.startsWith("/") || page?.origin !== origin) throw Error();
@@ -440,7 +458,7 @@ async function run() {
         const event = `new CustomEvent("rvw-open", { cancelable: true, detail: ${JSON.stringify(path)} })`;
         const stays =
           !first && (await ask(window.webContents, `document.dispatchEvent(${event})`)) === false;
-        if (!stays) await open(window.webContents, page);
+        how = stays ? "offered" : await open(window.webContents, page);
         // The hidden pairing page precedes the reader's own jump history.
         if (first) {
           const history = window.webContents.navigationHistory;
@@ -449,7 +467,7 @@ async function run() {
       }
       if (first && last.maximized) window.maximize();
       raise(window);
-      return { window, origin };
+      return { window, origin, how };
     });
     return queue;
   }
@@ -572,7 +590,7 @@ async function run() {
   page.off("render-process-gone", died);
   page = null;
   recover(window, () => connected);
-  window.on("close", () => {
+  const remember = () => {
     try {
       const { pathname, hash } = new URL(window.webContents.getURL());
       const state = {
@@ -584,7 +602,8 @@ async function run() {
     } catch {
       // The next window opens as a new one.
     }
-  });
+  };
+  window.on("close", remember);
   // What each page is told: the shell stays the old one until the app is opened again.
   let news;
   const tell = () => news && !window.isDestroyed() && window.webContents.send(...news);
@@ -594,8 +613,8 @@ async function run() {
       // This load can wait for the next daemon, which is looked for below.
       const shown = show({ path });
       shown.catch(fail);
-      await Promise.race([shown, next.closed]);
-      next.socket.write("+");
+      const { how } = (await Promise.race([shown, next.closed])) || {};
+      next.socket.write(how === "offered" ? "-" : "+");
     }
     await next.closed;
     next = await successor(data, () => {
@@ -604,8 +623,11 @@ async function run() {
       tell();
     });
     if (!next) break;
-    if (next.origin !== origin)
+    if (next.origin !== origin) {
+      // This end closes no window.
+      remember();
       throw new Reason("Review Master was updated and has another address now. Open it again.");
+    }
     // The page has its session, and goes on by itself once it is let through.
     follow(next);
     news = next.build !== first.build && ["updated"];

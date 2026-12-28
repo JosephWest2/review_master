@@ -126,7 +126,7 @@ pub async fn call(
         Interface::Cli if unnamed => Some("unnamed"),
         Interface::Cli => Some("1"),
     };
-    let value = request(op.name, args, Some(&session), command_line).await?;
+    let mut value = request(op.name, args, Some(&session), command_line).await?;
     if op.viewer() && value["opening"] == true {
         let view = value["view"].as_str().context("Missing window handle")?;
         let launch = crate::install::launch(&format!("view={view}"), false, false).await;
@@ -140,7 +140,9 @@ pub async fn call(
             };
             let _ = control::endpoint(&dir, &format!("{outcome} {view}")).await;
         }
-        launch?;
+        if launch? {
+            value["offered"] = true.into();
+        }
     }
     if op.action == Action::Wait
         && let Some(ms) = value["retry_after_ms"].as_u64()

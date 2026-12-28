@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -567,6 +568,29 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     }, origin + path);
     assert.equal(failure, "ERR_CONNECTION_REFUSED");
   };
+  // Someone who begins to type while a page is on its way keeps the old page.
+  await page.evaluate(() => {
+    window.before = true;
+  });
+  const starts = await app.evaluateHandle(({ BrowserWindow }) => ({
+    load: new Promise((done) =>
+      BrowserWindow.getAllWindows()[0].webContents.once("did-start-navigation", () => done()),
+    ),
+  }));
+  await withSocket(app, (_electron, { sockets: [socket] }) => {
+    socket.prependOnceListener("end", () => socket.emit("data", Buffer.from("/r/rv_fff0\n")));
+  });
+  await ends();
+  await starts.evaluate(({ load }) => load);
+  await page.keyboard.press("c");
+  const offer = page.locator(".messages .bar").filter({ hasText: "Ready to open · rv_fff0" });
+  await offer.waitFor();
+  start(newer, port);
+  await goesOn(".");
+  assert.equal(await comment.inputValue(), `${draft}.`);
+  await comment.press("Backspace");
+  await comment.press("Escape");
+  await offer.getByLabel("Dismiss").click();
   for (const [path, way] of [
     ["/r/rv_fff1", "link"],
     ["/r/rv_fff2", "command"],
@@ -860,9 +884,29 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   });
   const hung = ["The page is not responding.", true];
   if (!mac) assert.deepEqual(await questions(), [second, [waits[0], true], hung]);
+  // After the crashes, Playwright can still name the page before. The window and the page
+  // say which one is there: the folder that was opened last.
+  const shown = await crashing.evaluate(async ({ BrowserWindow }) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    return [contents.getURL(), await contents.mainFrame.executeJavaScript("location.href")];
+  });
+  const opens = (address) => {
+    const id = /#explore=(\w+)$/.exec(address)?.[1];
+    return id && JSON.parse(readFileSync(join(data, "explorations", id), "utf8")).repo;
+  };
+  // Which page each one names, for a failure.
+  const known = { shown, playwright: written.url() };
+  const says = () =>
+    JSON.stringify(Object.entries(known).map(([who, at]) => [who, at, [at].flat().map(opens)]));
+  assert.equal(shown[0], shown[1], says());
+  assert.equal(opens(shown[0]), realpathSync(folder), says());
   await ends();
   start(rvw, "0");
   assert.match(await moved, /Could not open Review Master. .* has another address now. Open it/);
+  const saved = JSON.parse(readFileSync(join(data, "desktop/window.json"), "utf8"));
+  known.saved = saved.path;
+  const url = new URL(shown[0]);
+  assert.equal(saved.path, url.pathname + url.hash, says());
   cli("stop");
   start(rvw, port);
 }
@@ -1872,7 +1916,7 @@ async function installed(t, part, phase) {
   cli("config", "unset", "viewer.colors.background");
   phase("desktop comment");
   await desktopComment(page);
-  await openWhileTyping(page, cli);
+  await openWhileTyping(page, cli, submission, join(root, "thread-test"), plain, reportPaint);
   phase("desktop actions");
   await viewerActions(page, root, env, rvw, submission, t);
   phase("desktop overlap");

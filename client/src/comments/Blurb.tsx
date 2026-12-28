@@ -82,7 +82,7 @@ export function Blurb(props: {
         e.target instanceof Element &&
         !box.contains(e.target) &&
         !e.target.closest(
-          "dialog,.feedbackMenu,.feedbackButton,.commandsButton",
+          "dialog,.feedbackMenu,.feedbackButton,.commandsButton,.messages",
         )
       )
         props.close();

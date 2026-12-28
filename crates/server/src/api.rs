@@ -517,7 +517,7 @@ async fn inbox(State(api): State<Api>, Path(after): Path<String>, headers: Heade
 async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Request) -> Response {
     // Browser streams use the public listener. A paired local program
     // cannot turn a short private command slot into another long poll.
-    if matches!(name.as_str(), "settings_events" | "events")
+    if matches!(name.as_str(), "settings_events" | "events" | "viewer_offer")
         && request
             .extensions()
             .get::<Arc<tokio::sync::Semaphore>>()
@@ -554,7 +554,8 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
                 "Expected a review or item link",
             );
         }
-        return api.respond(Ok(json!({"opened": api.desktop.show(path).await})));
+        let opened = api.desktop.show(path).await.is_some();
+        return api.respond(Ok(json!({"opened": opened})));
     }
     if name == "settings_events" {
         let Some(after) = input["after"].as_i64().filter(|&id| id >= 0) else {
