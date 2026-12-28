@@ -155,6 +155,17 @@ export async function openWhileTyping(page, cli, { agent, path }, repo, folder) 
   // Until the page is open, each answer says so.
   const again = agent("context", { repo: folder, view });
   assert.deepEqual([again.opening, again.offered], [false, true]);
+  // Dismissed, it is no longer there to open.
+  const ended = page.waitForResponse((r) => r.url().endsWith("/owner/viewer_close"));
+  const another = page.locator(".messages .bar").filter({ hasText: "Another page" });
+  await another.getByLabel("Dismiss").click();
+  await ended;
+  await another.waitFor({ state: "detached" });
+  assert.throws(
+    () => agent("context", { repo: folder, view }),
+    ({ stdout }) => /no longer showing/.test(stdout),
+  );
+  await field.focus();
   assert.match(cli("open"), /typing/);
   assert.equal(page.url(), here);
   await page.keyboard.type("text");

@@ -765,13 +765,21 @@ export function App() {
     const { queue, history } = inbox();
     const title = [...queue, ...history].find((e) => e.review.id === id)?.review
       .title;
+    // An agent waits for this one, and is told while the notice is there.
+    let view = /#view=(vw_\w+)/.exec(path)?.[1];
     setMessages((messages) => [
       ...messages.filter((m) => m.opens === undefined),
       {
         text: `Ready to open · ${title ?? (id || "Another page")}`,
         opens: id,
         action: "Open",
-        run: () => location.assign(path),
+        run: () => {
+          view = undefined;
+          location.assign(path);
+        },
+        dismissed: () => {
+          if (view) request("viewer_close", { view }).catch(() => {});
+        },
       },
     ]);
   }
