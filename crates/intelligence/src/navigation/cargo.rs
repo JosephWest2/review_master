@@ -114,6 +114,20 @@ pub(super) fn resolve(manifests: &HashMap<String, Manifest>) -> HashMap<String, 
     packages
 }
 
+/// The directories of the packages that each package here depends on by path,
+/// from the text of every manifest. "" is the root.
+pub fn by_path<'a>(
+    manifests: impl Iterator<Item = (&'a str, &'a str)>,
+) -> HashMap<String, Vec<String>> {
+    let manifests = manifests
+        .filter_map(|(path, text)| Some((directory(path).to_owned(), read(path, text)?)))
+        .collect();
+    let packages = resolve(&manifests).into_iter();
+    packages
+        .map(|(dir, package)| (dir, package.crates.into_values().flatten().collect()))
+        .collect()
+}
+
 fn join(dir: &str, path: &str) -> Option<String> {
     let mut parts = dir.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>();
     for part in path.split('/') {

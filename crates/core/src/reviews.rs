@@ -783,15 +783,22 @@ impl Store {
     }
 
     /// Explicit UI action. Reading a view alone does not mark it seen.
-    pub async fn opened(&self, id: Id) -> Result<()> {
+    /// Without a revision it is the latest.
+    pub async fn opened(&self, id: Id, revision: Option<u32>) -> Result<()> {
         self.run(move |db| {
             let review = db.summary(id)?;
-            if db
-                .sql
-                .execute("UPDATE reviews SET opened=1 WHERE id=? AND opened=0", [id])?
-                > 0
-                && review.status == Status::Pending
-            {
+            let revision = revision.unwrap_or(review.latest_revision);
+            let before: u32 =
+                db.sql
+                    .query_row("SELECT opened FROM reviews WHERE id=?", [id], |r| r.get(0))?;
+            if before < revision {
+                db.sql.execute(
+                    "UPDATE reviews SET opened=? WHERE id=?",
+                    params![revision, id],
+                )?;
+                db.changed.set(true);
+            }
+            if before == 0 && review.status == Status::Pending {
                 db.event(id, "human", "review.opened", json!({}))?;
             }
             if db.sql.execute(
@@ -1704,13 +1711,13 @@ impl Reader {
 
     fn entry(&self, id: Id) -> Result<Entry> {
         let review = self.summary(id)?;
-        let (new_activity, hold_comments, flagged) = self.sql.query_row(
-            "SELECT new_activity,hold_comments,EXISTS(
+        let (new_activity, hold_comments, opened, flagged) = self.sql.query_row(
+            "SELECT new_activity,hold_comments,opened>=latest,EXISTS(
                 SELECT 1 FROM review_flags LEFT JOIN responses USING(review,revision)
                 WHERE review=reviews.id AND (revision IS NULL OR state='delivered')
              ) FROM reviews WHERE id=?",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         let held = self
             .sql
@@ -1727,6 +1734,7 @@ impl Reader {
             flagged,
             new_activity,
             hold_comments,
+            opened,
             held,
         })
     }

@@ -83,6 +83,8 @@ export interface Answer {
 }
 export interface Entry {
   flagged: boolean;
+  // The latest revision was opened, in any window.
+  opened: boolean;
   review: {
     id: string;
     scope: string;

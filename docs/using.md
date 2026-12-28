@@ -53,7 +53,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   later agent replies only mark its history entry.
 - A new blocking review or revision shows a notice with **Open**, and a desktop notification if the
   browser already has permission. The desktop window has none. The notice shows the title, mode and
-  revision the review has now, and goes once you open it or it is answered or withdrawn.
+  revision the review has now, and goes once you open it in any window or it is answered or
+  withdrawn.
   `notify.blocking`, `notify.non_blocking` and `notify.desktop_alerts` choose what you hear about,
   also per repository.
 
@@ -72,9 +73,11 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   ticked yet, you start at the top. A link to a specific item still takes you there. A review
   without a reading list opens at the first change of the first changed file.
 - The current item's note opens at the top right, below the controls in a narrow window, and takes
-  up to 40% of the window's height, less while Peek is open. *Show all* (`Shift-n`) opens a longer
-  one whole over the code, until you close it or go to another item. You can also scroll inside it, or use *Collapse* to
-  give the code more room. While the focus is in the note, `↑`, `↓`, the page keys, `Home` and
+  up to 40% of the window's height, less while Peek is open. A note with a diagram takes all of
+  that from the start, except for a flowchart from left to right, which can move the code when it
+  is drawn. *Show all* (`Shift-n`) opens a longer one whole over the code, until you
+  close it or go to another item. You can also scroll inside it, or use *Collapse* to give the code
+  more room. While the focus is in the note, `↑`, `↓`, the page keys, `Home` and
   `End` scroll it.
 - `j` and `k` move between items. Within a multi-range item, `Shift-j` and `Shift-k` move
   forward and back by starting line, head ranges first, then base ranges. They stop at either
@@ -184,8 +187,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Markdown opens rendered when there is nothing to compare and as source when there is, and you
   can switch. `viewer.markdown` picks one for all, but items with old lines still open as source. Mermaid diagrams are drawn locally. Summaries, notes, comments and annotations render
   the same way; links show their destination and images their description. The keys that scroll
-  code also scroll a rendered file. Find shows its source, and closing Find without going to a
-  match returns to the page.
+  code also scroll a rendered file. Find shows its source, and closing Find returns to
+  the page, at the place you had scrolled on to. After you go to a match or move by keys in the
+  source, the source stays.
 - You can read without a mouse, and screen readers hear the active row's side, line and text.
 
 ## Pointing and navigating
@@ -264,8 +268,13 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   and *Where used*.
   Go modules, Python packages without a version and Cargo packages inheriting a workspace
   version can match any version of the same name.
-  Definition jumps use only the index covering the calling file. A declaration or overload
-  in a separate index can be missing from the answer.
+  A definition in another project of the repository is found too: a Go module that `go.mod` or
+  `go.work` takes from a directory here, and a name that a second index of the same file knows.
+  Without an index of the other project the parser answers. *External* means code outside the
+  repository, such as a release of a module that is also here. *No definition* means a name of the
+  repository without a known place, as a macro in Rust makes. A Python or TypeScript name without a
+  place is *External* too, because its index does not say for certain which code it is from. For
+  TypeScript, a declaration or overload in a separate index can be missing from the answer.
 - Where an index has less than the parser, you get the parser's: the comment of a declaration that
   the index does not describe, and the import for the name of a Go package. In Rust and Python the
   name of a module leads to its file.

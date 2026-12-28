@@ -88,7 +88,8 @@ function build(events: MarkdownEvent[], signal: AbortSignal) {
         if (start?.destination) node.append(` (${start.destination})`);
         if (start?.language === "mermaid") {
           const pre = node;
-          pre.dataset.diagram = "";
+          const across = /^\s*(flowchart|graph)\s+(LR|RL)\b/m;
+          pre.dataset.diagram = across.test(pre.textContent) ? "wide" : "tall";
           // The fence is already readable, including if the optional renderer fails.
           import("./diagram")
             .then(({ diagram }) => diagram(pre, signal))

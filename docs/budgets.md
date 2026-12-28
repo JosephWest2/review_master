@@ -64,6 +64,13 @@ milliseconds unless a row says otherwise.
   encoding all 6,555 links in `config.rs` (4,389 lines) took 12.31 / 12.55 / 12.59 ms
   after switching files and 9.13 / 9.35 / 10.26 ms on repeat. All 61 requests in each
   case finished within 20 ms (Linux release, three cores, 2026-12-22, `820f027a`).
+- Links of a Go file whose 5,000 calls all have their definition in another module (2026-12-28, a
+  4-core machine 1.5 times slower than that of the budget, two files in turn). 20 ms there are 29 here.
+  With two, four and eight indexes it is 26 to 28 ms of work, 18 on the budget machine. With one, when
+  the parser finds the other module, it is 31 to 33, **1 to 2 over there**. The first reading is 41 to
+  49, **7 to 13 over there**, once for each file. Over HTTP it is 51, 46, 46 and 48 ms, against 33, 37,
+  43 and 41 when the names were called external. Two large files of opentelemetry-go with 25
+  indexes took 32 ms, as before.
 - A file without a grammar (2026-12-26, a 4-core Xeon at 2.10 GHz, slower than the machine above,
   headless Chromium, 10 cold files each, median / max in ms). The rows keep the budget for a cold
   file, and the colours have none.

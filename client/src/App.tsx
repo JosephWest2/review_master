@@ -654,7 +654,8 @@ export function App() {
     });
     setMessages((messages) => [...messages, notice]);
   }
-  const waits = (id: string) => inbox().queue.find((e) => e.review.id === id);
+  const waits = (id: string) =>
+    inbox().queue.find((e) => e.review.id === id && !e.opened);
   async function announce({ review: r }: Entry) {
     const blocking = r.mode === "blocking";
     const keys = [
@@ -785,7 +786,10 @@ export function App() {
         (m) =>
           !m.review ||
           [...next.queue, ...next.history].some(
-            (e) => e.review.id === m.review && e.review.status === "pending",
+            (e) =>
+              e.review.id === m.review &&
+              e.review.status === "pending" &&
+              !e.opened,
           ),
       ),
     );
@@ -1072,6 +1076,7 @@ export function App() {
   // Whether the rows to come are those of a Reload.
   let rereads = false;
   let drew = () => {};
+  let afterLanding = () => {};
   // Some rows never come. While others do, the daemon is only slow.
   const drawing = () =>
     new Promise<void>((done) => {
@@ -1531,7 +1536,7 @@ export function App() {
         closePanel();
       });
       if (completed(data.entry)) void afterAnswer();
-      // Opening the newest revision answers its notice.
+      // Opening the newest revision answers its notice. Other windows hear of it.
       if (
         route.review_id &&
         revision.revision === data.entry?.review.latest_revision
@@ -1543,7 +1548,10 @@ export function App() {
       document.title = `${revision.title} · Review Master`;
       // A show can open a review directly on a custom comparison.
       if (route.review_id && (!here || !route.exploration_id))
-        request("opened", { review_id: route.review_id }).catch(fail);
+        request("opened", {
+          review_id: route.review_id,
+          revision: revision.revision,
+        }).catch(fail);
       if (revision.revision > 1) {
         request<View>("get_review", {
           ...snapshot,
@@ -1955,16 +1963,38 @@ export function App() {
         position && { position },
       );
       if (!doc) return;
+      // Near its end the source cannot stand at the line of the document. Lines
+      // that wrap get their heights, and the source its place, in a frame.
+      const top = () => document.querySelector(".code")?.scrollTop ?? 0;
+      let stood: number | undefined;
+      const stand = () => {
+        stood = top();
+      };
+      afterLanding = () => {
+        stand();
+        requestAnimationFrame(() => requestAnimationFrame(stand));
+      };
       return () => {
         if (path() !== file || rendered() !== false) return;
-        preserve(
-          () => {
-            setRendered(before.rendered);
-            setChanges(before.changes);
-          },
-          true,
-          { scrolled: at },
-        );
+        // Whoever read on in the source goes on from there. A line or two is
+        // not reading on, and nor is scrolling down to a line further up.
+        const now = viewer()?.position();
+        const moved = top() - (stood ?? top());
+        const stayed =
+          !now ||
+          !at ||
+          Math.abs(now.line - at.line) < 2 ||
+          Math.abs(moved) < 40 ||
+          (moved > 0 && now.line < at.line);
+        return () =>
+          preserve(
+            () => {
+              setRendered(before.rendered);
+              setChanges(before.changes);
+            },
+            true,
+            stayed ? { scrolled: at } : undefined,
+          );
       };
     },
     fail,
@@ -3326,6 +3356,8 @@ export function App() {
                     drawn = true;
                     rereads = false;
                     drew();
+                    afterLanding();
+                    afterLanding = () => {};
                     if (discussion?.id === navigation) discussion.show();
                     discussion = undefined;
                   }}

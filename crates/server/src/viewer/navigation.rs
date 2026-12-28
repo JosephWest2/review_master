@@ -829,7 +829,7 @@ impl Subject {
                 };
                 let indexes = |snapshot, other| {
                     let all = scip::Database::all(&self.directory, &self.scope, snapshot, other);
-                    scip::navigation(all, &self.reader, snapshot)
+                    scip::navigation(all, &self.scope, &self.reader, snapshot)
                 };
                 Arc::new(Attached {
                     head: indexes(&head, base.as_ref()),
@@ -1068,10 +1068,13 @@ fn prefer_parser(
             badge: Badge::Scoped | Badge::Resolved,
             targets,
             ..
-        } => targets.iter().all(missing),
-        // A guess list stays when one guess could be the omitted declaration.
+        } if !matches!(external, Answer::External { saved: true, .. }) => {
+            targets.iter().all(missing)
+        }
+        // A list stays when one of its places could be the omitted declaration,
+        // if they are guesses or if it is certain that it was omitted.
         Answer::Matches {
-            badge: Badge::BestMatches,
+            badge: Badge::Scoped | Badge::Resolved | Badge::BestMatches,
             targets,
             ..
         } => targets.iter().any(missing),

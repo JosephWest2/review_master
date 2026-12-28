@@ -79,7 +79,7 @@ pub(crate) struct Built {
 
 /// Count up when a build finds more or other answers in the same code. A
 /// build request then builds again. Until that an older index still answers.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 pub(crate) struct Inputs {
     saved: Snapshot,
