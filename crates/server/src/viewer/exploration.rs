@@ -221,6 +221,14 @@ impl Api {
             let (repo, rev) = self.viewer_subject(from).await?;
             (repo, Some(rev), None)
         } else {
+            // One in the reader's list. Its parent would be opened and listed instead.
+            if let (None, Some(repo)) = (&open.path, &open.repo)
+                && !Path::new(repo).is_dir()
+            {
+                return Err(invalid(format!(
+                    "{repo} is not there. It was moved or deleted, or its disk is not mounted."
+                )));
+            }
             let path = open
                 .path
                 .or_else(|| open.repo.map(PathBuf::from))

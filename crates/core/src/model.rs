@@ -518,6 +518,8 @@ pub struct Entry {
     pub held: Option<Held>,
     pub new_activity: bool,
     pub hold_comments: bool,
+    /// Whether the reader opened the latest revision, in any window.
+    pub opened: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
