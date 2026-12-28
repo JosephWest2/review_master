@@ -315,7 +315,7 @@ async function keepsPlace(page, url, window) {
         contentType: "text/html",
         body: `<script>onmessage = (e) => {
           const none = () => e.ports[0].postMessage(null);
-          if (${waits} && e.data.includes("%% A comment")) window.answer = none;
+          if (${waits} && e.data.source.includes("%% A comment")) window.answer = none;
           else none();
         }</script>`,
       }),

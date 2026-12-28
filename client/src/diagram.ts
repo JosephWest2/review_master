@@ -82,14 +82,20 @@ function display(
   canvas.width = bitmap.width;
   canvas.height = bitmap.height;
   surface.transferFromImageBitmap(bitmap);
-  // Another colour scheme draws it again, in the same size.
+  // Another colour scheme draws it again, in the same size. Colours can change many
+  // times while a person picks one.
+  let due = false;
   document.addEventListener(
     "rvw-look",
-    () =>
+    () => {
+      if (due) return;
+      due = true;
       line(async () => {
+        due = false;
         const next = canvas.isConnected && (await draw(pre, signal));
         if (next) surface.transferFromImageBitmap(next.bitmap);
-      }),
+      });
+    },
     { signal },
   );
   canvas.setAttribute("role", "img");

@@ -2704,8 +2704,15 @@ export function App() {
     }
     if (navigation !== id) return;
     batch(() => {
-      move({ ...snapshot(), target, heading });
-      if (markdown(at.path)) setRendered(!line);
+      const reads = markdown(at.path) && !line;
+      // Its lines can be outside the changes.
+      move({
+        ...snapshot(),
+        target,
+        heading,
+        ...(!reads && { changes: false }),
+      });
+      if (markdown(at.path)) setRendered(reads);
     });
   }
   let copyId = 0;

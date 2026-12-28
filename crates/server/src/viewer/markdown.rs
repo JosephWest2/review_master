@@ -165,7 +165,7 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
                         remaining -= dest_url.len();
                         if dest_url.starts_with("https://")
                             || dest_url.starts_with("http://")
-                            || (!dest_url.contains(':') && !dest_url.starts_with("//"))
+                            || is_relative(&dest_url)
                         {
                             data["destination"] = json!(dest_url.as_ref());
                         }
@@ -209,7 +209,9 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
             Event::SoftBreak => json!({"kind":"soft_break"}),
             Event::HardBreak => json!({"kind":"break"}),
             Event::InlineHtml(html) if is_break(&html) => json!({"kind":"break"}),
-            Event::FootnoteReference(label) => json!({"kind":"footnote","text":label.to_lowercase()}),
+            Event::FootnoteReference(label) => {
+                json!({"kind":"footnote","text":label.to_lowercase()})
+            }
             Event::Rule => json!({"kind":"rule"}),
             Event::TaskListMarker(checked) => json!({"kind":"task","checked":checked}),
             _ => continue,
@@ -231,6 +233,12 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
         return Ok(number_notes(events, breaks.len() + 1));
     }
     Ok(events)
+}
+
+/// A path, a heading or both: a colon before them would name a scheme.
+fn is_relative(link: &str) -> bool {
+    let scheme = link.split(['/', '?', '#']).next().unwrap_or_default();
+    !scheme.contains(':') && !link.starts_with("//")
 }
 
 /// `<br>`, which tables need for a second line in a cell.
@@ -526,6 +534,15 @@ mod tests {
         let result = String::from_utf8(render(text).unwrap()).unwrap();
         for bad in ["<script", "hide()", "bad.test", "<img", "javascript:"] {
             assert!(!result.contains(bad));
+        }
+        for (link, leads) in [
+            ("a.md#one:two", true),
+            ("mailto:a@b.test", false),
+            ("//bad.test/x", false),
+            ("JavaScript:run", false),
+        ] {
+            let doc = events(&format!("[x](<{link}>)"));
+            assert_eq!(doc[1].get("destination").is_some(), leads, "{link}");
         }
         for wanted in ["pear", "https://example.com/", "strong", "task", "table"] {
             assert!(result.contains(wanted));
