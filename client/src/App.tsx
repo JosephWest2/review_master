@@ -115,6 +115,7 @@ import {
   type Position,
   remember,
   returned,
+  sound,
   update,
 } from "./navigation";
 import { Keys, Overlay } from "./Overlay";
@@ -481,30 +482,17 @@ export function App() {
   const input = createMemo(() => inputAt(snapshot()));
   // Reads what another version shows here, so that the code does not go away
   // until its rows are there.
-  async function readAhead(at: Comparison, changed = false) {
+  async function readAhead(at: Comparison, kept?: number) {
     const wanted = inputAt(at);
-    const shown = viewer();
-    const here = shown?.position();
-    if (!wanted || !shown || !here) return;
+    const here = viewer()?.position();
+    if (!wanted || !here) return;
     const rows = openRows(wanted);
     try {
-      if (!changed) {
-        await rows.destination(here.side, here.line);
-        return;
-      }
-      // The lines on screen moved as far as the file grew, or less where some of
-      // that is below them.
-      const { total } = await rows.ready;
-      const row = shown.rows.loaded(here.side, here.line) ?? 0;
-      const moved = row + total - (shown.rows.page?.total ?? total);
-      const [first, last] = row < moved ? [row, moved] : [moved, row];
-      const { pageSize } = Rows;
-      if (last - first > 10 * pageSize)
-        await rows.ensure(first - pageSize, first + pageSize);
-      await rows.ensure(
-        Math.max(first, last - 10 * pageSize) - pageSize,
-        last + pageSize,
-      );
+      const row = kept
+        ? await rows.destination("head", kept)
+        : await rows.destination(here.side, here.line);
+      if (kept && row !== undefined)
+        await rows.ensure(row - Rows.pageSize, row + Rows.pageSize);
       return rows;
     } catch {
       // The page says itself what is wrong when it opens them.
@@ -1885,8 +1873,19 @@ export function App() {
     if (!current || !live()) return;
     let stopped = false,
       running = false;
-    // The version in which the lines on screen are not as they are here.
-    let differs: string | undefined;
+    // While Changed on disk waits, only what brings these lines back can change the
+    // screen. So the page looks less and less often, and at once when nothing that a
+    // person has open or marked holds it any more.
+    const every = behaviour("viewer.refresh_ms");
+    let pause = every;
+    let again = 0;
+    let held = false;
+    function waits(exploration_id: string, holds: boolean) {
+      setPending(exploration_id);
+      held = holds;
+      pause = Math.min(2 * pause, Math.max(60_000, every));
+      again = performance.now() + pause;
+    }
     // Peek, a list, a jump that waits for the index, a card and marked text would
     // go with the next version, which can come every few seconds. A pointer can
     // rest on a name for hours, and text can stay marked, so those two hold it up
@@ -1915,41 +1914,51 @@ export function App() {
         panel()
       )
         return;
+      if (pending() && performance.now() < again && (!held || reads(true)))
+        return;
       running = true;
       try {
         const id = navigation;
-        const result = await capture({ from, refresh: true, watching });
+        const seen = viewer()?.seen();
+        const result = await capture({ from, refresh: true, watching, seen });
         if (stopped || id !== navigation || busy()) return;
         if (result.unchanged) {
           setWatchError("");
           setPending();
           setFound();
+          pause = every;
           return;
         }
         setWatchError("");
         const { exploration_id, changed = false } = result;
-        if (comments.visible()) setPending(exploration_id);
+        if (comments.visible()) waits(exploration_id, true);
         else {
           const since = newer()?.since;
           // A pointer that passes a name does not bring the notice.
           const stays = since !== undefined;
           setFound({ from, exploration_id, since: since ?? Date.now(), stays });
-          if (reads(changed) || differs === exploration_id) {
-            setPending(changed ? exploration_id : undefined);
-            return;
+          const holds = reads(changed);
+          if (changed && (holds || !result.seen_at))
+            return waits(exploration_id, holds);
+          if (!changed) {
+            setPending();
+            pause = every;
           }
+          if (holds) return;
           const next = { ...from, exploration_id };
           // First, or the rows ask for an index that starts from nothing.
           await goesOn(from, next);
-          const rows = await readAhead(next, changed);
-          const kept = rows && viewer()?.carried(rows);
-          if (changed && !kept) {
-            // Reload is there for it, and another change can bring them back.
-            differs = exploration_id;
-            if (!stopped && id === navigation) setPending(exploration_id);
-          }
+          const rows = await readAhead(next, result.seen_at);
+          const kept =
+            rows && seen && result.seen_at
+              ? viewer()?.carried(rows, seen, result.seen_at)
+              : undefined;
+          // Scrolled meanwhile, it only looks again.
+          const same = String(viewer()?.seen()) === String(seen);
+          if (changed && !kept && same && !stopped && id === navigation)
+            waits(exploration_id, false);
           if (
-            differs === exploration_id ||
+            (changed && !kept) ||
             stopped ||
             id !== navigation ||
             busy() ||
@@ -1967,7 +1976,7 @@ export function App() {
       } finally {
         running = false;
       }
-    }, behaviour("viewer.refresh_ms"));
+    }, every);
     onCleanup(() => {
       stopped = true;
       clearInterval(timer);
@@ -3109,8 +3118,11 @@ export function App() {
     // it the state of the entry it replaces.
     const kept = !history.state && closedAt();
     const named = history.state ?? link();
-    if (kept) void reopened(kept);
-    else open((pageLoad?.type !== "navigate" && left()) || named, "startup");
+    if (kept) void reopened(sound(kept));
+    else {
+      const last = pageLoad?.type !== "navigate" && left();
+      open(sound(last || named), "startup");
+    }
     onCleanup(() => {
       navigation++;
       controller.abort();

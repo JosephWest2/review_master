@@ -449,35 +449,52 @@ export function renderCode(
           : undefined,
       };
   }
-  function carried(next: Rows) {
-    const first = heights.row(host.scrollTop);
+  function rowsInView(): Interval {
     const last = heights.row(host.scrollTop + host.clientHeight - 1);
-    const at = sameRows(rows, next, first, Math.min(last, total - 1));
+    return [heights.row(host.scrollTop), Math.min(last, total - 1)];
+  }
+  function seen(): Interval | undefined {
+    const [first, last] = rowsInView();
+    const lines: number[] = [];
+    for (let i = first; i <= last; i++) {
+      const line = rows.data.get(i)?.head?.line;
+      if (line) lines.push(line);
+    }
+    const end = lines.at(-1);
+    return end ? [lines[0], end] : undefined;
+  }
+  function carried(next: Rows, [top, end]: Interval, kept: number) {
+    const [first, last] = rowsInView();
     const here = position();
-    const { page } = next;
-    if (at === undefined || !here || !page) return;
+    const now = seen();
+    const from = rows.loaded("head", top);
+    const to = next.loaded("head", kept);
+    // Another file to compare with has other lines, and its rows count otherwise.
+    const { page: then } = next;
+    if (!here || !then || then.before?.id !== page.before?.id) return;
+    if (from === undefined || to === undefined) return;
+    if (now?.[0] !== top || now[1] !== end) return;
+    const by = to - from;
+    if (!sameRows(rows, next, first, last, by)) return;
     const line = (of: Side, line?: number) => {
       const row = line === undefined ? undefined : rows.loaded(of, line);
-      if (row === undefined) return;
-      const cell = next.data.get(row + at - first)?.[of];
-      return cell?.text === rows.data.get(row)?.[of]?.text
-        ? cell?.line
-        : undefined;
+      // Lines that are not on screen can have gone another way.
+      if (row === undefined || row < first || row > last) return;
+      return next.data.get(row + by)?.[of]?.line;
     };
-    const to = line(here.side, here.line);
-    if (to === undefined) return;
+    const place = line(here.side, here.line);
+    if (place === undefined) return;
     const { same, active, went, pressed: click } = here;
-    const top = same && line("head", same.line);
+    const both = same && line("head", same.line);
     const cursor = active && line(active.side, active.line);
     const name = went && line(went.side, went.line);
     const clickedLine = click && line(click.side, click.line);
     const moved: Position = {
       ...here,
-      line: to,
-      baseId: page.before?.id,
-      headId: page.after?.id,
-      same: top ? { ...same, line: top } : undefined,
-      around: here.around && textAround(next, to),
+      line: place,
+      headId: then.after?.id,
+      same: both ? { ...same, line: both } : undefined,
+      around: here.around && textAround(next, place),
       headAnchor: line("head", here.headAnchor),
       went: name ? { ...went, line: name } : undefined,
       pressed: clickedLine ? { ...click, line: clickedLine } : undefined,
@@ -2278,6 +2295,7 @@ export function renderCode(
       };
     },
     position,
+    seen,
     carried,
     open,
     context,

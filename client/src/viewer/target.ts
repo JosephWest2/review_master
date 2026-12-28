@@ -84,9 +84,16 @@ export interface Viewer {
     peek?: Range;
   };
   position(): Position | undefined;
-  // The place on screen in another version of the file, and where a line of this
-  // one is there. None if a row on screen would change or move.
-  carried(next: Rows):
+  // The first and last line of the new file on screen.
+  seen(): Interval | undefined;
+  // The place on screen in another version of the file, where those lines begin at
+  // `kept`, and where a line on screen is there. None if a row on screen would
+  // change or move.
+  carried(
+    next: Rows,
+    seen: Interval,
+    kept: number,
+  ):
     | {
         position: Position;
         line(side: Side, line?: number): number | undefined;

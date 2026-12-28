@@ -491,6 +491,46 @@ async function arrives(page, rows) {
 const edited = (lines, name) =>
   lines.map((line) => (line.startsWith(`const ${name} `) ? `${line} // edited` : line));
 
+// Equal lines elsewhere in the file do not take the place of those on screen when one
+// of them changes.
+async function followsOnlyItsLines(page, { put, some }) {
+  const code = page.locator(".code");
+  const button = page.getByRole("button", { name: "Reload", exact: true });
+  const block = some("block", 1, 50);
+  await page.locator('.file[data-path="tail.js"]').click();
+  for (const [name, lines, line] of [
+    ["twice.js", [...some("one", 1, 100), ...block, ...some("two", 1, 100), ...block], 106],
+    ["equal.js", Array(300).fill('{ "count": 0 },'), 151],
+    ["blank.js", [...some("one", 1, 60), ...Array(80).fill(""), ...some("two", 1, 60)], 80],
+  ]) {
+    put(name, lines);
+    await page.locator(`.file[data-path="${name}"]`).click({ timeout: 12000 });
+    const rows = page.locator(`.code[aria-label="${name}"]`);
+    await rows.locator(".source").first().waitFor();
+    // Only a few lines are in view, and all of them are in the part that is there twice.
+    await code.evaluate((el, line) => {
+      const height = parseFloat(getComputedStyle(el).lineHeight);
+      el.style.maxHeight = `${20 * height}px`;
+      el.scrollTop = (line - 1) * height;
+    }, line);
+    const first = rows.locator(`.row[data-row="${line - 1}"]`);
+    await first.waitFor();
+    const { y } = await first.boundingBox();
+    put(name, lines.with(line + 9, "changed();"));
+    await button.waitFor({ timeout: 12000 });
+    assert.ok(Math.abs((await first.boundingBox()).y - y) < 1, `${name} moved`);
+    // Back as it was, and changed elsewhere, it goes on.
+    put(name, ["before();", ...lines]);
+    await button.waitFor({ state: "detached", timeout: 12000 });
+    const moved = rows.locator(`.row[data-row="${line}"]`);
+    await moved.waitFor();
+    assert.ok(Math.abs((await moved.boundingBox()).y - y) < 1, `${name} did not go on`);
+  }
+  await code.evaluate((el) => {
+    el.style.maxHeight = "";
+  });
+}
+
 // What a reader opened, and where they are, while an agent goes on in the
 // working tree.
 async function liveTree(page, { dir, git, put, some, config }) {
@@ -508,6 +548,7 @@ async function liveTree(page, { dir, git, put, some, config }) {
   // First, while nothing else changes.
   await keepsPanels(page, { put, some });
   await keepsOpened(page, { put, some, row, y });
+  await followsOnlyItsLines(page, { put, some });
   await page.locator('.file[data-path="runs.js"]').click();
   await page.getByRole("button", { name: "New only", exact: true }).click();
   await code
@@ -849,7 +890,8 @@ async function liveTree(page, { dir, git, put, some, config }) {
   await tellsOfNewer(page, { dir, put });
   put("runs.js", kept);
   config("unset", "viewer.refresh_ms");
-  for (const name of ["other.js", "z.js", "latest.js"]) unlinkSync(join(dir, name));
+  for (const name of ["other", "z", "latest", "twice", "equal", "blank"])
+    unlinkSync(join(dir, `${name}.js`));
 }
 
 // A new version that nobody asked for closes nothing.

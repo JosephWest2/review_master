@@ -538,6 +538,21 @@ impl Reader {
             .map(|path| entry(path).and_then(|e| op.blobs.get(&e.id).cloned()))
             .collect())
     }
+    /// Where the lines from `first` to `last` of a file begin in another snapshot, if
+    /// those very lines are there.
+    pub fn kept_lines(
+        &self,
+        old: &Snapshot,
+        new: &Snapshot,
+        path: &str,
+        lines: [usize; 2],
+    ) -> Result<Option<usize>> {
+        let read = |snapshot| anyhow::Ok(self.contents(snapshot, &[path])?.pop().flatten());
+        let (Some(old), Some(new)) = (read(old)?, read(new)?) else {
+            return Ok(None);
+        };
+        Ok(diff::kept(&old, &new, lines, self.budgets.diff_lines))
+    }
     pub fn compare<'a>(
         &'a self,
         at: &'a Snapshot,
