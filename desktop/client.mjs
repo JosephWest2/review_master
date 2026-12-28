@@ -1333,7 +1333,7 @@ async function appearance(page, dialog) {
   await custom();
   await dialog.getByRole("searchbox").fill("comparisons");
   assert.equal(await dialog.getByLabel("Pick Added lines").inputValue(), "#116329");
-  assert.equal(await dialog.getByLabel("Pick Deleted lines").inputValue(), "#cf222e");
+  assert.equal(await dialog.getByLabel("Pick Deleted lines").inputValue(), "#c6212c");
   await dialog.getByRole("searchbox").fill("");
   await reset.click();
   await defaults();

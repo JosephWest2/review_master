@@ -136,7 +136,11 @@ export async function keepsThePlace(page, root, env, rvw) {
   await press("Control+Shift+f");
   await page.locator(".findBar input").first().fill("function work5");
   await page.locator(".locations").filter({ hasText: "other.ts" }).waitFor();
+  // A screen reader hears what was found, and each place.
+  const heard = (text) => page.getByRole("status").filter({ hasText: text }).waitFor();
+  await heard(/^Search · function work5 · 22 places/);
   await press("F8");
+  await heard(/^1 \/ 22 · long\.ts line 23$/);
   await press("F8");
   await stands("function work50()");
   const before = await top(code);
@@ -187,6 +191,8 @@ export async function keepsThePlace(page, root, env, rvw) {
   const was = await heading();
   await press("Control+f");
   await shows("guide.md");
+  await page.getByLabel("Search in the file").fill("## Part 1");
+  await heard("0 / 11");
   await press("Escape");
   await guide.locator("h2").first().waitFor();
   await frames(page);

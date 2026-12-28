@@ -197,6 +197,11 @@ export async function readReview(page, root, env, rvw) {
   await focused(".summary .contents");
   await page.keyboard.press("Escape");
   await focused(".code");
+  // So does closing the start page.
+  await page.keyboard.press("Shift+l");
+  await focused(".launcher input");
+  await page.keyboard.press("Escape");
+  await focused(".code");
   await button("Show all").click();
   await page.setViewportSize({ width: 1280, height: 420 });
   await page.keyboard.press("End");
@@ -209,6 +214,10 @@ export async function readReview(page, root, env, rvw) {
   // The key that posts a comment records the answer once there is one.
   await page.keyboard.press("r");
   const dialog = page.getByRole("dialog");
+  // It opens on the first answer. A button's name does not hold its key.
+  await focused("dialog .option");
+  const approve = dialog.getByRole("button", { name: "Approve", exact: true });
+  assert.equal(await approve.getAttribute("aria-keyshortcuts"), "1");
   await dialog.locator("textarea").fill("Keep the old total.");
   await dialog.locator("textarea").press("Control+Enter");
   await frames(page);
@@ -262,7 +271,7 @@ export async function readReview(page, root, env, rvw) {
   // from under the pointer.
   await change(page, "notify.setting_ms", 500);
   execFileSync(rvw, ["config", "set", "viewer.usage_rows=5"], options);
-  const changed = notices.filter({ hasText: "changed Usage rows → 5" });
+  const changed = notices.filter({ hasText: "Agent harvest changed Usage rows → 5" });
   await changed.hover();
   await page.waitForTimeout(700);
   assert.equal(await changed.count(), 1);
