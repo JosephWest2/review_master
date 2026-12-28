@@ -77,14 +77,7 @@ export async function readReview(page, root, env, rvw) {
   const other = submit("Another harvest");
   const told = notices.filter({ hasText: "Blocking review · Another harvest" });
   await told.waitFor();
-  const row = page.locator(".entry button").filter({ hasText: "Another harvest" }).first();
-  assert.doesNotMatch(await row.textContent(), /read/);
-  // Enter opens a folder that was typed, and not a review of it.
-  const search = page.locator(".launcher input");
-  await search.fill(repo);
-  await page.locator(".launcher .repository.chosen").waitFor();
-  await search.fill("");
-  await row.click();
+  await page.locator(".entry button").filter({ hasText: "Another harvest" }).first().click();
   // Without a list it opens at the first change, not at the first file.
   await page.locator('.code[aria-label="basket/count.txt"] .row.active').waitFor();
   assert.match(await page.locator(".code .row.active").textContent(), /90.*line 90/);
@@ -199,6 +192,16 @@ export async function readReview(page, root, env, rvw) {
   await changed.waitFor({ state: "detached" });
   for (const key of ["review.undo_ms", "viewer.usage_rows", "notify.setting_ms"])
     execFileSync(rvw, ["config", "unset", key], options);
+  // On the start page a review without a list has no count of what was read, and Enter
+  // opens a folder that was typed, not a review of it.
+  const bare = submit("Harvest without a list");
+  await page.goto(`${new URL(page.url()).origin}/`);
+  const row = page.locator(".entry").filter({ hasText: "Harvest without a list" });
+  assert.doesNotMatch(await row.textContent(), /read/);
+  await page.locator(".launcher input").fill(repo);
+  await page.locator(".launcher .repository.chosen").waitFor();
+  assert.equal(await row.count(), 1);
+  agent("withdraw", { review_id: bare.review_id });
   agent("withdraw", { review_id: review.review_id });
   await page.setViewportSize(size);
 }

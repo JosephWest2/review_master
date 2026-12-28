@@ -1224,7 +1224,7 @@ async function installed(t, part, phase) {
   const row = page.locator(".launcher .repository");
   const second = row.nth(1);
   await second.waitFor();
-  await input.press("ArrowDown");
+  for (let i = 0; i < 2; i++) await input.press("ArrowDown");
   assert.match(await second.getAttribute("class"), /chosen/);
   assert.equal(
     await input.getAttribute("aria-activedescendant"),

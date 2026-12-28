@@ -46,7 +46,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   which session.
 - Click a repository to explore it. The filter button beside it shows only its reviews. `Enter` in
   the search opens the marked row: the first match, a review before a repository, until `↑` or `↓`
-  chooses another.
+  chooses another. With nothing typed, that is a review.
 - Pending reviews are the queue; answered, closed and withdrawn ones fold under **Resolved**.
   Expand *Message* to read the note sent with an answer without reopening the review.
   You can also reopen a review or close one yourself.

@@ -81,7 +81,8 @@ export function Launcher(props: {
   const history = createMemo(() => entries(props.inbox.history));
   // Enter opens the row that was typed in full, such as a path, or the first
   // one, until the arrows choose another. New reviews can come in above it, so
-  // it is known by its review or path.
+  // it is known by its review or path. With nothing typed, it opens no project
+  // that was not chosen.
   const [picked, setPicked] = createSignal("");
   const rows = createMemo(() => [
     ...[...pending(), ...(resolved() || search() ? history() : [])].map(
@@ -93,7 +94,8 @@ export function Launcher(props: {
     if (!ready()) return;
     const all = rows();
     return (
-      [picked(), search().trim()].find((row) => all.includes(row)) ?? all[0]
+      [picked(), search().trim()].find((row) => all.includes(row)) ??
+      all.find((row) => search().trim() || row.startsWith("rv_"))
     );
   };
   const prefix = createUniqueId();
