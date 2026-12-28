@@ -1855,7 +1855,7 @@ async fn a_worktree_inside_the_repository_is_not_its_code() -> anyhow::Result<()
 async fn code_that_an_index_was_built_from_is_compared_wherever_it_is() -> anyhow::Result<()> {
     use std::fs;
     let add = "fn add() {}\n";
-    let (_shared, shared) = repository(&[("pick.py", add)]);
+    let (_shared, shared) = repository(&[("pick.py", add), ("other.py", add)]);
     commit(&shared);
     let (dir, main) = repository(&[
         (".gitignore", "index\ndirs\ntrees\n"),
@@ -1900,6 +1900,8 @@ async fn code_that_an_index_was_built_from_is_compared_wherever_it_is() -> anyho
     let mut before = ids().await?;
     for (file, [go, python]) in [
         ("shared/pick.py", [false, true]),
+        // Not in the export, so only a build request looks.
+        ("shared/other.py", [false, true]),
         ("trees/one/a.py", [false, true]),
         ("trees/one/lib/a.go", [true, false]),
         ("trees/two/a.py", [false, false]),
@@ -1907,7 +1909,8 @@ async fn code_that_an_index_was_built_from_is_compared_wherever_it_is() -> anyho
     ] {
         fs::write(root.join(file), "fn add() {}\nedited\n")?;
         let list = fake.settled().await.to_string();
-        assert_eq!(list.contains(&format!("{file} changed")), python, "{file}");
+        let told = python && !file.ends_with("other.py");
+        assert_eq!(list.contains(&format!("{file} changed")), told, "{file}");
         let now = ids().await?;
         assert_eq!(
             [now[0] != before[0], now[1] != before[1]],

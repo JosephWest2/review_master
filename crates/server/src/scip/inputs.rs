@@ -407,17 +407,14 @@ impl Inputs {
         if let Some(reason) = self.built.resolution.changed(&mut Seen::new()) {
             anyhow::bail!("{CHANGED} {} Build again.", diagnostic(&reason));
         }
-        // Another worktree matters if the indexer read something there, or has a
-        // document from it. One around it then counts as well.
+        // Another worktree matters if the indexer read something there. One around
+        // it then counts as well.
         let mut built = self.built.clone();
         let read = &mut built.resolution.worktrees;
-        let names: Vec<_> = read.iter().chain(docs).cloned().collect();
-        let around = names.iter().flat_map(|name| above(name));
-        read.extend(
-            around
-                .filter(|dir| self.worktrees.contains(*dir))
-                .map(str::to_owned),
-        );
+        for name in read.clone() {
+            let around = above(&name).filter(|dir| self.worktrees.contains(*dir));
+            read.extend(around.map(str::to_owned));
+        }
         let read = &built.resolution.worktrees;
         let mut ignored = self.ignored.clone();
         if self.built.language != "rust" {
