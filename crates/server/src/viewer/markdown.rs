@@ -383,7 +383,10 @@ mod tests {
         assert_eq!(parts(&body.replace('\n', "\r\n")), expected);
         assert_eq!(parts("---\na: b\n---"), ["front_matter [1,3]", "a: b"]);
         // Rules around text, at the start and later, stay rules.
-        for text in ["---\nWords, no key\n\n---\n", "One\n\n---\na: b\n\n---\n"] {
+        for text in [
+            "---\nWords, then: more\n\n---\n",
+            "One\n\n---\na: b\n\n---\n",
+        ] {
             assert!(!parts(text).concat().contains("front_matter"), "{text}");
         }
     }
