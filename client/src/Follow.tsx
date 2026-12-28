@@ -720,11 +720,20 @@ export function followCode(
         } else lists.show(list, preview);
         if (uses) readUses(at, side, rows).catch(() => {});
       } else if (answer.kind === "external") {
-        setMessage(
-          [answer.origin || name, "No definition in the attached index"].join(
-            " · ",
-          ),
-        );
+        const none = "No definition in the attached index";
+        if (result.type && !uses) {
+          const type = location(result.type, side, "scip", name);
+          lists.show(
+            {
+              ...description,
+              attachment,
+              heading: "Its type",
+              locations: [type],
+              status: none,
+            },
+            preview,
+          );
+        } else setMessage([answer.origin || name, none].join(" · "));
       } else if (answer.kind === "outside") {
         const card = reference(answer.reference);
         if (!uses && !result.incomplete && !result.pending && card?.source) {

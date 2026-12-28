@@ -82,7 +82,7 @@ import {
   splitWidth,
 } from "./Divider";
 import { Explorer, type ExplorerActions, type Page as Tree } from "./Explorer";
-import { type Notice, stream } from "./events";
+import { type BuildState, type Notice, stream } from "./events";
 import {
   capture,
   type Exploration,
@@ -290,6 +290,33 @@ export function App() {
     createEffect(() => {
       if (opens[name]()) openSince[name] = performance.now();
     });
+  // A build of an index, whoever started it, and the last one that ended.
+  const [building, setBuilding] = createSignal("");
+  const ended = new Map<string, number | undefined>();
+  function build(state?: BuildState) {
+    setBuilding(
+      state?.running
+        ? "Building index… · "
+        : state?.waits
+          ? "Index build waiting… · "
+          : "",
+    );
+    if (!state) return;
+    const { repo, ended: now } = state;
+    const news = ended.has(repo) && ended.get(repo) !== now?.id;
+    ended.set(repo, now?.id);
+    // The panel shows how each one ended.
+    if (!news || !now || indexes()) return;
+    if (now.failed || now.gave_up)
+      toast(
+        now.failed
+          ? "An index build failed."
+          : "The index stays out of date for now.",
+        "failed",
+        { action: "Show why", run: () => setIndexes(statusSide) },
+      );
+    else toast("The index is ready.");
+  }
   let statusSide: Side = "head";
   function toggleIndexes() {
     setSummary(false);
@@ -3111,12 +3138,20 @@ export function App() {
       // The daemon answers, and does not send the interrupted show again.
       if (!message && interrupted && loading?.id === interrupted.id) landed();
     };
-    stream(controller.signal, refresh, setting, connection, session, (repo) => {
-      const affected = !repo || repo === scope();
-      refreshIndexes(viewer(), affected);
-      follow.check();
-      if (affected) setIndexChange((n) => n + 1);
-    });
+    stream(
+      controller.signal,
+      refresh,
+      setting,
+      connection,
+      session,
+      (repo) => {
+        const affected = !repo || repo === scope();
+        refreshIndexes(viewer(), affected);
+        follow.check();
+        if (affected) setIndexChange((n) => n + 1);
+      },
+      build,
+    );
     // A link to the same address opens the place it names. The browser can give
     // it the state of the entry it replaces.
     const kept = !history.state && closedAt();
@@ -3776,6 +3811,8 @@ export function App() {
                 Explorer
               </button>
               <span class="cut">
+                {/* In here it takes no room from the buttons, which could wrap. */}
+                <output>{building()}</output>
                 {status()} {review() ? ` · Revision ${num()}` : ""}
               </span>
               <Show when={git()}>

@@ -55,6 +55,7 @@ pub struct Api {
     grants: Arc<Mutex<Vec<Grant>>>,
     pub(super) desktop: desktop::Desktop,
     pub(super) builds: Arc<indexing::Builds>,
+    pub(super) watches: Arc<indexing::Watches>,
 }
 
 impl Api {
@@ -91,6 +92,7 @@ impl Api {
             grants: Default::default(),
             desktop: Default::default(),
             builds: Default::default(),
+            watches: Default::default(),
         })
     }
 

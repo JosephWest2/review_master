@@ -1025,12 +1025,14 @@ impl Subject {
             // The parser may still find a local destination for this use.
             // Attached definitions and exact use lists are already final.
             let pending = pending && external;
+            let file = semantic.as_ref().filter(|_| external && !uses);
             return json(serde_json::json!({
                 "pending": pending,
                 "attachment": attachment,
                 "incomplete": pending || unchecked || incomplete,
                 "columns": span.columns,
                 "answer": answer,
+                "type": file.and_then(|f| f.type_of(line, column)),
             }));
         }
         let answer = match req.action {
@@ -1448,7 +1450,7 @@ mod tests {
         fn show(&self) {
             let snapshot = json!({"review_id":"rv_1","revision":1});
             self.job.called_by(crate::viewer::actions::shot(&snapshot));
-            self.viewer.actions.open(snapshot);
+            self.viewer.open("test", snapshot);
         }
 
         fn change(&mut self, text: &str) {
