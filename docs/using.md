@@ -90,6 +90,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   shows its number above the code. `Alt-Down` and `Alt-Up` still move between changes.
   Without a reading list, and in a comparison while you explore, `j` and `k` go through the changed
   files in the order of the explorer, and `Alt-Down` and `Alt-Up` go on into the next one.
+  A changed symbolic link is a stop too, which only says what it is.
   The line above the code also says when the layout hides the range you are at, and how many
   ranges a shortened file no longer has. A reload keeps the range, the layout and the scroll
   position.
@@ -215,8 +216,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
   or `f` to search the open file. A right click keeps its browser action.
 - A jump to a definition, a use, a range, a comment or an agent's place shows some lines above it, or
-  all the removed lines that it replaced if they fit. When the place is in view already, the code
-  does not move.
+  all the removed lines that it replaced if they take at most half of the pane. When the place is
+  in view already, the code does not move.
 - Peek opens at the bottom, on the marked definition with a few lines above it, and scrolls
   through the whole file by itself. Names in it have the same cards and can be selected the same
   way, and their lists open in it. `v` on one of them shows that definition instead. In a
@@ -358,6 +359,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   Forward wait for their turn. After 10 seconds the next of these keys ends the wait. They
   wait for *Reload* too, but a layout does not. What you open during *Reload* stops it, and
   what waited goes with it. A click on a file or an item does not wait.
+- A new version that the window goes on to by itself closes nothing that you opened.
 - What you open while a review, a revision or a comparison loads, such as *Find a file* or the
   summary, stays open when it comes, with what you typed. An answer, a comment or a new entry of
   the reading list is for the revision on screen, and opening one stops the load. Peek, a list of

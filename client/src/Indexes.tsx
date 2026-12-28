@@ -61,7 +61,9 @@ export function Indexes(props: {
   changed: number;
   close: () => void;
 }) {
-  const [side, select] = createSignal(props.side);
+  const [chosen, select] = createSignal(props.side);
+  // The comparison can end while the panel is open.
+  const side = () => (props.compared ? chosen() : "head");
   const [report, setReport] = createSignal<Report>();
   const [loadError, setLoadError] = createSignal("");
   const running = () =>

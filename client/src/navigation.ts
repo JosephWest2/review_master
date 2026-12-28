@@ -80,6 +80,20 @@ export function link(): Partial<Place> {
 // launcher, while Back is loading and after it has failed.
 let entry: string | undefined;
 export const isCurrent = () => !!entry && history.state?.entry === entry;
+// The browser's own name of that entry.
+let key: string | undefined;
+const current = () => window.navigation?.currentEntry?.key;
+// Goes to the entry of the place on screen, so that those before and after it
+// stay. Not every browser can.
+export function comeBack() {
+  if (!key || !window.navigation?.entries().some((e) => e.key === key))
+    return false;
+  const { committed, finished } = window.navigation.traverseTo(key);
+  // Another navigation can overtake it.
+  committed?.catch(() => {});
+  finished?.catch(() => {});
+  return true;
+}
 
 export function remember(place: Place, replace = false) {
   // Back and Forward deliberately return to the saved target.
@@ -92,6 +106,7 @@ export function remember(place: Place, replace = false) {
   const state = { ...place, entry };
   if (replace) history.replaceState(state, "", url);
   else history.pushState(state, "", url);
+  key = current();
 }
 // Save what became of the place on screen, in its own entry only.
 export function update(place: Place) {
@@ -100,6 +115,7 @@ export function update(place: Place) {
 // Back or Forward now shows its place. A typed address has no entry of ours.
 export function returned(place: Place) {
   entry = history.state?.entry;
+  key = current();
   if (!entry) remember(place, true);
 }
 // How the entries that were left without a new one looked then: by Back, by
