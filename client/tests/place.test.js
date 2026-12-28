@@ -144,7 +144,7 @@ test("the cursor finds its line again after edits on any side of it", async () =
   assert.equal(await go(304, few), 304);
 });
 
-test("the lines on screen are found in another version only as they were", async () => {
+test("the rows on screen are the same only as they were", async () => {
   const { sameRows } = await load("viewer/place.ts");
   const file = (lines) => ({
     data: new Map(
@@ -154,15 +154,40 @@ test("the lines on screen are found in another version only as they were", async
       ]),
     ),
   });
-  const lines = Array.from({ length: 60 }, (_, i) => (i % 3 ? "}" : `f${i}`));
-  const at = (after) => sameRows(file(lines), file(after), 20, 39);
-  assert.equal(at(["new", ...lines, "more"]), 21);
-  assert.equal(at(lines.slice(20)), 0);
-  assert.equal(at(lines.with(30, "changed")), undefined);
-  assert.equal(at(lines.toSpliced(30, 0, "between")), undefined);
-  assert.equal(at(lines.slice(0, 39)), undefined);
-  // The nearest one, if there are more.
-  assert.equal(at([...lines, ...lines]), 20);
+  const lines = Array.from({ length: 60 }, (_, i) => `line ${i}`);
+  const same = (after, by) => sameRows(file(lines), file(after), 20, 39, by);
+  assert.equal(same(["new", ...lines, "more"], 1), true);
+  assert.equal(same(["new", ...lines], 0), false);
+  assert.equal(same(lines.with(30, "changed"), 0), false);
+  assert.equal(same(lines.slice(0, 39), 0), false);
+});
+
+test("a place of another shape opens its file without its lines", async () => {
+  const { sound } = await load("navigation.ts");
+  const position = {
+    side: "head",
+    line: 20,
+    offset: 0.5,
+    baseId: "",
+    went: { path: "a.ts", side: "head", line: 1, columns: [1, 0] },
+    active: { side: "head", line: 21, column: 1, around: [null, "a"] },
+  };
+  const place = { exploration_id: "a", target: { path: "a.ts" }, position };
+  const bare = { exploration_id: "a", target: { path: "a.ts" } };
+  assert.deepEqual(sound(place), place);
+  assert.deepEqual(sound({ review_id: "rv_1" }), { review_id: "rv_1" });
+  for (const other of [
+    { row: 20 },
+    { ...position, side: "new" },
+    { ...position, line: null },
+    { ...position, active: { side: "head" } },
+    [],
+    null,
+  ])
+    assert.deepEqual(sound({ ...place, position: other }), bare);
+  assert.deepEqual(sound({ ...place, opened: { runs: 1 } }), bare);
+  const target = { path: "a.ts", lines: ["1-2"] };
+  assert.deepEqual(sound({ ...bare, target }), bare);
 });
 
 test("without a cursor in view the line at the top holds the place", async () => {
