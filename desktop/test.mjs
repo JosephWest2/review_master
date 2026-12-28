@@ -467,6 +467,38 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     return page.locator(".blurb textarea");
   };
 
+  for (let i = 0; i < 8; i++) {
+    const look = await opened();
+    await look.page.addInitScript(() => {
+      window.moves = [];
+      for (const type of ["pointermove", "mousemove", "pointerover", "focus", "blur"])
+        addEventListener(
+          type,
+          (e) => window.moves.push([type, e.clientX, e.clientY, Math.round(e.timeStamp)].join()),
+          true,
+        );
+    });
+    if (i > 3)
+      await look.app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].setBounds({ x: 40, y: 50, width: 1280, height: 700 }),
+      );
+    let said = "a box";
+    try {
+      await write(look);
+    } catch (error) {
+      said = error.message;
+    }
+    const moves = await look.page.evaluate(() => window.moves?.join(" "));
+    const at = await look.app.evaluate(({ BrowserWindow, screen }) => [
+      screen.getCursorScreenPoint(),
+      BrowserWindow.getAllWindows()[0].getBounds(),
+      screen.getPrimaryDisplay().size,
+    ]);
+    console.log(`LOOK ${i} ${said} MOVES ${moves} AT ${JSON.stringify(at)}`);
+    await look.app.close();
+  }
+  throw Error("Only a look");
+
   phase("port taken during an update");
   const { app, page, closed } = await opened();
   // It opens where the last one was closed.
@@ -1298,6 +1330,19 @@ async function installed(t, part, phase) {
   await page.getByRole("button", { name: "Open a folder…" }).click();
   await source("Plain directory");
   phase("normal folder to visible source");
+  {
+    const wa = (await app.evaluate(({ screen }) => screen.getPrimaryDisplay())).workArea;
+    const size = { y: 50, width: 900, height: 500 };
+    await window.evaluate((w, b) => w.setBounds(b), { x: wa.x + wa.width - 900, ...size });
+    await app.close();
+    app = null;
+    installMain(original);
+    const relaunch = async (extra) => {
+      const page = await launch(false, extra);
+      return { app, page };
+    };
+    await updatedWhileOpen(phase, relaunch, { root, env, rvw, data, origin, folder: plain });
+  }
   assert.match(cli(other), /window/);
   await source("Another directory");
   phase("navigation and rapid opens");
