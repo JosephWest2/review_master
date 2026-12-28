@@ -193,9 +193,24 @@ export async function readReview(page, root, env, rvw) {
     ],
   });
   await notices.filter({ hasText: "Blocking review · Revision 2 · Another harvest" }).waitFor();
-  // The revision before leads to what changed since, and the list marks it.
+  // The revision before leads to what changed since, and the list marks it. An
+  // entry without lines opens at the first change of its file.
   await page.goto(revised.items[0].url);
-  await at("basket/count.txt", "line 1");
+  await at("basket/count.txt", "line 90");
+  // The bar wraps before it cuts a short title.
+  const title = page.locator(".toolbar h1");
+  for (const width of [580, 600, 620, 640, 900, 920, 940, 960]) {
+    await page.setViewportSize({ width, height: 720 });
+    const cut = await title.evaluate((title) => {
+      const text = title.textContent;
+      title.textContent = "Check the compact header";
+      const cut = title.scrollWidth - title.clientWidth;
+      title.textContent = text;
+      return cut;
+    });
+    assert.ok(cut <= 0, `${cut} px of the title are cut at ${width} px`);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
   await button("Previous revision").click();
   await at(".cargo/audit.txt", "line 20");
   const marked = page.locator(".item").filter({ hasText: "Changed" });
@@ -205,7 +220,7 @@ export async function readReview(page, root, env, rvw) {
   // A jump to a new block starts at the lines that it replaced.
   await button("Submitted").click();
   await page.keyboard.press("k");
-  await at("basket/count.txt", "line 1");
+  await at("basket/count.txt", "line 90");
   await page.keyboard.press("j");
   await at(".cargo/audit.txt", "fresh 60");
   await frames(page);
@@ -226,6 +241,41 @@ export async function readReview(page, root, env, rvw) {
     return (el.querySelector(".row.active").getBoundingClientRect().top - top) / height;
   });
   assert.ok(share < 0.5, `the new code starts at ${share} of the pane`);
+  // At the end a step says what is left. Checking off goes on to it.
+  await page.keyboard.press("j");
+  await notices.filter({ hasText: "This is the last entry · 3 not read" }).waitFor();
+  await at(".cargo/audit.txt", "fresh 20");
+  // That is not expected, so neither the end of a double press nor a held key checks
+  // off the entry there. The clock stands still, so only a step ends "at once".
+  const checks = [];
+  const checked = (r) => r.url().endsWith("/owner/check_item") && checks.push(r);
+  page.on("request", checked);
+  await page.evaluate(() => {
+    window.clock = performance.now.bind(performance);
+    const now = performance.now();
+    performance.now = () => now;
+  });
+  await page.keyboard.press("x");
+  await notices.filter({ hasText: "2 left, from the top" }).waitFor();
+  await at("basket/count.txt", "line 90");
+  await page.keyboard.press("x");
+  await button("Check off and next").click();
+  await page.keyboard.press("j");
+  await at(".cargo/audit.txt", "fresh 60");
+  await page.keyboard.press("k");
+  await at("basket/count.txt", "line 90");
+  await page.keyboard.down("x");
+  await at(".cargo/audit.txt", "fresh 60");
+  for (let i = 0; i < 3; i++) await page.keyboard.down("x");
+  await page.keyboard.up("x");
+  await page.keyboard.press("k");
+  await at("basket/count.txt", "line 90");
+  await page.locator(".progress").filter({ hasText: "2/3" }).waitFor();
+  assert.equal(checks.length, 2);
+  page.off("request", checked);
+  await page.evaluate(() => {
+    performance.now = window.clock;
+  });
   agent("withdraw", { review_id: other.review_id });
   // A step from a file under its old name goes on from the new one, also when the
   // part of the list that is there has neither.
@@ -271,6 +321,33 @@ export async function readReview(page, root, env, rvw) {
   await page.goto(review.items[0].url);
   await page.locator(".note").waitFor();
   assert.deepEqual(await page.locator(".itemLink .folder").allTextContents(), ["basket", "store"]);
+  // A long folder gives way, and not the marks after it.
+  const cut = await page.locator(".items").evaluate((list) => {
+    const folder = list.querySelector(".folder");
+    const name = folder.textContent;
+    folder.textContent = "a-long-folder-name/".repeat(5);
+    const fits = list.scrollWidth <= list.clientWidth;
+    folder.textContent = name;
+    return !fits;
+  });
+  assert.ok(!cut, "a long folder makes the reading list wider than its panel");
+  // The bar over the code has as many rows for a file with a longer name.
+  for (const width of [1024, 1366, 1920]) {
+    await page.setViewportSize({ width, height: 720 });
+    const rows = await page.locator(".toolbar").evaluate((bar) => {
+      const [title, name] = ["h1", ".path .name"].map((part) => bar.querySelector(part));
+      const texts = [title.textContent, name.textContent];
+      title.textContent = "Weigh the harvest of each basket again";
+      const heights = ["a.ts", "server-action-reducer.ts"].map((text) => {
+        name.textContent = text;
+        return bar.offsetHeight;
+      });
+      [title.textContent, name.textContent] = texts;
+      return heights;
+    });
+    assert.equal(rows[0], rows[1], `at ${width} px`);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
   // A short note takes its line, and a long one a good part of the window. The
   // code below keeps more than that.
   const heights = () =>

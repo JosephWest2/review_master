@@ -607,6 +607,20 @@ impl std::ops::DerefMut for Db {
     }
 }
 
+impl Db {
+    /// The one opened last has the highest number. Those that nobody opened have none
+    /// above 0.
+    fn use_scope(&self, scope: &str) -> rusqlite::Result<()> {
+        self.sql.execute(
+            "INSERT OR REPLACE INTO scopes(rowid,name)
+             SELECT max(0,(SELECT coalesce(max(rowid),0) FROM scopes))+1,?1 WHERE ?1 IS NOT
+             (SELECT name FROM scopes WHERE rowid>0 ORDER BY rowid DESC LIMIT 1)",
+            [scope],
+        )?;
+        Ok(())
+    }
+}
+
 impl Reader {
     fn kind(&self, name: &str) -> Result<Arc<dyn Kind>> {
         self.kinds
@@ -812,7 +826,8 @@ impl Store {
         self.run(move |db| f(db)).await
     }
 
-    /// Remember scopes even when the first operation just reads policy.
+    /// Remember scopes even when the first operation just reads policy. A new one comes
+    /// after all that the person has opened.
     pub async fn register_scope(&self, scope: String) -> Result<()> {
         let name = scope.clone();
         let known = self.read(move |db| {
@@ -823,11 +838,22 @@ impl Store {
             return Ok(());
         }
         self.run(move |db| {
-            db.sql
-                .execute("INSERT OR IGNORE INTO scopes VALUES(?)", [scope])?;
+            db.sql.execute(
+                "INSERT OR IGNORE INTO scopes(rowid,name)
+                 SELECT coalesce(min(rowid),1)-1,? FROM scopes",
+                [scope],
+            )?;
             Ok(())
         })
         .await
+    }
+
+    /// The person opened this repository. Only the order of a list depends on it, so
+    /// nobody waits for the write.
+    pub fn use_scope(&self, scope: String) {
+        let _ = self.jobs.send(Box::new(move |db| {
+            let _ = guarded(|| db.transaction(|db| Ok(db.use_scope(&scope)?)));
+        }));
     }
 
     /// Wait for another program's lock, so that a caller can still refuse before

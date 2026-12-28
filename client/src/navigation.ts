@@ -70,7 +70,11 @@ export interface Place extends Comparison {
 }
 
 export function itemPlace(snapshot: Comparison, item: Item): Place {
-  return { ...snapshot, item: item.id, target: item.target };
+  const { target } = item;
+  // Without lines of its own it is there for what changed in the file.
+  const change =
+    target.lines?.length || target.base_lines?.length ? undefined : "first";
+  return { ...snapshot, item: item.id, target, change };
 }
 
 export function link(): Partial<Place> {

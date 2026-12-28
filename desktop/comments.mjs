@@ -135,7 +135,7 @@ export async function openWhileTyping(page, cli, { agent, path }, repo, folder, 
   await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
   await page.keyboard.press("c");
   await field.waitFor();
-  const another = page.locator(".messages .bar").filter({ hasText: "Another page" });
+  const another = page.locator(".messages .bar").filter({ hasText: /Another page|wants to show/ });
   const dismiss = async () => {
     await another.getByLabel("Dismiss").click();
     await another.waitFor({ state: "detached" });
@@ -163,6 +163,8 @@ export async function openWhileTyping(page, cli, { agent, path }, repo, folder, 
   // An agent hears it too.
   const { opening, offered, view } = agent("context", { repo: folder });
   assert.deepEqual([opening, offered], [true, true]);
+  // The notice says which agent, and what.
+  await another.filter({ hasText: `wants to show ${basename(folder)}` }).waitFor();
   // Until the page is open, each answer says so.
   const again = agent("context", { repo: folder, view });
   assert.deepEqual([again.opening, again.offered], [false, true]);
@@ -755,6 +757,8 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
       await press("s");
       await page.locator(".code:not(.split) .row").first().waitFor();
     }
+    // The keys leave the change that the file opened at.
+    await page.mouse.move(700, 342);
     // In the middle of a line at both sizes, as the edges are only certain to a pixel.
     await page.mouse.move(240, 342);
     await uncover(240, 342, split ? "base" : "head", path, split ? "Split" : "Unified");
@@ -783,6 +787,8 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   const y = Math.floor(box.y + box.height / 2);
   await page.mouse.click(x, y);
   await page.locator(`.code[aria-label="${file}"] .row`).first().waitFor();
+  await page.mouse.move(700, 336);
+  await page.mouse.move(x, y);
   const line = await uncover(x, y, "head", file, "Sidebar");
   const captureCopy = () =>
     page.evaluate(() => {
