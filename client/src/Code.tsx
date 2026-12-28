@@ -178,7 +178,7 @@ export function Code(props: {
     const linesOf = (node: Element) =>
       ((node as HTMLElement).dataset.lines ?? "").split("-").map(Number);
     const node =
-      [...block.querySelectorAll("[data-lines]")]
+      [...block.querySelectorAll("[data-lines]:not(em, strong, s, span)")]
         .filter((inner) => linesOf(inner)[0] <= line)
         .pop() ?? block;
     const { top, height } = node.getBoundingClientRect();
