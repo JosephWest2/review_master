@@ -104,6 +104,18 @@ milliseconds unless a row says otherwise.
   text of a cold 1,500-line Rust file takes 99 to 117 ms beside them, and 65 to 81 ms alone.
 - Scroll: the budget counts main-thread work, the part the harness can attribute to the
   application. No row was blank in 720 samples per tree.
+- Very large repositories (2026-12-28, 2452e1ab, a 4-core machine slower than the one above, median
+  of three to five, before #1088 in brackets). Linux has 87,913 files here and Kibana 54,928. A common
+  word has its first result after 70 to 90 ms, as before. A rare name misses the budget, because all
+  files before it have to be read.
+
+  | | Linux | Kibana |
+  | --- | --- | --- |
+  | *Find a file*: `fork.c` first in the list, typed in 0.8 s | 0.36 s (4.4) | — |
+  | Search all files, to the end | 3.6 s (11.0) | 1.5 s (4.4) |
+  | First result of a rare name | 2.0 s (5.9) | 0.6 s (1.8) |
+  | Daemon after a search | 27 MB (24) | 28 MB (24) |
+  | Page after *Find a file* | 57 MB (45) | — |
 - Peek scrolls the whole file (2026-12-26, 87e8fa3a, a 4-core Xeon at 2.30 GHz, slower than the machine
   above, headless Chrome). It keeps the budgets for opening and scrolling the reader. Generated
   TypeScript, median / p95 / max in ms: 21 repeated opens from the key to the next frame, and 237
