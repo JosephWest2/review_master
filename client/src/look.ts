@@ -48,6 +48,10 @@ export function applyStylesheet(css: string) {
 // Whether that stylesheet decides a custom property, so that the setting for it
 // changes nothing.
 const [styled, setStyled] = createSignal(0);
+// Its rules can depend on the system's light or dark and on the size of the window.
+const restyle = () => setStyled((n) => n + 1);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", restyle);
+window.addEventListener("resize", restyle);
 export function overruled(name: string) {
   styled();
   const page = getComputedStyle(document.documentElement);
@@ -117,7 +121,7 @@ export function applyLook(look: Look, restyled = false) {
     document.head.append(meta);
   }
   meta.content = getComputedStyle(root).backgroundColor;
-  setStyled((n) => n + 1);
+  restyle();
   try {
     localStorage.setItem(saved, next);
   } catch {
@@ -173,7 +177,7 @@ export function applyText(text: Text, force = false) {
   const scale = getComputedStyle(root).getPropertyValue("--interface-scale");
   setInterfaceScale(Math.max(0.1, Number(scale)));
   document.dispatchEvent(new Event("rvw-font"));
-  setStyled((n) => n + 1);
+  restyle();
   try {
     localStorage.setItem(savedText, next);
   } catch {

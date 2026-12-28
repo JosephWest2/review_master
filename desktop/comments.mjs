@@ -3,6 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { point as pointAtName } from "./navigation.mjs";
+import { routesApply } from "./responses.mjs";
 import { selectionFiles } from "./selections.mjs";
 
 // Runs in the packaged application's disposable installation, in CI on
@@ -1243,6 +1244,21 @@ export async function feedbackList(page, root, { agent }) {
     await choose("Whole change", "Whole review");
     await source("function delay").waitFor();
     await press("Escape");
+    // Opened again from Feedback while its post is under way, it closes with that.
+    const posted = Promise.withResolvers();
+    await page.route("**/owner/comment", (route) => posted.promise.then(() => route.continue()));
+    await routesApply(page);
+    await press("t");
+    await button("Comment on review").click();
+    await field.fill("Sent once");
+    await field.press("Control+Enter");
+    await press("Escape");
+    await press("t");
+    await rows.filter({ hasText: "Sent once" }).click();
+    assert.equal(await field.inputValue(), "Sent once");
+    posted.resolve();
+    await field.waitFor({ state: "detached" });
+    await page.unroute("**/owner/comment");
     await postOn("file", "Retry policy file");
     // Choosing another thread must leave the original draft on its line.
     const push = page.getByRole("checkbox", { name: "Push" });

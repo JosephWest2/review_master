@@ -301,6 +301,16 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     const decided = dialog.getByRole("button", { name: "Your own CSS", exact: true });
     await decided.click();
     await field.waitFor();
+    // It follows light and dark, also while Settings is open.
+    write("@media (prefers-color-scheme: light) { :root { --line-spacing: 1.1; } }");
+    for (const colorScheme of ["dark", "light", "dark"]) {
+      await page.emulateMedia({ colorScheme });
+      await dialog.getByRole("searchbox").fill("viewer.line_spacing");
+      await decided.waitFor({ state: colorScheme === "light" ? "visible" : "detached" });
+    }
+    await page.emulateMedia({ colorScheme: null });
+    write(":root { --line-spacing: 1.1; }");
+    await drawn(":root", "--line-spacing", "1.1");
     // The code is behind the window, in rows of a fraction of a pixel.
     await frames(page);
     assert.ok((await rowGap(page)) <= 0, "a gap between rows");
