@@ -27,9 +27,8 @@ use std::{
 
 const LIMIT: usize = 64;
 
-// A clean WORKTREE and the commit it was captured from share an index.
-// Any change to the saved tree (including imports outside the file) breaks
-// the match. The same commit in a separate repository stays independent.
+// The slot of a new index. The commit in its name proves to remove_unused where
+// it was built. It does not limit which snapshots the index answers for.
 pub(crate) fn path(root: &Path, scope: &str, snapshot: &Snapshot) -> PathBuf {
     let commit = snapshot.commit().or(snapshot.checkout()).unwrap_or("");
     root.join("scip")
@@ -156,7 +155,10 @@ pub(crate) fn change(
         !snapshot.tree().is_empty() && snapshot.omitted_count() == 0,
         "SCIP needs a complete saved Git tree"
     );
-    let existing = Database::all(root, scope, snapshot, None);
+    let existing: Vec<_> = stored(root, scope, snapshot)
+        .into_iter()
+        .filter_map(|p| Database::read(p, snapshot, None))
+        .collect();
     let target = path(root, scope, snapshot);
     let mut result =
         json!({"commit":snapshot.commit().unwrap_or("WORKTREE"),"tree":snapshot.tree()});
@@ -187,8 +189,12 @@ pub(crate) fn change(
             result["language"] = json!(language);
             result["project"] = json!(project);
             // Keep replacing an older, unsuffixed publication in its original slot.
+            // One attached by hand to another commit stays.
+            let slot = target.with_extension("");
+            let own = |path: &Path| path.to_string_lossy().starts_with(&*slot.to_string_lossy());
             let target = existing
                 .iter()
+                .filter(|db| db.built.is_some() || own(&db.path))
                 .find(|db| db.language == language && db.project() == project)
                 .map(|db| db.path.clone())
                 .unwrap_or_else(|| {
@@ -244,6 +250,32 @@ pub(crate) fn change(
         result["removed"] = json!(removed);
     }
     Ok(result)
+}
+
+/// The files of all indexes for this tree in this repository, the newest first.
+/// Another tree never matches, as an import outside a file can change its names.
+fn stored(root: &Path, scope: &str, snapshot: &Snapshot) -> Vec<PathBuf> {
+    // The oldest indexes record no tree. They have only their name.
+    let base = path(root, scope, snapshot);
+    let languages = crate::indexing::RECIPES.iter().map(|r| r.language);
+    let mut found: Vec<_> = languages
+        .chain([crate::indexing::PREBUILT])
+        .map(|l| base.with_extension(format!("{l}.sqlite")))
+        .chain(project_files(&base.with_extension("projects")))
+        .collect();
+    found.insert(0, base);
+    let named: std::collections::HashSet<_> = found.iter().cloned().collect();
+    let same = |path: &PathBuf| {
+        let sql = "SELECT 1 FROM publication WHERE repo=? AND json_extract(report,'$.tree')=?";
+        !named.contains(path)
+            && unused::open(path)
+                .and_then(|conn| conn.prepare(sql)?.exists([scope, snapshot.tree()]))
+                .unwrap_or(false)
+    };
+    found.extend(unused::files(root).filter(same));
+    let written = |path: &PathBuf| fs::metadata(path).and_then(|m| m.modified()).ok();
+    found.sort_by_cached_key(|path| std::cmp::Reverse(written(path)));
+    found
 }
 
 fn project_files(directory: &Path) -> Vec<PathBuf> {
@@ -345,18 +377,16 @@ impl Database {
         snapshot: &Snapshot,
         other: Option<&Snapshot>,
     ) -> Vec<Self> {
-        let base = path(root, scope, snapshot);
-        let mut all: Vec<_> = std::iter::once(base.clone())
-            .chain(
-                crate::indexing::RECIPES
+        let mut all: Vec<Self> = vec![];
+        for path in stored(root, scope, snapshot) {
+            if let Some(db) = Self::read(path, snapshot, other)
+                && !all
                     .iter()
-                    .map(|r| r.language)
-                    .chain([crate::indexing::PREBUILT])
-                    .map(|l| base.with_extension(format!("{l}.sqlite"))),
-            )
-            .chain(project_files(&base.with_extension("projects")))
-            .filter_map(|p| Self::read(p, snapshot, other))
-            .collect();
+                    .any(|a| a.language == db.language && a.project() == db.project())
+            {
+                all.push(db);
+            }
+        }
         let typescript = |db: &Self| {
             db.built
                 .as_ref()
@@ -410,6 +440,12 @@ impl Database {
             .map(|b| b.project.as_str())
             .filter(|p| !p.is_empty())
             .unwrap_or(".")
+    }
+
+    /// The go.work it was built with.
+    fn workspace(&self) -> Option<&str> {
+        let file = self.built.as_ref()?.resolution.settings["GOWORK"].as_str()?;
+        (!matches!(file, "" | "off")).then_some(file)
     }
 
     /// How many files at or below this directory it answers for.
@@ -741,6 +777,22 @@ const CHECK_TARGET: &str = "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM sites
 const SAME_NAME_AT: &str = "SELECT 1 FROM sites
     WHERE file=?1 AND line=CAST(?2 AS INTEGER) AND col=?3 AND last=?4 AND sym=?5";
 
+impl ReaderState {
+    /// The version that this index gave to code of its project, where it says
+    /// when that was built and not what the code is. scip-go takes the commit or
+    /// a tag, scip-python the commit if pyproject.toml has no version.
+    fn version(&self, db: &Database) -> Option<String> {
+        // What a build here defines is always code of its own project. One
+        // attached by hand can define code of others.
+        db.built.as_ref()?;
+        let sql = "SELECT symbol FROM globals JOIN sites ON sym=id WHERE def=1 LIMIT 1";
+        let symbol: String = self.conn.query_row(sql, [], |r| r.get(0)).ok()?;
+        let version = display::identity(&symbol)?.1;
+        let commit = version.len() >= 40 && version.bytes().all(|b| b.is_ascii_hexdigit());
+        (db.language == "go" || db.language == "python" && commit).then(|| version.to_owned())
+    }
+}
+
 impl<'db> File<'db> {
     pub(crate) fn at(indexes: &'db [&'db Database], path: &str, line: Option<u32>) -> Option<Self> {
         let mut file = owner(indexes, path)?.file(path, line).ok()?;
@@ -941,6 +993,7 @@ impl<'db> File<'db> {
             })
             .ok()
             .filter(|key: &String| display::name(key).is_some_and(|n| n.qualified));
+        let version = self.db.reader.lock().ok()?.version(self.db);
         let mut targets = vec![];
         let mut count = 0;
         let mut incomplete = false;
@@ -954,11 +1007,24 @@ impl<'db> File<'db> {
             let id = if std::ptr::eq(db, self.db) {
                 site.sym
             } else {
-                let Some(id) = key.as_ref().and_then(|k| {
+                let find = |key: &str| {
                     reader
                         .conn
-                        .query_row("SELECT id FROM globals WHERE symbol=?", [k], |r| r.get(0))
+                        .query_row("SELECT id FROM globals WHERE symbol=?", [key], |r| r.get(0))
                         .ok()
+                };
+                let Some(id) = key.as_ref().and_then(|key| {
+                    find(key).or_else(|| {
+                        // scip-go gives "." to the other modules of a go.work.
+                        // Another workspace can have another module of that path.
+                        let work = db.workspace().filter(|w| self.db.workspace() == Some(w));
+                        let known =
+                            |own: Option<String>| own.into_iter().chain(work.map(|_| ".".into()));
+                        let (_, asked) = display::identity(key)?;
+                        known(version.clone()).find(|v| v == asked)?;
+                        known(reader.version(db))
+                            .find_map(|v| find(&display::with_version(key, &v)?))
+                    })
                 }) else {
                     continue;
                 };

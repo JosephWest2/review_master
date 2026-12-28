@@ -1622,6 +1622,8 @@ async fn a_build_removes_indexes_of_working_trees_that_nothing_shows() -> anyhow
 
     let mut states = vec![];
     states.push(("before the first commit", build().await?, 0));
+    edit("first")?;
+    states.push(("in the first commit", build().await?, 2));
     commit(&root);
     states.push(("a commit", build().await?, 2));
     edit("reviewed")?;
@@ -1669,7 +1671,8 @@ async fn a_build_removes_indexes_of_working_trees_that_nothing_shows() -> anyhow
     edit("gone")?;
     states.push(("gone", build().await?, 0));
     let open = indexes(&states.last().unwrap().1);
-    // The state just built is committed. It is another tree on the new commit.
+    edit("committed")?;
+    states.push(("committed afterwards", build().await?, 2));
     commit(&root);
     edit("elsewhere")?;
     let elsewhere = other.to_str().unwrap().to_owned();
@@ -1692,6 +1695,109 @@ async fn a_build_removes_indexes_of_working_trees_that_nothing_shows() -> anyhow
     // A request that has it open goes on.
     assert_eq!(open.len(), 2);
     assert!(open[0].file("a.py", None).is_ok());
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_index_answers_for_every_commit_with_its_tree() -> anyhow::Result<()> {
+    use std::fs;
+    let (_dir, root) = repository(&[
+        (".gitignore", "index"),
+        ("setup.py", ""),
+        ("a.py", "fn add() {}\n"),
+        ("lib/go.mod", ""),
+        ("lib/a.go", "fn add() {}\n"),
+    ]);
+    fake_index(&root, ".", &["a.py"])?;
+    fake_index(&root, "lib", &["a.go"])?;
+    commit(&root);
+    let fake = Fake::new(&root).await?;
+    let reader = fake.api.code.reader(&fake.scope)?;
+    let git = |args: &str| {
+        let identity = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+        let mut git = std::process::Command::new("git");
+        git.args(identity).args(args.split(' ')).current_dir(&root);
+        assert!(git.status().unwrap().success(), "{args}");
+    };
+    let found = |scope: &str, at: &str| -> anyhow::Result<Vec<String>> {
+        let snapshot = reader.snapshot(at)?;
+        let all = crate::scip::Database::all(fake.data.path(), scope, &snapshot, None);
+        Ok(all.into_iter().map(|db| db.id).collect())
+    };
+    let here = |at: &str| found(&fake.scope, at);
+
+    git("switch -qc side");
+    fs::write(root.join("a.py"), "fn add() {}\nedited\n")?;
+    fake.build(json!({})).await?;
+    fake.settled().await;
+    let built = here("WORKTREE")?;
+    assert_eq!(built.len(), 2);
+    commit(&root);
+    git("commit -q --amend -m again");
+    git("switch -q -");
+    assert!(here("WORKTREE")?.is_empty(), "another tree");
+    git("merge -q --no-ff -m merge side");
+    for at in ["WORKTREE", "HEAD", "side"] {
+        assert_eq!(here(at)?, built, "{at}");
+    }
+    assert!(here("HEAD~1")?.is_empty(), "another tree");
+    assert!(found("/elsewhere", "HEAD")?.is_empty());
+
+    // An earlier version looked only for the current commit, so it could have
+    // built a second one. The newest answers, and detaching removes both.
+    let (scope, head) = (&fake.scope, reader.snapshot("HEAD")?);
+    let second = crate::scip::path(fake.data.path(), scope, &head);
+    let earlier = fs::read_dir(second.parent().unwrap())?.flatten();
+    let earlier = earlier.map(|e| e.path()).find(|p| p.is_file()).unwrap();
+    fs::copy(&earlier, &second)?;
+    let conn = rusqlite::Connection::open(&second)?;
+    conn.execute("UPDATE attachment SET id='second'", [])?;
+    let ids = here("side")?;
+    assert!(ids.len() == 2 && ids.contains(&"second".into()), "{ids:?}");
+    let python = (Some("python"), None);
+    let api = &fake.api;
+    api.change_index(scope.clone(), "WORKTREE".into(), None, python)
+        .await?;
+    assert_eq!(here("side")?.len(), 1);
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_index_attached_by_hand_to_another_commit_outlives_a_build() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        (".gitignore", "index"),
+        ("setup.py", ""),
+        ("a.py", "fn add() {}\n"),
+    ]);
+    fake_index(&root, ".", &["a.py"])?;
+    commit(&root);
+    let fake = Fake::new(&root).await?;
+    let api = &fake.api;
+    let change = async |file| {
+        let (scope, python) = (fake.scope.clone(), (Some("python"), None));
+        api.change_index(scope, "HEAD".into(), file, python).await
+    };
+    change(Some(root.join("index"))).await?;
+    let git = std::process::Command::new("git")
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+        .args(["commit", "-q", "--allow-empty", "-m", "same code"])
+        .current_dir(&root)
+        .status()?;
+    assert!(git.success());
+    fake.build(json!({})).await?;
+    fake.settled().await;
+    let files = || std::fs::read_dir(fake.data.path().join("scip")).unwrap();
+    assert_eq!(files().count(), 2);
+    let snapshot = api.code.reader(&fake.scope)?.snapshot("HEAD")?;
+    let all = crate::scip::Database::all(fake.data.path(), &fake.scope, &snapshot, None);
+    assert!(
+        all.len() == 1 && all[0].built.is_some(),
+        "the newer one answers"
+    );
+    change(None).await?;
+    assert_eq!(files().count(), 0);
     fake.api.shutdown().await;
     Ok(())
 }

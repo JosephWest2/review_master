@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::{BTreeSet, HashSet};
 
-fn files(directory: &Path) -> impl Iterator<Item = PathBuf> {
+pub(super) fn files(directory: &Path) -> impl Iterator<Item = PathBuf> {
     project_files(&directory.join("scip"))
         .into_iter()
         .flat_map(|p| match p.extension() {
@@ -12,7 +12,7 @@ fn files(directory: &Path) -> impl Iterator<Item = PathBuf> {
         .filter(|p| p.extension().is_some_and(|s| s == "sqlite"))
 }
 
-fn open(path: &Path) -> rusqlite::Result<Connection> {
+pub(super) fn open(path: &Path) -> rusqlite::Result<Connection> {
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
 }
 
@@ -51,7 +51,7 @@ pub(crate) fn built(directory: &Path, repo: &str) -> Vec<(String, String)> {
 /// and that nothing shows any more. `shown` holds the trees to keep.
 ///
 /// A file goes only when its name proves this: it was built in this repository
-/// with a commit of `visited` checked out, on another tree than that commit's.
+/// with a commit of `visited` checked out, on a tree that none of them has.
 /// Whatever is in doubt stays, and so does every index attached by hand. The
 /// caller lets no import run meanwhile. A reader keeps what it has open.
 pub(crate) fn remove_unused(
@@ -60,13 +60,17 @@ pub(crate) fn remove_unused(
     shown: &HashSet<String>,
     visited: &BTreeSet<(String, String)>,
 ) -> std::io::Result<()> {
+    let committed: HashSet<_> = visited.iter().map(|(_, tree)| tree).collect();
     for path in files(directory) {
         // Only a build records its inputs.
         let tree = open(&path).and_then(|conn| {
             let own = "SELECT tree FROM inputs WHERE repo=?";
             conn.query_row(own, [scope], |r| r.get::<_, String>(0))
         });
-        let Some(tree) = tree.ok().filter(|t| !shown.contains(t)) else {
+        let Some(tree) = tree
+            .ok()
+            .filter(|t| !shown.contains(t) && !committed.contains(t))
+        else {
             continue;
         };
         let projects = path
@@ -78,7 +82,7 @@ pub(crate) fn remove_unused(
             .and_then(|n| n.split('.').next());
         if visited
             .iter()
-            .any(|(commit, own)| *own != tree && stem == Some(&name(scope, commit, &tree)))
+            .any(|(commit, _)| stem == Some(&name(scope, commit, &tree)))
         {
             fs::remove_file(&path)?;
             if let Some(projects) = projects {
