@@ -22,6 +22,8 @@ interface Index {
   project: string;
   language: string;
   state: string;
+  /** It has an index for an earlier state of the code. */
+  earlier?: boolean;
   error?: string;
   warnings?: string[];
   attached?: { skipped: number; skipped_files: string[]; misplaced?: string[] };
@@ -217,7 +219,18 @@ export function Indexes(props: {
         <div class="flex">
           <span class="project">{label}</span>
           <span class="spacer" />
-          <Show when={index()?.attached} fallback={<small>No index</small>}>
+          <Show
+            when={index()?.attached}
+            fallback={
+              index()?.earlier ? (
+                <span class="warning">
+                  Out of date · built for an earlier state
+                </span>
+              ) : (
+                <small>No index</small>
+              )
+            }
+          >
             <span classList={{ warning: stale() }}>
               {stale() ? "Attached · out of date" : "Attached · current"}
             </span>
@@ -237,7 +250,7 @@ export function Indexes(props: {
               disabled={busy() || !available()}
               onClick={() => act("build_index", language, project)}
             >
-              {index()?.attached ? "Rebuild" : "Build"}
+              {index()?.attached || index()?.earlier ? "Rebuild" : "Build"}
             </button>
           </Show>
         </div>
