@@ -35,7 +35,7 @@ async function asks(t, { userAgent = "Chrome", hidden, daemon = { run: 1 } }) {
   const said = [];
   const refresh = async () => said.push("refreshed");
   const connection = (message) => said.push(message);
-  stream(closed.signal, refresh, none, connection, session, none);
+  stream(closed.signal, refresh, none, connection, session, none, none);
   t.after(() => closed.abort());
   const settled = async () => {
     for (let i = 0; i < 100; i++) await new Promise((r) => setImmediate(r));

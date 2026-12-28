@@ -92,6 +92,17 @@ pub(super) fn rust_crate(symbol: &str) -> Option<(&str, &str)> {
     (!code.is_empty()).then_some((&symbol[..start], code))
 }
 
+/// The module and the type of a method in an impl block that names no trait.
+pub(super) fn inherent(symbol: &str) -> Option<(&str, String)> {
+    let (scope, mut rest) = symbol.rsplit_once("impl#[")?;
+    let of = identifier(&mut rest)?;
+    let plain = |c: char| c.is_alphanumeric() || c == '_';
+    let end = of.find(|c| !plain(c)).unwrap_or(of.len());
+    let whole = end > 0 && (end == of.len() || of[end..].starts_with('<'));
+    let method = rest.strip_prefix(']').is_some_and(|m| !m.starts_with('['));
+    (whole && method && scope.ends_with('/')).then(|| (scope, of[..end].to_owned()))
+}
+
 /// Whether two crates of a package were built from the same declaration, as
 /// from a tests/common/mod.rs, if both names are found in one place.
 pub(super) fn same_code(a: &str, b: &str) -> bool {

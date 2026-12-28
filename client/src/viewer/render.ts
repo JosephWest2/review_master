@@ -194,8 +194,9 @@ export function renderCode(
   let ending = false;
   let origin: typeof pointer;
   // The line that was last clicked or gone to. Another layout of the same text
-  // keeps it.
+  // keeps it, and one that does not show it hands it on.
   let pressed: Point | undefined;
+  let handed: Position["pressed"];
   const { pressed: click, headId, baseId } = options.position ?? {};
   if (
     click &&
@@ -204,7 +205,8 @@ export function renderCode(
       : baseId === page.before?.id)
   ) {
     const row = rows.loaded(click.side, click.line);
-    if (row !== undefined) pressed = { row, side: click.side, column: 1 };
+    if (row === undefined) handed = click;
+    else pressed = { row, side: click.side, column: 1 };
   }
   // Where the mouse was then.
   let pressedAt: typeof pointer;
@@ -429,9 +431,7 @@ export function renderCode(
         offset: top - heights.top(row),
         left: across.offsets(),
         pressed:
-          pressed && click
-            ? { side: pressed.side, line: click.line }
-            : undefined,
+          pressed && click ? { side: pressed.side, line: click.line } : handed,
         active: selected
           ? {
               side: at.side,
@@ -1337,7 +1337,7 @@ export function renderCode(
     side = selection?.anchor.side ?? which ?? "head";
     column = col;
     // The row can still be on its way, and with it the side.
-    pressed = undefined;
+    pressed = handed = undefined;
     destination = {
       row: active,
       side,
@@ -1400,9 +1400,14 @@ export function renderCode(
       // The logical row can start in view but wrap past the bottom.
       const ink = destinationBounds();
       const box = host.getBoundingClientRect();
+      if (!ink) return;
+      // Letters are higher than lines that are close together, by half on each side.
+      // Less than a pixel hides nothing, as in `jump`.
+      const lines = Math.round(ink.height / heights.line);
+      const room = 1 + Math.max(0, ink.height - lines * heights.line) / 2;
       if (
-        ink &&
-        (ink.top < box.top || ink.bottom > box.top + host.clientHeight)
+        ink.top < box.top - room ||
+        ink.bottom > box.top + host.clientHeight + room
       ) {
         host.scrollTop +=
           ink.top - box.top - roomAbove(host.clientHeight, ink.height);
@@ -1654,6 +1659,7 @@ export function renderCode(
       side = p.side;
       column = p.column;
       pressed = p;
+      handed = undefined;
       pointer = pointerAt(e);
       pressedAt = pointer;
       if (e.detail >= 2) {
@@ -2277,6 +2283,12 @@ export function renderCode(
     selected,
     marked,
     marks: () => !!selection && !selection.clicked,
+    landing() {
+      if (pinned && visible(active) && !lines.has(active))
+        return rows.ensure(active, active + 1).then(() => {
+          if (!signal.aborted) draw();
+        });
+    },
     commandTarget,
     selectPeek,
     referenceSelection() {

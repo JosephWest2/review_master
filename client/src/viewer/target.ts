@@ -74,6 +74,8 @@ export interface Viewer {
   matches(hits: Hit[], selected?: Hit): void;
   commands(): Command[];
   target(hover?: boolean, button?: boolean): CodeTarget | undefined;
+  // While the rows of a jump are on their way, when they are there.
+  landing(): Promise<void> | undefined;
   selected(): Selection | undefined;
   marked(): Selection | undefined;
   // Whether text is marked, also where it was scrolled out of view.

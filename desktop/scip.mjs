@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -858,7 +858,11 @@ async function keptRows(page, { read, uses, panels, detach }) {
         .waitFor()
         .catch(() => assert.fail(`the row did not open: ${which}`));
       await page.keyboard.press("Escape");
+      // The row was in this file too. Its lines are there before Back has loaded, which
+      // builds them again and closes the list that the next round has open by then.
+      const pane = await page.locator(".code .block").elementHandle();
       await page.goBack();
+      await pane.waitForElementState("hidden");
       await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
     }
     await page.unroute(navigation, answer);
@@ -1314,6 +1318,54 @@ export async function repositoryIndexes(page, fixture) {
     await show(lib, "No index");
     assert.ok(await button(python, "Rebuild").isEnabled());
     await show(python, "Attached · current");
+    await press("Escape");
+
+    // A page that follows the working tree, after an edit in another file.
+    await page.evaluate(async (repo) => {
+      const { owner } = await import("/session.js");
+      const { exploration_id } = await (await owner("explore", { repo })).json();
+      location.hash = `explore=${exploration_id}`;
+    }, repo);
+    await page.locator('.file[data-path="order.rs"]').click();
+    await source("SCIP").waitFor();
+    const saved = readFileSync(join(repo, "order.py"));
+    put("order.py", `${saved}# edited\n`);
+    await source("Parser").waitFor();
+    await press("Shift+i");
+    await rust.getByTitle("Built for an earlier state").waitFor();
+    put("mode", "wait");
+    await button(rust, "Rebuild").click();
+    await show(rust, "reading crates");
+    await press("Escape");
+    const building = page.locator("footer").getByText("Building index…");
+    await building.waitFor();
+    // In a narrow window the buttons still fit in one row beside it.
+    const rows = await page.locator("footer").evaluate((footer) => {
+      const others = [...footer.children].filter((el) => !el.matches("span") && el.offsetWidth);
+      const status = getComputedStyle(footer.querySelector(".cut"));
+      const widths = others.map((el) => el.getBoundingClientRect().width);
+      const room = parseFloat(status.paddingLeft) + parseFloat(status.paddingRight) + 1;
+      footer.style.width = `${widths.reduce((a, b) => a + b, room)}px`;
+      const tops = new Set(others.map((el) => el.offsetTop));
+      footer.style.width = "";
+      return tops.size;
+    });
+    assert.equal(rows, 1);
+    index("cancel");
+    await building.waitFor({ state: "detached" });
+    put("mode", "fail");
+    index("build", "--language", "rust");
+    await show(page.locator(".messages"), "An index build failed.");
+    await button(page.locator(".messages"), "Show why").click();
+    await show(rust, "Missing a default Rust toolchain");
+    await press("Escape");
+    put("mode", "ok");
+    index("build", "--language", "rust");
+    await show(page.locator(".messages"), "The index is ready.");
+    await source("SCIP").waitFor();
+    put("order.py", saved);
+    await page.goto(review.items[0].url);
+    await source("SCIP").click();
 
     await page.route(
       "**/owner/remove_indexer",
@@ -1345,7 +1397,8 @@ export async function repositoryIndexes(page, fixture) {
     await show(rust, "Attached · current");
     put("order.rs", "// checkout moved\n");
     await button(rust, "Detach").click();
-    await show(rust, "No index");
+    // The one of the edited state is left.
+    await rust.getByTitle("Built for an earlier state").waitFor();
     await show(python, "Attached · current");
     await source("Parser").waitFor();
     await press("Escape");

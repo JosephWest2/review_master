@@ -58,6 +58,15 @@ pub(super) struct Viewer {
 }
 
 impl Viewer {
+    /// Whether a window that is still there shows this repository.
+    pub(crate) fn shows(&self, repo: &str) -> bool {
+        self.actions.shows(repo)
+    }
+    #[cfg(test)]
+    pub(crate) fn open(&self, repo: &str, snapshot: serde_json::Value) {
+        self.actions.open(repo, snapshot);
+    }
+
     pub(crate) fn index_changed(&self, scope: &str) {
         self.indexes.send_modify(|(version, repo)| {
             *version += 1;
@@ -185,7 +194,23 @@ impl Api {
                 let now = reader.clone().unsaved().snapshot("WORKTREE");
                 now.is_ok_and(|now| now.tree() != snapshot.tree())
             };
-            let indexes = api.snapshot_indexes(&scope, &snapshot);
+            let mut indexes = api.snapshot_indexes(&scope, &snapshot);
+            if snapshot.commit().is_none() || idle && !elsewhere {
+                // The code changed since they were built.
+                let earlier = crate::scip::built(&api.directory, &scope);
+                let gave_up = api.settings().number("index.rebuild_seconds") > 0
+                    && api.watches.gave_up(&scope);
+                for entry in indexes.iter_mut().filter(|e| e["state"] == "parser") {
+                    let same = |(language, project): &(String, String)| {
+                        entry["language"] == **language && entry["project"] == **project
+                    };
+                    let same = earlier.iter().any(same);
+                    entry["earlier"] = serde_json::json!(same);
+                    if same && gave_up {
+                        entry["warnings"] = serde_json::json!([crate::indexing::GAVE_UP]);
+                    }
+                }
+            }
             Ok(serde_json::json!({
                 "indexers":api.indexers(), "indexes":indexes, "builds":builds,
                 "reused":api.reused(&reader, &scope)?,
@@ -299,6 +324,7 @@ impl Api {
         let directory = self.directory.clone();
         let settings = self.settings();
         let builds = self.builds.clone();
+        let watches = self.watches.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let reader = code.reader(&scope).map_err(read_error)?;
@@ -314,6 +340,9 @@ impl Api {
                 &settings,
             )
             .map_err(|e| invalid(format!("{e:#}")));
+            if result.is_ok() && file.is_none() {
+                watches.detach(&directory, &scope, language, project.as_deref());
+            }
             if let Ok(value) = &result
                 && value["removed"] != false
             {

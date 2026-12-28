@@ -261,6 +261,8 @@ impl Api {
         };
         let code = self.code.clone();
         let directory = self.directory.join("explorations");
+        let (watcher, scope) = (self.clone(), repo.clone());
+        let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let reader = code.reader(&repo).map_err(read_error)?;
@@ -290,6 +292,14 @@ impl Api {
                 };
             } else if open.refresh && payload["base"]["live"] == true {
                 payload["base"] = reader.capture("WORKTREE")?;
+            }
+            if open.refresh && git {
+                let live = |side: &&str| payload[*side]["live"] == true;
+                let tree = ["head", "base"].iter().find(|s| live(s));
+                if let Some(tree) = tree.and_then(|s| payload[*s]["tree"].as_str()) {
+                    let _runtime = runtime.enter();
+                    watcher.looked(&scope, tree);
+                }
             }
             if open.refresh && previous.as_ref().is_some_and(|r| r.payload == payload) {
                 return Ok(json!({"unchanged":true}));

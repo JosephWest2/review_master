@@ -150,6 +150,12 @@ impl Windows {
             .max_by_key(|w| w.used)
             .cloned())
     }
+    pub fn shows(&self, repo: &str) -> bool {
+        let entries = self.entries();
+        entries
+            .values()
+            .any(|w| w.repo == repo && w.browser.is_some())
+    }
     /// Whether a window that is still there shows one of these.
     pub fn show(&self, shots: &[Shot]) -> bool {
         self.entries().values().any(|w| {
@@ -157,8 +163,9 @@ impl Windows {
         })
     }
     #[cfg(test)]
-    pub fn open(&self, snapshot: Value) {
-        let window = Window::new("test".into(), snapshot).unwrap();
+    pub fn open(&self, repo: &str, snapshot: Value) {
+        let mut window = Window::new(repo.into(), snapshot).unwrap();
+        window.browser = Some(1);
         self.entries().insert(window.id.clone(), window);
     }
     pub fn notes_changed(&self) {
@@ -469,6 +476,8 @@ impl Api {
                 .get(id)
                 .is_some_and(|w| w.browser == Some(browser))
         );
+        let repo = windows.entries().get(id).map(|w| w.repo.clone());
+        data["build"] = repo.map_or(Value::Null, |repo| self.builds.told(&repo));
         data["annotations"] = json!(*wake.borrow());
         let current = indexes.borrow();
         data["indexes"] = json!(current.0);
@@ -530,7 +539,7 @@ mod tests {
         let windows = Windows::default();
         let snapshot = json!({"review_id":"rv_1","revision":2});
         let shots = [shot(&snapshot)];
-        windows.open(snapshot);
+        windows.open("test", snapshot);
         assert!(windows.show(&shots) && !windows.show(&[shot(&json!({"review_id":"rv_1"}))]));
         tokio::time::advance(ROUTING_AGE).await;
         assert!(!windows.show(&shots));
