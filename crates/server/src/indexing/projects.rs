@@ -33,6 +33,8 @@ pub(crate) struct Project {
     /// The directory whose TypeScript configuration it falls under. A
     /// package.json has none of its own.
     config: Option<String>,
+    /// The directory of the Cargo workspace that a package belongs to.
+    workspace: Option<String>,
 }
 
 /// Whether a file or directory is this directory or below it.
@@ -87,6 +89,7 @@ impl Project {
             directory: directory.into(),
             sources: 0,
             config: None,
+            workspace: None,
         }
     }
     pub(crate) fn key(&self) -> super::Key {
@@ -106,6 +109,11 @@ impl Project {
                 }
                 _ => true,
             }
+    }
+    /// Whether Cargo builds the other one with this workspace only. An index of
+    /// its own adds nothing then, whatever else is in its directory.
+    pub(crate) fn owns(&self, other: &Self) -> bool {
+        self.covers(other) && other.workspace.as_ref() == Some(&self.directory)
     }
     /// Saved source files that this index leaves to the parser and one of the
     /// project's own could hold. That one has the project's configuration, so
@@ -131,6 +139,49 @@ impl Project {
             .filter(|(path, _)| is_source(self.recipe.language, path) && !index.covers(path))
             .filter(|(path, _)| own(path))
             .count()
+    }
+}
+
+/// Finds the workspace of each Rust package as Cargo does: the closest manifest
+/// above that has one and does not exclude it. A package that is not among the
+/// members of that is refused, so it has no index either way.
+pub(crate) fn workspaces(found: &mut [Project], read: impl Fn(&[String]) -> Vec<Option<Vec<u8>>>) {
+    let rust = |p: &&Project| p.recipe.language == "rust";
+    let directories: Vec<_> = found.iter().filter(rust).map(|p| &p.directory).collect();
+    if directories.len() < 2 {
+        return;
+    }
+    let name = |d: &&String| match d.as_str() {
+        "." => "Cargo.toml".into(),
+        d => format!("{d}/Cargo.toml"),
+    };
+    let texts = read(&directories.iter().map(name).collect::<Vec<_>>());
+    let manifests: HashMap<_, _> = directories
+        .into_iter()
+        .zip(texts)
+        .filter_map(|(d, text)| {
+            let text = String::from_utf8(text?).ok()?;
+            Some((d.clone(), toml::from_str::<serde_json::Value>(&text).ok()?))
+        })
+        .collect();
+    for p in found.iter_mut().filter(|p| p.recipe.language == "rust") {
+        let Some(own) = manifests.get(&p.directory) else {
+            continue;
+        };
+        if own["workspace"].is_object() || !own["package"]["workspace"].is_null() {
+            continue;
+        }
+        let around = std::iter::successors(parent(&p.directory), |d| parent(d));
+        let mut around = around.filter_map(|d| Some((d, &manifests.get(d)?["workspace"])));
+        let named = |(directory, workspace): &(&str, &serde_json::Value)| {
+            let excluded = workspace["exclude"].as_array().into_iter().flatten();
+            let mut excluded = excluded.filter_map(|e| spelled(e.as_str()?).ok());
+            let base = if *directory == "." { "" } else { directory };
+            workspace.is_object()
+                && !excluded
+                    .any(|e| inside(&p.directory, format!("{base}/{e}").trim_start_matches('/')))
+        };
+        p.workspace = around.find(named).map(|(d, _)| d.to_owned());
     }
 }
 

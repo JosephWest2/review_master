@@ -58,6 +58,9 @@ pub(crate) struct Build {
     /// The attempt before this one lacked something too.
     #[serde(skip)]
     again: bool,
+    /// Nobody asked for it now. See [`super::current`].
+    #[serde(skip)]
+    pub unasked: bool,
     /// The caller's values for the names in ENVIRONMENT, for this project.
     #[serde(skip)]
     pub environment: Vec<(String, String)>,
@@ -91,6 +94,7 @@ impl Build {
             counted: false,
             automatic: false,
             again: false,
+            unasked: false,
             environment: vec![],
         }
     }
@@ -157,6 +161,8 @@ struct State {
     /// Repository, language and project of what was detached since the
     /// running request began. It does not build them again.
     detached: Vec<(String, Option<String>, Option<String>)>,
+    /// How the last request of a repository ended, for its windows.
+    ended: std::collections::HashMap<String, Value>,
 }
 
 type Job = (Build, Arc<Transfer>);
@@ -206,7 +212,7 @@ impl State {
 
 pub(crate) struct Builds {
     state: Mutex<State>,
-    changed: watch::Sender<u64>,
+    pub(super) changed: watch::Sender<u64>,
 }
 
 impl Default for Builds {
@@ -252,12 +258,16 @@ struct Place {
 }
 
 impl Place {
-    /// The other worktree that a directory is in.
-    fn worktree(&self, directory: &Path) -> Option<String> {
-        let directory = directory.canonicalize().ok()?;
-        let repo = self.repo.canonicalize().ok()?;
-        let mut all = self.worktrees.iter();
-        all.find(|w| directory.starts_with(repo.join(w))).cloned()
+    /// The other worktrees that a directory is in. One can be inside another.
+    fn around(&self, directory: &Path) -> Vec<String> {
+        let real = |path: &Path| path.canonicalize().ok();
+        let Some((directory, repo)) = real(directory).zip(real(&self.repo)) else {
+            return vec![];
+        };
+        let all = self.worktrees.iter();
+        all.filter(|w| directory.starts_with(repo.join(w)))
+            .cloned()
+            .collect()
     }
 }
 
@@ -367,20 +377,28 @@ impl Builds {
     // Reserve the entire batch so waiters never see a gap between projects.
     pub(super) fn start(&self, requests: &mut [Build]) -> rvw_core::Result<Vec<Job>> {
         let mut state = self.state.lock().map_err(|_| rvw_core::Error::Panic)?;
-        let existing = !state.running.is_empty();
-        if !existing {
-            state.detached.clear();
+        // What somebody asks for goes before what nobody did.
+        if requests.iter().any(|b| !b.finished() && !b.unasked) {
+            for (_, transfer) in state.running.iter().filter(|(b, _)| b.unasked) {
+                transfer.cancel();
+            }
         }
         let mut jobs = vec![];
+        let repo = requests.first().map(|b| b.repo.clone()).unwrap_or_default();
+        // Those of other repositories take turns with these.
+        let own = |(b, transfer): &&Job| b.repo == repo && !(b.unasked && transfer.cancelled());
+        let existing: Vec<_> = state.running.iter().filter(own).cloned().collect();
+        if existing.is_empty() {
+            state.detached.retain(|(r, ..)| *r != repo);
+        }
         for build in requests {
-            if !build.finished() && existing {
-                if let Some((running, _)) = state.running.iter().find(|(b, _)| b.same(build)) {
+            if !build.finished() && !existing.is_empty() {
+                if let Some((running, _)) = existing.iter().find(|(b, _)| b.same(build)) {
                     *build = running.clone();
                     continue;
                 }
                 return Err(rvw_core::Error::Invalid(format!(
-                    "An index build is running for {}. Wait for it or cancel it.",
-                    state.running[0].0.repo
+                    "An index build is running for {repo}. Wait for it or cancel it."
                 )));
             }
             if build.finished() {
@@ -395,11 +413,50 @@ impl Builds {
         Ok(jobs)
     }
 
-    /// Record how the running build ended and queue what follows from it.
+    /// Keeps what a window says about these. It does not say that an index is
+    /// ready to somebody who did not ask for it.
+    pub(super) fn tell(&self, ended: &[Build]) {
+        let count = |state| ended.iter().filter(|b| b.state == state).count();
+        let (attached, failed) = (count("attached"), count("failed"));
+        let asked = ended.iter().any(|b| !b.unasked && b.state == "attached");
+        if let (Some(last), Ok(mut state), true) =
+            (ended.last(), self.state.lock(), asked || failed > 0)
+        {
+            let told = json!({"id":last.id,"attached":attached,"failed":failed});
+            state.ended.insert(last.repo.clone(), told);
+        }
+    }
+
+    /// Whether a build runs for this repository, and how the last request ended.
+    pub(crate) fn told(&self, repo: &str) -> Value {
+        let Ok(state) = self.state.lock() else {
+            return Value::Null;
+        };
+        let running = state.running.iter().any(|(b, _)| b.repo == repo);
+        json!({"repo":repo,"running":running,"ended":state.ended.get(repo)})
+    }
+
+    /// Waits for the builds before this one, unless it is cancelled.
+    pub(super) async fn turn(&self, id: u64, cancel: &Transfer) {
+        let mut changed = self.changed.subscribe();
+        let first = || {
+            let state = self.state.lock();
+            state.is_ok_and(|s| s.running.front().is_none_or(|(b, _)| b.id == id))
+        };
+        while !cancel.cancelled() && !first() {
+            tokio::select! {
+                _ = cancel.notify.notified() => return,
+                changed = changed.changed() => if changed.is_err() { return },
+            }
+        }
+    }
+
+    /// Record how a build ended and queue what follows from it.
     pub(super) fn finish(&self, done: Build, more: Vec<Build>) -> Vec<Job> {
         let mut jobs = vec![];
         if let Ok(mut state) = self.state.lock()
-            && let Some((_, transfer)) = state.running.pop_front_if(|(b, _)| b.id == done.id)
+            && let Some(at) = state.running.iter().position(|(b, _)| b.id == done.id)
+            && let Some((_, transfer)) = state.running.remove(at)
         {
             if !transfer.cancelled() {
                 jobs.extend(
@@ -410,6 +467,8 @@ impl Builds {
             match done.state {
                 "attached" => {}
                 "reused" => state.reused.push(done),
+                // It made way for one that somebody asked for.
+                "cancelled" if done.unasked => {}
                 _ => state.builds.push(done),
             }
         }
@@ -421,9 +480,7 @@ impl Builds {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
-        if let Some((build, _)) = state.running.front_mut()
-            && build.id == id
-        {
+        if let Some((build, _)) = state.running.iter_mut().find(|(b, _)| b.id == id) {
             change(build);
             if let Some(start) = build.started {
                 build.seconds = start.elapsed().as_secs();
@@ -436,7 +493,7 @@ impl Builds {
     /// The running build as it ends. It keeps its place until `finish`.
     fn end(&self, id: u64, change: impl FnOnce(&mut Build)) -> Option<Build> {
         let state = self.state.lock().ok()?;
-        let mut build = state.running.front().filter(|(b, _)| b.id == id)?.0.clone();
+        let mut build = state.running.iter().find(|(b, _)| b.id == id)?.0.clone();
         change(&mut build);
         if let Some(start) = build.started.take() {
             build.seconds = start.elapsed().as_secs();
@@ -873,7 +930,7 @@ impl Builds {
                     let used = all("Use").into_iter().map(|e| e["DiskPath"].clone());
                     let new = all("Replace").into_iter().map(|e| e["New"]["Path"].clone());
                     read.extend(used.chain(new).filter_map(|p| Some(base.join(p.as_str()?))));
-                    let read = read.iter().filter_map(|dir| place.worktree(dir));
+                    let read = read.iter().flat_map(|dir| place.around(dir));
                     resolution.worktrees.extend(read);
                 }
             }

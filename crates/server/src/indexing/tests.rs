@@ -410,8 +410,8 @@ async fn a_failed_build_names_what_is_missing() {
     );
 }
 
-#[test]
-fn one_build_runs_at_a_time_and_a_repeat_request_joins_it() {
+#[tokio::test]
+async fn one_build_runs_at_a_time_and_a_repeat_request_joins_it() {
     let builds = Builds::default();
     let recipe = recipe(Format::Gzip, &[]);
     let first = builds
@@ -423,8 +423,22 @@ fn one_build_runs_at_a_time_and_a_repeat_request_joins_it() {
         .ok()
         .unwrap();
     assert_eq!((again.0.id, again.1.is_none()), (first.0.id, true));
+    let mut second = Build::new("a".into(), recipe, "1".into());
+    second.project = "lib".into();
+    let refused = builds.start_one(second).err().unwrap().to_string();
+    assert!(refused.contains("running for a."), "{refused}");
+    // Another repository takes its turn.
     let other = builds.start_one(Build::new("b".into(), recipe, "1".into()));
-    assert!(other.err().unwrap().to_string().contains("running for a."));
+    let (other, cancel) = other.ok().unwrap();
+    let turn = builds.turn(other.id, cancel.as_ref().unwrap());
+    tokio::pin!(turn);
+    tokio::select! {
+        biased;
+        () = &mut turn => panic!("two builds at once"),
+        () = std::future::ready(()) => {}
+    }
+    builds.finish(first.0, vec![]);
+    turn.await;
 }
 
 #[test]
@@ -1878,14 +1892,16 @@ async fn code_that_an_index_was_built_from_is_compared_wherever_it_is() -> anyho
     git(&main, &["worktree", "add", "-q", "--detach", "../work"]);
     let root = dir.path().canonicalize()?.join("work");
     git(&root, &["submodule", "update", "-q", "--init"]);
-    for tree in ["trees/one", "trees/two"] {
+    for tree in ["trees/one", "trees/two", "trees/one/trees/in"] {
         git(&root, &["worktree", "add", "-q", "--detach", tree]);
     }
     fake_index(&root, ".", &["a.py", "shared/pick.py", "trees/one/a.py"])?;
     fake_index(&root, "lib", &["a.go"])?;
     // Go says which packages it reads. The export of a project has only its own.
     let used = root.join("trees/one/lib");
-    fs::write(root.join("lib/dirs"), format!("{}\n", used.display()))?;
+    let inner = root.join("trees/one/trees/in/lib");
+    let read = format!("{}\n{}\n", used.display(), inner.display());
+    fs::write(root.join("lib/dirs"), read)?;
     let fake = Fake::new(&root).await?;
     let ids = async || -> anyhow::Result<[u64; 2]> {
         fake.build(json!({})).await?;
@@ -1904,6 +1920,7 @@ async fn code_that_an_index_was_built_from_is_compared_wherever_it_is() -> anyho
         ("shared/other.py", [false, true]),
         ("trees/one/a.py", [false, true]),
         ("trees/one/lib/a.go", [true, false]),
+        ("trees/one/trees/in/lib/a.go", [true, false]),
         ("trees/two/a.py", [false, false]),
         ("trees/two/lib/a.go", [false, false]),
     ] {
@@ -2091,6 +2108,7 @@ impl Fake {
                  case $line in */web/app/site*) case $line in */web/tsconfig.json*) found=1 ;; esac ;; esac; done < \"$last\"; test \"$found\"\n\
                  case $RVW_CONFIG in */web/tsconfig.json) ;; *) exit 1 ;; esac; fi\n\
                  if test -f lock && test ! -f Cargo.lock; then echo > Cargo.lock; fi\n\
+                 if test -f log; then echo >> log; fi\n\
                  echo '{{}}' > \"${{RVW_CONFIGS-/dev/null}}\"\n/bin/cp index \"${arg}\"\n"
             );
             executable(&program, &script)?;
@@ -2114,7 +2132,10 @@ impl Fake {
         list.unwrap()
     }
     async fn limit(&self, projects: usize) {
-        let change = json!({"changes":[{"key":"index.max_projects","value":projects}]});
+        self.set("index.max_projects", projects).await;
+    }
+    async fn set(&self, key: &str, value: usize) {
+        let change = json!({"changes":[{"key":key,"value":value}]});
         let action = crate::operations::Action::Change;
         let settings = &self.api.settings;
         let saved = settings.execute(action, "test".into(), None, change);
@@ -3653,6 +3674,136 @@ async fn a_failed_project_makes_room_for_those_inside_it() -> anyhow::Result<()>
     let fourth = fake.build(json!({})).await?;
     assert_eq!(names(&fourth["left_out"]), ["python a"], "{fourth}");
     fake.settled().await;
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_members_of_a_cargo_workspace_are_built_with_it() -> anyhow::Result<()> {
+    let add = "fn add() {}\n";
+    let workspace = "[workspace]\nmembers = [\"*\"]\nexclude = [\"apart\"]\n";
+    let (_dir, root) = repository(&[
+        (".gitignore", "index\nfail\n"),
+        ("fail", ""),
+        ("Cargo.toml", workspace),
+        ("member/Cargo.toml", "[package]\nname = \"member\"\n"),
+        ("member/a.rs", add),
+        ("member/data/b.rs", add),
+        ("member/data/c.rs", add),
+        ("apart/Cargo.toml", ""),
+        ("apart/a.rs", add),
+        ("own/Cargo.toml", "[workspace]\n"),
+        ("own/a.rs", add),
+        // Cargo refuses it here, and the index of the root lacks it.
+        ("stray/Cargo.toml", ""),
+        ("stray/a.rs", add),
+    ]);
+    fake_index(&root, ".", &["member/a.rs"])?;
+    for project in ["member", "apart", "own", "stray"] {
+        fake_index(&root, project, &["a.rs"])?;
+    }
+    let fake = Fake::new(&root).await?;
+    let built = async || -> anyhow::Result<Vec<String>> {
+        fake.build(json!({})).await?;
+        let mut built = names(&fake.settled().await["builds"]);
+        built.sort();
+        Ok(built)
+    };
+    assert_eq!(built().await?, ["rust . failed", "rust apart", "rust own"]);
+    std::fs::remove_file(root.join("fail"))?;
+    let all = ["rust .", "rust apart", "rust own", "rust stray"];
+    assert_eq!(built().await?, all);
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_index_is_built_again_after_an_edit_but_never_in_a_loop() -> anyhow::Result<()> {
+    use std::fs;
+    let (_dir, root) = repository(&[
+        (".gitignore", "index\nfail\nwait\n"),
+        ("setup.py", ""),
+        ("a.py", "fn add() {}\n"),
+    ]);
+    fake_index(&root, ".", &["a.py"])?;
+    let fake = Fake::new(&root).await?;
+    let (api, scope) = (&fake.api, &fake.scope);
+    fake.set("index.rebuild_seconds", 1).await;
+    let edit = || {
+        let mut text = fs::read_to_string(root.join("a.py")).unwrap();
+        text.push_str("#\n");
+        fs::write(root.join("a.py"), text).unwrap();
+    };
+    // What a window that looks starts, without the waiting.
+    let looks = async || {
+        for round in 0.. {
+            assert!(round < 9, "a loop");
+            if api.keep(scope, Duration::ZERO).await.is_some() {
+                break;
+            }
+        }
+    };
+    let last = async || {
+        let list = fake.settled().await;
+        let build = list["builds"].as_array().unwrap().last().cloned();
+        build.map(|b| (b["id"].as_u64().unwrap(), b["state"].clone()))
+    };
+    api.viewer.open(scope, json!({}));
+    looks().await;
+    assert_eq!(last().await, None, "nobody asked for one yet");
+    fake.build(json!({})).await?;
+    let first = last().await.unwrap();
+    let told = api.builds.told(scope);
+    assert_eq!(told["ended"]["attached"], 1);
+    edit();
+    looks().await;
+    let second = last().await.unwrap();
+    assert!(second.0 > first.0 && second.1 == "attached", "{second:?}");
+    assert_eq!(api.builds.told(scope), told, "a notice nobody waits for");
+    // Without an edit there is nothing to do.
+    looks().await;
+    assert_eq!(last().await.unwrap(), second);
+
+    // A build that writes a file that is not ignored.
+    fs::write(root.join("log"), "")?;
+    looks().await;
+    assert_eq!(fs::read_to_string(root.join("log"))?.len(), 3);
+    edit();
+    looks().await;
+    assert_eq!(fs::read_to_string(root.join("log"))?.len(), 3);
+    fs::remove_file(root.join("log"))?;
+
+    // One that fails waits for an edit, and after three for a request.
+    fake.build(json!({})).await?;
+    fake.settled().await;
+    fs::write(root.join("fail"), "")?;
+    let mut before = 0;
+    for failure in 1..5 {
+        edit();
+        looks().await;
+        let (id, state) = last().await.unwrap();
+        assert_eq!((id != before, state), (failure < 4, json!("failed")));
+        before = id;
+    }
+    fs::remove_file(root.join("fail"))?;
+    fake.build(json!({})).await?;
+    fake.settled().await;
+
+    // One that somebody asks for goes first.
+    fs::write(root.join("wait"), "")?;
+    edit();
+    let asks = async {
+        let mut changes = api.builds.changed.subscribe();
+        while api.builds.told(scope)["running"] == false {
+            changes.changed().await?;
+        }
+        let asked = fake.build(json!({})).await?["build"]["id"].as_u64();
+        fs::remove_file(root.join("wait"))?;
+        assert_eq!(last().await.unwrap(), (asked.unwrap(), json!("attached")));
+        anyhow::Ok(())
+    };
+    let ((), asked) = tokio::join!(looks(), asks);
+    asked?;
     fake.api.shutdown().await;
     Ok(())
 }

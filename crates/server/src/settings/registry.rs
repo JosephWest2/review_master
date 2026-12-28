@@ -1427,6 +1427,15 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
         Named("Build timeout")
     );
+    number!(
+        "index.rebuild_seconds",
+        0,
+        0,
+        3600,
+        "Build an index again by itself once its code has been unchanged for this many seconds, while a window shows the repository. Only an index that was built once. 0 never does. Building runs the project's build scripts.",
+        false,
+        Named("Rebuild after changes")
+    );
     #[cfg(test)]
     add(
         "future.shortcuts",

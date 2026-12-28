@@ -58,6 +58,15 @@ pub(super) struct Viewer {
 }
 
 impl Viewer {
+    /// Whether a window that is still there shows this repository.
+    pub(crate) fn shows(&self, repo: &str) -> bool {
+        self.actions.shows(repo)
+    }
+    #[cfg(test)]
+    pub(crate) fn open(&self, repo: &str, snapshot: serde_json::Value) {
+        self.actions.open(repo, snapshot);
+    }
+
     pub(crate) fn index_changed(&self, scope: &str) {
         self.indexes.send_modify(|(version, repo)| {
             *version += 1;
@@ -180,7 +189,17 @@ impl Api {
                 let now = reader.clone().unsaved().snapshot("WORKTREE");
                 now.is_ok_and(|now| now.tree() != snapshot.tree())
             };
-            let indexes = api.snapshot_indexes(&scope, &snapshot);
+            let mut indexes = api.snapshot_indexes(&scope, &snapshot);
+            if snapshot.commit().is_none() || idle && !elsewhere {
+                // The code changed since they were built.
+                let earlier = crate::scip::built(&api.directory, &scope);
+                for entry in indexes.iter_mut().filter(|e| e["state"] == "parser") {
+                    let same = |(language, project): &(String, String)| {
+                        entry["language"] == **language && entry["project"] == **project
+                    };
+                    entry["earlier"] = serde_json::json!(earlier.iter().any(same));
+                }
+            }
             Ok(serde_json::json!({
                 "indexers":api.indexers(), "indexes":indexes, "builds":builds,
                 "reused":api.reused(&reader, &scope)?,
@@ -290,6 +309,7 @@ impl Api {
         let directory = self.directory.clone();
         let settings = self.settings();
         let builds = self.builds.clone();
+        let watches = self.watches.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let reader = code.reader(&scope).map_err(read_error)?;
@@ -310,6 +330,7 @@ impl Api {
             {
                 if file.is_none() {
                     builds.detach(&scope, language, project.as_deref());
+                    watches.stop(&scope);
                 }
                 viewer.background.invalidate(&scope);
                 viewer.index_changed(&scope);

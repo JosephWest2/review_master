@@ -1443,7 +1443,7 @@ mod tests {
         fn show(&self) {
             let snapshot = json!({"review_id":"rv_1","revision":1});
             self.job.called_by(crate::viewer::actions::shot(&snapshot));
-            self.viewer.actions.open(snapshot);
+            self.viewer.open("test", snapshot);
         }
 
         fn change(&mut self, text: &str) {
