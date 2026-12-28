@@ -69,6 +69,7 @@ import {
   shown,
   tellZoomKeys,
   tip,
+  writable,
   zoomBy,
 } from "./commands";
 import { feedback } from "./comments/Feedback";
@@ -155,6 +156,8 @@ interface Message {
   unsaved?: string[];
   // The daemon could not be reached. It goes once the daemon answers again.
   unreached?: boolean;
+  // It offers the page that a command opens: a review, or "" for any other.
+  opens?: string;
   // The review it is about. It goes once that was opened or no longer waits.
   review?: string;
   dismissed?: () => void;
@@ -723,6 +726,36 @@ export function App() {
         open({ review_id: r.id });
       };
     }
+  }
+  // A command such as `rvw open` brings another page into this window. While
+  // someone types, the rest of their text would run as keys there.
+  function opening(e: Event) {
+    const field = document.activeElement;
+    if (
+      !document.hasFocus() ||
+      !(
+        field instanceof HTMLTextAreaElement ||
+        (field instanceof HTMLInputElement && writable(field) && field.value)
+      )
+    )
+      return;
+    e.preventDefault();
+    const path = (e as CustomEvent<string>).detail;
+    const id = /^\/r\/(rv_\w+)/.exec(path)?.[1] ?? "";
+    const { queue, history } = inbox();
+    const title = [...queue, ...history].find((e) => e.review.id === id)?.review
+      .title;
+    setMessages((messages) => [
+      ...messages.filter(
+        (m) => m.opens === undefined && (!id || m.review !== id),
+      ),
+      {
+        text: `Ready to open · ${title ?? (id || "Another page")}`,
+        opens: id,
+        action: "Open",
+        run: () => location.assign(path),
+      },
+    ]);
   }
   // Only a response sent from this reader should take it back to the launcher.
   const deliveryKey = "rvw.awaitingDelivery";
@@ -1592,7 +1625,9 @@ export function App() {
         revision.revision === data.entry?.review.latest_revision
       )
         setMessages((messages) =>
-          messages.filter((m) => m.review !== route.review_id),
+          messages.filter(
+            (m) => ![m.review, m.opens].includes(route.review_id),
+          ),
         );
       landed();
       document.title = `${revision.title} · Review Master`;
@@ -2812,6 +2847,9 @@ export function App() {
       },
       { signal: controller.signal },
     );
+    document.addEventListener("rvw-open", opening, {
+      signal: controller.signal,
+    });
     window.addEventListener(
       "focus",
       () => {

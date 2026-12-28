@@ -2065,6 +2065,10 @@ textarea {
   margin-bottom: 0.7rem;
   flex-wrap: wrap;
 }
+/* The headings of both columns stand on one line. */
+.launcherScroll .flex {
+  min-height: 2rem;
+}
 .queue select {
   border-radius: 1rem;
   font-size: 0.86rem;
@@ -2116,7 +2120,7 @@ textarea {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.entry:hover:not(.current) {
+.entry:hover:not(.current, .chosen) {
   background: var(--raised);
 }
 .entry:not(:hover, :focus-within) .reviewFlag[aria-pressed="false"] {
@@ -2175,6 +2179,12 @@ textarea {
   align-self: stretch;
   padding-inline: 1.3rem;
   border-radius: 0;
+}
+.repository.chosen button {
+  --rest: var(--highlight);
+}
+.repos > .btn {
+  margin-top: 0.8rem;
 }
 .repository button[aria-pressed="true"] {
   --rest: var(--highlight);

@@ -127,6 +127,28 @@ export async function desktopComment(page) {
   await close();
 }
 
+// A command that opens another page while someone writes only offers it.
+export async function openWhileTyping(page, cli) {
+  const field = page.locator(".blurb textarea");
+  const here = page.url();
+  await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
+  await page.keyboard.press("c");
+  await field.pressSequentially("Half a ");
+  assert.match(cli("open"), /window/);
+  assert.equal(page.url(), here);
+  await page.keyboard.type("text");
+  assert.equal(await field.inputValue(), "Half a text");
+  const offer = page.locator(".messages .bar").filter({ hasText: "Ready to open" });
+  await offer.getByRole("button", { name: "Open", exact: true }).click();
+  await page.locator(".launcher .queue h2").waitFor();
+  await page.goBack();
+  await page.locator(".code .marker.draft").first().click();
+  assert.equal(await field.inputValue(), "Half a text");
+  await field.fill("");
+  await field.press("Escape");
+  await field.waitFor({ state: "detached" });
+}
+
 // With a push editor open, the line follows a wait that starts and one that stops.
 export async function listeningLine(page, rvw, options, deaf, ...watches) {
   const box = page.locator(".blurb");

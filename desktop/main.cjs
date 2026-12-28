@@ -1,6 +1,6 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell } = require("electron");
 const { execFileSync } = require("node:child_process");
-const { existsSync, mkdirSync, readFileSync } = require("node:fs");
+const { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { connect } = require("node:net");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
@@ -41,14 +41,14 @@ function fail(error) {
 // process takes long to end, sends no event, so ask it before blaming the daemon.
 let page;
 const pageDied = () => new Reason("The page of the window stopped working. Try again.");
-async function pageAnswers() {
-  if (!page || page.isDestroyed()) return true;
-  const late = new Promise((done) => setTimeout(done, 2000, false));
+const pageAnswers = async () => !page || page.isDestroyed() || !!(await ask(page, "true"));
+
+// What a page says, or nothing when it hangs or its process ended.
+async function ask(contents, script) {
+  const late = new Promise((done) => setTimeout(done, 2000));
   try {
-    return await Promise.race([page.mainFrame.executeJavaScript("true"), late]);
-  } catch {
-    return false;
-  }
+    return await Promise.race([contents.mainFrame.executeJavaScript(script), late]);
+  } catch {}
 }
 
 const stopped = () => new Reason(`rvw serve stopped. See ${log} and try again.`);
@@ -365,6 +365,35 @@ function recover(window, connected) {
   );
 }
 
+// How the window was when it was closed. If an end of its title bar is on no screen, it
+// moves into view, and one that is on no screen at all opens as a new one. A page that
+// does not open is not tried again.
+function remembered(file) {
+  try {
+    const { path, maximized, bounds } = JSON.parse(readFileSync(file, "utf8"));
+    rmSync(file);
+    const { x, y, width, height } = bounds;
+    const seen = [x, x + width].every((end) =>
+      screen
+        .getAllDisplays()
+        .some(
+          ({ bounds: b }) => end >= b.x && end <= b.x + b.width && y >= b.y && y < b.y + b.height,
+        ),
+    );
+    if (seen) return { path, maximized, bounds };
+    const { workArea: a } = screen.getDisplayMatching(bounds);
+    if (!(x < a.x + a.width && x + width > a.x && y < a.y + a.height && y + height > a.y))
+      return { path, maximized };
+    bounds.width = Math.min(width, a.width);
+    bounds.height = Math.min(height, a.height);
+    bounds.x = Math.min(Math.max(x, a.x), a.x + a.width - bounds.width);
+    bounds.y = Math.min(Math.max(y, a.y), a.y + a.height - bounds.height);
+    return { path, maximized, bounds };
+  } catch {
+    return {};
+  }
+}
+
 function raise(window) {
   if (window.isMinimized()) window.restore();
   window.show();
@@ -390,6 +419,7 @@ async function run() {
     return;
   }
 
+  let last;
   // Queue launches even while the first window is still pairing.
   const initialized = Promise.withResolvers();
   let queue = initialized.promise;
@@ -402,17 +432,22 @@ async function run() {
       ) {
         path = url.pathname;
       }
-      if (first) path ??= "/";
+      if (first) path ??= last.path ?? "/";
       if (path) {
         const page = webURL(origin + path);
         if (!path.startsWith("/") || page?.origin !== origin) throw Error();
-        await open(window.webContents, page);
+        // A page in which someone is typing offers the new one, and stays.
+        const event = `new CustomEvent("rvw-open", { cancelable: true, detail: ${JSON.stringify(path)} })`;
+        const stays =
+          !first && (await ask(window.webContents, `document.dispatchEvent(${event})`)) === false;
+        if (!stays) await open(window.webContents, page);
         // The hidden pairing page precedes the reader's own jump history.
         if (first) {
           const history = window.webContents.navigationHistory;
           if (history.getEntryAtIndex(0)?.url === `${origin}/health`) history.removeEntryAtIndex(0);
         }
       }
+      if (first && last.maximized) window.maximize();
       raise(window);
       return { window, origin };
     });
@@ -452,9 +487,12 @@ async function run() {
 
   await app.whenReady();
   Menu.setApplicationMenu(null);
+  const saved = join(profile, "window.json");
+  last = remembered(saved);
   const window = new BrowserWindow({
     width: 1280,
     height: 840,
+    ...last.bounds,
     titleBarStyle: "hidden",
     ...(mac && {
       titleBarOverlay: { height: 40 },
@@ -513,6 +551,10 @@ async function run() {
     if (color && !window.isDestroyed()) window.setBackgroundColor(color);
   });
   if (!mac) windowButtons(window);
+  ipcMain.handle("choose-folder", async () => {
+    const { filePaths } = await dialog.showOpenDialog(window, { properties: ["openDirectory"] });
+    return filePaths[0];
+  });
   // Nobody sees this page yet, so there is nothing to reload or to wait for.
   const died = (_event, { reason }) => {
     if (reason !== "clean-exit") fail(pageDied());
@@ -530,6 +572,19 @@ async function run() {
   page.off("render-process-gone", died);
   page = null;
   recover(window, () => connected);
+  window.on("close", () => {
+    try {
+      const { pathname, hash } = new URL(window.webContents.getURL());
+      const state = {
+        path: pathname + hash,
+        maximized: window.isMaximized(),
+        bounds: window.getNormalBounds(),
+      };
+      writeFileSync(saved, JSON.stringify(state));
+    } catch {
+      // The next window opens as a new one.
+    }
+  });
   // What each page is told: the shell stays the old one until the app is opened again.
   let news;
   const tell = () => news && !window.isDestroyed() && window.webContents.send(...news);

@@ -63,6 +63,12 @@ ipcRenderer.on("stopped", (_event, detail) => {
   document.body.style = "margin: 64px; font: 16px sans-serif; color: #ddd; background: #282c34";
 });
 
+// The system asks the person for the folder, and the page opens it.
+document.addEventListener("rvw-choose_folder", async () => {
+  const detail = await ipcRenderer.invoke("choose-folder");
+  if (detail) document.dispatchEvent(new CustomEvent("rvw-folder", { detail }));
+});
+
 // The page asks for zoom from its own shortcuts and commands.
 for (const way of ["in", "out", "reset"]) {
   document.addEventListener(`rvw-zoom_${way}`, () => ipcRenderer.send("zoom", way));

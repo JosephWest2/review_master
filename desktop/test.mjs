@@ -39,6 +39,7 @@ import {
   desktopComment,
   feedbackList,
   fixture,
+  openWhileTyping,
   zoomComments,
 } from "./comments.mjs";
 import { diagrams } from "./diagrams.mjs";
@@ -359,8 +360,11 @@ async function refusedStart(t, root, env, executablePath, install) {
   );
 }
 
+const place = (app) =>
+  app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds());
+
 // Another build takes the place of the daemon under an open window.
-async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, folder }) {
+async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, folder, left }) {
   const { port } = new URL(origin);
   const start = (binary, port) =>
     execFileSync(binary, ["desktop"], { env: { ...env, RVW_PORT: port }, encoding: "utf8" });
@@ -408,22 +412,47 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     await once(daemon, "close");
   };
 
+  // Opens the folder in a new window and presses c. The window opens on its last page, which
+  // can show code too. Chromium drops keys until it has painted the page that takes its
+  // place, which can be later than the page has its lines.
+  const write = async (page) => {
+    const paint = await page.addInitScript(reportPaint);
+    await page.evaluate(() => {
+      window.before = true;
+    });
+    assert.match(cli(folder), /window/);
+    await page.waitForFunction(
+      () =>
+        !window.before &&
+        document.querySelector(".source[data-presented], .source [data-presented]"),
+      undefined,
+      { polling: 50 },
+    );
+    await paint.dispose();
+    await page.keyboard.press("c");
+    return page.locator(".blurb textarea");
+  };
+
   phase("port taken during an update");
   const { app, page, closed } = await opened();
-  assert.match(cli(folder), /window/);
-  await page.locator(".source").filter({ hasText: "Plain directory" }).first().waitFor();
-  await page.keyboard.press("c");
-  const comment = page.locator(".blurb textarea");
+  // It opens where the last one was closed.
+  assert.deepEqual([page.url(), await place(app)], left);
+  const comment = await write(page);
   await comment.pressSequentially("Written ");
   await page.evaluate(() => {
     window.before = true;
   });
   const goesOn = async (text) => {
     await comment.pressSequentially(text);
-    await page.waitForFunction(async () => {
-      const { owner } = await import("/session.js");
-      return (await owner("inbox", { after: 0 }).catch(() => ({ ok: false }))).ok;
-    });
+    // The window refuses every request until it has found the next daemon, also the import.
+    await page.waitForFunction(() =>
+      import("/session.js")
+        .then(({ owner }) => owner("inbox", { after: 0 }))
+        .then(
+          ({ ok }) => ok,
+          () => false,
+        ),
+    );
     assert.equal(await page.evaluate(() => window.before), true);
   };
   // Whoever takes the port before the next daemon is there gets nothing.
@@ -471,6 +500,7 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     }
   });
   const file = join(folder, "example.txt");
+  await comment.press("Escape");
   assert.match(execFileSync(newer, [file], { env, encoding: "utf8" }), /window/);
   await page.locator(".source").filter({ hasText: "Plain directory" }).first().waitFor();
   await page.evaluate(() => {
@@ -485,6 +515,8 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   await comment.press("s");
   assert.equal(await comment.inputValue(), draft);
   assert.equal(await page.evaluate(() => sessionStorage.getItem("rvw.drafts")), null);
+  // While someone writes, the pages below would only be offered.
+  await comment.press("Escape");
 
   phase("link opened during an update");
   // A page that a link or a command asks for meanwhile waits for the next daemon. The
@@ -573,10 +605,7 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   // Each time, the last window took the draft along.
   const resumed = async () => {
     const window = await opened();
-    cli(folder);
-    await window.page.locator(".source").first().waitFor();
-    await window.page.keyboard.press("c");
-    assert.equal(await window.page.locator(".blurb textarea").inputValue(), draft);
+    assert.equal(await (await write(window.page)).inputValue(), draft);
     return window;
   };
 
@@ -591,6 +620,7 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   start(rvw, port);
   await missing.waitFor({ state: "detached" });
   assert.equal(await waiting.locator(".blurb textarea").inputValue(), draft);
+  await waiting.keyboard.press("Escape");
   // It also says so where a page did not load, or lost its script. The mark goes once the
   // window has seen it.
   const fails = () => {
@@ -734,7 +764,8 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   daemon.close();
 
   phase("page that crashes, and update at another address");
-  const { app: crashing, closed: moved } = await resumed();
+  const { app: crashing, page: written, closed: moved } = await resumed();
+  await written.keyboard.press("Escape");
   // A page that crashes as it loads comes back by itself, and the command is answered. One
   // that crashes again is not loaded for ever, and the next page still opens. A minute
   // later, a page that crashes as it is left does not take the next one along.
@@ -1037,6 +1068,11 @@ async function installed(t, part, phase) {
       return nav.getAllEntries().map((entry) => new URL(entry.url).pathname);
     });
   assert.deepEqual(await history(), ["/"]);
+  await page.getByText("Reviews come from a coding agent").waitFor();
+  const headings = await page
+    .locator(".launcher h2")
+    .evaluateAll((all) => all.map((heading) => heading.getBoundingClientRect().top));
+  assert.ok(Math.abs(headings[0] - headings[1]) < 0.5, `the headings are at ${headings}`);
   assert.equal(await page.goBack(), null);
   await page.locator(".launcher .queue h2").waitFor();
   phase("whole-window zoom");
@@ -1107,7 +1143,11 @@ async function installed(t, part, phase) {
     t.diagnostic(`Compact launcher ${JSON.stringify(state)}`);
     throw error;
   }
-  await launcher.evaluate((w) => w.webContents.setZoomFactor(1));
+  // The next window has the size of this one. The steps in it need the side panel.
+  await launcher.evaluate((w) => {
+    w.webContents.setZoomFactor(1);
+    w.setSize(1280, 840);
+  });
   phase("window buttons");
   if (!mac) await windowButtons(app, page, launcher);
   await app.close();
@@ -1198,6 +1238,38 @@ async function installed(t, part, phase) {
   mkdirSync(other);
   writeFileSync(join(other, "a.txt"), "Another directory");
   writeFileSync(join(other, "b.txt"), "Selected file");
+  // The start page opens a typed path, one that the arrows choose, and one from the system.
+  // Keys that come before it is painted are lost.
+  const paint = await page.addInitScript(reportPaint);
+  const input = page.locator(".launcher input");
+  const startPage = async () => {
+    assert.match(cli("open"), /window/);
+    await page.locator(".launcher .queue:has(h2[data-presented])").waitFor();
+  };
+  await startPage();
+  await input.fill("~/../other");
+  await input.press("Enter");
+  await source("Another directory");
+  await startPage();
+  const row = page.locator(".launcher .repository");
+  const second = row.nth(1);
+  await second.waitFor();
+  for (let i = 0; i < 2; i++) await input.press("ArrowDown");
+  assert.match(await second.getAttribute("class"), /chosen/);
+  assert.equal(
+    await input.getAttribute("aria-activedescendant"),
+    await second.locator("button").first().getAttribute("id"),
+  );
+  const last = (await second.locator("strong").textContent()) === "other" ? other : plain;
+  await input.press("Enter");
+  await source(last === other ? "Another directory" : "Plain directory");
+  await app.evaluate(({ dialog }, folder) => {
+    dialog.showOpenDialog = async () => ({ filePaths: [folder] });
+  }, plain);
+  await startPage();
+  await page.getByRole("button", { name: "Open a folder…" }).click();
+  await source("Plain directory");
+  await paint.dispose();
   phase("normal folder to visible source");
   assert.match(cli(other), /window/);
   await source("Another directory");
@@ -1259,21 +1331,7 @@ async function installed(t, part, phase) {
   await checkHandoff(t, page, window, async (state) => {
     // Layout and focus can precede the first frame, when Chromium can still
     // drop input. Tag the actual text before paint, as in measure.mjs.
-    const timing = await page.addInitScript(() => {
-      new MutationObserver(() => {
-        const text = document.querySelector(".source, .launcher .queue h2");
-        // Text is reported for its block: the ink, or its box when wrapped.
-        for (const el of [text, text?.querySelector(".ink")])
-          el?.setAttribute("elementtiming", "handoff");
-      }).observe(document, { childList: true, subtree: true });
-      new PerformanceObserver((list) => {
-        for (const entry of list.getEntries()) {
-          if (entry.identifier === "handoff" && entry.renderTime > 0) {
-            entry.element?.setAttribute("data-presented", "");
-          }
-        }
-      }).observe({ type: "element" });
-    });
+    const timing = await page.addInitScript(reportPaint);
     assert.match(cli("."), /window/);
     await page.waitForURL((url) => url.hash.startsWith("#explore="));
     state.directoryLoaded = true;
@@ -1814,6 +1872,7 @@ async function installed(t, part, phase) {
   cli("config", "unset", "viewer.colors.background");
   phase("desktop comment");
   await desktopComment(page);
+  await openWhileTyping(page, cli);
   phase("desktop actions");
   await viewerActions(page, root, env, rvw, submission, t);
   phase("desktop overlap");
@@ -1999,6 +2058,12 @@ async function installed(t, part, phase) {
       (node) => node.clientWidth > 0 && node.clientWidth >= node.scrollWidth,
     ),
   );
+  // It hangs over the right edge. The next one has its size and is in view.
+  const { workArea } = await app.evaluate(({ screen }) => screen.getPrimaryDisplay());
+  const right = workArea.x + workArea.width;
+  const size = { y: 50, width: 900, height: 500 };
+  await window.evaluate((w, bounds) => w.setBounds(bounds), { x: right - 500, ...size });
+  const left = [page.url(), { x: right - 900, ...size }];
   await app.close();
   app = null;
 
@@ -2007,7 +2072,7 @@ async function installed(t, part, phase) {
     const page = await launch(false, extra);
     return { app, page };
   };
-  await updatedWhileOpen(phase, relaunch, { root, env, rvw, data, origin, folder: plain });
+  await updatedWhileOpen(phase, relaunch, { root, env, rvw, data, origin, folder: plain, left });
   app = null;
   phase("browser review");
   // With the window closed the link and the CLI work in the browser alone.
@@ -2048,8 +2113,19 @@ async function installed(t, part, phase) {
   // Only the first zoom keys come from this file.
   rmSync(join(resources, "app/shortcuts.json"));
   installMain(original);
+  // A screen can be gone by the next start.
+  const away = { path: "/", bounds: { x: 90000, y: 50, width: 900, height: 700 } };
+  writeFileSync(join(data, "desktop/window.json"), JSON.stringify(away));
   const reopened = await launch();
   assert.equal(reopened.url(), `${origin}/`);
+  // It opens as a new one, on the screen. macOS makes that no wider than the screen.
+  const fresh = await place(app);
+  const { bounds: whole } = await app.evaluate(({ screen }) => screen.getPrimaryDisplay());
+  assert.notDeepEqual([fresh.width, fresh.height], [away.bounds.width, away.bounds.height]);
+  assert.ok(
+    fresh.x < whole.x + whole.width && fresh.x + fresh.width > whole.x,
+    `a window at ${JSON.stringify(fresh)} on a screen of ${JSON.stringify(whole)}`,
+  );
   assert.equal(sessions().length, before);
   assert.equal(await owner(reopened), 200);
   cli("sessions", "revoke", String(id));
@@ -2151,6 +2227,23 @@ async function reviewsInBrowser(
   await controlsAndMotion(tab, root, env, rvw);
   phase("client");
   await exerciseClient(tab, rvw, root, env, phase);
+}
+
+// Runs in the page before its own code, and marks its first text once it is painted.
+function reportPaint() {
+  new MutationObserver(() => {
+    const text = document.querySelector(".source, .launcher .queue h2");
+    // Text is reported for its block: the ink, or its box when wrapped.
+    for (const el of [text, text?.querySelector(".ink")])
+      el?.setAttribute("elementtiming", "handoff");
+  }).observe(document, { childList: true, subtree: true });
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      if (entry.identifier === "handoff" && entry.renderTime > 0) {
+        entry.element?.setAttribute("data-presented", "");
+      }
+    }
+  }).observe({ type: "element" });
 }
 
 // Only instrument the disposable startup document. A row stream can be

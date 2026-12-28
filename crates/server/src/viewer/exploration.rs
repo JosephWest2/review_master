@@ -199,6 +199,13 @@ impl Api {
     pub(crate) async fn explore(&self, input: Value) -> Result<Value> {
         let set_base = input.get("compare").is_some();
         let mut open: Open = decode(input)?;
+        // A person types it on the start page, where no shell reads it first.
+        if let Some(repo) = &mut open.repo
+            && let Ok(rest) = Path::new(repo).strip_prefix("~")
+            && let Some(home) = std::env::home_dir()
+        {
+            *repo = home.join(rest).to_string_lossy().into_owned();
+        }
         if let (Some(from), Some(id)) = (&mut open.from, &open.follows) {
             return self.go_on(from, id).await;
         }
@@ -214,9 +221,10 @@ impl Api {
             let (repo, rev) = self.viewer_subject(from).await?;
             (repo, Some(rev), None)
         } else {
-            // One in the reader's list. Its parent would be opened and listed instead.
+            // One in the reader's list or typed there. Its parent would be opened and
+            // listed instead.
             if let (None, Some(repo)) = (&open.path, &open.repo)
-                && !Path::new(repo).is_dir()
+                && !Path::new(repo).exists()
             {
                 return Err(invalid(format!(
                     "{repo} is not there. It was moved or deleted, or its disk is not mounted."
