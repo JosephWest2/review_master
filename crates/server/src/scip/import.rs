@@ -892,7 +892,11 @@ pub(super) fn compile(
                 ));
                 continue;
             };
-            let text = std::str::from_utf8(&bytes).context("Expected UTF-8 source for SCIP")?;
+            // Old source and tests of encodings. The columns would not fit.
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                skipped.push(format!("{name}: not UTF-8 text"));
+                continue;
+            };
             let mut doc = wire::Document::decode(record)?;
             doc.relative_path.clone_from(&name);
             match import.document(&transaction, id, doc, text) {

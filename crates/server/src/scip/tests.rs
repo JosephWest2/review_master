@@ -557,11 +557,15 @@ typedef unsigned char Byte;
 fn a_document_that_does_not_fit_its_file_leaves_that_file_to_the_parser() {
     // scip-python declares PEP 695 classes at the wrong place. One such
     // line in django must not refuse the other 7,000 files.
-    let f = Fixture::new(&[
+    let mut f = Fixture::new(&[
         ("a.py", "class A[T]: pass\n"),
         ("aa.py", ""),
         ("b.py", "b = 1\nb\n"),
     ]);
+    // Old source, or a test of encodings.
+    fs::write(f.dir.path().join("source/ab.py"), b"c = '\xe9'\n").unwrap();
+    f.snapshot = f.reader.snapshot("WORKTREE").unwrap();
+    let latin = doc("ab.py", vec![record("local 0", true, &[0, 0, 1])]);
     let bad = doc(
         "a.py",
         vec![record("scip-python python x 1 a/A#", true, &[0, 8, 9])],
@@ -584,18 +588,19 @@ fn a_document_that_does_not_fit_its_file_leaves_that_file_to_the_parser() {
     // A file without names is not left out in place of the refused one.
     let empty = doc("aa.py", vec![]);
     let result = f
-        .attach(&[bad_symbol.clone(), empty, good, generated])
+        .attach(&[bad_symbol.clone(), empty, latin, good, generated])
         .unwrap();
     assert_eq!(
         (result["documents"].as_u64(), result["occurrences"].as_u64()),
         (Some(2), Some(2))
     );
-    assert_eq!(result["skipped"], 2);
+    assert_eq!(result["skipped"], 3);
     let skipped = result["skipped_files"].to_string();
     assert!(
         skipped.contains("a.py: line 1: SCIP definition differs"),
         "{skipped}"
     );
+    assert!(skipped.contains("ab.py: not UTF-8 text"), "{skipped}");
     assert!(
         skipped.contains("obj/Usings.g.cs: not a saved source file"),
         "{skipped}"
