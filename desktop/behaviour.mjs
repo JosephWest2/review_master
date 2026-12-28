@@ -215,13 +215,13 @@ export async function behaviourSettings(page, root, env, rvw) {
     await press("x");
     await current("guide");
     await live({ "review.after_check": "stay" });
-    await button("x Check off").waitFor();
+    await button("Check off").waitFor();
     await ticked(() => press("x"));
     await savedChecks(3);
     await press("j");
     await current("keep");
     await live({ "review.after_check": "always_next" });
-    await button("x Check off and next").waitFor();
+    await button("Check off and next").waitFor();
     // A box ticked and unticked again before the first write is saved stays.
     const twice = async () => {
       await box("keep").click();

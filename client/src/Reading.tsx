@@ -422,6 +422,7 @@ export function Reading(props: {
                   <button
                     type="button"
                     class="itemLink"
+                    aria-current={props.selected === id ? "true" : undefined}
                     onClick={(event) => {
                       const value = item();
                       if (value) props.open(value, event.detail === 0);
@@ -438,7 +439,9 @@ export function Reading(props: {
                     <Show when={folders().get(target()?.path ?? "")}>
                       {(folder) => <small class="folder cut">{folder()}</small>}
                     </Show>
-                    <small class="cut">{parts().length ? "" : range()}</small>
+                    <small class={parts().length ? "spoken" : "cut"}>
+                      {range()}
+                    </small>
                     <Show when={openThreads()}>
                       <small class="warning" title="Open threads">
                         ● {openThreads()}
@@ -525,6 +528,7 @@ export function Reading(props: {
                             />
                             <button
                               type="button"
+                              aria-current={current() ? "true" : undefined}
                               onClick={() => {
                                 const value = item();
                                 if (value) props.openRange(value, part());

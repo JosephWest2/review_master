@@ -165,6 +165,12 @@ interface Message {
   action?: string;
   run?: () => void;
 }
+// Who changed a setting, as a person says it.
+const changer = (by: string) =>
+  by
+    .replace(/^command_line$/, "The command line")
+    .replace(/^browser:/, "Reader ")
+    .replace(/^agent:/, "Agent ");
 // A whole set of colours can change at once. `rvw config log` has them all.
 function some(texts: string[], most = 5) {
   const rest = texts.length - most;
@@ -672,7 +678,7 @@ export function App() {
       }),
     );
     const notice = passing({
-      text: `${event.by} changed ${text}`,
+      text: `${changer(event.by)} changed ${text}`,
       action: "Undo",
       run: () => act("undo_settings", { id: event.id }),
     });
@@ -910,6 +916,10 @@ export function App() {
   function closePanel() {
     document.querySelector<HTMLElement>(".reviewSettings :focus")?.blur();
     setPanel(undefined);
+  }
+  function closeLauncher() {
+    setLauncher(false);
+    (viewer() ?? display()?.document)?.focus();
   }
   function modal(name: Panel) {
     setSummary(false);
@@ -2780,7 +2790,7 @@ export function App() {
     if (closes(e)) {
       const close =
         launcher() && view()
-          ? () => setLauncher(false)
+          ? closeLauncher
           : comments.visible()
             ? comments.close
             : indexes()
@@ -3745,7 +3755,7 @@ export function App() {
           failed={!initialized() && !!offline()}
           active={review()?.id ?? shot()?.repo}
           explore={explore}
-          close={() => setLauncher(false)}
+          close={closeLauncher}
           open={(review_id) => open({ review_id })}
           resolve={(review_id) => act("close_review", { review_id })}
           setFlag={(review_id, flagged) =>

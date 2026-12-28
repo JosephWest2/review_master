@@ -460,7 +460,7 @@ export async function browserComments(
   await press("Shift+ArrowDown");
   await press("p");
   await push.uncheck();
-  await page.getByRole("button", { name: /^Hold / }).waitFor();
+  await page.getByRole("button", { name: "Hold", exact: true }).waitFor();
   await push.check();
   // An older daemon behind an open window does not say who listens.
   const polls = "**/owner/events";

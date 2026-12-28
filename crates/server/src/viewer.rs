@@ -125,7 +125,7 @@ impl IndexTarget {
         match self {
             Self::Named(at) => reader.snapshot(&at).map_err(|error| {
                 if error.is::<rvw_git::ShallowRepository>() {
-                    invalid("This shallow repository has incomplete local history. Use WORKTREE for the matching working tree, or fetch the full history and retry the commit.")
+                    invalid("This shallow repository has incomplete local history. Use WORKTREE for the matching working tree, or fetch the full history with git fetch --unshallow and retry the commit.")
                 } else {
                     read_error(error)
                 }
