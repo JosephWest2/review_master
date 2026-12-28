@@ -2762,11 +2762,22 @@ async fn no_key_skips_dedup_and_bad_items_never_reach_preparation() {
     db.resolve(thread, true).await.unwrap();
     let mut revision = next(a.review);
     revision.addresses.push(thread);
-    assert!(matches!(
-        db.revise("s".into(), None, revision).await,
-        Err(Error::Conflict(Conflict::ThreadNotOpen))
-    ));
+    let refused = db.revise("s".into(), None, revision).await.unwrap_err();
+    assert_eq!(refused.to_string(), "Thread th_1 is not open");
     assert_eq!(kind.prepares.load(Ordering::SeqCst), 2);
+    // An agent can have marked the thread before it revises.
+    db.resolve(thread, false).await.unwrap();
+    let marked = Reply {
+        thread,
+        state: Some(State::Addressed),
+        ..Default::default()
+    };
+    db.reply("s".into(), None, marked).await.unwrap();
+    let mut revision = next(a.review);
+    revision.addresses.push(thread);
+    db.revise("s".into(), None, revision).await.unwrap();
+    let t = &db.threads(a.review).await.unwrap()[0];
+    assert_eq!((t.state, t.addressed_in), (State::Addressed, Some(2)));
 }
 
 #[tokio::test]
