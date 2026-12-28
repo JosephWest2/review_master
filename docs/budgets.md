@@ -102,6 +102,21 @@ milliseconds unless a row says otherwise.
   takes longer than 0.1 s. With twenty files open that use up their time, on the same
   4 cores (2026-12-26), four helpers run at most and all files have their colours after 101 s. The
   text of a cold 1,500-line Rust file takes 99 to 117 ms beside them, and 65 to 81 ms alone.
+- Large text files have no budget of their own. The limits of the view (16 MB, 500,000 lines, 2 MB for
+  a line) come from these numbers (2026-12-28, #1089, a 4-core machine 1.5 times slower than that of the
+  budget, headless Chrome), each file with one changed line, compared with its old version:
+
+  | File | Open | End, not read yet | Find | Daemon, highest |
+  | --- | --- | --- | --- | --- |
+  | 3 MB, 200,000 lines | 36 to 135 ms | 56 ms | 27 ms | 128 MB |
+  | 6 MB, 400,000 lines | 212 ms | 54 ms | 39 ms | 164 MB |
+  | 14 MB, 480,000 lines | 278 ms | 39 to 67 ms | | 115 MB |
+  | The same, all lines in another order | 4.9 s | 62 to 77 ms | | 187 MB |
+  | One line of 1.5 / 2 / 5 MB | 1.2 to 1.6 / 1.9 / 4.4 s | | | |
+
+  The window holds 5 to 8 MB of script memory with any of them, and the daemon is back at 33 MB after
+  80 s idle. Untracked files keep their limit of 1 MB, because the page looks every 2.5 s and each
+  look at a changed file keeps a copy: a growing log of 3.6 MB wrote 38 MB in 30 s.
 - Scroll: the budget counts main-thread work, the part the harness can attribute to the
   application. No row was blank in 720 samples per tree.
 - Peek scrolls the whole file (2026-12-26, 87e8fa3a, a 4-core Xeon at 2.30 GHz, slower than the machine

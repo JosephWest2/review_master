@@ -1162,7 +1162,10 @@ export async function repositoryIndexes(page, fixture) {
     await source("SCIP").waitFor();
     assert.equal(list().length, 1);
     await show(rust, "generated.rs:");
-    assert.match(await rust.textContent(), /Files skipped · 1.*over the 2097152 that an index reads/);
+    assert.match(
+      await rust.textContent(),
+      /Files skipped · 1.*over the 2097152 that an index reads/,
+    );
     await press("Escape");
     await point(page, "fn total", "add");
     await press("v");
