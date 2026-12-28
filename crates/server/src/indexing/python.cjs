@@ -17,9 +17,12 @@ function declared(visitor, node, declarations) {
     // For "prod.DEBUG" Pyright gives the import alone, without the assignment.
     const scope = evaluator.lookUpSymbolRecursive(alias.node, node.value, false);
     const all = scope?.symbol.getDeclarations() ?? declarations;
-    // "except ImportError: json = None" is a fallback, for Pyright too.
-    const usual = all.filter((d) => !d.isInExceptSuite);
-    const choices = usual.length ? usual : all;
+    // "except ImportError: json = None" is a fallback for an import in its "try".
+    const above = (n) => (n ? [n, ...above(n.parent)] : []);
+    const tried = all.flatMap((d) => (d.type === IMPORT ? above(d.node) : []));
+    const fallback = (d) =>
+      above(d.node).some((n) => n.parent?.exceptClauses?.includes(n) && tried.includes(n.parent.trySuite));
+    const choices = all.filter((d) => !fallback(d));
     const places = choices.map((d) =>
       d.type === IMPORT ? evaluator.resolveAliasDeclaration(d, true, true) : d,
     );
@@ -56,19 +59,26 @@ function declared(visitor, node, declarations) {
 }
 const compile = Module.prototype._compile;
 Module.prototype._compile = function (code, file, ...rest) {
-  // In "from a import x" the name is that of this import, also after another.
-  if (file.endsWith("scip-python.js"))
-    code = code.replace(
+  if (file.endsWith("scip-python.js")) {
+    const mend = (text, by) => {
+      if (!text.test(code)) console.log("python.cjs does not fit this scip-python");
+      code = code.replace(text, by);
+    };
+    // In "from a import x" the name is that of this import, also after another.
+    mend(
       /(getDeclarationsForNameNode\((\w+)\.name\);if\((\w+)\)\{const \w+=)\3\[0\]/,
       "$1$3.find((d)=>d.node===$2)??$3[0]",
     );
-  if (file.endsWith("scip-python.js"))
-    code = `${code.replace(/const (\w+)=(\w+)\[0\];return this\.emitDeclaration\((\w+),\1\)/, "return declared(this,$3,$2)")}\n${declared}`;
-  if (file.endsWith("scip-python.js"))
-    code = code.replace(
+    mend(
+      /const (\w+)=(\w+)\[0\];return this\.emitDeclaration\((\w+),\1\)/,
+      "return declared(this,$3,$2)",
+    );
+    mend(
       /throw\{currentFilepath:(\w+)\.getFilePath\(\),error:(\w+)\}/,
       "{console.log(`Left out ${$1.getFilePath()}: ${$2}`);return}",
     );
+    code += `\n${declared}`;
+  }
   return compile.call(this, code, file, ...rest);
 };
 
