@@ -932,8 +932,7 @@ main {
   background: color-mix(in srgb, var(--paper) 65%, var(--panel));
 }
 .toolbar {
-  /* Beside a note it gets what the layout buttons and the name of a file need. */
-  flex: 1 1 clamp(34rem, 100cqw - var(--panel-width) - 26.5rem, 53rem);
+  flex: 1 1 34rem;
   flex-wrap: wrap;
   min-width: 0;
   min-height: var(--bar-height);
@@ -942,6 +941,13 @@ main {
   color: var(--muted);
   overflow: auto;
   white-space: nowrap;
+}
+/* From here on there is room beside a note for the layout buttons and the name of
+   a file on one row. */
+@container window (width >= 101.5rem) {
+  .toolbar {
+    flex-basis: clamp(34rem, 100cqw - var(--panel-width) - 26.5rem, 53rem);
+  }
 }
 /* The bar wraps before it cuts a title shorter than this. Room that is left
    goes to the title, up to its text, and to the row of the file. */
@@ -978,10 +984,19 @@ main {
   gap: 0;
 }
 .pathSlot {
-  flex: 1 1 8rem;
+  flex: 1 1 0;
   /* The file name always fits. The bar wraps before it would be cut. */
   min-width: min-content;
   display: flex;
+}
+/* Here a short name still fits beside the commits. */
+@container window (max-width: 41.85rem) {
+  .fileBar {
+    display: contents;
+  }
+  .pathSlot {
+    flex-basis: 8rem;
+  }
 }
 .pathSlot > .path {
   /* Only the folders give up room, starting from the far end. */

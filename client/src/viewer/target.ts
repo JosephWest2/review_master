@@ -104,7 +104,7 @@ export interface Viewer {
   jump(row: number, side?: Side, column?: number, lastColumn?: number): void;
   focus(): void;
   // Whether there was one. Past the last it goes round, unless told not to.
-  change(direction: number, round?: boolean): boolean;
+  change(direction: number, round?: boolean, opening?: boolean): boolean;
   destroy(): void;
 }
 export function ordered({ anchor, focus }: Selection) {

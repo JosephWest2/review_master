@@ -1314,7 +1314,7 @@ export function renderCode(
     row: number,
     which?: Side,
     col = 1,
-    mode?: "marker" | "extend" | "line" | "step",
+    mode?: "marker" | "extend" | "line" | "step" | "open",
     lastColumn?: number,
   ) {
     openingScroll = undefined;
@@ -1355,9 +1355,15 @@ export function renderCode(
       const edge = above ? start : Math.min(start, under - pane);
       host.scrollTop = near ? edge : standing(active);
     }
-    focus();
+    // A file that opens takes the focus only if it had it before.
+    if (mode !== "open") focus();
     draw();
-    if (mode === "line" || mode === "step" || (which && !mode))
+    if (
+      mode === "open" ||
+      mode === "line" ||
+      mode === "step" ||
+      (which && !mode)
+    )
       revealDestination();
     shade(rows, lines, selection);
   }
@@ -1420,13 +1426,13 @@ export function renderCode(
     host.scrollTop += box.top - top - roomAbove(bottom - top, box.height);
     draw();
   }
-  function change(direction: number, round = true) {
+  function change(direction: number, round = true, opening = false) {
     const places = page.marks?.changes.map((r) => r[0]) ?? [];
     if (direction < 0) places.reverse();
     const next = places.find((n) => (n - active) * direction > 0);
     const to = next ?? (round ? places[0] : undefined);
     if (to === undefined) return false;
-    jump(to, undefined, 1, "line");
+    jump(to, undefined, 1, opening ? "open" : "line");
     return true;
   }
   function autoscroll() {
