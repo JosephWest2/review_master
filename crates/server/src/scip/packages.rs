@@ -222,11 +222,13 @@ fn modules(
             found.entry(name).or_insert(to);
         }
     }
-    let found = found.into_iter().filter_map(|(name, to)| match &to[..] {
-        [Some(module)] if module.0 == name => Some(module.clone()),
-        _ => None,
-    });
-    found.collect()
+    // scip-go names a module as it calls itself, not as the path it replaces.
+    let sure = |to: &&Vec<_>| match &to[..] {
+        [Some((name, _))] => found.get(name).is_none_or(|own| own == *to),
+        _ => false,
+    };
+    let sure = found.values().filter(sure);
+    sure.flatten().flatten().cloned().collect()
 }
 
 // Check each side when its attachments open, including pre-existing indexes.

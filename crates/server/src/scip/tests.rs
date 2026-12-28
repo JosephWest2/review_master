@@ -4617,7 +4617,8 @@ async fn places(nav: &Navigation, line: u32, column: u32) -> Result<(String, Vec
     let place = |t: &Value| format!("{}:{}", t["path"].as_str().unwrap(), t["line"]);
     let all = all.unwrap_or_default().iter().map(place).collect();
     let words = ["kind", "badge"].map(|key| point[key].as_str());
-    let kind: Vec<_> = words.into_iter().flatten().collect();
+    let saved = (point["saved"] == true).then_some("saved");
+    let kind: Vec<_> = words.into_iter().chain([saved]).flatten().collect();
     Ok((kind.join(" "), all))
 }
 
@@ -4662,13 +4663,21 @@ async fn a_go_name_leads_to_the_module_that_the_project_reads() -> Result<()> {
             true,
             &external,
         ),
+        // The directory has a module of another name, so no name is equal.
+        ("renamed", &replace("../a"), "", own, true, &parsed),
         // The parser resolves the import, and is right about the directory.
         ("no index of it", &replace("../a"), "", own, false, &parsed),
     ] {
         let main = "package b\nimport \"ex.com/a\"\nfunc Go() { a.Add() }\n";
         let module = format!("module ex.com/b\n{module}");
         let mut files = vec![
-            ("a/go.mod", "module ex.com/a\n"),
+            (
+                "a/go.mod",
+                match name {
+                    "renamed" => "module ex.com/fork\n",
+                    _ => "module ex.com/a\n",
+                },
+            ),
             ("a/a.go", "package a\nfunc Add() {}\n"),
             ("b/go.mod", &module),
             ("b/b.go", main),
@@ -4677,7 +4686,8 @@ async fn a_go_name_leads_to_the_module_that_the_project_reads() -> Result<()> {
             files.push(("go.work", work));
         }
         let f = Fixture::new(&files);
-        let add = |version| format!("scip-go gomod ex.com/a {version} `ex.com/a`/Add().");
+        let path = if name == "renamed" { "fork" } else { "a" };
+        let add = |version| format!("scip-go gomod ex.com/{path} {version} `ex.com/a`/Add().");
         let go = format!("scip-go gomod ex.com/b {own} `ex.com/b`/Go().");
         let calls = vec![
             record(&go, true, &[2, 5, 7]),
@@ -4685,8 +4695,9 @@ async fn a_go_name_leads_to_the_module_that_the_project_reads() -> Result<()> {
         ];
         let mut all = vec![("go", "b", vec![doc("b.go", calls)])];
         if indexed {
-            // Built at an earlier commit.
-            let add = record(&add(before), true, &[1, 5, 8]);
+            // Built at an earlier commit. Its own path is in its names.
+            let own_name = add(before).replace("`ex.com/a`", &format!("`ex.com/{path}`"));
+            let add = record(&own_name, true, &[1, 5, 8]);
             all.push(("go", "a", vec![doc("a.go", vec![add])]));
         }
         let nav = built(&f, &all, "b/b.go").await?;
@@ -4757,7 +4768,9 @@ async fn a_rust_name_of_another_crate_here_is_not_external() -> Result<()> {
             "{found:?}"
         );
         // The parser finds one in another package than the index names.
-        assert_eq!(places(&nav, 3, 11).await?.0, "external");
+        let (kind, _) = places(&nav, 3, 11).await?;
+        assert_eq!(kind.contains("saved"), expected != "external", "{kind}");
+        assert!(kind.starts_with("external"), "{kind}");
         nav.api.shutdown().await;
         fs::remove_dir_all(f.dir.path().join("scip"))?;
     }
