@@ -738,7 +738,7 @@ async function outsideEdits(page, env, config) {
   // The address can hold a private path, so the notice leaves it out.
   config("set", "assistant.address=http://example.invalid/private");
   config("unset", "assistant.address");
-  const notice = page.locator(".messages > div").filter({ hasText: "changed assistant.address" });
+  const notice = page.locator(".messages > div").filter({ hasText: "changed Address" });
   await notice.nth(1).waitFor();
   for (const text of await notice.allTextContents()) assert.doesNotMatch(text, /→|private/);
   await dialog.getByRole("button", { name: /Close/ }).click();
@@ -1008,8 +1008,8 @@ async function schemeColors(page, config) {
   config("set", "--changes", JSON.stringify(changes));
   await settled("One Dark", true);
   assert.equal(await drawn(), "light");
-  const notice = page.locator(".messages > div").filter({ hasText: "viewer.colors." }).first();
-  await notice.filter({ hasText: `and ${colors.length - 5} more` }).waitFor();
+  const more = `and ${colors.length - 5} more`;
+  await page.locator(".messages > div").filter({ hasText: more }).waitFor();
   await page.locator(".top .settingsButton").click();
   const preview = page.locator(".appearancePreview");
   // A click on it must not reach a setting that has scrolled behind it.
@@ -1919,11 +1919,11 @@ Count all three.`,
   assert.deepEqual(emphasis[0], emphasis[1]);
   await press("Escape");
   await find(".answers button").first().click();
-  assert.equal(await button("Record response").isDisabled(), true);
+  assert.equal(await button(/Record response/).isDisabled(), true);
   await checkOptions("dialog");
   assert.deepEqual(await find("dialog .option kbd").allTextContents(), ["1", "2"]);
   await find("dialog .option").last().click();
-  assert.equal(await button("Record response").isDisabled(), true);
+  assert.equal(await button(/Record response/).isDisabled(), true);
   await press("Escape");
   await find(".row .head .word").filter({ hasText: "200" }).waitFor();
   await press("s");
@@ -2305,7 +2305,7 @@ Count all three.`,
       .count(),
     0,
   );
-  await button("Record response").press("Enter");
+  await button(/Record response/).press("Enter");
   // The note is kept until the answer is recorded.
   await find("dialog").waitFor({ state: "detached" });
   assert.equal(await find(".top .hold .cut").textContent(), "Request changes · Revision 1");
@@ -2360,7 +2360,7 @@ Count all three.`,
   await updated.getByLabel("Dismiss").click();
   await page.unrouteAll({ behavior: "wait" });
   await find(".code").focus();
-  const setting = find(".messages > div").filter({ hasText: /reader-test.*review.undo_ms/ });
+  const setting = find(".messages > div").filter({ hasText: /reader-test.*Undo window/ });
   await setting.waitFor();
   assert.equal(typeof interrupted.after, "number");
   assert.deepEqual(resumed, interrupted);
@@ -2373,7 +2373,7 @@ Count all three.`,
     await recorded.promise;
     await route.continue();
   });
-  await button("Record response").click();
+  await button(/Record response/).click();
   await find("dialog").waitFor({ state: "detached" });
   await code.focus();
   await press("c");
@@ -2398,7 +2398,7 @@ Count all three.`,
   await press("Escape");
   await setting.getByText("Undo", { exact: true }).click();
   await find(".messages > div")
-    .filter({ hasText: /browser:.*review.undo_ms/ })
+    .filter({ hasText: /browser:.*Undo window/ })
     .waitFor();
   await press("Shift+l");
   await find(".resolved").click();
@@ -2428,7 +2428,7 @@ Count all three.`,
   await find(".progress").filter({ hasText: "3/4" }).waitFor();
   await savedChecks(3);
   await find(".answers button").first().click();
-  assert.equal(await button("Record response").isDisabled(), true);
+  assert.equal(await button(/Record response/).isDisabled(), true);
   await press("Escape");
   assert.equal(
     await page.evaluate(async (review_id) => {
@@ -2861,7 +2861,7 @@ Count all three.`,
     await press("Escape");
     await button("Keep left").click();
     await button("Flag this review").click();
-    await button("Record response").click();
+    await button(/Record response/).click();
     await find(".top .hold .cut").filter({ hasText: "Keep left · Revision 1" }).waitFor();
     await find(".top .hold button").click();
     await button("Keep left").waitFor();

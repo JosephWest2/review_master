@@ -29,6 +29,8 @@ interface Page {
   unfiltered_total: number;
   next: number | null;
   files: File[];
+  // The one to open when nothing else says which.
+  first: { path: string; changed: boolean } | null;
   omitted: { head: { count: number }; base: { count: number } };
   maybe_changed: { count: number; paths: string[] };
   notices: string[];
@@ -160,7 +162,7 @@ export function Explorer(props: {
   membership: string;
   open: (path: string) => void;
   bind: (actions: ExplorerActions) => void;
-  first: (path: string) => void;
+  first: (path: string, changed: boolean) => void;
 }) {
   let filterButton!: HTMLButtonElement;
   let tree!: HTMLDivElement, includeField!: HTMLInputElement;
@@ -534,12 +536,8 @@ export function Explorer(props: {
           shown = page.total;
         }
         publish();
-        if (!offset) {
-          const initial = page.files.find(
-            (file) => file.after && file.after.mode !== 0o120000,
-          );
-          if (initial) props.first(initial.path);
-        }
+        if (!offset && page.first)
+          props.first(page.first.path, page.first.changed);
         offset = page.next;
       }
       await scan;

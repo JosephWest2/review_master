@@ -1046,7 +1046,7 @@ main {
   margin-left: auto;
   min-width: 0;
   max-width: 46rem;
-  max-height: min(24vh, 11rem);
+  max-height: 40vh;
   overflow: auto;
   align-items: start;
   padding: 0.65rem 1rem;
@@ -1062,16 +1062,46 @@ main {
 .note:not(.expanded) {
   overflow: clip;
 }
+/* Peek needs the room for the code between them. */
+main:has(.peek) .note {
+  max-height: min(24vh, 11rem);
+}
 .note > div {
   flex: 1;
   min-width: 0;
+}
+.noteActions {
+  position: sticky;
+  top: 0;
+  display: grid;
+  gap: 0.35rem;
+  justify-items: end;
 }
 .note button {
   font-size: 0.85rem;
   color: var(--muted);
   padding: 0;
-  position: sticky;
-  top: 0;
+}
+/* The last line in view fades while there are more below it, so that it is not
+   cut in half. The fade takes no room: a note that grew while a key scrolls it
+   would stop before its end. */
+.note.expanded {
+  container-type: scroll-state;
+}
+@container scroll-state(scrollable: bottom) {
+  .note.expanded > div::after {
+    content: "";
+    display: block;
+    position: sticky;
+    bottom: -0.65rem;
+    height: 1.7rem;
+    margin-top: -1.7rem;
+    background: linear-gradient(transparent, var(--rest));
+    pointer-events: none;
+  }
+  .note.expanded:hover > div::after {
+    background: linear-gradient(transparent, var(--over));
+  }
 }
 /* An arrow turns with what it opens. */
 [data-icon="arrow"],
@@ -2265,10 +2295,10 @@ textarea {
   max-height: var(--note-line, 1lh);
   overflow: clip;
 }
-.note .md-source {
+:is(.note, .summary) .md-source {
   white-space: pre-wrap;
 }
-.note.measuring button {
+.note.measuring .noteActions {
   position: absolute;
 }
 .note .md-link {

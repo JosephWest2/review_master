@@ -43,7 +43,7 @@ const tags: Record<string, string> = {
   h6: "h6",
 };
 
-// Documents of the notes around the open entry, by their text.
+// Documents of the notes around the open entry and of Summary, by their text.
 const near = new Map<string, MarkdownEvent[]>();
 export const noteEvents = (text: string): MarkdownEvent[] =>
   near.get(text) ?? [
@@ -60,7 +60,7 @@ export async function readNotes(texts: string[], signal: AbortSignal) {
     ).catch(() => undefined);
     if (signal.aborted) return;
     if (read) near.set(text, read.events);
-    if (near.size > 8) near.delete(near.keys().next().value ?? "");
+    if (near.size > 32) near.delete(near.keys().next().value ?? "");
   }
 }
 
@@ -135,6 +135,8 @@ export function Markdown(props: {
   text?: string;
   document?: boolean;
   events?: MarkdownEvent[];
+  // Shows the text as it is until its document is there.
+  atOnce?: boolean;
 }) {
   let host!: HTMLDivElement;
   const [error, setError] = createSignal("");
@@ -145,7 +147,8 @@ export function Markdown(props: {
     onCleanup(() => abort.abort());
     setError("");
     host.replaceChildren();
-    const events = props.events;
+    const events =
+      props.events ?? (text && props.atOnce ? noteEvents(text) : undefined);
     if (events) {
       const doc = build(events, abort.signal);
       host.replaceChildren(doc);

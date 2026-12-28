@@ -10,8 +10,17 @@ import {
   onMount,
   Show,
   Switch,
+  untrack,
 } from "solid-js";
-import { AnswerButtons, Hold, Respond, ReviewPolicy, Summary } from "./Answers";
+import {
+  AnswerButtons,
+  Box,
+  Hold,
+  Respond,
+  ReviewPolicy,
+  Summary,
+  summaryTexts,
+} from "./Answers";
 import { appearance } from "./Appearance";
 import { agents, same } from "./agents";
 import {
@@ -89,7 +98,7 @@ import "./explore.css";
 import { Icon } from "./Icon";
 import { Indexes } from "./Indexes";
 import { Launcher } from "./Launcher";
-import { readNotes } from "./Markdown";
+import { Markdown, readNotes } from "./Markdown";
 import { fades } from "./motion";
 import {
   isCurrent,
@@ -133,7 +142,7 @@ interface Message {
   unsaved?: string[];
   // The daemon could not be reached. It goes once the daemon answers again.
   unreached?: boolean;
-  // The review it is about. It goes once that no longer waits.
+  // The review it is about. It goes once that was opened or no longer waits.
   review?: string;
   dismissed?: () => void;
   action?: string;
@@ -217,7 +226,7 @@ export function App() {
     if (compactWindow()) setSidebar(false);
   };
   const [hidden, setHidden] = starting("viewer.hide_read");
-  const [summary, setSummary] = createSignal(false);
+  const [summary, setSummary] = createSignal<boolean | "note">(false);
   const [expanded, setExpanded] = createSignal(false);
   const [panel, setPanel] = createSignal<Panel>();
   const [choice, setChoice] = createSignal<Choice>();
@@ -250,7 +259,11 @@ export function App() {
   }
   function toggleSummary() {
     setIndexes();
-    setSummary(!summary());
+    setSummary(summary() !== true);
+  }
+  function wholeNote() {
+    setIndexes();
+    setSummary("note");
   }
   const [offline, setOffline] = createSignal("");
   const [messages, setMessages] = createSignal<Message[]>([]);
@@ -388,6 +401,7 @@ export function App() {
       setChanges(false);
     session.leave();
     search.arrive(next.match);
+    if (summary() === "note") setSummary(false);
     setPlace(next);
   }
   const layout = () => ({
@@ -537,6 +551,17 @@ export function App() {
     },
     () => follow.peeked(),
   );
+  // Goes by itself, unless nobody can see it or the pointer or the focus is on
+  // the notices. `rvw config undo` still takes the change back.
+  function passing(message: Message) {
+    const wait = () =>
+      setTimeout(() => {
+        if (document.hidden || notices.matches(":hover, :focus-within")) wait();
+        else setMessages((items) => items.filter((m) => m !== message));
+      }, behaviour("notify.setting_ms"));
+    wait();
+    return message;
+  }
   function setting(event: Notice) {
     if (event.file_diagnostics) {
       void look.refresh();
@@ -584,12 +609,12 @@ export function App() {
         ...messages.filter(
           (m) => !m.appearance?.some((key) => keys.includes(key)),
         ),
-        {
+        passing({
           text: `Reader ${event.by.slice(8)} · ${text}`,
           appearance: keys,
           action: "Undo",
           run: () => act("undo_settings", { id: event.id }),
-        },
+        }),
       ]);
       return;
     }
@@ -599,13 +624,16 @@ export function App() {
         const value =
           c.key === "assistant.address"
             ? ""
-            : ` → ${shorten(JSON.stringify(c.after))}`;
-        return `${c.key}${value}${c.scope ? ` · ${c.scope}` : ""}`;
+            : ` → ${shorten(typeof c.after === "string" ? c.after : JSON.stringify(c.after))}`;
+        return `${c.label ?? c.key}${value}${c.scope ? ` · ${c.scope}` : ""}`;
       }),
     );
-    notify(`${event.by} changed ${text}`, "Undo", () =>
-      act("undo_settings", { id: event.id }),
-    );
+    const notice = passing({
+      text: `${event.by} changed ${text}`,
+      action: "Undo",
+      run: () => act("undo_settings", { id: event.id }),
+    });
+    setMessages((messages) => [...messages, notice]);
   }
   const waits = (id: string) => inbox().queue.find((e) => e.review.id === id);
   async function announce({ review: r }: Entry) {
@@ -629,8 +657,9 @@ export function App() {
     if (!told) return;
     if (!waits(r.id)) return;
     const title = () => {
-      const { mode, title } = waits(r.id)?.review ?? r;
-      return `${mode === "blocking" ? "Blocking review" : "New review"} · ${title}`;
+      const { mode, title, latest_revision: n } = waits(r.id)?.review ?? r;
+      const kind = mode === "blocking" ? "Blocking review" : "New review";
+      return `${kind} · ${n > 1 ? `Revision ${n} · ` : ""}${title}`;
     };
     setMessages((messages) => [
       ...messages.filter((m) => m.review !== r.id),
@@ -1437,6 +1466,14 @@ export function App() {
         closePanel();
       });
       if (completed(data.entry)) void afterAnswer();
+      // Opening the newest revision answers its notice.
+      if (
+        route.review_id &&
+        revision.revision === data.entry?.review.latest_revision
+      )
+        setMessages((messages) =>
+          messages.filter((m) => m.review !== route.review_id),
+        );
       landed();
       document.title = `${revision.title} · Review Master`;
       // A show can open a review directly on a custom comparison.
@@ -1746,7 +1783,7 @@ export function App() {
         !!panel(),
         launcher(),
         session.open(),
-        summary(),
+        !!summary(),
         !!indexes(),
       ],
       (now, before) => {
@@ -2087,15 +2124,22 @@ export function App() {
   createEffect(() => {
     const list = items();
     const at = list.findIndex((i) => i.id === selectedItem()?.id);
-    if (!ready() || at < 0) return;
-    const nearby = [
-      ...list.slice(at + 1, at + 4),
-      ...list.slice(Math.max(0, at - 3), at),
-    ];
+    if (!ready()) return;
+    const nearby =
+      at < 0
+        ? []
+        : [
+            ...list.slice(at + 1, at + 4),
+            ...list.slice(Math.max(0, at - 3), at),
+          ];
+    const data = reviewing();
     const abort = new AbortController();
     onCleanup(() => abort.abort());
     void readNotes(
-      nearby.filter((i) => !i.note_events).map((i) => i.note),
+      nearby
+        .filter((i) => !i.note_events)
+        .map((i) => i.note)
+        .concat(data ? summaryTexts(data) : []),
       abort.signal,
     );
   });
@@ -2279,6 +2323,11 @@ export function App() {
         run: toggleSummary,
       },
       {
+        id: "read_note",
+        enabled: !!current()?.note,
+        run: () => (summary() === "note" ? setSummary(false) : wholeNote()),
+      },
+      {
         id: "settings",
         run: () => modal("settings"),
       },
@@ -2452,10 +2501,12 @@ export function App() {
       e.target.matches(".excerpt")
     )
       return;
-    // It also scrolls a long note while the focus is on something inside. A few
+    // It also scrolls a long note, and a box over the code, while the focus is on
+    // something inside. A few
     // pixels are only rounding.
     const note =
-      e.target instanceof Element && e.target.closest(".note.expanded");
+      e.target instanceof Element &&
+      e.target.closest(".note.expanded, .summary:not(.indexes) .contents");
     if (
       note &&
       note.scrollHeight > note.clientHeight + 4 &&
@@ -2667,7 +2718,7 @@ export function App() {
                       class="summaryToggle"
                       aria-label="Summary"
                       title="Summary"
-                      aria-expanded={summary()}
+                      aria-expanded={summary() === true}
                       onClick={toggleSummary}
                     >
                       <Icon name="summary" />
@@ -2839,9 +2890,12 @@ export function App() {
                   bind={(api) => {
                     setExplorer(api);
                   }}
-                  first={(path) => {
+                  first={(path, firstChange) => {
                     if (!place()?.target)
-                      move({ ...snapshot(), target: { path } }, true);
+                      move(
+                        { ...snapshot(), target: { path }, firstChange },
+                        true,
+                      );
                   }}
                 />
               </aside>
@@ -3043,6 +3097,7 @@ export function App() {
                       events={current()?.note_events}
                       expanded={expanded()}
                       expand={setExpanded}
+                      whole={wholeNote}
                     />
                   </Show>
                 </div>
@@ -3149,7 +3204,24 @@ export function App() {
                   />
                 )}
               </Show>
-              <Show when={summary()}>
+              <Show when={summary() === "note" && current()?.note} keyed>
+                {(text) => (
+                  <Box
+                    title={`Note · ${basename(path() ?? "")}`}
+                    label="Whole note"
+                    close={() => setSummary(false)}
+                    focus
+                  >
+                    {/* A refresh sends the same document again. */}
+                    <Markdown
+                      atOnce
+                      text={text}
+                      events={untrack(() => current()?.note_events)}
+                    />
+                  </Box>
+                )}
+              </Show>
+              <Show when={summary() === true}>
                 <Summary
                   view={data() as View}
                   close={() => setSummary(false)}
