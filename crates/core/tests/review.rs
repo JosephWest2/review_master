@@ -1657,7 +1657,7 @@ async fn agent_thread_state_survives_restart_and_marks_answered_reviews() {
     assert!(view.checks.contains_key("it_1"));
     assert_eq!(view.held_comments, 2);
     assert_eq!(view.entry.review.status, Status::Responded);
-    db.opened(id).await.unwrap();
+    db.opened(id, None).await.unwrap();
     let reopened = db
         .reply("other".into(), None, change(thread, State::Open))
         .await
@@ -1667,7 +1667,7 @@ async fn agent_thread_state_survives_restart_and_marks_answered_reviews() {
     assert_eq!(reopened.state_session.as_deref(), Some("other"));
     assert_eq!(db.get(id).await.unwrap().open_threads, 1);
     assert!(db.inbox().await.unwrap().1[0].new_activity);
-    db.opened(id).await.unwrap();
+    db.opened(id, None).await.unwrap();
     let replay = db
         .reply("s".into(), Some("done".into()), resolve)
         .await
@@ -2906,7 +2906,7 @@ async fn agent_thread_and_reply_never_wake_their_own_session() {
     )
     .await
     .unwrap();
-    db.opened(id).await.unwrap();
+    db.opened(id, None).await.unwrap();
     assert!(poll(&db, id, Until::Actionable).await.timed_out);
     let other = db
         .wait(
@@ -2928,7 +2928,7 @@ async fn agent_thread_and_reply_never_wake_their_own_session() {
 async fn json_for_each_event_and_stored_document() {
     let db = Clock::default().memory().await;
     let id = submit(&db, "tree").await;
-    db.opened(id).await.unwrap();
+    db.opened(id, None).await.unwrap();
     let mut edit = Amendment {
         review: id,
         revision: 1,

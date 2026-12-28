@@ -1511,6 +1511,14 @@ export function App() {
         closePanel();
       });
       if (completed(data.entry)) void afterAnswer();
+      // Opening the newest revision answers its notice. Other windows hear of it.
+      if (
+        route.review_id &&
+        revision.revision === data.entry?.review.latest_revision
+      )
+        setMessages((messages) =>
+          messages.filter((m) => m.review !== route.review_id),
+        );
       landed();
       document.title = `${revision.title} · Review Master`;
       // A show can open a review directly on a custom comparison.
