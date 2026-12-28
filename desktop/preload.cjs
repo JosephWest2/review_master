@@ -69,6 +69,9 @@ document.addEventListener("rvw-choose_folder", async () => {
   if (detail) document.dispatchEvent(new CustomEvent("rvw-folder", { detail }));
 });
 
+// Someone began to type in the page before the next one arrived.
+document.addEventListener("rvw-stay", () => ipcRenderer.send("stay"));
+
 // The page asks for zoom from its own shortcuts and commands.
 for (const way of ["in", "out", "reset"]) {
   document.addEventListener(`rvw-zoom_${way}`, () => ipcRenderer.send("zoom", way));

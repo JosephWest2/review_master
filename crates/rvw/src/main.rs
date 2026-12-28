@@ -656,11 +656,11 @@ async fn run() -> Result<ExitCode> {
         // can fail or wait for the browser to close.
         let page = install::page(&format!("explore={id}"), matches.get_flag("browser")).await;
         match &page {
-            Ok(Some(path)) => say!(
+            Ok(install::Page::Pair(path)) => say!(
                 "Opening the browser. Pairing it is the person's step, and nothing waits for it. If no browser opens, {} does the same within 60 seconds.",
                 path.display()
             ),
-            Ok(None) => say!("Opened in the Review Master window."),
+            Ok(install::Page::Window(shown)) => say!("{}", install::in_window(*shown)),
             Err(_) => {}
         }
         for entry in value["navigation"].as_array().into_iter().flatten() {
@@ -695,7 +695,7 @@ async fn run() -> Result<ExitCode> {
         if let Some(text) = value["standing_instructions"].as_str() {
             say!("\n{text}");
         }
-        if let Some(path) = page? {
+        if let install::Page::Pair(path) = page? {
             install::browse(&path)?;
         }
         return Ok(ExitCode::SUCCESS);

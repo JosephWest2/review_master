@@ -14,6 +14,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use rvw_server::Shown;
 use semver::Version;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -293,10 +294,10 @@ async fn handle(
                     "sessions" => api.sessions().await,
                     _ if command.starts_with("open ") => {
                         let target = &command[5..];
-                        if api.open_window(target).await {
-                            Ok("window".to_owned())
-                        } else {
-                            api.grant(target)
+                        match api.open_window(target).await {
+                            Some(Shown::Opened) => Ok("window".to_owned()),
+                            Some(Shown::Offered) => Ok("offered".to_owned()),
+                            None => api.grant(target),
                         }
                     }
                     _ if command.starts_with("launched ")

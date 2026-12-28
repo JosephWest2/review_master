@@ -12,7 +12,7 @@ pub mod settings;
 mod viewer;
 mod write_deadline;
 pub use api::Api;
-pub use desktop::{SYSTEM_OPENER, WITHOUT_STYLESHEET, desktop_command, desktop_environment};
+pub use desktop::{SYSTEM_OPENER, Shown, WITHOUT_STYLESHEET, desktop_command, desktop_environment};
 pub use indexing::{ENVIRONMENT as INDEXER_ENVIRONMENT, navigation_requirements};
 pub use viewer::{COLOUR_HELPER, colour_helper};
 use write_deadline::WriteDeadline;
@@ -49,6 +49,8 @@ pub fn request_timeout(path: &str) -> Duration {
     let normal = Duration::from_secs(90);
     match path {
         "/api/install_indexer" | "/owner/install_indexer" => normal + indexing::DOWNLOAD_TIMEOUT,
+        // It lasts as long as the notice that it is about.
+        "/owner/viewer_offer" => Duration::MAX,
         _ => normal,
     }
 }
@@ -187,7 +189,10 @@ pub async fn serve(
             // active writes can drain and SQLite can finish its checkpoint.
             let poll = matches!(
                 request.uri().path(),
-                "/owner/events" | "/owner/settings_events" | "/api/wait_for_feedback"
+                "/owner/events"
+                    | "/owner/settings_events"
+                    | "/owner/viewer_offer"
+                    | "/api/wait_for_feedback"
             );
             let mut closing = polls.clone();
             let budget = request_timeout(request.uri().path());

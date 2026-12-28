@@ -159,6 +159,8 @@ interface Message {
   unreached?: boolean;
   // It offers the page that a command opens: a review, or "" for any other.
   opens?: string;
+  // The handle that an agent has for that page.
+  offers?: string;
   // The review it is about. It goes once that was opened or no longer waits.
   review?: string;
   dismissed?: () => void;
@@ -736,34 +738,64 @@ export function App() {
   }
   // A command such as `rvw open` brings another page into this window. While
   // someone types, the rest of their text would run as keys there.
-  function opening(e: Event) {
+  function typing() {
     const field = document.activeElement;
-    if (
-      !document.hasFocus() ||
-      !(
-        field instanceof HTMLTextAreaElement ||
-        (field instanceof HTMLInputElement && writable(field) && field.value)
-      )
-    )
-      return;
-    e.preventDefault();
+    return (
+      document.hasFocus() &&
+      (field instanceof HTMLTextAreaElement ||
+        (field instanceof HTMLInputElement && writable(field) && !!field.value))
+    );
+  }
+  // The page on its way here. Typing that begins before it arrives stops it.
+  let coming = "";
+  function opening(e: Event) {
     const path = (e as CustomEvent<string>).detail;
+    coming = path;
+    if (typing()) {
+      e.preventDefault();
+      offer();
+    }
+  }
+  function typed() {
+    if (!coming || !typing()) return;
+    offer();
+    document.dispatchEvent(new Event("rvw-stay"));
+  }
+  function offer() {
+    const path = coming;
+    coming = "";
     const id = /^\/r\/(rv_\w+)/.exec(path)?.[1] ?? "";
     const { queue, history } = inbox();
     const title = [...queue, ...history].find((e) => e.review.id === id)?.review
       .title;
+    const view = /#view=(vw_\w+)/.exec(path)?.[1];
+    const go = () => location.assign(path);
     setMessages((messages) => [
-      ...messages.filter(
-        (m) => m.opens === undefined && (!id || m.review !== id),
-      ),
+      ...messages.filter((m) => m.opens === undefined),
       {
         text: `Ready to open · ${title ?? (id || "Another page")}`,
         opens: id,
         action: "Open",
-        run: () => location.assign(path),
+        offers: view,
+        run: () =>
+          view ? request("viewer_open", { view }).then(go, fail) : go(),
       },
     ]);
   }
+  // An agent hears that its page is offered for as long as this request lasts. It ends
+  // with the notice or with this page, and the notice ends with it.
+  const offered = createMemo(() => messages().find((m) => m.offers)?.offers);
+  createEffect(() => {
+    const view = offered();
+    if (!view) return;
+    const held = new AbortController();
+    onCleanup(() => held.abort());
+    request("viewer_offer", { view }, held.signal)
+      .catch(() => {})
+      .then(() =>
+        setMessages((messages) => messages.filter((m) => m.offers !== view)),
+      );
+  });
   // Only a response sent from this reader should take it back to the launcher.
   const deliveryKey = "rvw.awaitingDelivery";
   let awaitingDelivery = sessionStorage.getItem(deliveryKey);
@@ -841,17 +873,17 @@ export function App() {
       }
     setInbox(next);
     setMessages((messages) =>
-      messages.filter(
+      messages.filter((m) => {
+        const about = m.review || m.opens;
+        if (!about) return true;
+        const e = [...next.queue, ...next.history].find(
+          (e) => e.review.id === about,
+        );
+        // A command can also open a review that has its answer.
+        if (m.opens) return e?.review.status !== "withdrawn";
         // An answer that can be undone brings the notice back.
-        (m) =>
-          !m.review ||
-          [...next.queue, ...next.history].some(
-            (e) =>
-              e.review.id === m.review &&
-              e.review.status === "pending" &&
-              !e.opened,
-          ),
-      ),
+        return e?.review.status === "pending" && !e.opened;
+      }),
     );
     setInitialized(true);
     seenLauncher();
@@ -2949,6 +2981,8 @@ export function App() {
     document.addEventListener("rvw-open", opening, {
       signal: controller.signal,
     });
+    for (const event of ["focusin", "input"])
+      document.addEventListener(event, typed, { signal: controller.signal });
     window.addEventListener(
       "focus",
       () => {
@@ -3849,14 +3883,21 @@ export function App() {
                     class="link"
                     onClick={() => {
                       message.run?.();
-                      if (!message.unsaved) dismiss();
+                      // The page that opens takes an offer along.
+                      if (!message.unsaved && !message.offers) dismiss();
                     }}
                   >
                     {message.action}
                   </button>
                 </Show>
                 <Show when={message.toast !== "brief"}>
-                  <button type="button" aria-label="Dismiss" onClick={dismiss}>
+                  <button
+                    type="button"
+                    aria-label="Dismiss"
+                    // Whoever types goes on.
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={dismiss}
+                  >
                     <Icon name="close" />
                   </button>
                 </Show>

@@ -264,6 +264,9 @@ impl Api {
         windows::update_context(&mut result, shot.clone(), files.clone());
         result["view"] = json!(window.id);
         result["opening"] = json!(opening);
+        if window.waits() {
+            result["offered"] = json!(true);
+        }
         result["repo"] = json!(repo);
         result["at"] = name(&rev.payload["head"]);
         result["compare"] = shot["base_revision"]
