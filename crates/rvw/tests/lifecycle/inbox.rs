@@ -53,10 +53,15 @@ fn cross_repository_inbox_matches_reader_counts_without_acknowledging_activity()
             .unwrap()
             .to_owned()
     };
+    // The first one that the person opens comes before those of agents, whatever its path.
+    let first = || h.owner("inbox", json!({}))["repositories"][0].take();
+    h.rvw(&["config", "log"]);
+    h.owner("explore", json!({"repo":here}));
     let pending = submit(&here, "Pending");
     let claimed = comment(&pending);
     h.rvw(&["reply", &claimed, "--claim"]);
     let answered = submit(&other, "Answered");
+    assert_eq!(first(), json!(here));
     let thread = comment(&answered);
     let view = h.owner("get_review", json!({"review_id":answered}));
     h.owner(

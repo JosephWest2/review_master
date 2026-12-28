@@ -246,7 +246,7 @@ export async function readReview(page, root, env, rvw) {
   await notices.filter({ hasText: "This is the last entry · 3 not read" }).waitFor();
   await at(".cargo/audit.txt", "fresh 20");
   // That is not expected, so neither the end of a double press nor a held key checks
-  // off the entry there. The clock stands still for as long as "at once" lasts.
+  // off the entry there. The clock stands still, so only a step ends "at once".
   const checks = [];
   const checked = (r) => r.url().endsWith("/owner/check_item") && checks.push(r);
   page.on("request", checked);
@@ -260,9 +260,10 @@ export async function readReview(page, root, env, rvw) {
   await at("basket/count.txt", "line 90");
   await page.keyboard.press("x");
   await button("Check off and next").click();
-  await page.evaluate(() => {
-    performance.now = () => window.clock() + 10_000;
-  });
+  await page.keyboard.press("j");
+  await at(".cargo/audit.txt", "fresh 60");
+  await page.keyboard.press("k");
+  await at("basket/count.txt", "line 90");
   await page.keyboard.down("x");
   await at(".cargo/audit.txt", "fresh 60");
   for (let i = 0; i < 3; i++) await page.keyboard.down("x");
@@ -272,6 +273,9 @@ export async function readReview(page, root, env, rvw) {
   await page.locator(".progress").filter({ hasText: "2/3" }).waitFor();
   assert.equal(checks.length, 2);
   page.off("request", checked);
+  await page.evaluate(() => {
+    performance.now = window.clock;
+  });
   agent("withdraw", { review_id: other.review_id });
   // A step from a file under its old name goes on from the new one, also when the
   // part of the list that is there has neither.

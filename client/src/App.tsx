@@ -1283,6 +1283,7 @@ export function App() {
     else remember(next);
   }
   function go(item: Item, itemJump = true, at: Partial<Place> = {}) {
+    round = Number.NEGATIVE_INFINITY;
     const { review_id, revision, base_revision } = snapshot();
     // Its old lines bring the review's own comparison.
     if (item.target.base_lines?.length && review_id) drop();

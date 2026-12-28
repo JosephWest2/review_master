@@ -608,11 +608,13 @@ impl std::ops::DerefMut for Db {
 }
 
 impl Db {
-    /// The row last written has the highest number, which is all that says when.
+    /// The one opened last has the highest number. Those that nobody opened have none
+    /// above 0.
     fn use_scope(&self, scope: &str) -> rusqlite::Result<()> {
         self.sql.execute(
-            "INSERT OR REPLACE INTO scopes SELECT ?1 WHERE ?1 IS NOT
-             (SELECT name FROM scopes ORDER BY rowid DESC LIMIT 1)",
+            "INSERT OR REPLACE INTO scopes(rowid,name)
+             SELECT max(0,(SELECT coalesce(max(rowid),0) FROM scopes))+1,?1 WHERE ?1 IS NOT
+             (SELECT name FROM scopes WHERE rowid>0 ORDER BY rowid DESC LIMIT 1)",
             [scope],
         )?;
         Ok(())
