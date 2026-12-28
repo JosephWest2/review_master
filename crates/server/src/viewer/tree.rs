@@ -3,7 +3,6 @@ use regex::{Regex, RegexBuilder};
 use rvw_git::{Entry, Snapshot, Status};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Bound;
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -11,8 +10,6 @@ pub(super) struct Filter {
     include: String,
     exclude: String,
     changed_only: bool,
-    /// Also name the changed files on either side of this one.
-    beside: Option<String>,
     offset: usize,
     limit: Option<usize>,
 }
@@ -62,25 +59,33 @@ fn rank(path: &str, changed: bool) -> u8 {
     }
 }
 
-/// The changed files before and after one, for a reader without a list.
-#[derive(Serialize)]
-struct Beside<'a> {
-    changed: bool,
-    previous: Option<&'a str>,
-    next: Option<&'a str>,
-}
-
-/// A symlink does not open.
+/// A symlink does not open, nor does a file that was one.
 fn opens(view: &Comparison<'_>, path: &str) -> bool {
     let (before, after) = view.entries(path);
-    after.or(before).is_some_and(|entry| entry.mode != 0o120000)
+    before.into_iter().chain(after).all(|e| e.mode != 0o120000)
+}
+
+/// The file that a link in the root names.
+fn named<'a>(reader: &Reader, view: &Comparison<'a>, link: &str) -> Option<&'a str> {
+    let text = reader.link_texts(view.at, &[link]).ok()?.pop()??;
+    let path = std::str::from_utf8(&text).ok()?;
+    let (path, _) = view
+        .at
+        .files()
+        .get_key_value(path.strip_prefix("./").unwrap_or(path))?;
+    opens(view, path).then_some(path)
 }
 
 fn omitted(s: Option<&Snapshot>) -> Value {
     json!({"count":s.map_or(0,Snapshot::omitted_count),"paths":s.map_or(&[][..],Snapshot::omitted)})
 }
 
-pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -> Result<Vec<u8>> {
+pub(super) fn page(
+    reader: &Reader,
+    view: &Comparison<'_>,
+    revision: &Revision,
+    filter: Filter,
+) -> Result<Vec<u8>> {
     let limit = filter.limit.unwrap_or(1024);
     if !(1..=4096).contains(&limit) {
         return Err(invalid("Use 1 to 4096 files per page"));
@@ -130,8 +135,18 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         }
         let changed = change.is_some();
         let rank = rank(path, changed);
-        if first.as_ref().is_none_or(|(best, _)| rank < *best) && opens(view, path) {
-            first = Some((rank, First { path, changed }));
+        if first.as_ref().is_none_or(|(best, _)| rank < *best) {
+            // A README is often a link to the one in another folder.
+            let opened = if opens(view, path) {
+                Some(path.as_str())
+            } else if matches!(rank, 1 | 2) && filter.offset == 0 {
+                named(reader, view, path)
+            } else {
+                None
+            };
+            if let Some(path) = opened {
+                first = Some((rank, First { path, changed }));
+            }
         }
         if total >= filter.offset && files.len() < limit && path_bytes < 256 * 1024 {
             path_bytes += path.len() + previous.map_or(0, str::len);
@@ -147,21 +162,6 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         }
         total += 1;
     }
-    let beside = filter
-        .beside
-        .as_deref()
-        .zip(changes)
-        .map(|(path, changes)| {
-            let path = view.canonical(path);
-            let opens = |path: &&String| opens(view, path);
-            let before = changes.range::<str, _>((Bound::Unbounded, Bound::Excluded(path)));
-            let after = changes.range::<str, _>((Bound::Excluded(path), Bound::Unbounded));
-            Beside {
-                changed: changes.contains_key(path),
-                previous: before.rev().map(|c| c.0).find(opens).map(String::as_str),
-                next: after.map(|c| c.0).find(opens).map(String::as_str),
-            }
-        });
     let offset = filter.offset.min(total);
     let next = offset + files.len();
     #[derive(Serialize)]
@@ -173,7 +173,6 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         unfiltered_total: usize,
         files: Vec<File<'a>>,
         first: Option<First<'a>>,
-        beside: Option<Beside<'a>>,
         /// The reading list's entries for changed files.
         touched: Vec<&'a str>,
         omitted: Value,
@@ -190,7 +189,6 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         unfiltered_total,
         files,
         first: first.map(|(_, first)| first),
-        beside,
         touched,
         omitted: json!({"head":omitted(Some(view.at)),"base":omitted(view.base)}),
         maybe_changed: json!({"count":uncertain.len(),"paths":uncertain.iter().take(32).collect::<Vec<_>>()}),

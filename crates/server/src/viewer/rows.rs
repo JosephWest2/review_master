@@ -257,7 +257,7 @@ impl Cache {
                 return Err(invalid("This file is not in this version"));
             }
             if entries.any(|e| e.mode == 0o120000) {
-                return Err(invalid("Choose a file, not a symbolic link"));
+                return Err(invalid("This is a symbolic link, which is not shown"));
             }
             let change = view.changed_paths().and_then(|c| c.get(path));
             let previous = change.and_then(|c| c.previous.clone());

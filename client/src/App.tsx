@@ -104,6 +104,7 @@ import { Launcher } from "./Launcher";
 import { Markdown, readNotes } from "./Markdown";
 import { fades } from "./motion";
 import {
+  comeBack,
   isCurrent,
   itemPlace,
   leave,
@@ -1537,9 +1538,14 @@ export function App() {
       let change: Place["change"];
       if (route.seek && route.target) {
         const { path } = route.target;
-        const { first, beside } = await changedFiles(snapshot, path);
+        const files = await changedFiles(snapshot);
         if (navigation !== id) return;
-        const to = beside?.changed ? path : first?.changed && first.path;
+        // A symlink does not open.
+        const opens = ({ before, after }: FileInfo) =>
+          before?.mode !== 40960 && after?.mode !== 40960;
+        const to = files.some((f) => f.path === path || f.previous === path)
+          ? path
+          : files.find(opens)?.path;
         const item = revision.items.find((i) => i.target.path === to);
         const reading = item && { id: item.id, target: item.target };
         if (to) {
@@ -1642,7 +1648,8 @@ export function App() {
             behaviour("viewer.open_summary") &&
               !!route.review_id &&
               another &&
-              !restore,
+              !restore &&
+              openSince.panel <= asked,
           );
           setIndexes();
         }
@@ -1888,10 +1895,13 @@ export function App() {
             id !== navigation ||
             busy() ||
             comments.visible() ||
+            launcher() ||
+            panel() ||
             reads()
           )
             await goesOn(next, from);
-          else changeSnapshot(next, "replace");
+          // Nobody asked for it, so it closes nothing.
+          else goOn({ asked: 0 }, () => changeSnapshot(next, "replace"));
         }
       } catch (e) {
         if (!stopped) setWatchError(String(e));
@@ -1984,7 +1994,7 @@ export function App() {
           moveOn();
           // Back had already gone to the entry of the other place.
           const here = place();
-          if (here && !isCurrent()) remember(state(here));
+          if (here && !isCurrent() && !comeBack()) remember(state(here));
         }
       },
     ),
@@ -2249,9 +2259,43 @@ export function App() {
       },
     });
   }
-  const changedFiles = (at: Comparison, beside = "") =>
-    request<Tree>("file_tree", { ...at, beside, limit: 1 });
+  // The changed files of the last comparison that was asked for, in the order of
+  // the explorer. The daemon compares all files again for each request.
+  let stepping: { at: Comparison; files: Promise<FileInfo[]> } | undefined;
+  function changedFiles(at: Comparison) {
+    if (stepping && sameSnapshot(stepping.at, at)) return stepping.files;
+    const read = async () => {
+      const files: FileInfo[] = [];
+      for (let offset: number | null = 0; offset !== null; ) {
+        const page: Tree = await request("file_tree", {
+          ...at,
+          changed_only: true,
+          limit: 4096,
+          offset,
+        });
+        files.push(...page.files);
+        offset = page.next;
+      }
+      return files;
+    };
+    const mine = { at, files: read() };
+    stepping = mine;
+    mine.files.catch(() => {
+      if (stepping === mine) stepping = undefined;
+    });
+    return mine.files;
+  }
   // Without a list, the changed files are what there is to go through.
+  async function nextFile(direction: number) {
+    const here = path() ?? "";
+    const files = await changedFiles(snapshot());
+    let at = files.findIndex((f) => f.path === here);
+    if (at < 0) at = files.findIndex((f) => f.previous === here);
+    if (at >= 0) return files[at + direction]?.path;
+    return direction > 0
+      ? files.find((f) => f.path > here)?.path
+      : files.filter((f) => f.path < here).at(-1)?.path;
+  }
   async function stepFile(
     direction: number,
     change: Place["change"] = "first",
@@ -2259,9 +2303,8 @@ export function App() {
     if (!compared()) return;
     const load = begin();
     try {
-      const { beside } = await changedFiles(snapshot(), path());
+      const next = await nextFile(direction);
       if (loading !== load) return;
-      const next = direction > 0 ? beside?.next : beside?.previous;
       if (next)
         goOn(load, () =>
           move({ ...snapshot(), target: { path: next }, change }),
@@ -2378,6 +2421,20 @@ export function App() {
       const input = query(snapshot(), item.target, layout());
       const timer = setTimeout(() => openRows(input), 0);
       onCleanup(() => clearTimeout(timer));
+    } else if (ready() && compared() && !items().length && !live()) {
+      // A working tree has another version every few seconds, so it waits for a step.
+      const [at, shown] = [snapshot(), layout()];
+      let stopped = false;
+      onCleanup(() => {
+        stopped = true;
+      });
+      // A step says what is wrong when it reads them.
+      untrack(() => nextFile(1)).then(
+        (path) => {
+          if (path && !stopped) openRows(query(at, { path }, shown, true));
+        },
+        () => {},
+      );
     }
   });
   createEffect(() => {
@@ -2543,8 +2600,8 @@ export function App() {
   // The entries that a comparison of two revisions touches, once the tree is there.
   function touchedHere() {
     const known = touched();
-    if (known && snapshot().base_revision && sameSnapshot(known.at, snapshot()))
-      return known.ids;
+    if (!snapshot().base_revision) return;
+    return known && sameSnapshot(known.at, snapshot()) ? known.ids : [];
   }
   function change(direction: number) {
     locations.seek();
@@ -2821,6 +2878,8 @@ export function App() {
     });
   }
   function back(e: PopStateEvent) {
+    // The place on screen, which a stopped load came back to.
+    if (isCurrent() && !loading && !launcher()) return;
     const here = place();
     if (here) leave(state(here));
     const restore = () => open(left() ?? e.state ?? link(), "restore");
@@ -3488,16 +3547,15 @@ export function App() {
                 </Code>
                 <follow.Panel />
               </main>
-              <Show when={indexes() && snapshot()} keyed>
-                {(shot) => (
-                  <Indexes
-                    snapshot={shot}
-                    side={indexes() ?? "head"}
-                    compared={compared()}
-                    changed={indexChange()}
-                    close={toggleIndexes}
-                  />
-                )}
+              {/* A new version stays in the same panel, which keeps the focus. */}
+              <Show when={indexes()}>
+                <Indexes
+                  snapshot={snapshot()}
+                  side={indexes() ?? "head"}
+                  compared={compared()}
+                  changed={indexChange()}
+                  close={toggleIndexes}
+                />
               </Show>
               <Show when={summary() === "note" && current()?.note} keyed>
                 {(text) => (

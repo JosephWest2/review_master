@@ -1268,7 +1268,8 @@ export function renderCode(
     shade(rows, lines, selection);
   }
   // Where the pane starts for a jump to these rows. The removed lines right above
-  // them are what they replaced, so it starts at the first of those if all fit.
+  // them are what they replaced, so it starts at the first of those, if all fit
+  // and leave half of the pane to the new code.
   function standing(first: number, last = first) {
     const [start, end] = [heights.top(first), heights.top(last + 1)];
     const pane = host.clientHeight;
@@ -1280,7 +1281,8 @@ export function renderCode(
     };
     if (!removed(first)) while (removed(old - 1)) old--;
     const above = heights.top(old);
-    return above < top && end - above <= pane ? above : top;
+    const fits = start - above <= pane / 2 && end - above <= pane;
+    return above < top && fits ? above : top;
   }
   // Bring the name, or the start of the line, into its pane.
   function revealAcross() {

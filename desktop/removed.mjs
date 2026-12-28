@@ -493,6 +493,8 @@ async function liveTree(page, { dir, put, some, config }) {
   }, dir);
   await page.goto(new URL(`/#explore=${id}`, page.url()).href);
   await page.reload();
+  // First, while nothing else changes.
+  await keepsPanels(page, { put, some });
   await keepsOpened(page, { put, some, row, y });
   await page.locator('.file[data-path="runs.js"]').click();
   await page.getByRole("button", { name: "New only", exact: true }).click();
@@ -800,7 +802,56 @@ async function liveTree(page, { dir, put, some, config }) {
   await tellsOfNewer(page, { dir, put });
   put("runs.js", kept);
   config("unset", "viewer.refresh_ms");
-  unlinkSync(join(dir, "other.js"));
+  for (const name of ["other.js", "z.js", "latest.js"]) unlinkSync(join(dir, name));
+}
+
+// A new version that nobody asked for closes nothing.
+async function keepsPanels(page, { put, some }) {
+  await page.locator(".code .source").first().waitFor();
+  const [found, answer] = [Promise.withResolvers(), Promise.withResolvers()];
+  const hold = async (route) => {
+    const response = await route.fetch();
+    if (!(await response.json()).unchanged) {
+      found.resolve();
+      await answer.promise;
+    }
+    await route.fulfill({ response });
+  };
+  await page.route("**/owner/explore", hold);
+  put("z.js", some("later", 1, 2));
+  await found.promise;
+  await page.keyboard.press("Control+p");
+  const finder = page.getByRole("combobox", { name: "Find a file" });
+  const option = (name) => page.locator(".finder .option").filter({ hasText: name });
+  // A file that was chosen stays so when the new one comes above it.
+  await finder.fill("js");
+  await option("only.js").waitFor();
+  for (let i = 0; i < 3; i++) await finder.press("ArrowDown");
+  const chosen = page.locator(".finder .chosen");
+  const name = await chosen.getAttribute("title");
+  answer.resolve();
+  await option("z.js").waitFor();
+  assert.equal(await chosen.getAttribute("title"), name);
+  await finder.fill("z.js");
+  await option("z.js").click();
+  await page.unroute("**/owner/explore", hold);
+  await page.locator('.code[aria-label="z.js"] .source').first().waitFor();
+  const indexes = page.locator(".indexes");
+  await page.locator(".indexSource").click();
+  await indexes.waitFor();
+  // Nor does it take the focus from the search that a person types in.
+  await page.locator(".code").focus();
+  await page.keyboard.press("Control+f");
+  const search = page.getByRole("textbox", { name: "Search in the file" });
+  await search.fill("lat");
+  put("latest.js", some("latest", 1, 1));
+  await page.locator('.file[data-path="latest.js"]').waitFor({ timeout: 12000 });
+  assert.equal(await indexes.count(), 1);
+  await page.keyboard.type("er");
+  assert.equal(await search.inputValue(), "later");
+  await search.press("Escape");
+  await page.locator(".indexSource").click();
+  await indexes.waitFor({ state: "detached" });
 }
 
 // Lines that were opened in Changes only stay so when a change splits them, and come

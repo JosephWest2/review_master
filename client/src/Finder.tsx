@@ -42,9 +42,10 @@ export function Finder(props: {
     const snapshot = props.snapshot;
     const stop = new AbortController();
     onCleanup(() => stop.abort());
-    files.length = 0;
-    moved = false;
-    setMatches([]);
+    // The old list stays until all of the new one is there, and a file that was
+    // chosen in it stays chosen.
+    const again = files.length > 0;
+    const read: typeof files = [];
     setMessage("Loading…");
     async function load() {
       let offset: number | null = 0;
@@ -57,20 +58,29 @@ export function Finder(props: {
         const added = page.files
           .filter((f) => f.after && f.after.mode !== 40960)
           .map(candidate);
-        files.push(...added);
-        const selected = moved ? matches()[index()]?.file : undefined;
-        // Only the current leaders can survive another page.
-        const next = find(
-          matches()
-            .map((m) => m.file)
-            .concat(added),
-          query,
-          selected,
-        );
-        setMatches(next);
-        if (selected) setIndex(next.findIndex((m) => m.file === selected));
-        if (waiting && next.length) return choose(index());
         offset = page.next;
+        read.push(...added);
+        if (again && offset !== null) continue;
+        if (again) files.length = 0;
+        for (const file of again ? read : added) files.push(file);
+        const path = moved ? matches()[index()]?.file.path : undefined;
+        // Only the current leaders can survive another page.
+        const pool = again
+          ? read
+          : matches()
+              .map((m) => m.file)
+              .concat(added);
+        const selected = pool.find((f) => f.path === path);
+        moved = !!selected;
+        const next = find(pool, query, selected);
+        setMatches(next);
+        setIndex(
+          Math.max(
+            0,
+            next.findIndex((m) => m.file === selected),
+          ),
+        );
+        if (waiting && next.length) return choose(index());
       }
       setMessage("No matching files");
     }

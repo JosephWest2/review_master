@@ -398,7 +398,7 @@ impl Api {
                 }
                 let _permit = permit;
                 return with_view(&reader, &revision, |view| {
-                    tree::page(view, &revision, from_page(input)?).map(reply)
+                    tree::page(&reader, view, &revision, from_page(input)?).map(reply)
                 });
             }
             if lookup && input["action"] == "attached" {
