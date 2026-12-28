@@ -452,7 +452,7 @@ async fn start_thread_keeps_pending_answers_private_and_marks_new_activity_after
     );
     clock.advance(60_000);
     assert_eq!(db.get(review).await.unwrap().status, Status::Responded);
-    db.opened(review).await.unwrap();
+    db.opened(review, None).await.unwrap();
     assert_eq!(start("first").await.unwrap(), first);
     assert!(!db.view(review, None).await.unwrap().entry.new_activity);
     assert_ne!(start("second").await.unwrap(), first);
@@ -610,6 +610,11 @@ async fn flags_follow_delivered_reviews_and_stay_private() {
     assert!(snapshot["response"].get("flag").is_none());
     db.revise("s".into(), None, next(id)).await.unwrap();
     assert!(db.inbox().await.unwrap().0[0].flagged);
+    // Opening an older revision leaves the notice of the latest in place.
+    db.opened(id, Some(2)).await.unwrap();
+    assert!(!db.inbox().await.unwrap().0[0].opened);
+    db.opened(id, None).await.unwrap();
+    assert!(db.inbox().await.unwrap().0[0].opened);
     let mut clear = answer();
     clear.flag = Some(false);
     db.respond_from(None, id, 3, clear, Value::Null)
@@ -1137,8 +1142,8 @@ async fn changing_wait_set_preserves_each_position_and_replays() {
         .unwrap();
     assert!(empty.timed_out);
     assert_eq!(empty.cursor, page.cursor);
-    db.opened(a).await.unwrap();
-    db.opened(a).await.unwrap();
+    db.opened(a, None).await.unwrap();
+    db.opened(a, None).await.unwrap();
     db.mode(None, None, b, 1, Mode::NonBlocking).await.unwrap();
     let page = db
         .wait(
@@ -1984,7 +1989,7 @@ async fn history_activity_and_queue_order() {
     let (queue, history) = db.inbox().await.unwrap();
     assert_eq!(queue.len(), 1);
     assert!(history[0].new_activity);
-    db.opened(a).await.unwrap();
+    db.opened(a, None).await.unwrap();
     assert!(!db.inbox().await.unwrap().1[0].new_activity);
     db.revise("s".into(), Some("r".into()), next(a))
         .await

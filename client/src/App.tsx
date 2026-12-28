@@ -647,7 +647,8 @@ export function App() {
     });
     setMessages((messages) => [...messages, notice]);
   }
-  const waits = (id: string) => inbox().queue.find((e) => e.review.id === id);
+  const waits = (id: string) =>
+    inbox().queue.find((e) => e.review.id === id && !e.opened);
   async function announce({ review: r }: Entry) {
     const blocking = r.mode === "blocking";
     const keys = [
@@ -778,7 +779,10 @@ export function App() {
         (m) =>
           !m.review ||
           [...next.queue, ...next.history].some(
-            (e) => e.review.id === m.review && e.review.status === "pending",
+            (e) =>
+              e.review.id === m.review &&
+              e.review.status === "pending" &&
+              !e.opened,
           ),
       ),
     );
@@ -1519,7 +1523,10 @@ export function App() {
       document.title = `${revision.title} · Review Master`;
       // A show can open a review directly on a custom comparison.
       if (route.review_id && (!here || !route.exploration_id))
-        request("opened", { review_id: route.review_id }).catch(fail);
+        request("opened", {
+          review_id: route.review_id,
+          revision: revision.revision,
+        }).catch(fail);
       if (revision.revision > 1) {
         request<View>("get_review", {
           ...snapshot,
