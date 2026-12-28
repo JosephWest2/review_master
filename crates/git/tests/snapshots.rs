@@ -699,6 +699,54 @@ fn a_kept_base_has_its_name_only_while_that_means_it() {
 }
 
 #[test]
+fn a_shallow_clone_is_compared_unless_the_base_could_be_another() {
+    let r = Repo::new();
+    let mut n = 0;
+    let mut commit = |parents: &[&str]| {
+        n += 1;
+        r.file("a", n.to_string());
+        r.git(&["add", "a"]);
+        let tree = r.git(&["write-tree"]);
+        let mut args = vec!["commit-tree", "-m", "x", &tree];
+        args.extend(parents.iter().flat_map(|p| ["-p", p]));
+        r.git(&args)
+    };
+    let root = commit(&[]);
+    let fork = commit(&[&root]);
+    let main = commit(&[&fork]);
+    let topic = commit(&[&fork]);
+    // It goes back to the root on one way and to the fork on the other.
+    let first = commit(&[&root]);
+    let merged = commit(&[&first, &topic]);
+    let unrelated = commit(&[]);
+    for (cut, base, head, expected) in [
+        (&[&fork][..], &main, &topic, Some(&fork)),
+        (&[&main, &topic], &main, &topic, None),
+        // What is here says the root.
+        (&[&topic], &main, &merged, None),
+        (&[], &main, &merged, Some(&fork)),
+        // The base is before the head on a way that is here.
+        (&[&topic], &first, &merged, Some(&first)),
+    ] {
+        let cut: String = cut.iter().map(|c| format!("{c}\n")).collect();
+        r.file(".git/shallow", cut);
+        let done = r.prepare(json!({"base":base,"head":head}), 1);
+        match expected {
+            Some(expected) => assert_eq!(done.unwrap().payload["base"]["commit"], **expected),
+            None => {
+                let error = done.err().unwrap().to_string();
+                assert!(error.contains("--deepen"), "{error}");
+            }
+        }
+    }
+    // All of both histories is here, and they have nothing in common.
+    r.file(".git/shallow", format!("{main}\n"));
+    let error = r.prepare(json!({"base":unrelated,"head":root}), 1);
+    let error = error.err().unwrap().to_string();
+    assert!(error.contains("no common ancestor"), "{error}");
+}
+
+#[test]
 fn missing_objects_shallow_unrelated_and_empty_diffs() {
     let r = Repo::new();
     r.file("a", "a");
@@ -715,14 +763,12 @@ fn missing_objects_shallow_unrelated_and_empty_diffs() {
     r.prepare(json!({"base":base,"head":head,"compare":"direct"}), 1)
         .unwrap();
     r.file(".git/shallow", format!("{head}\n"));
-    assert!(
-        r.reader
-            .snapshot("HEAD")
-            .unwrap_err()
-            .to_string()
-            .contains("shallow")
+    assert_eq!(
+        r.reader.snapshot("HEAD").unwrap().commit(),
+        Some(head.as_str())
     );
-    assert_eq!(r.reader.capture("HEAD").unwrap()["commit"], head);
+    let older = r.reader.snapshot("HEAD~1").unwrap_err().to_string();
+    assert!(older.contains("shallow"), "{older}");
     fs::remove_file(r.path.join(".git/shallow")).unwrap();
     let blob = r.git(&["rev-parse", "HEAD:b"]);
     fs::remove_file(

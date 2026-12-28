@@ -58,23 +58,19 @@ pub struct ShallowRepository;
 
 impl std::fmt::Display for ShallowRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("shallow repository: local history is incomplete. Run git fetch --unshallow and try again")
+        f.write_str("shallow repository: the merge base could be in history that is not here. Run git fetch --deepen=100, or --unshallow for all of it, and try again, or use direct")
     }
 }
 
 impl std::error::Error for ShallowRepository {}
 
 impl Operation<'_> {
-    pub(super) fn resolve(&mut self, name: &str) -> Result<(String, Option<String>)> {
-        ensure!(
-            self.text(&["rev-parse", "--is-shallow-repository"])? == "false",
-            ShallowRepository
-        );
-        self.resolve_local(name)
+    fn shallow(&mut self) -> Result<bool> {
+        Ok(self.text(&["rev-parse", "--is-shallow-repository"])? != "false")
     }
 
     /// The peeled commit id and, for branch or tag shorthand, the full ref.
-    pub(super) fn resolve_local(&mut self, name: &str) -> Result<(String, Option<String>)> {
+    pub(super) fn resolve(&mut self, name: &str) -> Result<(String, Option<String>)> {
         ensure!(
             !name.is_empty()
                 && name.len() <= 1024
@@ -85,14 +81,19 @@ impl Operation<'_> {
         );
         let reference = self.shorthand_ref(name);
         let source = reference.as_deref().unwrap_or(name);
-        let id = self
-            .text(&[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{source}^{{commit}}"),
-            ])
-            .with_context(|| format!("missing local commit {}", diagnostic(name)))?;
+        let id = self.text(&[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{source}^{{commit}}"),
+        ]);
+        let id = match id {
+            Err(_) if self.shallow()? => Err(anyhow!(ShallowRepository).context(format!(
+                "missing local commit {}. This repository is shallow: git fetch --deepen=100 gets more of its history, and --unshallow all",
+                diagnostic(name)
+            ))),
+            id => id.with_context(|| format!("missing local commit {}", diagnostic(name))),
+        }?;
         check_id(&id)?;
         Ok((id, reference))
     }
@@ -133,9 +134,25 @@ impl Operation<'_> {
     pub(super) fn merge_base(&mut self, base: &str, head: &str) -> Result<String> {
         check_id(base)?;
         check_id(head)?;
-        let bases = self
-            .text(&["merge-base", "--all", base, head])
-            .context("no common ancestor or missing history; try direct")?;
+        let bases = self.text(&["merge-base", "--all", base, head]);
+        let found: Vec<_> = bases.iter().flat_map(|b| b.lines()).collect();
+        // One of the two is their base whatever is missing before it.
+        if !matches!(found[..], [only] if only == base || only == head) && self.shallow()? {
+            // The parents that were not fetched can lead to another base, unless
+            // they come before this one.
+            let mut roots = vec!["rev-list", "--max-parents=0", base, head, "--not"];
+            roots.extend(&found);
+            let roots = String::from_utf8(self.git(&roots, &[], 1 << 20)?)?;
+            let roots: Vec<_> = roots.lines().map(str::to_owned).collect();
+            for commit in self.batch(&roots, "commit", 16 << 20)? {
+                let mut header = commit.split(|b| *b == b'\n').take_while(|l| !l.is_empty());
+                ensure!(
+                    !header.any(|line| line.starts_with(b"parent ")),
+                    ShallowRepository
+                );
+            }
+        }
+        let bases = bases.context("no common ancestor or missing history; try direct")?;
         ensure!(
             bases.lines().count() == 1,
             "multiple merge bases; use direct"
