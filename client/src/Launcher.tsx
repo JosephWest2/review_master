@@ -147,9 +147,7 @@ export function Launcher(props: {
                       "Held"
                     ) : (
                       <Show
-                        when={
-                          (r()?.items.read ?? 0) + (r()?.items.unread ?? 0)
-                        }
+                        when={(r()?.items.read ?? 0) + (r()?.items.unread ?? 0)}
                       >
                         {(total) => (
                           <Count
@@ -345,10 +343,7 @@ export function Launcher(props: {
           </div>
           <For each={repositories()}>
             {(path) => (
-              <div
-                class="repository"
-                classList={{ chosen: chosen() === path }}
-              >
+              <div class="repository" classList={{ chosen: chosen() === path }}>
                 <button
                   type="button"
                   id={rowId(path)}

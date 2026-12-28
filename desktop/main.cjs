@@ -376,8 +376,7 @@ function remembered(file) {
       screen
         .getAllDisplays()
         .some(
-          ({ bounds: b }) =>
-            end >= b.x && end <= b.x + b.width && y >= b.y && y < b.y + b.height,
+          ({ bounds: b }) => end >= b.x && end <= b.x + b.width && y >= b.y && y < b.y + b.height,
         ),
     );
     return { path, maximized, bounds: seen && bounds };
