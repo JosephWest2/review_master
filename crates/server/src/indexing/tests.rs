@@ -2955,23 +2955,58 @@ fn reading_a_project_has_limits_and_takes_no_text_from_elsewhere() -> anyhow::Re
 }
 
 #[test]
-fn the_hook_gives_each_name_of_a_star_import_its_own_symbol() -> anyhow::Result<()> {
+fn the_hook_goes_on_from_an_import_unless_another_declaration_has_its_name() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let script = dir.path().join("scip-python.js");
-    // As in scip-python 0.6.8, which keeps a symbol for each place in the source.
+    // As in scip-python 0.6.8, which keeps a symbol for each place in the
+    // source. Pyright gives an import the type 8.
     std::fs::write(
         &script,
-        r#"class V{constructor(){this.globalSymbols=new Map([[7,"First"]]);this.documentSymbols=new Map;this.evaluator={resolveAliasDeclaration:d=>d.to}}
+        r#"class V{constructor(all){this.said=[];this.globalSymbols=new Map([[7,"First"]]);this.documentSymbols=new Map;
+this.evaluator={resolveAliasDeclaration:d=>d.to,getDeclarationsForNameNode:e=>e.found,lookUpSymbolRecursive:()=>({symbol:{getDeclarations:()=>all}})}}
 getPackageInfo(n){return n.own}
-emitDeclaration(e,t){return this.globalSymbols.get(t.node.id)??t.node.id}}
-const star=(own)=>({node:{id:7,isWildcardImport:true},to:{node:{id:"Late",own}}});
-console.log(new V().emitDeclaration(0,star(true)),new V().emitDeclaration(0,star(false)),new V().emitDeclaration(0,{node:{id:7}}))"#,
+getScipSymbol(n){return this.globalSymbols.get(n.id)??n.id}
+pushNewOccurrence(e,s){this.said.push(`${e.start}-${e.length} lacks ${s}`)}
+visitName(e){const t=this.evaluator.getDeclarationsForNameNode(e)||[];const i=t[0];return this.emitDeclaration(e,i)}
+emitDeclaration(e,t){this.said.push(this.getScipSymbol(t.node))}}
+const file={statements:[{},{start:20,length:9}]},place=(id,own=true)=>({type:1,node:{id,own,parent:file}});
+const star=(to,own=true)=>({type:8,node:{id:7,isWildcardImport:true,own},to});
+const named=(to)=>({type:8,node:{id:"import",own:true},to});
+const module_=(path)=>({type:8,node:{id:path,own:true},to:{type:8,path,node:{}}});
+const say=(all,node={parent:file},found=all)=>{const v=new V(all);v.visitName({...node,found});console.log(v.said.join(", "))};
+const base=place("base"),late=place("late"),local=place("local");
+say([star(base)]);say([star(place("library",false))]);say([local]);
+say([star(base),local]);say([star(base),star(late)]);say([named(base),local]);say([local,star(base)]);
+say([star(base),local],undefined,[star(base)]);
+const at={id:"local",own:true,parent:file};const own={type:1,node:at};at.found=[star(base),own];const v=new V(at.found);v.visitName(at);console.log(v.said.join(", "));
+say([star(base),star(base)]);say([module_("json"),{...local,isInExceptSuite:true}]);say([module_("os"),module_("os")]);say([star(place("library",false),false),local])"#,
     )?;
     let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/indexing/python.cjs");
     let mut node = std::process::Command::new("node");
     node.arg("--require").arg(&hook).arg(&script);
-    // One of the project, one of a library, and another declaration.
-    assert_eq!(String::from_utf8(node.output()?.stdout)?, "Late 7 First\n");
+    let said = String::from_utf8(node.output()?.stdout)?;
+    let expected = [
+        // One declaration, in the project, in a library and without an import.
+        "base",
+        "7",
+        "local",
+        // The parser answers, and the uses of what is covered lack this one.
+        "0-29 lacks base",
+        "0-29 lacks base, 0-29 lacks late",
+        "0-29 lacks base",
+        "0-29 lacks base",
+        // "prod.DEBUG", for which Pyright gives the import only.
+        "0-29 lacks base",
+        // The covering declaration is still one.
+        "local, 0-29 lacks base, 0-29 lacks local",
+        // The same twice, and a fallback of "except ImportError".
+        "base",
+        "json",
+        "os",
+        // Two declarations in a library, as of "os.path".
+        "7",
+    ];
+    assert_eq!(said.lines().collect::<Vec<_>>(), expected);
     Ok(())
 }
 

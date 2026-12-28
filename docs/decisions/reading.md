@@ -245,8 +245,12 @@ means. Only the namespace `std` is external.
 
 A precise answer wins. Where the index has nothing, or only a symbol that is known to be
 uncertain, the reader gets what the parser alone would give, with its badge. A list of uses that is
-known to lack some says so. scip-python writes `from . import types` as the standard library's
-`types`, so a module name that could be another module of the project is uncertain.
+known to lack some says so.
+
+Two kinds of Python symbols are uncertain. scip-python writes `from . import types` as the standard
+library's `types`, so a module name could be another module of the project. And it takes the first
+declaration of a name that an import and another one share, such as `DEBUG` in settings that begin
+with `from .base import *`, where the last one that ran counts.
 
 Faults of a pinned indexer that could only be guessed at here are mended as it loads (`python.cjs`,
 `configs.cjs`), because it knows the types. Check both when a pin moves.
