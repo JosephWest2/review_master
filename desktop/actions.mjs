@@ -3399,7 +3399,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await count(page, "0/3");
   writeFileSync(file, text.split("\n").slice(0, 200).join("\n"));
   const short = page.url();
-  await page.getByRole("button", { name: "Reload", exact: true }).click();
+  await page.getByRole("button", { name: "Reload", exact: true }).click({ timeout: 12000 });
   await page.waitForURL((next) => next.href !== short);
   await page.locator("footer").getByText("head line").waitFor();
   await page

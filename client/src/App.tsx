@@ -1927,7 +1927,7 @@ export function App() {
           const stays = since !== undefined;
           setFound({ from, exploration_id, since: since ?? Date.now(), stays });
           if (reads(changed) || differs === exploration_id) {
-            setPending(changed && stays ? exploration_id : undefined);
+            setPending(changed ? exploration_id : undefined);
             return;
           }
           const next = { ...from, exploration_id };
