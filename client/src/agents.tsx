@@ -50,6 +50,7 @@ interface Notes extends Author {
   notes: Note[];
 }
 export interface ShowAction extends Author {
+  repo: string;
   seq: number;
   visit: number;
   opening: boolean;
@@ -90,6 +91,7 @@ export function same(a: Comparison, b: Comparison) {
 
 export function agents(
   snapshot: () => Comparison,
+  scope: () => string,
   path: () => string | undefined,
   checkedId: () => string | undefined,
   itemNote: () => string | undefined,
@@ -119,7 +121,7 @@ export function agents(
     active = false;
   let lastContext: string | undefined;
   // The last show, if it did not reach the screen. The agent can ask for it.
-  let notShown: object | undefined;
+  let notShown: { repo: string; show: object } | undefined;
   const valid = () => !!(snapshot().review_id || snapshot().exploration_id);
   // An owner navigation ends the visit even if reports coalesce on a round
   // trip. Queued shows can change the comparison within the same visit.
@@ -137,7 +139,8 @@ export function agents(
       visible: null,
       target: null,
       selection: null,
-      ...(notShown && { not_shown: notShown }),
+      // Another project hears nothing of it.
+      ...(notShown?.repo === scope() && { not_shown: notShown?.show }),
     };
   }
   function cancel() {
@@ -370,11 +373,11 @@ export function agents(
       retryRegistration = 0;
     }
     if (action && action.seq > ack) {
-      const { agent, title, locations } = action;
+      const { repo, agent, title, locations } = action;
       const at = locations.map(({ path, lines }) => `${path}:${lines[0]}`);
       notShown = (await show(action))
         ? undefined
-        : { agent, title, locations: at };
+        : { repo, show: { agent, title, locations: at } };
       ack = action.seq;
     }
     if (retry) setReconnect((n) => n + 1);

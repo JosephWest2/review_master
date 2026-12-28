@@ -41,11 +41,12 @@ export async function readReview(page, root, env, rvw) {
     if (changed) lines[89] = changed;
     writeFileSync(join(repo, path), `${lines.join("\n")}\n`);
   };
-  for (const folder of [".cargo", "basket", "store"])
+  for (const folder of [".cargo", "attic", "basket", "store"])
     mkdirSync(join(repo, folder), { recursive: true });
   git("init", "-q", "-b", "main");
   for (const path of [".cargo/audit.txt", "basket/count.txt", "count.txt", "store/count.txt"])
     put(path);
+  writeFileSync(join(repo, "attic/weigh.txt"), "Weigh each basket twice.\n");
   const link = join(repo, "today");
   symlinkSync("count.txt", link);
   commit();
@@ -66,6 +67,12 @@ export async function readReview(page, root, env, rvw) {
   ])
     lines = lines.replace(block("line", ...at), block("fresh", ...at));
   writeFileSync(audit, lines);
+  commit();
+  // In another one the last changed file had a name before all others.
+  git("switch", "-qc", "moved", "main");
+  for (const path of ["basket/count.txt", "count.txt", "store/count.txt"]) put(path, "measured");
+  mkdirSync(join(repo, "yard"));
+  git("mv", "attic/weigh.txt", "yard/weigh.txt");
   commit();
   git("switch", "-q", "change");
   const submit = (title, items) =>
@@ -204,6 +211,30 @@ export async function readReview(page, root, env, rvw) {
   });
   assert.ok(share < 0.5, `the new code starts at ${share} of the pane`);
   agent("withdraw", { review_id: other.review_id });
+  // A step from a file under its old name goes on from the new one, also when the
+  // part of the list that is there has neither.
+  const moved = agent("submit", { repo, base: "main", head: "moved", title: "Moved" });
+  await page.route("**/owner/file_tree", (route) => {
+    const input = route.request().postDataJSON();
+    const postData = input.changed_only ? { ...input, limit: 3 } : input;
+    return route.continue({ postData });
+  });
+  const near = page.waitForResponse(
+    (r) => r.url().endsWith("/owner/file_tree") && r.request().postDataJSON().changed_only,
+  );
+  await page.goto(moved.url);
+  await at("basket/count.txt", "line 90");
+  await (await near).finished();
+  agent("show", {
+    review_id: moved.review_id,
+    locations: [{ path: "attic/weigh.txt", side: "base", lines: [1, 1] }],
+  });
+  await page.locator(".code .row.active").filter({ hasText: "Weigh each basket" }).waitFor();
+  await page.locator(".code").focus();
+  await page.keyboard.press("k");
+  await at("store/count.txt", "line 90");
+  await page.unrouteAll({ behavior: "wait" });
+  agent("withdraw", { review_id: moved.review_id });
 
   // A diagram that is drawn after the code is shown does not move it.
   const drawn = Promise.withResolvers();

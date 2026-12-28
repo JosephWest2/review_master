@@ -28,6 +28,8 @@ export interface Page {
   total: number;
   unfiltered_total: number;
   offset: number;
+  // Where the file that was asked for is in the list, or would be.
+  position: number | null;
   next: number | null;
   files: File[];
   // The one to open when nothing else says which.

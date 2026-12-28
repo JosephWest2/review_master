@@ -117,18 +117,22 @@ pub(super) fn page(
     if let Some(changes) = changes {
         paths.extend(changes.keys());
     }
-    let start = filter.around.as_deref().map_or(filter.offset, |path| {
-        let mut bytes = 0;
-        let path = view.canonical(path).to_owned();
-        let near = paths.range::<String, _>(..&path).rev().take(limit / 2);
-        // The page ends early with very long paths. This one has to be on it.
-        let near = near.take_while(|path| {
-            bytes += path.len();
-            bytes < 64 * 1024
+    let (start, position) = filter
+        .around
+        .as_deref()
+        .map_or((filter.offset, None), |path| {
+            let mut bytes = 0;
+            let path = view.canonical(path).to_owned();
+            let near = paths.range::<String, _>(..&path).rev().take(limit / 2);
+            // The page ends early with very long paths. This one has to be on it.
+            let near = near.take_while(|path| {
+                bytes += path.len();
+                bytes < 64 * 1024
+            });
+            let near = near.count();
+            let position = paths.range::<String, _>(..&path).count();
+            (position - near, Some(position))
         });
-        let near = near.count();
-        paths.range::<String, _>(..&path).count() - near
-    });
     let mut files = vec![];
     let mut first: Option<(u8, First)> = None;
     let mut total = 0;
@@ -183,6 +187,8 @@ pub(super) fn page(
     struct Page<'a> {
         comparison: bool,
         offset: usize,
+        /// Where the path that was asked for is in the list, or would be.
+        position: Option<usize>,
         next: Option<usize>,
         total: usize,
         unfiltered_total: usize,
@@ -199,6 +205,7 @@ pub(super) fn page(
     json(Page {
         comparison: changes.is_some(),
         offset,
+        position,
         next: (next < total).then_some(next),
         total,
         unfiltered_total,
@@ -250,12 +257,12 @@ mod tests {
         let api = crate::Api::open(root.path(), 0, "a".repeat(64)).await;
         let api = api.unwrap();
         let shot = api.explore(json!({"repo":repo})).await.unwrap();
-        for (around, first, last) in [
-            ("f5", 3, 6),
+        for (around, position, first, last) in [
+            ("f5", 5, 3, 6),
             // It is not there, and would be after f5.
-            ("f5x", 4, 7),
-            ("f0", 0, 3),
-            ("g", 8, 9),
+            ("f5x", 6, 4, 7),
+            ("f0", 0, 0, 3),
+            ("g", 10, 8, 9),
         ] {
             let page = json!({"exploration_id":shot["exploration_id"],"around":around,"limit":4});
             let page = api.viewer_request("file_tree", page).await.unwrap();
@@ -266,6 +273,7 @@ mod tests {
             let expected: Vec<_> = (first..=last).map(|i| format!("f{i}")).collect();
             assert_eq!(paths, expected, "{around}");
             assert_eq!(page["offset"], first);
+            assert_eq!(page["position"], position);
             assert_eq!(page["next"].as_u64(), (last < 9).then_some(last + 1));
         }
         api.shutdown().await;

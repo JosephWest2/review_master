@@ -162,7 +162,7 @@ filesystem root, the home directory and missing directories are refused.
 
 **A `show` that did not arrive.** `get_context` has `not_shown` when the last `show` did not reach
 the screen, for example because the reader began a comment while it loaded. The next `show` that
-arrives clears it.
+arrives clears it. Only the project that the `show` was for has it.
 
 **Quotes.** The daemon quotes the saved source, not the caller's text. `show` and `annotate` match
 a quote with CRLF and LF alike, may move its start to a unique match nearby, and report each place

@@ -2148,6 +2148,7 @@ export function App() {
   );
   const session = agents(
     snapshot,
+    scope,
     path,
     checkedId,
     () => current()?.note,
@@ -2276,7 +2277,7 @@ export function App() {
   // Some of the changed files around the open one, in the order of the explorer.
   // The daemon compares all files again for each request, so one is enough for
   // many steps, and no step needs more than one.
-  let part: { at: Comparison; page: Tree } | undefined;
+  let part: { at: Comparison; here: string; page: Tree } | undefined;
   let asking: { at: Comparison; here: string; page: Promise<Tree> } | undefined;
   function changedAround(at: Comparison, here: string) {
     if (asking?.here === here && sameSnapshot(asking.at, at))
@@ -2291,7 +2292,7 @@ export function App() {
     asking = mine;
     page
       .then((page) => {
-        if (asking === mine) part = { at, page };
+        if (asking === mine) part = { at, here, page };
       })
       .catch(() => {})
       .finally(() => {
@@ -2299,21 +2300,22 @@ export function App() {
       });
     return page;
   }
-  // The changed file before or after this one, if this page tells.
+  // The changed file before or after this one, if this page tells. Without the
+  // file it tells nothing, unless it was read for it: the file can have another
+  // name elsewhere in the list.
   function besides(
-    { files, offset, next }: Tree,
+    { files, offset, position, next }: Tree,
     here: string,
     direction: number,
+    own: boolean,
   ) {
     let at = files.findIndex((f) => f.path === here);
     if (at < 0) at = files.findIndex((f) => f.previous === here);
     let after = at + 1;
     if (at < 0) {
+      if (!own || position === null) return;
       // It has not changed, and the steps start from where it would be.
-      after = files.findIndex((f) => f.path > here);
-      if (after < 0 && next === null) after = files.length;
-      if (after < 0 || (after === 0 && offset > 0)) return;
-      at = after;
+      at = after = position - offset;
     }
     const to = direction > 0 ? after : at - 1;
     const known = direction > 0 ? next === null : offset === 0;
@@ -2322,10 +2324,10 @@ export function App() {
   // Without a list, the changed files are what there is to go through.
   async function nextFile(direction: number) {
     const [at, here] = [snapshot(), path() ?? ""];
-    const kept = part && sameSnapshot(part.at, at) ? part.page : undefined;
+    const kept = part && sameSnapshot(part.at, at) ? part : undefined;
     const found =
-      (kept && besides(kept, here, direction)) ??
-      besides(await changedAround(at, here), here, direction);
+      (kept && besides(kept.page, here, direction, kept.here === here)) ??
+      besides(await changedAround(at, here), here, direction, true);
     return found?.path;
   }
   async function stepFile(
