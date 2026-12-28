@@ -253,6 +253,10 @@ button.selector[aria-busy="true"] {
 .results :where(button:not(.candidateRow)) span:first-child {
   color: var(--blue);
 }
+/* A long path keeps its end, with the file's name. */
+.results :where(button:not(.candidateRow)) > span:first-child {
+  direction: rtl;
+}
 .results button small {
   text-align: right;
   padding-right: 0.8rem;
@@ -300,9 +304,6 @@ button.selector[aria-busy="true"] {
       24%
     );
   padding-inline: 0.75rem;
-}
-.navigationResults .results :where(button:not(.candidateRow)) span:first-child {
-  direction: rtl;
 }
 .navigationResults .results :where(button:not(.candidateRow)) span:last-child {
   color: var(--muted);

@@ -158,6 +158,8 @@ function undone({ entry, revision }: View) {
 export function Respond(props: {
   view: View;
   option?: Choice;
+  unsent: number;
+  drafts: () => void;
   close: () => void;
   saved: () => Promise<unknown>;
   sent: (submitted: View) => void;
@@ -290,6 +292,14 @@ export function Respond(props: {
             Agents can read your {props.view.held_comments} held{" "}
             {props.view.held_comments === 1 ? "comment" : "comments"} once this
             response is recorded.
+          </small>
+        </Show>
+        <Show when={props.unsent}>
+          <small>
+            {props.unsent} {props.unsent === 1 ? "draft" : "drafts"} not sent.{" "}
+            <button type="button" class="link" onClick={props.drafts}>
+              Show in Feedback
+            </button>
           </small>
         </Show>
         <div role="alert">{error()}</div>

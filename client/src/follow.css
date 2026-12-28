@@ -287,6 +287,9 @@
     background: var(--thumb);
     border-radius: 5px;
   }
+  .excerpt::-webkit-scrollbar-corner {
+    background: transparent;
+  }
 }
 /* A short excerpt makes room for a list open at one of its names. */
 .peek:has(.locations) {

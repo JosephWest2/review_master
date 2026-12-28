@@ -313,17 +313,45 @@ export function feedback(
       return [{ ...d.anchor, side: "base" }, ...found];
     return found;
   }
-  // The others have no line to be marked on, so Feedback lists them.
-  const lost = createMemo(() =>
-    Object.values(drafts())
-      .filter((d) => places()[key(d)]?.gone && !spots(d).length)
-      .map((draft, i) => ({ id: `draft-${i}`, draft })),
+  // The others have no line to be marked on.
+  const isLost = (d: Draft) => !!places()[key(d)]?.gone && !spots(d).length;
+  const lost = createMemo(() => Object.values(drafts()).filter(isLost));
+  // Those of this window for the review or repository on screen.
+  const unsent = createMemo(() =>
+    Object.values(drafts()).filter((d) =>
+      d.thread
+        ? threads().some((t) => t.id === d.thread)
+        : spots(d).length ||
+          isLost(d) ||
+          // Their places are still being looked up.
+          (d.destination.review_id &&
+            d.destination.review_id === snapshot().review_id),
+    ),
   );
   const rows = createMemo<({ id: string; draft: Drafts[string] } | Thread)[]>(
-    () => [...lost(), ...threads()],
+    () => [
+      ...unsent().map((draft, i) => ({ id: `draft-${i}`, draft })),
+      ...threads(),
+    ],
   );
-  const pick = (row: ReturnType<typeof rows>[number]) =>
-    "draft" in row ? resume(row.draft) : select(row);
+  function pick(row: ReturnType<typeof rows>[number]) {
+    if (!("draft" in row)) return select(row);
+    const { draft } = row;
+    const thread = threads().find((t) => t.id === draft.thread);
+    if (thread) return select(thread);
+    const at = spots(draft)[0];
+    if (!at) return resume(draft);
+    close(false);
+    visit(snapshot(), at, () =>
+      resume(
+        draft,
+        at.lines
+          ? viewer()?.rows.loaded(at.side ?? "head", at.lines[0])
+          : undefined,
+        at,
+      ),
+    );
+  }
   function openDraft(d: Draft) {
     if (!d.anchor) return;
     close(false);
@@ -646,6 +674,7 @@ export function feedback(
   function toggleMenu() {
     if (menu()) return close();
     prior = document.activeElement;
+    setDrafts(saved);
     setSelected(0);
     setMenu(true);
     // This is a new list, at its top.
@@ -779,11 +808,16 @@ export function feedback(
             <div style={{ height: `${rows().length * height()}px` }}>
               <Index each={rows().slice(start(), start() + 12)}>
                 {(row, i) => {
-                  // A draft reads as an outdated discussion.
+                  // A draft reads as a discussion, where its code is now.
                   const t = createMemo((): Thread => {
                     const at = row();
                     if (!("draft" in at)) return at;
-                    const { anchor, body, push } = at.draft;
+                    const { draft } = at;
+                    const { body, push } = draft;
+                    const thread = threads().find((t) => t.id === draft.thread);
+                    const anchor = thread
+                      ? place(thread)
+                      : (spots(draft)[0] ?? draft.anchor);
                     const location = { data: anchor, summary: "" };
                     const text = { by: "human", at: 0, draft: true } as const;
                     return {
@@ -792,7 +826,7 @@ export function feedback(
                       state: "open",
                       claimed_by: null,
                       addressed_in: null,
-                      outdated: true,
+                      outdated: thread?.outdated ?? isLost(draft),
                       original: location,
                       anchor: location,
                       comments: [{ ...text, body, push: !!push }],
@@ -932,6 +966,8 @@ export function feedback(
     Controls,
     Popup,
     close,
+    unsent: () => unsent().length,
+    list: toggleMenu,
     visible: () => menu() || !!open(),
   };
 }
