@@ -567,6 +567,26 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     }, origin + path);
     assert.equal(failure, "ERR_CONNECTION_REFUSED");
   };
+  // Someone who begins to type while a page is on its way keeps the old page.
+  const starts = await app.evaluateHandle(({ BrowserWindow }) => ({
+    load: new Promise((done) =>
+      BrowserWindow.getAllWindows()[0].webContents.once("did-start-navigation", () => done()),
+    ),
+  }));
+  await withSocket(app, (_electron, { sockets: [socket] }) => {
+    socket.prependOnceListener("end", () => socket.emit("data", Buffer.from("/r/rv_fff0\n")));
+  });
+  await ends();
+  await starts.evaluate(({ load }) => load);
+  await page.keyboard.press("c");
+  const offer = page.locator(".messages .bar").filter({ hasText: "Ready to open · rv_fff0" });
+  await offer.waitFor();
+  start(newer, port);
+  await goesOn(".");
+  assert.equal(await comment.inputValue(), `${draft}.`);
+  await comment.press("Backspace");
+  await comment.press("Escape");
+  await offer.getByLabel("Dismiss").click();
   for (const [path, way] of [
     ["/r/rv_fff1", "link"],
     ["/r/rv_fff2", "command"],
@@ -861,8 +881,11 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   const hung = ["The page is not responding.", true];
   if (!mac) assert.deepEqual(await questions(), [second, [waits[0], true], hung]);
   await ends();
+  const url = new URL(written.url());
   start(rvw, "0");
   assert.match(await moved, /Could not open Review Master. .* has another address now. Open it/);
+  const saved = JSON.parse(readFileSync(join(data, "desktop/window.json"), "utf8"));
+  assert.equal(saved.path, url.pathname + url.hash);
   cli("stop");
   start(rvw, port);
 }
@@ -1872,7 +1895,7 @@ async function installed(t, part, phase) {
   cli("config", "unset", "viewer.colors.background");
   phase("desktop comment");
   await desktopComment(page);
-  await openWhileTyping(page, cli);
+  await openWhileTyping(page, cli, submission, join(root, "thread-test"), plain);
   phase("desktop actions");
   await viewerActions(page, root, env, rvw, submission, t);
   phase("desktop overlap");

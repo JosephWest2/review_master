@@ -128,13 +128,31 @@ export async function desktopComment(page) {
 }
 
 // A command that opens another page while someone writes only offers it.
-export async function openWhileTyping(page, cli) {
+export async function openWhileTyping(page, cli, { agent, path }, repo, folder) {
   const field = page.locator(".blurb textarea");
   const here = page.url();
   await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
   await page.keyboard.press("c");
   await field.pressSequentially("Half a ");
-  assert.match(cli("open"), /window/);
+  // The offer of a review leaves its own notice alone, and goes when the review does.
+  const { review_id } = agent("submit", {
+    repo,
+    head: "HEAD",
+    title: "Soon withdrawn",
+    items: [{ path }],
+    mode: "blocking",
+  });
+  const about = page.locator(".messages .bar").filter({ hasText: "Soon withdrawn" });
+  await about.filter({ hasText: "Blocking review" }).waitFor();
+  assert.match(cli("open", review_id), /typing/);
+  await about.filter({ hasText: "Ready to open" }).waitFor();
+  assert.equal(await about.filter({ hasText: "Blocking review" }).count(), 1);
+  agent("withdraw", { review_id });
+  await about.filter({ hasText: "Ready to open" }).waitFor({ state: "detached" });
+  // An agent hears it too.
+  const { opening, offered } = agent("context", { repo: folder });
+  assert.deepEqual([opening, offered], [true, true]);
+  assert.match(cli("open"), /typing/);
   assert.equal(page.url(), here);
   await page.keyboard.type("text");
   assert.equal(await field.inputValue(), "Half a text");
