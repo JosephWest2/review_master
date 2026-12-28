@@ -3568,23 +3568,26 @@ async fn mixed_indexes_share_global_uses_and_yield_overlaps_to_the_parser() -> R
 /// A build can compile the same file with other features inside.
 #[tokio::test]
 async fn an_inner_index_answers_for_names_the_outer_one_lacks() -> Result<()> {
+    // More than a page of uses that both hold.
+    let many = format!("one two three four\n{}\n", "one ".repeat(70));
     let f = Fixture::new(&[
         ("main.ts", "one\n"),
-        ("web/a.ts", "one two three four\n"),
+        ("web/a.ts", &many),
         ("web/b.ts", "two three four\n"),
     ]);
     let key = |name: &str| format!("test npm example 1.0 {name}().");
     let own = |name: &str, definition, range: &[i32]| record(&key(name), definition, range);
+    let ones = || (0..70).map(|i| own("one", false, &[1, i * 4, i * 4 + 3]));
+    let mut shared = vec![
+        own("one", false, &[0, 0, 3]),
+        record("test npm other 1.0 two().", false, &[0, 4, 7]),
+        own("four", true, &[0, 14, 18]),
+    ];
+    shared.extend(ones());
     let docs = [
         doc("main.ts", vec![own("one", true, &[0, 0, 3])]),
         // It knows two only as from elsewhere, and nothing about three.
-        doc(
-            "web/a.ts",
-            vec![
-                own("one", false, &[0, 0, 3]),
-                record("test npm other 1.0 two().", false, &[0, 4, 7]),
-            ],
-        ),
+        doc("web/a.ts", shared),
     ];
     let mut nav = Navigation::attach(&f, &docs, None, &["test npm other 1.0 two()."]).await?;
     let root = f.dir.path().canonicalize()?.join("source");
@@ -3593,18 +3596,24 @@ async fn an_inner_index_answers_for_names_the_outer_one_lacks() -> Result<()> {
     inputs.built.automatic = true;
     let resolution = &mut inputs.built.resolution;
     resolution.capture(&root, &root, "typescript", &[])?;
+    // The project has a package name of its own.
+    let four = "test npm web 1.0 four().";
+    let mut shared = vec![
+        own("one", false, &[0, 0, 3]),
+        own("two", false, &[0, 4, 7]),
+        own("three", false, &[0, 8, 13]),
+        record(four, true, &[0, 14, 18]),
+    ];
+    shared.extend(ones());
     let docs = [
-        doc(
-            "a.ts",
-            vec![
-                record("test npm example 1.0 one().", false, &[0, 0, 3]),
-                own("two", false, &[0, 4, 7]),
-                own("three", false, &[0, 8, 13]),
-            ],
-        ),
+        doc("a.ts", shared),
         doc(
             "b.ts",
-            vec![own("two", true, &[0, 0, 3]), own("three", true, &[0, 4, 9])],
+            vec![
+                own("two", true, &[0, 0, 3]),
+                own("three", true, &[0, 4, 9]),
+                record(four, false, &[0, 10, 14]),
+            ],
         ),
     ];
     let file = f.write_index(&docs, Some("scip-typescript"), &[])?;
@@ -3619,6 +3628,37 @@ async fn an_inner_index_answers_for_names_the_outer_one_lacks() -> Result<()> {
         for answer in [&link(&page, 1, column)["answer"], &point["answer"]] {
             assert_eq!(answer["badge"], "scip", "{column}: {answer}");
             assert_eq!(answer["target"]["path"], target, "{column}: {answer}");
+        }
+    }
+    // From any use, each place is there once, over all pages.
+    let ones = (0..70).map(|i| ("web/a.ts", 2, i * 4 + 1));
+    let ones = ones.chain([("main.ts", 1, 1), ("web/a.ts", 1, 1)]);
+    let lists = [
+        ones.collect::<Vec<_>>(),
+        vec![("web/a.ts", 1, 5), ("web/b.ts", 1, 1)],
+        vec![("web/a.ts", 1, 9), ("web/b.ts", 1, 5)],
+        vec![("web/a.ts", 1, 15), ("web/b.ts", 1, 11)],
+    ];
+    for mut places in lists {
+        places.sort_unstable();
+        for (path, line, column) in places.iter().rev().take(2).chain(places.first()) {
+            nav.path = (*path).into();
+            let mut found = vec![];
+            loop {
+                let input = json!({"action":"references","side":"head","line":line,"column":column,"offset":found.len()});
+                let answer = nav.read("navigation", input).await?["answer"].take();
+                for t in answer["targets"].as_array().unwrap() {
+                    let number = |v: &Value| v.as_u64().unwrap() as i32;
+                    let place = (number(&t["line"]), number(&t["columns"][0]));
+                    found.push((t["path"].as_str().unwrap().to_owned(), place.0, place.1));
+                }
+                if answer["truncated"] != true {
+                    break;
+                }
+            }
+            found.sort_unstable();
+            let found: Vec<_> = found.iter().map(|(p, l, c)| (&**p, *l, *c)).collect();
+            assert_eq!(found, places, "{path}:{line}:{column}");
         }
     }
     nav.api.shutdown().await;

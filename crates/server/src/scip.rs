@@ -19,7 +19,7 @@ use rvw_intelligence::navigation::{Answer, Badge, Index, Kind, Link, Location, S
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -991,6 +991,18 @@ impl<'db> File<'db> {
         })
     }
 
+    /// What the inner index calls the name at this place, if it leads to the
+    /// same definition. A project of its own can have another package name.
+    fn inner(&self, db: &Database, site: &Site) -> Option<usize> {
+        let rest = self.rest.as_deref().filter(|r| std::ptr::eq(r.db, db))?;
+        let same = rest.site(site.span.line, site.span.columns[0])?;
+        let target = |file: &Self, site: &Site| match file.definition(site)? {
+            Answer::Jump { target, .. } => Some((target.path.to_owned(), target.span)),
+            _ => None,
+        };
+        (target(self, site)? == target(rest, same)?).then_some(same.sym)
+    }
+
     // Numeric IDs are private to one export. Only a full global SCIP symbol
     // can link uses in another. Old exports and local symbols stand alone.
     fn uses(&self, site: &Site, offset: usize) -> Option<(Vec<Location<'_>>, usize, bool)> {
@@ -1009,6 +1021,10 @@ impl<'db> File<'db> {
         let mut targets = vec![];
         let mut count = 0;
         let mut incomplete = false;
+        // An index around another one can hold the same places.
+        let filled = |db: &Database| self.indexes.iter().any(|outer| db.fills(outer));
+        let nested = self.indexes.iter().any(|db| filled(db));
+        let mut listed = HashSet::new();
         for db in std::iter::once(self.db).chain(
             self.indexes
                 .iter()
@@ -1018,6 +1034,8 @@ impl<'db> File<'db> {
             let reader = db.reader.lock().ok()?;
             let id = if std::ptr::eq(db, self.db) {
                 site.sym
+            } else if let Some(sym) = self.inner(db, site) {
+                sym
             } else {
                 let find = |key: &str| {
                     reader
@@ -1055,8 +1073,13 @@ impl<'db> File<'db> {
                 let file: usize = row.get(3).ok()?;
                 let path = &db.paths[file].0;
                 if !self.indexes.is_empty()
-                    && !owner(self.indexes, path).is_some_and(|o| std::ptr::eq(o, db))
+                    && !owner(self.indexes, path)
+                        .is_some_and(|o| std::ptr::eq(o, db) || db.fills(o))
                 {
+                    continue;
+                }
+                let place = span(row).ok()?;
+                if nested && !listed.insert((path, place.line, place.columns[0])) {
                     continue;
                 }
                 count += 1;
@@ -1064,7 +1087,7 @@ impl<'db> File<'db> {
                     targets.push(Location {
                         kind: row.get::<_, bool>(4).ok()?.then_some(Kind::Declaration),
                         excerpt: Some(row.get::<_, String>(5).ok()?.into_boxed_str()),
-                        ..db.location((file, span(row).ok()?))
+                        ..db.location((file, place))
                     });
                 }
             }
