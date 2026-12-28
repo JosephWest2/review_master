@@ -539,11 +539,15 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await search.fill("second line");
   await page.locator(".results button").nth(1).waitFor();
   await source("Changed on disk").waitFor();
+  // The folder of the open file comes before the files above it in the tree.
   await press("F8");
   await page.locator(".row.active").filter({ hasText: "second line" }).waitFor();
+  assert.equal(await source("Changed on disk").count(), 1);
   await press("F8");
-  await source("Changed on disk").waitFor();
+  await source("new value").waitFor();
   await press("Shift+F8");
+  await source("Changed on disk").waitFor();
+  await press("F8");
   await source("new value").waitFor();
   await button("Close locations").click();
   await earlyEnter(page, "**/owner/file_tree");
@@ -603,14 +607,6 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   assert.notEqual(await field.getAttribute("aria-controls"), list);
   await press("Escape");
   await field.waitFor({ state: "detached" });
-  // The folder of the open file is searched first.
-  await press("Control+Shift+f");
-  await search.fill("e");
-  const first = page.locator(".results button").first();
-  await first.waitFor();
-  assert.match(await first.getAttribute("title"), /^nested\//);
-  await press("Escape");
-  await press("Escape");
   await page.locator(".filter").click();
   await page.getByLabel("Include", { exact: true }).fill("^nested/");
   await page.getByLabel("Contains", { exact: true }).fill("second line");

@@ -30,6 +30,7 @@ import {
   subject,
 } from "./viewer/links";
 import { type Page, query, Rows } from "./viewer/rows";
+import { wordAt } from "./viewer/selection";
 import {
   type CommandTarget,
   type Source,
@@ -469,7 +470,13 @@ export function followCode(
               units(cell.text, columns[0]),
               units(cell.text, columns[1] + 1),
             )
-          : (saved?.usage ?? saved?.definition ?? "");
+          : (saved?.usage ??
+            saved?.definition ??
+            // The index does not have this file.
+            ("text" in cell
+              ? wordAt(cell.text, units(cell.text, column))?.word
+              : undefined) ??
+            "");
       return {
         snapshot: at,
         origin,

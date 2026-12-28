@@ -1191,11 +1191,7 @@ export async function followNames(page) {
       "uses.ts",
     ]);
     const more = page.getByRole("button", { name: "More uses" });
-    await more.waitFor();
-    // The rest comes when the end of the list does.
-    await page.locator(".results").evaluate((node) => {
-      node.scrollTop = node.scrollHeight;
-    });
+    await more.click();
     await page.locator(".locationHeader").getByText("69", { exact: true }).waitFor();
     assert.deepEqual(await readingPosition(page), selection);
     await press("Shift+F8");
@@ -1389,7 +1385,7 @@ export async function skippedNames(page, review) {
   await page.getByRole("combobox", { name: "Find a file" }).fill("skipped.py");
   await press("Enter");
   await page.locator('.code[aria-label="skipped.py"] .source').first().waitFor();
-  await point(page, "marked_total = 0", "marked_total");
+  await moveToName(page, "marked_total = 0", "marked_total", "head");
   await press("w");
   await page.getByRole("button", { name: "Search all files for marked_total" }).click();
   const found = page.locator(".results button");
