@@ -142,6 +142,27 @@ select {
 :root {
   --hover-here: var(--hover);
   --press-here: var(--highlight);
+
+  /* The text of a control under the pointer or pressed. Its ground is darker there,
+     and in the light schemes these colours are not much darker than that. */
+  --deep-ink: color-mix(in srgb, var(--strong) var(--deepen, 0%), var(--ink));
+  --deep-muted: color-mix(
+    in srgb,
+    var(--strong) var(--deepen, 0%),
+    var(--muted)
+  );
+  --deep-blue: color-mix(in srgb, var(--strong) var(--deepen, 0%), var(--blue));
+  --deep-green: color-mix(
+    in srgb,
+    var(--strong) var(--deepen, 0%),
+    var(--green)
+  );
+  --deep-red: color-mix(in srgb, var(--strong) var(--deepen, 0%), var(--red));
+  --deep-amber: color-mix(
+    in srgb,
+    var(--strong) var(--deepen, 0%),
+    var(--amber)
+  );
 }
 :where(
   dialog,

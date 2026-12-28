@@ -755,8 +755,9 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
       await press("s");
       await page.locator(".code:not(.split) .row").first().waitFor();
     }
-    await page.mouse.move(240, 336);
-    await uncover(240, 336, split ? "base" : "head", path, split ? "Split" : "Unified");
+    // In the middle of a line at both sizes, as the edges are only certain to a pixel.
+    await page.mouse.move(240, 342);
+    await uncover(240, 342, split ? "base" : "head", path, split ? "Split" : "Unified");
     await zoom("-", 1.25);
   }
   await open();
@@ -765,7 +766,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await press("ArrowDown");
   await press("s");
   await labels.locator(".active[data-row='1']").waitFor();
-  await page.mouse.move(240, 336);
+  await page.mouse.move(240, 342);
   await zoom("=", 1.5);
   await press("c");
   await page.locator(".blurb textarea").waitFor();
@@ -813,7 +814,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   // would drop out of view and expose a different line under the mouse.
   await zoom("-", 1.25);
   await open();
-  await page.mouse.move(240, 336);
+  await page.mouse.move(240, 342);
   await press("Control+g");
   await page.getByLabel("Line number", { exact: true }).fill("23");
   await press("Enter");
@@ -822,7 +823,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await zoom("=", 1.5);
   await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".cell"));
   await zoom("-", 1.25);
-  await page.waitForFunction(() => document.elementFromPoint(240, 336)?.closest("aside"));
+  await page.waitForFunction(() => document.elementFromPoint(240, 342)?.closest("aside"));
   await press("c");
   const editor = page.locator(".blurb textarea");
   await editor.fill("Keyboard destination after zoom");
