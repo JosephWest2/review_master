@@ -43,20 +43,31 @@ export interface Marks {
 export const unchanged = (row?: Row) =>
   row?.kept ?? (row?.head && !row.changed ? row.base?.line : undefined);
 // The runs of removed lines to show in New only, and of unchanged ones in Changes
-// only. Each is named by its first old line, so it stays open while the new file
-// changes around it. The names count only in the old file they were read from.
+// only, each as its old lines. A run with any of its kind is open, so it stays so
+// while the new file changes around it or in it. They count only in the old file
+// they were read from.
 export interface Opened {
   base?: string;
-  runs: number[];
+  removed: Interval[];
+  unchanged: Interval[];
 }
+export type Kind = "removed" | "unchanged";
+export const none: Opened = { removed: [], unchanged: [] };
+export const overlaps = ([a, b]: Interval, [c, d]: Interval) =>
+  a <= d && c <= b;
 export const length = ([first, last]: Interval) => last - first + 1;
 // Lines that are left out. They are, or would be, the rows from `row` on.
 export interface Run {
+  kind: Kind;
   first: number;
   row: number;
   count: number;
   open: boolean;
 }
+export const linesOf = ({ first, count }: Run): Interval => [
+  first,
+  first + count - 1,
+];
 // Where a line is. One that is left out has the row of its new version, or the
 // one that counts the removed or unchanged lines.
 export interface Found {
@@ -202,11 +213,12 @@ export class Rows {
     return "done";
   }
   // The runs open here. None are, once the old file is another one.
-  get open() {
+  get open(): Opened {
     const { expanded } = this.input;
-    return expanded?.base === this.page?.before?.id
-      ? (expanded?.runs ?? [])
-      : [];
+    return expanded?.base === this.page?.before?.id ? (expanded ?? none) : none;
+  }
+  isOpen(kind: Kind, lines: Interval) {
+    return this.open[kind].some((run) => overlaps(run, lines));
   }
   // The runs a click on this row opens or folds. Those around the last new
   // line share one count when folded, so they also fold together.
@@ -221,7 +233,12 @@ export class Rows {
     const both = [
       { first: before[0], row: end - 1 - length(before), lines: before },
       { first: after[0], row: end, lines: after },
-    ].map((run) => ({ ...run, count: length(run.lines), open: true }));
+    ].map((run) => ({
+      ...run,
+      kind: "removed" as const,
+      count: length(run.lines),
+      open: true,
+    }));
     return runs.some((r) => both.some((b) => b.first === r.first))
       ? both
       : runs;
@@ -233,15 +250,17 @@ export class Rows {
     const { head, base, left_out, removed_before, removed_after } = data;
     if (left_out) {
       const [first] = left_out;
-      const open = this.open.includes(first);
-      return [{ first, row: row + 1, count: length(left_out), open }];
+      const kind = "unchanged";
+      const open = this.isOpen(kind, left_out);
+      return [{ kind, first, row: row + 1, count: length(left_out), open }];
     }
     const old = base?.line ?? data.kept ?? 0;
     const shown = this.page?.removed?.find(([a, b]) => a <= old && old <= b);
     if (shown) {
       const [first] = shown;
       const count = length(shown);
-      return [{ first, row: row - old + first, count, open: true }];
+      const kind = unchanged(data) ? "unchanged" : "removed";
+      return [{ kind, first, row: row - old + first, count, open: true }];
     }
     // The line below the row that stands for others shows them too, or the one
     // above it at the end of the file.
@@ -252,20 +271,25 @@ export class Rows {
     const add = (lines: Interval | undefined, at: number) => {
       if (!head || !lines) return;
       const [first] = lines;
-      const open = this.open.includes(first);
-      runs.push({ first, row: at, count: length(lines), open });
+      const kind = "removed";
+      const open = this.isOpen(kind, lines);
+      runs.push({ kind, first, row: at, count: length(lines), open });
     };
     add(removed_before, row);
     add(removed_after, row + 1);
     return runs;
   }
   // The first lines of a folded run, without opening it.
-  async preview({ first, row, count }: Run, limit: number) {
+  async preview(run: Run, limit: number) {
     const page = await request<Page>("file_rows", {
       ...this.input,
-      expanded: { base: this.page?.before?.id, runs: [...this.open, first] },
-      offset: row,
-      limit: Math.min(count, limit),
+      expanded: {
+        ...this.open,
+        base: this.page?.before?.id,
+        [run.kind]: [...this.open[run.kind], linesOf(run)],
+      },
+      offset: run.row,
+      limit: Math.min(run.count, limit),
     });
     return page.rows;
   }

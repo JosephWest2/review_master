@@ -1927,6 +1927,13 @@ pre {
   border-collapse: collapse;
   padding: 0.4em;
 }
+/* A box is narrower than a document. Code, such as a path, breaks to fit it. */
+:not(.document) > .markdown td:has(code) {
+  min-width: 8.5ch;
+}
+:not(.document) > .markdown td code {
+  overflow-wrap: anywhere;
+}
 .document {
   container-type: inline-size;
   overflow: auto;
