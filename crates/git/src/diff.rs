@@ -319,7 +319,8 @@ impl<'a> Comparison<'a> {
         let a = data(before);
         let b = data(after);
         let budgets = &op.reader.budgets;
-        let sides = [(before, self.base, previous), (after, Some(self.at), path)];
+        // The new file first, whose size a person means.
+        let sides = [(after, Some(self.at), path), (before, self.base, previous)];
         for (entry, shot, path) in sides {
             let Some(entry) = entry else { continue };
             let untracked = || shot.is_some_and(|s| s.untracked.iter().any(|p| p == path));
@@ -329,15 +330,15 @@ impl<'a> Comparison<'a> {
             } else {
                 budgets.diff_bytes
             } as u64;
-            let reason = if absent && untracked() && entry.size > budgets.extra_bytes as u64 {
+            let reason = if entry.size > limit {
+                over(size(entry.size), size(limit))
+            } else if absent && untracked() && entry.size > budgets.extra_bytes as u64 {
                 format!(
                     "{}, over the {} for a file that Git does not track. After git add the limit is {}",
                     size(entry.size),
                     size(budgets.extra_bytes as u64),
                     size(limit)
                 )
-            } else if entry.size > limit {
-                over(size(entry.size), size(limit))
             } else if absent {
                 format!(
                     "{}. The working tree has more changed text than one version keeps",
@@ -357,7 +358,7 @@ impl<'a> Comparison<'a> {
                 return Ok(result);
             }
         }
-        for bytes in [a, b] {
+        for bytes in [b, a] {
             if bytes.contains(&0) {
                 result.notices.push(Notice::Binary);
                 result.reason = Some(format!("Binary file, {}", size(bytes.len() as u64)));
@@ -381,6 +382,8 @@ impl<'a> Comparison<'a> {
                 result.reason = Some(reason);
                 return Ok(result);
             }
+        }
+        for bytes in [a, b] {
             if std::str::from_utf8(bytes).is_err() {
                 result.notices.push(Notice::InvalidUtf8);
             }

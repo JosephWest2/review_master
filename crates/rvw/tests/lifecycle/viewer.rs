@@ -608,6 +608,7 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
         .collect::<String>();
     fs::write(repo.join("lines"), &old).unwrap();
     fs::write(repo.join("deleted"), "gone").unwrap();
+    fs::write(repo.join("binary"), b"\0").unwrap();
     fs::write(repo.join("old.rs"), "fn pear() {}").unwrap();
     h.git(&["add", "."]);
     h.git(&["commit", "-qm", "before"]);
@@ -636,7 +637,7 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     let tree = h.owner("file_tree", request.clone());
     let files = tree["files"].as_array().unwrap();
     assert_eq!(files.len(), 6);
-    assert_eq!(files[0]["status"], "Added");
+    assert_eq!(files[0]["status"], "Modified");
     assert_eq!(files[1]["status"], "Deleted");
     assert_eq!(files[2]["status"], Value::Null);
     assert_eq!(files[4]["items"], json!(["focus"]));

@@ -264,17 +264,19 @@ fn hostile_targets_and_bounded_reads() {
             .is_err()
     );
     assert!(start.elapsed() < Duration::from_secs(1));
-    fs::File::create(r.path.join("tracked"))
-        .unwrap()
-        .set_len((16 << 20) + 1)
-        .unwrap();
+    for path in ["tracked", "new"] {
+        let file = fs::File::create(r.path.join(path)).unwrap();
+        file.set_len((16 << 20) + 1).unwrap();
+    }
     let large = r.unhurried().snapshot("WORKTREE").unwrap();
     assert!(large.files()["tracked"].unavailable());
-    let rows = r.reader.compare(&large, None).unwrap().rows("tracked");
-    assert_eq!(
-        rows.unwrap().reason.as_deref(),
-        Some("16.1 MB, over the 16 MB that this view shows")
-    );
+    let view = r.reader.compare(&large, None).unwrap();
+    for path in ["tracked", "new"] {
+        assert_eq!(
+            view.rows(path).unwrap().reason.as_deref(),
+            Some("16.1 MB, over the 16 MB that this view shows")
+        );
+    }
 }
 
 impl Repo {
