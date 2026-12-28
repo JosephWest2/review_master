@@ -148,8 +148,9 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   };
   await page.route(url, slow);
   await routesApply(page);
-  rmSync(join(dir, "many/55.js"));
+  // In this order, because the page can look in between.
   put("many/00.js", ["1;"]);
+  rmSync(join(dir, "many/55.js"));
   await loading.waitFor({ timeout: 12000 });
   await stays();
   assert.equal(await file("many/55.js").count(), 1, "half a list");
