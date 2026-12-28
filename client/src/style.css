@@ -1152,6 +1152,13 @@ main:has(.peek) .note {
   flex: 1;
   min-width: 0;
 }
+/* Its place stays free for an item without one, so that the pickers, the path and
+   the buttons of the bar are where they were for the item before. */
+.readerHead.noted:not(:has(> .note))::after {
+  content: "";
+  flex: 1 1 26rem;
+  max-width: 46rem;
+}
 .noteActions {
   position: sticky;
   top: 0;

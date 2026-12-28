@@ -346,6 +346,21 @@ export async function readReview(page, root, env, rvw) {
       return heights;
     });
     assert.equal(rows[0], rows[1], `at ${width} px`);
+    // An entry without a note leaves the pickers, the path and the buttons in place.
+    const places = await page.locator(".readerHead").evaluate((head) => {
+      const parts = () =>
+        [".against", ".path", ".tools"].map((part) => {
+          const { x, y } = head.querySelector(part).getBoundingClientRect();
+          return [x, y];
+        });
+      const note = head.querySelector(".note");
+      const before = parts();
+      note.remove();
+      const after = parts();
+      head.append(note);
+      return [before, after];
+    });
+    assert.deepEqual(places[0], places[1], `at ${width} px`);
   }
   await page.setViewportSize({ width: 1280, height: 720 });
   // A short note takes its line, and a long one a good part of the window. The
