@@ -130,7 +130,7 @@ impl IndexTarget {
         match self {
             Self::Named(at) => reader.snapshot(&at).map_err(|error| {
                 if error.is::<rvw_git::ShallowRepository>() {
-                    invalid("This shallow repository has incomplete local history. Use WORKTREE for the matching working tree, or fetch the full history with git fetch --unshallow and retry the commit.")
+                    invalid(format!("{error}. WORKTREE attaches to the working tree."))
                 } else {
                     read_error(error)
                 }
@@ -261,7 +261,7 @@ impl Api {
         let mut shown: HashSet<_> = payloads.iter().flat_map(exploration::trees).collect();
         shown.extend(attached["tree"].as_str().map(str::to_owned));
         let threads = self.store.repository_threads(scope.clone()).await?;
-        // Comments and open windows hold on to theirs, however old it is.
+        // Comments and open windows hold on to theirs, commit or not.
         let held = threads
             .iter()
             .filter_map(|t| t.original.data["exploration_id"].as_str())
@@ -272,14 +272,14 @@ impl Api {
         let newest = self.settings().number("index.max_commits");
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            shown.extend(exploration::shown(&directory, &scope, &held)?);
+            let (now, lately) = exploration::shown(&directory, &scope, &held)?;
+            shown.extend(now);
             let reader = code.reader(&scope).map_err(read_error)?;
             let mut visited = reader.visited().unwrap_or_default();
             // Without a commit no state of the working tree has one.
             visited.insert(Default::default());
-            Ok(crate::scip::remove_unused(
-                &directory, &scope, &shown, &visited, newest,
-            )?)
+            crate::scip::remove_unused(&directory, &scope, [&shown, &lately], &visited, newest);
+            Ok(())
         })
         .await
         .map_err(|_| Error::Panic)?

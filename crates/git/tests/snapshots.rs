@@ -719,12 +719,17 @@ fn a_shallow_clone_is_compared_unless_the_base_could_be_another() {
     let first = commit(&[&root]);
     let merged = commit(&[&first, &topic]);
     let unrelated = commit(&[]);
+    // Without the parents of main, the fork seems to be a second base.
+    let left = commit(&[&main, &fork]);
+    let right = commit(&[&main, &fork]);
     for (cut, base, head, expected) in [
         (&[&fork][..], &main, &topic, Some(&fork)),
         (&[&main, &topic], &main, &topic, None),
         // What is here says the root.
         (&[&topic], &main, &merged, None),
         (&[], &main, &merged, Some(&fork)),
+        (&[&main], &left, &right, None),
+        (&[&fork], &left, &right, Some(&main)),
         // The base is before the head on a way that is here.
         (&[&topic], &first, &merged, Some(&first)),
     ] {
@@ -736,6 +741,7 @@ fn a_shallow_clone_is_compared_unless_the_base_could_be_another() {
             None => {
                 let error = done.err().unwrap().to_string();
                 assert!(error.contains("--deepen"), "{error}");
+                assert!(error.contains("direct"), "{error}");
             }
         }
     }

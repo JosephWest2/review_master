@@ -72,9 +72,10 @@ pub(crate) fn built(directory: &Path, repo: &str) -> Vec<(String, String)> {
     files(directory).filter_map(read).collect()
 }
 
-/// Removes the indexes built for changes that were never committed as they were
-/// and that nothing shows any more. `shown` holds the trees to keep. Of the
-/// others, which are of commits, those of the `newest` trees stay.
+/// Removes the indexes of trees that are not in `shown`: those built for changes
+/// that were never committed as they were, unless a page read them `lately`, and
+/// of the others, which are of commits, all but those of the `newest` trees. A
+/// reader who follows the commits of an agent reads each of them.
 ///
 /// A file counts as never committed only when its name proves this: it was built
 /// in this repository with a commit of `visited` checked out, on a tree that none
@@ -83,10 +84,10 @@ pub(crate) fn built(directory: &Path, repo: &str) -> Vec<(String, String)> {
 pub(crate) fn remove_unused(
     directory: &Path,
     scope: &str,
-    shown: &HashSet<String>,
+    [shown, lately]: [&HashSet<String>; 2],
     visited: &BTreeSet<(String, String)>,
     newest: usize,
-) -> std::io::Result<()> {
+) {
     let mut commits: HashMap<String, (SystemTime, Vec<PathBuf>)> = HashMap::new();
     let committed: HashSet<_> = visited.iter().map(|(_, tree)| tree).collect();
     for path in files(directory) {
@@ -107,9 +108,10 @@ pub(crate) fn remove_unused(
             .and_then(|n| n.split('.').next());
         let mut built = visited.iter().map(|(commit, _)| name(scope, commit, &tree));
         if !committed.contains(&tree) && built.any(|name| stem == Some(&name)) {
-            remove(&path)?;
-        } else {
-            let written = fs::metadata(&path)?.modified()?;
+            if !lately.contains(&tree) {
+                remove(&path);
+            }
+        } else if let Ok(written) = fs::metadata(&path).and_then(|m| m.modified()) {
             let (last, paths) = commits.entry(tree).or_insert((written, vec![]));
             *last = written.max(*last);
             paths.push(path);
@@ -118,17 +120,21 @@ pub(crate) fn remove_unused(
     let mut commits: Vec<_> = commits.into_values().collect();
     commits.sort_by_key(|(written, _)| std::cmp::Reverse(*written));
     for path in commits.iter().skip(newest).flat_map(|(_, paths)| paths) {
-        remove(path)?;
+        remove(path);
     }
-    Ok(())
 }
 
-fn remove(path: &Path) -> std::io::Result<()> {
-    fs::remove_file(path)?;
+/// The others can go even if this one cannot.
+fn remove(path: &Path) {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            eprintln!("Cannot remove an index that nothing uses: {e}");
+        }
+        _ => {}
+    }
     let projects = path.parent().filter(|p| p.extension().is_some());
     if let Some(projects) = projects {
         // Fails while it holds the index of another project.
         let _ = fs::remove_dir(projects);
     }
-    Ok(())
 }

@@ -89,7 +89,7 @@ impl Operation<'_> {
         ]);
         let id = match id {
             Err(_) if self.shallow()? => Err(anyhow!(ShallowRepository).context(format!(
-                "missing local commit {}. This repository is shallow: git fetch --deepen=100 gets more of its history, and --unshallow all",
+                "missing local commit {}. This repository is shallow, so it can be a branch or an older commit that was not fetched. git fetch --deepen=100 gets older commits of the branches that are here",
                 diagnostic(name)
             ))),
             id => id.with_context(|| format!("missing local commit {}", diagnostic(name))),
@@ -134,31 +134,38 @@ impl Operation<'_> {
     pub(super) fn merge_base(&mut self, base: &str, head: &str) -> Result<String> {
         check_id(base)?;
         check_id(head)?;
+        // A fetch can bring more history at any moment. What is certain before
+        // Git names the base stays so.
+        let shallow = self.shallow()?;
+        let uncertain = shallow && self.cut_off(base, head)?;
         let bases = self.text(&["merge-base", "--all", base, head]);
-        let found: Vec<_> = bases.iter().flat_map(|b| b.lines()).collect();
         // One of the two is their base whatever is missing before it.
-        if !matches!(found[..], [only] if only == base || only == head) && self.shallow()? {
-            // The parents that were not fetched can lead to another base, unless
-            // they come before this one.
-            let mut roots = vec!["rev-list", "--max-parents=0", base, head, "--not"];
-            roots.extend(&found);
-            let roots = String::from_utf8(self.git(&roots, &[], 1 << 20)?)?;
-            let roots: Vec<_> = roots.lines().map(str::to_owned).collect();
-            for commit in self.batch(&roots, "commit", 16 << 20)? {
-                let mut header = commit.split(|b| *b == b'\n').take_while(|l| !l.is_empty());
-                ensure!(
-                    !header.any(|line| line.starts_with(b"parent ")),
-                    ShallowRepository
-                );
-            }
-        }
+        let own = bases.as_ref().is_ok_and(|b| b == base || b == head);
+        ensure!(own || !uncertain, ShallowRepository);
         let bases = bases.context("no common ancestor or missing history; try direct")?;
-        ensure!(
-            bases.lines().count() == 1,
-            "multiple merge bases; use direct"
-        );
+        if bases.lines().count() > 1 {
+            // One can come before the other in what was not fetched.
+            ensure!(!shallow, ShallowRepository);
+            bail!("multiple merge bases; use direct");
+        }
         check_id(&bases)?;
         Ok(bases)
+    }
+
+    /// Whether parents that were not fetched could lead to another base. They
+    /// cannot if they only come before the bases that Git finds.
+    fn cut_off(&mut self, base: &str, head: &str) -> Result<bool> {
+        let only_one = format!("{base}...{head}");
+        let roots = self.git(&["rev-list", "--max-parents=0", &only_one], &[], 1 << 20)?;
+        let roots: Vec<_> = String::from_utf8(roots)?
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let commits = self.batch(&roots, "commit", 16 << 20)?;
+        Ok(commits.iter().any(|commit| {
+            let mut header = commit.split(|b| *b == b'\n').take_while(|l| !l.is_empty());
+            header.any(|line| line.starts_with(b"parent "))
+        }))
     }
 
     // Only raw objects, never --filters, --textconv or revision:path.

@@ -64,18 +64,18 @@ pub(super) fn trees(payload: &Value) -> impl Iterator<Item = String> {
         .flatten()
 }
 
-/// Trees of this repository's explorations that were shown lately, or that are
-/// in `held`.
+/// Trees of this repository's explorations: those in `held`, and those that a
+/// page read lately.
 pub(super) fn shown(
     directory: &Path,
     repo: &str,
     held: &HashSet<String>,
-) -> std::io::Result<HashSet<String>> {
+) -> std::io::Result<(HashSet<String>, HashSet<String>)> {
     let entries = match std::fs::read_dir(directory.join("explorations")) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
         entries => entries?,
     };
-    let mut found = HashSet::new();
+    let (mut now, mut lately) = (HashSet::new(), HashSet::new());
     for entry in entries {
         let entry = entry?;
         let named = entry.file_name().to_str().is_some_and(|n| held.contains(n));
@@ -83,10 +83,11 @@ pub(super) fn shown(
             && let Ok(shot) = serde_json::from_slice::<Exploration>(&std::fs::read(entry.path())?)
             && shot.repo == repo
         {
+            let found = if named { &mut now } else { &mut lately };
             found.extend(trees(&shot.payload));
         }
     }
-    Ok(found)
+    Ok((now, lately))
 }
 
 impl Api {

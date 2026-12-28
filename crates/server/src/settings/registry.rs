@@ -1414,7 +1414,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         5,
         0,
         1000,
-        "Commits whose indexes each repository keeps, the last built first. Those that a review, a comment or an open page shows stay too, and those attached by hand. Applies after each build.",
+        "Commits whose indexes each repository keeps, the last built first. Those in a review, with a comment or in an open window stay too, and those attached by hand. Applies after each build.",
         false,
         Named("Indexed commits kept")
     );

@@ -1658,6 +1658,11 @@ async fn a_build_removes_indexes_of_working_trees_that_nothing_shows() -> anyhow
     states.push(("in the first commit", build().await?, 2));
     commit(&root);
     states.push(("a commit", build().await?, 2));
+    // An open window holds it, with one that nobody read for days.
+    let at = api.explore(json!({"path":root,"at":"HEAD"})).await?;
+    let at = at["exploration_id"].as_str().unwrap();
+    leave(at)?;
+    api.viewer.open_exploration(at);
     edit("reviewed")?;
     states.push(("in a review", build().await?, 2));
     let review = rvw_core::Submission {
@@ -1683,6 +1688,15 @@ async fn a_build_removes_indexes_of_working_trees_that_nothing_shows() -> anyhow
     leave(&id)?;
     edit("left")?;
     states.push(("on a page left long ago", build().await?, 0));
+    // The index of lib cannot be deleted. That does not hold up the others.
+    let scip = fs::read_dir(fake.data.path().join("scip"))?.flatten();
+    let projects = scip.map(|e| e.path()).filter(|p| p.is_dir());
+    let written = |p: &PathBuf| fs::metadata(p).unwrap().modified().unwrap();
+    let locked = projects.max_by_key(written).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500))?;
+    // It can for root.
+    states[5].2 = usize::from(fs::write(locked.join("probe"), "").is_err());
+    let _ = fs::remove_file(locked.join("probe"));
     leave(&explore().await?)?;
     edit("open")?;
     states.push(("on a page that stays open", build().await?, 2));
@@ -1710,6 +1724,8 @@ async fn a_build_removes_indexes_of_working_trees_that_nothing_shows() -> anyhow
     let open = indexes(&states.last().unwrap().1);
     edit("committed")?;
     states.push(("committed afterwards", build().await?, 2));
+    // The page that follows the working tree saved it before the commit.
+    explore().await?;
     commit(&root);
     edit("elsewhere")?;
     let elsewhere = other.to_str().unwrap().to_owned();
@@ -1729,7 +1745,8 @@ async fn a_build_removes_indexes_of_working_trees_that_nothing_shows() -> anyhow
     let size = || crate::scip::size(fake.data.path(), &fake.scope);
     let (before, bytes) = size();
     assert!(bytes > 0);
-    // Of the commits that nothing shows, only the last one stays.
+    // Of the commits that no window shows, only the last one stays, also when
+    // a page read them today.
     commit(&root);
     edit("last")?;
     fake.set("index.max_commits", 1).await;
@@ -1745,6 +1762,9 @@ async fn a_build_removes_indexes_of_working_trees_that_nothing_shows() -> anyhow
     let empty = |e: &fs::DirEntry| fs::read_dir(e.path()).is_ok_and(|mut d| d.next().is_none());
     let scip = fs::read_dir(fake.data.path().join("scip"))?.flatten();
     assert_eq!(scip.filter(empty).count(), 0);
+    if locked.exists() {
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700))?;
+    }
     // A request that has it open goes on.
     assert_eq!(open.len(), 2);
     assert!(open[0].file("a.py", None).is_ok());
