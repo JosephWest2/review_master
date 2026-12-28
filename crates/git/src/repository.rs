@@ -248,10 +248,9 @@ impl Operation<'_> {
                         continue;
                     }
                     ensure!(seen.insert(path.clone()), "duplicate tree entry");
-                    ensure!(
-                        seen.len() <= self.reader.budgets.files,
-                        "tree entry limit exceeded"
-                    );
+                    if seen.len() > self.reader.budgets.files {
+                        return Err(self.reader.budgets.too_many_files());
+                    }
                     let oid = entry.oid.to_string();
                     if entry.mode.is_tree() {
                         let directory = format!("{path}/");
@@ -352,6 +351,18 @@ impl Operation<'_> {
     // different filters, attributes or a different selection of files.
     fn tree_id(&self, files: &BTreeMap<String, Entry>, kind: Kind) -> Result<String> {
         use gix_object::{Tree, WriteTo, tree};
+        // Counted as the trees of a commit list them.
+        let mut folders = BTreeSet::new();
+        for mut path in files.keys().map(String::as_str) {
+            while let Some((folder, _)) = path.rsplit_once('/')
+                && folders.insert(folder)
+            {
+                path = folder;
+            }
+        }
+        if files.len() + folders.len() > self.reader.budgets.files {
+            return Err(self.reader.budgets.too_many_files());
+        }
         if files.values().any(Entry::unavailable) {
             return Ok(String::new());
         }
@@ -372,7 +383,6 @@ impl Operation<'_> {
                         .map_err(|_| anyhow!("invalid file mode"))?,
                 });
         }
-        let mut count = files.len();
         while let Some((path, mut tree)) = dirs.pop_last() {
             self.check()?;
             tree.entries.sort_unstable();
@@ -384,11 +394,6 @@ impl Operation<'_> {
             if path.is_empty() {
                 return Ok(oid.to_string());
             }
-            count += 1;
-            ensure!(
-                count <= self.reader.budgets.files,
-                "tree entry limit exceeded"
-            );
             let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
             dirs.entry(dir)
                 .or_insert_with(Tree::empty)

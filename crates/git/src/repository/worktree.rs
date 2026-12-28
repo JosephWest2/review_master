@@ -378,10 +378,10 @@ impl Operation<'_> {
                 diagnostic(path)
             );
             check_id(id)?;
-            ensure!(
-                seen.insert(path) && seen.len() <= self.reader.budgets.files,
-                "duplicate or excessive index entries"
-            );
+            ensure!(seen.insert(path), "duplicate index entry");
+            if seen.len() > self.reader.budgets.files {
+                return Err(self.reader.budgets.too_many_files());
+            }
             let entry = Entry {
                 id: id.into(),
                 mode,
@@ -466,6 +466,7 @@ impl Operation<'_> {
             usize::MAX
         };
         let stamp = index.as_deref().map(index_stamp).transpose()?.flatten();
+        let budgets = self.reader.budgets.clone();
         let (raw, others, extra) = self.run_with(cmd, &[], move |out, budget| {
             let mut input = io::BufReader::new(out);
             let (others, extra) = untracked(&mut input, limit)?;
@@ -473,6 +474,9 @@ impl Operation<'_> {
             input
                 .take(MAX_OUTPUT.min(budget) as u64 + 1)
                 .read_to_end(&mut raw)?;
+            if raw.len() > MAX_OUTPUT && raw.split(|b| *b == 0).count() > budgets.files {
+                return Err(budgets.too_many_files());
+            }
             ensure!(raw.len() <= MAX_OUTPUT, "git output limit exceeded");
             Ok((raw.len() + others.len(), (raw, others, extra)))
         })?;
@@ -498,10 +502,9 @@ impl Operation<'_> {
                 shot.omit(path);
                 continue;
             }
-            ensure!(
-                shot.files.len() + candidates.len() < self.reader.budgets.files,
-                "file count limit exceeded"
-            );
+            if shot.files.len() + candidates.len() >= self.reader.budgets.files {
+                return Err(self.reader.budgets.too_many_files());
+            }
             extras += 1;
             candidates.push(Candidate {
                 path: path.into(),
