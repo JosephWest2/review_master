@@ -494,7 +494,7 @@ const edited = (lines, name) =>
 
 // Equal lines elsewhere in the file do not take the place of those on screen when one
 // of them changes.
-async function followsOnlyItsLines(page, { put, some }) {
+async function followsOnlyItsLines(page, { dir, put, some }) {
   const code = page.locator(".code");
   const button = page.getByRole("button", { name: "Reload", exact: true });
   const block = some("block", 1, 50);
@@ -530,6 +530,8 @@ async function followsOnlyItsLines(page, { put, some }) {
   await code.evaluate((el) => {
     el.style.maxHeight = "";
   });
+  await page.locator('.file[data-path="tail.js"]').click();
+  for (const name of ["twice.js", "equal.js", "blank.js"]) rmSync(join(dir, name));
 }
 
 // What a reader opened, and where they are, while an agent goes on in the
@@ -549,7 +551,7 @@ async function liveTree(page, { dir, git, put, some, config }) {
   // First, while nothing else changes.
   await keepsPanels(page, { put, some });
   await keepsOpened(page, { put, some, row, y });
-  await followsOnlyItsLines(page, { put, some });
+  await followsOnlyItsLines(page, { dir, put, some });
   await page.locator('.file[data-path="runs.js"]').click();
   await page.getByRole("button", { name: "New only", exact: true }).click();
   await code
@@ -891,8 +893,7 @@ async function liveTree(page, { dir, git, put, some, config }) {
   await tellsOfNewer(page, { dir, put });
   put("runs.js", kept);
   config("unset", "viewer.refresh_ms");
-  for (const name of ["other", "z", "latest", "twice", "equal", "blank"])
-    unlinkSync(join(dir, `${name}.js`));
+  for (const name of ["other.js", "z.js", "latest.js"]) unlinkSync(join(dir, name));
 }
 
 // A new version that nobody asked for closes nothing.
