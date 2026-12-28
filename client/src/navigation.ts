@@ -21,8 +21,9 @@ export interface Position {
   around?: (string | undefined)[];
   headAnchor?: number;
   headOffset?: number;
-  // The line that was last clicked, for the Comment button.
-  pressed?: { side: Side; line: number };
+  // The line that was last clicked, for the Comment button. Whether the pointer has
+  // gone to no other line since, and whether this layout did not show it.
+  pressed?: { side: Side; line: number; marked?: boolean; hidden?: boolean };
   active?: {
     side: Side;
     line: number;

@@ -1411,7 +1411,7 @@ async function generatedFiles(page, { dir, git, agent, run, rvw }) {
   await routesApply(page);
   for (const [path, reason] of [
     ["new.json", "1.2 MB, over the 1 MB for a file that Git does not track. "],
-    ["line.js", "Changed, but too large to compare. One line has 2.1 MB, over the 2 MB "],
+    ["line.js", "Changed, but too large to compare. One line of 2.1 MB, over the 2 MB "],
   ]) {
     await page.locator(`.file[data-path="${path}"]`).click();
     const empty = page.locator(".empty").filter({ hasText: reason });

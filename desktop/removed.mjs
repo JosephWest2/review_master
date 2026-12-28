@@ -645,11 +645,24 @@ async function liveTree(page, { dir, git, put, some, config }, phase) {
   await page.keyboard.press("z");
   await code.locator(".leftOut").first().waitFor();
   await page.keyboard.press("z");
-  await row("keep30").waitFor();
+  await row("keep30").and(page.locator(".active")).waitFor();
+  await page.keyboard.press("c");
+  await page.locator(".blurbTitle").filter({ hasText: "runs.js · head line 40" }).waitFor();
+  await page.keyboard.press("Escape");
   await page.mouse.move(left + 5, foot + 5, { steps: 20 });
   await comment.click();
   await page.locator(".blurbTitle").filter({ hasText: "runs.js · head line 40" }).waitFor();
   await page.keyboard.press("Escape");
+  // A line that the pointer went to since then is the marked one instead.
+  await row("keep30")
+    .locator(".source")
+    .click({ position: { x: 380, y: 5 } });
+  await page.keyboard.press("z");
+  await code.locator(".leftOut").first().waitFor();
+  await row("keep20").locator(".source").hover();
+  await page.keyboard.press("z");
+  await row("keep30").waitFor();
+  await row("keep20").and(page.locator(".active")).waitFor();
   // A line of the block is back. Both parts of it stay open.
   put("runs.js", [...kept.slice(0, 21), ...some("old", 8, 8), ...kept.slice(21)]);
   await reload("22const old8");
