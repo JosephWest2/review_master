@@ -30,6 +30,7 @@ import {
   subject,
 } from "./viewer/links";
 import { type Page, query, Rows } from "./viewer/rows";
+import { wordAt } from "./viewer/selection";
 import {
   type CommandTarget,
   type Source,
@@ -130,6 +131,7 @@ export function followCode(
   visit: (at: Comparison, location: Location, from?: Place) => void,
   // The paths that this side's snapshot left out, such as submodules.
   omitted: (side: Side) => string[],
+  searchAll: (name: string) => void,
   fail: (error: unknown) => void,
 ) {
   function incomplete(side: Side) {
@@ -460,6 +462,7 @@ export function followCode(
       if (action === "peek") lifted = was;
     }
     let opening: LocationList | undefined;
+    const language = (point ? v : shown)?.rows.page?.[side].language;
     const origin = from?.origin ?? originFor(column);
     const describe = (columns?: Interval) => {
       const name =
@@ -468,7 +471,14 @@ export function followCode(
               units(cell.text, columns[0]),
               units(cell.text, columns[1] + 1),
             )
-          : (saved?.usage ?? saved?.definition ?? "");
+          : (saved?.usage ??
+            saved?.definition ??
+            // The index does not have this file.
+            ("text" in cell
+              ? wordAt(cell.text, units(cell.text, column), false, language)
+                  ?.word
+              : undefined) ??
+            "");
       return {
         snapshot: at,
         origin,
@@ -598,6 +608,9 @@ export function followCode(
                 stop,
               )
           : undefined;
+      // The uses can be in the files that the index does not have.
+      const offer =
+        uses && result.incomplete && name ? () => searchAll(name) : undefined;
       if (uses && answer.kind !== "matches") {
         if (opening)
           lists.replace(opening, {
@@ -607,6 +620,7 @@ export function followCode(
             status: result.incomplete
               ? `${incomplete(side)} · No uses found`
               : "No uses found",
+            search: offer,
           });
         else setMessage("No uses found");
         return;
@@ -652,6 +666,7 @@ export function followCode(
               ? undefined
               : badges[badge],
           locations: rows,
+          search: rows.length ? undefined : offer,
           status: [
             limited,
             !rows.length && (uses ? "No uses found" : "No matches"),

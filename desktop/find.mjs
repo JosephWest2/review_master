@@ -61,7 +61,7 @@ farAway();
       const early = list.querySelector("button");
       Object.assign(window, { row, next: row.nextElementSibling, list, early });
     });
-    for (const top of [2000, 300, 2000]) {
+    for (const top of [1000, 300, 1000]) {
       await page.evaluate((top) => window.list.scrollTo(0, top), top);
       await frames(page);
     }
@@ -167,6 +167,13 @@ farAway();
   await more.press("Enter");
   await count("70");
   await focused(".usageResults");
+  // The rest also comes when the reader scrolls to the end.
+  await uses();
+  await more.waitFor();
+  await rows.nth(5).focus();
+  await page.locator(".usageResults").evaluate((list) => list.scrollTo(0, list.scrollHeight));
+  await count("70");
+  await focused("[data-index='5']");
 
   // A line on the way to Peek does not count while code is marked in the reader.
   await open(items[0]);

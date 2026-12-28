@@ -8,30 +8,34 @@ export function candidate({ path, status }: FileInfo) {
     typeof chars === "string"
       ? chars.toLowerCase()
       : chars.map((ch) => (ch === "İ" ? "i" : ch.toLowerCase()));
-  const bonus = new Uint8Array(chars.length);
-  for (let i = 0; i < chars.length; i++) {
-    const prev = chars[i - 1] ?? " ";
-    bonus[i] = /\s/.test(prev)
-      ? 10
-      : prev === "/"
-        ? 9
-        : /[^\p{L}\p{N}]/u.test(prev)
-          ? 8
-          : (/[a-z]/.test(prev) && /[A-Z]/.test(chars[i])) ||
-              (!/\d/.test(prev) && /\d/.test(chars[i]))
-            ? 7
-            : 0;
-  }
   return {
     path,
     status,
-    bonus,
     chars,
     lower,
     base: chars.lastIndexOf("/") + 1,
   };
 }
-type File = ReturnType<typeof candidate>;
+export type File = ReturnType<typeof candidate>;
+
+// A match counts for more at the start of a word.
+function start(prev: string, ch: string) {
+  if (/\s/.test(prev)) return 10;
+  if (prev === "/") return 9;
+  if (/[^\p{L}\p{N}]/u.test(prev)) return 8;
+  const word = /[a-z]/.test(prev) && /[A-Z]/.test(ch);
+  return word || (!/\d/.test(prev) && /\d/.test(ch)) ? 7 : 0;
+}
+// Each pair of ASCII characters is worked out once. Holding the answers with the
+// paths would take several times the memory of the paths.
+const starts = new Int8Array(128 * 128).fill(-1);
+function bonusAt(chars: string | string[], at: number) {
+  if (!at) return 10;
+  if (typeof chars !== "string") return start(chars[at - 1], chars[at]);
+  const pair = chars.charCodeAt(at - 1) * 128 + chars.charCodeAt(at);
+  if (starts[pair] < 0) starts[pair] = start(chars[at - 1], chars[at]);
+  return starts[pair];
+}
 
 function term(raw: string) {
   const exclude = raw.startsWith("!") && raw.length > 1;
@@ -91,7 +95,7 @@ function best(file: File, t: ReturnType<typeof term>) {
         const h = row[k++];
         if (!gap || h.score + h.at > gap.score + gap.at) gap = h;
       }
-      const bonus = file.bonus[at];
+      const bonus = bonusAt(file.chars, at);
       let prev: Hit | undefined,
         run = bonus;
       let score = 16 + 2 * bonus + Number(at >= file.base) * 4;

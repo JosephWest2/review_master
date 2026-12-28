@@ -2202,6 +2202,7 @@ export function App() {
     originFor,
     visit,
     (side) => payload()?.[side]?.omitted ?? [],
+    (name) => search.all(name),
     fail,
   );
   createEffect(

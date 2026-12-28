@@ -297,29 +297,25 @@ export async function explorationPush(page, repo, agent, listens) {
   await page.keyboard.press("Escape");
 }
 
-// Enter in Find a file while the files from one position on are held back. The
-// first three hold no match for "peek".
+// Enter in Find a file before its list is there, which is held back here.
 async function earlyEnter(page, tree) {
   const press = (key) => page.keyboard.press(key);
   const field = page.getByRole("combobox", { name: "Find a file" });
   const options = page.getByRole("listbox", { name: "Matching files" }).getByRole("option");
-  const enter = async (from, query, then) => {
+  const hint = page.locator(".finder .hint");
+  const enter = async (query, then) => {
     const files = Promise.withResolvers();
     const hold = async (route) => {
-      const input = route.request().postDataJSON();
-      const limit = input.offset ? input.limit : 3;
-      const lost = input.offset >= from && (await files.promise);
+      const lost = route.request().postDataJSON().names && (await files.promise);
       // The window can be closed by now, and its request with it.
-      await (lost ? route.abort() : route.continue({ postData: { ...input, limit } })).catch(
-        () => {},
-      );
+      await (lost ? route.abort() : route.continue()).catch(() => {});
     };
     await page.route(tree, hold);
     try {
       await press("Control+p");
-      if (from) await options.nth(2).waitFor();
       await field.fill(query);
       await press("Enter");
+      await hint.filter({ hasText: "Loading" }).waitFor();
       await then(files.resolve);
     } finally {
       files.resolve();
@@ -330,39 +326,43 @@ async function earlyEnter(page, tree) {
     await page.locator(".code .source").filter({ hasText: text }).first().waitFor();
     assert.equal(await field.count(), 0);
   };
-  // A match opens in the same turn as it is listed, so the window would be gone.
-  const stays = async () => {
-    await options.first().waitFor();
-    assert.ok(await field.isVisible());
+  const leaves = async () => {
     await press("Escape");
     await field.waitFor({ state: "detached" });
   };
-  await enter(3, "peek", async (release) => {
-    await press("Escape");
-    await field.waitFor({ state: "detached" });
+  await enter("peek", async (release) => {
+    await leaves();
     release();
   });
-  for (const act of [() => field.fill("pee"), () => press("ArrowDown")])
-    await enter(3, "peek", async (release) => {
-      await act();
-      release();
-      await stays();
-    });
-  for (const lost of [false, true])
-    await enter(3, "no such file", async (release) => {
-      release(lost);
-      await page.locator(".finder .hint").filter({ hasNotText: "Loading" }).waitFor();
-      await field.fill("labels");
-      await stays();
-    });
-  await opens("Changed on disk");
-  await enter(0, "peek", async (release) => {
-    release();
-    await opens("function twice");
+  await enter("peek", async (release) => {
+    release(true);
+    await hint.filter({ hasNotText: "Loading" }).waitFor();
+    await leaves();
   });
-  // The best match so far does not wait for the rest.
-  await enter(3, "labels", () => opens("new value"));
-  await enter(3, "peek", async (release) => {
+  await enter("peek", async (release) => {
+    await field.fill("pee");
+    release();
+    // A match opens in the same turn as it is listed, so the window would be gone.
+    await options.first().waitFor();
+    assert.ok(await field.isVisible());
+    await leaves();
+  });
+  // The list stays with its snapshot, and needs no other request.
+  const asked = [];
+  const ask = (r) => r.url().endsWith("/owner/file_tree") && asked.push(r.postDataJSON());
+  page.on("request", ask);
+  await press("Control+p");
+  await field.fill("labels");
+  await press("Enter");
+  await opens("new value");
+  assert.deepEqual(
+    asked.filter((r) => r.names),
+    [],
+  );
+  page.off("request", ask);
+  await page.reload();
+  await page.locator(".code .source").first().waitFor();
+  await enter("peek", async (release) => {
     release();
     await opens("function twice");
   });
@@ -539,93 +539,74 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await search.fill("second line");
   await page.locator(".results button").nth(1).waitFor();
   await source("Changed on disk").waitFor();
+  // The folder of the open file comes before the files above it in the tree.
   await press("F8");
   await page.locator(".row.active").filter({ hasText: "second line" }).waitFor();
+  assert.equal(await source("Changed on disk").count(), 1);
   await press("F8");
-  await source("Changed on disk").waitFor();
+  await source("new value").waitFor();
   await press("Shift+F8");
+  await source("Changed on disk").waitFor();
+  await press("F8");
   await source("new value").waitFor();
   await button("Close locations").click();
-  // Hold back the files after the first three.
-  const tree = "**/owner/file_tree";
-  const rest = Promise.withResolvers();
-  const paged = async (route) => {
-    const input = route.request().postDataJSON();
-    if (input.offset) await rest.promise;
-    const limit = input.offset ? input.limit : 3;
-    // A failed check below removes the route first. Report that failure instead.
-    await route.continue({ postData: { ...input, limit } }).catch(() => {});
+  await earlyEnter(page, "**/owner/file_tree");
+  await press("Control+p");
+  const field = page.getByRole("combobox", { name: "Find a file" });
+  const options = page.getByRole("listbox", { name: "Matching files" }).getByRole("option");
+  // The field names the row that Enter opens, and only that row is selected.
+  const active = async (path, position) => {
+    assert.equal(await field.evaluate((el) => el.ariaActiveDescendantElement?.title), path);
+    assert.deepEqual(
+      await options.evaluateAll((rows) =>
+        rows.flatMap((row, i) => (row.ariaSelected === "true" ? [i] : [])),
+      ),
+      [position],
+    );
   };
-  await page.route(tree, paged);
-  try {
-    await routesApply(page);
-    await press("Control+p");
-    const field = page.getByRole("combobox", { name: "Find a file" });
-    const options = page.getByRole("listbox", { name: "Matching files" }).getByRole("option");
-    // The field names the row that Enter opens, and only that row is selected.
-    const active = async (path, position) => {
-      assert.equal(await field.evaluate((el) => el.ariaActiveDescendantElement?.title), path);
-      assert.deepEqual(
-        await options.evaluateAll((rows) =>
-          rows.flatMap((row, i) => (row.ariaSelected === "true" ? [i] : [])),
-        ),
-        [position],
-      );
-    };
-    // An id names one element, so it cannot hold a space.
-    const rowId = () => field.getAttribute("aria-activedescendant");
-    await field.fill("labels");
-    // The files can arrive after the text on a slow machine.
-    await options.filter({ hasText: "labels" }).first().waitFor();
-    await active(path, 0);
-    assert.doesNotMatch(await rowId(), /\s/);
-    await field.fill("untr nested");
-    await page.locator(".finder .chosen mark").filter({ hasText: "untr" }).waitFor();
-    await active("nested/untracked.txt", 0);
-    await field.fill("se");
-    await active("selection-additions.txt", 0);
-    await press("ArrowDown");
-    await active("nested/untracked.txt", 1);
-    const id = await rowId();
-    rest.resolve();
-    await options.nth(5).waitFor();
-    await active("nested/untracked.txt", 5);
-    // The id goes with the file, not with the position.
-    assert.equal(await rowId(), id);
-    // A press on a row that is released elsewhere leaves the keyboard in the field.
-    await options.first().hover();
-    await page.mouse.down();
-    await field.hover();
-    await page.mouse.up();
-    assert.ok(await field.evaluate((el) => el === document.activeElement));
-    await press("ArrowUp");
-    await press("ArrowDown");
-    await active("nested/untracked.txt", 5);
-    const list = await field.getAttribute("aria-controls");
-    // A list that scrolls ignores the keyboard, so Tab must not stop on it.
-    const size = page.viewportSize();
-    await page.setViewportSize({ ...size, height: 300 });
-    await page.waitForFunction(() => {
-      const list = document.querySelector(".finder");
-      return list.scrollHeight > list.clientHeight;
-    });
-    await press("Tab");
-    assert.equal(await page.locator(".finder:focus, .finder :focus").count(), 0);
-    await page.setViewportSize(size);
-    await field.focus();
-    await press("Enter");
-    await source("Changed on disk").waitFor();
-    // Two windows can be in the page while one fades.
-    await press("Control+p");
-    assert.notEqual(await field.getAttribute("aria-controls"), list);
-    await press("Escape");
-    await field.waitFor({ state: "detached" });
-    // The route above stays meanwhile, so these need no routesApply.
-    await earlyEnter(page, tree);
-  } finally {
-    rest.resolve();
-    await page.unroute(tree, paged);
-  }
+  // An id names one element, so it cannot hold a space.
+  const rowId = () => field.getAttribute("aria-activedescendant");
+  await field.fill("labels");
+  // The files can arrive after the text on a slow machine.
+  await options.filter({ hasText: "labels" }).first().waitFor();
+  await active(path, 0);
+  assert.doesNotMatch(await rowId(), /\s/);
+  await field.fill("untr nested");
+  await page.locator(".finder .chosen mark").filter({ hasText: "untr" }).waitFor();
+  await active("nested/untracked.txt", 0);
+  await field.fill("se");
+  await options.nth(5).waitFor();
+  const next = await options.nth(1).getAttribute("title");
+  await press("ArrowDown");
+  await active(next, 1);
+  // A press on a row that is released elsewhere leaves the keyboard in the field.
+  await options.first().hover();
+  await page.mouse.down();
+  await field.hover();
+  await page.mouse.up();
+  assert.ok(await field.evaluate((el) => el === document.activeElement));
+  await press("ArrowUp");
+  await press("ArrowDown");
+  await active(next, 1);
+  const list = await field.getAttribute("aria-controls");
+  // A list that scrolls ignores the keyboard, so Tab must not stop on it.
+  const size = page.viewportSize();
+  await page.setViewportSize({ ...size, height: 300 });
+  await page.waitForFunction(() => {
+    const list = document.querySelector(".finder");
+    return list.scrollHeight > list.clientHeight;
+  });
+  await press("Tab");
+  assert.equal(await page.locator(".finder:focus, .finder :focus").count(), 0);
+  await page.setViewportSize(size);
+  await field.fill("untr nested");
+  await press("Enter");
+  await source("Changed on disk").waitFor();
+  // Two windows can be in the page while one fades.
+  await press("Control+p");
+  assert.notEqual(await field.getAttribute("aria-controls"), list);
+  await press("Escape");
+  await field.waitFor({ state: "detached" });
   await page.locator(".filter").click();
   await page.getByLabel("Include", { exact: true }).fill("^nested/");
   await page.getByLabel("Contains", { exact: true }).fill("second line");

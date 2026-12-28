@@ -46,6 +46,17 @@ impl Default for Budgets {
     }
 }
 
+impl Budgets {
+    pub(super) fn too_many_files(&self) -> anyhow::Error {
+        Refusal(format!(
+            "This repository has more than {},{:03} files and folders, which is more than Review Master opens.",
+            self.files / 1000,
+            self.files % 1000
+        ))
+        .into()
+    }
+}
+
 #[derive(Clone)]
 pub struct Policy {
     pub sets: OptionSets,
