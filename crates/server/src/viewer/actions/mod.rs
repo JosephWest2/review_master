@@ -286,6 +286,8 @@ impl Api {
             return Err(invalid("Give an agent name or omit it to use the session"));
         }
         if action == Action::Show {
+            // It is about the one before.
+            result.as_object_mut().unwrap().remove("not_shown");
             let tour = v["tour"] == true;
             let list = if let Some(input) = v.get("locations") {
                 places(input, false, tour)?

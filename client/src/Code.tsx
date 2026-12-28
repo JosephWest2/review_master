@@ -649,7 +649,7 @@ export function Code(props: {
       .then(show)
       .catch((error) => {
         if (!abort.signal.aborted) {
-          setMessage(String(error) + props.onward());
+          setMessage((error as Error).message + props.onward());
           props.ready();
           if (error.message === "This file is not in this version")
             props.renamed(input.path).then(

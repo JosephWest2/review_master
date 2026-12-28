@@ -4,6 +4,7 @@ import {
   createUniqueId,
   For,
   onCleanup,
+  Show,
 } from "solid-js";
 import { type Comparison, request } from "./api";
 import { choice } from "./commands";
@@ -37,6 +38,8 @@ export function Finder(props: {
   });
   const [message, setMessage] = createSignal("Loading…");
   const [index, setIndex] = createSignal(0);
+  // The list is that of the version before.
+  const [old, setOld] = createSignal(false);
   // Another snapshot can come while the window is open. What is typed stays.
   createEffect(() => {
     const snapshot = props.snapshot;
@@ -46,6 +49,7 @@ export function Finder(props: {
     // chosen in it stays chosen.
     const again = files.length > 0;
     const read: typeof files = [];
+    setOld(again);
     setMessage("Loading…");
     async function load() {
       let offset: number | null = 0;
@@ -62,6 +66,7 @@ export function Finder(props: {
         read.push(...added);
         if (again && offset !== null) continue;
         if (again) files.length = 0;
+        setOld(false);
         for (const file of again ? read : added) files.push(file);
         const path = moved ? matches()[index()]?.file.path : undefined;
         // Only the current leaders can survive another page.
@@ -168,6 +173,11 @@ export function Finder(props: {
           )}
         </For>
       </div>
+      <Show when={old() && matches().length}>
+        <div class="hint" role="status">
+          An older version · {message()}
+        </div>
+      </Show>
     </Overlay>
   );
 }

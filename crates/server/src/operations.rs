@@ -209,7 +209,7 @@ operations! {
         &["repo"], &[], &["repo","title","items"];
     RemoveList, "remove_reading_list", "reading-list remove", "Remove a repository list containing only agent additions.",
         &["repo"], &["key"], &["removed"];
-    Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target.",
+    Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target. not_shown is the last show, if it did not reach the screen, for example because the reader stopped it.",
         &[], &["repo","review_id","view"], &["view","repo","snapshot","at","compare","files"];
     Show, "show", "show", "Open a repo by path and report navigation precision. Show quoted locations or a tour, set a comparison or filter files for a repo or review_id, optionally in a specific view.",
         &[], &["repo","review_id","view","agent","title","tour","locations","at","compare","files"], &["view","locations"];

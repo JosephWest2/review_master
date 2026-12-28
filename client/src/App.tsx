@@ -1967,6 +1967,11 @@ export function App() {
         const since = now.map((open, i) => open && !before?.[i]);
         const writes = loading && (since[0] || since[1]);
         if (writes || (reloading() !== undefined && since.includes(true))) {
+          // A new version that comes by itself is not missed.
+          if (writes && loading?.asked)
+            toast("Stopped opening another page, to keep this one.");
+          // The browser has not gone to the other entry yet.
+          refused = !!loading?.travels && isCurrent();
           drop(comments.visible());
           moveOn();
           // Back had already gone to the entry of the other place.
@@ -2866,13 +2871,21 @@ export function App() {
     press({
       kind: "step",
       run: () => {
+        refused = false;
         const { canGoBack, canGoForward } = window.navigation ?? {};
         if (way === "back" ? canGoBack : canGoForward) begin().travels = true;
         history[way]();
       },
     });
   }
+  let refused = false;
   function back(e: PopStateEvent) {
+    if (refused) {
+      refused = false;
+      const here = place();
+      if (here && !comeBack()) remember(state(here));
+      return;
+    }
     // The place on screen, which a stopped load came back to.
     if (isCurrent() && !loading && !launcher()) return;
     const here = place();
