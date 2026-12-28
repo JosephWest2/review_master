@@ -305,6 +305,9 @@ pub(crate) struct Database {
 
 // An open file can be read repeatedly as the parser catches up or a
 // continuation arrives. Keep just its decoded records, never a whole index.
+/// The place of the index in the list, and the symbol there if it is defined.
+type Other = (usize, Option<Arc<Symbol>>);
+
 struct ReaderState {
     conn: Connection,
     descriptions: String,
@@ -312,6 +315,9 @@ struct ReaderState {
     /// The saved packages that a name can lead to, each with its version and
     /// directory. An empty version stands for any.
     packages: HashMap<String, Vec<(String, String)>>,
+    /// What other indexes said about names without a definition here, while
+    /// the same ones answer. Reading them again would double the time of a file.
+    others: (Vec<String>, HashMap<usize, Other>),
     last: Option<(String, Arc<Contents>)>,
 }
 
@@ -352,7 +358,7 @@ pub(crate) struct File<'a> {
     indexes: &'a [&'a Database],
     data: Arc<Contents>,
     /// Names that another index has the definition of.
-    others: HashMap<usize, (&'a Database, Arc<Symbol>)>,
+    others: HashMap<usize, Other>,
     /// Places already looked up. Thousands of lists can share the same ones.
     free: RefCell<HashMap<(usize, Span), bool>>,
 }
@@ -540,6 +546,7 @@ impl Database {
                 descriptions,
                 ambiguous: Default::default(),
                 packages: Default::default(),
+                others: Default::default(),
                 last: None,
             }),
             paths,
@@ -861,78 +868,73 @@ impl<'db> File<'db> {
     pub(crate) fn at(indexes: &'db [&'db Database], path: &str, line: Option<u32>) -> Option<Self> {
         let mut file = owner(indexes, path)?.file(path, line).ok()?;
         file.indexes = indexes;
-        file.others = file.others(path, line);
+        file.others = file.others(path);
         Some(file)
     }
 
     /// The definitions that another index built here has for names without one
     /// in this index. Only where it is certain that they are the ones meant.
-    fn others(
-        &self,
-        path: &str,
-        line: Option<u32>,
-    ) -> HashMap<usize, (&'db Database, Arc<Symbol>)> {
+    fn others(&self, path: &str) -> HashMap<usize, Other> {
         let mut found = HashMap::new();
-        let saved = |sym| self.data.symbols[sym].saved.as_deref();
-        if !self.data.symbols.keys().any(|sym| saved(sym).is_some()) {
+        let symbols = self.data.symbols.iter();
+        let mut missing = symbols
+            .filter_map(|(sym, symbol)| Some((*sym, symbol.saved.as_deref()?)))
+            .peekable();
+        if missing.peek().is_none() {
             return found;
         }
+        let built = |db: &Database| db.built.is_some() && db.language == self.db.language;
         let others = || {
-            let others = self.indexes.iter().copied();
-            others.filter(|db| db.built.is_some() && !std::ptr::eq(*db, self.db))
+            let others = self.indexes.iter().copied().enumerate();
+            others.filter(|(_, db)| built(db) && !std::ptr::eq(*db, self.db))
         };
-        if self.db.language == "go" {
-            // The project says which directory a module path stands for.
-            let mut modules = HashMap::new();
-            for sym in self.data.symbols.keys() {
-                let Some((key, directory)) = saved(sym) else {
-                    continue;
-                };
-                let (db, version) = modules.entry(directory).or_insert_with(|| {
-                    let db = others().find(|db| db.language == "go" && db.project() == directory);
-                    (
-                        db,
-                        db.and_then(|db| db.reader.lock().unwrap().version(true, "go")),
-                    )
-                });
-                if let (Some(db), Some(version)) = (db, version)
-                    && let Some(key) = display::with_version(key, version)
-                    && let reader = db.reader.lock().unwrap()
-                    && let Some(id) = reader.find(&key)
-                    && let Ok(symbol) = reader.symbol(id)
-                    && !symbol.definitions.is_empty()
-                {
-                    found.insert(*sym, (*db, Arc::new(symbol)));
-                }
-            }
-            return found;
+        // An index of more projects that holds this file too was built from the
+        // same packages.
+        let holds = others().filter(|(_, db)| db.covers(path));
+        let around = holds.max_by_key(|(_, db)| db.project().len());
+        // A Go project says which directory a module path stands for.
+        let go = self.db.language == "go";
+        let module = |directory: &str| {
+            let (i, db) = others().find(|(_, db)| db.project() == directory)?;
+            let version = db.reader.lock().unwrap().version(true, "go")?;
+            Some((i, db, Some(version)))
+        };
+        let mut packages = HashMap::new();
+        let ids: Vec<_> = self.indexes.iter().map(|db| db.id.clone()).collect();
+        // Not locked meanwhile, as another request can go the other way.
+        let (before, mut known) = std::mem::take(&mut self.db.reader.lock().unwrap().others);
+        if before != ids || known.len() > 1 << 14 {
+            known.clear();
         }
-        // An index of more projects can hold this file too, and answers for the
-        // same name in the same place.
-        let holds = others().filter(|db| db.language == self.db.language && db.covers(path));
-        let closest = holds.max_by_key(|db| db.project().len());
-        if let Some(db) = closest
-            && let Ok(file) = db.file(path, line)
-        {
-            for site in &self.data.sites {
-                if saved(&site.sym).is_some()
-                    && let Some(other) = file.site(site.span.line, site.span.columns[0])
-                    && let symbol = &file.data.symbols[&other.sym]
-                    && other.span == site.span
-                    && symbol.origin == self.data.symbols[&site.sym].origin
-                    && !symbol.definitions.is_empty()
-                {
-                    found.insert(site.sym, (db, symbol.clone()));
-                }
+        for (sym, (key, directory)) in missing {
+            let package = packages.entry(directory).or_insert_with(|| match go {
+                true => module(directory),
+                false => around.map(|(i, db)| (i, db, None)),
+            });
+            let Some((i, db, version)) = package else {
+                continue;
+            };
+            if known.get(&sym).is_none_or(|(from, _)| from != i) {
+                let key = version.as_ref().map_or_else(
+                    || Some(key.clone()),
+                    |version| display::with_version(key, version),
+                );
+                let reader = db.reader.lock().unwrap();
+                let symbol = key.and_then(|key| reader.symbol(reader.find(&key)?).ok());
+                let symbol = symbol.filter(|symbol| !symbol.definitions.is_empty());
+                known.insert(sym, (*i, symbol.map(Arc::new)));
             }
+            found.insert(sym, known[&sym].clone());
         }
+        self.db.reader.lock().unwrap().others = (ids, known);
         found
     }
 
     fn definition<'a>(&'a self, site: &'a Site) -> Option<Answer<'a>> {
         let own = || (self.db, &self.data.symbols[&site.sym]);
         let other = self.others.get(&site.sym);
-        let (db, info) = other.map_or_else(own, |(db, symbol)| (*db, symbol));
+        let other = other.and_then(|(i, symbol)| Some((self.indexes[*i], symbol.as_ref()?)));
+        let (db, info) = other.unwrap_or_else(own);
         let help = site.note.as_deref().unwrap_or(&info.help);
         let documentation = (!help.is_empty()).then_some(help);
         let signature = (!info.signature.is_empty()).then_some(info.signature.as_str());

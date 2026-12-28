@@ -239,7 +239,11 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   and *Where used*.
   Go modules, Python packages without a version and Cargo packages inheriting a workspace
   version can match any version of the same name.
-  Definition jumps use only the index covering the calling file. A declaration or overload
+  A definition in another project of the repository is found too: a Go module that `go.mod` or
+  `go.work` takes from a directory here, and a name that an index around the project also has.
+  Without an index of the other project the parser answers. *External* means code outside the
+  repository, such as a release of a module that is also here. *No definition* means a name of the
+  repository without a known place, as a macro makes. For TypeScript, a declaration or overload
   in a separate index can be missing from the answer.
 - `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python
   and Go [project in the repository](#precise-index-projects), one at a time. The first build fetches the

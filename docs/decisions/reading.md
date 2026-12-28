@@ -224,6 +224,12 @@ names depend on the code and not on its history. Uses in several projects built 
 without regard to the commit that scip-go and scip-python write into a symbol. Its file name still
 holds the commit it was built on, for the clean-up.
 
+A definition is taken from another index only on proof that it is the one meant, because two packages
+can have the same name and version, and a wrong jump is worse than a list. For Go, `go.mod` and
+`go.work` say which directory a module path stands for. For the rest, an index around the project that
+holds the same file was built from the same packages. An equal name is no proof ([#656](https://github.com/JosephWest2/review_master/issues/656)).
+Otherwise the parser answers for the packages saved here, without the places that the index rules out.
+
 An agent that edits and builds would leave one index for each state of the working tree, so a build
 [removes those nobody can expect](../using.md#pointing-and-navigating). A file goes only on proof
 that it is no commit's: its name matches a commit in the checkout's reflog, and no commit there has
