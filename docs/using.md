@@ -407,7 +407,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Point at a line, in the reader or in Peek, or select text and press `c` to comment. You can also
   comment on a file or the review. Marked text counts wherever the pointer is, for `c`, `p` and `l`,
   while some of it can be read. Without it, the *Comment* button means the line you clicked or went
-  to last, while that is in view.
+  to last, while that is in view, also after a change to a layout that shows it.
+- After a click on a line, the arrow keys go on from it until the mouse moves. With a clicked name or
+  marked text they scroll, and it stays selected.
 - In Peek, start and end the selection inside the code. Stopping at the start of the next line
   leaves it out. Both `c` and `p` use the excerpt's file, side, lines and snapshot.
   When Peek opens under a resting pointer, these keys stay with the reader's line until the

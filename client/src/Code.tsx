@@ -702,7 +702,7 @@ export function Code(props: {
         }}
       >
         <Show when={message()}>
-          <div class="empty" role="status">
+          <div class="empty" role="status" tabindex="-1">
             {message()}
             <Show when={newName()}>
               {(found) => (
