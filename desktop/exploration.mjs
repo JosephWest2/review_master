@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reviewComparison } from "./comparison.mjs";
 import { comparison, routesApply } from "./responses.mjs";
+import { exampleIndex } from "./scip.mjs";
 
 async function confirmSelection(page, side, expected) {
   await page.getByRole("button", { name: side, exact: true }).click();
@@ -1207,4 +1208,36 @@ export async function filteredFiles(page, root, env, rvw, pair) {
   assert.equal(await hint.getAttribute("title"), "a.nb");
   await page.getByText("May have changed. Only its Git filter or encoding could tell").waitFor();
   assert.equal(await page.getByText(/RawFilter|MaybeChanged|Unchanged in/).count(), 0);
+}
+
+// The commit has the tree that the index was built for.
+export async function indexAfterCommit(page, root, env, rvw, pair) {
+  const repo = join(root, "committed");
+  mkdirSync(repo);
+  const git = (...args) => execFileSync("git", args, { cwd: repo, env });
+  const user = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"];
+  const commit = () => {
+    git("add", ".");
+    git(...user, "commit", "-qm", "example");
+  };
+  git("init", "-q");
+  writeFileSync(join(repo, ".gitignore"), "*.scip\n");
+  writeFileSync(join(repo, "a.ts"), "one();\n");
+  commit();
+  writeFileSync(join(repo, "a.ts"), "two();\n");
+  writeFileSync(join(repo, "a.scip"), exampleIndex("a.ts"));
+  execFileSync(rvw, ["index", "attach", "WORKTREE", "a.scip"], { cwd: repo, env });
+  execFileSync(rvw, ["a.ts"], { cwd: repo, env });
+  await pair();
+  const footer = page.locator("footer");
+  await footer.getByRole("button", { name: "Indexes · SCIP" }).waitFor();
+  const shown = page.url();
+  await page.evaluate(() => {
+    window.stayed = true;
+  });
+  commit();
+  await page.waitForURL((url) => url.href !== shown);
+  await page.locator(".source").filter({ hasText: "two()" }).first().waitFor();
+  await footer.getByRole("button", { name: "Indexes · SCIP" }).waitFor();
+  assert.ok(await page.evaluate(() => window.stayed));
 }

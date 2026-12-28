@@ -22,6 +22,8 @@ function field(tag, value) {
 const file = (path, ...parts) => field(2, [...field(1, path), ...field(6, 2), ...parts.flat()]);
 const occurrence = (line, start, end, symbol, definition = false) =>
   field(2, [...field(1, [line, start, end]), ...field(2, symbol), ...field(3, Number(definition))]);
+/** An index with one definition, at the first word of the file. */
+export const exampleIndex = (path) => Buffer.from(file(path, occurrence(0, 0, 3, "local 1", true)));
 const symbol = (id, name, form, help) => [
   ...field(1, id),
   ...field(6, name),
