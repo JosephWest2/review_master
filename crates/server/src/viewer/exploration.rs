@@ -244,7 +244,7 @@ impl Api {
                     Action::GetList,
                 )
                 .await?;
-            self.store.use_scope(repo.clone()).await?;
+            self.store.use_scope(repo.clone());
             let relative = absolute
                 .strip_prefix(&repo)
                 .map_err(|_| invalid("Choose a path in this repository"))?;

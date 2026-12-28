@@ -293,13 +293,14 @@ export async function readReview(page, root, env, rvw) {
   for (const width of [1024, 1366, 1920]) {
     await page.setViewportSize({ width, height: 720 });
     const rows = await page.locator(".toolbar").evaluate((bar) => {
-      const name = bar.querySelector(".path .name");
-      const text = name.textContent;
+      const [title, name] = ["h1", ".path .name"].map((part) => bar.querySelector(part));
+      const texts = [title.textContent, name.textContent];
+      title.textContent = "Weigh the harvest of each basket again";
       const heights = ["a.ts", "server-action-reducer.ts"].map((text) => {
         name.textContent = text;
         return bar.offsetHeight;
       });
-      name.textContent = text;
+      [title.textContent, name.textContent] = texts;
       return heights;
     });
     assert.equal(rows[0], rows[1], `at ${width} px`);

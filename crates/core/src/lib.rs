@@ -842,9 +842,12 @@ impl Store {
         .await
     }
 
-    /// The person opened this repository or one of its reviews.
-    pub async fn use_scope(&self, scope: String) -> Result<()> {
-        self.run(move |db| Ok(db.use_scope(&scope)?)).await
+    /// The person opened this repository. Only the order of a list depends on it, so
+    /// nobody waits for the write.
+    pub fn use_scope(&self, scope: String) {
+        let _ = self.jobs.send(Box::new(move |db| {
+            let _ = guarded(|| db.transaction(|db| Ok(db.use_scope(&scope)?)));
+        }));
     }
 
     /// Wait for another program's lock, so that a caller can still refuse before

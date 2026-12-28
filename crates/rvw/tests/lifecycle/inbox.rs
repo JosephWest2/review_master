@@ -185,6 +185,8 @@ fn cross_repository_inbox_matches_reader_counts_without_acknowledging_activity()
     let id = h.owner("explore", json!({"repo":file}))["exploration_id"].take();
     let typed = h.owner("get_exploration", json!({"exploration_id":id}));
     assert_eq!(typed["target"]["path"], "typed.txt", "{typed}");
+    // Opening it does not wait for that to be stored. Another write comes after it.
+    h.owner("set_flag", json!({"review_id":pending,"flagged":true}));
     assert_eq!(names(&h.owner("inbox", json!({})))[0], json!(here));
     assert_eq!(
         list(json!({"all_repositories":true}))["reviews"]
