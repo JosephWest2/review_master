@@ -292,6 +292,7 @@ struct Import<'a> {
     reported: BTreeMap<usize, usize>,
     strings: Strings,
     typescript: bool,
+    python: bool,
     clang: bool,
     /// The columns of documents that do not state how they count.
     encoding: i32,
@@ -352,6 +353,9 @@ impl Import<'_> {
     fn describe(&mut self, mut info: wire::Symbol, external: bool) -> Result<()> {
         if self.typescript {
             display::typescript_signature(&mut info);
+        }
+        if self.python {
+            display::python_signature(&mut info);
         }
         let id = self.intern(info.symbol)?;
         let sym = &mut self.symbols[id];
@@ -839,6 +843,7 @@ pub(super) fn compile(
             HashMap::new()
         },
         typescript: index.tool == "scip-typescript",
+        python: index.tool == "scip-python",
         clang: index.tool == "scip-clang",
         // Clang counts bytes. scip-python is JavaScript and counts as that does.
         encoding: match index.tool.as_str() {

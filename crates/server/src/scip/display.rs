@@ -67,6 +67,43 @@ pub(super) fn identity(mut symbol: &str) -> Option<(&str, &str)> {
     Some((name, component(&mut symbol)?))
 }
 
+/// scip-python writes the whole signature, one parameter to a line, before the
+/// documentation. The card shows it as the declaration, and not once more below.
+/// Decorators stay where they are.
+pub(super) fn python_signature(info: &mut wire::Symbol) {
+    let Some(first) = info.documentation.first_mut() else {
+        return;
+    };
+    let Some((block, tail)) = first
+        .strip_prefix("```python\n")
+        .and_then(|text| text.split_once("\n```"))
+    else {
+        return;
+    };
+    let starts = |line: &str| {
+        ["def ", "async def ", "class "]
+            .iter()
+            .any(|k| line.starts_with(k))
+    };
+    let mut lines = block.lines();
+    let decorators: Vec<_> = lines.by_ref().take_while(|line| !starts(line)).collect();
+    let Some(line) = block.lines().nth(decorators.len()) else {
+        return;
+    };
+    let text = lines.map(str::trim).fold(line.to_owned(), |text, line| {
+        let tight = text.ends_with('(') || line.starts_with(')');
+        text + if tight { "" } else { " " } + line
+    });
+    info.signature = Some(wire::Signature { text });
+    *first = match decorators.is_empty() {
+        true => tail.trim_start().to_owned(),
+        false => format!("```python\n{}\n```{tail}", decorators.join("\n")),
+    };
+    if first.is_empty() {
+        info.documentation.remove(0);
+    }
+}
+
 /// The same name with another version of its package.
 pub(super) fn with_version(symbol: &str, version: &str) -> Option<String> {
     let (_, old) = identity(symbol)?;

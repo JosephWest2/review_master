@@ -1181,6 +1181,32 @@ fn descriptors_preserve_quoted_parts_and_identify_method_owners() {
 }
 
 #[test]
+fn a_python_signature_is_said_once() {
+    let said = |first: &str| {
+        let mut info = wire::Symbol {
+            documentation: vec![first.into()],
+            ..Default::default()
+        };
+        display::python_signature(&mut info);
+        let signature = info.signature.map(|s| s.text);
+        (signature, info.documentation.concat())
+    };
+    let sum = "def sum(\n  self,\n  rows: list[int] = []\n) -> int:";
+    let whole = "def sum(self, rows: list[int] = []) -> int:".to_owned();
+    assert_eq!(
+        said(&format!("```python\n{sum}\n```\nAdds them.")),
+        (Some(whole.clone()), "Adds them.".into())
+    );
+    assert_eq!(
+        said(&format!("```python\n@cached\n{sum}\n```")),
+        (Some(whole), "```python\n@cached\n```".into())
+    );
+    // The type of a variable is no declaration of it.
+    let value = "```python\nbuiltins.int\n```";
+    assert_eq!(said(value), (None, value.into()));
+}
+
+#[test]
 fn typescript_signature_preserves_type_and_following_examples() {
     let mut info = wire::Symbol {
         documentation: vec![
