@@ -320,8 +320,8 @@ struct ReaderState {
     ambiguous: HashSet<usize>,
     /// Whether scip-go made it, whose names of packages are read.
     go: bool,
-    /// The saved packages that a name can lead to, each with its version and
-    /// directory. An empty version stands for any.
+    /// The saved packages that a name leads to for certain, each with its version
+    /// and directory.
     packages: HashMap<String, Vec<(String, String)>>,
     last: Option<(String, Arc<Contents>)>,
 }
@@ -338,8 +338,8 @@ struct Symbol {
     origin: String,
     owner: Option<String>,
     fallback: Option<Box<Fallback>>,
-    /// The whole name and the directory of its package, if that is saved here
-    /// and this index has no definition.
+    /// The whole name and the directory of its package, if it is certain that
+    /// this is saved here, and this index has no definition.
     saved: Option<Box<(String, String)>>,
     /// Another library defines it too, as with a specialization of
     /// std::hash, so one definition here does not have to be the one used.
@@ -763,14 +763,17 @@ impl ReaderState {
             |row| {
                 let key = row.get_ref(7)?.as_str().ok();
                 let missing = key.filter(|_| definitions.is_empty());
-                let saved = missing.and_then(|key| {
-                    let directory = self.directory(key)?.to_owned();
-                    Some(Box::new((key.to_owned(), directory)))
-                });
                 // Only a missing declaration can use a parser target. NULL marks
                 // a dependency, even when the name matches. It can still be a
                 // package that is saved here.
                 let path: Option<String> = row.get(5)?;
+                let saved = missing.and_then(|key| {
+                    // Without a NULL the index holds code of this very package.
+                    // scip-python says that of installed packages too.
+                    let own = path.is_some() && key.starts_with("rust-analyzer ");
+                    let directory = if own { "." } else { self.directory(key)? };
+                    Some(Box::new((key.to_owned(), directory.to_owned())))
+                });
                 let within = saved.as_ref().filter(|_| path.is_none());
                 let within = within.map(|saved| saved.1.clone());
                 let fallback = if definitions.is_empty() && (path.is_some() || within.is_some()) {
@@ -814,7 +817,7 @@ impl ReaderState {
     fn directory(&self, key: &str) -> Option<&str> {
         let (package, version) = display::identity(key)?;
         let mut saved = self.packages.get(package)?.iter();
-        let (_, directory) = saved.find(|(v, _)| v.is_empty() || v == version)?;
+        let (_, directory) = saved.find(|(v, _)| v == version)?;
         Some(directory)
     }
 }
@@ -902,19 +905,24 @@ impl ReaderState {
         query.unwrap_or_default()
     }
 
-    /// Whether rust-analyzer has this declaration under another name that has
-    /// no definition. Its uses are missing where one asks for this name.
+    /// Whether rust-analyzer has the code of this name under several names, one
+    /// for each crate that has the file, and not a definition for each. Uses
+    /// are missing then, whichever of the names one asks for.
     fn named_twice(&self, key: &str) -> bool {
         let Some((package, code)) = display::rust_crate(key) else {
             return false;
         };
-        let sql = "SELECT symbol FROM globals WHERE symbol>?1 AND symbol<?1||char(0x10ffff)
-            AND substr(symbol,-length(?2))=?2 AND symbol<>?3
-            AND EXISTS (SELECT 1 FROM sites WHERE sym=id)
-            AND NOT EXISTS (SELECT 1 FROM sites WHERE sym=id AND def=1)";
+        let sql = "SELECT symbol,EXISTS (SELECT 1 FROM sites WHERE sym=id AND def=1)
+            FROM globals WHERE symbol>?1 AND symbol<?1||char(0x10ffff)
+            AND substr(symbol,-length(?2))=?2 AND EXISTS (SELECT 1 FROM sites WHERE sym=id)";
         let mut query = self.conn.prepare_cached(sql).unwrap();
-        let rows = query.query_map(params![package, code, key], |r| r.get::<_, String>(0));
-        rows.is_ok_and(|mut rows| rows.any(|k| k.is_ok_and(|k| display::same_code(&k, key))))
+        let names = query.query_map(params![package, code], |r| {
+            Ok((r.get::<_, String>(0)?, r.get(1)?))
+        });
+        let names = names.into_iter().flatten().flatten();
+        let names = names.filter(|(name, _)| display::same_code(name, key));
+        let defined: Vec<bool> = names.map(|(_, defined)| defined).collect();
+        defined.len() > 1 && defined.contains(&false)
     }
 
     /// The version that this index gave to code of its project, where it says
@@ -1031,7 +1039,7 @@ impl<'db> File<'db> {
             [] => (!info.origin.is_empty() || documentation.is_some() || signature.is_some())
                 .then_some(Answer::External {
                     origin: &info.origin,
-                    saved: info.saved.is_some() || db.built.is_some() && info.fallback.is_some(),
+                    saved: info.saved.is_some(),
                     signature,
                     documentation,
                 }),

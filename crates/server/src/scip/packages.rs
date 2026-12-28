@@ -49,6 +49,20 @@ fn declared(
     manifests: &[&str],
     mut found: impl FnMut(&str, String, String),
 ) -> Result<()> {
+    each(reader, snapshot, manifests, |path, bytes| {
+        if let Some((key, version)) = identity(path, bytes) {
+            found(path, key, version);
+        }
+    })
+}
+
+/// Pass on the path and text of every manifest saved here.
+fn each(
+    reader: &Reader,
+    snapshot: &Snapshot,
+    manifests: &[&str],
+    mut found: impl FnMut(&str, &[u8]),
+) -> Result<()> {
     let mut entries = snapshot
         .files()
         .iter()
@@ -66,9 +80,7 @@ fn declared(
             entries.next();
         }
         for (path, bytes) in reader.text_batch(snapshot, &paths)? {
-            if let Some((key, version)) = identity(path, &bytes) {
-                found(path, key, version);
-            }
+            found(path, &bytes);
         }
     }
     Ok(())
@@ -188,34 +200,31 @@ fn modules(
     let work = db.workspace().map(PathBuf::from);
     let work = work.and_then(|file| Some((fs::read_to_string(&file).ok()?, file)));
     let own = (String::from_utf8_lossy(&text).into_owned(), scope.join(own));
-    let mut found = HashMap::<_, Vec<_>>::new();
+    let required = |name: &str, version: &str| {
+        let mut all = directives(&own.0).into_iter();
+        all.any(|(verb, words)| verb == "require" && words == [name, version])
+    };
+    let mut found = HashMap::new();
     // A replacement in go.work wins over one in go.mod.
-    for (text, file) in work.into_iter().chain([own]) {
-        let mut read = HashMap::<_, Vec<_>>::new();
-        let mut block = "";
-        for line in text.lines() {
-            let line = line.split("//").next().unwrap_or_default();
-            let words: Vec<_> = line
-                .split_whitespace()
-                .map(|w| w.trim_matches('"'))
-                .collect();
+    for (text, file) in work.iter().chain([&own]) {
+        let mut read = HashMap::new();
+        for (verb, words) in directives(text) {
             match words[..] {
-                [word, "("] => block = word,
-                [")"] => block = "",
-                ["use", to] | [to] if words.len() == 2 || block == "use" => {
-                    if let Some(module) = module(&file, to) {
-                        read.entry(module.0.clone()).or_default().push(Some(module));
+                [to] if verb == "use" => {
+                    if let Some(module) = module(file, to) {
+                        read.insert(module.0.clone(), Some(module));
                     }
                 }
-                _ => {
-                    let words = words.strip_prefix(&["replace"]).unwrap_or(&words);
-                    if let Some(at) = words.iter().position(|w| *w == "=>")
-                        && let (Some(name), Some(to)) = (words.first(), words.get(at + 1))
-                    {
-                        let to = to.starts_with('.').then(|| module(&file, to)).flatten();
-                        read.entry(format!("gomod {name}")).or_default().push(to);
-                    }
+                [name, "=>", to, ..] => {
+                    let to = to.starts_with('.').then(|| module(file, to)).flatten();
+                    read.entry(format!("gomod {name}")).or_insert(to);
                 }
+                // One for the version that is used wins over one for any.
+                [name, version, "=>", to, ..] if required(name, version) => {
+                    let to = to.starts_with('.').then(|| module(file, to)).flatten();
+                    read.insert(format!("gomod {name}"), to);
+                }
+                _ => {}
             }
         }
         for (name, to) in read {
@@ -223,12 +232,66 @@ fn modules(
         }
     }
     // scip-go names a module as it calls itself, not as the path it replaces.
-    let sure = |to: &&Vec<_>| match &to[..] {
-        [Some((name, _))] => found.get(name).is_none_or(|own| own == *to),
-        _ => false,
+    // That path can stand for something else.
+    let sure = |to: &&Option<(String, String)>| {
+        let name = to.as_ref().map(|(name, _)| name);
+        name.is_some_and(|name| found.get(name).is_none_or(|own| own == *to))
     };
     let sure = found.values().filter(sure);
-    sure.flatten().flatten().cloned().collect()
+    sure.flatten().cloned().collect()
+}
+
+/// Each line of a go.mod or go.work as its verb and words.
+fn directives(text: &str) -> Vec<(&str, Vec<&str>)> {
+    let mut all = vec![];
+    let mut block = "";
+    for line in text.lines() {
+        let line = line.split("//").next().unwrap_or_default();
+        let words = line.split_whitespace().map(|w| w.trim_matches('"'));
+        let words: Vec<_> = words.collect();
+        match words[..] {
+            [verb, "("] => block = verb,
+            [")"] => block = "",
+            [verb, ..] if block.is_empty() => all.push((verb, words[1..].to_vec())),
+            _ => all.push((block, words)),
+        }
+    }
+    all
+}
+
+/// The saved packages that a Rust project depends on by path, beside those that
+/// its index holds. Another package can have the same name and version, such as
+/// a release. One that inherits its version does not say which it is.
+fn crates<'a>(
+    db: &Database,
+    paths: &HashMap<String, Vec<String>>,
+    saved: &'a [Saved],
+) -> Vec<&'a Saved> {
+    let above = |path: &str| {
+        let above = std::iter::successors(parent(path).map(str::to_owned), |d| {
+            parent(d).map(str::to_owned)
+        });
+        let mut above = above.map(|d| if d == "." { String::new() } else { d });
+        above.find(|d| paths.contains_key(d))
+    };
+    let mut pending: Vec<_> = db
+        .paths
+        .iter()
+        .filter_map(|(path, ..)| above(path))
+        .collect();
+    let mut read = HashSet::new();
+    while let Some(directory) = pending.pop() {
+        if let Some(more) = paths.get(&directory)
+            && read.insert(directory)
+        {
+            pending.extend(more.iter().cloned());
+        }
+    }
+    let saved = saved.iter().filter(|(directory, name, version)| {
+        let directory = if directory == "." { "" } else { directory };
+        name.starts_with("cargo ") && !version.is_empty() && read.contains(directory)
+    });
+    saved.collect()
 }
 
 // Check each side when its attachments open, including pre-existing indexes.
@@ -247,6 +310,15 @@ pub(crate) fn navigation(
             }
         };
         let keys = duplicates(&saved);
+        let mut manifests = vec![];
+        if all.iter().any(|db| db.language == "rust") {
+            let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+            let add = |path: &str, bytes: &[u8]| manifests.push((path.to_owned(), text(bytes)));
+            // Without them nothing is known to be from here.
+            let _ = each(reader, snapshot, &["Cargo.toml"], add);
+        }
+        let manifests = manifests.iter().map(|(path, text)| (&**path, &**text));
+        let paths = rvw_intelligence::navigation::by_path(manifests);
         all.retain_mut(|db| {
             let mut packages = HashMap::<_, Vec<_>>::new();
             let mut add = |name: &str, version: &str, directory: &str| {
@@ -266,13 +338,9 @@ pub(crate) fn navigation(
                         add(&name, version, &directory);
                     }
                 }
-            } else {
-                // An import can find an installed copy of an npm package, which
-                // the names of files in the index tell apart.
-                for (directory, name, version) in &saved {
-                    if !name.starts_with("npm ") && !name.starts_with("gomod ") {
-                        add(name, version, directory);
-                    }
+            } else if db.language == "rust" {
+                for (directory, name, version) in crates(db, &paths, &saved) {
+                    add(name, version, directory);
                 }
             }
             let reader = db.reader.get_mut().unwrap();

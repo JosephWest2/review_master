@@ -5076,6 +5076,10 @@ async fn places(nav: &Navigation, line: u32, column: u32) -> Result<(String, Vec
 async fn a_go_name_leads_to_the_module_that_the_project_reads() -> Result<()> {
     let (own, before) = ("222222222222", "111111111111");
     let replace = |to: &str| format!("require ex.com/a v1.0.0\nreplace ex.com/a => {to} // here\n");
+    let version = |used: &str, more: &str| {
+        let two = "replace ex.com/a v1.0.0 => ../a\nreplace ex.com/a v1.1.0 => ../other\n";
+        format!("require ex.com/a {used}\n{more}{two}")
+    };
     let block = "require ex.com/a v1.0.0\nreplace (\n\tex.com/a v1.0.0 => ../a\n)\n";
     let used = "go 1.21\nuse (\n\t./a\n\t./b\n)\n";
     let overridden = "use ./b\nreplace ex.com/a => ../other\n";
@@ -5091,6 +5095,33 @@ async fn a_go_name_leads_to_the_module_that_the_project_reads() -> Result<()> {
         (
             "not replaced",
             "require ex.com/a v1.0.0\n",
+            "",
+            own,
+            true,
+            &external,
+        ),
+        // The code here has the tag of the release that is used.
+        (
+            "another version",
+            &version("v1.5.0", ""),
+            "",
+            "v1.5.0",
+            true,
+            &external,
+        ),
+        ("two versions", &version("v1.0.0", ""), "", own, true, &jump),
+        (
+            "a version and any",
+            &version("v1.0.0", "replace ex.com/a => ../other\n"),
+            "",
+            own,
+            true,
+            &jump,
+        ),
+        // The module in the directory calls itself what the other one is called.
+        (
+            "its own path is elsewhere",
+            "replace ex.com/x => ../a\nreplace ex.com/a => ../../a\n",
             "",
             own,
             true,
@@ -5196,21 +5227,38 @@ async fn a_rust_name_of_another_crate_here_is_not_external() -> Result<()> {
         ]
     };
     let own = |version| ("rust", "extra", vec![doc("src/lib.rs", uses(version))]);
+    // Where nothing says that the saved package is the one.
+    let unsure = |version: &str, dependency: &str| {
+        let core = format!("[package]\nname='core'\nversion{version}\n");
+        let extra = package("extra", "1.0.0") + "[dependencies]\ncore = " + dependency;
+        Fixture::new(&[
+            ("Cargo.toml", "[workspace.package]\nversion='1.0.0'\n"),
+            ("core/Cargo.toml", &core),
+            ("core/src/lib.rs", "pub struct Part;\npub struct Other;\n"),
+            ("extra/Cargo.toml", &extra),
+            ("extra/src/lib.rs", source),
+        ])
+    };
+    let release = unsure("='1.0.0'", "'1.0.0'");
+    let inherited = unsure(".workspace=true", "{ path = '../core' }");
     let part = record(&core("1.0.0", "Part"), true, &[0, 11, 15]);
     let declared = doc("core/src/lib.rs", vec![part]);
     let whole = vec![declared.clone(), doc("extra/src/lib.rs", uses("1.0.0"))];
-    for (all, expected) in [
-        (vec![("rust", ".", whole), own("1.0.0")], "jump scip"),
+    for (f, all, expected) in [
+        (&f, vec![("rust", ".", whole), own("1.0.0")], "jump scip"),
         // It does not hold the file, so it can be of other packages.
         (
+            &f,
             vec![("rust", ".", vec![declared]), own("1.0.0")],
             "jump resolved",
         ),
-        (vec![own("1.0.0")], "jump resolved"),
+        (&f, vec![own("1.0.0")], "jump resolved"),
         // A release of it from a registry.
-        (vec![own("0.9.0")], "external"),
+        (&f, vec![own("0.9.0")], "external"),
+        (&release, vec![own("1.0.0")], "external"),
+        (&inherited, vec![own("0.9.0")], "external"),
     ] {
-        let nav = built(&f, &all, "extra/src/lib.rs").await?;
+        let nav = built(f, &all, "extra/src/lib.rs").await?;
         let (kind, found) = places(&nav, 2, 12).await?;
         assert_eq!(kind, expected);
         assert!(
@@ -5287,10 +5335,47 @@ async fn a_helper_shared_by_tests_is_found_from_each() -> Result<()> {
     // Its code is here, though no place for it is known.
     let derived = nav.point("head", "definition", 3, 18).await?;
     assert_eq!(derived["answer"]["saved"], true, "{derived}");
-    nav.path = "tests/utils/mod.rs".into();
-    for (line, incomplete) in [(1, true), (2, false)] {
-        let uses = nav.point("head", "references", line, 8).await?;
-        assert_eq!(uses["incomplete"], incomplete, "{uses}");
+    for (path, line, column, incomplete) in [
+        ("tests/utils/mod.rs", 1, 8, true),
+        ("tests/one.rs", 3, 10, true),
+        ("tests/two.rs", 3, 10, true),
+        ("tests/utils/mod.rs", 2, 8, false),
+    ] {
+        nav.path = path.into();
+        let uses = nav.point("head", "references", line, column).await?;
+        assert_eq!(uses["incomplete"], incomplete, "{path}: {uses}");
+    }
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+// scip-python gives most names of installed packages the project's own name.
+#[tokio::test]
+async fn an_installed_python_package_stays_external() -> Result<()> {
+    let f = Fixture::new(&[
+        ("pyproject.toml", "[project]\nname='app'\nversion='1.0'\n"),
+        (
+            "app.py",
+            "from flask import Flask\ndef make(): return Flask()\n",
+        ),
+    ]);
+    let flask = "scip-python python app 1.0 `flask.app`/Flask#";
+    let mut app = doc(
+        "app.py",
+        vec![
+            record(flask, false, &[0, 18, 23]),
+            record("scip-python python app 1.0 app/make().", true, &[1, 4, 8]),
+            record(flask, false, &[1, 19, 24]),
+        ],
+    );
+    app.symbols.push(wire::Symbol {
+        symbol: flask.into(),
+        documentation: vec!["class Flask".into()],
+        ..Default::default()
+    });
+    let nav = built(&f, &[("python", ".", vec![app])], "app.py").await?;
+    for (line, column) in [(1, 19), (2, 20)] {
+        assert_eq!(places(&nav, line, column).await?.0, "external");
     }
     nav.api.shutdown().await;
     Ok(())

@@ -10,6 +10,7 @@ mod python;
 mod resolve;
 mod unread;
 use crate::Grammar;
+pub use cargo::by_path;
 pub use gomod::GoManifest;
 pub use jvm::jvm_packages;
 use serde::Serialize;
