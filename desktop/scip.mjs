@@ -1323,7 +1323,9 @@ export async function repositoryIndexes(page, fixture) {
     await show(python, "Attached · current");
     await press("Escape");
 
-    // A page that follows the working tree, after an edit in another file.
+    // A page that follows the working tree, after an edit in another file. It looks
+    // often enough to lose a look and still be in time.
+    cli("config", "set", "viewer.refresh_ms=500");
     await page.evaluate(async (repo) => {
       const { owner } = await import("/session.js");
       const { exploration_id } = await (await owner("explore", { repo })).json();
@@ -1439,6 +1441,7 @@ export async function repositoryIndexes(page, fixture) {
     removal.resolve();
     server.close();
     await page.removeLocatorHandler(dismiss);
+    cli("config", "unset", "viewer.refresh_ms");
     cli("config", "unset", "index.rust");
     cli("config", "unset", "index.python");
   }
