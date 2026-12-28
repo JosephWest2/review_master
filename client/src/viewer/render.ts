@@ -1226,12 +1226,27 @@ export function renderCode(
       start < host.scrollTop ||
       start + heights.line > host.scrollTop + host.clientHeight
     )
-      host.scrollTop = start - roomAbove(host.clientHeight, heights.line);
+      host.scrollTop = standing(active);
     focus();
     draw();
     if (mode === "line" || mode === "step" || (which && !mode))
       revealDestination();
     shade(rows, lines, selection);
+  }
+  // Where the pane starts for a jump to these rows. The removed lines right above
+  // them are what they replaced, so it starts at the first of those if all fit.
+  function standing(first: number, last = first) {
+    const [start, end] = [heights.top(first), heights.top(last + 1)];
+    const pane = host.clientHeight;
+    const top = start - roomAbove(pane, end - start);
+    let old = first;
+    const removed = (row: number) => {
+      const { base, head } = rows.data.get(row) ?? {};
+      return base && !head;
+    };
+    if (!removed(first)) while (removed(old - 1)) old--;
+    const above = heights.top(old);
+    return above < top && end - above <= pane ? above : top;
   }
   // Bring the name, or the start of the line, into its pane.
   function revealAcross() {
@@ -1275,16 +1290,14 @@ export function renderCode(
     host.scrollTop += box.top - top - roomAbove(bottom - top, box.height);
     draw();
   }
-  function change(direction: number) {
-    const places = page.marks?.changes.map((r) => r[0]);
-    if (!places?.length) return;
+  function change(direction: number, round = true) {
+    const places = page.marks?.changes.map((r) => r[0]) ?? [];
     if (direction < 0) places.reverse();
-    jump(
-      places.find((n) => (n - active) * direction > 0) ?? places[0],
-      undefined,
-      1,
-      "line",
-    );
+    const next = places.find((n) => (n - active) * direction > 0);
+    const to = next ?? (round ? places[0] : undefined);
+    if (to === undefined) return false;
+    jump(to, undefined, 1, "line");
+    return true;
   }
   function autoscroll() {
     if (!drag || !pointer) return;
@@ -1781,7 +1794,7 @@ export function renderCode(
       : options.snippet?.last;
     if (last === undefined)
       return start + (options.position?.offset ?? 0) + shift;
-    return start - roomAbove(host.clientHeight, heights.top(last + 1) - start);
+    return standing(restored ? active : options.start, last);
   }
   // A short file needs room to move up behind the Find bar. Changes only gives
   // it just when Find opens, so that a change does not go out of view.

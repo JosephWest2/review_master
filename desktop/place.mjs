@@ -41,6 +41,8 @@ export async function keepsThePlace(page, root, env, rvw) {
   };
   for (const [name, last] of Object.entries(endings))
     put(`${name}.md`, [...steps.flatMap(part), ...last]);
+  put("README.md", ["# Read this first"]);
+  put("LICENSE", ["Permission"]);
   for (const i of steps) put(`z${i}.txt`, ["Fills the tree."]);
   git("add", ".");
   const who = ["-c", "user.name=Example", "-c", "user.email=test@example.invalid"];
@@ -71,6 +73,8 @@ export async function keepsThePlace(page, root, env, rvw) {
     assert.ok(Math.abs((await top(code)) - expected) <= 1, `${what}: ${await top(code)}`);
   };
 
+  await guide.getByText("Read this first").waitFor();
+
   // Back and Forward, with the keys and with the buttons of the browser.
   for (const [back, forward] of [
     [() => press("Alt+ArrowLeft"), () => press("Alt+ArrowRight")],
@@ -90,6 +94,17 @@ export async function keepsThePlace(page, root, env, rvw) {
     await back();
     await at("long.ts", 900, "back to a place that was scrolled since");
   }
+
+  // So is going to a line that was out of view.
+  await open("long.ts");
+  for (const line of [280, 20]) {
+    await press("Control+g");
+    await page.getByRole("dialog", { name: "Go to line" }).locator("input").fill(`${line}`);
+    await press("Enter");
+    await code.locator(`.row.active[aria-label*="line ${line}"]`).waitFor();
+  }
+  await press("Alt+ArrowLeft");
+  await code.locator('.row.active[aria-label*="line 280"]').waitFor();
 
   // A jump puts its line a third of the way down, also below lines that wrap. The
   // end of the file can be in the way.

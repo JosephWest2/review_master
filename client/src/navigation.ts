@@ -42,8 +42,8 @@ export interface Place extends Comparison {
   kept?: Place["range"];
   target?: Target;
   position?: Position;
-  // Opens at the first change of the file.
-  firstChange?: boolean;
+  // Opens at this change of the file.
+  change?: "first" | "last";
   reading?: Pick<Item, "id" | "target">;
   changes?: boolean;
   split?: boolean;
