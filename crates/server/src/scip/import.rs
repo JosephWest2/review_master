@@ -272,7 +272,12 @@ fn expansions(occurrences: &[Bytes]) -> Result<HashMap<[usize; 4], Vec<String>>>
     Ok(found)
 }
 
+/// How scip-go names a module that it knows by its path.
+const GO_PATH: &str = "scip-go gomod /";
+
 struct Import<'a> {
+    /// The names of saved Go modules by their path.
+    modules: HashMap<String, String>,
     limit: &'a Limit,
     macros: HashMap<String, Macro>,
     /// Review Master built the index and compares the sources itself.
@@ -303,8 +308,16 @@ pub(super) fn spelling(word: &str) -> &str {
 }
 
 impl Import<'_> {
-    fn intern(&mut self, key: String) -> Result<usize> {
+    fn intern(&mut self, mut key: String) -> Result<usize> {
         ensure!(!key.is_empty() && key.len() <= 8192, "Invalid SCIP symbol");
+        // Its own index has the other name.
+        if key.starts_with(GO_PATH)
+            && let Some((package, _)) = display::identity(&key)
+            && let Some(path) = package.strip_prefix("gomod ")
+            && let Some(name) = self.modules.get(path)
+        {
+            key = key.replacen(path, name, 1);
+        }
         let local = key.starts_with("local ");
         let names = if local {
             &mut self.locals
@@ -804,6 +817,11 @@ pub(super) fn compile(
         CREATE INDEX uses ON sites(sym,def DESC,file,line,col);")?;
     let transaction = conn.transaction()?;
     let mut import = Import {
+        modules: if index.tool == "scip-go" {
+            super::packages::go_modules(root, reader, snapshot)?
+        } else {
+            HashMap::new()
+        },
         typescript: index.tool == "scip-typescript",
         clang: index.tool == "scip-clang",
         // Clang counts bytes. scip-python is JavaScript and counts as that does.

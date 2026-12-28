@@ -782,14 +782,21 @@ impl Builds {
                 offline(&mut command);
                 // Even readonly go list writes go.work.sum beside the workspace.
                 let file = info["GOWORK"].as_str().unwrap_or_default();
+                let mut spec = Value::Null;
                 if !file.is_empty() && file != "off" {
+                    std::fs::metadata(file).map_err(|e| Outcome::Failed(format!("Cannot read Go workspace {file}. Restore it, correct GOWORK or unset it. {e}")))?;
+                    spec = go(&["work", "edit", "-json", file]).await?;
+                }
+                // Go refuses a module that go.work does not list, so that one
+                // stands alone.
+                if listed(&spec, Path::new(file), root) {
                     work = tempfile::tempdir_in(output.parent().unwrap())?;
                     let copy = work.path().join("go.work");
                     let dest = copy
                         .to_str()
                         .ok_or_else(|| Outcome::Failed("Expected UTF-8".into()))?;
                     let base = Path::new(file).parent().unwrap();
-                    std::fs::copy(file, &copy).map_err(|e| Outcome::Failed(format!("Cannot copy Go workspace {file}. Restore it, correct GOWORK or unset it. {e}")))?;
+                    std::fs::copy(file, &copy)?;
                     let sum = PathBuf::from(format!("{file}.sum"));
                     resolution.record(sum.clone())?;
                     if sum.exists() {
@@ -802,13 +809,6 @@ impl Builds {
                         std::os::unix::fs::symlink(&vendor, work.path().join("vendor"))
                             .map_err(|e| setup("vendored Go modules", &vendor, e))?;
                     }
-                    // Name the file that the person can correct.
-                    let spec = go(&["work", "edit", "-json", dest])
-                        .await
-                        .map_err(|e| match e {
-                            Outcome::Failed(e) => Outcome::Failed(e.replace(dest, file)),
-                            e => e,
-                        })?;
                     let edits =
                         relocate(&spec, base, file).map_err(|e| Outcome::Failed(e.to_string()))?;
                     if !edits.is_empty() {
@@ -820,6 +820,7 @@ impl Builds {
                     command.env("GOWORK", dest);
                     check.env("GOWORK", dest);
                 } else {
+                    resolution.settings["GOWORK"] = json!("off");
                     let flags = info["GOFLAGS"]
                         .as_str()
                         .unwrap_or_default()
@@ -836,7 +837,6 @@ impl Builds {
                     .await?;
                 if !ok {
                     if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
-                        let cause = super::languages::placed(cause, root, &place.repo);
                         return Err(Outcome::Lacks(cause, line));
                     }
                     return Err(Outcome::Failed(format!(
@@ -1109,6 +1109,17 @@ fn heap(memory: u64) -> u64 {
     }
 }
 
+/// Whether this go.work has the module that a directory belongs to.
+fn listed(spec: &Value, file: &Path, directory: &Path) -> bool {
+    let base = file.parent().unwrap_or(file);
+    let of = |path: &Path| path.canonicalize().ok();
+    let module = directory.ancestors().find(|d| d.join("go.mod").is_file());
+    let module = module.and_then(of);
+    let mut used = spec["Use"].as_array().into_iter().flatten();
+    module.is_some()
+        && used.any(|e| of(&base.join(e["DiskPath"].as_str().unwrap_or("."))) == module)
+}
+
 // Let Go parse and rewrite the workspace, preserving its other directives.
 fn relocate(spec: &Value, base: &Path, file: &str) -> std::io::Result<Vec<String>> {
     let mut edits = vec![];
@@ -1131,13 +1142,16 @@ fn relocate(spec: &Value, base: &Path, file: &str) -> std::io::Result<Vec<String
             && let Some(path) = new["Path"].as_str().filter(|p| Path::new(p).is_relative())
         {
             let old = &entry["Old"];
+            // The indexer names the module by this path, and the import looks for it.
+            let path = base.join(path);
+            let path = path.canonicalize().unwrap_or(path);
             let version = old["Version"]
                 .as_str()
                 .map_or(String::new(), |v| format!("@{v}"));
             edits.push(format!(
                 "-replace={}{version}={}",
                 old["Path"].as_str().unwrap(),
-                base.join(path).display()
+                path.display()
             ));
         }
     }
