@@ -210,7 +210,6 @@ export async function readReview(page, root, env, rvw) {
   await whole.waitFor({ state: "detached" });
   await page.setViewportSize({ width: 1280, height: 720 });
 
-  execFileSync(rvw, ["config", "set", "review.undo_ms=500"], options);
   // The key that posts a comment records the answer once there is one.
   await page.keyboard.press("r");
   const dialog = page.getByRole("dialog");
@@ -223,6 +222,19 @@ export async function readReview(page, root, env, rvw) {
   await frames(page);
   assert.equal(await dialog.count(), 1);
   await dialog.locator(".option").nth(1).click();
+  await page.keyboard.press("Control+Enter");
+  // After Undo it opens on the answer that is chosen, and Enter leaves that so.
+  await page.locator(".top .hold").getByRole("button", { name: "Undo" }).click();
+  await page.locator(".answers button").first().waitFor();
+  await page.keyboard.press("r");
+  const chosen = dialog.locator(".option[aria-pressed=true]");
+  assert.match(await chosen.textContent(), /Request changes/);
+  await focused("dialog .option");
+  await page.keyboard.press("Enter");
+  assert.match(await chosen.textContent(), /Request changes/);
+  assert.equal(await dialog.count(), 1);
+  assert.equal(agent("status", { review_id: review.review_id }).review.status, "pending");
+  execFileSync(rvw, ["config", "set", "review.undo_ms=500"], options);
   const answered = page.waitForResponse((r) => r.url().endsWith("/owner/respond") && r.ok());
   await page.keyboard.press("Control+Enter");
   await answered;
