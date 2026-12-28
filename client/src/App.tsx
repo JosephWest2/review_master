@@ -3704,9 +3704,10 @@ export function App() {
                 Explorer
               </button>
               <span class="cut">
+                {/* In here it takes no room from the buttons, which could wrap. */}
+                <output>{building() && "Building index… · "}</output>
                 {status()} {review() ? ` · Revision ${num()}` : ""}
               </span>
-              <span role="status">{building() && "Building index…"}</span>
               <Show when={git()}>
                 <button
                   type="button"

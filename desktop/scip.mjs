@@ -1335,6 +1335,18 @@ export async function repositoryIndexes(page, fixture) {
     await press("Escape");
     const building = page.locator("footer").getByText("Building index…");
     await building.waitFor();
+    // In a narrow window the buttons still fit in one row beside it.
+    const rows = await page.locator("footer").evaluate((footer) => {
+      const others = [...footer.children].filter((el) => !el.matches("span") && el.offsetWidth);
+      const status = getComputedStyle(footer.querySelector(".cut"));
+      const widths = others.map((el) => el.getBoundingClientRect().width);
+      const room = parseFloat(status.paddingLeft) + parseFloat(status.paddingRight) + 1;
+      footer.style.width = `${widths.reduce((a, b) => a + b, room)}px`;
+      const tops = new Set(others.map((el) => el.offsetTop));
+      footer.style.width = "";
+      return tops.size;
+    });
+    assert.equal(rows, 1);
     index("cancel");
     await building.waitFor({ state: "detached" });
     put("mode", "fail");
