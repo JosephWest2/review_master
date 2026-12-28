@@ -128,7 +128,7 @@ export async function desktopComment(page) {
 }
 
 // A command that opens another page while someone writes only offers it.
-export async function openWhileTyping(page, cli, { agent, path }, repo, folder) {
+export async function openWhileTyping(page, cli, { agent, path }, repo, folder, reportPaint) {
   const field = page.locator(".blurb textarea");
   const here = page.url();
   await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
@@ -203,19 +203,23 @@ export async function openWhileTyping(page, cli, { agent, path }, repo, folder) 
   await page.locator(".code .marker.draft").first().click();
   assert.equal(await field.inputValue(), "Half a text");
   await field.fill("");
-  // Nobody has to say that the page with the notice went away.
-  for (const leave of ["goForward", "reload"]) {
+  // Nobody has to say that the page with the notice went away. The pages after it take keys
+  // once they are painted.
+  const paint = await page.addInitScript(reportPaint);
+  for (const leave of ["goBack", "reload"]) {
     const left = offers();
     await another.waitFor();
     await field.press("Escape");
     await field.waitFor({ state: "detached" });
     await page[leave]();
     await gone(left);
-    if (leave === "goForward") await page.goBack();
+    if (leave === "goBack") await page.goForward();
+    await page.locator(".source[data-presented], .source [data-presented]").first().waitFor();
     await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
     await page.keyboard.press("c");
     await field.waitFor();
   }
+  await paint.dispose();
   // Opened, it is a page like any other.
   const last = offers();
   await another.getByRole("button", { name: "Open", exact: true }).click();

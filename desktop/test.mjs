@@ -1916,7 +1916,7 @@ async function installed(t, part, phase) {
   cli("config", "unset", "viewer.colors.background");
   phase("desktop comment");
   await desktopComment(page);
-  await openWhileTyping(page, cli, submission, join(root, "thread-test"), plain);
+  await openWhileTyping(page, cli, submission, join(root, "thread-test"), plain, reportPaint);
   phase("desktop actions");
   await viewerActions(page, root, env, rvw, submission, t);
   phase("desktop overlap");
