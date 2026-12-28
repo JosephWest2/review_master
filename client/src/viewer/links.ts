@@ -51,7 +51,13 @@ export type Answer =
       statement: string;
       reference?: string;
     }
-  | { kind: "external"; origin: string; signature?: string | null }
+  | {
+      kind: "external";
+      origin: string;
+      signature?: string | null;
+      /** Its package is in this repository. */
+      saved?: boolean;
+    }
   | { kind: "none" | "name_only" };
 export interface Lookup {
   answer: Answer;

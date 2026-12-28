@@ -233,6 +233,17 @@ names depend on the code and not on its history. Uses in several projects built 
 without regard to the commit that scip-go and scip-python write into a symbol. Its file name still
 holds the commit it was built on, for the clean-up.
 
+A definition is taken from another index only on proof that it is the one meant, because two packages
+can have the same name and version, and a wrong jump is worse than a list. An equal name is no proof
+([#656](https://github.com/JosephWest2/review_master/issues/656)). Two things are. When a second index holds the same file, it was built from the same
+packages, and answers at the places where the first knows nothing or only that a name comes from
+elsewhere. The index that answers at a place also lists it as a use, so that none is lost or there
+twice. For Go, `go.mod` and `go.work` say which directory a module path stands for.
+Otherwise the parser answers for the packages that are certain to be saved here, without the places
+that the index rules out, and only of them the reader is told "No definition". For Rust these are the
+packages that the index holds code of, and those that `Cargo.toml` reads by path. scip-python gives
+names of installed packages the project's own name, so for Python nothing is certain.
+
 An agent that edits and builds would leave one index for each state of the working tree, so a build
 [removes those nobody can expect](../using.md#pointing-and-navigating). A file goes only on proof
 that it is no commit's: its name matches a commit in the checkout's reflog, and no commit there has

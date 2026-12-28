@@ -5007,6 +5007,7 @@ fn duplicate_identities_are_specific_to_manager_name_and_version() -> Result<()>
     assert_eq!(f.open().file("main.ts", None)?.links().count(), keys.len());
     let dbs = navigation(
         Database::all(f.dir.path(), "project", &f.snapshot, None),
+        "project",
         &f.reader,
         &f.snapshot,
     );
@@ -5015,5 +5016,456 @@ fn duplicate_identities_are_specific_to_manager_name_and_version() -> Result<()>
         file.links().map(|l| l.span.line).collect::<Vec<_>>(),
         [5, 6, 7, 8, 11, 12, 15]
     );
+    Ok(())
+}
+
+/// Attaches each as a build of its project and opens a file.
+async fn built(f: &Fixture, all: &[(&str, &str, Vec<Document>)], file: &str) -> Result<Navigation> {
+    let root = f.dir.path().canonicalize()?.join("source");
+    let api = crate::Api::open(f.dir.path(), 0, "a".repeat(64)).await?;
+    for (language, project, docs) in all {
+        let tool = crate::indexing::RECIPES
+            .iter()
+            .find(|r| r.language == *language);
+        let index = f.write_index(docs, Some(tool.unwrap().indexer), &[])?;
+        let snapshot = f.reader.snapshot("WORKTREE")?;
+        let language = tool.unwrap().language;
+        let mut inputs = Inputs::capture(&root, snapshot, Default::default(), language)?;
+        inputs.built.project = (*project).into();
+        inputs.built.resolution.environment = "recorded".into();
+        let work = root.join("go.work");
+        let work = if work.exists() {
+            work.to_str().unwrap()
+        } else {
+            ""
+        };
+        inputs.built.resolution.settings = json!({"GOWORK": work});
+        api.attach_built(root.to_str().unwrap().into(), index, inputs)
+            .await?;
+    }
+    let shot = api.explore(json!({"repo":root})).await?;
+    Ok(Navigation {
+        api,
+        exploration: shot["exploration_id"].clone(),
+        path: file.into(),
+    })
+}
+
+/// The kind of an answer and how it was found, with its places. Streamed links and a lookup agree.
+async fn places(nav: &Navigation, line: u32, column: u32) -> Result<(String, Vec<String>)> {
+    let page = nav.refreshed("head").await?;
+    let point = nav.point("head", "definition", line, column).await?["answer"].clone();
+    let streamed = &link(&page, line, column)["answer"];
+    match streamed["id"].as_u64() {
+        Some(id) => assert_eq!(page["candidates"][id as usize], point),
+        None => assert_eq!(*streamed, point),
+    }
+    let one = point["target"]
+        .as_object()
+        .map(|_| vec![point["target"].clone()]);
+    let all = one.or_else(|| point["targets"].as_array().cloned());
+    let place = |t: &Value| format!("{}:{}", t["path"].as_str().unwrap(), t["line"]);
+    let all = all.unwrap_or_default().iter().map(place).collect();
+    let words = ["kind", "badge"].map(|key| point[key].as_str());
+    let saved = (point["saved"] == true).then_some("saved");
+    let kind: Vec<_> = words.into_iter().chain([saved]).flatten().collect();
+    Ok((kind.join(" "), all))
+}
+
+#[tokio::test]
+async fn a_go_name_leads_to_the_module_that_the_project_reads() -> Result<()> {
+    let (own, before) = ("222222222222", "111111111111");
+    let replace = |to: &str| format!("require ex.com/a v1.0.0\nreplace ex.com/a => {to} // here\n");
+    let version = |used: &str, more: &str| {
+        let two = "replace ex.com/a v1.0.0 => ../a\nreplace ex.com/a v1.1.0 => ../other\n";
+        format!("require ex.com/a {used}\n{more}{two}")
+    };
+    let block = "require ex.com/a v1.0.0\nreplace (\n\tex.com/a v1.0.0 => ../a\n)\n";
+    let used = "go 1.21\nuse (\n\t./a\n\t./b\n)\n";
+    let overridden = "use ./b\nreplace ex.com/a => ../other\n";
+    let jump = ("jump scip", vec!["a/a.go:2"]);
+    let parsed = ("jump resolved", vec!["a/a.go:2"]);
+    let external = ("external", vec![]);
+    for (name, module, work, version, indexed, expected) in [
+        ("replaced", replace("../a").as_str(), "", own, true, &jump),
+        ("in a block", block, "", own, true, &jump),
+        ("a release", &replace("../a"), "", "v1.0.0", true, &external),
+        ("outside", &replace("../../a"), "", own, true, &external),
+        // A tag gives the project the version of a release it depends on.
+        (
+            "not replaced",
+            "require ex.com/a v1.0.0\n",
+            "",
+            own,
+            true,
+            &external,
+        ),
+        // The code here has the tag of the release that is used.
+        (
+            "another version",
+            &version("v1.5.0", ""),
+            "",
+            "v1.5.0",
+            true,
+            &external,
+        ),
+        // A dependency asks for more than the project does.
+        (
+            "a raised version",
+            &version("v1.0.0", ""),
+            "",
+            "v1.5.0",
+            true,
+            &external,
+        ),
+        ("two versions", &version("v1.0.0", ""), "", own, true, &jump),
+        (
+            "a version and any",
+            &version("v1.0.0", "replace ex.com/a => ../other\n"),
+            "",
+            own,
+            true,
+            &jump,
+        ),
+        // The module in the directory calls itself what the other one is called.
+        (
+            "its own path is elsewhere",
+            "replace ex.com/x => ../a\nreplace ex.com/a => ../../a\n",
+            "",
+            own,
+            true,
+            &external,
+        ),
+        ("a workspace", "", used, ".", true, &jump),
+        (
+            "another workspace",
+            "",
+            "use (\n./b\n../a\n)",
+            ".",
+            true,
+            &external,
+        ),
+        (
+            "overridden",
+            &replace("../a"),
+            overridden,
+            own,
+            true,
+            &external,
+        ),
+        // The directory has a module of another name, so no name is equal.
+        ("renamed", &replace("../a"), "", own, true, &parsed),
+        // The parser resolves the import, and is right about the directory.
+        ("no index of it", &replace("../a"), "", own, false, &parsed),
+    ] {
+        let main = "package b\nimport \"ex.com/a\"\nfunc Go() { a.Add() }\n";
+        let module = format!("module ex.com/b\n{module}");
+        let mut files = vec![
+            (
+                "a/go.mod",
+                match name {
+                    "renamed" => "module ex.com/fork\n",
+                    _ => "module ex.com/a\n",
+                },
+            ),
+            ("a/a.go", "package a\nfunc Add() {}\n"),
+            ("b/go.mod", &module),
+            ("b/b.go", main),
+        ];
+        if !work.is_empty() {
+            files.push(("go.work", work));
+        }
+        let f = Fixture::new(&files);
+        let path = if name == "renamed" { "fork" } else { "a" };
+        let add = |version| format!("scip-go gomod ex.com/{path} {version} `ex.com/a`/Add().");
+        let own = if version == "v1.5.0" { version } else { own };
+        let go = format!("scip-go gomod ex.com/b {own} `ex.com/b`/Go().");
+        let calls = vec![
+            record(&go, true, &[2, 5, 7]),
+            record(&add(version), false, &[2, 14, 17]),
+        ];
+        let mut all = vec![("go", "b", vec![doc("b.go", calls)])];
+        if indexed {
+            // Built at an earlier commit. Its own path is in its names.
+            let own_name = add(before).replace("`ex.com/a`", &format!("`ex.com/{path}`"));
+            let add = record(&own_name, true, &[1, 5, 8]);
+            all.push(("go", "a", vec![doc("a.go", vec![add])]));
+        }
+        let nav = built(&f, &all, "b/b.go").await?;
+        let (kind, found) = places(&nav, 3, 15).await?;
+        assert_eq!(
+            (kind.as_str(), found),
+            (
+                expected.0,
+                expected.1.iter().map(|s| s.to_string()).collect()
+            ),
+            "{name}"
+        );
+        nav.api.shutdown().await;
+    }
+    Ok(())
+}
+
+// axum-extra in axum has its own index beside the one of the workspace.
+#[tokio::test]
+async fn a_rust_name_of_another_crate_here_is_not_external() -> Result<()> {
+    let package = |name, version| format!("[package]\nname='{name}'\nversion='{version}'\n");
+    let extra = package("extra", "1.0.0")
+        + "[dependencies]\ncore = { path = '../core' }\nnear = { path = '../near' }\n";
+    let source = "use core::Part;\nfn take(_: Part) {}\nuse near::Other;\n";
+    let f = Fixture::new(&[
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers=['core','extra','near']\n",
+        ),
+        ("core/Cargo.toml", &package("core", "1.0.0")),
+        ("core/src/lib.rs", "pub struct Part;\n"),
+        ("near/Cargo.toml", &package("near", "1.0.0")),
+        ("near/src/lib.rs", "pub struct Other;\n"),
+        ("extra/Cargo.toml", &extra),
+        ("extra/src/lib.rs", source),
+    ]);
+    let core = |version, name| format!("rust-analyzer cargo core {version} lib/{name}#");
+    let take = "rust-analyzer cargo extra 1.0.0 lib/take().";
+    let uses = |version| {
+        vec![
+            record(&core(version, "Part"), false, &[0, 10, 14]),
+            record(take, true, &[1, 3, 7]),
+            record(&core(version, "Part"), false, &[1, 11, 15]),
+            // As a macro in near can make it from what is in core.
+            record(&core(version, "Other"), false, &[2, 10, 15]),
+        ]
+    };
+    let own = |version| ("rust", "extra", vec![doc("src/lib.rs", uses(version))]);
+    // Where nothing says that the saved package is the one.
+    let unsure = |version: &str, dependency: &str| {
+        let core = format!("[package]\nname='core'\nversion{version}\n");
+        let extra = package("extra", "1.0.0") + "[dependencies]\ncore = " + dependency;
+        Fixture::new(&[
+            ("Cargo.toml", "[workspace.package]\nversion='1.0.0'\n"),
+            ("core/Cargo.toml", &core),
+            ("core/src/lib.rs", "pub struct Part;\npub struct Other;\n"),
+            ("extra/Cargo.toml", &extra),
+            ("extra/src/lib.rs", source),
+        ])
+    };
+    let release = unsure("='1.0.0'", "'1.0.0'");
+    let inherited = unsure(".workspace=true", "{ path = '../core' }");
+    let part = record(&core("1.0.0", "Part"), true, &[0, 11, 15]);
+    let declared = doc("core/src/lib.rs", vec![part]);
+    let whole = vec![declared.clone(), doc("extra/src/lib.rs", uses("1.0.0"))];
+    for (f, all, expected) in [
+        (&f, vec![("rust", ".", whole), own("1.0.0")], "jump scip"),
+        // It does not hold the file, so it can be of other packages.
+        (
+            &f,
+            vec![("rust", ".", vec![declared]), own("1.0.0")],
+            "jump resolved",
+        ),
+        (&f, vec![own("1.0.0")], "jump resolved"),
+        // A release of it from a registry.
+        (&f, vec![own("0.9.0")], "external"),
+        (&release, vec![own("1.0.0")], "external"),
+        (&inherited, vec![own("0.9.0")], "external"),
+    ] {
+        let nav = built(f, &all, "extra/src/lib.rs").await?;
+        let (kind, found) = places(&nav, 2, 12).await?;
+        assert_eq!(kind, expected);
+        assert!(
+            kind == "external" || found == ["core/src/lib.rs:1"],
+            "{found:?}"
+        );
+        if kind == "jump scip" {
+            // Both indexes have the two places in this file.
+            let uses = nav.point("head", "references", 2, 12).await?;
+            let uses = uses["answer"]["targets"].as_array().unwrap();
+            let place = |t: &Value| format!("{}:{}", t["path"].as_str().unwrap(), t["line"]);
+            let uses: Vec<_> = uses.iter().map(place).collect();
+            assert_eq!(
+                uses,
+                [
+                    "core/src/lib.rs:1",
+                    "extra/src/lib.rs:1",
+                    "extra/src/lib.rs:2"
+                ]
+            );
+        }
+        // The parser finds one in another package than the index names.
+        let (kind, _) = places(&nav, 3, 11).await?;
+        assert_eq!(kind.contains("saved"), expected != "external", "{kind}");
+        assert!(kind.starts_with("external"), "{kind}");
+        nav.api.shutdown().await;
+        fs::remove_dir_all(f.dir.path().join("scip"))?;
+    }
+    Ok(())
+}
+
+// tests/utils/command.rs in bat. rust-analyzer names a helper once for each
+// test that has the module, and defines only one of the names.
+#[tokio::test]
+async fn a_helper_shared_by_tests_is_found_from_each() -> Result<()> {
+    let main = "mod utils;\nuse utils::help;\nfn b() { help(); derived(); }\n";
+    let f = Fixture::new(&[
+        (
+            "Cargo.toml",
+            "[package]\nname='bat'\nversion.workspace=true\n",
+        ),
+        ("src/lib.rs", ""),
+        (
+            "tests/one.rs",
+            "mod utils;\nuse utils::help;\nfn a() { help(); }\n",
+        ),
+        ("tests/two.rs", main),
+        (
+            "tests/utils/mod.rs",
+            "pub fn help() {}\npub fn alone() {}\n",
+        ),
+    ]);
+    let name = |test, name| format!("rust-analyzer cargo bat 1.0.0 test/{test}/{name}");
+    let docs = vec![
+        doc(
+            "tests/one.rs",
+            vec![record(&name("one", "utils/help()."), false, &[2, 9, 13])],
+        ),
+        doc(
+            "tests/two.rs",
+            vec![
+                record(&name("two", "utils/help()."), false, &[2, 9, 13]),
+                record(&name("two", "impl#[A]derived()."), false, &[2, 17, 24]),
+            ],
+        ),
+        doc(
+            "tests/utils/mod.rs",
+            vec![
+                record(&name("one", "utils/help()."), true, &[0, 7, 11]),
+                record(&name("one", "utils/alone()."), true, &[1, 7, 12]),
+            ],
+        ),
+    ];
+    let mut nav = built(&f, &[("rust", ".", docs)], "tests/two.rs").await?;
+    let (_, found) = places(&nav, 3, 10).await?;
+    assert_eq!(found, ["tests/utils/mod.rs:1"]);
+    // The index holds the package, so its code is here, though no place for it
+    // is known and the manifest does not say the version.
+    let derived = nav.point("head", "definition", 3, 18).await?;
+    assert_eq!(derived["answer"]["saved"], true, "{derived}");
+    for (path, line, column, incomplete) in [
+        ("tests/utils/mod.rs", 1, 8, true),
+        ("tests/one.rs", 3, 10, true),
+        ("tests/two.rs", 3, 10, true),
+        ("tests/utils/mod.rs", 2, 8, false),
+    ] {
+        nav.path = path.into();
+        let uses = nav.point("head", "references", line, column).await?;
+        assert_eq!(uses["incomplete"], incomplete, "{path}: {uses}");
+    }
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+// scip-python gives most names of installed packages the project's own name.
+#[tokio::test]
+async fn an_installed_python_package_stays_external() -> Result<()> {
+    let f = Fixture::new(&[
+        ("pyproject.toml", "[project]\nname='app'\nversion='1.0'\n"),
+        (
+            "app.py",
+            "from flask import Flask\ndef make(): return Flask()\n",
+        ),
+    ]);
+    let flask = "scip-python python app 1.0 `flask.app`/Flask#";
+    let mut app = doc(
+        "app.py",
+        vec![
+            record(flask, false, &[0, 18, 23]),
+            record("scip-python python app 1.0 app/make().", true, &[1, 4, 8]),
+            record(flask, false, &[1, 19, 24]),
+        ],
+    );
+    app.symbols.push(wire::Symbol {
+        symbol: flask.into(),
+        documentation: vec!["class Flask".into()],
+        ..Default::default()
+    });
+    let nav = built(&f, &[("python", ".", vec![app])], "app.py").await?;
+    for (line, column) in [(1, 19), (2, 20)] {
+        assert_eq!(places(&nav, line, column).await?.0, "external");
+    }
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+// The cases of #656. Both packages are lib 1.0.0, so their names are equal.
+#[tokio::test]
+async fn a_declaration_in_another_index_never_replaces_the_one_that_is_meant() -> Result<()> {
+    let package = |name| format!(r#"{{"name":"{name}","version":"1.0.0"}}"#);
+    let (lib, app) = (package("lib"), package("app"));
+    let one = |ty| format!("export declare function choose(arg: {ty}): {ty};\n");
+    let (string, number) = (one("string"), format!("// header\n{}", one("number")));
+    let two = number.clone() + &one("boolean");
+    let large = format!("{number}//{}\n", "x".repeat(2_100_000));
+    let body = "export function choose(s: string): string { return s; }\n";
+    let key = "scip-typescript npm lib 1.0.0 `api.d.ts`/choose().";
+    let source = "scip-typescript npm lib 1.0.0 `api.ts`/choose().";
+    for (case, package, own, theirs, key, saved) in [
+        (1, &lib, ("api.ts", body), &number, source, true),
+        (2, &lib, ("api.d.ts", &*string), &two, key, true),
+        (3, &lib, ("api.d.ts", &string), &large, key, true),
+        (4, &app, ("lib/api.d.ts", &string), &number, key, true),
+        // Installed, and not in the repository.
+        (
+            5,
+            &app,
+            ("node_modules/lib/api.d.ts", &string),
+            &number,
+            key,
+            false,
+        ),
+    ] {
+        let import = match case {
+            4 => "./lib/api",
+            5 => "lib/api",
+            _ => "./api",
+        };
+        let main = format!("import {{choose}} from '{import}';\nchoose('hello');\n");
+        let copied = own.0.replace("api.d.ts", "package.json");
+        let theirs_at = if case == 1 { "b/api.ts" } else { "b/api.d.ts" };
+        let mut files = vec![
+            (".gitignore", "node_modules\n"),
+            ("package.json", package.as_str()),
+            ("main.ts", &main),
+            own,
+            ("b/package.json", &lib),
+            (theirs_at, theirs),
+            ("b/main.ts", "choose(1);\n"),
+        ];
+        if case > 3 {
+            files.push((&copied, &lib));
+        }
+        let f = Fixture::new(&files);
+        // The indexer left out the declaration, but names it.
+        let ours = "scip-typescript npm app 1.0.0 `main.ts`/";
+        let mut a = doc("main.ts", vec![record(key, false, &[1, 0, 6])]);
+        a.symbols.push(wire::Symbol {
+            symbol: ours.into(),
+            ..Default::default()
+        });
+        let lines = if case == 2 { 1..3 } else { 1..2 };
+        let b = lines
+            .map(|line| record(key, true, &[line, 24, 30]))
+            .collect();
+        let caller = doc("main.ts", vec![record(key, false, &[0, 0, 6])]);
+        let b = vec![doc(theirs_at.trim_start_matches("b/"), b), caller];
+        let all = [("typescript", ".", vec![a]), ("typescript", "b", b)];
+        let nav = built(&f, &all, "main.ts").await?;
+        let (kind, found) = places(&nav, 2, 1).await?;
+        assert!(
+            !kind.starts_with("jump") || !found[0].starts_with("b/"),
+            "{case}: {found:?}"
+        );
+        let meant = format!("{}:1", own.0);
+        assert_eq!(found.contains(&meant), saved, "{case}: {kind} {found:?}");
+        nav.api.shutdown().await;
+    }
     Ok(())
 }

@@ -75,6 +75,30 @@ pub(super) fn with_version(symbol: &str, version: &str) -> Option<String> {
     Some(format!("{}{version}{rest}", &symbol[..at]))
 }
 
+/// A name from rust-analyzer up to its package, and what follows the crate in
+/// that package: lib/, or test/ and others with the name of the crate.
+pub(super) fn rust_crate(symbol: &str) -> Option<(&str, &str)> {
+    let (package, version) = package(symbol)?;
+    let start = package.len() + version.len();
+    if package != "rust-analyzer cargo " {
+        return None;
+    }
+    let (kind, rest) = symbol[start..].split_once('/')?;
+    let code = match kind {
+        "lib" => rest,
+        "bin" | "test" | "example" | "bench" => rest.split_once('/')?.1,
+        _ => return None,
+    };
+    (!code.is_empty()).then_some((&symbol[..start], code))
+}
+
+/// Whether two crates of a package were built from the same declaration, as
+/// from a tests/common/mod.rs, if both names are found in one place.
+pub(super) fn same_code(a: &str, b: &str) -> bool {
+    let a = rust_crate(a);
+    a.is_some() && a == rust_crate(b)
+}
+
 fn simple(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"_$+-".contains(&b)
 }
