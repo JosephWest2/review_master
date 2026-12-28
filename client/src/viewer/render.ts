@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createRoot, on } from "solid-js";
 import type { Interval, Side } from "../api";
-import { type Command, choice, tip } from "../commands";
+import { type Command, choice, closesCard, tip } from "../commands";
 import { ownRules } from "../look";
 import type { Place, Position } from "../navigation";
 import { findLayer } from "./find";
@@ -1405,6 +1405,7 @@ export function renderCode(
   document.addEventListener(
     "keydown",
     (e) => {
+      closesCard(e, hint.shown());
       // In particular, holding Ctrl or Cmd to follow a name should leave
       // the preview on screen while deciding whether to click it.
       // Follow commands take the actual card before dismissing the

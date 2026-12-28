@@ -317,6 +317,11 @@ farAway();
     await bar.waitFor({ state: "detached" });
     await press("F8");
     await page.locator(".code .row.active").filter({ hasText: "function chain" }).waitFor();
+    // A card takes the first press alone.
+    await point(page, "chain(3)", "chain");
+    await page.locator(".signature").waitFor();
+    await press(key);
+    await page.locator(".signature").waitFor({ state: "detached" });
     assert.ok(await found.isVisible());
     await press(key);
     await found.waitFor({ state: "detached" });
