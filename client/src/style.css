@@ -985,7 +985,7 @@ main {
    goes to the title, up to its text, and to the row of the file. */
 .toolbar h1 {
   color: var(--ink);
-  flex: 1 1 min(13rem, 40%);
+  flex: 1 1 min(18rem, 40%);
   max-width: max-content;
   padding-inline: var(--bar-inset);
 }

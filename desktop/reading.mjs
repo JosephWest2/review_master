@@ -197,6 +197,20 @@ export async function readReview(page, root, env, rvw) {
   // entry without lines opens at the first change of its file.
   await page.goto(revised.items[0].url);
   await at("basket/count.txt", "line 90");
+  // The bar wraps before it cuts a short title.
+  const title = page.locator(".toolbar h1");
+  for (const width of [580, 600, 620, 640, 900, 920, 940, 960]) {
+    await page.setViewportSize({ width, height: 720 });
+    const cut = await title.evaluate((title) => {
+      const text = title.textContent;
+      title.textContent = "Check the compact header";
+      const cut = title.scrollWidth - title.clientWidth;
+      title.textContent = text;
+      return cut;
+    });
+    assert.ok(cut <= 0, `${cut} px of the title are cut at ${width} px`);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
   await button("Previous revision").click();
   await at(".cargo/audit.txt", "line 20");
   const marked = page.locator(".item").filter({ hasText: "Changed" });
