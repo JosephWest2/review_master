@@ -885,7 +885,8 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   const hung = ["The page is not responding.", true];
   if (!mac) assert.deepEqual(await questions(), [second, [waits[0], true], hung]);
   // After the crashes, Playwright can still name the page before. The window and the page
-  // say which one is there: the folder that was opened last.
+  // say which one is there: the folder that was opened last. The page can change the rest
+  // of its address between the two answers, and only the part after "#" names the folder.
   const shown = await crashing.evaluate(async ({ BrowserWindow }) => {
     const contents = BrowserWindow.getAllWindows()[0].webContents;
     return [contents.getURL(), await contents.mainFrame.executeJavaScript("location.href")];
@@ -898,7 +899,8 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   const known = { shown, playwright: written.url() };
   const says = () =>
     JSON.stringify(Object.entries(known).map(([who, at]) => [who, at, [at].flat().map(opens)]));
-  assert.equal(shown[0], shown[1], says());
+  const [hash, inPage] = shown.map((address) => new URL(address).hash);
+  assert.equal(hash, inPage, says());
   assert.equal(opens(shown[0]), realpathSync(folder), says());
   await ends();
   start(rvw, "0");
