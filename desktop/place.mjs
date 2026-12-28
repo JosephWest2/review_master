@@ -33,6 +33,7 @@ export async function keepsThePlace(page, root, env, rvw) {
     code: ["```js", ...steps.map((i) => `step(${i});`), "```"],
     diagram: ["```mermaid", "flowchart TD", "a --> b --> c --> d", "```"],
     html: ["<div>Left out</div>"],
+    list: steps.map((i) => `- Entry ${i}`),
   };
   for (const [name, last] of Object.entries(endings))
     put(`${name}.md`, [...steps.flatMap(part), ...last]);
@@ -188,6 +189,39 @@ export async function keepsThePlace(page, root, env, rvw) {
   await frames(page);
   const number = (text) => Number(text.match(/Part (\d+)/)[1]);
   assert.ok(Math.abs(number((await heading())[0]) - number(read)) < 3, read);
+  // The end of the source comes before the line at the top of the document's end.
+  await open("list.md");
+  await press("End");
+  await frames(page);
+  await press("Control+f");
+  await shows("list.md");
+  await press("Escape");
+  await guide.locator("h2").first().waitFor();
+  await frames(page);
+  const left = await guide.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+  assert.ok(left < 2, `${left} px above the end`);
+  // Inside a long list it goes on at the entry.
+  await press("Control+f");
+  await shows("list.md");
+  await frames(page);
+  await scroll(code, (await top(code)) - 300);
+  const entry = (pane, rows) =>
+    pane.evaluate((el, rows) => {
+      const { top } = el.getBoundingClientRect();
+      const seen = [...el.querySelectorAll(rows)].filter(
+        (row) => row.getBoundingClientRect().top > top - 5 && /Entry \d/.test(row.textContent),
+      );
+      const first = Math.min(...seen.map((row) => Number(row.textContent.match(/Entry (\d+)/)[1])));
+      return first;
+    }, rows);
+  const reached = await entry(code, ".row");
+  assert.ok(reached > 9, `Entry ${reached}`);
+  await press("Escape");
+  await guide.locator("h2").first().waitFor();
+  await frames(page);
+  const shown = await entry(guide, "li");
+  assert.ok(Math.abs(shown - reached) < 4, `Entry ${shown}, not ${reached}`);
+  await open("guide.md");
 
   // After a jump, here to a line, the source stays.
   await press("Control+f");

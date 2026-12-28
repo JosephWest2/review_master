@@ -1940,18 +1940,26 @@ export function App() {
       if (!doc) return;
       return () => {
         if (path() !== file || rendered() !== false) return;
-        // Whoever read on in the source goes on from there. Closing Find moves
-        // the code by a rounding error, which can be another line.
+        // Whoever read on in the source goes on from there. Its end can be in
+        // the way of the line where the document stood.
         const now = viewer()?.position();
-        const stayed = !now || !at || Math.abs(now.line - at.line) < 2;
-        preserve(
-          () => {
-            setRendered(before.rendered);
-            setChanges(before.changes);
-          },
-          true,
-          stayed ? { scrolled: at } : undefined,
-        );
+        const code = document.querySelector(".code");
+        const ended =
+          !!code && code.scrollTop + code.clientHeight > code.scrollHeight - 2;
+        const stayed =
+          !now ||
+          !at ||
+          Math.abs(now.line - at.line) < 2 ||
+          (ended && now.line < at.line);
+        return () =>
+          preserve(
+            () => {
+              setRendered(before.rendered);
+              setChanges(before.changes);
+            },
+            true,
+            stayed ? { scrolled: at } : undefined,
+          );
       };
     },
     fail,

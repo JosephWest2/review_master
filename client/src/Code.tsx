@@ -164,12 +164,28 @@ export function Code(props: {
   // Blocks that are not drawn have an estimated height. Those around the place
   // are drawn first, so that nothing on screen moves after the jump. Drawing
   // all of a long document would take too long.
-  function openDocument(at: NonNullable<Place["scrolled"]>) {
-    const { line, into } = at;
+  function openDocument(line: number, at?: Place["scrolled"]) {
     const doc = surface.querySelector(".document");
-    if (doc) reserve(doc, at);
+    if (doc && at) reserve(doc, at);
     const block = doc && blockAt(doc, line);
-    if (block) openAt(doc, block, into);
+    if (!block) return;
+    openAt(doc, block, at?.into ?? 0);
+    if (!at) openAt(doc, block, intoBlock(block, line));
+  }
+  // How far down the block the line is: at its table row, list item or other
+  // block inside, or among the lines of code.
+  function intoBlock(block: Element, line: number) {
+    const linesOf = (node: Element) =>
+      ((node as HTMLElement).dataset.lines ?? "").split("-").map(Number);
+    const node =
+      [...block.querySelectorAll("[data-lines]")]
+        .filter((inner) => linesOf(inner)[0] <= line)
+        .pop() ?? block;
+    const { top, height } = node.getBoundingClientRect();
+    const [first, last] = linesOf(node);
+    const share = (line - first) / (last - first + 1);
+    const code = node.matches("pre") ? Math.min(1, Math.max(0, share)) : 0;
+    return top - topOf(block) + height * code;
   }
   function openAt(doc: Element, block: Element, into: number) {
     const room = 3 * doc.clientHeight;
@@ -423,8 +439,9 @@ export function Code(props: {
           if (abort.signal.aborted) return;
           setDoc(events);
           const line = place.position?.line ?? first;
-          const at = place.scrolled ?? (line ? { line, into: 0 } : undefined);
-          if (at) openDocument(at);
+          const at = place.scrolled;
+          if (at) openDocument(at.line, at);
+          else if (line) openDocument(line);
           if (props.takeFocus()) focusDocument();
           setMessage("");
           props.report("Markdown");
