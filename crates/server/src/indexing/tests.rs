@@ -3713,6 +3713,10 @@ async fn the_members_of_a_cargo_workspace_are_built_with_it() -> anyhow::Result<
     std::fs::remove_file(root.join("fail"))?;
     let all = ["rust .", "rust apart", "rust own", "rust stray"];
     assert_eq!(built().await?, all);
+    // Cargo reads neither file in data.
+    let snapshot = fake.api.code.reader(&fake.scope)?.snapshot("WORKTREE")?;
+    let rows = fake.api.snapshot_indexes(&fake.scope, &snapshot);
+    assert!(rows.iter().all(|r| r["unanswered"].is_null()), "{rows:?}");
     fake.api.shutdown().await;
     Ok(())
 }

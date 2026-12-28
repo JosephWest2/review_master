@@ -645,11 +645,13 @@ fn partly_covered(
 
 /// For each index, how many files of its project no index answers for, of how
 /// many, and where those are. Installed and vendored code does not count. A
-/// file belongs to the closest project listed.
+/// file belongs to the closest project listed. The `members` of a Cargo workspace
+/// that are mostly data for tests do not count either.
 fn unanswered(
     snapshot: &rvw_git::Snapshot,
     entries: &[Value],
     usable: &[&crate::scip::Database],
+    members: &HashSet<&str>,
 ) -> Vec<Option<(usize, usize, String)>> {
     let key = |e: &Value| {
         Some((
@@ -680,6 +682,10 @@ fn unanswered(
         else {
             continue;
         };
+        let mut inner = above().take_while(|d| *d != project);
+        if of.language == "rust" && inner.any(|d| members.contains(d)) {
+            continue;
+        }
         let out = crate::scip::owner(usable, path).is_none();
         if out {
             left[row].push(path);
@@ -1139,7 +1145,15 @@ impl crate::Api {
                 }
             }
         }
-        let without = unanswered(snapshot, &entries, &usable);
+        let mostly_data = |p: &&Project| {
+            let mut outer = found.iter().zip(&current);
+            outer.any(|(outer, db)| {
+                outer.owns(p) && db.is_some_and(|db| db.holds(&p.directory) * 2 < p.sources)
+            })
+        };
+        let members = found.iter().filter(mostly_data);
+        let members = members.map(|p| p.directory.as_str()).collect();
+        let without = unanswered(snapshot, &entries, &usable, &members);
         for (entry, without) in entries.iter_mut().zip(without) {
             if let Some((files, of, text)) = without {
                 entry["unanswered"] = json!({"files":files,"of":of});
