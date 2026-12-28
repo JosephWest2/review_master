@@ -79,7 +79,7 @@ export interface Viewer {
   };
   position(): Position | undefined;
   context(refresh: () => void): object;
-  open(at: NonNullable<Position["active"]>): Promise<void>;
+  open(at: Omit<NonNullable<Position["active"]>, "offset">): Promise<void>;
   jump(row: number, side?: Side, column?: number, lastColumn?: number): void;
   focus(): void;
   change(direction: number): void;

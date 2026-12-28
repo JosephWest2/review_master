@@ -813,9 +813,13 @@ export function searchTools(
       if (results && results === locations.list()) stepLocation(delta);
       return;
     }
-    const v = viewer(),
-      n = hits().length;
-    if (!v || !n) return;
+    const v = viewer();
+    if (!v || searching()) {
+      pendingStep += delta;
+      return;
+    }
+    const n = hits().length;
+    if (!n) return;
     let from = index() < 0 && delta < 0 ? 0 : index();
     const start = v.referenceSelection().selection?.anchor;
     if (moved && !match() && start) {
@@ -823,13 +827,19 @@ export function searchTools(
       from = still(v, start.row);
       if (from < 0) from = (next < 0 ? n : next) - (delta > 0 ? 1 : 0);
     }
-    const hit = hits()[(from + delta + n) % n];
+    const hit = hits()[(((from + delta) % n) + n) % n];
+    const last = match();
     setMatch(hit);
     // A newer jump can leave both the viewer and the Find cursor intact.
     const before = locations.jumped();
     const row = await v.rows.destination(hit.side, hit.line);
     if (locations.jumped() !== before) return;
-    if (viewer() !== v || hits()[index()] !== hit) return;
+    if (hits()[index()] !== hit) return;
+    if (viewer() !== v) {
+      // Another layout took the place of the code meanwhile.
+      setMatch(last);
+      return step(delta);
+    }
     const keep = document.activeElement === field;
     locations.seek();
     if (row !== undefined) v.jump(row, hit.side, hit.start + 1, hit.end);
@@ -839,10 +849,17 @@ export function searchTools(
         line: hit.line,
         column: hit.start + 1,
         lastColumn: hit.end,
-        offset: 0,
       });
     if (keep) field?.focus();
   }
+  // A step waits for the matches, and for the code while another layout loads.
+  const searching = () => status() === "Searching…";
+  createEffect(() => {
+    if (mode() !== "file" || !viewer() || searching()) return;
+    const delta = pendingStep;
+    pendingStep = 0;
+    if (delta) untrack(() => step(delta)).catch(fail);
+  });
   createEffect(() => {
     const local = mode() === "file";
     viewer()?.matches(local ? hits() : [], local ? hits()[index()] : undefined);

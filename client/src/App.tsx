@@ -3364,10 +3364,7 @@ export function App() {
                           closePanel();
                           locations.seek();
                           if (i !== undefined) v.jump(i, side);
-                          else
-                            v.open({ side, line, column: 1, offset: 0 }).catch(
-                              fail,
-                            );
+                          else v.open({ side, line, column: 1 }).catch(fail);
                         })
                         .catch((error) => {
                           if (dialog.isConnected) {

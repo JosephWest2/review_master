@@ -740,7 +740,7 @@ export function renderCode(
     });
   }
   // Goes to a line that Changes only leaves out, and shows those around it.
-  async function open(at: NonNullable<Position["active"]>) {
+  async function open(at: Parameters<Viewer["open"]>[0]) {
     const [found] = await rows.find([at]);
     if (!found) return;
     await rows.ensure(found.row, found.row + 1);
@@ -748,7 +748,12 @@ export function renderCode(
     if (signal.aborted || !runs.length) return;
     options.expand(
       runs.map((r) => r.first),
-      async () => ({ side: at.side, line: at.line, active: at }),
+      // As far down as a jump puts a line that was out of view.
+      async () => ({
+        side: at.side,
+        line: at.line,
+        active: { ...at, offset: -host.clientHeight * 0.25 },
+      }),
     );
   }
   function load(first: number, end: number) {

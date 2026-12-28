@@ -843,12 +843,36 @@ async function linesLeftOut(page, { code, row, y, near, shown, gone, press, butt
   await code.locator(".leftOut[data-comments]").waitFor({ state: "detached" });
   // Find goes to a match there, and shows the lines around it.
   await press("Control+f");
-  await page.locator(".findBar input").first().fill("keep40 =");
-  await page.locator(".findBar").getByText("1", { exact: false }).first().waitFor();
-  await button("Changes only").click();
-  await gone("keep30");
-  await page.locator(".findBar input").first().press("Enter");
-  await code.locator(".row.active").filter({ hasText: "const keep40 =" }).waitFor();
+  const find = page.locator(".findBar input").first();
+  const goes = (name) =>
+    code
+      .locator(".row.active")
+      .filter({ hasText: `const ${name} =` })
+      .waitFor();
+  // Enter counts before the matches are there, and while another layout loads.
+  const held = async (url, act) => {
+    const gate = Promise.withResolvers();
+    const hold = async (route) => {
+      await gate.promise;
+      await route.continue();
+    };
+    await page.route(url, hold);
+    await routesApply(page);
+    const asked = page.waitForRequest(url);
+    await act();
+    await asked;
+    await find.press("Enter");
+    gate.resolve();
+  };
+  await held("**/owner/search", () => find.fill("keep40 ="));
+  await goes("keep40");
+  await page.unroute("**/owner/search");
+  await find.fill("keep25 =");
+  await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
+  await held("**/owner/file_rows", () => button("Changes only").click());
+  await goes("keep25");
+  await page.unroute("**/owner/file_rows");
+  assert.ok((await y("keep25")) - (await code.boundingBox()).y > 3 * height, "lines above it");
   await press("Escape");
   await press("Escape");
   await page.locator(".findBar").waitFor({ state: "detached" });
