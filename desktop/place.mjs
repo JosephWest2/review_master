@@ -191,8 +191,18 @@ export async function keepsThePlace(page, root, env, rvw) {
   const was = await heading();
   await press("Control+f");
   await shows("guide.md");
+  // Nothing is said of a count before the search has ended.
+  const searched = Promise.withResolvers();
+  const late = (route) => searched.promise.then(() => route.continue());
+  await page.route("**/owner/search", late);
+  const asked = page.waitForRequest("**/owner/search");
   await page.getByLabel("Search in the file").fill("## Part 1");
+  await asked;
+  const counted = page.locator(".findBar [role=status]");
+  assert.equal(await counted.textContent(), "");
+  searched.resolve();
   await heard("0 / 11");
+  await page.unroute("**/owner/search", late);
   await press("Escape");
   await guide.locator("h2").first().waitFor();
   await frames(page);

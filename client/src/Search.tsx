@@ -1120,6 +1120,12 @@ export function searchTools(
       });
     });
   }
+  // Only once the search has ended, and why when it could not.
+  const counted = () => {
+    if (!text() || status() === "Searching…") return "";
+    if (status() && !hits().length) return status();
+    return `${index() + 1} / ${hits().length}`;
+  };
   const Bar = () => (
     <Show when={mode()}>
       <div class="findBar bar" ref={(bar) => onMount(() => steady(bar))}>
@@ -1182,8 +1188,11 @@ export function searchTools(
           when={mode() === "all"}
           fallback={
             <>
-              <span role="status">
+              <span aria-hidden="true">
                 {index() + 1} / {hits().length}
+              </span>
+              <span class="spoken" role="status">
+                {counted()}
               </span>
               <button
                 type="button"
@@ -1241,7 +1250,9 @@ export function searchTools(
     }
     if (!list || list.pending || list.status === "Searching…") return "";
     const places = count === 1 ? "1 place" : `${count} places`;
-    return [list.title, places, list.status].filter(Boolean).join(" · ");
+    return [list.title, places, list.more && "and more", list.status]
+      .filter(Boolean)
+      .join(" · ");
   };
   const Panel = () => (
     <>
