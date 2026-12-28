@@ -326,7 +326,13 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   navigation or build status, and refreshes indexed links on window focus. A jump or selection
   from an indexed list checks the source again before opening the destination. Hover uses cached
   links. An edit while a file stays open takes effect at the next check. An out-of-date index
-  gives way to the parser. Rebuild with `rvw index build`.
+  gives way to the parser. Rebuild with `rvw index build`, or set `index.rebuild_seconds` to have
+  what was built once built again when its code has been unchanged for that long. This happens only
+  while a window shows the repository, and stops after three builds in a row that failed or found
+  files changed, until you ask for a build.
+- The status line says *Building index…* during a build, and a notice says how it ended.
+- A Rust method that a macro makes has no place in an index. Its type is listed instead where
+  only one can be meant.
 - TypeScript and JavaScript check extended and referenced configs, root lockfiles and package
   manager install markers. Python checks the active virtual environment, interpreter, package
   names, distribution versions and `.pth` files. Go checks the module, workspace, sums, vendor
@@ -620,6 +626,8 @@ builds the directories that also hold source of that language.
 - A project inside another of its language is built with the outer one. It gets its own index
   when that build fails or does not answer for most of its files. Go modules, and TypeScript
   projects with their own config below a directory without one, are always separate.
+- The members of a Cargo workspace are built with it, whether that build works or not. A crate that
+  its `exclude` names, or with a `[workspace]` of its own, is a project like any other.
 - A `tsconfig.json` or `jsconfig.json` decides what names mean in the files below it. An index
   built with another config leaves those files to the parser until their project is built. Projects
   an outer `tsconfig.json` lists in `references` are compiled with their own, so its index answers

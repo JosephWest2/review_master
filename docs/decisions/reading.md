@@ -183,6 +183,8 @@ root and below, and runs each in its own directory. Directories are passed over 
 vendored tree looks like any other. Whether an outer project covers an inner one is read from
 the finished outer index, since manifests do not say it reliably: Cargo, npm, pnpm and Python
 workspaces each have their own rules, and the indexers do not all follow them.
+Cargo is the exception, because it accepts no package below a workspace that is neither a member
+nor excluded. So a member is never a project of its own, unless the finished index holds nothing of it.
 For TypeScript the index also records which nested configurations the compiler used, because the
 same import can name another file under another one, and a wrong jump is worse than the parser's
 answer. For the same reason tests that a `tsconfig.json` excludes stay with the parser and are
@@ -192,7 +194,9 @@ and its thousands of files can take all the memory. `exclude` holds.
 An index that a build made by itself for an inner project knows less of the repository, and calls code
 beside the project external. So the outer index answers first. Which one does is decided for each read
 and not stored, because either can be detached or built again.
-Builds do not run side by side: one indexer can take several gigabytes.
+Builds do not run side by side: one indexer can take several gigabytes. Those of other
+repositories wait for their turn. A build that nobody asked for (`index.rebuild_seconds`) is
+cancelled for one that somebody did. It is off by default, because it runs the project's scripts.
 
 The path command and viewer tools report navigation for the displayed snapshot when a
 project opens. The caller checks for the toolchain in the same places a build would.
