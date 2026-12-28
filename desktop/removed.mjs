@@ -944,6 +944,8 @@ async function keepsOpened(page, { put, some, row, y }) {
   await open("tail.js");
   await page.locator('.code[aria-label="tail.js"] .source').first().waitFor();
   await page.goBack();
+  // The other file has a line of that name too.
+  await page.locator('.code[aria-label="long.js"] .source').first().waitFor();
   await holds("Back");
   await button("Whole file").click();
   put("long.js", lines);
