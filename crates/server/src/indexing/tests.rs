@@ -3764,7 +3764,7 @@ async fn the_wait_for_quiet_begins_again_with_each_edit() {
 async fn a_detached_project_is_built_again_only_if_somebody_asks() -> anyhow::Result<()> {
     let add = "fn add() {}\n";
     let (_dir, root) = repository(&[
-        (".gitignore", "index\n"),
+        (".gitignore", "index\nwait\n"),
         ("one/setup.py", ""),
         ("one/a.py", add),
         ("two/setup.py", ""),
@@ -3782,8 +3782,7 @@ async fn a_detached_project_is_built_again_only_if_somebody_asks() -> anyhow::Re
             std::fs::write(root.join(project).join("a.py"), text).unwrap();
         }
     };
-    let attached = async || {
-        while api.keep(scope, Duration::ZERO).await.is_none() {}
+    let current = || {
         let snapshot = api
             .code
             .reader(scope)
@@ -3794,6 +3793,10 @@ async fn a_detached_project_is_built_again_only_if_somebody_asks() -> anyhow::Re
         let mut all: Vec<_> = all.iter().map(|db| db.project().to_owned()).collect();
         all.sort();
         all
+    };
+    let attached = async || {
+        while api.keep(scope, Duration::ZERO).await.is_none() {}
+        current()
     };
     fake.build(json!({})).await?;
     fake.settled().await;
@@ -3817,6 +3820,25 @@ async fn a_detached_project_is_built_again_only_if_somebody_asks() -> anyhow::Re
     fake.settled().await;
     edit(4);
     assert_eq!(attached().await, ["one", "two"]);
+    // The second one does not begin once somebody edits again.
+    let wait = ["one/wait", "two/wait"].map(|p| root.join(p));
+    for file in &wait {
+        std::fs::write(file, "")?;
+    }
+    edit(5);
+    assert_eq!(api.keep(scope, Duration::ZERO).await, None, "it moved");
+    let edits = async {
+        let mut changes = api.builds.changed.subscribe();
+        while api.builds.told(scope)["running"] == false {
+            changes.changed().await.unwrap();
+        }
+        api.watches.looked(scope, "another tree");
+        wait.iter().try_for_each(std::fs::remove_file)
+    };
+    let (done, edited) = tokio::join!(api.keep(scope, Duration::ZERO), edits);
+    edited?;
+    assert_eq!(done, None, "it waits again");
+    assert_eq!(current().len(), 1);
     fake.api.shutdown().await;
     Ok(())
 }

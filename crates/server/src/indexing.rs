@@ -579,7 +579,7 @@ struct Request {
     project: Option<String>,
     environment: Vec<(String, String)>,
     /// Nobody asks now. Only these are built again.
-    again: Option<HashSet<Key>>,
+    again: Option<current::Again>,
     settings: crate::settings::Snapshot,
 }
 
@@ -1287,7 +1287,7 @@ impl crate::Api {
             }) || request
                 .again
                 .as_ref()
-                .is_some_and(|a| !a.contains(&p.key()))
+                .is_some_and(|a| !a.only.contains(&p.key()))
                 || covered(p, &found, &current, &failed)
             {
                 continue;
@@ -1430,6 +1430,13 @@ impl crate::Api {
                         .map_err(|e| e.to_string())
                 };
                 api.builds.turn(b.id, &cancel).await;
+                // Its turn can come long after the code was still.
+                if let Some(again) = &request.again
+                    && (api.watches.moved(&b.repo, &again.tree)
+                        || api.builds.detached(&b.repo, &b.key()))
+                {
+                    cancel.cancel();
+                }
                 let Some(done) = api.builds.attempt(b.id, &cancel, plan, attach).await else {
                     return ended;
                 };

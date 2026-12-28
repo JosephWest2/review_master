@@ -40,6 +40,12 @@ impl Watch {
     }
 }
 
+/// What to build although nobody asks now, and the working tree that was still.
+pub(super) struct Again {
+    pub only: HashSet<Key>,
+    pub tree: String,
+}
+
 /// Languages and projects by repository.
 type Projects = HashMap<String, HashSet<(String, String)>>;
 
@@ -70,6 +76,10 @@ impl Watches {
         self.with(repo, |w| w.failed = TRIES);
     }
 
+    /// Whether somebody edits again, as far as a window has seen.
+    pub(super) fn moved(&self, repo: &str, tree: &str) -> bool {
+        self.with(repo, |w| w.tree != tree)
+    }
     /// Notes the working tree. Whether somebody has to begin to wait for it.
     pub(super) fn looked(&self, repo: &str, tree: &str) -> bool {
         self.with(repo, |w| {
@@ -196,9 +206,8 @@ impl crate::Api {
                 })
             }
         };
-        let Ok(Some(tree)) = now().await else {
-            return Some(self.watches.with(repo, |w| w.tree.clone()));
-        };
+        // It can fail while files come and go. Then look again.
+        let tree = now().await.ok().flatten()?;
         let (moved, stopped, environment) = self.watches.with(repo, |w| {
             let moved = w.saw(&tree);
             // No build ran since the last one, so somebody else edited.
@@ -230,7 +239,10 @@ impl crate::Api {
             named: None,
             project: None,
             environment,
-            again: Some(wanted.collect()),
+            again: Some(Again {
+                only: wanted.collect(),
+                tree: tree.clone(),
+            }),
             settings,
         };
         // It fails while somebody else's build runs here.
@@ -241,12 +253,15 @@ impl crate::Api {
         let changed = changed
             .into_iter()
             .any(|e| e.starts_with(crate::scip::CHANGED));
+        let ran = ended.iter().any(|b| b.state != "cancelled");
         // By somebody at work or by the build.
         let after = now().await.ok().flatten().unwrap_or_default();
-        let changed = changed || (!ended.is_empty() && after != tree);
+        let changed = changed || (ran && after != tree);
         self.watches.with(repo, |w| {
             w.saw(&after);
-            w.after.clone_from(&after);
+            if ran {
+                w.after.clone_from(&after);
+            }
             if is("failed") && !changed {
                 w.failed += 1;
             } else if changed {
