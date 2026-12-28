@@ -2078,7 +2078,7 @@ async function installed(t, part, phase) {
       (node) => node.clientWidth > 0 && node.clientWidth >= node.scrollWidth,
     ),
   );
-  // It hangs over the right right. The next one has its size and is in view.
+  // It hangs over the right edge. The next one has its size and is in view.
   const { workArea } = await app.evaluate(({ screen }) => screen.getPrimaryDisplay());
   const right = workArea.x + workArea.width;
   const size = { y: 50, width: 900, height: 500 };
