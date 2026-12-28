@@ -79,7 +79,7 @@ import { ownStylesheet } from "./stylesheet.mjs";
 
 // Keep one installation and paired session. Only a workflow boundary resets
 // the watchdog. Playwright operations still have their own shorter deadlines.
-const phaseLimit = 90_000;
+const phaseLimit = 600_000;
 const probing = process.env.RVW_PLACEMENT_PROBE;
 
 async function runPhases(report, run) {
@@ -467,35 +467,67 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     return page.locator(".blurb textarea");
   };
 
-  for (let i = 0; i < 8; i++) {
-    const look = await opened();
-    await look.page.addInitScript(() => {
-      window.moves = [];
-      for (const type of ["pointermove", "mousemove", "pointerover", "focus", "blur"])
-        addEventListener(
-          type,
-          (e) => window.moves.push([type, e.clientX, e.clientY, Math.round(e.timeStamp)].join()),
-          true,
-        );
-    });
-    if (i > 3)
-      await look.app.evaluate(({ BrowserWindow }) =>
-        BrowserWindow.getAllWindows()[0].setBounds({ x: 40, y: 50, width: 1280, height: 700 }),
+  const mainSource = readFileSync("desktop/look-main.cjs", "utf8");
+  for (let i = 0; i < 36; i++) {
+    const kind = ["last page", "start page", "main"][i % 3];
+    globalThis.installLook(kind === "main" ? mainSource : undefined);
+    if (kind !== "main")
+      writeFileSync(
+        join(data, "desktop/window.json"),
+        JSON.stringify({
+          path: kind === "last page" ? new URL(left[0]).pathname + new URL(left[0]).hash : "/",
+          bounds: left[1],
+        }),
       );
-    let said = "a box";
-    try {
-      await write(look);
-    } catch (error) {
-      said = error.message;
+    const { app, page } = await opened();
+    await page.addInitScript(() => {
+      window.log = [];
+      const say = (text) => window.log.push(`${Math.round(performance.now())} ${text}`);
+      for (const type of ["focus", "blur", "keydown", "visibilitychange"])
+        addEventListener(type, (e) => say(`${type} ${e.target.className ?? "window"}`), true);
+      window.frames_ = 0;
+      const next = () => {
+        window.frames_++;
+        if (window.frames_ < 4) say(`frame ${window.frames_}`);
+        requestAnimationFrame(next);
+      };
+      requestAnimationFrame(next);
+      let source = false;
+      new MutationObserver(() => {
+        if (source || !document.querySelector(".source")) return;
+        source = true;
+        say("source");
+      }).observe(document, { subtree: true, childList: true });
+    });
+    await showFolder(page);
+    const at = await page.evaluate(() => Math.round(performance.now()));
+    await page.keyboard.press("c");
+    const box = await page
+      .locator(".blurb textarea")
+      .waitFor({ timeout: 1500 })
+      .then(
+        () => true,
+        () => false,
+      );
+    const see = () =>
+      page.evaluate(() => ({
+        now: Math.round(performance.now()),
+        log: window.log,
+        frames: window.frames_,
+        paint: performance.getEntriesByType("paint").map((e) => `${e.name} ${e.startTime}`),
+        active: document.activeElement.className,
+      }));
+    const first = await see();
+    let again = "";
+    if (!box) {
+      await page.keyboard.press("c");
+      await page.waitForTimeout(500);
+      again = `second c: ${await page.locator(".blurb textarea").count()} ${JSON.stringify(await see())}`;
     }
-    const moves = await look.page.evaluate(() => window.moves?.join(" "));
-    const at = await look.app.evaluate(({ BrowserWindow, screen }) => [
-      screen.getCursorScreenPoint(),
-      BrowserWindow.getAllWindows()[0].getBounds(),
-      screen.getPrimaryDisplay().size,
-    ]);
-    console.log(`LOOK ${i} ${said} MOVES ${moves} AT ${JSON.stringify(at)}`);
-    await look.app.close();
+    console.log(
+      `LOOK ${i} ${kind}: ${box ? "box" : "NO BOX"} pressed ${at} ${box && i > 5 ? "" : JSON.stringify(first)} ${again}`,
+    );
+    await app.close();
   }
   throw Error("Only a look");
 
@@ -1333,15 +1365,18 @@ async function installed(t, part, phase) {
   {
     const wa = (await app.evaluate(({ screen }) => screen.getPrimaryDisplay())).workArea;
     const size = { y: 50, width: 900, height: 500 };
-    await window.evaluate((w, b) => w.setBounds(b), { x: wa.x + wa.width - 900, ...size });
+    const spot = { x: wa.x + wa.width - 900, ...size };
+    const left = [page.url(), spot];
+    await window.evaluate((w, b) => w.setBounds(b), spot);
     await app.close();
     app = null;
     installMain(original);
+    globalThis.installLook = (text) => installMain(text ?? original);
     const relaunch = async (extra) => {
       const page = await launch(false, extra);
       return { app, page };
     };
-    await updatedWhileOpen(phase, relaunch, { root, env, rvw, data, origin, folder: plain });
+    await updatedWhileOpen(phase, relaunch, { root, env, rvw, data, origin, left, folder: plain });
   }
   assert.match(cli(other), /window/);
   await source("Another directory");
