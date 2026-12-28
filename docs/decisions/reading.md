@@ -195,13 +195,16 @@ navigation is approximate and how to build an index, and leaves the choice to th
 can make it once in their [standing instructions](../agents.md#rules-across-tools). In blind runs,
 agents told only to open a project did not build even when the guidance asked them to.
 
-Before starting the indexer, capture the checkout and working tree, and hash ignored
-sources and configuration for the language under the repository root. Check the checkout,
-saved sources, manifests, locks and every exported document against the end of the build. If an input differs or a document has no
-starting identity, discard the whole export and report that the agent should build again.
-A new `Cargo.lock` is allowed. A Rust package that Git ignores, such as one in an agent's worktree,
-is left out only if Cargo is known not to read it. Following paths in the manifests missed other
-ways to reach one, so Cargo is asked, and in every unclear case the manifests are compared. Attach to the final snapshot, checking it again after import.
+Before starting the indexer, capture the working tree, and hash ignored sources and configuration
+for the language under the repository root. Check the saved sources, manifests, locks and every
+exported document against the end of the build. If an input differs or a document has no starting
+identity, discard the whole export and report that the agent should build again. The commit is not
+compared, because agents commit what they are indexing and that leaves the files alone. For Rust,
+new files other than source, manifests and settings of Cargo or the toolchain are allowed, and so is
+a new `Cargo.lock`. A Rust package that Git ignores, such as one in an agent's worktree, is left out
+only if Cargo is known not to read it. Following paths in the manifests missed other ways to reach
+one, so Cargo is asked, and in every unclear case the manifests are compared. Attach to the final
+snapshot, checking it again after import.
 
 Compare file metadata too for paths in the starting snapshot, so a checkout and return that
 rewrites a file invalidates the export. Ignored sources use content alone because build
@@ -219,11 +222,16 @@ put its cost on the reader.
 A prebuilt or older attachment without this evidence can still be read, but a build request
 builds afresh.
 
+An index answers for each snapshot with the tree it was built for, whatever the commit, because
+names depend on the code and not on its history. Uses in several projects built here are joined
+without regard to the commit that scip-go and scip-python write into a symbol. Its file name still
+holds the commit it was built on, for the clean-up.
+
 An agent that edits and builds would leave one index for each state of the working tree, so a build
 [removes those nobody can expect](../using.md#pointing-and-navigating). A file goes only on proof
-that it is no commit's: its name matches a commit in the checkout's reflog with another tree than
-that commit's. In doubt it stays. An open window saves a snapshot for each change it notices, so
-a saved snapshot counts for a day after a page last read it, or always once it has a comment.
+that it is no commit's: its name matches a commit in the checkout's reflog, and no commit there has
+its tree. In doubt it stays. An open window saves a snapshot for each change it notices, so a saved
+snapshot counts for a day after a page last read it, or always once it has a comment.
 
 A definition whose name is not the text at its place is how an index of other source shows, so
 the import leaves that file to the parser. In an index built here the sources were compared, and

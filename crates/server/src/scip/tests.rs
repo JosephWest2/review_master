@@ -2693,27 +2693,73 @@ async fn shallow_attachment_explains_the_worktree_alternative() -> Result<()> {
 }
 
 #[test]
-fn changing_the_checkout_rejects_even_an_identical_tree() {
-    let f = Fixture::new(&[("a.rs", "fn a() {}")]);
-    let root = f.dir.path().join("source");
-    let git = git_at(&root);
-    git(&["init", "-q", "-b", "main"]);
-    git(&["add", "a.rs"]);
-    git(&["commit", "-qm", "start"]);
-    let before = f.reader.snapshot("WORKTREE").unwrap();
-    let inputs = Inputs::capture(&root, before.clone(), Default::default(), "rust").unwrap();
-    git(&["switch", "-qc", "second"]);
-    git(&["commit", "-q", "--allow-empty", "-m", "another checkout"]);
-    let after = f.reader.snapshot("WORKTREE").unwrap();
-    assert_eq!(before.tree(), after.tree());
-    assert_ne!(before.checkout(), after.checkout());
-    assert!(
-        inputs
-            .check_saved(&after)
-            .unwrap_err()
-            .to_string()
-            .contains("Another commit was checked out")
-    );
+fn a_commit_during_a_build_matters_only_if_the_code_differs() -> Result<()> {
+    let rust = [
+        "new.rs",
+        ".cargo/config.toml",
+        ".cargo/config",
+        "sub/rust-toolchain.toml",
+        "rust-toolchain",
+    ];
+    for (language, added) in [("rust", &rust[..]), ("typescript", &["new.ts"])] {
+        let f = Fixture::new(&[("a.rs", "one"), ("b.rs", "b"), ("sub/c.rs", "")]);
+        fs::create_dir(f.dir.path().join("source/.cargo"))?;
+        let root = f.dir.path().join("source");
+        let scope = root.to_str().unwrap();
+        let git = git_at(&root);
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "start"]);
+        let docs = [doc("b.rs", vec![record("local 1", true, &[0, 0, 1])])];
+        let index = f.write_index(&docs, None, &[])?;
+        let capture = || {
+            let saved = f.reader.snapshot("WORKTREE")?;
+            Inputs::capture(&root, saved, Default::default(), language)
+        };
+        let attach = |inputs: Inputs| -> Result<Snapshot> {
+            let now = f.reader.snapshot("WORKTREE")?;
+            let (dir, none) = (f.dir.path(), (None, None));
+            let settings = Default::default();
+            let (file, inputs) = (Some(&*index), Some(&inputs));
+            change(dir, scope, &f.reader, &now, file, inputs, none, &settings)?;
+            Ok(now)
+        };
+        let answers = |at: &str| -> Result<bool> {
+            let snapshot = f.reader.snapshot(at)?;
+            Ok(Database::open(f.dir.path(), scope, &snapshot, None).is_some())
+        };
+
+        // The commit has what was staged, and the working tree more than that.
+        fs::write(root.join("a.rs"), "two")?;
+        git(&["add", "."]);
+        fs::write(root.join("a.rs"), "three")?;
+        let inputs = capture()?;
+        git(&["commit", "-qm", "staged"]);
+        attach(inputs)?;
+        assert_eq!((answers("HEAD")?, answers("WORKTREE")?), (false, true));
+
+        fs::write(root.join("a.rs"), "four")?;
+        let inputs = capture()?;
+        git(&["commit", "-qam", "all"]);
+        let now = attach(inputs)?;
+        assert!(answers("HEAD")?);
+        // The clean-up finds the commit that is checked out in its name.
+        assert!(path(f.dir.path(), scope, &now).exists());
+
+        for new in added {
+            let inputs = capture()?;
+            fs::write(root.join(new), "new")?;
+            git(&["add", "."]);
+            git(&["commit", "-qm", "another file"]);
+            let Err(error) = attach(inputs) else {
+                panic!("{new}");
+            };
+            let error = error.to_string();
+            assert!(error.contains(&format!("{new} was added")), "{error}");
+            assert!(!answers("HEAD")?);
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -3784,6 +3830,120 @@ fn only_qualified_symbols_share_exact_uses_between_indexes() -> Result<()> {
                 vec![definition, path]
             };
             assert_eq!(paths, expected, "{key} from {path}");
+        }
+    }
+    Ok(())
+}
+
+/// Two projects of one repository, built at different commits of the same code.
+#[test]
+fn uses_are_joined_when_only_the_commit_in_a_symbol_differs() -> Result<()> {
+    let (one, two) = ("1".repeat(40), "2".repeat(40));
+    let (none, work) = (Some(["", ""]), Some(["/r/go.work", "/r/go.work"]));
+    // The go.work of each. The second is attached by hand where there is none.
+    for (tool, own, used, other, work, joined) in [
+        (
+            "go",
+            "ex.com/a 111111111111",
+            "ex.com/a 222222222222",
+            "ex.com/b 222222222222",
+            none,
+            true,
+        ),
+        (
+            "go",
+            "ex.com/a v1.0.0",
+            "ex.com/a 222222222222",
+            "ex.com/b 222222222222",
+            none,
+            true,
+        ),
+        // go.work, and a release of the module instead of the code here.
+        (
+            "go",
+            "ex.com/a 111111111111",
+            "ex.com/a .",
+            "ex.com/b 222222222222",
+            work,
+            true,
+        ),
+        // Another workspace has another module of that path.
+        (
+            "go",
+            "ex.com/a 111111111111",
+            "ex.com/a .",
+            "ex.com/b 222222222222",
+            Some(["", "/r/b/go.work"]),
+            false,
+        ),
+        // It defines a copy of a release.
+        (
+            "go",
+            "ex.com/a 111111111111",
+            "ex.com/a v1.2.3",
+            "ex.com/a v1.2.3",
+            None,
+            false,
+        ),
+        (
+            "go",
+            "ex.com/a 111111111111",
+            "ex.com/a v1.0.0",
+            "ex.com/b 222222222222",
+            none,
+            false,
+        ),
+        (
+            "python",
+            &format!("a {one}"),
+            &format!("a {two}"),
+            &format!("a {two}"),
+            none,
+            true,
+        ),
+        // These versions are in pyproject.toml, so they are two packages.
+        ("python", "a 1.0", "a 2.0", "a 2.0", none, false),
+    ] {
+        let f = Fixture::new(&[("a/a", "add\n"), ("b/b", "add\nown\n")]);
+        let symbol = |package: &str, name: &str| format!("scip-{tool} manager {package} {name}().");
+        let [def, r#use, own] = [
+            symbol(own, "add"),
+            symbol(used, "add"),
+            symbol(other, "own"),
+        ];
+        let a = doc("a", vec![record(&def, true, &[0, 0, 3])]);
+        let records = vec![
+            record(&r#use, false, &[0, 0, 3]),
+            record(&own, true, &[1, 0, 3]),
+        ];
+        let b = doc(if work.is_some() { "b" } else { "b/b" }, records);
+        for (i, (project, doc)) in [("a", a), ("b", b)].into_iter().enumerate() {
+            let root = f.dir.path().join("source");
+            let mut inputs = Inputs::capture(&root, f.snapshot.clone(), Default::default(), tool)?;
+            inputs.built.project = project.into();
+            inputs.built.resolution.settings = json!({"GOWORK":work.unwrap_or_default()[i]});
+            let built = work.is_some() || project == "a";
+            let file = f.write_index(&[doc], Some(&format!("scip-{tool}")), &[])?;
+            change(
+                f.dir.path(),
+                root.to_str().unwrap(),
+                &f.reader,
+                &f.snapshot,
+                Some(&file),
+                built.then_some(&inputs),
+                (None, None),
+                &Default::default(),
+            )?;
+        }
+        let scope = f.dir.path().join("source");
+        let all = Database::all(f.dir.path(), scope.to_str().unwrap(), &f.snapshot, None);
+        let all: Vec<_> = all.iter().collect();
+        for path in ["a/a", "b/b"] {
+            let file = File::at(&all, path, Some(1)).unwrap();
+            let (_, Answer::Matches { targets, .. }) = file.lookup(1, 1, true, 0).unwrap() else {
+                panic!("missing uses in {path}");
+            };
+            assert_eq!(targets.len(), 1 + usize::from(joined), "{def} {use} {path}");
         }
     }
     Ok(())

@@ -257,8 +257,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   active or in a `.venv` of the project, for names from dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the build
   request say so before the build runs. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
-- If the checkout or an input differs at the end, the build discards the result, names a file
-  that differs and asks you to build again. A file the indexer reached through a link to a
+- You can commit while an index builds. If a file or another input differs at the end, or a file was
+  changed and changed back, the build discards the result, names a file and asks you to build again.
+  For Rust, a new file counts only if it is source, a manifest or a Cargo or toolchain setting. A file the indexer reached through a link to a
   directory is checked where it really is, and the parser answers for it. A project that reads
   sources through a link to a directory outside the repository gets no index, because nothing can
   show whether those stayed the same. A link to a single file there is followed and compared. An
@@ -292,6 +293,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   a review, a comment or a page read in the last day shows. If you go back to a removed one, the
   parser answers until you build again. Indexes of commits and those attached by hand stay until
   you detach them.
+- An index answers for every commit with the code it was built for. It stays after you commit the
+  changes, reword a commit, or merge or rebase without changing the code. If one attached by hand to
+  another commit and a build both have that code, the newer one answers. Detaching removes both.
 - A window on the working tree goes on to each new version by itself. It stays on its version while
   Peek, a list or a jump that waits is open, and up to a minute for a hover card or marked text.
   *Other files changed on disk* over the code, or *Older version* in a narrow window, then says that a

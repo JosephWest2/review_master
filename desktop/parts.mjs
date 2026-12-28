@@ -96,6 +96,7 @@ export const parts = {
     "late colours",
     "keeping the place",
     "filtered files",
+    "index after a commit",
     "viewer comparison",
     "checked ranges",
     "layouts while loading",
