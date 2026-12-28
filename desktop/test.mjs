@@ -468,14 +468,14 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   };
 
   const mainSource = readFileSync("desktop/look-main.cjs", "utf8");
-  for (let i = 0; i < 36; i++) {
-    const kind = ["last page", "start page", "main"][i % 3];
+  for (let i = 0; i < 90; i++) {
+    const kind = ["last page", "main", "painted"][i % 3];
     globalThis.installLook(kind === "main" ? mainSource : undefined);
     if (kind !== "main")
       writeFileSync(
         join(data, "desktop/window.json"),
         JSON.stringify({
-          path: kind === "last page" ? new URL(left[0]).pathname + new URL(left[0]).hash : "/",
+          path: new URL(left[0]).pathname + new URL(left[0]).hash,
           bounds: left[1],
         }),
       );
@@ -483,23 +483,28 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     await page.addInitScript(() => {
       window.log = [];
       const say = (text) => window.log.push(`${Math.round(performance.now())} ${text}`);
-      for (const type of ["focus", "blur", "keydown", "visibilitychange"])
-        addEventListener(type, (e) => say(`${type} ${e.target.className ?? "window"}`), true);
-      window.frames_ = 0;
-      const next = () => {
-        window.frames_++;
-        if (window.frames_ < 4) say(`frame ${window.frames_}`);
-        requestAnimationFrame(next);
-      };
-      requestAnimationFrame(next);
-      let source = false;
+      for (const type of ["keydown", "visibilitychange", "blur"])
+        addEventListener(type, () => say(type), true);
       new MutationObserver(() => {
-        if (source || !document.querySelector(".source")) return;
-        source = true;
+        const line = document.querySelector(".source");
+        if (!line || window.source) return;
+        window.source = true;
         say("source");
-      }).observe(document, { subtree: true, childList: true });
+        for (const el of [line, line.querySelector(".ink")])
+          el?.setAttribute("elementtiming", "line");
+      }).observe(document, { childList: true, subtree: true });
+      new PerformanceObserver((list) => {
+        for (const { identifier, renderTime } of list.getEntries())
+          if (identifier === "line" && renderTime > 0) {
+            if (!window.painted) say(`painted at ${Math.round(renderTime)}`);
+            window.painted = true;
+          }
+      }).observe({ type: "element" });
     });
-    await showFolder(page);
+    assert.match(cli(folder), /window/);
+    await page.locator(".source").first().waitFor();
+    if (kind === "painted")
+      await page.waitForFunction(() => window.painted, undefined, { polling: 20 });
     const at = await page.evaluate(() => Math.round(performance.now()));
     await page.keyboard.press("c");
     const box = await page
@@ -513,9 +518,8 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
       page.evaluate(() => ({
         now: Math.round(performance.now()),
         log: window.log,
-        frames: window.frames_,
-        paint: performance.getEntriesByType("paint").map((e) => `${e.name} ${e.startTime}`),
-        active: document.activeElement.className,
+        paint: performance.getEntriesByType("paint").map((e) => Math.round(e.startTime)),
+        notices: document.querySelector(".messages").innerText,
       }));
     const first = await see();
     let again = "";
@@ -525,7 +529,7 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
       again = `second c: ${await page.locator(".blurb textarea").count()} ${JSON.stringify(await see())}`;
     }
     console.log(
-      `LOOK ${i} ${kind}: ${box ? "box" : "NO BOX"} pressed ${at} ${box && i > 5 ? "" : JSON.stringify(first)} ${again}`,
+      `LOOK ${i} ${kind}: ${box ? "box" : "NO BOX"} pressed ${at} ${JSON.stringify(first)} ${again}`,
     );
     await app.close();
   }
