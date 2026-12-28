@@ -737,6 +737,17 @@ export async function viewerActions(
     ["found", "found"],
   );
   await marks.nth(1).waitFor();
+  // The button counts them, and leads to the sets and who left them.
+  await page.getByRole("button", { name: "Annotations · 2", exact: true }).click();
+  const sets = page.locator(".annotationBox section").filter({ hasText: "2 notes" });
+  assert.match(await sets.textContent(), /Guide.*Overview/s);
+  await sets.getByRole("button", { name: "Hide", exact: true }).click();
+  await marks.first().waitFor({ state: "detached" });
+  await sets.getByRole("button", { name: "Show", exact: true }).click();
+  await marks.nth(1).waitFor();
+  await sets.getByRole("button", { name: "Step through set" }).click();
+  await panel.filter({ hasText: "Overview" }).getByText("Updated value").waitFor();
+  await panel.getByRole("button", { name: "Close locations" }).click();
   // Two nearby notes share a slot on this 5,000-line file. Both
   // descriptions must be reachable, with no control covering the other.
   const shared = page.locator('.threadMarks .annotation[aria-label*="Updated value"]');

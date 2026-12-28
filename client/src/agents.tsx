@@ -110,7 +110,10 @@ export function agents(
   const [reconnect, setReconnect] = createSignal(0);
   const [sets, setSets] = createSignal<Notes[]>([]);
   const [shown, setShown] = createSignal(true);
-  const [popup, setPopup] = createSignal<{ set: Notes; note: Note }[]>();
+  // The notes at a place, or the list of all sets.
+  const [popup, setPopup] = createSignal<
+    { set: Notes; note: Note }[] | "sets"
+  >();
   const [notice, setNotice] = createSignal<ShowAction>();
   const [hidden, setHidden] = createSignal<string[]>([]);
   let visit = 0,
@@ -401,7 +404,9 @@ export function agents(
           JSON.stringify(data) !== JSON.stringify(sets())
         ) {
           setSets(data);
-          setPopup();
+          setPopup((open) =>
+            open === "sets" && data.length ? open : undefined,
+          );
         }
       })
       .catch((e) => {
@@ -467,6 +472,15 @@ export function agents(
     });
     setPopup();
   }
+  const count = (n: number) => `${n} ${n === 1 ? "note" : "notes"}`;
+  const hides = (set: Notes) => hidden().includes(set.set);
+  function toggleSet({ set }: Notes) {
+    setHidden((previous) =>
+      previous.includes(set)
+        ? previous.filter((name) => name !== set)
+        : [...previous, set],
+    );
+  }
   function commands(): Command[] {
     return [
       { id: "annotations", run: toggle },
@@ -476,24 +490,21 @@ export function agents(
           run: () => showSet(set),
         },
         {
-          name: `${hidden().includes(set.set) ? "Show" : "Hide"} annotations · ${set.set}`,
-          run: () => {
-            setHidden((previous) =>
-              previous.includes(set.set)
-                ? previous.filter((name) => name !== set.set)
-                : [...previous, set.set],
-            );
-            setPopup();
-          },
+          name: `${hides(set) ? "Show" : "Hide"} annotations · ${set.set}`,
+          run: () => toggleSet(set),
         },
       ]),
     ];
   }
   const Controls = () => (
     <Show when={sets().length}>
-      <button type="button" aria-pressed={shown()} onClick={toggle}>
-        <Keys id="annotations" first />
-        Annotations
+      <button
+        type="button"
+        title={`From ${[...new Set(sets().map(by))].join(", ")}`}
+        onClick={() => setPopup("sets")}
+      >
+        Annotations · {sets().flatMap((set) => set.notes).length}
+        {!shown() && " hidden"}
       </button>
       <Show
         when={
@@ -534,6 +545,10 @@ export function agents(
       )}
     </Show>
   );
+  const places = () => {
+    const open = popup();
+    return open === "sets" ? [] : (open ?? []);
+  };
   const Popup = () => (
     <Show when={popup()}>
       {(opened) => (
@@ -542,7 +557,41 @@ export function agents(
           title="Annotations"
           close={() => setPopup()}
         >
-          <For each={opened()}>
+          <Show when={opened() === "sets"}>
+            <For each={sets()}>
+              {(set) => (
+                <section>
+                  <b>{by(set)}</b>
+                  <Markdown text={set.set} />
+                  <small>{count(set.notes.length)}</small>
+                  <div class="flex">
+                    <button
+                      type="button"
+                      class="link"
+                      onClick={() => showSet(set)}
+                    >
+                      Step through set
+                    </button>
+                    <Show when={shown()}>
+                      <button
+                        type="button"
+                        class="link"
+                        onClick={() => toggleSet(set)}
+                      >
+                        {hides(set) ? "Show" : "Hide"}
+                      </button>
+                    </Show>
+                  </div>
+                </section>
+              )}
+            </For>
+            <section>
+              <button type="button" class="btn" onClick={toggle}>
+                {shown() ? "Hide all" : "Show all"}
+              </button>
+            </section>
+          </Show>
+          <For each={places()}>
             {({ set, note }) => (
               <section>
                 <b>{[by(set), note.problem].filter(Boolean).join(" · ")}</b>
