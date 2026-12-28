@@ -218,7 +218,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   Peek to move the selection. While the name is out of view, keys use the pointer again.
   Scroll back to resume using the name. Click outside a name in the code or press Esc to clear the
   selection. Esc closes open cards and then panels first, and a notice that something failed. So does
-  `q`, except while you type in a text field.
+  `q`, except while you type in a text field or have a comment open.
   Drag to select text or double-click a word. Ctrl or Cmd + C copies what was marked last, in
   the code or beside it.
 - Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
