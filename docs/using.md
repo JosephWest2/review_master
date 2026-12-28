@@ -347,6 +347,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   Forward wait for their turn. After 10 seconds the next of these keys ends the wait. They
   wait for *Reload* too, but a layout does not. What you open during *Reload* stops it, and
   what waited goes with it. A click on a file or an item does not wait.
+- What you open while a review, a revision or a comparison loads, such as *Find a file* or the
+  summary, stays open when it comes, with what you typed. An answer, a comment or a new entry of
+  the reading list is for the revision on screen, and opening one stops the load. Peek, a list of
+  uses and a whole note go with their code.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.
 

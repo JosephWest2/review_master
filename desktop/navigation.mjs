@@ -1733,6 +1733,8 @@ export async function visibleDestinations(page, review, phase, window) {
     await resize(width, height);
     await page.goto(review.items[0].url);
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    // Keys do nothing in a window without the focus.
+    await page.waitForFunction(() => document.hasFocus());
     await press("Control+p");
     await page.getByRole("combobox", { name: "Find a file" }).fill(path);
     await page.locator(".finder .option").filter({ hasText: path }).first().click();
