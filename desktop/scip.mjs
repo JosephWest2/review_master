@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -1314,6 +1314,41 @@ export async function repositoryIndexes(page, fixture) {
     await show(lib, "No index");
     assert.ok(await button(python, "Rebuild").isEnabled());
     await show(python, "Attached · current");
+    await press("Escape");
+
+    // A page that follows the working tree, after an edit.
+    await page.evaluate(async (repo) => {
+      const { owner } = await import("/session.js");
+      const { exploration_id } = await (await owner("explore", { repo })).json();
+      location.hash = `explore=${exploration_id}`;
+    }, repo);
+    await source("SCIP").waitFor();
+    const saved = readFileSync(join(repo, "order.rs"));
+    put("order.rs", `${saved}// edited\n`);
+    await source("Parser").waitFor();
+    await press("Shift+i");
+    await show(rust, "Out of date · built for an earlier state");
+    put("mode", "wait");
+    await button(rust, "Rebuild").click();
+    await show(rust, "reading crates");
+    await press("Escape");
+    const building = page.locator("footer").getByText("Building index…");
+    await building.waitFor();
+    index("cancel");
+    await building.waitFor({ state: "detached" });
+    put("mode", "fail");
+    index("build", "--language", "rust");
+    await show(page.locator(".messages"), "An index build failed.");
+    await button(page.locator(".messages"), "Show why").click();
+    await show(rust, "Missing a default Rust toolchain");
+    await press("Escape");
+    put("mode", "ok");
+    index("build", "--language", "rust");
+    await show(page.locator(".messages"), "The index is ready.");
+    await source("SCIP").waitFor();
+    put("order.rs", saved);
+    await page.goto(review.items[0].url);
+    await source("SCIP").click();
 
     await page.route(
       "**/owner/remove_indexer",
