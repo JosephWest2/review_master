@@ -811,7 +811,7 @@ async fn run() -> Result<ExitCode> {
 /// Whether the command that was typed reads its request from a file.
 fn takes_input() -> bool {
     let mut command = cli();
-    for name in env::args().skip(1) {
+    for name in env::args_os().skip(1) {
         if let Some(inner) = command.find_subcommand(&name) {
             command = inner.clone();
         }

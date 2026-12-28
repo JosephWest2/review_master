@@ -505,8 +505,8 @@ async function liveTree(page, { dir, put, some, config }) {
   });
   const names = ["old1", "keep30"];
   const before = await Promise.all(names.map(y));
-  const holds = async (what, count = 2) => {
-    const now = await Promise.all(names.slice(0, count).map(y));
+  const holds = async (what) => {
+    const now = await Promise.all(names.map(y));
     assert.ok(
       now.every((v, i) => Math.abs(v - before[i]) < 1),
       `${what}: ${now} and ${before}`,
@@ -530,17 +530,17 @@ async function liveTree(page, { dir, put, some, config }) {
   await reload("24const keep19");
   await row("old2").waitFor();
   await holds("lines added above");
-  // A line of the block is back, and what is below it can fold.
+  // A line of the block is back. Both parts of it stay open.
   put("runs.js", [...kept.slice(0, 21), ...some("old", 8, 8), ...kept.slice(21)]);
   await reload("22const old8");
-  await holds("the block changed", 1);
+  await holds("the block changed");
   // With the cursor out of view, an unchanged line at the top holds the place.
   const scroll = (rows) =>
     code.evaluate((el, rows) => {
       el.scrollTop = rows * parseFloat(getComputedStyle(el).lineHeight);
     }, rows);
-  await scroll(34);
-  assert.ok((await y("old1")) + 20 < (await code.boundingBox()).y, "the cursor is in view");
+  await scroll(41);
+  await row("old1").waitFor({ state: "detached" });
   const still = await y("keep40");
   put("runs.js", [...some("more", 1, 9), ...kept]);
   await reload("51const keep40");

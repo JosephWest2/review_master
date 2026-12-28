@@ -1916,18 +1916,18 @@ pre {
   overflow-wrap: break-word;
   max-width: min(50ch, 100cqw);
 }
+.markdown td,
+.markdown table {
+  border: 1px solid var(--edge);
+  border-collapse: collapse;
+  padding: 0.4em;
+}
 /* A box is narrower than a document. Code, such as a path, breaks to fit it. */
 :not(.document) > .markdown td:has(code) {
   min-width: 10ch;
 }
 :not(.document) > .markdown td code {
   overflow-wrap: anywhere;
-}
-.markdown td,
-.markdown table {
-  border: 1px solid var(--edge);
-  border-collapse: collapse;
-  padding: 0.4em;
 }
 .document {
   container-type: inline-size;
