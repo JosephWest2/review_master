@@ -18,6 +18,8 @@ export interface Position {
   same?: { old: number; line: number; offset: number };
   headAnchor?: number;
   headOffset?: number;
+  // The line that was last clicked, for the Comment button.
+  pressed?: { side: Side; line: number };
   active?: {
     side: Side;
     line: number;
