@@ -17,6 +17,7 @@ import {
   paintRow,
   repaint,
   strip,
+  watchEnd,
 } from "./paint";
 import { sameRows, textAround } from "./place";
 import { visibleInk } from "./popover";
@@ -96,6 +97,8 @@ interface Options {
   moved: () => void;
   beginJump: () => () => void;
   fail: (e: unknown) => void;
+  // The end of the rows is past what the browser draws, or shows again.
+  cut: (cut: boolean) => void;
   report: (line: number, side: Side) => void;
   // Open these runs of lines, or fold them if all are open, at the place found
   // in the new rows. `show` never folds them.
@@ -1936,6 +1939,7 @@ export function renderCode(
     rail.draw();
   }
   size();
+  watchEnd(block, () => heights.top(total), options.cut, signal);
   const placed = options.position?.offset !== undefined;
   // Find can open or close while the file opens. The code moves by its height
   // then, as an open file does.

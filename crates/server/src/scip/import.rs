@@ -762,6 +762,7 @@ pub(super) fn compile(
     conn: &mut Connection,
     limits: &[Limit; 4],
 ) -> Result<Stats> {
+    let reader = &reader.of_many();
     ensure!(
         path.is_absolute(),
         "Give an absolute path to a local SCIP file"
@@ -887,7 +888,7 @@ pub(super) fn compile(
                 }
                 id += 1;
                 skipped.push(format!(
-                    "{name}: {size} bytes exceed git.diff_bytes={}. Too large for navigation. Definitions open at the top of this file.",
+                    "{name}: {size} bytes, over the {} that an index reads. Too large for navigation. Definitions open at the top of this file.",
                     reader.budgets().diff_bytes
                 ));
                 continue;

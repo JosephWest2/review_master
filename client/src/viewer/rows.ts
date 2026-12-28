@@ -104,6 +104,8 @@ export interface Page extends FileInfo {
   head: Meta;
   base: Meta;
   notices: string[];
+  // Why the file has no rows.
+  reason?: string;
 }
 export interface Layout {
   layout: "unified" | "split" | "new";

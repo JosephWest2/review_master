@@ -448,7 +448,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         b.diff_lines,
         1,
         b.diff_lines,
-        "Maximum lines per side in a text comparison. A longer file shows as Large.",
+        "Maximum lines per side in a text comparison. This view shows no longer file.",
         false
     );
     number!(
@@ -501,7 +501,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         b.diff_bytes,
         1,
         b.diff_bytes,
-        "Maximum bytes per file for a text diff. A longer file shows as Large.",
+        "Maximum bytes per file for a text diff. This view shows no longer file. A search and an index read files up to 2 MiB.",
         false,
         Named("Diff file size")
     );
@@ -518,7 +518,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         "git.extra_bytes",
         b.extra_bytes,
         1,
-        b.extra_bytes,
+        b.file_bytes,
         "Maximum bytes per extra untracked file.",
         false,
         Named("Untracked file size")

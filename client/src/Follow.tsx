@@ -796,7 +796,9 @@ export function followCode(
       run: close,
     },
   ];
+  const [cut, setCut] = createSignal(false);
   function mount(host: HTMLElement, shown: Peek) {
+    setCut(false);
     const { rows, page, side, line, location } = shown;
     const { column, lastColumn = column } = location;
     const abort = new AbortController();
@@ -818,6 +820,7 @@ export function followCode(
           return source.columns[0] <= column && column <= source.columns[1];
         }),
       fail,
+      cut: setCut,
       signal: abort.signal,
     });
     createEffect(() => excerpt.setDelay(cardDelay()));
@@ -852,6 +855,7 @@ export function followCode(
                 </strong>
                 <small>
                   {side} · {about(shown)}
+                  {cut() && " · too tall to show to its end"}
                 </small>
                 <div class="spacer" />
                 <button

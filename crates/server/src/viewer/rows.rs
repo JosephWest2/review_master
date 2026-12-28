@@ -295,11 +295,10 @@ impl Cache {
         let size = file.base.styles.as_ref().map_or(0, |s| s.1.bytes())
             + file.head.styles.as_ref().map_or(0, |s| s.1.bytes())
             + rows.capacity() * size_of::<Row>()
-            + rows
-                .iter()
-                .map(|r| r.text.capacity() + r.ending.capacity() + 32)
-                .sum::<usize>();
-        Ok(self.files.insert(key, file, size, 32 << 20))
+            + rows.iter().map(|r| r.text.capacity() + 16).sum::<usize>();
+        // Each page of a file that is not kept reads all of it again. So one that needs more
+        // is kept too, and leaves room for the next file, which the window reads ahead.
+        Ok(self.files.insert(key, file, size.min(24 << 20), 32 << 20))
     }
 
     fn side(
@@ -706,6 +705,7 @@ impl Cache {
             before: &data.before,
             after: &data.after,
             notices: &data.notices,
+            reason: data.reason.as_deref(),
             base,
             head,
             offset,
@@ -728,7 +728,7 @@ fn source<'a>(rows: impl Iterator<Item = &'a Row>) -> String {
     let mut text = String::new();
     for row in rows {
         text.push_str(&row.text);
-        text.push_str(&row.ending);
+        text.push_str(row.ending);
     }
     text
 }
@@ -933,7 +933,7 @@ impl Side {
             line,
             selected,
             text: &r.text,
-            ending: &r.ending,
+            ending: r.ending,
             words: vec![],
             tokens: self.tokens(line, &r.text),
         }
@@ -982,6 +982,8 @@ struct Page<'a> {
     before: &'a Option<Entry>,
     after: &'a Option<Entry>,
     notices: &'a [Notice],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
     base: &'a Side,
     head: &'a Side,
     offset: usize,
@@ -1012,17 +1014,20 @@ mod tests {
         let reader = Reader::new(root.path(), store).unwrap();
         fs::write(
             root.path().join("long.ts"),
-            "f(1, \"ab\");\n".repeat(100_000),
+            "f(1, \"ab\");\n".repeat(400_000),
         )
         .unwrap();
+        fs::write(root.path().join("next.ts"), "f(1);\n").unwrap();
         let head = reader.capture("WORKTREE").unwrap();
         let revision = Revision {
             payload: json!({ "head": head }),
             ..Default::default()
         };
         let cache = Cache::default();
-        let read = || cache.file(&reader, &revision, "long.ts", None).unwrap();
-        assert!(Arc::ptr_eq(&read(), &read()));
+        let read = |path| cache.file(&reader, &revision, path, None).unwrap();
+        let long = read("long.ts");
+        read("next.ts");
+        assert!(Arc::ptr_eq(&long, &read("long.ts")));
     }
 
     // c.hl.header-uses-c-query

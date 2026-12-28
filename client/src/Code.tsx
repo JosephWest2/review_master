@@ -140,6 +140,7 @@ export function Code(props: {
   rendered?: boolean;
   viewer: (viewer?: Viewer) => void;
   editorPath: (path?: string) => void;
+  openEditor?: () => void;
   source: (page?: Page) => void;
   report: (status: string, side?: Side, indexed?: boolean) => void;
   display: (display?: Display) => void;
@@ -310,10 +311,13 @@ export function Code(props: {
   }
   const [message, setMessage] = createSignal("");
   const [notices, setNotices] = createSignal("");
-  const banner = () => [props.badge, notices()].filter(Boolean).join(" · ");
+  const [cut, setCut] = createSignal("");
+  const banner = () =>
+    [props.badge, notices(), cut()].filter(Boolean).join(" · ");
   const [doc, setDoc] = createSignal<MarkdownEvent[]>();
   const [visible, setVisible] = createSignal(false);
   const [allRemoved, setAllRemoved] = createSignal(0);
+  const [unread, setUnread] = createSignal(false);
   const [newName, setNewName] =
     createSignal<Awaited<ReturnType<typeof props.renamed>>>();
   const fileKey = createMemo(() =>
@@ -343,9 +347,11 @@ export function Code(props: {
     });
     setDoc(undefined);
     setAllRemoved(0);
+    setUnread(false);
     setNewName();
     setVisible(false);
     setNotices("");
+    setCut("");
     props.report("");
     if (!input || place.target?.missing) {
       setMessage(
@@ -393,6 +399,10 @@ export function Code(props: {
       const doubtful = page.notices.includes("MaybeChanged");
       const info = page.notices
         .filter((n) => !doubtful || n !== "RawFilter")
+        // The pane says it, with the size.
+        .filter(
+          (n) => !page.reason || !/^(Large|Binary|Submodule)$/.test(String(n)),
+        )
         .map((n) =>
           n === "MaybeChanged"
             ? "May have changed. Only its Git filter or encoding could tell, so this is what Git's index has"
@@ -402,8 +412,11 @@ export function Code(props: {
                 ? n
                 : JSON.stringify(n),
         );
-      if (page.head.limit || page.base.limit)
-        info.push(`Plain text · ${page.head.limit ?? page.base.limit}`);
+      const limit = page.head.limit ?? page.base.limit;
+      if (limit)
+        info.push(
+          `Plain text · ${limit === "Size" ? "too long to colour" : limit}`,
+        );
       if (page.comparison && !page.status && !doubtful)
         info.push("Unchanged in this comparison");
       if (page.previous) info.push(`Renamed from ${page.previous}`);
@@ -489,11 +502,16 @@ export function Code(props: {
           setAllRemoved(page.base.lines);
           return;
         }
+        const changed =
+          page.notices.includes("Large") && page.before && page.after
+            ? page.status
+            : null;
+        setUnread(!!page.reason);
         setMessage(
           doubtful && input.changes_only && !page.status
             ? "This file may have changed. Choose Whole file to see what Git's index has."
-            : page.notices.length
-              ? `No source rows · ${(page.after ?? page.before)?.size ?? 0} bytes`
+            : page.reason
+              ? `${changed ? "Changed, but too large to compare. " : ""}${page.reason}.`
               : input.changes_only
                 ? "No changes to show. Choose Whole file for context."
                 : "Empty file",
@@ -590,6 +608,12 @@ export function Code(props: {
         beginJump: props.beginJump,
         expand: props.expand,
         fail: props.fail,
+        cut: (cut) =>
+          setCut(
+            cut
+              ? `The end of this file does not show, because the browser cannot draw a page this tall. Smaller text ${page.comparison && input.layout !== "new" ? "or New only " : ""}shows more of it, and your editor shows all`
+              : "",
+          ),
         report: (line, side) => {
           const { links } = file;
           const attached = links.attached(side);
@@ -714,6 +738,15 @@ export function Code(props: {
                   Open {found().path}
                 </button>
               )}
+            </Show>
+            <Show when={unread() && props.openEditor}>
+              <button
+                type="button"
+                class="btn removedAll"
+                onClick={() => props.openEditor?.()}
+              >
+                Open in editor
+              </button>
             </Show>
             <Show when={allRemoved()}>
               <button
