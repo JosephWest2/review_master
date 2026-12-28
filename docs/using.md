@@ -120,7 +120,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - *Record response* holds the answer for an undo window (`review.undo_ms`, 15 s); then the answer,
   its note and any held comments reach agents together. When your answer completes the review,
   the launcher opens in the window where you answered, even if you reload or move around
-  the review during the undo window. `review.after_answer` can open the next review instead, or stay. If you undo, switch reviews or answer an older revision,
+  the review during the undo window. `review.after_answer` can open the next review instead, or stay. *Undo answer* is also a
+  command. If you undo, switch reviews or answer an older revision,
   you stay in the reader.
 - *Revision* appears once the agent has sent a second version and chooses which one to read.
   A newer one arrives as a notice, and you can still answer an older one. *Previous revision*,
@@ -445,8 +446,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - A draft stays with the code it was written on. After **Reload**, in another comparison or in a
   newer revision it is on the same lines, also when they moved. **Feedback** lists the drafts of
   this tab, and as **Outdated** one whose lines are gone. You can still read, send or discard it.
-  In a withdrawn review you can still read, copy and discard your drafts. Closing the
-  tab loses drafts. The app keeps them.
+  In a withdrawn review you can still read, copy and discard your drafts, and the box says why
+  nothing can be sent. Closing the tab loses drafts. The app keeps them.
 - An answer does not send drafts. Its dialog says how many there are and leads to them.
 - Posting or holding clears the draft. To discard it, turn off **Push**, erase the text and press Esc.
 - **Send now** (Ctrl or Cmd + Enter) publishes just the selection and any question immediately,
@@ -456,13 +457,17 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   this push, or whose last wait ended in the past 15 seconds. If none is, the next listener gets it.
 - Threads show as markers beside their lines; clicking opens one over the code, and agent replies
   arrive live. **Resolve** and **Reopen** work on a published discussion, for you and for agents.
-- **Feedback** (`t`) lists your drafts and then the discussions in this review or repository, oldest first.
-  A push shows **Waiting** until an agent replies. The first published agent reply is the
-  **Answer**, even if the thread stays open. The list updates as replies arrive.
-- Click a row or choose with ↑ and ↓ (or `j` and `k`) and press Enter. Opening another
+  While a comment or reply is open, letters go into its field and run no shortcut, also from a
+  button of its box.
+- **Feedback** (`t`) lists your drafts and then the discussions in this review or repository. Those
+  that need you come first: **Answered** by an agent, **Addressed** or **Declined**. Those
+  **Waiting** for an agent follow, and **Resolved** ones are folded. A discussion keeps its place
+  while the list is open. The first published agent reply is the **Answer**.
+- Click a row or choose with ↑ and ↓ (or `j` and `k`), Home, End or the page keys, and press Enter. Opening another
   discussion keeps your draft in this tab. Esc returns focus.
   **Moved** takes you to the new lines. **Outdated** shows the original quote when the
-  lines no longer match. **Open original** takes you back to the saved snapshot when available.
+  lines no longer match, in the middle of the window over the nearest place in its file. If the file
+  is gone it says **Not in this file**. **Open original** takes you back to the saved snapshot when available.
 - In a review, comments reach the submitting agent as you post them. *Hold until I publish*
   (under **Feedback**) keeps them private until **Publish** or until your answer is delivered.
 - You can ask a coding agent to send the author a question on selected code.
