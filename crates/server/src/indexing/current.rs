@@ -5,9 +5,9 @@ use super::*;
 use std::sync::Mutex;
 use tokio::time::Instant;
 
-/// So many builds in a row that failed, or during which files changed that nobody
-/// edits in between, are the last until somebody asks. The build can be what
-/// writes them.
+/// So many builds in a row that failed are the last until somebody asks. So many
+/// during which files changed are the last until the next edit: the build can be
+/// what writes them.
 const TRIES: u8 = 3;
 
 #[derive(Default)]
@@ -15,11 +15,13 @@ struct Watch {
     /// The working tree when somebody last looked, and since when.
     tree: String,
     since: Option<Instant>,
-    /// Somebody waits for it to be still.
+    /// Somebody waits for it to be still, for this long.
     waits: bool,
+    time: Duration,
     /// Builds in a row that failed since somebody last asked for one.
     failed: u8,
     /// Builds in a row during which files changed, and the tree after the last one.
+    /// Any other tree is somebody's edit.
     changed: u8,
     after: String,
     /// What the last build that somebody asked for got from its caller.
@@ -35,8 +37,11 @@ impl Watch {
         }
         new
     }
+    fn gave_up(&self) -> bool {
+        self.changed >= TRIES && self.tree == self.after
+    }
     fn stopped(&self) -> bool {
-        self.failed >= TRIES || self.changed >= TRIES
+        self.failed >= TRIES || self.gave_up()
     }
 }
 
@@ -46,12 +51,32 @@ pub(super) struct Again {
     pub tree: String,
 }
 
+/// What follows from a look at the tree after a wait.
+#[derive(Debug, PartialEq)]
+pub(super) enum Next {
+    Wait,
+    Build,
+    Nothing,
+}
+
+/// How the builds of one round ended.
+#[derive(Default)]
+pub(super) struct Round {
+    pub attached: bool,
+    pub failed: bool,
+    pub cancelled: bool,
+    /// Files changed during one of them.
+    pub changed: bool,
+}
+
 /// Languages and projects by repository.
 type Projects = HashMap<String, HashSet<(String, String)>>;
 
 #[derive(Default)]
 pub(crate) struct Watches {
     all: Mutex<HashMap<String, Watch>>,
+    /// The time to wait is another one.
+    time: tokio::sync::Notify,
     /// Held while the file of [`Watches::detached`] is written.
     file: Mutex<()>,
 }
@@ -80,21 +105,93 @@ impl Watches {
     pub(super) fn moved(&self, repo: &str, tree: &str) -> bool {
         self.with(repo, |w| w.tree != tree)
     }
-    /// Notes the working tree. Whether somebody has to begin to wait for it.
-    pub(super) fn looked(&self, repo: &str, tree: &str) -> bool {
+    /// Notes the working tree that a window sees, and the time to wait. Whether
+    /// somebody has to begin to.
+    pub(super) fn looked(&self, repo: &str, tree: &str, time: Duration) -> bool {
         self.with(repo, |w| {
-            w.saw(tree) && !w.stopped() && !std::mem::replace(&mut w.waits, true)
+            if std::mem::replace(&mut w.time, time) != time {
+                self.time.notify_waiters();
+            }
+            !time.is_zero() && w.saw(tree) && !w.stopped() && !std::mem::replace(&mut w.waits, true)
         })
     }
-    /// Waits until the tree was the same for this long, whoever looks meanwhile.
-    pub(super) async fn still(&self, repo: &str, time: Duration) {
+    /// Waits until the tree was the same for long enough, whoever looks meanwhile.
+    pub(super) async fn still(&self, repo: &str) {
         loop {
-            let since = self.with(repo, |w| *w.since.get_or_insert_with(Instant::now));
-            if since.elapsed() >= time {
-                return;
+            let other = self.time.notified();
+            tokio::pin!(other);
+            other.as_mut().enable();
+            let end = self.with(repo, |w| *w.since.get_or_insert_with(Instant::now) + w.time);
+            tokio::select! {
+                biased;
+                () = tokio::time::sleep_until(end) => {
+                    if self.with(repo, |w| w.since.is_none_or(|s| s + w.time <= Instant::now())) {
+                        return;
+                    }
+                }
+                () = other => {}
             }
-            tokio::time::sleep_until(since + time).await;
         }
+    }
+    /// The tree as it is after the wait. A window can report the files that a build
+    /// wrote after its end, so only this look decides what an edit is.
+    pub(super) fn next(&self, repo: &str, tree: &str) -> Next {
+        self.with(repo, |w| {
+            let moved = w.saw(tree);
+            if w.after.is_empty() {
+                // Nobody could read it after the last build.
+                w.after = tree.into();
+            }
+            if w.stopped() {
+                return Next::Nothing;
+            }
+            if moved {
+                return Next::Wait;
+            }
+            if w.after != tree {
+                w.changed = 0;
+            }
+            Next::Build
+        })
+    }
+    /// The tree before and after a round of builds. Whether to wait for another.
+    pub(super) fn ended(&self, repo: &str, [before, after]: [&str; 2], round: Round) -> bool {
+        let ran = round.attached || round.failed;
+        self.with(repo, |w| {
+            w.saw(after);
+            if ran {
+                w.after = after.into();
+            }
+            // By somebody at work or by the build.
+            let changed = round.changed || ran && before != after;
+            if changed {
+                w.changed = w.changed.saturating_add(1);
+            } else if round.failed {
+                w.failed = w.failed.saturating_add(1);
+            } else if round.attached {
+                (w.failed, w.changed) = (0, 0);
+            }
+            // One that failed waits for the next edit.
+            (changed || round.cancelled) && !w.stopped()
+        })
+    }
+    /// Begins a whole wait.
+    pub(super) fn again(&self, repo: &str) {
+        self.with(repo, |w| w.since = Some(Instant::now()));
+    }
+    /// Whether the wait is over with this tree. A window can have seen another one
+    /// since.
+    pub(super) fn over(&self, repo: &str, tree: &str) -> bool {
+        self.with(repo, |w| {
+            w.waits = w.tree != tree && !w.stopped();
+            !w.waits
+        })
+    }
+    /// Whether it builds nothing more before the next edit. Somebody who edited
+    /// during the last build, and not since, is told: it looks as if the build
+    /// had written the files.
+    pub(crate) fn gave_up(&self, repo: &str) -> bool {
+        self.with(repo, |w| w.gave_up())
     }
 
     /// What somebody detached is not built again by itself, also after a restart,
@@ -119,8 +216,13 @@ impl Watches {
         self.change(directory, repo, |all| all.extend(these));
     }
     /// Somebody asked for these.
-    pub(super) fn allow(&self, directory: &Path, builds: &[build::Build]) {
-        let Some(first) = builds.first() else {
+    pub(super) fn allow<'a>(
+        &self,
+        directory: &Path,
+        builds: impl Iterator<Item = &'a build::Build>,
+    ) {
+        let mut builds = builds.peekable();
+        let Some(first) = builds.peek().copied() else {
             return;
         };
         self.change(directory, &first.repo, |all| {
@@ -156,28 +258,32 @@ impl Watches {
     }
 }
 
+pub(crate) const GAVE_UP: &str = "Files changed during each of the last three builds, so it is not built again by itself before the next edit. The build itself may write them. Rebuild builds it now.";
 const DETACHED: &str = "detached-indexes.json";
 
 impl crate::Api {
+    fn rebuilds(&self, repo: &str) -> bool {
+        self.settings().number("index.rebuild_seconds") > 0 && self.viewer.shows(repo)
+    }
+    /// Whether a build that nobody asked for may still begin when its turn comes.
+    /// That can be long after the wait.
+    pub(super) fn wanted(&self, build: &build::Build, again: &Again) -> bool {
+        self.rebuilds(&build.repo)
+            && !self.watches.moved(&build.repo, &again.tree)
+            && !self.builds.detached(&build.repo, &build.key())
+    }
+
     /// A window looked at the working tree of this repository.
     pub(crate) fn looked(&self, repo: &str, tree: &str) {
-        let still = self.settings().number("index.rebuild_seconds") as u64;
-        if still > 0 && self.watches.looked(repo, tree) {
+        let time = self.settings().number("index.rebuild_seconds") as u64;
+        if self.watches.looked(repo, tree, Duration::from_secs(time)) {
             let (api, repo) = (self.clone(), repo.to_owned());
             tokio::spawn(async move {
                 loop {
-                    let Some(tree) = api.keep(&repo, Duration::from_secs(still)).await else {
-                        // Whatever it was, the wait is a whole one again.
-                        api.watches.with(&repo, |w| w.since = Some(Instant::now()));
-                        continue;
-                    };
-                    let ends = api.watches.with(&repo, |w| {
-                        // A window can have looked since.
-                        w.waits = w.tree != tree && !w.stopped();
-                        !w.waits
-                    });
-                    if ends {
-                        return;
+                    match api.keep(&repo).await {
+                        None => api.watches.again(&repo),
+                        Some(tree) if api.watches.over(&repo, &tree) => return,
+                        Some(_) => {}
                     }
                 }
             });
@@ -186,9 +292,9 @@ impl crate::Api {
 
     /// Waits until the tree was still, and builds. None to begin again, or else
     /// the tree that needs nothing more.
-    pub(super) async fn keep(&self, repo: &str, still: Duration) -> Option<String> {
-        self.watches.still(repo, still).await;
-        if self.settings().number("index.rebuild_seconds") == 0 || !self.viewer.shows(repo) {
+    pub(super) async fn keep(&self, repo: &str) -> Option<String> {
+        self.watches.still(repo).await;
+        if !self.rebuilds(repo) {
             // The next window that looks begins anew.
             return self.watches.with(repo, |w| {
                 w.tree.clear();
@@ -208,20 +314,12 @@ impl crate::Api {
         };
         // It can fail while files come and go. Then look again.
         let tree = now().await.ok().flatten()?;
-        let (moved, stopped, environment) = self.watches.with(repo, |w| {
-            let moved = w.saw(&tree);
-            // No build ran since the last one, so somebody else edited.
-            if !moved && w.after != tree && !w.stopped() {
-                w.changed = 0;
-            }
-            (moved, w.stopped(), w.environment.clone())
-        });
-        if stopped {
-            return Some(tree);
+        match self.watches.next(repo, &tree) {
+            Next::Wait => return None,
+            Next::Nothing => return Some(tree),
+            Next::Build => {}
         }
-        if moved {
-            return None;
-        }
+        let environment = self.watches.with(repo, |w| w.environment.clone());
         let settings = self.settings();
         let data = self.directory.clone();
         let mut detached = Watches::detached(&data);
@@ -249,29 +347,21 @@ impl crate::Api {
         let (.., ended) = self.build(request).await.ok()?;
         let ended = ended.await.ok()?;
         let is = |state| ended.iter().any(|b| b.state == state);
-        let changed = ended.iter().filter_map(|b| b.error.as_deref());
-        let changed = changed
-            .into_iter()
-            .any(|e| e.starts_with(crate::scip::CHANGED));
-        let ran = ended.iter().any(|b| b.state != "cancelled");
-        // By somebody at work or by the build.
+        let mut errors = ended.iter().filter_map(|b| b.error.as_deref());
+        let round = Round {
+            attached: is("attached"),
+            failed: is("failed"),
+            cancelled: is("cancelled"),
+            changed: errors.any(|e| e.starts_with(crate::scip::CHANGED)),
+        };
         let after = now().await.ok().flatten().unwrap_or_default();
-        let changed = changed || (ran && after != tree);
-        self.watches.with(repo, |w| {
-            w.saw(&after);
-            if ran {
-                w.after.clone_from(&after);
-            }
-            if is("failed") && !changed {
-                w.failed += 1;
-            } else if changed {
-                w.changed += 1;
-            } else if is("attached") {
-                (w.failed, w.changed) = (0, 0);
-            }
-            // One that failed waits for the next edit.
-            let more = changed || is("cancelled");
-            (!more || w.stopped()).then_some(after)
-        })
+        if self.watches.ended(repo, [&tree, &after], round) {
+            return None;
+        }
+        if self.watches.gave_up(repo) {
+            self.builds.gave_up(&ended);
+            self.viewer.index_changed(repo);
+        }
+        Some(after)
     }
 }

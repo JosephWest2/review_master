@@ -36,7 +36,13 @@ export interface BuildState {
   running: boolean;
   /** For a build of another repository to end. */
   waits: boolean;
-  ended?: { id: number; attached: number; failed: number };
+  ended?: {
+    id: number;
+    attached: number;
+    failed: number;
+    /** It is not built again by itself before the next edit. */
+    gave_up?: boolean;
+  };
 }
 
 /** What agents wait on now. */

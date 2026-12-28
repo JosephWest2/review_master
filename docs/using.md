@@ -331,8 +331,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   links. An edit while a file stays open takes effect at the next check. An out-of-date index
   gives way to the parser. Rebuild with `rvw index build`, or set
   `index.rebuild_seconds` to have what was built once built again when its code has been unchanged for
-  that long. This happens only while a window shows the repository. It stops until you ask for a build
-  after three builds in a row that failed, or during which files changed that nobody edits in between.
+  that long. This happens only while a window shows the repository. After three builds in a row
+  during which files changed it waits for the next edit, because the build itself can be what writes
+  them, and after three that failed it waits until you ask. The panel says so.
   A project whose index you detach is not built again by itself, until you ask for it.
 - The status line says *Building index…* during a build, or that it waits for one of another
   repository, and a notice says how it ended.

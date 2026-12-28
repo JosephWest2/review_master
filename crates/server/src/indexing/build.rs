@@ -437,6 +437,14 @@ impl Builds {
         }
     }
 
+    /// Has a window say that the last of these was the last one before an edit.
+    pub(super) fn gave_up(&self, ended: &[Build]) {
+        if let (Some(last), Ok(mut state)) = (ended.last(), self.state.lock()) {
+            let told = json!({"id":last.id,"attached":0,"failed":0,"gave_up":true});
+            state.ended.insert(last.repo.clone(), told);
+        }
+    }
+
     /// Whether a build runs for this repository or waits for one of another, and
     /// how the last request ended.
     pub(crate) fn told(&self, repo: &str) -> Value {

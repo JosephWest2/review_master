@@ -198,11 +198,17 @@ impl Api {
             if snapshot.commit().is_none() || idle && !elsewhere {
                 // The code changed since they were built.
                 let earlier = crate::scip::built(&api.directory, &scope);
+                let gave_up = api.settings().number("index.rebuild_seconds") > 0
+                    && api.watches.gave_up(&scope);
                 for entry in indexes.iter_mut().filter(|e| e["state"] == "parser") {
                     let same = |(language, project): &(String, String)| {
                         entry["language"] == **language && entry["project"] == **project
                     };
-                    entry["earlier"] = serde_json::json!(earlier.iter().any(same));
+                    let same = earlier.iter().any(same);
+                    entry["earlier"] = serde_json::json!(same);
+                    if same && gave_up {
+                        entry["warnings"] = serde_json::json!([crate::indexing::GAVE_UP]);
+                    }
                 }
             }
             Ok(serde_json::json!({

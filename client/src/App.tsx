@@ -307,11 +307,14 @@ export function App() {
     ended.set(repo, now?.id);
     // The panel shows how each one ended.
     if (!news || !now || indexes()) return;
-    if (now.failed)
-      toast("An index build failed.", "failed", {
-        action: "Show why",
-        run: () => setIndexes(statusSide),
-      });
+    if (now.failed || now.gave_up)
+      toast(
+        now.failed
+          ? "An index build failed."
+          : "The index stays out of date for now.",
+        "failed",
+        { action: "Show why", run: () => setIndexes(statusSide) },
+      );
     else toast("The index is ready.");
   }
   let statusSide: Side = "head";

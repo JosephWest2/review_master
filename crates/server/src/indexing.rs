@@ -18,7 +18,7 @@ pub(crate) use resolution::{Resolution, Seen};
 mod tests;
 
 pub(crate) use build::{Builds, once};
-pub(crate) use current::Watches;
+pub(crate) use current::{GAVE_UP, Watches};
 pub(crate) use install::{Transfer, install, installed, remove};
 use projects::{Project, answered, projects};
 use reads::Reads;
@@ -1395,7 +1395,7 @@ impl crate::Api {
         }
         let mut jobs = VecDeque::from(self.builds.start(&mut builds)?);
         if !unasked {
-            self.watches.allow(&self.directory, &builds);
+            self.watches.allow(&self.directory, builds.iter());
         }
         // Wake open panels even for builds started outside the window.
         if !jobs.is_empty() || !unasked {
@@ -1430,11 +1430,7 @@ impl crate::Api {
                         .map_err(|e| e.to_string())
                 };
                 api.builds.turn(b.id, &cancel).await;
-                // Its turn can come long after the code was still.
-                if let Some(again) = &request.again
-                    && (api.watches.moved(&b.repo, &again.tree)
-                        || api.builds.detached(&b.repo, &b.key()))
-                {
+                if request.again.as_ref().is_some_and(|a| !api.wanted(&b, a)) {
                     cancel.cancel();
                 }
                 let Some(done) = api.builds.attempt(b.id, &cancel, plan, attach).await else {
@@ -1465,8 +1461,11 @@ impl crate::Api {
             }
             if !ended.is_empty() {
                 if !unasked {
-                    // Also those that made room for others.
-                    api.watches.allow(&api.directory, &ended);
+                    // Also those that made room for others, but none that somebody
+                    // detached meanwhile.
+                    let detached = |b: &&build::Build| api.builds.detached(&b.repo, &b.key());
+                    let allowed = ended.iter().filter(|b| !detached(b));
+                    api.watches.allow(&api.directory, allowed);
                 }
                 api.builds.tell(&ended);
                 api.viewer.index_changed(&request.scope);

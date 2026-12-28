@@ -1,4 +1,5 @@
 use super::build::{Build, Builds, Plan};
+use super::current::{Next, Round};
 use super::*;
 use sha2::{Digest, Sha256};
 use std::{
@@ -3773,7 +3774,7 @@ async fn the_members_of_a_cargo_workspace_are_built_with_it() -> anyhow::Result<
 async fn rebuilt(api: &crate::Api, scope: &str) -> Option<String> {
     let before = api.builds.list(Some(scope)).unwrap().last().map(|b| b.id);
     loop {
-        let done = api.keep(scope, Duration::ZERO).await;
+        let done = api.keep(scope).await;
         if done.is_some() || api.builds.list(Some(scope)).unwrap().last().map(|b| b.id) != before {
             return done;
         }
@@ -3784,21 +3785,154 @@ async fn rebuilt(api: &crate::Api, scope: &str) -> Option<String> {
 async fn the_wait_for_quiet_begins_again_with_each_edit() {
     let watches = super::Watches::default();
     let seconds = Duration::from_secs;
-    assert!(watches.looked("repo", "one"));
-    let start = tokio::time::Instant::now();
     // The window looks every few seconds, whether something changed or not.
-    let window = async {
-        for tree in ["one", "two", "two", "three", "three", "three"] {
-            tokio::time::sleep(seconds(4)).await;
-            assert!(!watches.looked("repo", tree), "somebody waits already");
+    let waited = async |looks: &[(&str, u64)]| {
+        let start = tokio::time::Instant::now();
+        let window = async {
+            for (tree, time) in looks {
+                watches.looked("repo", tree, seconds(*time));
+                tokio::time::sleep(seconds(4)).await;
+            }
+        };
+        let still = async {
+            tokio::task::yield_now().await;
+            watches.still("repo").await;
+            start.elapsed()
+        };
+        tokio::join!(window, still).1
+    };
+    let looks = ["one", "one", "two", "two", "three", "three"].map(|tree| (tree, 10));
+    assert_eq!(waited(&looks).await, seconds(4 * 4 + 10));
+    // Another number holds at once, also for a wait that has begun.
+    let looks = [("four", 100), ("five", 100), ("five", 10), ("five", 10)];
+    assert_eq!(waited(&looks).await, seconds(4 + 10));
+}
+
+/// Two hours with a window that looks every 2.5 s, sometimes late, with edits at
+/// random times and, if asked, a build that writes a file. Gives the time of each
+/// edit and of each index, and how the builds began.
+async fn session(seed: u64, wait: u64, takes: u64, edits: f64, writes: bool) -> Session {
+    use std::sync::{Arc, Mutex};
+    let watches = Arc::new(super::Watches::default());
+    let log = Arc::new(Mutex::new(Session::default()));
+    let start = tokio::time::Instant::now();
+    let hours = Duration::from_secs(7200);
+    let mut random = seed;
+    let mut next = move || {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        (random % 1_000_000) as f64 / 1e6
+    };
+    let editor = async {
+        while start.elapsed() < hours {
+            tokio::time::sleep(Duration::from_secs_f64(-edits * (1.0 - next()).ln())).await;
+            let mut log = log.lock().unwrap();
+            log.tree += 1;
+            log.edits.push(start.elapsed().as_secs_f64());
         }
     };
-    let still = async {
-        watches.still("repo", seconds(10)).await;
-        start.elapsed()
+    let window = async {
+        let mut before = String::new();
+        for look in 0.. {
+            if start.elapsed() > hours * 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            let now = log.lock().unwrap().tree.to_string();
+            // Every third answer is one from before.
+            let seen = if look % 3 == 0 { &before } else { &now };
+            if watches.looked("repo", seen, Duration::from_secs(wait)) {
+                let (watches, log) = (watches.clone(), log.clone());
+                tokio::spawn(async move {
+                    loop {
+                        watches.still("repo").await;
+                        let tree = || log.lock().unwrap().tree.to_string();
+                        let before = tree();
+                        let more = match watches.next("repo", &before) {
+                            Next::Wait => true,
+                            Next::Nothing => false,
+                            Next::Build => {
+                                log.lock().unwrap().builds += 1;
+                                tokio::time::sleep(Duration::from_secs(takes)).await;
+                                if writes {
+                                    log.lock().unwrap().tree += 1;
+                                }
+                                let round = Round {
+                                    attached: tree() == before,
+                                    failed: tree() != before,
+                                    ..Default::default()
+                                };
+                                if round.attached {
+                                    let mut log = log.lock().unwrap();
+                                    log.indexes.push(start.elapsed().as_secs_f64());
+                                }
+                                watches.ended("repo", [&before, &tree()], round)
+                            }
+                        };
+                        if watches.gave_up("repo") {
+                            log.lock()
+                                .unwrap()
+                                .gave_up
+                                .push(start.elapsed().as_secs_f64());
+                        }
+                        if more {
+                            watches.again("repo");
+                        } else if watches.over("repo", &tree()) {
+                            return;
+                        }
+                    }
+                });
+            }
+            before = now;
+        }
     };
-    let ((), waited) = tokio::join!(window, still);
-    assert_eq!(waited, seconds(4 * 4 + 10));
+    tokio::join!(editor, window);
+    std::mem::take(&mut *log.lock().unwrap())
+}
+
+#[derive(Default)]
+struct Session {
+    tree: u64,
+    builds: usize,
+    edits: Vec<f64>,
+    indexes: Vec<f64>,
+    gave_up: Vec<f64>,
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_index_comes_after_each_pause_however_much_was_edited_before() {
+    let (mut pauses, mut told) = (0, 0);
+    for (wait, takes) in [(30, 46), (5, 46)] {
+        // A build that runs already, the wait and a build, with three late looks.
+        let enough = (takes + wait + takes) as f64 + 3.0 * 2.5;
+        for seed in 1..=16 {
+            let mean = [60.0, 120.0][seed as usize % 2];
+            let s = session(seed * 7919, wait, takes, mean, false).await;
+            let ends = s.edits.iter().skip(1).copied().chain([f64::MAX]);
+            for (edit, next) in s.edits.iter().zip(ends).filter(|(e, n)| n - *e > enough) {
+                let during = |times: &[f64]| times.iter().any(|t| t > edit && *t <= edit + enough);
+                pauses += 1;
+                if !during(&s.indexes) {
+                    // Three builds, each with an edit during it and none after it.
+                    assert!(
+                        during(&s.gave_up),
+                        "{wait} {seed}: nothing after {edit}, {next}"
+                    );
+                    told += 1;
+                }
+            }
+        }
+        // One that writes files ends, and the next edit gives it three more.
+        for seed in 1..=4 {
+            let s = session(seed * 104_729, wait, takes, 900.0, true).await;
+            assert!(s.indexes.is_empty() && s.builds >= 3);
+            // The first look counts like an edit.
+            let most = 3 * (s.edits.len() + 1);
+            assert!(s.builds <= most, "{} of {most}", s.builds);
+        }
+    }
+    assert!(pauses > 200 && told * 20 < pauses, "{told} of {pauses}");
 }
 
 #[tokio::test]
@@ -3836,7 +3970,7 @@ async fn a_detached_project_is_built_again_only_if_somebody_asks() -> anyhow::Re
         all
     };
     let attached = async || {
-        while api.keep(scope, Duration::ZERO).await.is_none() {}
+        while api.keep(scope).await.is_none() {}
         current()
     };
     fake.build(json!({})).await?;
@@ -3867,19 +4001,76 @@ async fn a_detached_project_is_built_again_only_if_somebody_asks() -> anyhow::Re
         std::fs::write(file, "")?;
     }
     edit(5);
-    assert_eq!(api.keep(scope, Duration::ZERO).await, None, "it moved");
+    assert_eq!(api.keep(scope).await, None, "it moved");
     let edits = async {
         let mut changes = api.builds.changed.subscribe();
         while api.builds.told(scope)["running"] == false {
             changes.changed().await.unwrap();
         }
-        api.watches.looked(scope, "another tree");
+        api.watches
+            .looked(scope, "another tree", Duration::from_secs(1));
         wait.iter().try_for_each(std::fs::remove_file)
     };
-    let (done, edited) = tokio::join!(api.keep(scope, Duration::ZERO), edits);
+    let (done, edited) = tokio::join!(api.keep(scope), edits);
     edited?;
     assert_eq!(done, None, "it waits again");
     assert_eq!(current().len(), 1);
+    assert_eq!(attached().await, ["one", "two"]);
+    // Nor once the setting is off.
+    for file in &wait {
+        std::fs::write(file, "")?;
+    }
+    edit(6);
+    assert_eq!(api.keep(scope).await, None, "it moved");
+    let off = async {
+        let mut changes = api.builds.changed.subscribe();
+        while api.builds.told(scope)["running"] == false {
+            changes.changed().await.unwrap();
+        }
+        fake.set("index.rebuild_seconds", 0).await;
+        wait.iter().try_for_each(std::fs::remove_file)
+    };
+    let (_, off) = tokio::join!(api.keep(scope), off);
+    off?;
+    assert_eq!(current().len(), 1);
+    // Nor what waited for another repository while the window was closed.
+    let build = Build::new(scope.clone(), super::recipe("python").unwrap(), "1".into());
+    fake.set("index.rebuild_seconds", 1).await;
+    let tree = api
+        .code
+        .reader(scope)?
+        .snapshot("WORKTREE")?
+        .tree()
+        .to_owned();
+    api.watches.next(scope, &tree);
+    let again = super::current::Again {
+        only: Default::default(),
+        tree,
+    };
+    assert!(api.wanted(&build, &again));
+    let build = Build::new(
+        "closed".into(),
+        super::recipe("python").unwrap(),
+        "1".into(),
+    );
+    api.watches.next("closed", &again.tree);
+    assert!(!api.wanted(&build, &again));
+
+    // A detach while a request runs outlasts it.
+    std::fs::write(&wait[1], "")?;
+    edit(7);
+    fake.build(json!({})).await?;
+    let one = (Some("python"), Some("one".into()));
+    let mut changes = api.builds.changed.subscribe();
+    while !current().contains(&"one".to_owned()) {
+        changes.changed().await?;
+    }
+    api.change_index(scope.clone(), "WORKTREE".into(), None, one)
+        .await?;
+    std::fs::remove_file(&wait[1])?;
+    fake.settled().await;
+    edit(8);
+    assert_eq!(attached().await, ["two"]);
     fake.api.shutdown().await;
     Ok(())
 }
@@ -3905,7 +4096,7 @@ async fn an_index_is_built_again_after_an_edit_but_never_in_a_loop() -> anyhow::
     let looks = async || {
         for round in 0.. {
             assert!(round < 9, "a loop");
-            if api.keep(scope, Duration::ZERO).await.is_some() {
+            if api.keep(scope).await.is_some() {
                 break;
             }
         }
@@ -3936,18 +4127,34 @@ async fn an_index_is_built_again_after_an_edit_but_never_in_a_loop() -> anyhow::
     looks().await;
     let builds = || fs::read_to_string(root.join("log")).unwrap().len();
     assert_eq!(builds(), 3);
-    edit();
     looks().await;
     assert_eq!(builds(), 3);
-    assert_eq!(api.builds.told(scope), told);
-    // Somebody who edits between two of them has three tries again.
+    assert_eq!(api.builds.told(scope)["ended"]["gave_up"], true);
+    let shot = api.explore(json!({"path":root})).await?;
+    let id = shot["exploration_id"].as_str().unwrap();
+    let explored = api.exploration(id).await?;
+    let revision = rvw_core::Revision {
+        payload: explored.payload,
+        ..Default::default()
+    };
+    let list = crate::operations::Action::ListIndexers;
+    let head = json!({"side":"head"});
+    let panel = api
+        .window_indexes(list, scope.clone(), revision, head)
+        .await?;
+    let why = panel["indexes"][0]["warnings"].to_string();
+    assert!(why.contains("before the next edit"), "{panel}");
+    // An edit gives it three tries again, after the last one and between two.
+    edit();
+    looks().await;
+    assert_eq!(builds(), 3 + 3);
     api.watches.asked(scope, &[]);
     for _ in 0..2 {
         assert!(rebuilt(api, scope).await.is_none());
     }
     edit();
     looks().await;
-    assert_eq!(builds(), 3 + 2 + 3);
+    assert_eq!(builds(), 3 + 3 + 2 + 3);
     fs::remove_file(root.join("log"))?;
 
     // One that fails waits for an edit, and after three for a request.
