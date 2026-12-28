@@ -439,10 +439,15 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   });
   const goesOn = async (text) => {
     await comment.pressSequentially(text);
-    await page.waitForFunction(async () => {
-      const { owner } = await import("/session.js");
-      return (await owner("inbox", { after: 0 }).catch(() => ({ ok: false }))).ok;
-    });
+    // The window refuses every request until it has found the next daemon, also the import.
+    await page.waitForFunction(() =>
+      import("/session.js")
+        .then(({ owner }) => owner("inbox", { after: 0 }))
+        .then(
+          ({ ok }) => ok,
+          () => false,
+        ),
+    );
     assert.equal(await page.evaluate(() => window.before), true);
   };
   // Whoever takes the port before the next daemon is there gets nothing.
