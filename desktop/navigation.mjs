@@ -2467,7 +2467,7 @@ export async function visibleDestinations(page, review, phase, window) {
         }
         await press("w");
         await more.waitFor();
-        await panel.getByText("64", { exact: true }).waitFor();
+        await panel.getByText("64+", { exact: true }).waitFor();
         await press("F8");
         await results.locator(".chosen").waitFor();
         await page.locator(".banner").filter({ hasText: "Possible uses" }).waitFor();

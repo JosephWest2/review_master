@@ -1262,8 +1262,10 @@ export async function feedbackList(page, root, { agent }) {
         await post.focus();
         await press("t");
         await list.waitFor();
-        if (method === "click") await rows.nth(1).click();
+        // The draft itself comes first.
+        if (method === "click") await rows.nth(2).click();
         else {
+          await press("ArrowDown");
           await press("ArrowDown");
           await press("Enter");
         }
@@ -1323,7 +1325,9 @@ export async function feedbackList(page, root, { agent }) {
     await page.locator(".finder .option").first().click();
     await source("function twice").waitFor();
     await press("t");
-    await rows.nth(2).filter({ hasText: "Moved" }).click();
+    // Below the three drafts. That of the reply leads to its discussion.
+    await rows.nth(5).filter({ hasText: "Moved" }).waitFor();
+    await rows.filter({ hasText: "Unsent reply" }).click();
     await topic.filter({ hasText: "head line 5" }).waitFor();
     await source("Math.min").waitFor();
     assert.equal(await field.inputValue(), "Unsent reply");
