@@ -2118,7 +2118,14 @@ async function installed(t, part, phase) {
   writeFileSync(join(data, "desktop/window.json"), JSON.stringify(away));
   const reopened = await launch();
   assert.equal(reopened.url(), `${origin}/`);
-  assert.equal((await place(app)).width, 1280);
+  // It opens as a new one, which macOS makes no wider than the screen.
+  const fresh = await place(app);
+  const { bounds: whole } = await app.evaluate(({ screen }) => screen.getPrimaryDisplay());
+  assert.notDeepEqual([fresh.width, fresh.height], [away.bounds.width, away.bounds.height]);
+  assert.ok(
+    fresh.x >= whole.x && fresh.x + fresh.width <= whole.x + whole.width,
+    `a window at ${JSON.stringify(fresh)} on a screen of ${JSON.stringify(whole)}`,
+  );
   assert.equal(sessions().length, before);
   assert.equal(await owner(reopened), 200);
   cli("sessions", "revoke", String(id));
