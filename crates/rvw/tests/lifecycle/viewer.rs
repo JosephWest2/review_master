@@ -1831,7 +1831,7 @@ fn skipped_scip_source_preserves_definitions_and_marks_only_affected_uses() {
         let uses = query(side, "references", 2, 1);
         assert_eq!(
             uses["answer"]["targets"].as_array().unwrap().len(),
-            if skipped { 2 } else { 3 },
+            2,
             "{uses}"
         );
         assert_eq!(uses["incomplete"], skipped, "{uses}");
