@@ -94,6 +94,47 @@ async function plain(page, cdp) {
   return { count: rest.length, same: same.map(({ name }) => name) };
 }
 
+// Lists the text of controls that is hard to read under the pointer or pressed.
+async function faint(page, cdp) {
+  const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
+  const selector = "button, select, summary, .pressable";
+  const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector });
+  const found = [];
+  for (const forcedPseudoClasses of [["hover"], ["hover", "active"], []]) {
+    for (const nodeId of nodeIds)
+      await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses });
+    if (!forcedPseudoClasses.length) break;
+    const texts = await page.evaluate((selector) => {
+      const paint = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+      const luminance = (colors) => {
+        for (const color of colors) {
+          paint.fillStyle = color;
+          paint.fillRect(0, 0, 1, 1);
+        }
+        const [r, g, b] = [...paint.getImageData(0, 0, 1, 1).data].map((v) =>
+          v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4,
+        );
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const texts = [];
+      for (const el of document.querySelectorAll(selector))
+        for (const at of [el, ...el.querySelectorAll("*")]) {
+          const own = [...at.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
+          if (!own || !at.checkVisibility() || at.closest("[inert], :disabled")) continue;
+          const layers = [];
+          for (let up = at; up; up = up.parentElement)
+            layers.unshift(getComputedStyle(up).backgroundColor);
+          const [a, b] = [luminance(layers), luminance([...layers, getComputedStyle(at).color])];
+          const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+          if (ratio < 4.5) texts.push(`${at.textContent.trim().slice(0, 20)} ${ratio.toFixed(2)}`);
+        }
+      return texts;
+    }, selector);
+    found.push(...texts.map((text) => `${forcedPseudoClasses.at(-1)} ${text}`));
+  }
+  return found;
+}
+
 // Every control changes under the pointer and while it is pressed.
 async function controls(page, settled) {
   const cdp = await page.context().newCDPSession(page);
@@ -110,6 +151,12 @@ async function controls(page, settled) {
   await page.locator(".cap .filter").click();
   await page.getByLabel("Include", { exact: true }).waitFor();
   await check("The reader", 30);
+  for (const theme of ["GitHub Light", "Solarized Light"]) {
+    await change(page, "viewer.color_scheme", theme);
+    await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, theme);
+    assert.deepEqual(await faint(page, cdp), [], theme);
+  }
+  await change(page, "viewer.color_scheme", "One Dark");
   await page.locator(".cap .filter").click();
   await page.getByRole("button", { name: "Compare with" }).click();
   await page.locator(".choices button").filter({ hasText: "main" }).waitFor();

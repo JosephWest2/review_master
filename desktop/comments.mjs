@@ -3,6 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { point as pointAtName } from "./navigation.mjs";
+import { routesApply } from "./responses.mjs";
 import { selectionFiles } from "./selections.mjs";
 
 // Runs in the packaged application's disposable installation, in CI on
@@ -754,8 +755,9 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
       await press("s");
       await page.locator(".code:not(.split) .row").first().waitFor();
     }
-    await page.mouse.move(240, 336);
-    await uncover(240, 336, split ? "base" : "head", path, split ? "Split" : "Unified");
+    // In the middle of a line at both sizes, as the edges are only certain to a pixel.
+    await page.mouse.move(240, 342);
+    await uncover(240, 342, split ? "base" : "head", path, split ? "Split" : "Unified");
     await zoom("-", 1.25);
   }
   await open();
@@ -764,7 +766,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await press("ArrowDown");
   await press("s");
   await labels.locator(".active[data-row='1']").waitFor();
-  await page.mouse.move(240, 336);
+  await page.mouse.move(240, 342);
   await zoom("=", 1.5);
   await press("c");
   await page.locator(".blurb textarea").waitFor();
@@ -812,7 +814,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   // would drop out of view and expose a different line under the mouse.
   await zoom("-", 1.25);
   await open();
-  await page.mouse.move(240, 336);
+  await page.mouse.move(240, 342);
   await press("Control+g");
   await page.getByLabel("Line number", { exact: true }).fill("23");
   await press("Enter");
@@ -821,7 +823,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await zoom("=", 1.5);
   await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".cell"));
   await zoom("-", 1.25);
-  await page.waitForFunction(() => document.elementFromPoint(240, 336)?.closest("aside"));
+  await page.waitForFunction(() => document.elementFromPoint(240, 342)?.closest("aside"));
   await press("c");
   const editor = page.locator(".blurb textarea");
   await editor.fill("Keyboard destination after zoom");
@@ -841,7 +843,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await zoom("0", 1);
   await open();
   await captureCopy();
-  await page.mouse.move(690, 420);
+  await page.mouse.move(690, 430);
   await press("Home");
   await press("ArrowDown");
   await labels.locator(".active").filter({ hasText: "second line" }).waitFor();
@@ -849,7 +851,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await zoom("-", 1);
   await page.mouse.wheel(0, 120);
   await page.waitForFunction(() => document.querySelector(".code").scrollTop >= 119);
-  const hovered = await postUnderPointer([690, 420], "head", path, "Scrolled after zoom");
+  const hovered = await postUnderPointer([690, 430], "head", path, "Scrolled after zoom");
   await press("Shift+ArrowDown");
   await press(process.platform === "darwin" ? "Meta+c" : "Control+c");
   await page.waitForFunction(() => window.copied);
@@ -860,7 +862,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   // A busy renderer can finish the whole zoom round trip before the frame
   // that checks the pointer again. Hold that frame until zoom is back at 100%.
   await open();
-  await page.mouse.move(690, 420);
+  await page.mouse.move(690, 430);
   await press("Home");
   await press("ArrowDown");
   await labels.locator(".active").filter({ hasText: "second line" }).waitFor();
@@ -872,15 +874,15 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await press("Escape");
   await page.mouse.wheel(0, 120);
   await page.waitForFunction(() => document.querySelector(".code").scrollTop >= 119);
-  await postUnderPointer([690, 420], "head", path, "Scrolled after a quick zoom round trip");
+  await postUnderPointer([690, 430], "head", path, "Scrolled after a quick zoom round trip");
   // Wrapped rows are taller than a line. With the mouse resting on the code
   // while wrap mode opens a new viewer, a resize or a late zoom recheck must
   // leave the same line under it, and so must a zoom after a click.
   await open();
-  await page.mouse.move(690, 420);
+  await page.mouse.move(690, 430);
   await press("y");
   await page.locator(".code.wrap").waitFor();
-  const under = (y = 420) =>
+  const under = (y = 430) =>
     page.evaluate((y) => document.elementFromPoint(690, y).closest(".row").dataset.row, y);
   const frames = () =>
     page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -1243,6 +1245,21 @@ export async function feedbackList(page, root, { agent }) {
     await choose("Whole change", "Whole review");
     await source("function delay").waitFor();
     await press("Escape");
+    // Opened again from Feedback while its post is under way, it closes with that.
+    const posted = Promise.withResolvers();
+    await page.route("**/owner/comment", (route) => posted.promise.then(() => route.continue()));
+    await routesApply(page);
+    await press("t");
+    await button("Comment on review").click();
+    await field.fill("Sent once");
+    await field.press("Control+Enter");
+    await press("Escape");
+    await press("t");
+    await rows.filter({ hasText: "Sent once" }).click();
+    assert.equal(await field.inputValue(), "Sent once");
+    posted.resolve();
+    await field.waitFor({ state: "detached" });
+    await page.unroute("**/owner/comment");
     await postOn("file", "Retry policy file");
     // Choosing another thread must leave the original draft on its line.
     const push = page.getByRole("checkbox", { name: "Push" });

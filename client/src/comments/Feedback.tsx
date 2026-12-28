@@ -511,10 +511,14 @@ export function feedback(
       const result = d.thread
         ? await reply(d.thread, body)
         : await post(d.destination, d.anchor, body, pushing, previousPane(d));
-      if (saved[key(d)]?.body === body) {
+      const sent = saved[key(d)]?.body === body;
+      if (sent) {
         save(d, "", false);
         setDrafts(saved);
       }
+      // The draft can have been opened again from Feedback meanwhile.
+      const now = open();
+      if (now && now !== d && sent && key(now) === key(d)) close();
       if (open() === d && !pushing) close();
       try {
         await refresh();

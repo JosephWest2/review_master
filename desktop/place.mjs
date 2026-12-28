@@ -3,7 +3,9 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { change } from "./installation.mjs";
 import { frames, point } from "./navigation.mjs";
+import { routesApply } from "./responses.mjs";
 
 // Moving through code and documents leaves each place as it was, and shows what is
 // above the place a jump goes to.
@@ -46,6 +48,10 @@ export async function keepsThePlace(page, root, env, rvw) {
   put("docs/start.md", ["# Read this first"]);
   symlinkSync("docs/start.md", join(repo, "README.md"));
   put("LICENSE", ["Permission"]);
+  put(
+    "tall.ts",
+    Array.from({ length: 3000 }, (_, i) => `const tall${i} = ${i};`),
+  );
   for (const i of steps) put(`z${i}.txt`, ["Fills the tree."]);
   git("add", ".");
   const who = ["-c", "user.name=Example", "-c", "user.email=test@example.invalid"];
@@ -380,6 +386,69 @@ export async function keepsThePlace(page, root, env, rvw) {
   await page.goto(`${address}&place=${encodeURIComponent(closed)}`);
   await guide.getByText("Read this first").waitFor();
   await page.locator(".messages").getByText("other.ts is gone").waitFor();
+
+  // Back to an entry whose place another version of the app has saved.
+  await page.evaluate(() => {
+    const { entry: _, ...place } = history.state;
+    const other = { ...place, entry: "other", target: { path: "use.ts" }, position: { row: 5 } };
+    history.pushState(other, "", location.href);
+    history.pushState({ ...place, entry: "last" }, "", location.href);
+  });
+  await page.goBack();
+  await shows("use.ts");
+
+  // A control that gets the focus while a file is on its way keeps it.
+  const rows = "**/owner/file_rows";
+  const arrives = Promise.withResolvers();
+  const slow = (route) => arrives.promise.then(() => route.continue());
+  await page.route(rows, slow);
+  await routesApply(page);
+  const wanted = page.waitForRequest(rows);
+  await page.locator('.file[data-path="tall.ts"]').click();
+  await wanted;
+  await page.locator(".panelButton").focus();
+  arrives.resolve();
+  await shows("tall.ts");
+  await frames(page);
+  const kept = () => document.activeElement.matches(".panelButton");
+  assert.ok(await page.evaluate(kept), "the code took the focus");
+  await page.unroute(rows, slow);
+
+  // Comment is for the line that a jump goes to, also before its rows are there.
+  const landed = Promise.withResolvers();
+  const jumps = (route) => landed.promise.then(() => route.continue());
+  await page.route(rows, jumps);
+  await routesApply(page);
+  await code.focus();
+  const end = page.waitForRequest(rows);
+  await press("End");
+  await end;
+  await page.locator("footer button").filter({ hasText: "Comment" }).click();
+  landed.resolve();
+  await page.locator(".blurbTitle").filter({ hasText: "tall.ts · head line 3000" }).waitFor();
+  await press("Escape");
+  await page.unroute(rows, jumps);
+
+  // The keys go line by line in close lines that wrap, whose letters are higher.
+  await change(page, "viewer.line_spacing", 75);
+  await open("long.ts");
+  await press("y");
+  await page.locator(".code.wrap").waitFor();
+  await goTo(279);
+  await blank("function work69()");
+  for (let i = 1; i <= 30; i++) {
+    const was = await code.evaluate((el) => el.scrollTop);
+    await press("ArrowUp");
+    const row = code.locator(`.row.active[data-row="${278 - i}"]`);
+    await row.waitFor();
+    const [by, height] = await row.evaluate(
+      (el, was) => [was - el.closest(".code").scrollTop, el.getBoundingClientRect().height],
+      was,
+    );
+    assert.ok(by < height + 2, `to line ${279 - i} the code moved by ${by} px, not ${height}`);
+  }
+  await press("y");
+  await change(page, "viewer.line_spacing", 100);
 
   // A line opens at the start of its paragraph, not at a link in it.
   const submit = ["submit", "--json", "--input", "-"];

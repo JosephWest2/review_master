@@ -192,11 +192,12 @@ export async function stableWrap(page, { repo, base, head, agent }) {
       await page.keyboard.press("s");
       await page.locator(".code.split #row-0").waitFor();
       await page.evaluate(() => {
-        document.documentElement.style.setProperty("zoom", "125%", "important");
+        document.documentElement.style.setProperty("zoom", "112.5%", "important");
       });
     }
     const line = await code.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
-    assert.ok(!Number.isInteger(line));
+    // Whole pixels, so only a zoom gives rows that start within one.
+    assert.equal(Number.isInteger(line * (layout === "split" ? 1.125 : 1)), layout !== "split");
     const last = await code.evaluate((el) => Number(el.querySelector(".row").ariaSetSize) - 1);
     for (const row of [0, 55, last]) {
       await code.evaluate(
