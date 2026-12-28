@@ -1916,6 +1916,13 @@ pre {
   overflow-wrap: break-word;
   max-width: min(50ch, 100cqw);
 }
+/* A box is narrower than a document. Code, such as a path, breaks to fit it. */
+:not(.document) > .markdown td:has(code) {
+  min-width: 10ch;
+}
+:not(.document) > .markdown td code {
+  overflow-wrap: anywhere;
+}
 .markdown td,
 .markdown table {
   border: 1px solid var(--edge);

@@ -70,7 +70,7 @@ pub(crate) fn note_events(items: &mut Value) {
 }
 
 /// The YAML between two `---` at the start of a document. Text between two rules
-/// does not begin with a key.
+/// has other lines too: a heading, with nothing below it, or a sentence.
 fn front_matter(text: &str) -> Option<std::ops::Range<usize>> {
     let body = text.strip_prefix("---\n")?;
     let (key, _) = body.split_once(':')?;
@@ -81,7 +81,18 @@ fn front_matter(text: &str) -> Option<std::ops::Range<usize>> {
     let ended = body
         .find("\n---\n")
         .or_else(|| Some(body.strip_suffix("\n---")?.len()))?;
-    Some(4..4 + ended)
+    let lines: Vec<_> = body[..ended].lines().map(str::trim_end).collect();
+    let yaml = lines.iter().enumerate().all(|(i, line)| {
+        let next = lines.get(i + 1).copied().unwrap_or_default();
+        line.is_empty()
+            || line.starts_with([' ', '\t', ']', '}'])
+            || line.starts_with('#') && !next.is_empty()
+            || *line == "-"
+            || line.starts_with("- ")
+            || line.contains(": ")
+            || line.ends_with(':')
+    });
+    yaml.then_some(4..4 + ended)
 }
 
 fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
@@ -382,10 +393,17 @@ mod tests {
         assert_eq!(parts(body), expected);
         assert_eq!(parts(&body.replace('\n', "\r\n")), expected);
         assert_eq!(parts("---\na: b\n---"), ["front_matter [1,3]", "a: b"]);
+        // With what YAML can have: blank lines, comments, lists and text blocks.
+        let full =
+            "id: 1\n\n# By hand\ntags:\n- a\n-\n  b\nlist: [\n  c\n]\ntext: |\n  Words here\n";
+        let block = parts(&format!("---\n{full}---\nText\n"));
+        assert_eq!(block[..2], ["front_matter [1,14]", full.trim_end()]);
         // Rules around text, at the start and later, stay rules.
         for text in [
             "---\nWords, then: more\n\n---\n",
             "One\n\n---\na: b\n\n---\n",
+            "---\nNote: old.\n\n# Title\n\n---\n",
+            "---\nNote: old.\n\nSome words\n\n---\n",
         ] {
             assert!(!parts(text).concat().contains("front_matter"), "{text}");
         }

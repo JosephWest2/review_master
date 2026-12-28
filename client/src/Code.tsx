@@ -8,7 +8,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { request, type Side } from "./api";
+import { type Interval, request, type Side } from "./api";
 import type { Command } from "./commands";
 import { Divider, splitWidth } from "./Divider";
 import { drawings, reserve } from "./drawings";
@@ -138,7 +138,7 @@ export function Code(props: {
   report: (status: string, side?: Side, indexed?: boolean) => void;
   display: (display?: Display) => void;
   expand: (
-    runs: number[],
+    runs: Interval[],
     place?: (next: Rows) => Promise<Position | undefined>,
     show?: boolean,
   ) => void;
@@ -695,7 +695,7 @@ export function Code(props: {
                 ref={(button) => {
                   if (props.takeFocus()) queueMicrotask(() => button.focus());
                 }}
-                onClick={() => props.expand([1])}
+                onClick={() => props.expand([[1, allRemoved()]])}
               >
                 Show {allRemoved()} removed{" "}
                 {allRemoved() === 1 ? "line" : "lines"}

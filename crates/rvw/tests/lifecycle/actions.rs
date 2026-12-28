@@ -230,6 +230,7 @@ fn notes_survive_restart_and_recheck_against_the_displayed_side() {
     let h = Home::repo();
     let repo = h.root.path().join("repo");
     fs::write(repo.join("f"), "🍐 e\u{301}\r\nnext\nnext\naaaa\n").unwrap();
+    fs::write(repo.join("binary"), b"\0one\n").unwrap();
     let capture = || {
         let shot = h.owner("explore", json!({"repo":repo}));
         json!({"exploration_id":shot["exploration_id"]})
@@ -261,6 +262,13 @@ fn notes_survive_restart_and_recheck_against_the_displayed_side() {
             .iter()
             .all(|p| p["status"] == "unverified" && p["problem"].is_string())
     );
+    // Twice, as the text of a file is kept.
+    for _ in 0..2 {
+        let place = r#"[{"path":"binary","lines":[1,1]}]"#;
+        let shown = h.rvw(&["show", "--view", &view, "--locations", place]);
+        let problem = &shown["locations"][0]["problem"];
+        assert_eq!(problem, "Not a file that is shown as text");
+    }
     // Without a quote its lines say where it is. A note needs one, to follow
     // the code into later versions.
     let place = r#"[{"path":"f","lines":[3,4]}]"#;
@@ -273,6 +281,7 @@ fn notes_survive_restart_and_recheck_against_the_displayed_side() {
         "annotate", "--view", &view, "--set", "bare", "--notes", note,
     ]);
     assert_eq!(noted["notes"][0]["status"], "unverified");
+    assert_eq!(noted["notes"][0]["problem"], "A note needs a quote");
     h.rvw(&["annotate", "--view", &view, "--set", "bare", "--clear"]);
     assert_eq!(
         h.refused(&["show", "--view", &view, "--include", "("])["code"],

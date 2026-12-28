@@ -798,8 +798,45 @@ async function liveTree(page, { dir, put, some, config }) {
   await keepsReading(page, (n) => put("other.js", some("other", n, n)));
   await tellsOfNewer(page, { dir, put });
   put("runs.js", kept);
+  await keepsOpened(page, { put, some, row, y });
   config("unset", "viewer.refresh_ms");
   unlinkSync(join(dir, "other.js"));
+}
+
+// Lines that were opened in Changes only stay so when a change splits them, and come
+// back with the place. The reader's line does not move.
+async function keepsOpened(page, { put, some, row, y }) {
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const open = (name) => page.locator(`.file[data-path="${name}"]`).click();
+  await open("long.js");
+  await row("keep1").waitFor();
+  await button("Changes only").click();
+  await page
+    .locator(".leftOut")
+    .first()
+    .click({ position: { x: 60, y: 8 } });
+  await row("keep1").waitFor();
+  await page.locator(".code").evaluate((el) => {
+    el.scrollTop = 195 * parseFloat(getComputedStyle(el).lineHeight);
+  });
+  await row("keep200").locator(".source").last().click();
+  const before = await y("keep200");
+  const holds = async (what) => {
+    await row("keep200").waitFor();
+    const now = await y("keep200");
+    assert.ok(Math.abs(now - before) < 1, `${what}: ${now} and ${before}`);
+  };
+  const lines = some("keep", 1, 600);
+  put("long.js", [...lines.slice(0, 180), "changed();", ...lines.slice(181)]);
+  await button("Reload").click({ timeout: 12000 });
+  await page.locator(".row").filter({ hasText: "changed();" }).waitFor({ state: "attached" });
+  await holds("a change in the opened lines");
+  await open("tail.js");
+  await page.locator('.code[aria-label="tail.js"] .source').first().waitFor();
+  await page.goBack();
+  await holds("Back");
+  await button("Whole file").click();
+  put("long.js", lines);
 }
 
 // The row for the lines that Changes only leaves out: a click and the key show them

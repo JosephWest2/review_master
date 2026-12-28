@@ -48,15 +48,14 @@ pub(super) struct Request {
     limit: Option<usize>,
 }
 
-/// Each run is named by its first old line, so that its name holds while the new
-/// file changes around it. In another old file the names mean nothing. New only
-/// leaves out removed lines, and changes only the unchanged ones between the
-/// pieces, so no name stands for both.
+/// The first and last old line of each run that was opened. A run with any of them
+/// is open, so it stays so while the new file changes around it or in it. In
+/// another old file the numbers mean nothing.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Expanded {
     base: String,
-    runs: Vec<usize>,
+    runs: Vec<[usize; 2]>,
 }
 
 #[derive(Deserialize)]
@@ -454,6 +453,8 @@ impl Cache {
             Some(before) if before.id == req.expanded.base => &req.expanded.runs[..],
             _ => &[],
         };
+        let is_open =
+            |[first, last]: [usize; 2]| opened.iter().any(|&[a, b]| a <= last && first <= b);
         let mut shown = Vec::new();
         // The unchanged lines left out between the pieces, by their old and
         // new numbers. Each has an empty row, which stays when they are shown.
@@ -481,7 +482,7 @@ impl Cache {
                         left: None,
                         right: None,
                     });
-                    if opened.contains(&old[0]) {
+                    if is_open(old) {
                         shown.push(old);
                         rows.extend_from_slice(run);
                     }
@@ -501,6 +502,14 @@ impl Cache {
         // The rows that count the removed lines left out.
         let mut counted = Vec::new();
         if new_only {
+            let old = |row: &SplitRow| row.left.and_then(|v| v.base);
+            let removed = layout.chunk_by(|a, b| a.right.is_none() == b.right.is_none());
+            let open: Vec<_> = removed
+                .filter(|run| run[0].right.is_none())
+                .filter_map(|run| old(&run[0]).zip(old(&run[run.len() - 1])))
+                .map(|(first, last)| is_open([first, last]))
+                .collect();
+            let mut open = open.into_iter();
             let mut kept = 0;
             // The run being read, its old lines so far and whether it is open.
             let mut run: Option<([usize; 2], bool)> = None;
@@ -521,7 +530,7 @@ impl Cache {
                     return true;
                 }
                 let base = row.left.and_then(|v| v.base).unwrap();
-                let (lines, open) = run.get_or_insert(([base; 2], opened.contains(&base)));
+                let (lines, open) = run.get_or_insert_with(|| ([base; 2], open.next().unwrap()));
                 lines[1] = base;
                 if !*open {
                     folded.push(base);

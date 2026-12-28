@@ -340,7 +340,7 @@ fn changes_only_counts_the_lines_it_leaves_out() {
         assert_eq!(left_out(&folded), rows, "{layout}");
         assert_eq!(folded["total"], third + 1);
         // The row stays, with its lines below it.
-        let open = page(layout, json!([13]), json!({}));
+        let open = page(layout, json!([[13, 26]]), json!({}));
         assert_eq!(
             left_out(&open),
             [
@@ -352,8 +352,13 @@ fn changes_only_counts_the_lines_it_leaves_out() {
         );
         assert_eq!(open["rows"][second + 1]["head"]["line"], 14);
         assert_eq!(open["removed"], json!([[13, 26]]));
-        // The names belong to one old file.
-        let other = json!({"expanded":{"base":"0000","runs":[13]}});
+        // So it does when a change moves the ends of the run, or splits it.
+        for lines in [[11, 14], [20, 20], [8, 40]] {
+            let moved = page(layout, json!([lines]), json!({}));
+            assert_eq!(moved["rows"][second + 1]["head"]["line"], 14, "{lines:?}");
+        }
+        // The lines belong to one old file.
+        let other = json!({"expanded":{"base":"0000","runs":[[13, 26]]}});
         assert_eq!(left_out(&page(layout, json!([]), other)), rows);
         // A comment on a line that is left out is on the row that counts it.
         let lines = json!({"locate":{"head":[7, 15, 28],"base":[14]}});
@@ -432,8 +437,9 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
     fs::write(repo.join("first"), "two\nthree\n").unwrap();
     fs::write(repo.join("last"), "one\ntwo\n").unwrap();
     let receipt = h.rvw(&["submit", "--head", "WORKTREE", "--base", "HEAD"]);
-    // Runs are named by their first old line, in the old file that has it.
+    // A run is open with any of its old lines, in the old file that has them.
     let page = |path: &str, runs: &[usize], extra: Value| {
+        let runs: Vec<_> = runs.iter().map(|&line| [line, line]).collect();
         let mut request = json!({
             "review_id":receipt["review_id"],"revision":1,"path":path,
             "layout":"new","marks":true
@@ -489,9 +495,9 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
             .all(|row| row[3].is_null() && row[4].is_null())
     );
     // A run that is not there changes nothing.
-    assert_eq!(removed(&page("runs", &[7, 24], json!({}))), marks);
+    assert_eq!(removed(&page("runs", &[7, 26], json!({}))), marks);
     // Nor do the runs of another old file.
-    let other = json!({"expanded":{"base":"0000","runs":[23]}});
+    let other = json!({"expanded":{"base":"0000","runs":[[23, 25]]}});
     assert_eq!(removed(&page("runs", &[], other)), marks);
     // An unchanged line has its old number too.
     assert_eq!(folded["rows"][20]["kept"], 26);

@@ -496,6 +496,12 @@ fn a_refusal_shortens_the_name_of_a_field() {
     let file = h.agent().args(["submit", "review.json"]).output().unwrap();
     let said = String::from_utf8_lossy(&file.stderr);
     assert!(said.contains("--input <file>"), "{said}");
+    let other = h.agent().args(["stop", "x.json"]).output().unwrap();
+    let said = String::from_utf8_lossy(&other.stderr);
+    assert!(
+        said.contains("x.json") && !said.contains("--input"),
+        "{said}"
+    );
     // Nor does a value that does not fit come back whole.
     for (operation, field) in [
         ("submit_review", json!({"options":long})),

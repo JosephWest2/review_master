@@ -590,6 +590,7 @@ async fn run() -> Result<ExitCode> {
         if let Some(ContextValue::String(text)) = e.get(ContextKind::InvalidArg)
             && !text.starts_with('-')
             && text.ends_with(".json")
+            && takes_input()
         {
             let tip = "to read the request from a file, use '--input <file>'";
             e.insert(
@@ -805,6 +806,17 @@ async fn run() -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Whether the command that was typed reads its request from a file.
+fn takes_input() -> bool {
+    let mut command = cli();
+    for name in env::args().skip(1) {
+        if let Some(inner) = command.find_subcommand(&name) {
+            command = inner.clone();
+        }
+    }
+    command.get_arguments().any(|arg| arg.get_id() == "input")
 }
 
 #[tokio::main(flavor = "current_thread")]
