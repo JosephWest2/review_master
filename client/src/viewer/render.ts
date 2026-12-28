@@ -974,8 +974,8 @@ export function renderCode(
             ? heights.row(y + pointer.y - host.getBoundingClientRect().top)
             : top);
       const before = heights.top(anchor);
+      // Neither rounded to whole pixels nor scaled by the zoom of the page.
       for (const [i, node] of lines)
-        // Neither rounded to whole pixels nor scaled by the zoom of the page.
         heights.measure(i, parseFloat(getComputedStyle(node).height));
       pin(block, "height", heights.top(total));
       // The opening page can start at the snippet. Its estimated context
