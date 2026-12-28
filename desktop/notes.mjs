@@ -22,7 +22,7 @@ export function noteReview({ agent }, repo) {
       { id: "numbered", path: "locations.ts", note: "1. ##### Heading" },
       { id: "list", path: "uses.ts", note: "1. > ## Nested **title**" },
       { id: "multi", path: "range.ts", note: "> # Heading\n>\n> More text" },
-      { id: "wrap", path: "extra.ts", note: `**Read** ${"carefully ".repeat(5)}here.` },
+      { id: "wrap", path: "extra.ts", note: `**Read** ${"carefully ".repeat(4)}here.` },
       // Longer than a list carries parsed.
       { id: "huge", path: "extra.ts", note: `**Long** ${"note ".repeat(8000)}` },
     ],
