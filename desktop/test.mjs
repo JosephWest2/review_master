@@ -2078,13 +2078,11 @@ async function installed(t, part, phase) {
       (node) => node.clientWidth > 0 && node.clientWidth >= node.scrollWidth,
     ),
   );
-  // It hangs over the right edge and then fills the screen, as a window manager makes it
-  // full screen. The next one has the size from before and is in view.
-  const { bounds, workArea } = await app.evaluate(({ screen }) => screen.getPrimaryDisplay());
+  // It hangs over the right edge. The next one has its size and is in view.
+  const { workArea } = await app.evaluate(({ screen }) => screen.getPrimaryDisplay());
   const edge = workArea.x + workArea.width;
   const size = { y: 50, width: 900, height: 500 };
   await window.evaluate((w, bounds) => w.setBounds(bounds), { x: edge - 500, ...size });
-  if (!mac) await window.evaluate((w, bounds) => w.setBounds(bounds), bounds);
   const left = [page.url(), { x: edge - 900, ...size }];
   await app.close();
   app = null;

@@ -572,23 +572,13 @@ async function run() {
   page.off("render-process-gone", died);
   page = null;
   recover(window, () => connected);
-  // A window manager can make it full screen, which looks like any other change of size
-  // here. The size to come back to is the last one that did not fill the screen. One that
-  // is asked for as large as the screen gets a pixel less from Chromium on Linux.
-  let normal = window.getNormalBounds();
-  const resized = () => {
-    const now = window.getNormalBounds();
-    const { bounds: whole } = screen.getDisplayMatching(now);
-    if (now.width < whole.width - 1 || now.height < whole.height - 1) normal = now;
-  };
-  for (const change of ["resize", "move", "maximize"]) window.on(change, resized);
   window.on("close", () => {
     try {
       const { pathname, hash } = new URL(window.webContents.getURL());
       const state = {
         path: pathname + hash,
         maximized: window.isMaximized(),
-        bounds: normal,
+        bounds: window.getNormalBounds(),
       };
       writeFileSync(saved, JSON.stringify(state));
     } catch {
