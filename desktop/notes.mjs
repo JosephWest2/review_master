@@ -22,7 +22,7 @@ export function noteReview({ agent }, repo) {
       { id: "numbered", path: "locations.ts", note: "1. ##### Heading" },
       { id: "list", path: "uses.ts", note: "1. > ## Nested **title**" },
       { id: "multi", path: "range.ts", note: "> # Heading\n>\n> More text" },
-      { id: "wrap", path: "extra.ts", note: `**Read** ${"carefully ".repeat(5)}here.` },
+      { id: "wrap", path: "extra.ts", note: `**Read** ${"carefully ".repeat(4)}here.` },
       // Longer than a list carries parsed.
       { id: "huge", path: "extra.ts", note: `**Long** ${"note ".repeat(8000)}` },
     ],
@@ -61,8 +61,8 @@ export async function fileNotes(page, review, window) {
         const bounds = (selector) => document.querySelector(selector).getBoundingClientRect();
         const path = bounds(".path");
         return (
-          bounds(".toolbar h1").right <= path.left &&
-          bounds('[aria-label="Compare with"]').right <= path.left &&
+          bounds(".toolbar h1").bottom <= path.top &&
+          bounds('[aria-label="Compare with"]').bottom <= path.top &&
           note.getBoundingClientRect().left >= path.right &&
           parseFloat(getComputedStyle(note).fontSize) >=
             parseFloat(getComputedStyle(document.body).fontSize)

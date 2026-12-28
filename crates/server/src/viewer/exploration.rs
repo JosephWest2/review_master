@@ -175,6 +175,9 @@ struct Open {
     seen: Option<[usize; 2]>,
     // The version that the page goes on to, which it got from a refresh.
     follows: Option<String>,
+    // An agent asks, so the person has not opened the repository.
+    #[serde(default)]
+    agent: bool,
 }
 
 fn root(path: &Path) -> Result<(PathBuf, PathBuf)> {
@@ -244,6 +247,9 @@ impl Api {
                     Action::GetList,
                 )
                 .await?;
+            if !open.agent {
+                self.store.use_scope(repo.clone());
+            }
             let relative = absolute
                 .strip_prefix(&repo)
                 .map_err(|_| invalid("Choose a path in this repository"))?;

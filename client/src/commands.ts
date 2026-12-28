@@ -79,7 +79,7 @@ export const silent =
   /^(Alt|AltGraph|CapsLock|Control|Dead|Fn|FnLock|Meta|NumLock|Process|Shift|Unidentified)$/;
 
 // Keys that write or move in a text field.
-const edits = (key: string) =>
+export const edits = (key: string) =>
   /^(Shift-)?.$/u.test(key) ||
   (mac && /^Alt-(Shift-)?.$/u.test(key)) ||
   /(^|-)(Space|Backspace|Delete|ArrowLeft|ArrowRight|Home|End)$/.test(key) ||
@@ -137,8 +137,9 @@ const [recorder, setRecorder] = createSignal<(e: KeyboardEvent) => void>();
 export const record = (next?: (e: KeyboardEvent) => void) =>
   setRecorder(() => next);
 
-// Holding a key closes one thing, or is recorded once. Its repeats would
-// otherwise close the next, or be typed in the field that gets the focus back.
+// Holding a key closes one thing, checks off one entry, or is recorded once. Its
+// repeats would otherwise close the next, check off what nobody has read, or be
+// typed in the field that gets the focus back.
 // An Escape that closes may repeat.
 let held: string | undefined;
 // Sees each key before the rest of the window does.
@@ -151,7 +152,9 @@ export function firstKey(e: KeyboardEvent) {
   if (!e.repeat) {
     if (!silent.test(e.key))
       held =
-        recorder() || (e.key !== "Escape" && closes(e))
+        recorder() ||
+        (e.key !== "Escape" && closes(e)) ||
+        choice(e, "check_off", "tick_range")
           ? e.key.toLowerCase()
           : undefined;
   } else if (held === e.key.toLowerCase()) return stop();

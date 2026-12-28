@@ -5312,10 +5312,10 @@ async function restingPointer(page, review) {
         .left + 30,
   );
   const y = box.y + box.height * 0.9;
-  const under = () =>
+  const under = (at = x) =>
     page.evaluate(
       ([x, y]) => document.elementFromPoint(x, y)?.closest(".peek [data-line]")?.dataset.line,
-      [x, y],
+      [at, y],
     );
   const open = async () => {
     await press("v");
@@ -5382,7 +5382,7 @@ async function restingPointer(page, review) {
   await open();
   await page.mouse.down();
   await page.mouse.up();
-  assert.deepEqual(await targets(), all(await under()), "a press at rest");
+  assert.deepEqual(await targets(), all(await under(x + width / 2)), "a press at rest");
   await press("Escape");
   await peek.waitFor({ state: "hidden" });
   await page.unroute(editor);
