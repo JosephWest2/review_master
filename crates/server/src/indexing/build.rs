@@ -839,14 +839,10 @@ impl Builds {
                         let cause = super::languages::placed(cause, root, &place.repo);
                         return Err(Outcome::Lacks(cause, line));
                     }
-                    return Err(Outcome::Lacks(
-                        &Cause {
-                            text: "",
-                            missing: "Go packages required by this module",
-                            supply: "Run go mod download in the module's directory with the project's Go toolchain, then check go list -deps -test ./... and build again.",
-                        },
-                        log.tail(),
-                    ));
+                    return Err(Outcome::Failed(format!(
+                        "Go cannot load the packages of this module:\n{}\nCorrect that, check go list -deps -test ./... and build again.",
+                        log.tail()
+                    )));
                 }
             }
             "typescript" => {
