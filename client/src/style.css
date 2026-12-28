@@ -1143,6 +1143,7 @@ main:has(.peek) .note {
   rotate: 180deg;
 }
 .empty {
+  outline-offset: 0.4rem;
   margin: 2rem;
   color: var(--muted);
 }
