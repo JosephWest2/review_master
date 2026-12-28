@@ -7,6 +7,7 @@ import {
 } from "solid-js";
 import { type Interval, request } from "./api";
 import { release } from "./drawings";
+import { headingName } from "./linked";
 import { element, highlight } from "./viewer/paint";
 import type { Token } from "./viewer/rows";
 
@@ -20,6 +21,8 @@ export interface MarkdownEvent {
   tokens?: Token[][];
   checked?: boolean;
   destination?: string;
+  // The number of a footnote, on the list item with its text.
+  footnote?: number;
 }
 const tags: Record<string, string> = {
   paragraph: "p",
@@ -36,6 +39,7 @@ const tags: Record<string, string> = {
   link: "span",
   code_block: "pre",
   front_matter: "pre",
+  footnotes: "ol",
   h1: "h1",
   h2: "h2",
   h3: "h3",
@@ -65,27 +69,73 @@ export async function readNotes(texts: string[], signal: AbortSignal) {
   }
 }
 
-function build(events: MarkdownEvent[], signal: AbortSignal) {
+// Without an address, so that nothing but `follow` acts on it.
+function link(to: string, follow: (to: string) => void) {
+  const node = element("span", "md-link");
+  node.role = "link";
+  node.tabIndex = 0;
+  node.title = to;
+  node.addEventListener("click", (e) => {
+    // Text can be selected in it.
+    if (!e.defaultPrevented && !getSelection()?.toString()) follow(to);
+  });
+  node.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    follow(to);
+  });
+  return node;
+}
+
+// In a document, `follow` opens links to files and headings. In a note, which belongs to
+// no file, a link shows where it leads.
+function build(
+  events: MarkdownEvent[],
+  signal: AbortSignal,
+  follow?: (to: string) => void,
+) {
   const root = element("article", "markdown");
   let node = root;
+  // The text of the heading that is being read.
+  let heading: string | undefined;
+  const taken = new Map<string, number>();
+  const leads = ({ destination }: MarkdownEvent) =>
+    destination && !/^https?:/.test(destination) ? follow : undefined;
   const stack: MarkdownEvent[] = [];
   for (const event of events) {
     switch (event.kind) {
       case "start": {
         const tag = event.start !== undefined ? "ol" : tags[event.tag];
         // Virtual code rows, cells and reading-list items have their own layout.
-        const child = element(tag, `md-${event.tag}`);
+        const go = event.tag === "link" && leads(event);
+        const child = go
+          ? link(event.destination ?? "", go)
+          : element(tag, `md-${event.tag}`);
         child.dataset.lines = event.lines.join("-");
         if (child instanceof HTMLOListElement && event.start !== undefined)
           child.start = event.start;
-        node.append(child);
+        if (event.footnote) child.dataset.name = `^${event.footnote}`;
+        if (/^h\d$/.test(event.tag)) heading = "";
+        // A table that is too wide for the text scrolls in a box of its own.
+        const box = follow && event.tag === "table" && node === root;
+        if (box) {
+          const view = element("div", "tableView");
+          view.dataset.lines = child.dataset.lines;
+          view.append(child);
+          node.append(view);
+        } else node.append(child);
         node = child;
         stack.push(event);
         break;
       }
       case "end": {
         const start = stack.pop();
-        if (start?.destination) node.append(` (${start.destination})`);
+        if (start?.destination && !leads(start))
+          node.append(` (${start.destination})`);
+        if (heading !== undefined && start && /^h\d$/.test(start.tag)) {
+          node.dataset.name = headingName(heading, taken);
+          heading = undefined;
+        }
         if (start?.language === "mermaid") {
           const pre = node;
           const across = /^\s*(flowchart|graph)\s+(LR|RL)\b/m;
@@ -105,7 +155,8 @@ function build(events: MarkdownEvent[], signal: AbortSignal) {
             node.append(span);
           });
         }
-        node = node.parentElement ?? root;
+        node =
+          node.parentElement?.closest<HTMLElement>(":not(.tableView)") ?? root;
         break;
       }
       case "task":
@@ -123,11 +174,23 @@ function build(events: MarkdownEvent[], signal: AbortSignal) {
       case "source":
         node.append(element("p", "md-source", event.text));
         break;
+      case "footnote": {
+        const mark = element("sup", "");
+        const number = follow
+          ? link(`#^${event.text}`, follow)
+          : element("span", "");
+        number.textContent = event.text;
+        mark.append(number);
+        node.append(mark);
+        break;
+      }
       case "code":
         node.append(element("code", "", event.text));
+        if (heading !== undefined) heading += event.text;
         break;
       case "text":
         node.append(event.text);
+        if (heading !== undefined) heading += event.text;
         break;
     }
   }
@@ -139,6 +202,8 @@ export function Markdown(props: {
   events?: MarkdownEvent[];
   // Shows the text as it is until its document is there.
   atOnce?: boolean;
+  // Opens what a link in a document leads to.
+  follow?: (to: string) => void;
 }) {
   let host!: HTMLDivElement;
   const [error, setError] = createSignal("");
@@ -152,7 +217,7 @@ export function Markdown(props: {
     const events =
       props.events ?? (text && props.atOnce ? noteEvents(text) : undefined);
     if (events) {
-      const doc = build(events, abort.signal);
+      const doc = build(events, abort.signal, props.follow);
       host.replaceChildren(doc);
     }
     // A note arrives with its list, before anything has coloured its code or,

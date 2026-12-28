@@ -136,5 +136,5 @@ Language goals, by level:
   right panel. Selecting scrolls, typing narrows, the symbol around the target is marked. With a
   comparison, touched symbols are marked and a toggle shows only those.
 - **Rendered Markdown** takes pointing, comments and questions on a block; a comment is anchored
-  to its file lines, and changed blocks get a margin bar. Relative links open the file at the same
-  snapshot, repository images are shown, and a few harmless README tags are kept.
+  to its file lines, and changed blocks get a margin bar. Repository images are shown, and a few
+  harmless README tags are kept.

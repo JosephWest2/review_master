@@ -18,7 +18,7 @@ function discard() {
   frame = undefined;
 }
 
-function draw(source: string, signal: AbortSignal) {
+function draw(pre: HTMLElement, signal: AbortSignal) {
   return new Promise<Drawing | null>((resolve) => {
     clearTimeout(idle);
     const { port1, port2 } = new MessageChannel();
@@ -44,7 +44,10 @@ function draw(source: string, signal: AbortSignal) {
       // the first diagram the same time to draw as each subsequent one.
       clearTimeout(timer);
       timer = window.setTimeout(stop, 5000);
-      target.contentWindow?.postMessage(source, "*", [port2]);
+      // The ground that the drawing stands on is that of its source.
+      const ground = getComputedStyle(pre).backgroundColor;
+      const chart = { source: pre.textContent, ground };
+      target.contentWindow?.postMessage(chart, "*", [port2]);
     };
     if (frame) {
       send(frame);
@@ -79,6 +82,16 @@ function display(
   canvas.width = bitmap.width;
   canvas.height = bitmap.height;
   surface.transferFromImageBitmap(bitmap);
+  // Another colour scheme draws it again, in the same size.
+  document.addEventListener(
+    "rvw-look",
+    () =>
+      line(async () => {
+        const next = canvas.isConnected && (await draw(pre, signal));
+        if (next) surface.transferFromImageBitmap(next.bitmap);
+      }),
+    { signal },
+  );
   canvas.setAttribute("role", "img");
   canvas.setAttribute("aria-label", label || "Mermaid diagram");
   const room = pre.closest<HTMLElement>(".md-diagram.reserved");
@@ -121,6 +134,11 @@ function display(
   }
 }
 
+// One at a time.
+function line(run: () => Promise<void>) {
+  queue = queue.then(run).catch(() => {});
+}
+
 export function diagram(pre: HTMLElement, signal: AbortSignal) {
   const source = pre.textContent;
   if (signal.aborted) return;
@@ -129,15 +147,13 @@ export function diagram(pre: HTMLElement, signal: AbortSignal) {
     ([entry]) => {
       if (!entry.isIntersecting) return;
       observer.disconnect();
-      queue = queue
-        .then(async () => {
-          if (signal.aborted || !pre.isConnected) return;
-          const result = await draw(source, signal);
-          if (signal.aborted || !pre.isConnected) result?.bitmap.close();
-          else if (!result) release(pre);
-          else display(pre, result, signal);
-        })
-        .catch(() => {});
+      line(async () => {
+        if (signal.aborted || !pre.isConnected) return;
+        const result = await draw(pre, signal);
+        if (signal.aborted || !pre.isConnected) result?.bitmap.close();
+        else if (!result) release(pre);
+        else display(pre, result, signal);
+      });
     },
     { rootMargin: "300px" },
   );

@@ -92,6 +92,7 @@ import {
 } from "./explore";
 import { Finder } from "./Finder";
 import { followCode } from "./Follow";
+import { linked } from "./linked";
 import { type Location, locationLists, sameSnapshot } from "./locations";
 import { compactWindow, interfaceScale } from "./look";
 import { searchTools } from "./Search";
@@ -2664,6 +2665,49 @@ export function App() {
   function toggleDocument() {
     preserve(() => setRendered(!documentMode()));
   }
+  // A link in a document opens a file of the same snapshot, or goes to a heading.
+  async function openLink(to: string) {
+    const doc = display()?.document;
+    const from = path();
+    if (!doc || !from) return;
+    setMessages((items) => items.filter((m) => m.toast !== "failed"));
+    const at = linked(from, to);
+    if (!at) return toast(`${to} is outside this repository`, "failed");
+    const { heading, line } = at;
+    if (at.path === from && !line) {
+      save();
+      if (!doc.to(heading))
+        return toast(`No heading “${heading}” in this file`, "failed");
+      moveOn();
+      session.leave();
+      const here = place();
+      if (here) remember(state(here));
+      return;
+    }
+    const target: Target = {
+      path: at.path,
+      lines: line ? [[line, line]] : undefined,
+    };
+    const id = navigation;
+    try {
+      await openRows(query(snapshot(), target, layout())).ready;
+    } catch (e) {
+      const why = reason(e);
+      if (navigation === id)
+        toast(
+          why === "This file is not in this version"
+            ? `${at.path} is not in this version`
+            : `${at.path}: ${why}`,
+          "failed",
+        );
+      return;
+    }
+    if (navigation !== id) return;
+    batch(() => {
+      move({ ...snapshot(), target, heading });
+      if (markdown(at.path)) setRendered(!line);
+    });
+  }
   let copyId = 0;
   function copyLocation(withReference: boolean) {
     const file = path();
@@ -2824,6 +2868,21 @@ export function App() {
       ...search.commands(),
       { id: "find_file", run: () => modal("finder") },
       ...(reader()?.commands() ?? []),
+      {
+        id: "comment",
+        enabled: documentMode() && editable(),
+        run() {
+          toggleDocument();
+          toast(
+            tip(
+              "Comments are on the source. Press",
+              "comment",
+              " ",
+              " at a line.",
+            ),
+          );
+        },
+      },
       {
         id: "copy_reference",
         enabled: !!viewer() || documentMode(),
@@ -3769,6 +3828,7 @@ export function App() {
                   rendered={rendered()}
                   editorPath={setEditorPath}
                   openEditor={editorReason() ? undefined : openEditor}
+                  openLink={openLink}
                   source={setSource}
                   viewer={(v) => {
                     // Leaving a file dismisses its comments. Arriving in the

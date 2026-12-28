@@ -122,6 +122,7 @@ export function applyLook(look: Look, restyled = false) {
   }
   meta.content = getComputedStyle(root).backgroundColor;
   restyle();
+  document.dispatchEvent(new Event("rvw-look"));
   try {
     localStorage.setItem(saved, next);
   } catch {

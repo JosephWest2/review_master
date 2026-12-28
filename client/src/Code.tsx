@@ -118,6 +118,8 @@ export interface Display {
     scrolled: () => Place["scrolled"];
     focus: () => void;
     commands: () => Command[];
+    // Goes to a heading or a footnote, or to the top. False without such a one.
+    to: (name?: string) => boolean;
     rows: Rows;
   };
 }
@@ -141,6 +143,7 @@ export function Code(props: {
   viewer: (viewer?: Viewer) => void;
   editorPath: (path?: string) => void;
   openEditor?: () => void;
+  openLink: (to: string) => void;
   source: (page?: Page) => void;
   report: (status: string, side?: Side, indexed?: boolean) => void;
   display: (display?: Display) => void;
@@ -162,11 +165,17 @@ export function Code(props: {
   let host!: HTMLDivElement, marks!: HTMLDivElement;
   let surface!: HTMLDivElement;
   let pointed: HTMLElement | null = null;
-  // The top-level block with this line, or the next one.
+  const linesOf = (node: Element) =>
+    ((node as HTMLElement).dataset.lines ?? "").split("-").map(Number);
+  // The top-level block with this line, or the next one. The footnotes are at the
+  // end, wherever their lines are.
   const blockAt = (doc: Element, line: number) =>
+    [...doc.querySelectorAll(".md-footnotes > li")].find((note) => {
+      const [first, last] = linesOf(note);
+      return first <= line && line <= last;
+    })?.parentElement ??
     [...(doc.querySelector("article")?.children ?? [])].find(
-      (node) =>
-        Number((node as HTMLElement).dataset.lines?.split("-")[1]) >= line,
+      (node) => linesOf(node)[1] >= line,
     );
   const topOf = (node: Element) => node.getBoundingClientRect().top;
   // Blocks that are not drawn have an estimated height. Those around the place
@@ -180,14 +189,36 @@ export function Code(props: {
     openAt(doc, block, at?.into ?? 0);
     if (!at) openAt(doc, block, intoBlock(block, line));
   }
+  function documentTo(name?: string) {
+    const doc = documentPane();
+    if (!doc) return false;
+    if (!name) {
+      doc.scrollTop = 0;
+      return true;
+    }
+    const named = [...doc.querySelectorAll<HTMLElement>("[data-name]")];
+    const node =
+      named.find((n) => n.dataset.name === name) ??
+      named.find((n) => n.dataset.name === name.toLowerCase());
+    const block = node?.closest("article > *");
+    if (!node || !block) return false;
+    openAt(doc, block, 0);
+    openAt(doc, block, topOf(node) - topOf(block));
+    // Tab goes on from there.
+    node.tabIndex = -1;
+    node.focus({ preventScroll: true });
+    return true;
+  }
   // How far down the block the line is: at its table row, list item or other
   // block inside, or among the lines of code.
   function intoBlock(block: Element, line: number) {
-    const linesOf = (node: Element) =>
-      ((node as HTMLElement).dataset.lines ?? "").split("-").map(Number);
     const node =
       [...block.querySelectorAll("[data-lines]:not(em, strong, s, span)")]
-        .filter((inner) => linesOf(inner)[0] <= line)
+        .filter((inner) => {
+          const [first, last] = linesOf(inner);
+          const passed = block.matches(".md-footnotes") && last < line;
+          return first <= line && !passed;
+        })
         .pop() ?? block;
     const { top, height } = node.getBoundingClientRect();
     const [first, last] = linesOf(node);
@@ -444,6 +475,7 @@ export function Code(props: {
               scrolled: documentScrolled,
               focus: focusDocument,
               commands: documentCommands,
+              to: documentTo,
               rows: file,
             }
           : undefined,
@@ -463,6 +495,9 @@ export function Code(props: {
           if (at) openDocument(at.line, at);
           else if (line) openDocument(line);
           if (props.takeFocus()) focusDocument();
+          if (!at && !place.position && place.heading)
+            if (!documentTo(place.heading))
+              props.fail(`${page.path} has no heading “${place.heading}”`);
           setMessage("");
           props.report("Markdown");
           props.ready();
@@ -767,7 +802,9 @@ export function Code(props: {
           </div>
         </Show>
         <Show when={doc()}>
-          {(events) => <Markdown document events={events()} />}
+          {(events) => (
+            <Markdown document events={events()} follow={props.openLink} />
+          )}
         </Show>
         <div class="canvas" data-area="code-view" hidden={!visible()}>
           <div

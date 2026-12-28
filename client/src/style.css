@@ -1938,6 +1938,22 @@ pre {
 .markdown .md-link {
   color: var(--blue);
 }
+.markdown .md-link[role="link"] {
+  cursor: pointer;
+  text-decoration: underline;
+}
+.markdown sup {
+  line-height: 0;
+}
+.markdown sup > .md-link[role="link"] {
+  padding: 0 0.15em;
+  text-decoration: none;
+}
+.md-footnotes {
+  border-top: 1px solid var(--edge);
+  padding-top: 0.8em;
+  font-size: 0.9em;
+}
 /* Chromium backgrounds the drawing frame's process while the frame is hidden,
    and on macOS that slowed the first diagram past its deadlines. Keep it
    rendered in the viewport but transparent. */
@@ -2016,6 +2032,21 @@ pre {
   border: 1px solid var(--edge);
   border-collapse: collapse;
   padding: 0.4em;
+}
+/* A table that is wider than the prose uses the margins beside it, and then scrolls. */
+.tableView {
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1fr) minmax(min(75ch, 100cqw), max-content)
+    minmax(0, 1fr);
+  width: 100cqw;
+  margin: 0.8em calc((100% - 100cqw) / 2);
+  overflow: auto;
+}
+.markdown .tableView > table {
+  grid-column: 2;
+  justify-self: start;
+  margin: 0;
 }
 /* A box is narrower than a document. Code, such as a path, breaks to fit it. */
 :not(.document) > .markdown td:has(code) {

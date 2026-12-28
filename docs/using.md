@@ -201,8 +201,14 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Files outside the change open at the snapshot you came from, with a banner. Symlinks are listed
   but do not open.
 - Markdown opens rendered when there is nothing to compare and as source when there is, and you
-  can switch. `viewer.markdown` picks one for all, but items with old lines still open as source. Mermaid diagrams are drawn locally. Summaries, notes, comments and annotations render
-  the same way; links show their destination and images their description. The keys that scroll
+  can switch. `viewer.markdown` picks one for all, but items with old lines still open as source. Mermaid diagrams are drawn locally, in light or dark colours after your scheme. A wide
+  table uses the margins beside the text, and then scrolls. Footnotes are numbered and stand at the end.
+- A link in a rendered file opens the file it names at the same snapshot, at its heading or at a line
+  (`#L12`), and Back returns. A link to a folder opens its `README.md`. One whose file or heading is not
+  there, or that leads out of the repository, says so. Links to HTML anchors (`<a id>`) are not followed.
+  Web links show their address, as links in a summary, note or comment do.
+- Comments are on the source: in a rendered file `c` shows it at the same place.
+- Summaries, notes, comments and annotations render the same way, and images show their description. The keys that scroll
   code also scroll a rendered file. Find shows its source, and closing Find returns to
   the page, at the place you had scrolled on to. After you go to a match or move by keys in the
   source, the source stays.
