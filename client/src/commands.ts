@@ -57,6 +57,17 @@ export const shown = (key: string) =>
     .replace(/\w+$/, (name) => symbols[name] ?? name)
     .replace("Ctrl-", mac ? "⌘-" : "Ctrl-");
 
+// The keys as aria-keyshortcuts writes them.
+export const spoken = (id: Shortcut) =>
+  keys(id)
+    .map((key) =>
+      key
+        .replace(/-?\+$/, (end) => end.replace("+", "Plus"))
+        .replace("Ctrl-", mac ? "Meta-" : "Control-")
+        .replace(/-(?=.)/g, "+"),
+    )
+    .join(" ");
+
 // Text that ends in the key of a command, if it has one.
 export function tip(text: string, id: Shortcut, before = " (", after = ")") {
   const [key] = keys(id);

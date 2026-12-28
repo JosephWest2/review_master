@@ -292,14 +292,14 @@ export function Blurb(props: {
             disabled={!ready()}
             onClick={submit}
           >
+            <Keys id="post" first />
             {props.push
               ? "Send now"
               : held()
                 ? "Hold"
                 : props.thread
                   ? "Reply"
-                  : "Post"}{" "}
-            <Keys id="post" first />
+                  : "Post"}
           </button>
         </div>
       </Show>

@@ -122,6 +122,8 @@ function words(value: string) {
 // The registry names an option as it is stored, for agents. Its menu has words.
 function described(s: Setting) {
   const options: unknown[] = Array.isArray(s.accepted) ? s.accepted : [];
+  // The group says this once.
+  if (s.description === "Applies in the reader.") return "";
   return s.description.replace(/\w+_\w+/g, (name) =>
     options.includes(name) ? `“${words(name)}”` : name,
   );
@@ -1048,6 +1050,12 @@ export function settingsWindow(
                         label={`Reset ${name.toLowerCase()}`}
                       />
                     </div>
+                    <Show when={name === "Shortcuts"}>
+                      <p>
+                        A shortcut applies in the reader unless it says
+                        otherwise.
+                      </p>
+                    </Show>
                     <Show when={name === "Assistant"}>
                       <p>
                         The assistant is not built yet, so nothing uses these

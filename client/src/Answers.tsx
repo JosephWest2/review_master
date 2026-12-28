@@ -256,6 +256,7 @@ export function Respond(props: {
             <button
               type="button"
               class="option"
+              data-first={!props.option && !index() ? true : undefined}
               aria-pressed={selected() === option}
               onClick={() => setChoice(option)}
             >

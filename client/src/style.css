@@ -335,6 +335,17 @@ pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.keys {
+  display: contents;
+}
+/* Heard, but not seen. */
+.spoken {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
 kbd {
   font-size: 0.82rem;
   padding: 0 0.35rem;
@@ -938,14 +949,14 @@ main {
   display: flex;
   flex-wrap: wrap;
 }
-/* The picker for each side, with "vs" between them. */
-.toolbar .selector:has(+ .selector) {
-  margin-right: 0.5rem;
+/* "vs" wraps with the picker after it. */
+.against {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding-left: 0.5rem;
 }
-.toolbar .selector + .selector {
-  margin-left: 0.5rem;
-}
-.bar :is(.segment, .answers, .hold, .pathSlot, .tools) {
+.bar :is(.segment, .answers, .hold, .pathSlot, .tools, .against) {
   align-self: stretch;
 }
 .bar .answers {
@@ -2021,7 +2032,7 @@ textarea {
   padding: 0.6rem;
   border-bottom: 1px solid var(--line);
 }
-.option span:where(:first-of-type) {
+.option > span:where(:not(.keys)) {
   flex: 1;
 }
 .option > span {
@@ -2196,6 +2207,13 @@ textarea {
   overflow: auto;
   z-index: 8;
   pointer-events: none;
+}
+/* Beside an open Summary, where there is room for them. */
+@container window (width > 78rem) {
+  .app:has(.summary:not(.indexes)) .messages {
+    right: 47.5rem;
+    max-width: calc(100vw - 47.5rem);
+  }
 }
 .messages > div {
   --bar-row: 2.7rem;

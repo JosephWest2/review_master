@@ -12,7 +12,7 @@ import {
   untrack,
 } from "solid-js";
 import { insert } from "solid-js/web";
-import type { Comparison, Interval } from "./api";
+import { basename, type Comparison, type Interval } from "./api";
 import { starting } from "./behaviour";
 import { type Command, choice, closes, is } from "./commands";
 import { rangeAnchor } from "./comments/model";
@@ -1180,7 +1180,7 @@ export function searchTools(
           when={mode() === "all"}
           fallback={
             <>
-              <span>
+              <span role="status">
                 {index() + 1} / {hits().length}
               </span>
               <button
@@ -1225,8 +1225,28 @@ export function searchTools(
       </div>
     </Show>
   );
+  // What a list says as it opens, and each place that a step leads to. It is
+  // here before any list, because a new live region is not read.
+  const heard = () => {
+    const shown = locations.pins().at(-1) ?? locations;
+    const list = shown.list();
+    const at = list?.locations[shown.index()]?.target;
+    const count = list?.locations.length;
+    if (at) {
+      const line = (at.lines ?? at.base_lines)?.[0]?.[0];
+      const place = line ? `${basename(at.path)} line ${line}` : at.path;
+      return `${shown.index() + 1} / ${count} · ${place}`;
+    }
+    if (!list || list.pending || list.status === "Searching…") return "";
+    return [list.title, `${count} found`, list.status]
+      .filter(Boolean)
+      .join(" · ");
+  };
   const Panel = () => (
     <>
+      <div class="spoken" role="status">
+        {heard()}
+      </div>
       <Show when={locations.list() && !locations.list()?.origin}>
         <LocationPanel locations={locations} viewer={viewer} close={dismiss} />
       </Show>
