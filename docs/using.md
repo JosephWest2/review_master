@@ -53,7 +53,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   browser already has permission. The desktop window has none. The notice shows the title, mode and
   revision the review has now, and goes once you open it or it is answered or withdrawn.
   `notify.blocking`, `notify.non_blocking` and `notify.desktop_alerts` choose what you hear about,
-  also per repository. ## Reviewing
+  also per repository.
+
+## Reviewing
+
 - The header shows a *Blocking* mark on blocking reviews only, *Summary* and the
   review's answers. *Summary* shows why the change is needed, the agent's summary and, on the latest pending revision,
   *Make non-blocking* or *Make blocking* unless policy requires blocking;
@@ -67,8 +70,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   ticked yet, you start at the top. A link to a specific item still takes you there. A review
   without a reading list opens at the first change of the first changed file.
 - The current item's note opens at the top right, below the controls in a narrow window, and takes
-  up to 40% of the window's height. *Show all* (`Shift-n`) opens a longer one whole over the code,
-  until you close it or go to another item. You can also scroll inside it, or use *Collapse* to
+  up to 40% of the window's height, less while Peek is open. *Show all* (`Shift-n`) opens a longer
+  one whole over the code, until you close it or go to another item. You can also scroll inside it, or use *Collapse* to
   give the code more room. While the focus is in the note, `↑`, `↓`, the page keys, `Home` and
   `End` scroll it.
 - `j` and `k` move between items. Within a multi-range item, `Shift-j` and `Shift-k` move

@@ -290,7 +290,7 @@ export function Reading(props: {
       const tail = (n: number) => split.map((p) => p.slice(-n).join("/"));
       let n = 1;
       while (new Set(tail(n)).size < paths.size) n++;
-      [...paths].forEach((path, i) => void result.set(path, tail(n)[i] || "."));
+      [...paths].forEach((path, i) => void result.set(path, tail(n)[i]));
     }
     return result;
   });

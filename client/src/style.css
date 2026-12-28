@@ -1054,6 +1054,10 @@ main {
 .note:not(.expanded) {
   overflow: clip;
 }
+/* Peek needs the room for the code between them. */
+main:has(.peek) .note {
+  max-height: min(24vh, 11rem);
+}
 .note > div {
   flex: 1;
   min-width: 0;
@@ -2253,7 +2257,7 @@ textarea {
   max-height: var(--note-line, 1lh);
   overflow: clip;
 }
-.note .md-source {
+:is(.note, .summary) .md-source {
   white-space: pre-wrap;
 }
 .note.measuring .noteActions {

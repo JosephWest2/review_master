@@ -254,11 +254,21 @@ export function Box(props: {
   label: string;
   close: () => void;
   children: JSX.Element;
-  // Whether the keys scroll it as soon as it opens.
+  // Whether the keys scroll it as soon as it opens. The focus goes back to where
+  // it was.
   focus?: boolean;
 }) {
   let contents!: HTMLDivElement;
+  const from = document.activeElement;
   onMount(() => props.focus && contents.focus());
+  onCleanup(() => {
+    if (
+      props.focus &&
+      from instanceof HTMLElement &&
+      contents.parentElement?.contains(document.activeElement)
+    )
+      from.focus({ preventScroll: true });
+  });
   return (
     <section class="summary" ref={fades} aria-label={props.label}>
       <div class="cap bar">

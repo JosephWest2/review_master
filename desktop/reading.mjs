@@ -43,7 +43,8 @@ export async function readReview(page, root, env, rvw) {
   for (const folder of [".cargo", "basket", "store"])
     mkdirSync(join(repo, folder), { recursive: true });
   git("init", "-q", "-b", "main");
-  for (const path of [".cargo/audit.txt", "basket/count.txt", "store/count.txt"]) put(path);
+  for (const path of [".cargo/audit.txt", "basket/count.txt", "count.txt", "store/count.txt"])
+    put(path);
   commit();
   git("switch", "-qc", "change");
   for (const path of ["basket/count.txt", "store/count.txt"]) put(path, "measured");
@@ -66,6 +67,7 @@ export async function readReview(page, root, env, rvw) {
   const review = submit("Weigh the harvest", [
     { path: "basket/count.txt", note: "One line." },
     { path: "store/count.txt", note: long },
+    { path: "count.txt" },
   ]);
   const notice = notices.filter({ hasText: "Weigh the harvest" });
   await notice.waitFor();
@@ -84,7 +86,7 @@ export async function readReview(page, root, env, rvw) {
   await notices.filter({ hasText: "Blocking review · Revision 2 · Another harvest" }).waitFor();
   agent("withdraw", { review_id: other.review_id });
 
-  // Files of one name show their folders.
+  // Files of one name show their folders, and one without a folder shows none.
   await page.goto(review.items[0].url);
   await page.locator(".note").waitFor();
   assert.deepEqual(await page.locator(".itemLink .folder").allTextContents(), ["basket", "store"]);
@@ -107,6 +109,17 @@ export async function readReview(page, root, env, rvw) {
   const whole = page.locator(".summary .contents");
   await whole.locator("canvas").waitFor();
   assert.deepEqual(await heights(), [note, code]);
+  // Closing it leaves the focus where it was.
+  const focused = (selector) =>
+    page.waitForFunction((s) => document.activeElement.matches(s), selector);
+  await page.keyboard.press("Escape");
+  await focused(".note button:not([aria-expanded])");
+  await page.locator(".code").focus();
+  await page.keyboard.press("Shift+n");
+  await focused(".summary .contents");
+  await page.keyboard.press("Escape");
+  await focused(".code");
+  await button("Show all").click();
   await page.setViewportSize({ width: 1280, height: 420 });
   await page.keyboard.press("End");
   await page.waitForFunction(() => document.querySelector(".summary .contents").scrollTop > 0);
@@ -151,6 +164,8 @@ export async function readReview(page, root, env, rvw) {
   ];
   const at = parts.map((part) => text.indexOf(plain(part)));
   assert.ok(at[0] >= 0 && at.every((n, i) => !i || n > at[i - 1]), text);
+  const breaks = (el) => getComputedStyle(el).whiteSpaceCollapse;
+  assert.equal(await whole.locator(".md-source").first().evaluate(breaks), "preserve");
   formatted.resolve();
   await whole.locator(".md-source").first().waitFor({ state: "detached" });
   await page.unroute("**/owner/markdown", hold);
