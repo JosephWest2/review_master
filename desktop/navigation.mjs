@@ -4791,7 +4791,7 @@ export async function closingLetter(page, review, window) {
   assert.equal(await palette.getByRole("combobox").inputValue(), "q");
   await palette.getByRole("combobox").fill("");
   const close = palette.locator(".cap button");
-  await palette.getByRole("button", { name: "Keep draft and close", exact: true }).waitFor();
+  await palette.getByRole("option", { name: "Keep draft and close", exact: true }).waitFor();
   await close.focus();
   for (let i = 0; i < 3; i++) await page.keyboard.down("q");
   await page.keyboard.up("q");

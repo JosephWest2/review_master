@@ -9,12 +9,15 @@ export function Palette(props: {
 }) {
   const [search, setSearch] = createSignal("");
   const [index, setIndex] = createSignal(0);
-  // Those with the words in their name come first.
+  // First those named as typed, then those with each word in their name.
   const matches = createMemo(() => {
+    const text = search().toLowerCase();
+    const rank = (c: Command) =>
+      nameOf(c).toLowerCase().includes(text)
+        ? 0
+        : [nameOf(c), c].findIndex((where) => finds(where, text)) + 1 || 3;
     const usable = props.commands.filter((c) => c.enabled !== false);
-    const named = usable.filter((c) => finds(nameOf(c), search()));
-    const others = usable.filter((c) => !named.includes(c));
-    return [...named, ...others.filter((c) => finds(c, search()))];
+    return [0, 1, 2].flatMap((n) => usable.filter((c) => rank(c) === n));
   });
   return (
     <Overlay class="lookup" title="Commands and keys" close={props.close}>
