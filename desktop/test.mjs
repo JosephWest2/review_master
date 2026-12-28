@@ -79,7 +79,7 @@ import { ownStylesheet } from "./stylesheet.mjs";
 
 // Keep one installation and paired session. Only a workflow boundary resets
 // the watchdog. Playwright operations still have their own shorter deadlines.
-const phaseLimit = 600_000;
+const phaseLimit = 90_000;
 const probing = process.env.RVW_PLACEMENT_PROBE;
 
 async function runPhases(report, run) {
@@ -412,134 +412,32 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     await once(daemon, "close");
   };
 
-  // A new window opens on its last page, which can show code too. Keys go to the page of
-  // the folder only once that has taken its place and the window has the focus.
-  const showFolder = async (page) => {
+  // Opens the folder in a new window and presses c. The window opens on its last page, which
+  // can show code too. Chromium drops keys until it has painted the page that takes its
+  // place, which can be later than the page has its lines.
+  const write = async (page) => {
+    const paint = await page.addInitScript(reportPaint);
     await page.evaluate(() => {
       window.before = true;
     });
     assert.match(cli(folder), /window/);
     await page.waitForFunction(
-      () => !window.before && document.querySelector(".source") && document.hasFocus(),
+      () =>
+        !window.before &&
+        document.querySelector(".source[data-presented], .source [data-presented]"),
       undefined,
       { polling: 50 },
     );
-  };
-
-  const write = async ({ app, page }) => {
-    await showFolder(page);
-    await page.evaluate(() => {
-      window.keys = [];
-      const note = (e) =>
-        window.keys.push([e.type, e.key, e.code, e.repeat, e.defaultPrevented, e.isTrusted].join());
-      addEventListener("keydown", note, true);
-      addEventListener("keydown", note);
-    });
+    await paint.dispose();
     await page.keyboard.press("c");
-    try {
-      await page.locator(".blurb textarea").waitFor();
-    } catch (error) {
-      const shown = await page.evaluate(() => ({
-        url: location.href.replace(/^.*?\d\//, "/"),
-        keys: window.keys,
-        active: document.activeElement?.outerHTML.slice(0, 200),
-        focused: document.hasFocus(),
-        visible: document.visibilityState,
-        size: [innerWidth, innerHeight, devicePixelRatio],
-        footer: document.querySelector("footer")?.innerText,
-        notices: document.querySelector(".messages")?.innerText,
-        row: document.querySelector(".row.active")?.innerText,
-        code: document.querySelector(".code")?.outerHTML.slice(0, 300),
-        rows: document.querySelectorAll(".code .row").length,
-        hovered: [...document.querySelectorAll(":hover")].at(-1)?.outerHTML.slice(0, 200),
-        launcher: !!document.querySelector(".launcher"),
-        dialog: document.querySelector("dialog[open]")?.innerText.slice(0, 200),
-        markers: document.querySelectorAll(".marker").length,
-        blurb: document.querySelector(".blurb")?.innerText,
-        drafts: localStorage.getItem("rvw.drafts"),
-      }));
-      const native = await app.evaluate(({ BrowserWindow, screen }) => {
-        const [w] = BrowserWindow.getAllWindows();
-        return [w.getBounds(), w.isFocused(), screen.getCursorScreenPoint(), w.isVisible()];
-      });
-      throw Error(`c opened no box: ${JSON.stringify({ ...shown, native })}`, { cause: error });
-    }
     return page.locator(".blurb textarea");
   };
-
-  const mainSource = readFileSync("desktop/look-main.cjs", "utf8");
-  for (let i = 0; i < 90; i++) {
-    const kind = ["last page", "main", "painted"][i % 3];
-    globalThis.installLook(kind === "main" ? mainSource : undefined);
-    if (kind !== "main")
-      writeFileSync(
-        join(data, "desktop/window.json"),
-        JSON.stringify({
-          path: new URL(left[0]).pathname + new URL(left[0]).hash,
-          bounds: left[1],
-        }),
-      );
-    const { app, page } = await opened();
-    await page.addInitScript(() => {
-      window.log = [];
-      const say = (text) => window.log.push(`${Math.round(performance.now())} ${text}`);
-      for (const type of ["keydown", "visibilitychange", "blur"])
-        addEventListener(type, () => say(type), true);
-      new MutationObserver(() => {
-        const line = document.querySelector(".source");
-        if (!line || window.lineSeen) return;
-        window.lineSeen = true;
-        say("source");
-        for (const el of [line, line.querySelector(".ink")])
-          el?.setAttribute("elementtiming", "line");
-      }).observe(document, { childList: true, subtree: true });
-      new PerformanceObserver((list) => {
-        for (const { identifier, renderTime } of list.getEntries())
-          if (identifier === "line" && renderTime > 0) {
-            if (!window.painted) say(`painted at ${Math.round(renderTime)}`);
-            window.painted = true;
-          }
-      }).observe({ type: "element" });
-    });
-    assert.match(cli(folder), /window/);
-    await page.locator(".source").first().waitFor();
-    if (kind === "painted")
-      await page.waitForFunction(() => window.painted, undefined, { polling: 20 });
-    const at = await page.evaluate(() => Math.round(performance.now()));
-    await page.keyboard.press("c");
-    const box = await page
-      .locator(".blurb textarea")
-      .waitFor({ timeout: 1500 })
-      .then(
-        () => true,
-        () => false,
-      );
-    const see = () =>
-      page.evaluate(() => ({
-        now: Math.round(performance.now()),
-        log: window.log,
-        paint: performance.getEntriesByType("paint").map((e) => Math.round(e.startTime)),
-        notices: document.querySelector(".messages").innerText,
-      }));
-    const first = await see();
-    let again = "";
-    if (!box) {
-      await page.keyboard.press("c");
-      await page.waitForTimeout(500);
-      again = `second c: ${await page.locator(".blurb textarea").count()} ${JSON.stringify(await see())}`;
-    }
-    console.log(
-      `LOOK ${i} ${kind}: ${box ? "box" : "NO BOX"} pressed ${at} ${JSON.stringify(first)} ${again}`,
-    );
-    await app.close();
-  }
-  throw Error("Only a look");
 
   phase("port taken during an update");
   const { app, page, closed } = await opened();
   // It opens where the last one was closed.
   assert.deepEqual([page.url(), await place(app)], left);
-  const comment = await write({ app, page });
+  const comment = await write(page);
   await comment.pressSequentially("Written ");
   await page.evaluate(() => {
     window.before = true;
@@ -707,7 +605,7 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   // Each time, the last window took the draft along.
   const resumed = async () => {
     const window = await opened();
-    assert.equal(await (await write(window)).inputValue(), draft);
+    assert.equal(await (await write(window.page)).inputValue(), draft);
     return window;
   };
 
@@ -1366,22 +1264,6 @@ async function installed(t, part, phase) {
   await page.getByRole("button", { name: "Open a folder…" }).click();
   await source("Plain directory");
   phase("normal folder to visible source");
-  {
-    const wa = (await app.evaluate(({ screen }) => screen.getPrimaryDisplay())).workArea;
-    const size = { y: 50, width: 900, height: 500 };
-    const spot = { x: wa.x + wa.width - 900, ...size };
-    const left = [page.url(), spot];
-    await window.evaluate((w, b) => w.setBounds(b), spot);
-    await app.close();
-    app = null;
-    installMain(original);
-    globalThis.installLook = (text) => installMain(text ?? original);
-    const relaunch = async (extra) => {
-      const page = await launch(false, extra);
-      return { app, page };
-    };
-    await updatedWhileOpen(phase, relaunch, { root, env, rvw, data, origin, left, folder: plain });
-  }
   assert.match(cli(other), /window/);
   await source("Another directory");
   phase("navigation and rapid opens");
@@ -1442,21 +1324,7 @@ async function installed(t, part, phase) {
   await checkHandoff(t, page, window, async (state) => {
     // Layout and focus can precede the first frame, when Chromium can still
     // drop input. Tag the actual text before paint, as in measure.mjs.
-    const timing = await page.addInitScript(() => {
-      new MutationObserver(() => {
-        const text = document.querySelector(".source, .launcher .queue h2");
-        // Text is reported for its block: the ink, or its box when wrapped.
-        for (const el of [text, text?.querySelector(".ink")])
-          el?.setAttribute("elementtiming", "handoff");
-      }).observe(document, { childList: true, subtree: true });
-      new PerformanceObserver((list) => {
-        for (const entry of list.getEntries()) {
-          if (entry.identifier === "handoff" && entry.renderTime > 0) {
-            entry.element?.setAttribute("data-presented", "");
-          }
-        }
-      }).observe({ type: "element" });
-    });
+    const timing = await page.addInitScript(reportPaint);
     assert.match(cli("."), /window/);
     await page.waitForURL((url) => url.hash.startsWith("#explore="));
     state.directoryLoaded = true;
@@ -2345,6 +2213,23 @@ async function reviewsInBrowser(
   await controlsAndMotion(tab, root, env, rvw);
   phase("client");
   await exerciseClient(tab, rvw, root, env, phase);
+}
+
+// Runs in the page before its own code, and marks its first text once it is painted.
+function reportPaint() {
+  new MutationObserver(() => {
+    const text = document.querySelector(".source, .launcher .queue h2");
+    // Text is reported for its block: the ink, or its box when wrapped.
+    for (const el of [text, text?.querySelector(".ink")])
+      el?.setAttribute("elementtiming", "handoff");
+  }).observe(document, { childList: true, subtree: true });
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      if (entry.identifier === "handoff" && entry.renderTime > 0) {
+        entry.element?.setAttribute("data-presented", "");
+      }
+    }
+  }).observe({ type: "element" });
 }
 
 // Only instrument the disposable startup document. A row stream can be
