@@ -493,6 +493,7 @@ async function liveTree(page, { dir, put, some, config }) {
   }, dir);
   await page.goto(new URL(`/#explore=${id}`, page.url()).href);
   await page.reload();
+  await keepsOpened(page, { put, some, row, y });
   await page.locator('.file[data-path="runs.js"]').click();
   await page.getByRole("button", { name: "New only", exact: true }).click();
   await code
@@ -798,7 +799,6 @@ async function liveTree(page, { dir, put, some, config }) {
   await keepsReading(page, (n) => put("other.js", some("other", n, n)));
   await tellsOfNewer(page, { dir, put });
   put("runs.js", kept);
-  await keepsOpened(page, { put, some, row, y });
   config("unset", "viewer.refresh_ms");
   unlinkSync(join(dir, "other.js"));
 }
@@ -827,7 +827,7 @@ async function keepsOpened(page, { put, some, row, y }) {
     assert.ok(Math.abs(now - before) < 1, `${what}: ${now} and ${before}`);
   };
   const lines = some("keep", 1, 600);
-  put("long.js", [...lines.slice(0, 180), "changed();", ...lines.slice(181)]);
+  put("long.js", [...lines.slice(0, 187), "changed();", ...lines.slice(188)]);
   await button("Reload").click({ timeout: 12000 });
   await page.locator(".row").filter({ hasText: "changed();" }).waitFor({ state: "attached" });
   await holds("a change in the opened lines");
