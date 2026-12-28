@@ -2404,7 +2404,7 @@ Count all three.`,
   await press("Escape");
   await setting.getByText("Undo", { exact: true }).click();
   await find(".messages > div")
-    .filter({ hasText: /browser:.*Undo window/ })
+    .filter({ hasText: /^Reader \d+ changed Undo window/ })
     .waitFor();
   await press("Shift+l");
   await find(".resolved").click();

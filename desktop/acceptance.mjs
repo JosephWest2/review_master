@@ -486,7 +486,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   });
   await notice.getByText("Undo", { exact: true }).click();
   await find(".messages > div")
-    .filter({ hasText: /browser:.*Signature delay/ })
+    .filter({ hasText: /^Reader \d+ changed Signature delay/ })
     .waitFor();
   assert.equal(delay(), before);
 
