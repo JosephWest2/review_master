@@ -1072,6 +1072,7 @@ export function App() {
   // Whether the rows to come are those of a Reload.
   let rereads = false;
   let drew = () => {};
+  let afterLanding = () => {};
   // Some rows never come. While others do, the daemon is only slow.
   const drawing = () =>
     new Promise<void>((done) => {
@@ -1938,19 +1939,29 @@ export function App() {
         position && { position },
       );
       if (!doc) return;
+      // Near its end the source cannot stand at the line of the document. Lines
+      // that wrap get their heights, and the source its place, in a frame.
+      const top = () => document.querySelector(".code")?.scrollTop ?? 0;
+      let stood: number | undefined;
+      const stand = () => {
+        stood = top();
+      };
+      afterLanding = () => {
+        stand();
+        requestAnimationFrame(() => requestAnimationFrame(stand));
+      };
       return () => {
         if (path() !== file || rendered() !== false) return;
-        // Whoever read on in the source goes on from there. Its end can be in
-        // the way of the line where the document stood.
+        // Whoever read on in the source goes on from there. A line or two is
+        // not reading on, and nor is scrolling down to a line further up.
         const now = viewer()?.position();
-        const code = document.querySelector(".code");
-        const ended =
-          !!code && code.scrollTop + code.clientHeight > code.scrollHeight - 2;
+        const moved = top() - (stood ?? top());
         const stayed =
           !now ||
           !at ||
           Math.abs(now.line - at.line) < 2 ||
-          (ended && now.line < at.line);
+          Math.abs(moved) < 40 ||
+          (moved > 0 && now.line < at.line);
         return () =>
           preserve(
             () => {
@@ -3278,6 +3289,8 @@ export function App() {
                     drawn = true;
                     rereads = false;
                     drew();
+                    afterLanding();
+                    afterLanding = () => {};
                     if (discussion?.id === navigation) discussion.show();
                     discussion = undefined;
                   }}
