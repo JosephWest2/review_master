@@ -1033,6 +1033,19 @@ export async function awayDrafts(page, root, { agent }) {
     for (const run of window.retries) run();
   });
   await page.locator(".feedbackButton").filter({ hasNotText: "outdated" }).waitFor();
+  // Answering says how many are not sent, and leads to them where they are now.
+  await press("r");
+  await page.getByText("4 drafts not sent.").waitFor();
+  assert.ok(await page.getByRole("button", { name: "Record response" }).isVisible());
+  await button("Show in Feedback").click();
+  const listed = page.locator(".feedbackRows button").filter({ hasText: "Draft" });
+  assert.equal(await listed.count(), 4);
+  assert.equal(await listed.filter({ hasText: "Outdated" }).count(), 0);
+  await listed.filter({ hasText: "Old side" }).click();
+  assert.equal(await field.inputValue(), "Old side");
+  await page.locator(".blurbTitle b").getByText("base line 21").waitFor();
+  await press("Escape");
+  await field.waitFor({ state: "detached" });
   // The old side of a renamed file, whichever name its place has.
   for (const key of ["c", "p"]) {
     assert.equal(await opens(key, "row20 = 20", "base"), "Old side", key);

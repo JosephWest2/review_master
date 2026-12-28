@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { mac } from "./installation.mjs";
-import { frames, point } from "./navigation.mjs";
+import { frames, point, rowGap } from "./navigation.mjs";
 
 // A person's own stylesheet, edited in the settings window and in its file.
 // `openPlain` opens the launcher or a review with `rvw open --without-stylesheet`.
@@ -291,6 +291,26 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     write(Buffer.from([0xff, 0xfe, 0x7b]));
     await dialog.getByText("Cannot read style.css").waitFor();
     await spaced();
+
+    // A setting that the stylesheet decides says so, and no other one does.
+    write(":root { --line-spacing: 1.1; }");
+    run(rvw, ["config", "set", "viewer.line_spacing=150"]);
+    run(rvw, ["config", "set", "viewer.code_scale=110"]);
+    await drawn(":root", "--code-scale", "1.1");
+    await dialog.getByRole("searchbox").fill("viewer.");
+    const decided = dialog.getByRole("button", { name: "Your own CSS", exact: true });
+    await decided.click();
+    await field.waitFor();
+    // The code is behind the window, in rows of a fraction of a pixel.
+    await frames(page);
+    assert.ok((await rowGap(page)) <= 0, "a gap between rows");
+    write("");
+    await drawn(":root", "--line-spacing", "1.5");
+    await dialog.getByRole("searchbox").fill("viewer.line_spacing");
+    await dialog.getByRole("spinbutton", { name: "Line spacing" }).waitFor();
+    await decided.waitFor({ state: "detached" });
+    for (const name of ["line_spacing", "code_scale"])
+      run(rvw, ["config", "unset", `viewer.${name}`]);
 
     // A way back from a rule that hides everything.
     write("* { display: none !important; }");

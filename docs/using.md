@@ -391,7 +391,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - *Filter* narrows the tree by Include and Exclude (regular expressions on the path), Contains
   and Lacks (text in the file) and, in a comparison, Changed only.
 - The location list shows definitions, uses, search results and agents' lists without moving the
-  code; you step through it, and *Earlier lists* recalls the last eight. A list of
+  code; you step through it, and *Earlier lists* recalls the last eight. With a search, the first
+  `Esc` closes the bar and the next one the results. A list of
   definitions or uses closes when its index has changed, and says so.
 
 ## Commenting
@@ -415,10 +416,11 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   exact line or selection already has a comment draft, either key keeps its saved toggle.
   Several drafts from other versions of the code on one line open in turn.
 - A draft stays with the code it was written on. After **Reload**, in another comparison or in a
-  newer revision it is on the same lines, also when they moved. If they are gone, **Feedback**
-  lists it as **Outdated**, where you can read, send or discard it. In a withdrawn review you
-  can still read, copy and discard your drafts. Closing the
+  newer revision it is on the same lines, also when they moved. **Feedback** lists the drafts of
+  this tab, and as **Outdated** one whose lines are gone. You can still read, send or discard it.
+  In a withdrawn review you can still read, copy and discard your drafts. Closing the
   tab loses drafts. The app keeps them.
+- An answer does not send drafts. Its dialog says how many there are and leads to them.
 - Posting or holding clears the draft. To discard it, turn off **Push**, erase the text and press Esc.
 - **Send now** (Ctrl or Cmd + Enter) publishes just the selection and any question immediately,
   even while you hold other comments. The discussion stays open for the reply. Ask a coding
@@ -427,7 +429,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   this push, or whose last wait ended in the past 15 seconds. If none is, the next listener gets it.
 - Threads show as markers beside their lines; clicking opens one over the code, and agent replies
   arrive live. **Resolve** and **Reopen** work on a published discussion, for you and for agents.
-- **Feedback** (`t`) lists the discussions in this review or repository, oldest first.
+- **Feedback** (`t`) lists your drafts and then the discussions in this review or repository, oldest first.
   A push shows **Waiting** until an agent replies. The first published agent reply is the
   **Answer**, even if the thread stays open. The list updates as replies arrive.
 - Click a row or choose with ↑ and ↓ (or `j` and `k`) and press Enter. Opening another
@@ -554,7 +556,8 @@ the setting `viewer.stylesheet`. A repository cannot set it.
 [data-area="side-panel"] { background: #0b0e14; font-size: 0.95em; }
 ```
 
-Your rules win over the app's without `!important`. A mistake drops only the rule or declaration it
+Your rules win over the app's without `!important`, and over the settings. A setting that your CSS
+decides says so. A mistake drops only the rule or declaration it
 is in. These names stay the same from one version to the next. Other class names can change.
 
 | Set on `:root` | Names |

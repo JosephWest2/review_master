@@ -339,6 +339,13 @@ export async function moveToName(page, line, name, side, scope = page.locator(".
   return [x, y];
 }
 
+// The widest strip of the background between two rows of code that follow each other.
+export const rowGap = (page) =>
+  page.locator(".code").evaluate((code) => {
+    const rows = [...code.querySelectorAll(".row")].map((row) => row.getBoundingClientRect());
+    return Math.max(...rows.slice(1).map((row, i) => row.top - rows[i].bottom));
+  });
+
 export async function point(page, line, name, side = "head", scope = page.locator(".code")) {
   const position = await moveToName(page, line, name, side, scope);
   await page.waitForFunction(
