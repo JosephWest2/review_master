@@ -170,6 +170,9 @@ struct Open {
     #[serde(default)]
     refresh: bool,
     watching: Option<String>,
+    // The first and last line of its new side that the page shows. The answer says where
+    // they begin now, if those very lines are still there.
+    seen: Option<[usize; 2]>,
     // The version that the page goes on to, which it got from a refresh.
     follows: Option<String>,
 }
@@ -295,6 +298,7 @@ impl Api {
             }
             let mut target = None;
             let mut changed = false;
+            let mut kept = None;
             if path.as_ref().is_some_and(|s| !s.is_empty())
                 || open.watching.is_some()
                 || open.line.is_some()
@@ -334,12 +338,21 @@ impl Api {
                     changed = head.files().get(&name) != old_head.files().get(&name)
                         || base.as_ref().and_then(|s| s.files().get(&name))
                             != old_base.as_ref().and_then(|s| s.files().get(&name));
+                    if let (true, Some(lines)) = (changed, open.seen) {
+                        // Without an answer the page waits for its reader.
+                        kept = reader
+                            .kept_lines(&old_head, &head, &name, lines)
+                            .unwrap_or_default();
+                    }
                 }
             }
             let fresh = payload["head"]["requested"] == "WORKTREE";
             let navigation =
                 report.map(|api| api.navigation_status(&reader, &repo, &payload, fresh));
             let mut result = json!({"changed":changed});
+            if let Some(line) = kept {
+                result["seen_at"] = json!(line);
+            }
             if let Some(status) = navigation {
                 result["repo"] = json!(repo);
                 result["navigation"] = status;

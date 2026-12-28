@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { frames, moveToName, point } from "./navigation.mjs";
+import { frames, moveToName, point, rowGap } from "./navigation.mjs";
 import { editorReady, routesApply } from "./responses.mjs";
 
 // What a person reads in a list and what the keys act on there, and how `f`
@@ -243,6 +243,7 @@ farAway();
   await page.locator(".code.wrap").waitFor();
   await press("End");
   await active("the end");
+  assert.ok((await rowGap(page)) <= 0, "a gap between wrapped rows");
   await frames(page);
   const [end, pane] = [page.locator(".code .row.active"), page.locator(".code")];
   const below = async () => {
@@ -294,12 +295,12 @@ farAway();
   await press("Escape");
 
   // The results of *All files* stay when the bar closes, with nothing or something
-  // in it before `f`, and go when the text is cleared.
+  // in it before `f`. They go with the next press, and when the text is cleared.
   const found = page.locator(".locations").filter({ hasText: "Search · chain" });
   const all = bar.getByLabel("Search in all files");
-  for (const [typed, close] of [
-    ["", () => press("Escape")],
-    ["obj", () => bar.getByLabel("Close search").click()],
+  for (const [typed, close, key] of [
+    ["", () => press("Escape"), "Escape"],
+    ["obj", () => bar.getByLabel("Close search").click(), "q"],
   ]) {
     await open(items[0]);
     if (typed) {
@@ -316,7 +317,14 @@ farAway();
     await bar.waitFor({ state: "detached" });
     await press("F8");
     await page.locator(".code .row.active").filter({ hasText: "function chain" }).waitFor();
+    // A card takes the first press alone.
+    await point(page, "chain(3)", "chain");
+    await page.locator(".signature").waitFor();
+    await press(key);
+    await page.locator(".signature").waitFor({ state: "detached" });
     assert.ok(await found.isVisible());
+    await press(key);
+    await found.waitFor({ state: "detached" });
     await press("Control+Shift+F");
     assert.equal(await all.inputValue(), typed);
   }
@@ -328,6 +336,25 @@ farAway();
   await all.fill("handler");
   const others = page.locator(".locations").filter({ hasText: "Search · handler" });
   await others.locator(".results button").first().waitFor();
+  // A path that is too long for its column keeps the name of the file.
+  const path = others.locator(".results bdi").filter({ hasText: "handler_1.ts" });
+  await path.waitFor();
+  const cut = await path.evaluate((path) => {
+    const [text, cell] = [path, path.parentElement].map((el) => el.getBoundingClientRect());
+    return [cell.left - text.left, text.right - cell.right];
+  });
+  assert.ok(cut[0] > 0 && cut[1] < 1, `${cut} px cut off at the start and end`);
+  // In a narrow window the files cover the code, and go before the list there.
+  await press("Escape");
+  await page.setViewportSize({ width: 700, height: 700 });
+  const files = page.getByRole("tree", { name: "Files" });
+  await press("e");
+  await files.waitFor();
+  await press("Escape");
+  await files.waitFor({ state: "hidden" });
+  assert.ok(await others.isVisible());
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await press("Control+Shift+F");
   await all.fill("");
   await others.waitFor({ state: "detached" });
   await press("Escape");

@@ -45,6 +45,18 @@ export function applyStylesheet(css: string) {
   return true;
 }
 
+// Whether that stylesheet decides a custom property, so that the setting for it
+// changes nothing.
+const [styled, setStyled] = createSignal(0);
+export function overruled(name: string) {
+  styled();
+  const page = getComputedStyle(document.documentElement);
+  const value = (css: string) =>
+    css.replace(/^var\((.+)\)$/, (_, other) => page.getPropertyValue(other));
+  const set = settingsStyle.getPropertyValue(name);
+  return !!ownRules() && !!set && page.getPropertyValue(name) !== value(set);
+}
+
 export function lastStylesheet() {
   try {
     applyStylesheet(localStorage.getItem(savedStylesheet) ?? "");
@@ -105,6 +117,7 @@ export function applyLook(look: Look, restyled = false) {
     document.head.append(meta);
   }
   meta.content = getComputedStyle(root).backgroundColor;
+  setStyled((n) => n + 1);
   try {
     localStorage.setItem(saved, next);
   } catch {
@@ -160,6 +173,7 @@ export function applyText(text: Text, force = false) {
   const scale = getComputedStyle(root).getPropertyValue("--interface-scale");
   setInterfaceScale(Math.max(0.1, Number(scale)));
   document.dispatchEvent(new Event("rvw-font"));
+  setStyled((n) => n + 1);
   try {
     localStorage.setItem(savedText, next);
   } catch {

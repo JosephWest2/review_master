@@ -1,4 +1,4 @@
-import { closes, tip } from "../commands";
+import { closes, closesCard, tip } from "../commands";
 import { element, paintRow } from "./paint";
 import { inkEdge, paneOf, placeCard } from "./popover";
 import type { Rows } from "./rows";
@@ -101,10 +101,14 @@ export function removedMarks(
   host.addEventListener("pointerleave", leave, { signal });
   host.addEventListener("scroll", hide, { signal });
   // Like the card of a name, it goes before the key does anything else.
-  document.addEventListener("keydown", (e) => closes(e) && hide(), {
-    capture: true,
-    signal,
-  });
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      closesCard(e, card);
+      if (closes(e)) hide();
+    },
+    { capture: true, signal },
+  );
   host.addEventListener(
     "click",
     (e) => {

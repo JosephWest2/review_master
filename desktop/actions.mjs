@@ -2500,7 +2500,8 @@ export async function pagesBroughtBack(open, root, env, rvw, { agent }) {
     );
     await visit({ url: new URL(`/#explore=${id}`, second.url).href });
     const title = await page.title();
-    writeFileSync(join(repo, path), `${text}// Changed\n`);
+    // A line on screen, or the page would go on by itself.
+    writeFileSync(join(repo, path), text.replace("\n", " // Changed\n"));
     const reload = page.getByRole("button", { name: "Reload", exact: true });
     await reload.waitFor({ timeout: 12000 });
     await leaves(() => reload.click(), "d");
@@ -3398,7 +3399,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await count(page, "0/3");
   writeFileSync(file, text.split("\n").slice(0, 200).join("\n"));
   const short = page.url();
-  await page.getByRole("button", { name: "Reload", exact: true }).click();
+  await page.getByRole("button", { name: "Reload", exact: true }).click({ timeout: 12000 });
   await page.waitForURL((next) => next.href !== short);
   await page.locator("footer").getByText("head line").waitFor();
   await page

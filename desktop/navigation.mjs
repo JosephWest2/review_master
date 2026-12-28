@@ -339,6 +339,19 @@ export async function moveToName(page, line, name, side, scope = page.locator(".
   return [x, y];
 }
 
+// The widest gap between two rows of code that follow each other. An overlap that is
+// more than a trifle counts as well.
+export const rowGap = (page) =>
+  page.locator(".code").evaluate((code) => {
+    const rows = [...code.querySelectorAll(".row")].map((row) => row.getBoundingClientRect());
+    return Math.max(
+      ...rows.slice(1).map((row, i) => {
+        const gap = row.top - rows[i].bottom;
+        return Math.max(gap, -0.1 - gap);
+      }),
+    );
+  });
+
 export async function point(page, line, name, side = "head", scope = page.locator(".code")) {
   const position = await moveToName(page, line, name, side, scope);
   await page.waitForFunction(
@@ -2454,7 +2467,7 @@ export async function visibleDestinations(page, review, phase, window) {
         }
         await press("w");
         await more.waitFor();
-        await panel.getByText("64", { exact: true }).waitFor();
+        await panel.getByText("64+", { exact: true }).waitFor();
         await press("F8");
         await results.locator(".chosen").waitFor();
         await page.locator(".banner").filter({ hasText: "Possible uses" }).waitFor();

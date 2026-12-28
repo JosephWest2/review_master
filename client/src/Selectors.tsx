@@ -106,7 +106,9 @@ export function Selectors(props: {
     const first = side === "head";
     const earlier = !first && props.snapshot.base_revision;
     const shot = earlier ? null : props.payload[side];
-    const name = first ? head() : label(props.base);
+    const name = first
+      ? [head(), props.payload.head.branch].filter(Boolean).join(" · ")
+      : label(props.base);
     if (!first && !props.base) return "No comparison.";
     const role = first ? "Reading (new side)" : "Compared against (old side)";
     const info = details()?.[side];
@@ -297,7 +299,11 @@ export function Selectors(props: {
         onBlur={hide}
         onClick={(e) => open("at", e.currentTarget)}
       >
-        <span class="cut">{head()}</span> <Icon name="down" />
+        <span class="cut">{head()}</span>{" "}
+        <Show when={props.payload.head.branch}>
+          {(branch) => <span class="branch cut">{branch()}</span>}
+        </Show>
+        <Icon name="down" />
       </button>
       <span class="against">
         vs

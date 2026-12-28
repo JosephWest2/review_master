@@ -111,6 +111,8 @@ interface Snapshot {
   compare?: "direct" | "merge_base";
   requested_commit?: string;
   live?: boolean;
+  // The one that is checked out in the working tree, if any.
+  branch?: string;
   requested: string;
   requested_ref?: string;
   commit: string | null;
