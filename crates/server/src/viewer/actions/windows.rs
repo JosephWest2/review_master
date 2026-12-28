@@ -35,6 +35,7 @@ pub(super) struct Window {
     browser: Option<i64>,
     launching: bool,
     offered: bool,
+    held: bool,
     used: Instant,
     seen: Instant,
     reported: u64,
@@ -54,6 +55,7 @@ impl Window {
             browser: None,
             launching: true,
             offered: false,
+            held: false,
             used: Instant::now(),
             seen: Instant::now(),
             reported: 0,
@@ -86,8 +88,14 @@ impl Windows {
     fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, Window>> {
         let mut entries = self.entries.lock().unwrap();
         entries.retain(|_, w| {
-            w.waits()
-                || w.seen.elapsed() < Duration::from_secs(if w.browser.is_some() { 35 } else { 60 })
+            let limit = if w.browser.is_some() {
+                Duration::from_secs(35)
+            } else if w.offered {
+                ROUTING_AGE
+            } else {
+                Duration::from_secs(60)
+            };
+            w.held || w.seen.elapsed() < limit
         });
         entries
     }
@@ -208,16 +216,31 @@ impl Windows {
     }
 }
 
-impl Api {
-    /// The desktop window has only its last offer, or none after it opened a page.
-    pub(crate) fn offers(&self, id: Option<&str>) {
-        let windows = &self.viewer.actions;
+/// The request of a page that has the notice. It ends with the page, whether the person
+/// goes elsewhere or the page crashes, so that nobody has to say so.
+struct Offer(Api, String);
+
+impl Drop for Offer {
+    fn drop(&mut self) {
+        let windows = &self.0.viewer.actions;
         let mut entries = windows.entries();
-        if let Some(w) = id.and_then(|id| entries.get_mut(id)) {
-            w.offered = true;
+        if let Some(w) = entries.get_mut(&self.1)
+            && std::mem::take(&mut w.held)
+            && w.browser.is_none()
+        {
+            entries.remove(&self.1);
+            windows.wake.send_modify(|_| {});
         }
-        entries.retain(|key, w| Some(key.as_str()) == id || !w.waits());
-        windows.wake.send_modify(|_| {});
+    }
+}
+
+impl Api {
+    /// The page with the notice asks to hold it in a moment, if it has not done so.
+    pub(crate) fn offered(&self, id: &str) {
+        if let Some(w) = self.viewer.actions.entries().get_mut(id) {
+            w.offered = true;
+            w.seen = Instant::now();
+        }
     }
 
     /// Only the private launcher reports an outcome. Registration wins
@@ -259,6 +282,26 @@ impl Api {
             .ok_or_else(|| invalid("Expected a window handle"))?
             .to_string();
         let windows = &self.viewer.actions;
+        if matches!(action, "viewer_offer" | "viewer_open") {
+            {
+                let mut entries = windows.entries();
+                let w = entries
+                    .get_mut(&id)
+                    .filter(|w| w.browser.is_none())
+                    .ok_or_else(|| invalid("This window request expired"))?;
+                let offers = action == "viewer_offer";
+                w.offered = offers;
+                w.held = offers;
+                if !offers {
+                    // As a page that a command opens, until it is there.
+                    w.launching = true;
+                    w.seen = Instant::now();
+                    return Ok(json!({}));
+                }
+            }
+            let _offer = Offer(self.clone(), id);
+            return std::future::pending().await;
+        }
         if action == "viewer_close" {
             let mut entries = windows.entries();
             if entries.get(&id).is_some_and(|w| {
@@ -574,7 +617,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_offer_waits_until_it_is_opened_or_replaced() {
+    async fn an_offer_lasts_as_long_as_its_notice() {
         let dir = tempfile::tempdir().unwrap();
         let api = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
         let windows = &api.viewer.actions;
@@ -582,28 +625,38 @@ mod tests {
             let window = Window::new("repo".into(), json!({"exploration_id":"new"})).unwrap();
             let id = window.id.clone();
             windows.entries().insert(id.clone(), window);
-            api.offers(Some(&id));
+            api.offered(&id);
             api.finish_launch(&id, true);
             id
         };
         let find = |id: &str| windows.entries().get(id).cloned();
-        let first = launch();
-        tokio::time::advance(Duration::from_secs(600)).await;
-        assert!(find(&first).unwrap().waits());
-        let second = launch();
-        assert!(find(&first).is_none());
-        // Open, it is a window like any other.
-        let mut entries = windows.entries();
-        let w = entries.get_mut(&second).unwrap();
-        w.browser = Some(1);
-        w.seen = Instant::now();
-        assert!(!w.waits());
-        drop(entries);
-        api.offers(None);
-        assert!(find(&second).is_some());
-        let third = launch();
-        api.offers(None);
-        assert!(find(&third).is_none());
+        let hold = |id: &str| {
+            let (api, input) = (api.clone(), json!({"view":id}));
+            tokio::spawn(async move { api.viewer_owner(1, "viewer_offer", input).await })
+        };
+        // The page goes away, however it does.
+        let id = launch();
+        let held = hold(&id);
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert!(find(&id).unwrap().waits());
+        held.abort();
+        assert!(held.await.is_err());
+        assert!(find(&id).is_none());
+        // The page went away before it asked.
+        let id = launch();
+        tokio::time::sleep(ROUTING_AGE).await;
+        assert!(find(&id).is_none());
+        // The person opens it, and the page with the notice goes away for that.
+        let id = launch();
+        let held = hold(&id);
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        let open = api.viewer_owner(1, "viewer_open", json!({"view":id}));
+        open.await.unwrap();
+        held.abort();
+        assert!(held.await.is_err());
+        assert!(!find(&id).unwrap().waits());
+        let start = api.viewer_owner(1, "viewer_start", json!({"view":id}));
+        start.await.unwrap();
     }
 
     #[test]

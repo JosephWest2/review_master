@@ -575,7 +575,7 @@ impl Operation {
         if self.viewer() {
             schema["properties"]["navigation"] = json!({"type":"array","items":{"type":"object"}});
             schema["properties"]["offered"]["description"] = json!(
-                "The person is typing in the window, so this is not open yet. A notice there offers it, until another page takes its place."
+                "The person is typing in the window, so this is not open yet. A notice there offers it. If the notice goes and nobody opened it, the view ends too."
             );
         }
         if self.action == Action::AttachIndex {

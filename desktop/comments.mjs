@@ -165,14 +165,33 @@ export async function openWhileTyping(page, cli, { agent, path }, repo, folder) 
   // Until the page is open, each answer says so.
   const again = agent("context", { repo: folder, view });
   assert.deepEqual([again.opening, again.offered], [false, true]);
-  // Dismissed, it is no longer there to open, and the comment stays as it was.
-  const ended = page.waitForResponse((r) => r.url().endsWith("/owner/viewer_close"));
+  // Once the notice is gone, so is the page, and the agent hears it. The daemon notices the
+  // end of a request.
+  const gone = async (view) => {
+    for (const end = Date.now() + 5000; ; await new Promise((done) => setTimeout(done, 50))) {
+      try {
+        const { offered } = agent("context", { repo: folder, view });
+        assert.ok(Date.now() < end, `still there, offered: ${offered}`);
+      } catch (error) {
+        if (!/no longer showing/.test(error.stdout)) throw error;
+        return;
+      }
+    }
+  };
   await dismiss();
-  await ended;
-  assert.throws(
-    () => agent("context", { repo: folder, view }),
-    ({ stdout }) => /no longer showing/.test(stdout),
-  );
+  await gone(view);
+  // A link in a paired browser takes the place of the notice.
+  const offers = () => {
+    const { offered, view } = agent("context", { repo: folder });
+    assert.equal(offered, true);
+    return view;
+  };
+  const replaced = offers();
+  await page.evaluate(async () => {
+    const { owner } = await import("/session.js");
+    await owner("open_link", { path: "/r/rv_fff0" });
+  });
+  await gone(replaced);
   assert.match(cli("open"), /typing/);
   assert.equal(page.url(), here);
   await page.keyboard.type("text");
@@ -184,8 +203,27 @@ export async function openWhileTyping(page, cli, { agent, path }, repo, folder) 
   await page.locator(".code .marker.draft").first().click();
   assert.equal(await field.inputValue(), "Half a text");
   await field.fill("");
-  await field.press("Escape");
-  await field.waitFor({ state: "detached" });
+  // Nobody has to say that the page with the notice went away.
+  for (const leave of ["goForward", "reload"]) {
+    const left = offers();
+    await another.waitFor();
+    await field.press("Escape");
+    await field.waitFor({ state: "detached" });
+    await page[leave]();
+    await gone(left);
+    if (leave === "goForward") await page.goBack();
+    await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
+    await page.keyboard.press("c");
+    await field.waitFor();
+  }
+  // Opened, it is a page like any other.
+  const last = offers();
+  await another.getByRole("button", { name: "Open", exact: true }).click();
+  await page.locator(".source").filter({ hasText: "Plain directory" }).first().waitFor();
+  const open = agent("context", { repo: folder, view: last });
+  assert.deepEqual([open.opening, open.offered], [false, undefined]);
+  await page.goBack();
+  await page.locator(".source").filter({ hasText: "label 2" }).first().waitFor();
 }
 
 // With a push editor open, the line follows a wait that starts and one that stops.

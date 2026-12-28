@@ -865,7 +865,12 @@ impl Api {
         }
         if matches!(
             action,
-            "viewer_start" | "viewer_state" | "viewer_notes" | "viewer_close"
+            "viewer_start"
+                | "viewer_state"
+                | "viewer_notes"
+                | "viewer_offer"
+                | "viewer_open"
+                | "viewer_close"
         ) {
             return self.viewer_owner(browser.id(), action, v).await;
         }

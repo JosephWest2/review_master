@@ -159,6 +159,8 @@ interface Message {
   unreached?: boolean;
   // It offers the page that a command opens: a review, or "" for any other.
   opens?: string;
+  // The handle that an agent has for that page.
+  offers?: string;
   // The review it is about. It goes once that was opened or no longer waits.
   review?: string;
   dismissed?: () => void;
@@ -766,24 +768,34 @@ export function App() {
     const { queue, history } = inbox();
     const title = [...queue, ...history].find((e) => e.review.id === id)?.review
       .title;
-    // An agent waits for this one, and is told while the notice is there.
-    let view = /#view=(vw_\w+)/.exec(path)?.[1];
+    const view = /#view=(vw_\w+)/.exec(path)?.[1];
+    const go = () => location.assign(path);
     setMessages((messages) => [
       ...messages.filter((m) => m.opens === undefined),
       {
         text: `Ready to open · ${title ?? (id || "Another page")}`,
         opens: id,
         action: "Open",
-        run: () => {
-          view = undefined;
-          location.assign(path);
-        },
-        dismissed: () => {
-          if (view) request("viewer_close", { view }).catch(() => {});
-        },
+        offers: view,
+        run: () =>
+          view ? request("viewer_open", { view }).then(go, fail) : go(),
       },
     ]);
   }
+  // An agent hears that its page is offered for as long as this request lasts. It ends
+  // with the notice or with this page, and the notice ends with it.
+  const offered = createMemo(() => messages().find((m) => m.offers)?.offers);
+  createEffect(() => {
+    const view = offered();
+    if (!view) return;
+    const held = new AbortController();
+    onCleanup(() => held.abort());
+    request("viewer_offer", { view }, held.signal)
+      .catch(() => {})
+      .then(() =>
+        setMessages((messages) => messages.filter((m) => m.offers !== view)),
+      );
+  });
   // Only a response sent from this reader should take it back to the launcher.
   const deliveryKey = "rvw.awaitingDelivery";
   let awaitingDelivery = sessionStorage.getItem(deliveryKey);
@@ -3841,7 +3853,8 @@ export function App() {
                     class="link"
                     onClick={() => {
                       message.run?.();
-                      if (!message.unsaved) dismiss();
+                      // The page that opens takes an offer along.
+                      if (!message.unsaved && !message.offers) dismiss();
                     }}
                   >
                     {message.action}

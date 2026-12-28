@@ -517,7 +517,7 @@ async fn inbox(State(api): State<Api>, Path(after): Path<String>, headers: Heade
 async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Request) -> Response {
     // Browser streams use the public listener. A paired local program
     // cannot turn a short private command slot into another long poll.
-    if matches!(name.as_str(), "settings_events" | "events")
+    if matches!(name.as_str(), "settings_events" | "events" | "viewer_offer")
         && request
             .extensions()
             .get::<Arc<tokio::sync::Semaphore>>()
