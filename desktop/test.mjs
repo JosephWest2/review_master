@@ -601,8 +601,42 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   const resumed = async () => {
     const window = await opened();
     await showFolder(window.page);
+    await window.page.evaluate(() => {
+      window.keys = [];
+      const note = (e) =>
+        window.keys.push([e.type, e.key, e.code, e.repeat, e.defaultPrevented, e.isTrusted].join());
+      addEventListener("keydown", note, true);
+      addEventListener("keydown", note);
+    });
     await window.page.keyboard.press("c");
-    assert.equal(await window.page.locator(".blurb textarea").inputValue(), draft);
+    try {
+      assert.equal(await window.page.locator(".blurb textarea").inputValue(), draft);
+    } catch (error) {
+      const shown = await window.page.evaluate(() => ({
+        url: location.href.replace(/^.*?\d\//, "/"),
+        keys: window.keys,
+        active: document.activeElement?.outerHTML.slice(0, 200),
+        focused: document.hasFocus(),
+        visible: document.visibilityState,
+        size: [innerWidth, innerHeight, devicePixelRatio],
+        footer: document.querySelector("footer")?.innerText,
+        notices: document.querySelector(".messages")?.innerText,
+        row: document.querySelector(".row.active")?.innerText,
+        code: document.querySelector(".code")?.outerHTML.slice(0, 300),
+        rows: document.querySelectorAll(".code .row").length,
+        hovered: [...document.querySelectorAll(":hover")].at(-1)?.outerHTML.slice(0, 200),
+        launcher: !!document.querySelector(".launcher"),
+        dialog: document.querySelector("dialog[open]")?.innerText.slice(0, 200),
+        markers: document.querySelectorAll(".marker").length,
+        blurb: document.querySelector(".blurb")?.innerText,
+        drafts: localStorage.getItem("rvw.drafts"),
+      }));
+      const native = await window.app.evaluate(({ BrowserWindow, screen }) => {
+        const [w] = BrowserWindow.getAllWindows();
+        return [w.getBounds(), w.isFocused(), screen.getCursorScreenPoint(), w.isVisible()];
+      });
+      throw Error(`c opened no box: ${JSON.stringify({ ...shown, native })}`, { cause: error });
+    }
     return window;
   };
 
