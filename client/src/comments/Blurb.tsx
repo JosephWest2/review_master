@@ -7,7 +7,7 @@ import {
   onMount,
   Show,
 } from "solid-js";
-import { closes, is } from "../commands";
+import { closes, is, types, writable } from "../commands";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { fadeOut } from "../motion";
@@ -27,6 +27,8 @@ export function Blurb(props: {
   thread?: Thread;
   // The code of this draft is not in the snapshot on screen.
   lost?: boolean;
+  // The file of this thread is not the one on screen.
+  alone?: boolean;
   draft: string;
   hold: boolean;
   canPush: boolean;
@@ -34,6 +36,8 @@ export function Blurb(props: {
   heard: boolean;
   togglePush: (value: boolean, body: string) => void;
   active: boolean;
+  // Why nothing can be sent any more.
+  ended?: string;
   pending: boolean;
   close: () => void;
   change: (body: string) => void;
@@ -93,7 +97,46 @@ export function Blurb(props: {
       window.removeEventListener("resize", position);
       document.removeEventListener("pointerdown", outside, true);
     });
-    (input ?? box).focus({ preventScroll: true });
+    const focus = () => (input ?? box).focus({ preventScroll: true });
+    // A control with the focus can go away, for example when an agent resolves the
+    // thread. This waits because the key hints also change while Tab moves the focus,
+    // which is on nothing at that moment.
+    const controls = new MutationObserver(() =>
+      setTimeout(() => {
+        const now = document.activeElement;
+        if (
+          now === document.body ||
+          (box.contains(now) && now?.matches(":disabled"))
+        )
+          focus();
+      }),
+    );
+    controls.observe(box, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["disabled"],
+    });
+    // What is typed on the card, or on nothing, goes into the field.
+    const typing = (e: KeyboardEvent) => {
+      const { target } = e;
+      if (!input || !(target instanceof Element) || !types(e)) return;
+      const control = box.contains(target) && target !== box;
+      if (
+        control
+          ? writable(target) || e.key === " "
+          : target !== box && target !== document.body
+      )
+        return;
+      focus();
+      // A dialog can cover the card.
+      if (document.activeElement === input) e.stopPropagation();
+    };
+    window.addEventListener("keydown", typing, true);
+    onCleanup(() => {
+      controls.disconnect();
+      window.removeEventListener("keydown", typing, true);
+    });
+    focus();
     if (input) input.setSelectionRange(input.value.length, input.value.length);
   });
   createEffect(() => {
@@ -124,8 +167,8 @@ export function Blurb(props: {
       }}
     >
       <div class="blurbTitle bar">
-        <b class="cut" title={label()}>
-          {label()}
+        <b class="cut" dir="rtl" title={label()}>
+          <bdi dir="ltr">{label()}</bdi>
         </b>
         <Show when={props.next}>
           <button type="button" onClick={() => props.next?.()}>
@@ -170,6 +213,7 @@ export function Blurb(props: {
               <Show when={t().outdated}>
                 <span>
                   Outdated{t().revision ? ` · Revision ${t().revision}` : ""}
+                  {props.alone ? " · Not in this file" : ""}
                 </span>
               </Show>
               <Show when={moved(t())}>
@@ -265,6 +309,11 @@ export function Blurb(props: {
             <span classList={{ shown: !props.heard }}>
               No agent is listening. The next one will get this.
             </span>
+          </div>
+        </Show>
+        <Show when={props.ended}>
+          <div class="ended" role="status">
+            This review was {props.ended}. Nothing more can be sent to it.
           </div>
         </Show>
         <div class="blurbActions">

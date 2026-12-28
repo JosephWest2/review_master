@@ -84,6 +84,9 @@ export const edits = (key: string) =>
   (mac && /^Alt-(Shift-)?.$/u.test(key)) ||
   /(^|-)(Space|Backspace|Delete|ArrowLeft|ArrowRight|Home|End)$/.test(key) ||
   /^Ctrl-(Shift-)?[acvxyz]$/.test(key);
+// A press that writes one character, wherever there is a field for it.
+export const types = (e: KeyboardEvent) =>
+  [...e.key].length === 1 && !e.ctrlKey && !e.metaKey && edits(pressed(e));
 // These do too, but have a use beside a one-line field, as in a list. Only
 // zoom leaves them to the text.
 const lines = /(^|-)(Enter|ArrowUp|ArrowDown|PageUp|PageDown)$/;

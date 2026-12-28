@@ -2862,6 +2862,14 @@ export function App() {
         run: () => modal("policy"),
       },
       { id: "respond", run: () => answer(), enabled: canAnswer() },
+      {
+        name: "Undo answer",
+        enabled: (entry()?.held?.due ?? 0) > Date.now(),
+        run: () => {
+          const now = entry();
+          if (now) undo(now);
+        },
+      },
       { id: "add_item", run: () => modal("add"), enabled: editable() },
       { id: "next_item", run: () => step(1) },
       { id: "previous_item", run: () => step(-1) },
