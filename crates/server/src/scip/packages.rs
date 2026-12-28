@@ -309,14 +309,33 @@ fn vendored(
     modules.collect()
 }
 
+/// The words of a line up to a comment. One in quotes can have spaces.
+fn words(mut line: &str) -> Vec<&str> {
+    let mut words = vec![];
+    loop {
+        line = line.trim_start();
+        if line.is_empty() || line.starts_with("//") {
+            return words;
+        }
+        let quoted = line.strip_prefix(['"', '`']);
+        let (word, rest) = match quoted {
+            Some(text) => text.split_once(['"', '`']).unwrap_or((text, "")),
+            None => {
+                let ends = [line.find(char::is_whitespace), line.find("//")];
+                line.split_at(ends.into_iter().flatten().min().unwrap_or(line.len()))
+            }
+        };
+        words.push(word);
+        line = rest;
+    }
+}
+
 /// Each line of a go.mod or go.work as its verb and words.
 fn directives(text: &str) -> Vec<(&str, Vec<&str>)> {
     let mut all = vec![];
     let mut block = "";
     for line in text.lines() {
-        let line = line.split("//").next().unwrap_or_default();
-        let words = line.split_whitespace().map(|w| w.trim_matches('"'));
-        let words: Vec<_> = words.collect();
+        let words = words(line);
         match words[..] {
             [verb, "("] => block = verb,
             [")"] => block = "",

@@ -22,6 +22,9 @@ pub(crate) struct Resolution {
     /// Files in those directories that another configuration was used for.
     #[serde(default)]
     pub elsewhere: BTreeSet<PathBuf>,
+    /// Other worktrees in the repository that the indexer read code from.
+    #[serde(default)]
+    pub worktrees: BTreeSet<String>,
     /// When rust-analyzer had run the build scripts, or else when it started.
     #[serde(skip)]
     pub cargo: cargo::Packages,

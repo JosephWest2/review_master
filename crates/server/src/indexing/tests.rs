@@ -1837,6 +1837,85 @@ async fn a_worktree_inside_the_repository_is_not_its_code() -> anyhow::Result<()
     fs::remove_file(root.join("wait"))?;
     let list = fake.settled().await;
     assert_eq!(list["builds"][0]["state"], "attached", "{list}");
+    // A file is in the way and named, not the worktree before it. macOS refuses such a name.
+    if cfg!(target_os = "linux") {
+        use std::os::unix::ffi::OsStrExt;
+        fs::write(root.join(std::ffi::OsStr::from_bytes(b"z\xff.txt")), "")?;
+        fs::write(root.join("a.py"), "fn add() {}\n#\n")?;
+        fake.build(json!({})).await?;
+        let error = fake.settled().await["builds"][0]["error"].to_string();
+        assert!(error.contains("This one lacks \\\"z"), "{error}");
+    }
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+// This checkout is a linked worktree, so the link of its submodule names that too.
+#[tokio::test]
+async fn code_that_an_index_was_built_from_is_compared_wherever_it_is() -> anyhow::Result<()> {
+    use std::fs;
+    let add = "fn add() {}\n";
+    let (_shared, shared) = repository(&[("pick.py", add)]);
+    commit(&shared);
+    let (dir, main) = repository(&[
+        (".gitignore", "index\ndirs\ntrees\n"),
+        ("setup.py", ""),
+        ("a.py", add),
+        ("lib/go.mod", ""),
+        ("lib/a.go", add),
+    ]);
+    let git = |at: &Path, args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        git.args(["-c", "protocol.file.allow=always"]).args(args);
+        let done = git.current_dir(at).output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    git(
+        &main,
+        &["submodule", "add", "-q", shared.to_str().unwrap(), "shared"],
+    );
+    commit(&main);
+    git(&main, &["worktree", "add", "-q", "--detach", "../work"]);
+    let root = dir.path().canonicalize()?.join("work");
+    git(&root, &["submodule", "update", "-q", "--init"]);
+    for tree in ["trees/one", "trees/two"] {
+        git(&root, &["worktree", "add", "-q", "--detach", tree]);
+    }
+    fake_index(&root, ".", &["a.py", "shared/pick.py", "trees/one/a.py"])?;
+    fake_index(&root, "lib", &["a.go"])?;
+    // Go says which packages it reads. The export of a project has only its own.
+    let used = root.join("trees/one/lib");
+    fs::write(root.join("lib/dirs"), format!("{}\n", used.display()))?;
+    let fake = Fake::new(&root).await?;
+    let ids = async || -> anyhow::Result<[u64; 2]> {
+        fake.build(json!({})).await?;
+        let list = fake.settled().await;
+        Ok(["go", "python"].map(|language| {
+            let all = list["builds"].as_array().unwrap();
+            let build = all.iter().find(|b| b["language"] == language).unwrap();
+            assert_eq!(build["state"], "attached", "{build}");
+            build["id"].as_u64().unwrap()
+        }))
+    };
+    let mut before = ids().await?;
+    for (file, [go, python]) in [
+        ("shared/pick.py", [false, true]),
+        ("trees/one/a.py", [false, true]),
+        ("trees/one/lib/a.go", [true, false]),
+        ("trees/two/a.py", [false, false]),
+        ("trees/two/lib/a.go", [false, false]),
+    ] {
+        fs::write(root.join(file), "fn add() {}\nedited\n")?;
+        let list = fake.settled().await.to_string();
+        assert_eq!(list.contains(&format!("{file} changed")), python, "{file}");
+        let now = ids().await?;
+        assert_eq!(
+            [now[0] != before[0], now[1] != before[1]],
+            [go, python],
+            "{file}"
+        );
+        before = now;
+    }
     fake.api.shutdown().await;
     Ok(())
 }
@@ -1990,7 +2069,7 @@ impl Fake {
             fs::set_permissions(file, fs::Permissions::from_mode(0o755))
         };
         executable(&data.path().join("cargo"), "#!/bin/sh\nexit 0\n")?;
-        let go = "#!/bin/sh\nif test $1 = list; then test ! -f lacks; fi\necho '{}'\n";
+        let go = "#!/bin/sh\nif test $1 = list; then test ! -f lacks; if test -f dirs; then /bin/cat dirs; fi; fi\necho '{}'\n";
         executable(
             &data.path().join("go"),
             &go.replace(
@@ -3413,6 +3492,29 @@ console.log([...a.files()].map((f)=>f.replace(process.cwd()+"/","")).join())}"#,
         );
         assert_eq!(String::from_utf8(node.output()?.stdout)?, expected);
     }
+    Ok(())
+}
+
+#[test]
+fn the_hook_says_which_worktrees_are_read_also_through_a_link() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let trees = ["one", "two", "three"].map(|tree| root.join(tree));
+    for tree in &trees {
+        std::fs::create_dir(tree)?;
+        std::fs::write(tree.join("a"), "text")?;
+    }
+    std::os::unix::fs::symlink(&trees[1], root.join("link"))?;
+    let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/indexing/worktrees.cjs");
+    let read = "const fs=require('fs');for(const f of ['link/a','link/a','three/a'])console.log(fs.readFileSync(f,'utf8'))";
+    let mut node = std::process::Command::new("node");
+    node.arg("--require").arg(hook).args(["-e", read]);
+    node.env("RVW_WORKTREES", json!(trees[..2]).to_string());
+    let out = node.current_dir(&root).output()?.stdout;
+    assert_eq!(
+        String::from_utf8(out)?,
+        "Read in worktree 1\ntext\ntext\ntext\n"
+    );
     Ok(())
 }
 

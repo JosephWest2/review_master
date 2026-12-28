@@ -247,6 +247,18 @@ struct Place {
     separate: Vec<PathBuf>,
     /// The Python files that Git saves in it.
     files: Vec<String>,
+    /// Other worktrees in the repository.
+    worktrees: Vec<String>,
+}
+
+impl Place {
+    /// The other worktree that a directory is in.
+    fn worktree(&self, directory: &Path) -> Option<String> {
+        let directory = directory.canonicalize().ok()?;
+        let repo = self.repo.canonicalize().ok()?;
+        let mut all = self.worktrees.iter();
+        all.find(|w| directory.starts_with(repo.join(w))).cloned()
+    }
 }
 
 impl Builds {
@@ -511,6 +523,7 @@ impl Builds {
             directory: directory.clone(),
             separate: vec![],
             files: vec![],
+            worktrees: vec![],
         };
         let installing = tokio::task::spawn_blocking({
             let data = data.clone();
@@ -578,6 +591,7 @@ impl Builds {
         };
         place.separate = separate;
         place.files = files;
+        place.worktrees = inputs.worktrees.iter().cloned().collect();
         self.update(id, |b| b.code = code);
         let given = |name: &str| environment.iter().find(|(k, _)| k == name).map(|(_, v)| v);
         let mut path = given("PATH")
@@ -712,7 +726,11 @@ impl Builds {
         };
         if let Some(text) = hook {
             let hook = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
+            let text = [include_str!("worktrees.cjs"), text].concat();
             std::fs::write(hook.path(), text)?;
+            let repo = place.repo.canonicalize()?;
+            let worktrees: Vec<_> = place.worktrees.iter().map(|w| repo.join(w)).collect();
+            command.env("RVW_WORKTREES", json!(worktrees).to_string());
             if recipe.language == "python" {
                 // In quotes, these two are the characters Node unescapes.
                 let path = hook.path().to_string_lossy();
@@ -829,9 +847,10 @@ impl Builds {
                         cmd.env("GOWORK", "off").env("GOFLAGS", &flags);
                     }
                 }
+                let packages = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
                 check
-                    .args(["list", "-deps", "-test", "./..."])
-                    .stdout(Stdio::null());
+                    .args(["list", "-deps", "-test", "-f", "{{.Dir}}", "./..."])
+                    .stdout(packages.reopen()?);
                 let (ok, log) = self
                     .run_command(id, cancel, recipe, place, check, memory, remaining())
                     .await?;
@@ -843,6 +862,19 @@ impl Builds {
                         "Go cannot load the packages of this module:\n{}\nCorrect that, check go list -deps -test ./... and build again.",
                         log.tail()
                     )));
+                }
+                if !place.worktrees.is_empty() {
+                    let read = std::fs::read_to_string(packages.path())?;
+                    let mut read: std::collections::BTreeSet<_> =
+                        read.lines().map(PathBuf::from).collect();
+                    // Their go.mod counts even if nothing imports them.
+                    let base = Path::new(file).parent().unwrap_or(root);
+                    let all = |key: &str| spec[key].as_array().cloned().unwrap_or_default();
+                    let used = all("Use").into_iter().map(|e| e["DiskPath"].clone());
+                    let new = all("Replace").into_iter().map(|e| e["New"]["Path"].clone());
+                    read.extend(used.chain(new).filter_map(|p| Some(base.join(p.as_str()?))));
+                    let read = read.iter().filter_map(|dir| place.worktree(dir));
+                    resolution.worktrees.extend(read);
                 }
             }
             "typescript" => {
@@ -943,6 +975,8 @@ impl Builds {
             )
             .await?;
         resolution.loaded = Some(log.loaded.unwrap_or(started));
+        let read = log.worktrees.iter().filter_map(|&w| place.worktrees.get(w));
+        resolution.worktrees.extend(read.cloned());
         if success && let Some(report) = trace {
             resolution.include(
                 serde_json::from_reader(std::fs::File::open(report)?)
@@ -1191,6 +1225,8 @@ struct Log {
     loaded: Option<SystemTime>,
     /// Files python.cjs left out.
     left_out: Vec<String>,
+    /// The numbers that worktrees.cjs reported.
+    worktrees: Vec<usize>,
 }
 
 impl Log {
@@ -1204,6 +1240,9 @@ impl Log {
             .and_then(|l| l.split_once(": "))
         {
             self.left_out.push(file.to_owned());
+        }
+        if let Some(worktree) = line.strip_prefix("Read in worktree ") {
+            self.worktrees.extend(worktree.parse::<usize>());
         }
         // Go says this about modules it was told not to fetch.
         if line.starts_with("go: downloading ") {

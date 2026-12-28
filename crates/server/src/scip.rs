@@ -154,7 +154,7 @@ pub(crate) fn change(
     ensure!(
         !snapshot.tree().is_empty() && !snapshot.incomplete(),
         "SCIP needs a complete saved Git tree{}",
-        match snapshot.omitted().first() {
+        match snapshot.omitted().iter().find(|p| !p.ends_with('/')) {
             Some(path) => format!(
                 ". This one lacks {}. Rename, ignore or commit such files, then try again.",
                 format_args!("{path:?}")

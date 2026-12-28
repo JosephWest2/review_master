@@ -5234,7 +5234,7 @@ async fn a_go_name_leads_to_the_module_that_the_project_reads() -> Result<()> {
 async fn a_go_name_leads_to_the_copy_here_that_go_builds() -> Result<()> {
     let own = "222222222222";
     let listed = "# ex.com/a v1.0.0\n## explicit\nex.com/a\n";
-    let work = "use ./b\nreplace ex.com/a => ./a\n";
+    let work = "use ./b\nreplace ex.com/a => \"./my a\" // here\n";
     for (name, file, text, directory, version, expected) in [
         (
             "vendored",
@@ -5252,7 +5252,7 @@ async fn a_go_name_leads_to_the_copy_here_that_go_builds() -> Result<()> {
             "v1.1.0",
             "external",
         ),
-        ("replaced", "go.work", work, "a", own, "jump scip"),
+        ("replaced", "go.work", work, "my a", own, "jump scip"),
     ] {
         let source = format!("{directory}/a.go");
         let mut files = vec![
@@ -5273,10 +5273,10 @@ async fn a_go_name_leads_to_the_copy_here_that_go_builds() -> Result<()> {
         // A list without the index, which knows the package and the type.
         files.push(("b/c.go", "package b\ntype U int\nfunc (U) Get() {}\n"));
         if name == "replaced" {
-            files.push(("a/go.mod", "module ex.com/a\n"));
+            files.push(("my a/go.mod", "module ex.com/a\n"));
         }
         let f = Fixture::new(&files);
-        let path = f.dir.path().canonicalize()?.join("source/a");
+        let path = f.dir.path().canonicalize()?.join("source/my  a");
         let add = |module: &str| format!("scip-go gomod {module} {version} `ex.com/a`/Add().");
         let go = format!("scip-go gomod ex.com/b {own} `ex.com/b`/Go().");
         let module = match name {
@@ -5291,7 +5291,7 @@ async fn a_go_name_leads_to_the_copy_here_that_go_builds() -> Result<()> {
         let mut all = vec![("go", "b", vec![doc("b.go", calls)])];
         if name == "replaced" {
             let add = record(&add("ex.com/a"), true, &[1, 5, 8]);
-            all.push(("go", "a", vec![doc("a.go", vec![add])]));
+            all.push(("go", "my a", vec![doc("a.go", vec![add])]));
         }
         let nav = built(&f, &all, "b/b.go").await?;
         let (kind, found) = places(&nav, 3, 15).await?;

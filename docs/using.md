@@ -611,8 +611,9 @@ builds the directories that also hold source of that language.
 - Hidden directories and those named `node_modules`, `vendor`, `third_party`, `dist`, `test`,
   `tests`, `__tests__`, `testdata`, `fixtures`, `example`, `examples` or `templates` are passed
   over. Name one with `--project` to build it.
-- A worktree or clone inside the repository is not its code. An agent can work in a
-  worktree there while the index builds.
+- A worktree or clone inside the repository is not its code. An agent can work in a worktree there
+  while the index builds, unless the project uses code from it. A `tsconfig.json` or Pyright that
+  takes in every directory uses each one whose path has no name with a dot in front.
 - A Go module that `go.work` does not list is built without it. In a project with cgo, the parser
   answers in the files that import `C`, and in every language in files that are not UTF-8.
 - Ignored files, submodules and links are not in the saved tree as files, so they never count.
