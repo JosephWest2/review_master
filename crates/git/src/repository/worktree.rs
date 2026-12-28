@@ -14,8 +14,8 @@ const FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::NONBLOCK)
     .union(OFlags::CLOEXEC);
 
-// The last copy of each large file that changes. Copies are not deleted, so a file that is
-// written all the time gets a new one only every 10 s for each MB.
+// The last copy of each file over 1 MB that changes. Copies are not deleted, so a look gets a
+// new one of a file that is written all the time only every 10 s for each MB.
 type Copies = BTreeMap<(PathBuf, String), (Entry, Instant)>;
 static COPIES: Mutex<Copies> = Mutex::new(BTreeMap::new());
 
@@ -746,10 +746,7 @@ impl Operation<'_> {
                         index.filter(|m| *m != 0o120000).unwrap_or(0o100644)
                     }
                 };
-                if only.is_none()
-                    && bytes.is_some()
-                    && entry.size > self.reader.budgets.extra_bytes as u64
-                {
+                if only.is_none() && bytes.is_some() && entry.size > 1 << 20 {
                     let mut copies = COPIES.lock().unwrap();
                     copies.retain(|_, copy| recent(copy));
                     let last = copies.entry((root.clone(), path.clone()));

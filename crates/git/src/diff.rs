@@ -324,7 +324,7 @@ impl<'a> Comparison<'a> {
             (false, after, Some(self.at), path),
             (true, before, self.base, previous),
         ];
-        // "A binary file" and such begin a sentence, or say what the old version is.
+        // It begins a sentence, unless it says what the old version is or has.
         let of = |old: bool, verb: &str, what: String| {
             Some(if old && after.is_some() {
                 format!("The old version {verb} {what}")
