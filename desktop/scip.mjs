@@ -1327,7 +1327,7 @@ export async function repositoryIndexes(page, fixture) {
     put("order.rs", `${saved}// edited\n`);
     await source("Parser").waitFor();
     await press("Shift+i");
-    await show(rust, "Out of date · built for an earlier state");
+    await rust.getByTitle("Built for an earlier state").waitFor();
     put("mode", "wait");
     await button(rust, "Rebuild").click();
     await show(rust, "reading crates");

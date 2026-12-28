@@ -223,8 +223,11 @@ export function Indexes(props: {
             when={index()?.attached}
             fallback={
               index()?.earlier ? (
-                <span class="warning">
-                  Out of date · built for an earlier state
+                <span
+                  class="warning"
+                  title="Built for an earlier state of the code"
+                >
+                  Out of date
                 </span>
               ) : (
                 <small>No index</small>

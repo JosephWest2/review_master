@@ -32,7 +32,10 @@ impl Watches {
     pub(super) fn asked(&self, repo: &str, environment: &[(String, String)]) {
         self.with(repo, |w| {
             w.failed = 0;
-            w.environment = environment.to_vec();
+            // A window has none to give.
+            if !environment.is_empty() {
+                w.environment = environment.to_vec();
+            }
         });
     }
     /// Somebody does not want this index, or not now.

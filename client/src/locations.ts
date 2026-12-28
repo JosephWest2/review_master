@@ -35,6 +35,8 @@ export interface LocationList {
   locations: Location[];
   status?: string;
   badge?: string;
+  /** What the places are, if not definitions of the name. */
+  heading?: string;
   origin?: () => Place | undefined;
   usage?: string;
   definition?: string;

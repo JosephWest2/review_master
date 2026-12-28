@@ -727,7 +727,7 @@ export function followCode(
             {
               ...description,
               attachment,
-              badge: "Type",
+              heading: "Its type",
               locations: [type],
               status: none,
             },
