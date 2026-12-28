@@ -18,15 +18,23 @@ export function candidate({ path, status }: FileInfo) {
 }
 export type File = ReturnType<typeof candidate>;
 
-// A match counts for more at the start of a word. Worked out for each match,
-// because a list of very many files would hold it for every character.
-function worth(chars: ArrayLike<string>, at: number) {
-  const prev = chars[at - 1] ?? " ";
-  if (prev >= "a" && prev <= "z") return /[A-Z\d]/.test(chars[at]) ? 7 : 0;
-  if (prev === "/") return 9;
+// A match counts for more at the start of a word.
+function start(prev: string, ch: string) {
   if (/\s/.test(prev)) return 10;
+  if (prev === "/") return 9;
   if (/[^\p{L}\p{N}]/u.test(prev)) return 8;
-  return !/\d/.test(prev) && /\d/.test(chars[at]) ? 7 : 0;
+  const word = /[a-z]/.test(prev) && /[A-Z]/.test(ch);
+  return word || (!/\d/.test(prev) && /\d/.test(ch)) ? 7 : 0;
+}
+// Each pair of ASCII characters is worked out once. Holding the answers with the
+// paths would take several times the memory of the paths.
+const starts = new Int8Array(128 * 128).fill(-1);
+function bonusAt(chars: string | string[], at: number) {
+  if (!at) return 10;
+  if (typeof chars !== "string") return start(chars[at - 1], chars[at]);
+  const pair = chars.charCodeAt(at - 1) * 128 + chars.charCodeAt(at);
+  if (starts[pair] < 0) starts[pair] = start(chars[at - 1], chars[at]);
+  return starts[pair];
 }
 
 function term(raw: string) {
@@ -87,7 +95,7 @@ function best(file: File, t: ReturnType<typeof term>) {
         const h = row[k++];
         if (!gap || h.score + h.at > gap.score + gap.at) gap = h;
       }
-      const bonus = worth(file.chars, at);
+      const bonus = bonusAt(file.chars, at);
       let prev: Hit | undefined,
         run = bonus;
       let score = 16 + 2 * bonus + Number(at >= file.base) * 4;
