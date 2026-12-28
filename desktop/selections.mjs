@@ -6,7 +6,9 @@ const extra = [...rows.slice(0, 5), bidi, "another", ...rows.slice(5), "last"];
 // A changed line gives unified view a distinct base-side starting point.
 const common = rows.with(2, "changed 3");
 const large = (side) =>
-  Array.from({ length: 2000 }, (_, i) => `${i >= 100 && i < 1100 ? side : "row"} ${i + 1}`);
+  Array.from({ length: 2000 }, (_, i) => `${i >= 100 && i < 1100 ? side : "row"} ${i + 1}`)
+    // Two lines are wider than the pane.
+    .map((line, i) => (i === 519 || i === 524 ? `${line} ${"wide ".repeat(60)}end` : line));
 
 // Keep the labels document first when the same repository opens in the explorer.
 export function selectionFiles(side) {
@@ -57,9 +59,10 @@ export async function browserSelections(page, { agent, review }, phase) {
         }
         await code.focus();
       }
-      async function check(name, expected, lines, quote, columns = null) {
+      async function check(name, expected, lines, quote, columns = null, button = false) {
         const body = `${layout} ${side} ${name}`;
-        await press("c");
+        if (button) await page.getByRole("button", { name: /Comment$/ }).click();
+        else await press("c");
         await field.fill(body);
         await field.press("Control+Enter");
         await field.waitFor({ state: "detached" });
@@ -85,6 +88,36 @@ export async function browserSelections(page, { agent, review }, phase) {
         end: { line: 1103, column: 1 },
       });
       await check("collapsed", side, [98, 1103], large(side).slice(97, 1103).join("\n"));
+      if (layout === "unified" && side === "head") {
+        // A mark counts while a person can read some of it, not by its last pixels.
+        await jump(side, 500);
+        await press("Shift+ArrowDown");
+        await code.evaluate((el) => {
+          const { bottom } = el.querySelector(".row.active").getBoundingClientRect();
+          el.scrollTop += bottom - el.getBoundingClientRect().top - 3;
+        });
+        await code
+          .locator(".ink")
+          .filter({ hasText: /^head 510$/ })
+          .hover();
+        await check("sliver", side, [510, 510], "head 510");
+      }
+      if (side === "head") {
+        // Nor when all of it was scrolled away sideways, under the line numbers.
+        const line = (n) => code.locator(".source").filter({ hasText: `head ${n} wide` });
+        await jump(side, 522);
+        await line(520).dblclick({ position: { x: 12, y: 8 } });
+        await line(525).hover();
+        await check("sideways, in view", side, [520, 520], "head", [1, 4]);
+        await line(525).hover();
+        await page.mouse.wheel(400, 0);
+        await page.waitForFunction(() => {
+          const [mark] = CSS.highlights.get("selection");
+          const code = mark.startContainer.parentElement.closest("code");
+          return mark.getBoundingClientRect().right < code.getBoundingClientRect().left;
+        });
+        await check("sideways", side, [525, 525], large(side)[524]);
+      }
 
       await open(side === "base" ? "selection-deletions.txt" : "selection-additions.txt");
       const source = code.locator(".ink").filter({ hasText: bidi });
@@ -140,9 +173,16 @@ export async function browserSelections(page, { agent, review }, phase) {
         await press("Shift+ArrowDown");
         await page.mouse.move(...shared);
         await check("shared keyboard", side, [6, 8], `${bidi}\nanother\nrow 6`);
+        // What is marked counts, wherever the pointer went since.
         await page.mouse.move(...(await at("row 7", 3)));
-        const headLine = side === "base" ? 6 : 8;
-        await check("outside selection", "head", [headLine + 1, headLine + 1], "row 7");
+        await check("outside selection", side, [6, 8], `${bidi}\nanother\nrow 6`);
+        await page.mouse.move(...(await at("row 7", 3)));
+        await check("button", side, [6, 8], `${bidi}\nanother\nrow 6`, null, true);
+        // Without a mark a button means the line that was clicked, here beside its text.
+        const [x, y] = await at("another", 7);
+        await page.mouse.click(x + 40, y);
+        await page.mouse.move(...(await at("row 7", 3)));
+        await check("button after a click", side, [7, 7], "another", null, true);
 
         await dragTo(bidi, 4);
         await extendTo("row 6", 3);
@@ -150,10 +190,6 @@ export async function browserSelections(page, { agent, review }, phase) {
 
         // A drag up to the first column ends with the previous newline.
         await dragTo("row 6", 0);
-        await page.mouse.move(...(await at("row 7", 3)));
-        await page.mouse.move(...shared);
-        await check("past newline", "head", [headLine, headLine], "row 6");
-        await page.mouse.move(...(await at("another", 3)));
         await check("on newline", side, [6, 7], `${bidi}\nanother\n`, [1, 8]);
 
         if (side === "base") {
@@ -175,7 +211,6 @@ export async function browserSelections(page, { agent, review }, phase) {
               start: { line: 4, column: 1 },
               end: { line: 6, column: 1 },
             });
-            await check(`${action} on deletion`, "base", [7, 7], "another");
             const back = await context(
               async () => page.mouse.move(...(await at("row 5", 3))),
               (_, t) => t?.text === "row 5",
@@ -211,6 +246,12 @@ export async function browserSelections(page, { agent, review }, phase) {
       await jump(other, 4);
       await press("Alt+ArrowDown");
       await check("next change", side, [6, 6], bidi);
+      // The button takes the side that the jump found, also after the pointer
+      // has crossed other lines.
+      await jump(other, 4);
+      await press("Alt+ArrowDown");
+      await code.locator(".ink").filter({ hasText: "row 7" }).first().hover();
+      await check("button after a jump", side, [6, 6], bidi, null, true);
     }
   }
 }

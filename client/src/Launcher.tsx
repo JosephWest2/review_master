@@ -18,7 +18,7 @@ export function Launcher(props: {
   close: () => void;
   open: (id: string) => void;
   resolve: (id: string) => void;
-  undo: (id: string) => void;
+  undo: (entry: Entry) => void;
   setFlag: (id: string, flagged: boolean) => void;
 }) {
   const [search, setSearch] = createSignal("");
@@ -128,7 +128,7 @@ export function Launcher(props: {
               />
               <Show when={!!entry()?.held?.due && entry()}>
                 {(value) => (
-                  <Hold entry={value()} undo={() => props.undo(id)} />
+                  <Hold entry={value()} undo={() => props.undo(value())} />
                 )}
               </Show>
               <Show

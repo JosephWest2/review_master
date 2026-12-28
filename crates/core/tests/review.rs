@@ -594,8 +594,11 @@ async fn flags_follow_delivered_reviews_and_stay_private() {
         .await
         .unwrap();
     assert!(!db.view(id, None).await.unwrap().entry.flagged);
+    let held = || async { db.view(id, None).await.unwrap().entry.held.unwrap() };
+    assert!(held().await.flag);
     db.undo(id).await.unwrap();
     approve(&db, id, 1).await;
+    assert!(!held().await.flag);
     clock.advance(15000);
     assert!(!db.view(id, None).await.unwrap().entry.flagged);
 

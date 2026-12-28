@@ -13,9 +13,10 @@ import {
   untrack,
 } from "solid-js";
 import {
-  AnswerButtons,
+  AnswerGroup,
   Box,
   Hold,
+  putBack,
   Respond,
   ReviewPolicy,
   Summary,
@@ -853,9 +854,10 @@ export function App() {
     update(state(next));
     toast("The ranges of this item changed.");
   }
-  async function act(action: string, data: object) {
+  async function act(action: string, data: object, done?: () => void) {
     try {
       await request(action, data);
+      done?.();
       await refresh();
     } catch (error) {
       fail(error);
@@ -2832,7 +2834,10 @@ export function App() {
       document.removeEventListener("visibilitychange", seenLauncher);
     });
   });
-  const undo = (review_id: string) => act("undo_response", { review_id });
+  const undo = ({ review: { id: review_id }, held }: Entry) =>
+    act("undo_response", { review_id }, () => {
+      if (held) putBack(review_id, held);
+    });
   const latest = () => review()?.latest_revision ?? 1;
   const stale = () => num() !== latest();
   return (
@@ -2926,7 +2931,7 @@ export function App() {
                     <Show when={entry()?.held}>
                       <Hold
                         entry={reviewData().entry}
-                        undo={() => undo(reviewData().entry.review.id)}
+                        undo={() => undo(reviewData().entry)}
                       >
                         <span class="answerDivider" aria-hidden="true" />
                       </Hold>
@@ -2947,16 +2952,7 @@ export function App() {
                       }
                     >
                       <span class="answerDivider" aria-hidden="true" />
-                      <div class="answers">
-                        <AnswerButtons view={reviewData()} choose={answer} />
-                      </div>
-                      <button
-                        type="button"
-                        class="btn compact"
-                        onClick={() => answer()}
-                      >
-                        Respond
-                      </button>
+                      <AnswerGroup view={reviewData()} choose={answer} />
                     </Show>
                   </>
                 )}
