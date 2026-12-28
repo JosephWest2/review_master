@@ -56,18 +56,20 @@ function location(
   rows?: Rows,
 ): Location {
   const lines: Interval[] = [[target.line, target.line]];
+  const use = badge === "scip_uses" || badge === "syntactic";
+  const known = use
+    ? (target.excerpt ?? target.signature ?? cachedUse(rows, side, target))
+    : target.signature || target.container || name;
+  const [text, setText] = createSignal(known ?? name);
   return {
     target: {
       path: target.path,
       ...(side === "base" ? { base_lines: lines } : { lines }),
     },
-    preview:
-      badge === "scip_uses" || badge === "syntactic"
-        ? (target.excerpt ??
-          target.signature ??
-          cachedUse(rows, side, target) ??
-          [name, `column ${target.columns[0]}`].filter(Boolean).join(" · "))
-        : target.signature || target.container || name,
+    get preview() {
+      return text();
+    },
+    setPreview: known === undefined ? setText : undefined,
     reason: [
       badge === "scip_uses" && target.kind === "declaration" && "Definition",
       target.container,
@@ -80,6 +82,23 @@ function location(
     lastColumn: target.columns[1],
     badge: badges[badge],
   };
+}
+
+// The lines of uses in files that are not loaded come after the list, and each
+// takes the place of the name in its row. Without them the rows still work.
+async function readUses(at: Comparison, side: Side, locations: Location[]) {
+  const uses = locations.filter((use) => use.setPreview);
+  if (!uses.length) return;
+  const places = uses.map(({ target, column }) => {
+    const [[line]] = target.lines ?? target.base_lines ?? [[0]];
+    return { path: target.path, line, column };
+  });
+  const { lines } = await request<{ lines: (string | null)[] }>(
+    "source_lines",
+    { ...at, side, places },
+  );
+  for (const [i, { setPreview }] of uses.entries())
+    if (lines[i]) setPreview?.(lines[i]);
 }
 
 interface Peek {
@@ -636,21 +655,21 @@ export function followCode(
               const next = result.answer;
               pageBadge = next.badge;
               const cached = cachedRows();
+              const rows = next.targets.map((t) => {
+                const row = location(t, side, next.badge, name, cached);
+                // The list has no badge, so mark the parser's rows.
+                if (badge !== next.badge)
+                  row.reason = [row.badge, row.reason]
+                    .filter(Boolean)
+                    .join(" · ");
+                return row;
+              });
+              readUses(at, side, rows).catch(() => {});
               list = {
                 ...list,
                 attachment: settled(loading.attachment, result.attachment),
                 status: limited,
-                locations: list.locations.concat(
-                  next.targets.map((t) => {
-                    const row = location(t, side, next.badge, name, cached);
-                    // The list has no badge, so mark the parser's rows.
-                    if (badge !== next.badge)
-                      row.reason = [row.badge, row.reason]
-                        .filter(Boolean)
-                        .join(" · ");
-                    return row;
-                  }),
-                ),
+                locations: list.locations.concat(rows),
                 more: next.truncated ? more : undefined,
               };
             }
@@ -663,6 +682,7 @@ export function followCode(
         if (opening) {
           lists.replace(opening, list);
         } else lists.show(list, preview);
+        if (uses) readUses(at, side, rows).catch(() => {});
       } else if (answer.kind === "external") {
         setMessage(
           [answer.origin || name, "No definition in the attached index"].join(

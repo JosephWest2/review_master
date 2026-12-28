@@ -425,8 +425,8 @@ export function App() {
           : ("unified" as const),
     changes_only: compared() && changes(),
   });
-  // The runs of removed lines open in New only. They stay open in any
-  // layout and while the new file changes, and fold with another file.
+  // The lines that New only and Changes only leave out and were opened. They stay
+  // open in any layout and while the new file changes, and fold with another file.
   const opened = createMemo(on(path, () => createSignal<Opened>({ runs: [] })));
   function inputAt(at: Comparison) {
     const target = place()?.target;
@@ -435,7 +435,10 @@ export function App() {
     const open = opened()[0]();
     return {
       ...query(at, target, shown, !place()?.item),
-      expanded: shown.layout === "new" && open.runs.length ? open : undefined,
+      expanded:
+        (shown.layout === "new" || shown.changes_only) && open.runs.length
+          ? open
+          : undefined,
     };
   }
   const input = createMemo(() => inputAt(snapshot()));
@@ -1223,6 +1226,7 @@ export function App() {
   async function expandRemoved(
     keys: number[],
     place?: (next: Rows) => Promise<Position | undefined>,
+    show?: boolean,
   ) {
     const from = input();
     if (!from) return;
@@ -1233,8 +1237,8 @@ export function App() {
     // The runs of another old file have other names.
     const runs = before.base === base ? before.runs : [];
     const others = runs.filter((n) => !keys.includes(n));
-    const show = keys.some((n) => !runs.includes(n));
-    const open = { base, runs: show ? [...others, ...keys] : others };
+    const opens = show ?? keys.some((n) => !runs.includes(n));
+    const open = { base, runs: opens ? [...others, ...keys] : others };
     const mine = { file, open };
     expanding = mine;
     const current = () => expanding === mine && opened() === file;
@@ -3440,12 +3444,9 @@ export function App() {
                         .then((i) => {
                           if (!dialog.isConnected || viewer() !== v) return;
                           closePanel();
-                          if (i === undefined)
-                            notify("Line hidden by Changes only.");
-                          else {
-                            locations.seek();
-                            v.jump(i, side);
-                          }
+                          locations.seek();
+                          if (i !== undefined) v.jump(i, side);
+                          else v.open({ side, line, column: 1 }).catch(fail);
                         })
                         .catch((error) => {
                           if (dialog.isConnected) {

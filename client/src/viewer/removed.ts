@@ -7,8 +7,8 @@ const shown = 12;
 
 // The rules in New only where lines were removed. Pointing at one shows
 // the lines in a card, and a click opens or folds them. The hit area is the
-// sign column and the rule, so names beside it keep their own clicks. Returns
-// whether an event is on one.
+// sign column and the rule, so names beside it keep their own clicks. A click on
+// a row for unchanged lines does the same. Returns whether an event is on one.
 export function removedMarks(
   host: HTMLElement,
   rows: Rows,
@@ -27,6 +27,10 @@ export function removedMarks(
         undefined
       );
   }
+  const leftOut = (target: EventTarget | null) =>
+    target instanceof Element
+      ? target.closest<HTMLElement>(".row:has(> .leftOut)")
+      : null;
   function hide() {
     hidden++;
     clearTimeout(timer);
@@ -104,11 +108,11 @@ export function removedMarks(
   host.addEventListener(
     "click",
     (e) => {
-      const line = markAt(e.target);
+      const line = markAt(e.target) ?? leftOut(e.target);
       if (line) toggle(Number(line.dataset.row));
     },
     { signal },
   );
   signal.addEventListener("abort", leave);
-  return (e: Event) => !!markAt(e.target);
+  return (e: Event) => !!(markAt(e.target) ?? leftOut(e.target));
 }

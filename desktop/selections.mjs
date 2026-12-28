@@ -72,7 +72,7 @@ export async function browserSelections(page, { agent, review }, phase) {
       // Neither copy nor a visit to the last page should be necessary.
       await open("selection-changes.txt");
       await press("z");
-      await code.locator("#row-0").filter({ hasText: "row 98" }).waitFor();
+      await code.locator("#row-1").filter({ hasText: "row 98" }).waitFor();
       await jump(side, layout === "unified" && side === "base" ? 101 : 99);
       const all = await context(
         () => press("Control+a"),

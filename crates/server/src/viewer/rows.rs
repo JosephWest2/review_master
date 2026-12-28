@@ -39,7 +39,7 @@ pub(super) struct Request {
     base_lines: Vec<[usize; 2]>,
     #[serde(default)]
     marks: bool,
-    // Runs of removed lines to show in the new-only layout.
+    // Runs of lines to show that the layout leaves out.
     #[serde(default)]
     expanded: Expanded,
     // Lines to give the rows of, wherever the page is.
@@ -49,7 +49,9 @@ pub(super) struct Request {
 }
 
 /// Each run is named by its first old line, so that its name holds while the new
-/// file changes around it. In another old file the names mean nothing.
+/// file changes around it. In another old file the names mean nothing. New only
+/// leaves out removed lines, and changes only the unchanged ones between the
+/// pieces, so no name stands for both.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Expanded {
@@ -448,6 +450,14 @@ impl Cache {
                     .or(r.right)
                     .is_some_and(|v| v.base.is_none() || v.head.is_none())
         };
+        let opened = match &data.before {
+            Some(before) if before.id == req.expanded.base => &req.expanded.runs[..],
+            _ => &[],
+        };
+        let mut shown = Vec::new();
+        // The unchanged lines left out between the pieces, by their old and
+        // new numbers. Each has an empty row, which stays when they are shown.
+        let mut gaps = Vec::new();
         if req.changes_only && file.comparison {
             let mut keep = vec![false; layout.len()];
             for (i, row) in layout.iter().enumerate() {
@@ -455,8 +465,32 @@ impl Cache {
                     keep[i.saturating_sub(3)..(i + 4).min(layout.len())].fill(true);
                 }
             }
-            let mut flags = keep.into_iter();
-            layout.retain(|_| flags.next().unwrap());
+            let mut rows = Vec::new();
+            let mut i = 0;
+            while let Some(&kept) = keep.get(i) {
+                let end = i + keep[i..].iter().take_while(|&&k| k == kept).count();
+                let run = &layout[i..end];
+                // A file without changes shows nothing. One line needs no more
+                // room than the row that would stand for it.
+                if !kept && run.len() > 1 && run.len() < layout.len() {
+                    let ends = [&run[0], &run[run.len() - 1]];
+                    let old = ends.map(|r| r.left.and_then(|v| v.base).unwrap());
+                    let new = ends.map(|r| r.right.and_then(|v| v.head).unwrap());
+                    gaps.push((old, new));
+                    rows.push(SplitRow {
+                        left: None,
+                        right: None,
+                    });
+                    if opened.contains(&old[0]) {
+                        shown.push(old);
+                        rows.extend_from_slice(run);
+                    }
+                } else if kept || run.len() < layout.len() {
+                    rows.extend_from_slice(run);
+                }
+                i = end;
+            }
+            layout = rows;
         }
         // Keep the split pairs for word marks. Count each run of unpaired
         // deletions on the row below it, before slicing out a page. A run
@@ -464,20 +498,19 @@ impl Cache {
         let new_only = matches!(req.layout, Layout::New) && file.comparison;
         let mut removed_before = HashMap::new();
         let mut removed_after = None;
-        let mut shown = Vec::new();
-        // The rows that count the lines left out.
+        // The rows that count the removed lines left out.
         let mut counted = Vec::new();
         if new_only {
-            let opened = match &data.before {
-                Some(before) if before.id == req.expanded.base => &req.expanded.runs[..],
-                _ => &[],
-            };
             let mut kept = 0;
             // The run being read, its old lines so far and whether it is open.
             let mut run: Option<([usize; 2], bool)> = None;
             let mut last = None;
             let mut folded = Vec::new();
             layout.retain(|row| {
+                if row.left.is_none() && row.right.is_none() {
+                    kept += 1;
+                    return true;
+                }
                 if row.right.is_some() {
                     counted.extend(folded.drain(..).map(|n| (n, kept)));
                     if let Some((lines, false)) = run.take() {
@@ -510,6 +543,13 @@ impl Cache {
             }
         }
         let total = layout.len();
+        let left_out: HashMap<_, _> = layout
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.left.is_none() && r.right.is_none())
+            .map(|(row, _)| row)
+            .zip(gaps)
+            .collect();
         let located = req.locate.map(|lines| {
             let mut rows = Located {
                 head: vec![None; head.lines + 1],
@@ -520,6 +560,14 @@ impl Cache {
                     row,
                     old: Some(Old::Removed),
                 });
+            }
+            for (&row, &(old, new)) in &left_out {
+                let at = Some(Found {
+                    row,
+                    old: Some(Old::Unchanged),
+                });
+                rows.base[old[0]..=old[1]].fill(at);
+                rows.head[new[0]..=new[1]].fill(at);
             }
             for (row, r) in layout.iter().enumerate() {
                 if let Some(line) = r.right.and_then(|v| v.head) {
@@ -625,6 +673,7 @@ impl Cache {
                     .left
                     .filter(|v| new_only && v.head.is_some())
                     .and_then(|v| v.base),
+                left_out: left_out.get(&i).map(|(old, _)| *old),
                 removed_before: removed_before.get(&i).copied(),
                 removed_after: removed_after
                     .filter(|(row, _)| *row == i)
@@ -749,7 +798,7 @@ struct Located {
 #[derive(Clone, Copy, Serialize)]
 struct Found {
     row: usize,
-    /// Why New only has another line on the row of an old one.
+    /// Why the row does not have the line itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     old: Option<Old>,
 }
@@ -761,6 +810,8 @@ enum Old {
     Replaced,
     /// The row counts it with the other removed lines.
     Removed,
+    /// The row counts it with the other unchanged lines.
+    Unchanged,
 }
 
 #[derive(Serialize, Default)]
@@ -894,6 +945,10 @@ struct Cell<'a> {
 #[derive(Serialize)]
 struct DisplayRow<'a> {
     changed: bool,
+    /// The first and last old line that this row stands for, or stands above
+    /// once they are shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    left_out: Option<[usize; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     head_anchor: Option<usize>,
     // The old line of an unchanged line, whose old side New only leaves out.

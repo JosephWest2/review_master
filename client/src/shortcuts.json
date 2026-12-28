@@ -63,7 +63,7 @@
     "changes_only": ["Toggle changes only", "code", ["z"], "diff fold context"],
     "next_change": ["Next change", "code", ["Alt-ArrowDown"], "diff hunk"],
     "previous_change": ["Previous change", "code", ["Alt-ArrowUp"], "diff hunk"],
-    "removed_lines": ["Show or fold removed lines", "code", ["Shift-u"], "diff deleted"],
+    "removed_lines": ["Show or fold lines left out", "code", ["Shift-u"], "diff deleted removed unchanged hidden expand"],
     "head_side": ["Target head side", "code", [], "diff split right new"],
     "base_side": ["Target base side", "code", [], "diff split left old"]
   },

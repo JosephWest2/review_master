@@ -587,6 +587,16 @@ async fn run() -> Result<ExitCode> {
         });
     }
     let matches = cli().try_get_matches().unwrap_or_else(|mut e| {
+        if let Some(ContextValue::String(text)) = e.get(ContextKind::InvalidArg)
+            && !text.starts_with('-')
+            && text.ends_with(".json")
+        {
+            let tip = "to read the request from a file, use '--input <file>'";
+            e.insert(
+                ContextKind::Suggested,
+                ContextValue::StyledStrs(vec![tip.into()]),
+            );
+        }
         // It repeats an argument that nothing expects, such as a pasted token.
         if let Some(ContextValue::String(text)) = e.get(ContextKind::InvalidArg)
             && text.chars().count() > 40

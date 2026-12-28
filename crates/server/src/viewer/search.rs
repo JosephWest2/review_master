@@ -237,8 +237,7 @@ impl Results<'_> {
     fn line(&mut self, path: &str, line: usize, text: &str) -> Result<()> {
         if let Some(m) = self.pattern.find(text) {
             let column = text[..m.start()].chars().count();
-            let start = text.floor_char_boundary(m.start().saturating_sub(64));
-            let preview = text[start..].chars().take(180).collect::<String>();
+            let preview = preview(text, m.start());
             self.pending
                 .push(json!({"path":path,"side":"head","line":line,"start":column,
                 "end":column+m.as_str().chars().count(),"preview":preview}));
@@ -250,6 +249,67 @@ impl Results<'_> {
         }
         Ok(())
     }
+}
+
+/// The part of a line that a list shows, with the byte `at`.
+fn preview(text: &str, at: usize) -> String {
+    let start = text.floor_char_boundary(at.saturating_sub(64));
+    text[start..].chars().take(180).collect()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Lines {
+    side: Which,
+    places: Vec<Use>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Use {
+    path: String,
+    line: usize,
+    column: usize,
+}
+
+/// The text at each place, for the parser's uses, which are only positions. It
+/// comes from the same snapshot, so the name is still there.
+pub(super) fn source_lines(reader: &Reader, revision: &Revision, req: Lines) -> Result<Vec<u8>> {
+    if req.places.len() > 256 {
+        return Err(invalid("Ask for at most 256 lines"));
+    }
+    let (head, base) = reader.saved(revision).map_err(read_error)?;
+    let snapshot = match req.side {
+        Which::Head => &head,
+        Which::Base => base.as_ref().ok_or_else(|| invalid("No base snapshot"))?,
+    };
+    let mut lines = vec![None; req.places.len()];
+    let mut paths: Vec<_> = req.places.iter().map(|p| p.path.as_str()).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    while !paths.is_empty() {
+        let mut bytes = 0;
+        let size = |path: &str| snapshot.files().get(path).map_or(0, |e| e.size);
+        let more = paths.iter().skip(1).take_while(|path| {
+            bytes += size(path);
+            bytes < 2 << 20
+        });
+        let batch: Vec<_> = paths.drain(..1 + more.count()).collect();
+        let texts = reader.text_batch(snapshot, &batch).map_err(read_error)?;
+        for (at, text) in req.places.iter().zip(&mut lines) {
+            let Some(source) = texts.get(at.path.as_str()) else {
+                continue;
+            };
+            let line = std::str::from_utf8(source)
+                .ok()
+                .and_then(|source| source.lines().nth(at.line.checked_sub(1)?));
+            *text = line.and_then(|line| {
+                let (start, _) = line.char_indices().nth(at.column.checked_sub(1)?)?;
+                Some(preview(line, start).trim().to_owned())
+            });
+        }
+    }
+    json(json!({ "lines": lines }))
 }
 
 // Borrow the open file's cached rows, including deletions, without rebuilding
