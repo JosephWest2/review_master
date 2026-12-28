@@ -1721,6 +1721,22 @@ async fn a_build_removes_indexes_of_working_trees_that_nothing_shows() -> anyhow
         assert_eq!(indexes(snapshot).len(), *left, "{state}");
     }
     assert!(crate::scip::repositories(fake.data.path()).contains(&elsewhere));
+    let size = || crate::scip::size(fake.data.path(), &fake.scope);
+    let (before, bytes) = size();
+    assert!(bytes > 0);
+    // Of the commits that nothing shows, only the last one stays.
+    commit(&root);
+    edit("last")?;
+    fake.set("index.max_commits", 1).await;
+    build().await?;
+    for (state, snapshot, left) in &states {
+        let left = match *state {
+            "committed afterwards" => 0,
+            _ => *left,
+        };
+        assert_eq!(indexes(snapshot).len(), left, "{state}");
+    }
+    assert_eq!(size().0, before);
     let empty = |e: &fs::DirEntry| fs::read_dir(e.path()).is_ok_and(|mut d| d.next().is_none());
     let scip = fs::read_dir(fake.data.path().join("scip"))?.flatten();
     assert_eq!(scip.filter(empty).count(), 0);
@@ -2114,7 +2130,10 @@ impl Fake {
         list.unwrap()
     }
     async fn limit(&self, projects: usize) {
-        let change = json!({"changes":[{"key":"index.max_projects","value":projects}]});
+        self.set("index.max_projects", projects).await;
+    }
+    async fn set(&self, key: &str, value: usize) {
+        let change = json!({"changes":[{"key":key,"value":value}]});
         let action = crate::operations::Action::Change;
         let settings = &self.api.settings;
         let saved = settings.execute(action, "test".into(), None, change);

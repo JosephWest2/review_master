@@ -247,7 +247,8 @@ names of installed packages the project's own name, so for Python nothing is cer
 An agent that edits and builds would leave one index for each state of the working tree, so a build
 [removes those nobody can expect](../using.md#pointing-and-navigating). A file goes only on proof
 that it is no commit's: its name matches a commit in the checkout's reflog, and no commit there has
-its tree. In doubt it stays. An open window saves a snapshot for each change it notices, so a saved
+its tree. In doubt it counts as a commit's, and the last few of those stay. The limit is a number of
+commits, which is easier to say than a size, and never counts what is shown. An open window saves a snapshot for each change it notices, so a saved
 snapshot counts for a day after a page last read it, or always once it has a comment.
 
 A definition whose name is not the text at its place is how an index of other source shows, so

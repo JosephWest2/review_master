@@ -185,7 +185,8 @@ impl Api {
                 "indexers":api.indexers(), "indexes":indexes, "builds":builds,
                 "reused":api.reused(&reader, &scope)?,
                 "languages":crate::indexing::sources(&snapshot), "elsewhere":elsewhere,
-                "commit":snapshot.commit(), "tree":snapshot.tree()
+                "commit":snapshot.commit(), "tree":snapshot.tree(),
+                "stored":crate::scip::size(&api.directory, &scope)
             }))
         })
         .await
@@ -261,6 +262,7 @@ impl Api {
             .map(str::to_owned)
             .collect();
         let (code, directory) = (self.code.clone(), self.directory.clone());
+        let newest = self.settings().number("index.max_commits");
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             shown.extend(exploration::shown(&directory, &scope, &commented)?);
@@ -269,7 +271,7 @@ impl Api {
             // Without a commit no state of the working tree has one.
             visited.insert(Default::default());
             Ok(crate::scip::remove_unused(
-                &directory, &scope, &shown, &visited,
+                &directory, &scope, &shown, &visited, newest,
             )?)
         })
         .await

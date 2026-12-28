@@ -2974,7 +2974,8 @@ async fn shallow_attachment_explains_the_worktree_alternative() -> Result<()> {
             (None, None),
         )
     };
-    let message = attach("HEAD").await.unwrap_err().to_string();
+    assert_eq!(attach("HEAD").await?["documents"], 1);
+    let message = attach("HEAD~1").await.unwrap_err().to_string();
     for part in ["shallow", "WORKTREE", "full history"] {
         assert!(message.contains(part), "{message}");
     }

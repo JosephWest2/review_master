@@ -7,7 +7,7 @@ mod packages;
 mod unused;
 pub(crate) use inputs::{Built, CHANGED, Inputs};
 pub(crate) use packages::navigation;
-pub(crate) use unused::{built, remove_unused, repositories};
+pub(crate) use unused::{built, remove_unused, repositories, size};
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -273,11 +273,9 @@ fn stored(root: &Path, scope: &str, snapshot: &Snapshot) -> Vec<PathBuf> {
     found.insert(0, base);
     let named: std::collections::HashSet<_> = found.iter().cloned().collect();
     let same = |path: &PathBuf| {
-        let sql = "SELECT 1 FROM publication WHERE repo=? AND json_extract(report,'$.tree')=?";
         !named.contains(path)
-            && unused::open(path)
-                .and_then(|conn| conn.prepare(sql)?.exists([scope, snapshot.tree()]))
-                .unwrap_or(false)
+            && unused::origin(path)
+                .is_some_and(|(repo, tree)| repo == scope && tree == snapshot.tree())
     };
     found.extend(unused::files(root).filter(same));
     let written = |path: &PathBuf| fs::metadata(path).and_then(|m| m.modified()).ok();

@@ -36,6 +36,8 @@ interface Report {
   languages: string[];
   /** The code shown is not that of the working tree. */
   elsewhere: boolean;
+  /** Of this repository, for any state of its code. */
+  stored: [count: number, bytes: number];
   commit?: string;
   tree: string;
 }
@@ -395,6 +397,13 @@ export function Indexes(props: {
                 </Show>
               </div>
               <For each={languages(data())}>{languageRow}</For>
+              <Show when={data().stored[0]}>
+                <small>
+                  {data().stored[0]} stored{" "}
+                  {data().stored[0] === 1 ? "index" : "indexes"} for this
+                  repository · {Math.ceil(data().stored[1] / 1e6)} MB
+                </small>
+              </Show>
             </>
           )}
         </Show>

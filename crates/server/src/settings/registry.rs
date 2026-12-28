@@ -1410,6 +1410,15 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         Named("Projects per build")
     );
     number!(
+        "index.max_commits",
+        5,
+        0,
+        1000,
+        "Commits whose indexes each repository keeps, the last built first. Those that a review, a comment or an open page shows stay too, and those attached by hand. Applies after each build.",
+        false,
+        Named("Indexed commits kept")
+    );
+    number!(
         "index.memory_mb",
         8192,
         256,
