@@ -2723,32 +2723,65 @@ Count all three.`,
   assert.equal(await picker.locator("option").count(), 2);
   // A file that is opened first keeps the revision, and the picker says so. Back
   // waits for the other revision and then leaves it, or its place if it fails.
-  const loads = "**/owner/get_review";
-  const shows = async (revision) => {
-    const control = await picker.elementHandle();
-    await page.waitForFunction(([el, n]) => el.value === n, [control, revision]);
-  };
-  for (const [meanwhile, fails] of [
-    [() => find(".tree").getByText("compare.txt").click(), false],
-    [() => press("Alt+ArrowLeft"), false],
-    [() => press("d"), true],
-  ]) {
+  const shows = (revision, after) =>
+    page
+      .waitForFunction(
+        (n) => document.querySelector('[aria-label="Revision"]')?.value === n,
+        revision,
+      )
+      .catch((error) => {
+        throw Error(`Revision ${revision} is not chosen after ${after}`, { cause: error });
+      });
+  // The page also reads the revision on screen again, when an event comes. Only
+  // the one that is picked waits.
+  const wanted = (request) =>
+    request.url().endsWith("/owner/get_review") && request.postDataJSON().revision === 2;
+  const pickSecond = async (fails) => {
     const release = Promise.withResolvers();
-    const pause = async (route) => {
+    await page.route("**/owner/get_review", async (route) => {
+      if (!wanted(route.request())) return route.continue();
       await release.promise;
       if (fails) await route.fulfill({ status: 500, body: "{}" });
       else await route.continue();
-    };
-    await page.route(loads, pause, { times: 1 });
-    const asked = page.waitForRequest(loads);
+    });
+    const asked = page.waitForRequest(wanted);
     await picker.selectOption("2");
     await asked;
     await find(".code").focus();
+    return release.resolve;
+  };
+  for (const [name, meanwhile, fails] of [
+    ["opening a file", () => find(".tree").getByText("compare.txt").click(), false],
+    ["Back", () => press("Alt+ArrowLeft"), false],
+    ["a failure", () => press("d"), true],
+  ]) {
+    const release = await pickSecond(fails);
     await meanwhile();
-    release.resolve();
-    await shows("1");
+    release();
+    await shows("1", name);
     await page.unrouteAll({ behavior: "wait" });
   }
+  // An answer is for the revision on screen, which stays.
+  let release = await pickSecond();
+  await press("r");
+  await page.getByRole("dialog", { name: "Respond to revision 1" }).waitFor();
+  await shows("1", "Respond");
+  await press("Escape");
+  release();
+  await page.unrouteAll({ behavior: "wait" });
+  // What is opened while a revision loads stays, and works on that one.
+  release = await pickSecond();
+  await press("Control+p");
+  const finder = page.getByRole("combobox", { name: "Find a file" });
+  await finder.fill("compare");
+  release();
+  await find("footer").filter({ hasText: "Revision 2" }).waitFor();
+  assert.equal(await finder.inputValue(), "compare");
+  await press("Enter");
+  await finder.waitFor({ state: "detached" });
+  await find('.code[aria-label="src/compare.txt"]').waitFor();
+  await page.unrouteAll({ behavior: "wait" });
+  await picker.selectOption("1");
   await page.waitForFunction(() => /Revision 1/.test(document.querySelector("footer").textContent));
   await button("Summary").click();
   assert.equal(await find(".summary .reviewMode").count(), 0);
