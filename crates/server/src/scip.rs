@@ -298,7 +298,7 @@ pub(crate) struct Database {
     /// What the indexes of other modules said about names without a definition
     /// here, while the same ones answer. Reading them again takes as long as the
     /// whole file. Locked before a reader, never while one is.
-    others: Mutex<(Vec<String>, HashMap<usize, Option<Other>>)>,
+    others: Mutex<(Vec<String>, Others)>,
     /// The path, whether it changed, whether it was too large to index and
     /// whether it is left to the parser because of its configuration or
     /// because no name in it has an answer here.
@@ -311,6 +311,8 @@ pub(crate) struct Database {
 // continuation arrives. Keep just its decoded records, never a whole index.
 /// The place of the index in the list, and the symbol there.
 type Other = (usize, Arc<Symbol>);
+/// By the number of a name here. None if no other index defines it.
+type Others = HashMap<usize, Option<Other>>;
 
 struct ReaderState {
     conn: Connection,
