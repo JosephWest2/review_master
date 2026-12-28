@@ -34,8 +34,9 @@ const symbol = (id, name, form, help) => [
 function index(destination) {
   const id = "test npm example 1.0 find().";
   const remote = "test npm external 2.1 remote().";
-  // An index can begin a comment with the signature.
-  const help = "```ts\nfind(): Item\n```\nFinds the **current** item. It looks in the cache first.";
+  // As scip-python writes a comment, after the signature and a line.
+  const help =
+    '```ts\nfind(): Item\n```\n\n---\n\n\nFinds the **current** item, e.g. "one". It looks in the cache first.';
   return Buffer.from([
     ...field(1, field(2, field(1, "example"))),
     ...file("main.ts", occurrence(5, 6, 10, id), occurrence(7, 0, 6, remote)),
@@ -528,7 +529,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     // It has one signature and the first sentence, and leaves the room to them.
     assert.match(
       await panel.locator(".usageDeclaration").textContent(),
-      /^find\(\): Item(?!.*find\(\): Item).*Finds the current item\.$/,
+      /^find\(\): Item(?!.*find\(\): Item).*1Finds the current item, e\.g\. "one"\.$/,
     );
     assert.equal(await panel.locator(".locationHeader .provenance").count(), 0);
     assert.doesNotMatch(await panel.textContent(), /\bSCIP\b/);

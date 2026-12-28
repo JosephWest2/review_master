@@ -127,6 +127,10 @@ function tag(line: string) {
   return row;
 }
 
+// The first sentence. The dot of "e.g.", "vs." or an initial may not end one.
+const sentence =
+  /^.*?[.!?](?<!(?:(?<![\p{L}\p{N}'’])\p{L}|\b(?:vs|cf|etc))\.)(?=\s+[^\s\p{Ll}]|\s*$)/su;
+
 // Above a list of uses a card has one signature and the first sentence. The
 // comment from an index can begin with the signature. That one counts only
 // where the card has just the name.
@@ -137,14 +141,23 @@ export function shorten(card: HTMLElement) {
   const bare = /^[\w.$]+$/.test(
     card.querySelector(".declaration")?.textContent ?? "",
   );
+  // scip-python puts a line "---" after the signature, which is no text.
+  const said = (tag: string) =>
+    [...help.querySelectorAll(`:scope > ${tag}`)].find((n) =>
+      /[\p{L}\p{N}]/u.test(n.textContent),
+    );
   // A simple comment is plain text, without a paragraph around it.
-  const text = only("p") ?? (only(":is(pre, div, ul, ol)") ? null : help);
+  const text = only(":is(p, pre, div, ul, ol)")
+    ? (said("p") ?? said(".docTag") ?? said(":is(ul, ol) > li"))
+    : help;
   const all = text?.textContent ?? "";
-  const first = /^.*?[.!?](?=\s+[^\s\p{Ll}]|\s*$)/su.exec(all)?.[0];
+  const first = sentence.exec(all)?.[0];
   if (text && first)
     codeRange(text, all, [...first].length + 1).deleteContents();
   if (text !== help) {
-    const kept = [bare && only("pre"), text].filter((n) => !!n);
+    const rest = element("p", "");
+    if (text) rest.append(...text.childNodes);
+    const kept = [bare && only("pre"), text && rest].filter((n) => !!n);
     help.replaceChildren(...kept);
     if (!kept.length) help.remove();
   }
