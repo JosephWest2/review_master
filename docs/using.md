@@ -344,10 +344,11 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   each repository with a saved index.
   A hand edit inside an unexported installed package or the Go module cache that leaves names,
   versions and install markers unchanged can go unnoticed until the next build.
-- A build removes this working tree's indexes for earlier uncommitted states, except those that
-  a review, a comment or a page read in the last day shows. If you go back to a removed one, the
-  parser answers until you build again. Indexes of commits and those attached by hand stay until
-  you detach them.
+- A build removes this repository's older indexes. Those of the last five commits built stay
+  (`index.max_commits`), and those of uncommitted states that a page read in the last day. Any that
+  is in a review, has a comment or is in an open window stays too, and one attached by hand until you
+  detach it. If you go back to a removed one, the parser answers until you build again. The panel says
+  how much a repository's indexes take.
 - An index answers for every commit with the code it was built for. It stays after you commit the
   changes, reword a commit, or merge or rebase without changing the code. If one attached by hand to
   another commit and a build both have that code, the newer one answers. Detaching removes both.

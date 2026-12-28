@@ -597,7 +597,7 @@ impl Reader {
             (op.worktree().map_err(invalid)?, None)
         } else {
             // Direct comparisons only need the named local commits.
-            let (id, reference) = op.resolve_local(name).map_err(invalid)?;
+            let (id, reference) = op.resolve(name).map_err(invalid)?;
             (op.commit(&id).map_err(invalid)?, reference)
         };
         // A branch is the same place whether its short or its full name was sent.
