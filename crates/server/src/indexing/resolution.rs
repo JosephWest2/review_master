@@ -143,6 +143,12 @@ impl Resolution {
                             self.record(entry.path().join("site-packages"))?;
                         }
                     }
+                } else {
+                    // Packages that come later make the index out of date.
+                    let above = root.ancestors().take_while(|d| d.starts_with(repo));
+                    for dir in above {
+                        self.record(dir.join(".venv/pyvenv.cfg"))?;
+                    }
                 }
                 "pyproject.toml pyrightconfig.json"
             }
