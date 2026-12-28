@@ -65,6 +65,8 @@ export interface Lookup {
   columns?: Interval | null;
   pending: boolean;
   incomplete: boolean;
+  /** Of a method that the index has no place for. */
+  type?: Destination | null;
 }
 export interface Link extends Span {
   doc?: number;

@@ -109,7 +109,12 @@ export function rangeAnchor(range?: Range): Anchor {
   };
 }
 
-export function commentTarget(viewer: Viewer, button: boolean) {
+type Aimed = { anchor: Anchor; row: number };
+export function commentTarget(
+  viewer: Viewer,
+  button: boolean,
+  landed = false,
+): Aimed | Promise<Aimed> {
   const selection = viewer.marked();
   const target = viewer.target(false, button);
   const page = viewer.rows.page;
@@ -134,6 +139,8 @@ export function commentTarget(viewer: Viewer, button: boolean) {
       return { anchor, row };
     });
   }
+  const landing = !target && !landed && viewer.landing();
+  if (landing) return landing.then(() => commentTarget(viewer, button, true));
   if (!target) throw Error("Point at a line or jump to one first.");
   const { side, path, cell, row } = target;
   const anchor: Anchor = { path, side, lines: [cell.line, cell.line] };

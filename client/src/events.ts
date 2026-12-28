@@ -17,6 +17,8 @@ export interface Notice {
 interface Update {
   indexes: number;
   index_repo?: string;
+  /** Of the repository in this window. */
+  build?: BuildState;
   show?: ShowAction;
   annotations: number;
   registered: boolean;
@@ -27,6 +29,20 @@ interface Update {
   events: Notice[];
   /** Missing from a daemon older than this page. */
   listening?: [watch: "review" | "session" | "repo", name: string][];
+}
+
+export interface BuildState {
+  repo: string;
+  running: boolean;
+  /** For a build of another repository to end. */
+  waits: boolean;
+  ended?: {
+    id: number;
+    attached: number;
+    failed: number;
+    /** It is not built again by itself before the next edit. */
+    gave_up?: boolean;
+  };
 }
 
 /** What agents wait on now. */
@@ -58,6 +74,7 @@ export async function stream(
   connection: (message: string) => void,
   session: ViewerSession,
   indexesChanged: (repo?: string) => void,
+  build: (state?: BuildState) => void,
 ) {
   let indexes = 0;
   let version: number | undefined;
@@ -102,6 +119,7 @@ export async function stream(
         indexes = data.indexes;
         indexesChanged(data.index_repo);
       }
+      build(data.build ?? undefined);
       for (const event of data.events) notice(event);
       after = data.after;
       sessionStorage.setItem("rvw.after", String(after));

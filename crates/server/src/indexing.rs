@@ -4,6 +4,7 @@
 //! never a language's toolchain.
 mod build;
 pub(crate) mod cargo;
+mod current;
 mod go;
 mod install;
 mod languages;
@@ -17,6 +18,7 @@ pub(crate) use resolution::{Resolution, Seen};
 mod tests;
 
 pub(crate) use build::{Builds, once};
+pub(crate) use current::{GAVE_UP, Watches};
 pub(crate) use install::{Transfer, install, installed, remove};
 use projects::{Project, answered, projects};
 use reads::Reads;
@@ -576,6 +578,8 @@ struct Request {
     named: Option<&'static Recipe>,
     project: Option<String>,
     environment: Vec<(String, String)>,
+    /// Nobody asks now. Only these are built again.
+    again: Option<current::Again>,
     settings: crate::settings::Snapshot,
 }
 
@@ -607,8 +611,12 @@ fn covered(
     found.iter().zip(current).any(|(outer, db)| {
         outer.covers(project)
             && match db {
-                Some(db) => db.holds(&project.directory) * 2 >= project.sources,
-                None => !failed.contains_key(&outer.key()),
+                // It holds something of each member of its workspace.
+                Some(db) => match db.holds(&project.directory) {
+                    0 => false,
+                    held => held * 2 >= project.sources || outer.owns(project),
+                },
+                None => !failed.contains_key(&outer.key()) || outer.owns(project),
             }
     })
 }
@@ -626,7 +634,7 @@ fn partly_covered(
     let configs = Configs::new(snapshot);
     let without = found.iter().zip(current).filter(|(_, db)| db.is_none());
     without
-        .filter(|(p, _)| outer.covers(p))
+        .filter(|(p, _)| outer.covers(p) && !outer.owns(p))
         .map(|(p, _)| (p, db.holds(&p.directory)))
         .filter(|(p, held)| held * 2 >= p.sources && held * 10 < p.sources * 9)
         .map(|(p, held)| (p, held, held + p.missing(repo, snapshot, &configs, db)))
@@ -637,11 +645,13 @@ fn partly_covered(
 
 /// For each index, how many files of its project no index answers for, of how
 /// many, and where those are. Installed and vendored code does not count. A
-/// file belongs to the closest project listed.
+/// file belongs to the closest project listed. The `members` of a Cargo workspace
+/// that are mostly data for tests do not count either.
 fn unanswered(
     snapshot: &rvw_git::Snapshot,
     entries: &[Value],
     usable: &[&crate::scip::Database],
+    members: &HashSet<&str>,
 ) -> Vec<Option<(usize, usize, String)>> {
     let key = |e: &Value| {
         Some((
@@ -672,6 +682,10 @@ fn unanswered(
         else {
             continue;
         };
+        let mut inner = above().take_while(|d| *d != project);
+        if of.language == "rust" && inner.any(|d| members.contains(d)) {
+            continue;
+        }
         let out = crate::scip::owner(usable, path).is_none();
         if out {
             left[row].push(path);
@@ -984,7 +998,10 @@ impl crate::Api {
                 json!({"language":recipe.language,"removed":removed})
             }
             CancelBuild => match self.builds.cancel(&scope)? {
-                Some(build) => json!({"build":build}),
+                Some(build) => {
+                    self.watches.stop(&scope);
+                    json!({"build":build})
+                }
                 None => {
                     return Err(invalid(
                         "No index build is running for this repository. rvw index list, or list_indexers, shows one that finished.".into(),
@@ -998,9 +1015,11 @@ impl crate::Api {
                     named,
                     project,
                     environment,
+                    again: None,
                     settings,
                 };
-                let (builds, left_out, inside) = self.build(request).await?;
+                self.watches.asked(&scope, &request.environment);
+                let (builds, left_out, inside, _) = self.build(request).await?;
                 let mut builds: Vec<_> = builds.iter().map(|b| json!(b)).collect();
                 say_once(builds.iter_mut().collect());
                 let mut answer = json!({"build":builds[0],"builds":builds,"left_out":left_out});
@@ -1032,11 +1051,27 @@ impl crate::Api {
         entries
     }
 
+    fn workspaces(&self, repo: &str, snapshot: &rvw_git::Snapshot, found: &mut [Project]) {
+        projects::workspaces(found, |names| {
+            let names: Vec<_> = names.iter().map(String::as_str).collect();
+            let reader = self.code.reader(repo).ok();
+            let saved = reader.and_then(|r| r.contents(snapshot, &names).ok());
+            let saved = saved.unwrap_or_else(|| vec![None; names.len()]);
+            // A list of indexes keeps no copy of what is not committed.
+            let own = |name: &str| std::fs::read(Path::new(repo).join(name)).ok();
+            let texts = saved.into_iter().zip(names);
+            texts
+                .map(|(text, name)| text.map(|t| t.to_vec()).or_else(|| own(name)))
+                .collect()
+        });
+    }
+
     // The window also reads this in response to an index change. Don't
     // announce stale entries back to the same listener on every read.
     pub(crate) fn snapshot_indexes(&self, repo: &str, snapshot: &rvw_git::Snapshot) -> Vec<Value> {
         let all = crate::scip::Database::all(&self.directory, repo, snapshot, None);
-        let found = projects(snapshot, None);
+        let mut found = projects(snapshot, None);
+        self.workspaces(repo, snapshot, &mut found);
         let failed = self.builds.failed(repo);
         let seen = &mut Seen::default();
         let stale: Vec<_> = all.iter().map(|db| db.changed(repo, seen)).collect();
@@ -1110,7 +1145,15 @@ impl crate::Api {
                 }
             }
         }
-        let without = unanswered(snapshot, &entries, &usable);
+        let mostly_data = |p: &&Project| {
+            let mut outer = found.iter().zip(&current);
+            outer.any(|(outer, db)| {
+                outer.owns(p) && db.is_some_and(|db| db.holds(&p.directory) * 2 < p.sources)
+            })
+        };
+        let members = found.iter().filter(mostly_data);
+        let members = members.map(|p| p.directory.as_str()).collect();
+        let without = unanswered(snapshot, &entries, &usable, &members);
         for (entry, without) in entries.iter_mut().zip(without) {
             if let Some((files, of, text)) = without {
                 entry["unanswered"] = json!({"files":files,"of":of});
@@ -1208,6 +1251,7 @@ impl crate::Api {
             );
         }
         let mut found = projects(&snapshot, selected);
+        self.workspaces(scope, &snapshot, &mut found);
         found.retain(|p| named.is_none_or(|r| r.language == p.recipe.language));
         if let Some(recipe) = named.filter(|_| found.is_empty()) {
             found.push(Project::new(recipe, selected.unwrap_or(".")));
@@ -1240,7 +1284,11 @@ impl crate::Api {
         for (p, db) in found.iter().zip(&current) {
             if settled.is_some_and(|s| {
                 db.is_some() || s.contains(&p.key()) || self.builds.detached(scope, &p.key())
-            }) || covered(p, &found, &current, &failed)
+            }) || request
+                .again
+                .as_ref()
+                .is_some_and(|a| !a.only.contains(&p.key()))
+                || covered(p, &found, &current, &failed)
             {
                 continue;
             }
@@ -1252,6 +1300,7 @@ impl crate::Api {
             b.project.clone_from(&p.directory);
             b.automatic = selected.is_none() && found.iter().any(|outer| outer.covers(p));
             b.code.clone_from(&codes[b.language]);
+            b.unasked = request.again.is_some();
             let root = Path::new(scope).join(&p.directory);
             let given = &request.environment;
             let env = python::chosen(&mut reads, p.recipe, given, &root, Path::new(scope));
@@ -1296,7 +1345,12 @@ impl crate::Api {
     async fn build(
         &self,
         request: Request,
-    ) -> rvw_core::Result<(Vec<build::Build>, Vec<Value>, usize)> {
+    ) -> rvw_core::Result<(
+        Vec<build::Build>,
+        Vec<Value>,
+        usize,
+        tokio::task::JoinHandle<Vec<build::Build>>,
+    )> {
         use rvw_core::Error;
         let request = std::sync::Arc::new(request);
         let choose = {
@@ -1310,7 +1364,12 @@ impl crate::Api {
                 })
             }
         };
-        let limit = request.settings.number("index.max_projects");
+        let unasked = request.again.is_some();
+        // Each of the others was asked for before.
+        let limit = match unasked {
+            true => usize::MAX,
+            false => request.settings.number("index.max_projects"),
+        };
         let (reader, chosen) = choose(limit, None)
             .await
             .map_err(|_| Error::Panic)?
@@ -1321,7 +1380,9 @@ impl crate::Api {
             inside,
             mut budget,
         } = chosen;
-        if builds.is_empty() {
+        if unasked {
+            builds.retain(|b| !b.finished());
+        } else if builds.is_empty() {
             let markers: Vec<_> = RECIPES
                 .iter()
                 .map(|r| format!("{} for {}", r.markers[0], r.language))
@@ -1333,11 +1394,17 @@ impl crate::Api {
             )));
         }
         let mut jobs = VecDeque::from(self.builds.start(&mut builds)?);
+        if !unasked {
+            self.watches.allow(&self.directory, builds.iter());
+        }
         // Wake open panels even for builds started outside the window.
-        self.viewer.index_changed(&request.scope);
+        if !jobs.is_empty() || !unasked {
+            self.viewer.index_changed(&request.scope);
+        }
         let api = self.clone();
-        tokio::spawn(async move {
+        let running = tokio::spawn(async move {
             let settings = &request.settings;
+            let mut ended = vec![];
             let mut settled = HashSet::new();
             while let Some((b, cancel)) = jobs.pop_front() {
                 let recipe = recipe(b.language).unwrap();
@@ -1362,9 +1429,14 @@ impl crate::Api {
                         .await
                         .map_err(|e| e.to_string())
                 };
+                api.builds.turn(b.id, &cancel).await;
+                if request.again.as_ref().is_some_and(|a| !api.wanted(&b, a)) {
+                    cancel.cancel();
+                }
                 let Some(done) = api.builds.attempt(b.id, &cancel, plan, attach).await else {
-                    return;
+                    return ended;
                 };
+                ended.push(done.clone());
                 // An index to reuse was out of date after an earlier build.
                 if !counted && done.state != "reused" {
                     budget = budget.saturating_sub(1);
@@ -1387,8 +1459,20 @@ impl crate::Api {
                 }
                 jobs.extend(api.builds.finish(done, more));
             }
+            if !ended.is_empty() {
+                if !unasked {
+                    // Also those that made room for others, but none that somebody
+                    // detached meanwhile.
+                    let detached = |b: &&build::Build| api.builds.detached(&b.repo, &b.key());
+                    let allowed = ended.iter().filter(|b| !detached(b));
+                    api.watches.allow(&api.directory, allowed);
+                }
+                api.builds.tell(&ended);
+                api.viewer.index_changed(&request.scope);
+            }
+            ended
         });
-        Ok((builds, left_out, inside))
+        Ok((builds, left_out, inside, running))
     }
 }
 

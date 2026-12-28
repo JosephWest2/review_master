@@ -66,5 +66,7 @@ export const changes = (page, values) =>
   page.evaluate(async (changes) => {
     const { owner } = await import("/session.js");
     const reply = await owner("change_settings", { changes });
+    // Unread, the request does not count as finished.
+    await reply.text();
     if (!reply.ok) throw Error(`A setting was not changed: ${reply.status}`);
   }, values);

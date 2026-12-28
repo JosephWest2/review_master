@@ -666,7 +666,7 @@ impl Blobs {
         index.finish_rust_crates();
         index.finish_go_modules();
         // File skips are recorded separately for definitions and use lists.
-        index.incomplete = snapshot.omitted_count() > 0;
+        index.incomplete = snapshot.incomplete();
         Ok(stats)
     }
 }
@@ -1002,6 +1002,14 @@ mod tests {
         // text was not read could change the answer.
         let color = "enum Color { Print } class Use { Color C() => Color.Print; }";
         fs::write(root.path().join("Color.cs"), color).unwrap();
+        // A repository of its own is no missing part of this one.
+        let git = ["init", "-q", "clone"];
+        let git = std::process::Command::new("git")
+            .args(git)
+            .current_dir(root.path())
+            .status();
+        assert!(git.unwrap().success());
+        fs::write(root.path().join("clone/a.cs"), "class Other {}").unwrap();
         let print = color.rfind("Print").unwrap() as u32 + 1;
         let mut more = b"namespace N; partial class Widget { void Print(int x) {} }".to_vec();
         let mut blobs = blobs();
@@ -1016,6 +1024,7 @@ mod tests {
             });
             let shot = reader.snapshot("WORKTREE").unwrap();
             assert_eq!(shot.files()["More.cs"].unavailable(), size > capture_limit);
+            assert_eq!(shot.omitted(), ["clone/"]);
             let index = RwLock::new(Index::default());
             let stats = blobs
                 .build(&reader, &shot, &HashSet::new(), &index, || false)

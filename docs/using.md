@@ -329,7 +329,16 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   navigation or build status, and refreshes indexed links on window focus. A jump or selection
   from an indexed list checks the source again before opening the destination. Hover uses cached
   links. An edit while a file stays open takes effect at the next check. An out-of-date index
-  gives way to the parser. Rebuild with `rvw index build`.
+  gives way to the parser. Rebuild with `rvw index build`, or set
+  `index.rebuild_seconds` to have what was built once built again when its code has been unchanged for
+  that long. This happens only while a window shows the repository. After three builds in a row
+  during which files changed it waits for the next edit, because the build itself can be what writes
+  them, and after three that failed it waits until you ask. The panel says so.
+  A project whose index you detach is not built again by itself, until you ask for it.
+- The status line says *Building index…* during a build, or that it waits for one of another
+  repository, and a notice says how it ended.
+- A Rust method that a macro makes has no place in an index. Its type is listed instead where
+  only one can be meant.
 - TypeScript and JavaScript check extended and referenced configs, root lockfiles and package
   manager install markers. Python checks the active virtual environment, interpreter, package
   names, distribution versions and `.pth` files. Go checks the module, workspace, sums, vendor
@@ -356,7 +365,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   as long as the lines on screen stay as they are. When they do not, or in a rendered document, a file
   opened at chosen lines, or while a card, marked text or a comment is open, *Changed on disk*
   waits for you to *Reload*. Lines that are in the file more than once can also wait. The page then looks for the lines
-  less and less often, up to once a minute. For other files it stays on its version while
+  less and less often, up to once a minute, and soon after you scroll to others. For other files it stays on its version while
   Peek, a list or a jump that waits is open, and up to a minute for a hover card or marked text.
   *Other files changed on disk* over the code, or *Older version* in a narrow window, then says that a
   newer one is there. *Reload*, also a command, goes on at once and closes them. With no comparison, a
@@ -637,6 +646,8 @@ builds the directories that also hold source of that language.
 - A project inside another of its language is built with the outer one. It gets its own index
   when that build fails or does not answer for most of its files. Go modules, and TypeScript
   projects with their own config below a directory without one, are always separate.
+- The members of a Cargo workspace are built with it, whether that build works or not. A crate that
+  its `exclude` names, or with a `[workspace]` of its own, is a project like any other.
 - A `tsconfig.json` or `jsconfig.json` decides what names mean in the files below it. An index
   built with another config leaves those files to the parser until their project is built. Projects
   an outer `tsconfig.json` lists in `references` are compiled with their own, so its index answers
