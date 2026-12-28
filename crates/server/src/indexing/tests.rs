@@ -989,12 +989,13 @@ async fn go_checks_the_callers_toolchain_and_modules_before_indexing() {
     let older = "go: module . listed in go.work file requires go >= 1.27.0, but go.work lists go 1.24; to update it:";
     // What go says next, so the advice is for the message before.
     for (remedy, next) in [
-        ("go.dev", "module lookup disabled"),
+        ("go.dev", "a.go:3:8: module lookup disabled by GOPROXY=off"),
         ("go mod download", embed),
         ("Build or generate them", unlisted),
         ("go work use .", older),
         ("version on PATH, run go work use .", unlisted),
-        ("Name a directory", ""),
+        ("Name a directory", "go: errors parsing go.mod:"),
+        ("", ""),
     ] {
         if remedy == "Name a directory" {
             std::fs::rename(root.join("go.mod"), root.join("setup.py")).unwrap();
@@ -1014,10 +1015,17 @@ async fn go_checks_the_callers_toolchain_and_modules_before_indexing() {
         assert_eq!(build["state"], "failed");
         // It was told not to fetch anything.
         assert!(!build["error"].to_string().contains("downloading"));
-        assert!(
-            build["supply"].as_str().unwrap().contains(remedy),
-            "{build}"
-        );
+        let supply = build["supply"].as_str();
+        assert_eq!(supply.is_none(), remedy.is_empty(), "{build}");
+        assert!(supply.unwrap_or_default().contains(remedy), "{build}");
+        if supply.is_none() {
+            // Nobody knows what helps. What Go said comes first.
+            let said = "Go cannot load the packages of this module:\ngo: errors parsing go.mod:";
+            assert!(
+                build["error"].as_str().unwrap().starts_with(said),
+                "{build}"
+            );
+        }
         let go = data.path().join("go");
         std::fs::write(&go, format!("#!/bin/sh\ntest \"$GOPROXY\" = off || exit 0\nif [ \"$1\" = env ]; then echo '{{}}'; exit; fi\necho 'go: downloading a v1' >&2\necho '{next}' >&2\nexit 1")).unwrap();
         std::fs::set_permissions(go, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1918,7 +1926,10 @@ impl Fake {
         let go = "#!/bin/sh\nif test $1 = list; then test ! -f lacks; fi\necho '{}'\n";
         executable(
             &data.path().join("go"),
-            &go.replace("lacks;", "lacks || exit 1;"),
+            &go.replace(
+                "lacks;",
+                "lacks || { echo 'module lookup disabled by GOPROXY=off' >&2; exit 1; };",
+            ),
         )?;
         for (lang, arg) in [("rust", 4), ("typescript", 6), ("python", 4), ("go", 3)] {
             let r = super::recipe(lang).unwrap();

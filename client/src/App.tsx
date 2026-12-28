@@ -273,6 +273,15 @@ export function App() {
   const [indexed, setIndexed] = createSignal<boolean>();
   const [indexes, setIndexes] = createSignal<Side>();
   const [indexChange, setIndexChange] = createSignal(0);
+  // When each of these last opened. The place that a load brings closes what was
+  // open when it was asked for. What a person opened since stays, and with it
+  // what they typed.
+  const openSince = { panel: 0, summary: 0, indexes: 0, launcher: 0, side: 0 };
+  const opens = { panel, summary, indexes, launcher, side: sidebar };
+  for (const name of Object.keys(opens) as (keyof typeof opens)[])
+    createEffect(() => {
+      if (opens[name]()) openSince[name] = performance.now();
+    });
   let statusSide: Side = "head";
   function toggleIndexes() {
     setSummary(false);
@@ -945,6 +954,8 @@ export function App() {
   interface Key {
     kind: "layout" | "comparison" | "step" | "reload";
     run: () => void;
+    // When it was pressed.
+    asked?: number;
     look?: (now: Look) => Partial<Look>;
     // A button says which layout, and that also holds for the next comparison.
     button?: boolean;
@@ -957,6 +968,8 @@ export function App() {
     | {
         id: number;
         since: number;
+        // When a person or an agent chose the place that it brings.
+        asked: number;
         key?: Key;
         travels?: boolean;
         // It only looks for changes yet, and then takes over what is on screen.
@@ -971,7 +984,8 @@ export function App() {
     setAsked();
   }
   // What a load that starts now goes on with. Any other one is a new choice.
-  let acting: { key?: Key } | undefined;
+  let acting: { key?: Key; asked?: number } | undefined;
+  const askedNow = () => acting?.asked ?? performance.now();
   const busy = () => !!loading || keys().length > 0;
   const lookNow = (): Look => ({
     ...layoutNow(),
@@ -992,7 +1006,7 @@ export function App() {
         fail("The comparison took too long. Choose it again.");
       stop();
     }
-    setKeys((keys) => [...keys, key]);
+    setKeys((keys) => [...keys, { ...key, asked: askedNow() }]);
     settle();
     // The step led nowhere. Load the place that the address names again.
     if (late && !loading && !launcher() && !isCurrent()) reopen();
@@ -1003,7 +1017,7 @@ export function App() {
     if (launcher()) setKeys([]);
     for (let key = nextKey(); key; key = nextKey()) {
       try {
-        goOn({ key }, key.run);
+        goOn({ key, asked: key.asked }, key.run);
       } finally {
         if (!isFor(key)) done(key);
       }
@@ -1015,7 +1029,7 @@ export function App() {
     if (!loading || (loading.looks && key?.kind === "layout")) return key;
   }
   const isFor = (key: Key) => loading?.key === key;
-  function goOn<T>(from: { key?: Key }, act: () => T) {
+  function goOn<T>(from: NonNullable<typeof acting>, act: () => T) {
     acting = from;
     try {
       return act();
@@ -1050,6 +1064,7 @@ export function App() {
     const load: NonNullable<typeof loading> = {
       id: moveOn(),
       since: performance.now(),
+      asked: askedNow(),
       key: acting?.key,
     };
     runs(load);
@@ -1120,7 +1135,7 @@ export function App() {
       moveOn();
       session.cancelOpeningJump();
       save(from);
-      dismissSidebar();
+      if (openSince.side <= askedNow()) dismissSidebar();
     }
     focusNext = !initial;
     drawn = !hasRows(next);
@@ -1354,7 +1369,9 @@ export function App() {
     if (retry && retry.id !== navigation) return;
     follow.close();
     // What came after the first delivery still does.
-    const { id } = retry ? goOn({}, begin) : begin();
+    const { id, asked } = retry
+      ? goOn({ asked: loading?.asked }, begin)
+      : begin();
     // Before registration there is no show for the event stream to replay.
     // Retry only the failed read, keeping the same navigation and snapshot.
     async function read<T>(load: () => Promise<T>): Promise<T> {
@@ -1536,7 +1553,7 @@ export function App() {
         locations.returned(next);
       } else if (replace && !startup) update(next);
       else remember(next, startup);
-      dismissSidebar();
+      if (openSince.side <= asked) dismissSidebar();
       setPreviousBase(undefined);
       focusNext =
         !place() ||
@@ -1566,15 +1583,17 @@ export function App() {
         setReady(false);
         if (seq === undefined) session.navigate(next);
         arrive(next);
-        setLauncher(false);
-        setSummary(
-          behaviour("viewer.open_summary") &&
-            !!route.review_id &&
-            another &&
-            !restore,
-        );
-        setIndexes();
-        closePanel();
+        if (openSince.launcher <= asked) setLauncher(false);
+        if (openSince.summary <= asked && openSince.indexes <= asked) {
+          setSummary(
+            behaviour("viewer.open_summary") &&
+              !!route.review_id &&
+              another &&
+              !restore,
+          );
+          setIndexes();
+        }
+        if (openSince.panel <= asked) closePanel();
       });
       if (completed(data.entry)) void afterAnswer();
       // Opening the newest revision answers its notice. Other windows hear of it.
@@ -1620,12 +1639,12 @@ export function App() {
     }
   }
   async function explore(repo: string) {
-    const { id } = begin();
+    const load = begin();
     try {
       const result = await capture({ repo });
-      if (navigation === id) await open(result);
+      if (loading === load) await goOn(load, () => open(result));
     } catch (e) {
-      failed(id, e);
+      failed(load.id, e);
     }
   }
   function changeSnapshot(
@@ -1888,10 +1907,14 @@ export function App() {
   // rest of their typing would run as keys. It stops the Reload, and the button
   // stays. What still waits for the Reload would do the same, so it goes too,
   // except for a layout, which closes only a comment.
+  //
+  // An answer, a comment and a new entry of the list are for the revision on
+  // screen, so they stop any load that would bring another one.
   createEffect(
     on(
       () => [
         comments.visible(),
+        panel() === "respond" || panel() === "add",
         !!panel(),
         launcher(),
         session.open(),
@@ -1899,10 +1922,14 @@ export function App() {
         !!indexes(),
       ],
       (now, before) => {
-        if (reloading() === undefined) return;
-        if (now.some((open, i) => open && !before?.[i])) {
+        const since = now.map((open, i) => open && !before?.[i]);
+        const writes = loading && (since[0] || since[1]);
+        if (writes || (reloading() !== undefined && since.includes(true))) {
           drop(comments.visible());
           moveOn();
+          // Back had already gone to the entry of the other place.
+          const here = place();
+          if (here && !isCurrent()) remember(state(here));
         }
       },
     ),
@@ -3569,7 +3596,11 @@ export function App() {
                       v.rows
                         .destination(side, line)
                         .then((i) => {
-                          if (!dialog.isConnected || viewer() !== v) return;
+                          if (!dialog.isConnected) return;
+                          if (viewer() !== v) {
+                            dialog.inert = false;
+                            return;
+                          }
                           closePanel();
                           locations.seek();
                           // A line out of view is a step that Back undoes.

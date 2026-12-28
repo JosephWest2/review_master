@@ -4,7 +4,6 @@ import {
   createUniqueId,
   For,
   onCleanup,
-  onMount,
 } from "solid-js";
 import { type Comparison, request } from "./api";
 import { choice } from "./commands";
@@ -38,15 +37,21 @@ export function Finder(props: {
   });
   const [message, setMessage] = createSignal("Loading…");
   const [index, setIndex] = createSignal(0);
-  const stop = new AbortController();
-  onCleanup(() => stop.abort());
-  onMount(() => {
+  // Another snapshot can come while the window is open. What is typed stays.
+  createEffect(() => {
+    const snapshot = props.snapshot;
+    const stop = new AbortController();
+    onCleanup(() => stop.abort());
+    files.length = 0;
+    moved = false;
+    setMatches([]);
+    setMessage("Loading…");
     async function load() {
       let offset: number | null = 0;
       while (offset !== null) {
         const page: { files: FileInfo[]; next: number | null } = await request(
           "file_tree",
-          { ...props.snapshot, limit: 4096, offset },
+          { ...snapshot, limit: 4096, offset },
           stop.signal,
         );
         const added = page.files
@@ -69,7 +74,7 @@ export function Finder(props: {
       }
       setMessage("No matching files");
     }
-    load().catch((e) => setMessage(e.message));
+    load().catch((e) => stop.signal.aborted || setMessage(e.message));
   });
   const chosen = () => {
     const match = matches()[index()];

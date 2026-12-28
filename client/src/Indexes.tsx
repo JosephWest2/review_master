@@ -268,7 +268,10 @@ export function Indexes(props: {
         </Show>
         <Show when={build()}>
           {(attempt) => (
-            <div role="status">
+            <div
+              role="status"
+              classList={{ failed: attempt().state === "failed" }}
+            >
               <strong>
                 Working tree · {attempt().state} · {attempt().seconds}s
               </strong>
@@ -325,8 +328,13 @@ export function Indexes(props: {
           <Show when={report()}>
             {(data) => (
               <strong>
-                {data().commit?.slice(0, 9) ?? "Saved working tree"} ·{" "}
-                {data().tree.slice(0, 9) || "Incomplete snapshot"}
+                {data().commit
+                  ? `Commit ${data().commit?.slice(0, 9)}`
+                  : "Saved working tree"}{" "}
+                ·{" "}
+                {data().tree
+                  ? `tree ${data().tree.slice(0, 9)}`
+                  : "incomplete snapshot"}
               </strong>
             )}
           </Show>

@@ -18,8 +18,9 @@ export function codeFixture(root, env, rvw) {
     );
   git("init", "-q", "-b", "main");
   const file = (path, body) => writeFileSync(join(repo, path), body);
-  file("extra.ts", "export function find() {}\nexport function only() {}\n");
-  file("more.ts", "export function find() {}\n");
+  // The parser reads no name in the last line of each. An index can have one.
+  file("extra.ts", "export function find() {}\nexport function only() {}\n// find\n");
+  file("more.ts", "export function find() {}\n// find\n");
   // The index skips a file with a line over 16 KiB. It spells only marked_total.
   file("skipped.py", `# ${"x".repeat(16 << 10)}\nmarked_total = 0\n`);
   file(
@@ -1746,6 +1747,8 @@ export async function visibleDestinations(page, review, phase, window) {
     await resize(width, height);
     await page.goto(review.items[0].url);
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    // Keys do nothing in a window without the focus.
+    await page.waitForFunction(() => document.hasFocus());
     await press("Control+p");
     await page.getByRole("combobox", { name: "Find a file" }).fill(path);
     await page.locator(".finder .option").filter({ hasText: path }).first().click();
@@ -5295,6 +5298,12 @@ async function restingPointer(page, review) {
     assert.notEqual(await under(), line);
     assert.deepEqual(await targets(), all(line), `${start}, then a resting pointer`);
     await page.mouse.move(x + 3, y);
+    if (start === "click") {
+      // A clicked name keeps the keys while it is in view, and Peek leaves it there.
+      assert.deepEqual(await targets(), all(line), "a clicked name beside Peek");
+      await code.evaluate((el) => el.scrollBy(0, -el.clientHeight));
+      await frames(page);
+    }
     assert.deepEqual(await targets(), all(await under()), `${start}, then a moved pointer`);
     // Scrolling Peek brings another line to a pointer that is used there.
     const before = await under();

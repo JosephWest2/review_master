@@ -156,6 +156,11 @@ pub(super) const GO: Recipe = Recipe {
             text: "go.mod file not found",
             ..NO_MODULE
         },
+        Cause {
+            text: "module lookup disabled by goproxy=off",
+            missing: "Go packages required by this module",
+            supply: "Run go mod download in the module's directory with the project's Go toolchain, then check go list -deps -test ./... and build again.",
+        },
     ],
     warnings: &[],
     version: "0.2.10",

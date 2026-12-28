@@ -215,6 +215,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   through the whole file by itself. Names in it have the same cards and can be selected the same
   way, and their lists open in it. `v` on one of them shows that definition instead. In a
   comparison it shows only the side of the name. `viewer.peek_lines` sets how many lines it shows.
+  The code moves up only as far as the line you opened it from needs, and back when Peek closes,
+  unless you scrolled. It does not move for a row of a list.
 - Shift-click extends a selection. Ctrl-click (Cmd-click on macOS) follows a name directly, in Peek too.
   Alt+Left goes back. A pointer resting on a list stays inactive until it moves, even when a
   zoom uncovers code under it.
@@ -237,7 +239,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Each pop-up leaves the other pinned names clear where space allows.
   In a crowded pane the lists can overlap. The newest is on top. Use the × at the top right to
   close one. *Where used* shows up to eight uses before it scrolls (`viewer.usage_rows`),
-  fewer if the space runs out. File headings don’t count as uses.
+  fewer if the space runs out. File headings and the definition don’t count as uses. The card above
+  them has one signature and the first sentence of the comment.
 - `F8` and `Shift-F8` step through the list under the pointer, or the newest list elsewhere,
   even one out of view.
   `Esc` closes one list in the same order and returns focus to the code. Over a list, ↑ and ↓
@@ -349,6 +352,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   Forward wait for their turn. After 10 seconds the next of these keys ends the wait. They
   wait for *Reload* too, but a layout does not. What you open during *Reload* stops it, and
   what waited goes with it. A click on a file or an item does not wait.
+- What you open while a review, a revision or a comparison loads, such as *Find a file* or the
+  summary, stays open when it comes, with what you typed. An answer, a comment or a new entry of
+  the reading list is for the revision on screen, and opening one stops the load. Peek, a list of
+  uses and a whole note go with their code.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.
 
