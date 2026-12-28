@@ -3525,16 +3525,15 @@ export function App() {
                 </Code>
                 <follow.Panel />
               </main>
-              <Show when={indexes() && snapshot()} keyed>
-                {(shot) => (
-                  <Indexes
-                    snapshot={shot}
-                    side={indexes() ?? "head"}
-                    compared={compared()}
-                    changed={indexChange()}
-                    close={toggleIndexes}
-                  />
-                )}
+              {/* A new version stays in the same panel, which keeps the focus. */}
+              <Show when={indexes()}>
+                <Indexes
+                  snapshot={snapshot()}
+                  side={indexes() ?? "head"}
+                  compared={compared()}
+                  changed={indexChange()}
+                  close={toggleIndexes}
+                />
               </Show>
               <Show when={summary() === "note" && current()?.note} keyed>
                 {(text) => (
