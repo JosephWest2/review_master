@@ -5257,11 +5257,16 @@ async fn a_go_name_leads_to_the_copy_here_that_go_builds() -> Result<()> {
             ),
             (
                 "b/b.go",
-                "package b\nimport \"ex.com/a\"\nfunc Go() { a.Add() }\n",
+                "package b\nimport \"ex.com/a\"\nfunc Go() { a.Add() }\nfunc To(t a.T) { t.Get() }\n",
             ),
             (file, text),
-            (&source, "package a\nfunc Add() {}\n"),
+            (
+                &source,
+                "package a\nfunc Add() {}\ntype T int\nfunc (T) Get() {}\n",
+            ),
         ];
+        // A list without the index, which knows the package and the type.
+        files.push(("b/c.go", "package b\ntype U int\nfunc (U) Get() {}\n"));
         if name == "replaced" {
             files.push(("a/go.mod", "module ex.com/a\n"));
         }
@@ -5276,6 +5281,7 @@ async fn a_go_name_leads_to_the_copy_here_that_go_builds() -> Result<()> {
         let calls = vec![
             record(&go, true, &[2, 5, 7]),
             record(&add(module), false, &[2, 14, 17]),
+            record(&add(module).replace("Add", "T#Get"), false, &[3, 19, 22]),
         ];
         let mut all = vec![("go", "b", vec![doc("b.go", calls)])];
         if name == "replaced" {
@@ -5288,8 +5294,36 @@ async fn a_go_name_leads_to_the_copy_here_that_go_builds() -> Result<()> {
         if kind != "external" {
             assert_eq!(found, [format!("{source}:2")], "{name}");
         }
+        if name == "vendored" {
+            let (kind, found) = places(&nav, 4, 20).await?;
+            assert_eq!(
+                (&*kind, found),
+                ("jump resolved", vec![format!("{source}:4")])
+            );
+        }
         nav.api.shutdown().await;
     }
+    Ok(())
+}
+
+// The code that cgo makes is in Go's cache, outside the repository.
+#[tokio::test]
+async fn a_go_index_can_have_code_from_the_cache_of_go() -> Result<()> {
+    let f = Fixture::new(&[
+        ("go.mod", "module ex.com/a\n"),
+        ("a.go", "package a\nfunc Add() {}\n"),
+    ]);
+    let add = "scip-go gomod ex.com/a 1 `ex.com/a`/Add().";
+    let docs = |path: &str| {
+        let sites = || vec![record(add, true, &[1, 5, 8])];
+        vec![doc("a.go", sites()), doc(path, sites())]
+    };
+    let cached = format!("../../.cache/go-build/ab/{}-d", "ab".repeat(32));
+    let nav = built(&f, &[("go", ".", docs(&cached))], "a.go").await?;
+    assert_eq!(places(&nav, 2, 6).await?.0, "jump scip");
+    nav.api.shutdown().await;
+    let other = built(&f, &[("go", ".", docs("../other/b.go"))], "a.go").await;
+    assert!(other.is_err_and(|e| e.to_string().contains("outside the repository")));
     Ok(())
 }
 

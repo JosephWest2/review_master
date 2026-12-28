@@ -269,6 +269,13 @@ fn modules(
     sure.flatten().cloned().collect()
 }
 
+/// The `vendor` directory that a module is in, with the slash.
+pub(super) fn vendor(module: &str) -> Option<&str> {
+    let start = module.rfind("vendor/")?;
+    let whole = start == 0 || module[..start].ends_with('/');
+    whole.then(|| &module[..start + "vendor/".len()])
+}
+
 /// The name, version and directory of each release that Go takes from the
 /// `vendor` directory of a project or of its workspace.
 fn vendored(

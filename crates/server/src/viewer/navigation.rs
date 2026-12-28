@@ -1010,6 +1010,9 @@ impl Subject {
                 if prefer_parser(&local, &answer, semantic.as_ref(), &index, span) {
                     if let Some(file) = &semantic {
                         put_first(&mut local, |t| file.favors(span, &index, t));
+                        if let Some(answer) = vendored(&local, file, &index, span) {
+                            local = answer;
+                        }
                     }
                     return parser_response(Some(span.columns), local, false);
                 }
@@ -1089,6 +1092,26 @@ fn prefer_parser(
         ),
         _ => false,
     }
+}
+
+/// A jump in place of a list where the index says which of its places it is.
+fn vendored<'a>(
+    list: &Answer<'a>,
+    file: &scip::File<'_>,
+    index: &Index,
+    span: Span,
+) -> Option<Answer<'a>> {
+    let Answer::Matches {
+        targets,
+        truncated: false,
+        ..
+    } = list
+    else {
+        return None;
+    };
+    let target = targets[file.vendored(span, index, targets)?].clone();
+    let badge = Badge::Resolved;
+    Some(Answer::Jump { badge, target })
 }
 
 fn put_first<'a>(answer: &mut Answer<'a>, first: impl Fn(&Location<'a>) -> bool) {
@@ -1220,6 +1243,13 @@ fn links(
                             target.documentation = Some(help);
                         }
                         let first = |t: &Location<'_>| file.favors(link.span, &index, t);
+                        let list = match &local.answer {
+                            Answer::Candidates { id } => &lists.answers()[*id],
+                            answer => answer,
+                        };
+                        if let Some(answer) = vendored(list, file, &index, link.span) {
+                            local.answer = answer;
+                        }
                         match &mut local.answer {
                             Answer::Candidates { id } => *id = lists.with_first(*id, first),
                             answer => put_first(answer, first),

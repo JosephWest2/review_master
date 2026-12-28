@@ -737,6 +737,18 @@ fn rebase(project: &str, mut path: &str) -> Option<String> {
     })
 }
 
+/// Code that cgo writes into Go's build cache, such as a0/a01f…-d. The name is
+/// a hash of its content, so it never changes.
+fn go_cache(path: &str) -> bool {
+    let mut parts = path.rsplit('/');
+    let name = parts.next().and_then(|name| name.strip_suffix("-d"));
+    name.is_some_and(|hash| {
+        hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && parts.next() == Some(&hash[..2])
+    })
+}
+
 fn saved_source(entry: &Entry) -> bool {
     matches!(entry.mode, 0o100644 | 0o100755) && !entry.unavailable()
 }
@@ -777,6 +789,9 @@ pub(super) fn compile(
             skipped.push(format!("{path}: outside the repository"));
             continue;
         };
+        if index.tool == "scip-go" && go_cache(&path) {
+            continue;
+        }
         ensure!(
             !path.starts_with("../"),
             "The index has a file outside the repository, {}. Leave it out, such as by removing a \
