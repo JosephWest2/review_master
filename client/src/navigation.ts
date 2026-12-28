@@ -16,6 +16,9 @@ export interface Position {
   headId?: string;
   // The first line on screen that is in both files, with its old number.
   same?: { old: number; line: number; offset: number };
+  // Without one, the text of the new line at the top, in the middle of the lines
+  // around it.
+  around?: (string | undefined)[];
   headAnchor?: number;
   headOffset?: number;
   // The line that was last clicked, for the Comment button.
@@ -70,12 +73,94 @@ export function itemPlace(snapshot: Comparison, item: Item): Place {
 }
 
 export function link(): Partial<Place> {
-  const exploration_id = /^#explore=([a-f0-9]{64})$/.exec(location.hash)?.[1];
+  const exploration_id = /^#explore=([a-f0-9]{64})\b/.exec(location.hash)?.[1];
   if (exploration_id) return { exploration_id };
   const match = /^\/r\/(rv_[a-f0-9]+)(?:\/([a-zA-Z0-9_-]+))?$/.exec(
     location.pathname,
   );
   return match ? { review_id: match[1], item: match[2] } : {};
+}
+
+// The window opens with the place that it was closed at in its address.
+export function closedAt(): Place | undefined {
+  const place = /[#&]place=(.+)$/.exec(location.hash)?.[1];
+  try {
+    if (place) return JSON.parse(decodeURIComponent(place));
+  } catch {
+    // The rest of the address still names a place.
+  }
+}
+
+// A place from another version of the app can have another shape. Without what is
+// not as it is here the file still opens, only not at its lines.
+export function sound<T extends Partial<Place>>(place: T): T {
+  const { target, ...rest } = place;
+  const number = (value: unknown) => Number.isFinite(value);
+  const line = (value: unknown) => Number.isInteger(value) && Number(value) > 0;
+  const maybe = (value: unknown, is: (value: unknown) => boolean) =>
+    value === undefined || is(value);
+  const pairs = (value: unknown) =>
+    Array.isArray(value) &&
+    value.every(
+      (pair) => Array.isArray(pair) && pair.length === 2 && pair.every(line),
+    );
+  // Each part, if there, has these fields.
+  const has = (
+    value: unknown,
+    fields: Record<string, (value: unknown) => boolean>,
+  ) =>
+    typeof value === "object" &&
+    value !== null &&
+    Object.entries(fields).every(([name, is]) =>
+      is((value as Record<string, unknown>)[name]),
+    );
+  const side = (value: unknown) => value === "head" || value === "base";
+  const text = (value: unknown) => typeof value === "string";
+  const at = { side, line };
+  const parts: Record<string, (value: unknown) => boolean> = {
+    position: (value) =>
+      has(value, {
+        ...at,
+        offset: (v) => maybe(v, number),
+        left: (v) => maybe(v, (v) => has(v, {})),
+        same: (v) =>
+          maybe(v, (v) => has(v, { old: line, line, offset: number })),
+        around: (v) => maybe(v, Array.isArray),
+        pressed: (v) => maybe(v, (v) => has(v, at)),
+        active: (v) =>
+          maybe(v, (v) =>
+            has(v, {
+              ...at,
+              column: line,
+              offset: (v) => maybe(v, number),
+              around: (v) => maybe(v, Array.isArray),
+            }),
+          ),
+        went: (v) =>
+          maybe(v, (v) =>
+            has(v, { ...at, path: text, columns: Array.isArray }),
+          ),
+      }),
+    scrolled: (value) =>
+      has(value, {
+        line,
+        into: number,
+        drawings: (v) => maybe(v, Array.isArray),
+      }),
+    opened: (value) => has(value, { removed: pairs, unchanged: pairs }),
+    match: (value) => has(value, { ...at, column: line }),
+    range: (value) => has(value, { side, first: line, last: line }),
+    kept: (value) => has(value, { side, first: line, last: line }),
+  };
+  const fits = Object.entries(parts).every(([name, is]) =>
+    maybe(rest[name as keyof typeof rest], is),
+  );
+  if (!fits)
+    for (const name of Object.keys(parts))
+      delete rest[name as keyof typeof rest];
+  if (!target || !has(target, { path: text })) return rest as T;
+  const lines = [target.lines, target.base_lines].every((v) => maybe(v, pairs));
+  return { ...rest, target: lines ? target : { path: target.path } } as T;
 }
 
 // The history entry of the place on screen. Another one is current on the

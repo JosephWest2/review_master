@@ -117,6 +117,7 @@ export const parts = {
     "client large documents",
     "client removed lines",
     "client live tree",
+    "client newer versions",
     "client scrolling",
     "client text sizes",
     "client parts and lists",

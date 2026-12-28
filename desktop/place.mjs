@@ -365,6 +365,7 @@ export async function keepsThePlace(page, root, env, rvw) {
   await commands.waitFor({ state: "detached" });
   await open("other.ts");
   await scroll(code, 700);
+  const address = page.url();
   renameSync(join(repo, "other.ts"), join(repo, "renamed.ts"));
   await page.getByText("Changed on disk").waitFor({ timeout: 15_000 });
   await press("?");
@@ -372,6 +373,13 @@ export async function keepsThePlace(page, root, env, rvw) {
   await press("Enter");
   await page.getByRole("button", { name: "Open renamed.ts" }).click();
   await at("renamed.ts", 700, "renamed");
+  // The window was closed at a file that is gone since. It takes what is there.
+  const [, exploration_id] = address.split("#explore=");
+  const closed = JSON.stringify({ exploration_id, target: { path: "other.ts" } });
+  await page.goto("about:blank");
+  await page.goto(`${address}&place=${encodeURIComponent(closed)}`);
+  await guide.getByText("Read this first").waitFor();
+  await page.locator(".messages").getByText("other.ts is gone").waitFor();
 
   // A line opens at the start of its paragraph, not at a link in it.
   const submit = ["submit", "--json", "--input", "-"];

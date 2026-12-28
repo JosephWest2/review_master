@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, screen, session, shell } = require("electron");
 const { execFileSync } = require("node:child_process");
 const { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { connect } = require("node:net");
@@ -505,6 +505,9 @@ async function run() {
 
   await app.whenReady();
   Menu.setApplicationMenu(null);
+  // Chromium would download a dictionary from Google for each of these, also with the
+  // checker off. macOS checks spelling without one.
+  if (!mac) session.defaultSession.setSpellCheckerLanguages([]);
   const saved = join(profile, "window.json");
   last = remembered(saved);
   const window = new BrowserWindow({
@@ -590,11 +593,12 @@ async function run() {
   page.off("render-process-gone", died);
   page = null;
   recover(window, () => connected);
-  const remember = () => {
+  const remember = (place) => {
     try {
       const { pathname, hash } = new URL(window.webContents.getURL());
+      const at = place ? `${hash ? "&" : "#"}place=${encodeURIComponent(place)}` : "";
       const state = {
-        path: pathname + hash,
+        path: pathname + hash + at,
         maximized: window.isMaximized(),
         bounds: window.getNormalBounds(),
       };
@@ -603,7 +607,16 @@ async function run() {
       // The next window opens as a new one.
     }
   };
-  window.on("close", remember);
+  let closing = false;
+  // The page says where it is right after this, if it answers.
+  window.on("close", () => {
+    closing = true;
+    remember();
+  });
+  ipcMain.on("left", (event, place) => {
+    if (closing) remember(place);
+    event.returnValue = true;
+  });
   // What each page is told: the shell stays the old one until the app is opened again.
   let news;
   const tell = () => news && !window.isDestroyed() && window.webContents.send(...news);
@@ -624,8 +637,10 @@ async function run() {
     });
     if (!next) break;
     if (next.origin !== origin) {
-      // This end closes no window.
+      // This end closes no window, so the page is told that it is left.
+      closing = true;
       remember();
+      await ask(window.webContents, 'dispatchEvent(new Event("beforeunload"))');
       throw new Reason("Review Master was updated and has another address now. Open it again.");
     }
     // The page has its session, and goes on by itself once it is let through.

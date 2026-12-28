@@ -18,7 +18,7 @@ import {
   repaint,
   strip,
 } from "./paint";
-import { textAround } from "./place";
+import { sameRows, textAround } from "./place";
 import { visibleInk } from "./popover";
 import { removedMarks } from "./removed";
 import {
@@ -423,6 +423,7 @@ export function renderCode(
         baseId: page.before?.id,
         headId: page.after?.id,
         same,
+        around: !same && data?.head ? textAround(rows, cell.line) : undefined,
         headAnchor,
         headOffset,
         offset: top - heights.top(row),
@@ -447,6 +448,66 @@ export function renderCode(
             }
           : undefined,
       };
+  }
+  function rowsInView(): Interval {
+    const last = heights.row(host.scrollTop + host.clientHeight - 1);
+    return [heights.row(host.scrollTop), Math.min(last, total - 1)];
+  }
+  function seen(): Interval | undefined {
+    const [first, last] = rowsInView();
+    const lines: number[] = [];
+    for (let i = first; i <= last; i++) {
+      const line = rows.data.get(i)?.head?.line;
+      if (line) lines.push(line);
+    }
+    const end = lines.at(-1);
+    return end ? [lines[0], end] : undefined;
+  }
+  function carried(next: Rows, [top, end]: Interval, kept: number) {
+    const [first, last] = rowsInView();
+    const here = position();
+    const now = seen();
+    const from = rows.loaded("head", top);
+    const to = next.loaded("head", kept);
+    // Another file to compare with has other lines, and its rows count otherwise.
+    const { page: then } = next;
+    if (!here || !then || then.before?.id !== page.before?.id) return;
+    if (from === undefined || to === undefined) return;
+    if (now?.[0] !== top || now[1] !== end) return;
+    const by = to - from;
+    if (!sameRows(rows, next, first, last, by)) return;
+    const line = (of: Side, line?: number) => {
+      const row = line === undefined ? undefined : rows.loaded(of, line);
+      // Lines that are not on screen can have gone another way.
+      if (row === undefined || row < first || row > last) return;
+      return next.data.get(row + by)?.[of]?.line;
+    };
+    const place = line(here.side, here.line);
+    if (place === undefined) return;
+    const { same, active, went, pressed: click } = here;
+    const both = same && line("head", same.line);
+    const cursor = active && line(active.side, active.line);
+    const name = went && line(went.side, went.line);
+    const clickedLine = click && line(click.side, click.line);
+    const moved: Position = {
+      ...here,
+      line: place,
+      headId: then.after?.id,
+      same: both ? { ...same, line: both } : undefined,
+      around: here.around && textAround(next, place),
+      headAnchor: line("head", here.headAnchor),
+      went: name ? { ...went, line: name } : undefined,
+      pressed: clickedLine ? { ...click, line: clickedLine } : undefined,
+      active: cursor
+        ? {
+            ...active,
+            line: cursor,
+            headLine: line("head", active.headLine),
+            around: active.around && textAround(next, cursor),
+          }
+        : undefined,
+    };
+    return { position: moved, line };
   }
   function context(refresh: () => void) {
     const visibleLines: Partial<Record<Side, [number, number]>> = {};
@@ -2209,6 +2270,7 @@ export function renderCode(
     target,
     selected,
     marked,
+    marks: () => !!selection && !selection.clicked,
     commandTarget,
     selectPeek,
     referenceSelection() {
@@ -2238,6 +2300,8 @@ export function renderCode(
       };
     },
     position,
+    seen,
+    carried,
     open,
     context,
     change,

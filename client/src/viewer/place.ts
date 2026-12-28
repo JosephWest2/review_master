@@ -1,5 +1,5 @@
 import type { Position } from "../navigation";
-import { type Page, Rows } from "./rows";
+import { type Page, type Row, Rows } from "./rows";
 
 // The new line at `line`, in the middle of the ten lines on each side of it. The
 // history keeps them, so long lines are cut. Indentation can change around a line.
@@ -115,7 +115,7 @@ export async function followed(
   pos: Position,
 ): Promise<Position> {
   const { same, active, baseId, headId } = pos;
-  if (!same && !active?.around) return pos;
+  if (!same && !active?.around && !pos.around) return pos;
   if (headId === page.after?.id || baseId !== page.before?.id) return pos;
   // Without new lines there is nothing to carry over.
   if (!page.head.lines) return pos;
@@ -127,8 +127,17 @@ export async function followed(
     if (row?.head) return { side: "head" as const, line: row.head.line };
     if (row?.base) return { side: "base" as const, line: row.base.line };
   };
-  const top = same && (await cell(same.old));
-  const shift = same && top?.side === "head" ? top.line - same.line : 0;
+  let top = same && (await cell(same.old));
+  if (!same && pos.around) {
+    const expected = Math.min(page.head.lines, pos.line);
+    const line = await foundAgain(rows, pos.around, expected).catch(
+      () => expected,
+    );
+    const last = page.head.lines;
+    top = { side: "head", line: Math.max(1, Math.min(last, line)) };
+  }
+  const was = same ?? pos;
+  const shift = top?.side === "head" ? top.line - was.line : 0;
   // A line that is only in the new file can be gone, with those before or
   // after it.
   const near = (line: number) =>
@@ -150,10 +159,40 @@ export async function followed(
     pos.side === "base" && (await rows.locate("base", pos.line)) !== undefined;
   return {
     ...pos,
-    ...(!stays && { ...top, offset: same.offset }),
+    ...(!stays && { ...top, offset: was.offset }),
     active: moved && {
       ...moved,
       headLine: moved.headLine && near(moved.headLine),
     },
   };
+}
+
+// What a person reads of a row. The old file is the same, so its lines keep their
+// numbers.
+const reads = (row?: Row) =>
+  row &&
+  JSON.stringify([
+    row.head?.text,
+    row.base?.text,
+    row.base?.line,
+    row.changed,
+    row.left_out,
+    row.removed_before,
+    row.removed_after,
+  ]);
+
+// Whether the rows from `first` to `last` are the same in another version of the
+// file, where they are `by` rows further down.
+export function sameRows(
+  rows: Pick<Rows, "data">,
+  next: Pick<Rows, "data">,
+  first: number,
+  last: number,
+  by: number,
+) {
+  for (let i = first; i <= last; i++) {
+    const row = reads(rows.data.get(i));
+    if (!row || row !== reads(next.data.get(i + by))) return false;
+  }
+  return true;
 }

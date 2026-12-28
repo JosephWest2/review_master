@@ -47,6 +47,21 @@
   margin-right: var(--bar-inset);
   pointer-events: none;
 }
+/* The branch takes only the room that the bar has left, and the tip has all of it.
+   The button counts with the width of "Working tree" where the bar wraps. */
+.selector:has(.branch) {
+  flex: 1 0 min(10.1rem, clamp(6rem, 16vw, 14rem));
+  max-width: max-content;
+}
+.selector:has(.branch) > .cut:not(.branch) {
+  flex: 0 1 auto;
+}
+.selector .branch {
+  flex: 0 1e7 auto;
+  max-width: 9rem;
+  color: var(--muted);
+  font-weight: 400;
+}
 /* Not the colour of keyboard focus, which goes inside this border. */
 .toolbar .readingSide {
   border: 2px solid var(--strong);
