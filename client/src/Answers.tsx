@@ -139,11 +139,13 @@ function store(key: string, text?: string | null) {
   }
 }
 // An answer that was undone. A newer note stays.
-export function putBack(id: string, { option, note }: Answer) {
+export function putBack(id: string, { option, note, revision }: Answer) {
   if (storage.getItem(noteKey(id))) return;
   store(noteKey(id), note);
-  store(choiceKey(id), option.id);
+  store(choiceKey(id), chosen(revision, option));
 }
+// It is a choice among the answers of its revision only.
+const chosen = (revision: number, option: Choice) => `${revision}/${option.id}`;
 
 export function Respond(props: {
   view: View;
@@ -156,7 +158,9 @@ export function Respond(props: {
   const [choice, setChoice] = createSignal(
     props.option ??
       props.view.revision.options.find(
-        (o) => o.id === storage.getItem(choiceKey(id)),
+        (o) =>
+          chosen(props.view.revision.revision, o) ===
+          storage.getItem(choiceKey(id)),
       ),
   );
   const [error, setError] = createSignal("");
