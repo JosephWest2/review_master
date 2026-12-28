@@ -1109,9 +1109,12 @@ main:has(.peek) .note {
   container-type: scroll-state;
 }
 /* A diagram is drawn after the code is shown, and must not push it down then.
-   One from left to right is mostly low and would leave the room empty. */
+   One from left to right gets the room of the lowest, because most are low. */
 .note.expanded:has([data-diagram="tall"]) {
   height: 40vh;
+}
+.note.expanded [data-diagram="wide"]:not(details > *) {
+  min-height: 8.4rem;
 }
 @container scroll-state(scrollable: bottom) {
   .note.expanded > div::after {

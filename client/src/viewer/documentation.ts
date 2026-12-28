@@ -127,9 +127,11 @@ function tag(line: string) {
   return row;
 }
 
-// The first sentence. The dot of "e.g.", "vs." or an initial may not end one.
+// The first sentence. The dot of "e.g.", "vs." or an initial may not end one. The
+// words that begin a comment of protobuf code are none. Chinese and Japanese
+// sentences end without a space.
 const sentence =
-  /^.*?[.!?](?<!(?:(?<![\p{L}\p{N}'’])\p{L}|\b(?:vs|cf|etc))\.)(?=\s+[^\s\p{Ll}]|\s*$)/su;
+  /^(?:(?:Required|Optional|Immutable|(?:Out|In)put only)\.\s+)*.*?(?:[。！？]|[.!?](?<!(?:(?<![\p{L}\p{N}'’])\p{L}|\b(?:vs|cf|etc))\.)(?=\s+[^\s\p{Ll}]|\s*$))/su;
 
 // Above a list of uses a card has one signature and the first sentence. The
 // comment from an index can begin with the signature. That one counts only

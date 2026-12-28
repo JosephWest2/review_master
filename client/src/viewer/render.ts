@@ -193,8 +193,21 @@ export function renderCode(
     restored !== undefined && options.position?.offset === undefined;
   let ending = false;
   let origin: typeof pointer;
-  // The line that was last clicked or gone to.
+  // The line that was last clicked or gone to. Another layout of the same text
+  // keeps it.
   let pressed: Point | undefined;
+  const { pressed: click, headId, baseId } = options.position ?? {};
+  if (
+    click &&
+    (click.side === "head"
+      ? headId === page.after?.id
+      : baseId === page.before?.id)
+  ) {
+    const row = rows.loaded(click.side, click.line);
+    if (row !== undefined) pressed = { row, side: click.side, column: 1 };
+  }
+  // Where the mouse was then.
+  let pressedAt: typeof pointer;
   // The pointer rests on something over the code, such as a list.
   let covered = false;
   // A list open at a name is inside the scroller, but is not code.
@@ -390,6 +403,10 @@ export function renderCode(
       const old = unchanged(rows.data.get(i));
       if (line && old) same = { old, line, offset: top - heights.top(i) };
     }
+    const click =
+      pressed && visible(pressed.row)
+        ? rows.data.get(pressed.row)?.[pressed.side]
+        : undefined;
     if (cell)
       return {
         line: cell.line,
@@ -406,6 +423,10 @@ export function renderCode(
         headOffset,
         offset: top - heights.top(row),
         left: across.offsets(),
+        pressed:
+          pressed && click
+            ? { side: pressed.side, line: click.line }
+            : undefined,
         active: selected
           ? {
               side: at.side,
@@ -1554,6 +1575,7 @@ export function renderCode(
       column = p.column;
       pressed = p;
       pointer = pointerAt(e);
+      pressedAt = pointer;
       if (e.detail >= 2) {
         selection =
           e.detail === 2
@@ -1616,7 +1638,19 @@ export function renderCode(
   function moveToRow(row: number) {
     jump(row, split ? side : undefined, 1, "step");
   }
+  // The keys start from a line that was clicked, until the mouse moves on. A
+  // clicked name stays chosen while they scroll.
+  function startAtClick() {
+    if (pinned || !pressed || clicked() || !visible(pressed.row)) return;
+    if (!pointer || !pressedAt) return;
+    if (Math.hypot(pointer.x - pressedAt.x, pointer.y - pressedAt.y) > 4)
+      return;
+    ({ row: active, side, column } = pressed);
+    pinned = "jump";
+    origin = pointer;
+  }
   function moveLine(direction: number, extend: boolean) {
+    startAtClick();
     if (!pinned && !extend) {
       host.scrollBy(0, direction * heights.line);
       return;
@@ -1650,6 +1684,7 @@ export function renderCode(
     });
   }
   function moveName(direction: number) {
+    startAtClick();
     if (!pinned) {
       across.by(side, direction * 40);
       return;

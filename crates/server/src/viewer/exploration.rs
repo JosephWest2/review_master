@@ -312,15 +312,15 @@ impl Api {
                     let name = if is_base || head.files().contains_key(&path) {
                         path
                     } else {
+                        let prefix = format!("{path}/");
+                        let mut names = head.files().keys();
+                        let Some(name) = names.find(|name| name.starts_with(&prefix)) else {
+                            return Err(invalid(format!("{path} is not here, or Git ignores it")));
+                        };
                         if open.line.is_some() {
                             return Err(invalid("Choose a file for a line number"));
                         }
-                        let prefix = format!("{path}/");
-                        head.files()
-                            .keys()
-                            .find(|name| name.starts_with(&prefix))
-                            .cloned()
-                            .ok_or_else(|| invalid("Path is missing or ignored in this snapshot"))?
+                        name.clone()
                     };
                     let mut value = json!({"path":name});
                     if let Some(n) = open.line {
