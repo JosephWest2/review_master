@@ -239,7 +239,10 @@ can have the same name and version, and a wrong jump is worse than a list. An eq
 packages, and answers at the places where the first knows nothing or only that a name comes from
 elsewhere. The index that answers at a place also lists it as a use, so that none is lost or there
 twice. For Go, `go.mod` and `go.work` say which directory a module path stands for.
-Otherwise the parser answers for the packages saved here, without the places that the index rules out.
+Otherwise the parser answers for the packages that are certain to be saved here, without the places
+that the index rules out, and only of them the reader is told "No definition". For Rust these are the
+packages that the index holds code of, and those that `Cargo.toml` reads by path. scip-python gives
+names of installed packages the project's own name, so for Python nothing is certain.
 
 An agent that edits and builds would leave one index for each state of the working tree, so a build
 [removes those nobody can expect](../using.md#pointing-and-navigating). A file goes only on proof

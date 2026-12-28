@@ -175,6 +175,7 @@ fn modules(
     reader: &Reader,
     snapshot: &Snapshot,
     saved: &[Saved],
+    tag: &str,
 ) -> Vec<(String, String)> {
     let module = |file: &Path, to: &str| {
         let mut path = file.parent()?.to_owned();
@@ -200,9 +201,12 @@ fn modules(
     let work = db.workspace().map(PathBuf::from);
     let work = work.and_then(|file| Some((fs::read_to_string(&file).ok()?, file)));
     let own = (String::from_utf8_lossy(&text).into_owned(), scope.join(own));
-    let required = |name: &str, version: &str| {
+    // Another module can raise the version. Then a release is used, and the code
+    // here can have its tag.
+    let used = |name: &str, version: &str| {
         let mut all = directives(&own.0).into_iter();
         all.any(|(verb, words)| verb == "require" && words == [name, version])
+            && (tag == version || !tag.starts_with('v'))
     };
     let mut found = HashMap::new();
     // A replacement in go.work wins over one in go.mod.
@@ -220,7 +224,7 @@ fn modules(
                     read.entry(format!("gomod {name}")).or_insert(to);
                 }
                 // One for the version that is used wins over one for any.
-                [name, version, "=>", to, ..] if required(name, version) => {
+                [name, version, "=>", to, ..] if used(name, version) => {
                     let to = to.starts_with('.').then(|| module(file, to)).flatten();
                     read.insert(format!("gomod {name}"), to);
                 }
@@ -261,7 +265,7 @@ fn directives(text: &str) -> Vec<(&str, Vec<&str>)> {
 
 /// The saved packages that a Rust project depends on by path, beside those that
 /// its index holds. Another package can have the same name and version, such as
-/// a release. One that inherits its version does not say which it is.
+/// a release. One that inherits its version has none here, so it equals no name.
 fn crates<'a>(
     db: &Database,
     paths: &HashMap<String, Vec<String>>,
@@ -287,9 +291,9 @@ fn crates<'a>(
             pending.extend(more.iter().cloned());
         }
     }
-    let saved = saved.iter().filter(|(directory, name, version)| {
+    let saved = saved.iter().filter(|(directory, name, _)| {
         let directory = if directory == "." { "" } else { directory };
-        name.starts_with("cargo ") && !version.is_empty() && read.contains(directory)
+        name.starts_with("cargo ") && read.contains(directory)
     });
     saved.collect()
 }
@@ -333,7 +337,9 @@ pub(crate) fn navigation(
                     .version(db.built.is_some(), "go");
                 // scip-go gives "." to the other modules of a go.work.
                 let work = db.workspace().map(|_| ".");
-                for (name, directory) in modules(db, Path::new(scope), reader, snapshot, &saved) {
+                let tag = version.as_deref().unwrap_or_default();
+                let modules = modules(db, Path::new(scope), reader, snapshot, &saved, tag);
+                for (name, directory) in modules {
                     for version in version.as_deref().into_iter().chain(work) {
                         add(&name, version, &directory);
                     }

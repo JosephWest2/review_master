@@ -256,8 +256,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   `go.work` takes from a directory here, and a name that a second index of the same file knows.
   Without an index of the other project the parser answers. *External* means code outside the
   repository, such as a release of a module that is also here. *No definition* means a name of the
-  repository without a known place, as a macro makes. For TypeScript, a declaration or overload
-  in a separate index can be missing from the answer.
+  repository without a known place, as a macro in Rust makes. A Python or TypeScript name without a
+  place is *External* too, because its index does not say for certain which code it is from. For
+  TypeScript, a declaration or overload in a separate index can be missing from the answer.
 - Where an index has less than the parser, you get the parser's: the comment of a declaration that
   the index does not describe, and the import for the name of a Go package. In Rust and Python the
   name of a module leads to its file.

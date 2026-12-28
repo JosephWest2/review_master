@@ -5109,6 +5109,15 @@ async fn a_go_name_leads_to_the_module_that_the_project_reads() -> Result<()> {
             true,
             &external,
         ),
+        // A dependency asks for more than the project does.
+        (
+            "a raised version",
+            &version("v1.0.0", ""),
+            "",
+            "v1.5.0",
+            true,
+            &external,
+        ),
         ("two versions", &version("v1.0.0", ""), "", own, true, &jump),
         (
             "a version and any",
@@ -5169,6 +5178,7 @@ async fn a_go_name_leads_to_the_module_that_the_project_reads() -> Result<()> {
         let f = Fixture::new(&files);
         let path = if name == "renamed" { "fork" } else { "a" };
         let add = |version| format!("scip-go gomod ex.com/{path} {version} `ex.com/a`/Add().");
+        let own = if version == "v1.5.0" { version } else { own };
         let go = format!("scip-go gomod ex.com/b {own} `ex.com/b`/Go().");
         let calls = vec![
             record(&go, true, &[2, 5, 7]),
@@ -5296,7 +5306,10 @@ async fn a_rust_name_of_another_crate_here_is_not_external() -> Result<()> {
 async fn a_helper_shared_by_tests_is_found_from_each() -> Result<()> {
     let main = "mod utils;\nuse utils::help;\nfn b() { help(); derived(); }\n";
     let f = Fixture::new(&[
-        ("Cargo.toml", "[package]\nname='bat'\nversion='1.0.0'\n"),
+        (
+            "Cargo.toml",
+            "[package]\nname='bat'\nversion.workspace=true\n",
+        ),
         ("src/lib.rs", ""),
         (
             "tests/one.rs",
@@ -5332,7 +5345,8 @@ async fn a_helper_shared_by_tests_is_found_from_each() -> Result<()> {
     let mut nav = built(&f, &[("rust", ".", docs)], "tests/two.rs").await?;
     let (_, found) = places(&nav, 3, 10).await?;
     assert_eq!(found, ["tests/utils/mod.rs:1"]);
-    // Its code is here, though no place for it is known.
+    // The index holds the package, so its code is here, though no place for it
+    // is known and the manifest does not say the version.
     let derived = nav.point("head", "definition", 3, 18).await?;
     assert_eq!(derived["answer"]["saved"], true, "{derived}");
     for (path, line, column, incomplete) in [
