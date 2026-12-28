@@ -148,27 +148,39 @@ export async function keepsThePlace(page, root, env, rvw) {
 
   // Going to a line that was out of view is a step too.
   await open("long.ts");
-  for (const line of [280, 20]) {
+  const goTo = async (line) => {
     await press("Control+g");
     await page.getByRole("dialog", { name: "Go to line" }).locator("input").fill(`${line}`);
     await press("Enter");
     await code.locator(`.row.active[aria-label*="line ${line}"]`).waitFor();
-  }
+  };
+  for (const line of [280, 20]) await goTo(line);
   await press("Alt+ArrowLeft");
   await code.locator('.row.active[aria-label*="line 280"]').waitFor();
-  // From a clicked line at the edge the code moves by one line, and not by a jump.
-  await blank("function work69()");
-  await code.evaluate((el) => {
-    const row = el.querySelector(".row.active").getBoundingClientRect();
-    el.scrollTop += row.top - el.getBoundingClientRect().top;
-  });
-  await frames(page);
-  const edge = await code.evaluate((el) => el.scrollTop);
-  await press("ArrowUp");
-  await code.locator(".row.active").filter({ hasText: "// This remark" }).waitFor();
-  await frames(page);
-  const by = await code.evaluate((el, edge) => edge - el.scrollTop, edge);
-  assert.ok(by > 0 && by < 30, `the code moved by ${by} px`);
+  // From a clicked line at an edge the code moves by one line with each key, and not
+  // by a jump. The end of line 125 is on a whole pixel, where sums can differ.
+  for (const [line, key] of [
+    [279, "ArrowUp"],
+    [119, "ArrowDown"],
+  ]) {
+    await goTo(line);
+    await blank(`function work${(line - 3) / 4}()`);
+    await code.evaluate((el, up) => {
+      const row = el.querySelector(".row.active").getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      el.scrollTop += up ? row.top - box.top : row.bottom - box.top - el.clientHeight;
+    }, key === "ArrowUp");
+    await frames(page);
+    for (let i = 1; i <= 7; i++) {
+      const before = await code.evaluate((el) => el.scrollTop);
+      await press(key);
+      const next = key === "ArrowUp" ? line - i : line + i;
+      await code.locator(`.row.active[data-row="${next - 1}"]`).waitFor();
+      const by = await code.evaluate((el, was) => Math.abs(el.scrollTop - was), before);
+      assert.ok(by < 30, `${key} to line ${next} moved the code by ${by} px`);
+    }
+    await page.mouse.move(0, 0);
+  }
 
   // A jump puts its line a third of the way down, also below lines that wrap. The
   // end of the file can be in the way.

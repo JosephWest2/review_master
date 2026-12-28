@@ -208,8 +208,10 @@ export function renderCode(
   }
   // Where the mouse was then.
   let pressedAt: typeof pointer;
-  // The keys go on from there.
-  let fromClick = false;
+  // The keys go on from there, line by line. The code then moves no more than the
+  // next line needs.
+  let fromClick = false,
+    near = false;
   // The pointer rests on something over the code, such as a list.
   let covered = false;
   // A list open at a name is inside the scroller, but is not code.
@@ -1251,7 +1253,7 @@ export function renderCode(
     lastColumn?: number,
   ) {
     openingScroll = undefined;
-    if (mode !== "step" && mode !== "extend") fromClick = false;
+    if (!near) fromClick = false;
     afterJump = options.beginJump();
     // Moving line by line keeps the columns being read.
     uncover = mode !== "extend" && mode !== "step";
@@ -1280,11 +1282,14 @@ export function renderCode(
     };
     nameTarget = false;
     const start = heights.top(active);
-    if (
-      start < host.scrollTop ||
-      start + heights.line > host.scrollTop + host.clientHeight
-    )
-      host.scrollTop = standing(active);
+    const under = near ? heights.top(active + 1) : start + heights.line;
+    const pane = host.clientHeight;
+    // The sums and the browser round. Less than a pixel hides no line.
+    const above = start < host.scrollTop - 1;
+    if (above || under > host.scrollTop + pane + 1) {
+      const edge = above ? start : Math.min(start, under - pane);
+      host.scrollTop = near ? edge : standing(active);
+    }
     focus();
     draw();
     if (mode === "line" || mode === "step" || (which && !mode))
@@ -1621,7 +1626,7 @@ export function renderCode(
         Math.hypot(pointer.x - origin.x, pointer.y - origin.y) <= 4
       )
         return;
-      pinned = false;
+      pinned = fromClick = false;
       point(e.clientX, e.clientY, true);
     },
     { signal },
@@ -1654,20 +1659,6 @@ export function renderCode(
     origin = pointer;
     fromClick = true;
   }
-  // From there the code moves no more than the next line needs.
-  function bring(row: number) {
-    if (!fromClick) return;
-    const end = Math.max(0, Math.min(total - 1, row));
-    const to = beside(end, end < active);
-    const [top, bottom] = [heights.top(to), heights.top(to + 1)];
-    // The browser rounds, and a line that is cut would be a jump.
-    if (top < host.scrollTop) host.scrollTop = Math.floor(top);
-    else if (bottom > host.scrollTop + host.clientHeight)
-      host.scrollTop = Math.min(
-        Math.floor(top),
-        Math.ceil(bottom - host.clientHeight),
-      );
-  }
   function moveLine(direction: number, extend: boolean) {
     startAtClick();
     if (!pinned && !extend) {
@@ -1685,12 +1676,13 @@ export function renderCode(
       )
         row += direction;
       if (row < 0 || row >= total) return;
-      bring(row);
+      near = fromClick;
       jump(row, which, 1, "extend");
     } else {
-      bring(row);
+      near = fromClick;
       moveToRow(row);
     }
+    near = false;
   }
   // Marks the name that the keys went to.
   function shadeName() {
