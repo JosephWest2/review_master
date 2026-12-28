@@ -251,7 +251,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   In a crowded pane the lists can overlap. The newest is on top. Use the × at the top right to
   close one. *Where used* shows up to eight uses before it scrolls (`viewer.usage_rows`),
   fewer if the space runs out. File headings and the definition don’t count as uses. The card above
-  them has one signature and the first sentence of the comment.
+  them has one signature and the first sentence of the comment. When it finds none and the index is
+  incomplete, it offers to search all files for the name.
 - `F8` and `Shift-F8` step through the list under the pointer, or the newest list elsewhere,
   even one out of view.
   `Esc` closes one list in the same order and returns focus to the code. Over a list, ↑ and ↓
@@ -381,7 +382,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 ## Searching and the explorer
 
 - Search the open file, or every file of the snapshot, checked out or not, optionally only changed
-  files or one directory. Both ignore case by default and offer whole word and regular expressions.
+  files or one directory. Results from the folders around the open file come first. Both ignore
+  case by default and offer whole word and regular expressions.
 - `f` on a name (or a one-line selection) searches the open file for it, whole word and with its
   case, starting from that occurrence, without moving the code. Your own query and options come
   back when you close the bar, and the options also when you type another query.
@@ -606,6 +608,7 @@ is in. These names stay the same from one version to the next. Other class names
 `rvw config search git` lists the reader limits you can change. A file past the diff limits
 among them shows a `Large` notice and no diff. These limits you cannot change:
 
+- A repository, or a commit you compare with, can have up to 100,000 files and folders together.
 - Search takes a query up to 4,096 bytes, stops at 100,000 matches in a file or 10,000 matching
   lines across files, and has 30 seconds. The status says when a limit was reached.
 - Markdown over 1 MiB, or past another rendering limit, opens as source with the reason.
