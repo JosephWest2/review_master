@@ -198,8 +198,7 @@ impl Api {
             if snapshot.commit().is_none() || idle && !elsewhere {
                 // The code changed since they were built.
                 let earlier = crate::scip::built(&api.directory, &scope);
-                let gave_up = api.settings().number("index.rebuild_seconds") > 0
-                    && api.watches.gave_up(&scope);
+                let gave_up = api.gave_up(&scope);
                 for entry in indexes.iter_mut().filter(|e| e["state"] == "parser") {
                     let same = |(language, project): &(String, String)| {
                         entry["language"] == **language && entry["project"] == **project
@@ -329,7 +328,7 @@ impl Api {
             let _permit = permit;
             let reader = code.reader(&scope).map_err(read_error)?;
             let snapshot = at.read(&reader)?;
-            let result = crate::scip::change(
+            let mut result = crate::scip::change(
                 &directory,
                 &scope,
                 &reader,
@@ -340,8 +339,13 @@ impl Api {
                 &settings,
             )
             .map_err(|e| invalid(format!("{e:#}")));
-            if result.is_ok() && file.is_none() {
+            if let Ok(value) = &mut result
+                && file.is_none()
+            {
                 watches.detach(&directory, &scope, language, project.as_deref());
+                if builds.withdraw(&scope, language, project.as_deref()) {
+                    value["removed"] = true.into();
+                }
             }
             if let Ok(value) = &result
                 && value["removed"] != false

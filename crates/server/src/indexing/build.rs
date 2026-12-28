@@ -347,6 +347,26 @@ impl Builds {
         }
     }
 
+    /// Ends what is built although nobody asked, of what somebody detached. Whether
+    /// there was any.
+    pub(crate) fn withdraw(
+        &self,
+        repo: &str,
+        language: Option<&str>,
+        project: Option<&str>,
+    ) -> bool {
+        let Ok(state) = self.state.lock() else {
+            return false;
+        };
+        let these = state.running.iter().filter(|(b, _)| {
+            b.unasked
+                && b.repo == repo
+                && language.is_none_or(|l| l == b.language)
+                && project.is_none_or(|p| p == b.project)
+        });
+        these.fold(false, |any, (_, transfer)| transfer.cancel() || any)
+    }
+
     pub(super) fn detached(&self, repo: &str, key: &super::Key) -> bool {
         self.state
             .lock()
@@ -433,14 +453,6 @@ impl Builds {
             (ended.last(), self.state.lock(), asked || failed > 0)
         {
             let told = json!({"id":last.id,"attached":attached,"failed":failed});
-            state.ended.insert(last.repo.clone(), told);
-        }
-    }
-
-    /// Has a window say that the last of these was the last one before an edit.
-    pub(super) fn gave_up(&self, ended: &[Build]) {
-        if let (Some(last), Ok(mut state)) = (ended.last(), self.state.lock()) {
-            let told = json!({"id":last.id,"attached":0,"failed":0,"gave_up":true});
             state.ended.insert(last.repo.clone(), told);
         }
     }

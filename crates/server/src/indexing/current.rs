@@ -187,10 +187,8 @@ impl Watches {
             !w.waits
         })
     }
-    /// Whether it builds nothing more before the next edit. Somebody who edited
-    /// during the last build, and not since, is told: it looks as if the build
-    /// had written the files.
-    pub(crate) fn gave_up(&self, repo: &str) -> bool {
+
+    pub(super) fn gave_up(&self, repo: &str) -> bool {
         self.with(repo, |w| w.gave_up())
     }
 
@@ -264,6 +262,12 @@ const DETACHED: &str = "detached-indexes.json";
 impl crate::Api {
     fn rebuilds(&self, repo: &str) -> bool {
         self.settings().number("index.rebuild_seconds") > 0 && self.viewer.shows(repo)
+    }
+    /// Whether it builds nothing more before the next edit. Somebody who edited
+    /// during the last build, and not since, is told: it looks as if the build
+    /// had written the files.
+    pub(crate) fn gave_up(&self, repo: &str) -> bool {
+        self.settings().number("index.rebuild_seconds") > 0 && self.watches.gave_up(repo)
     }
     /// Whether a build that nobody asked for may still begin when its turn comes.
     /// That can be long after the wait.
@@ -358,8 +362,7 @@ impl crate::Api {
         if self.watches.ended(repo, [&tree, &after], round) {
             return None;
         }
-        if self.watches.gave_up(repo) {
-            self.builds.gave_up(&ended);
+        if self.gave_up(repo) {
             self.viewer.index_changed(repo);
         }
         Some(after)

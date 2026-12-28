@@ -1137,7 +1137,9 @@ fn resolution_keeps_install_markers_python_versions_and_go_selection() -> anyhow
     let mut script = Resolution::default();
     script.capture(root, root, "typescript", &[])?;
     assert_eq!(script.changed(&mut Seen::new()), None);
-    fs::create_dir(root.join("node_modules"))?;
+    fs::create_dir_all(root.join("node_modules/.cache"))?;
+    assert_eq!(script.changed(&mut Seen::new()), None);
+    fs::create_dir(root.join("node_modules/package"))?;
     assert!(script.changed(&mut Seen::new()).is_some());
     let mut python = Resolution::default();
     python.capture(root, root, "python", &[])?;
@@ -4071,6 +4073,29 @@ async fn a_detached_project_is_built_again_only_if_somebody_asks() -> anyhow::Re
     fake.settled().await;
     edit(8);
     assert_eq!(attached().await, ["two"]);
+
+    // A detach also ends the build of it that nobody asked for.
+    fake.build(json!({"project":"one"})).await?;
+    fake.settled().await;
+    for file in &wait {
+        std::fs::write(file, "")?;
+    }
+    edit(9);
+    assert_eq!(api.keep(scope).await, None, "it moved");
+    let detach = async {
+        let mut changes = api.builds.changed.subscribe();
+        while api.builds.told(scope)["running"] == false {
+            changes.changed().await?;
+        }
+        let one = (Some("python"), Some("one".into()));
+        let detached = api.change_index(scope.clone(), "WORKTREE".into(), None, one);
+        assert_eq!(detached.await?["removed"], true);
+        wait.iter().try_for_each(std::fs::remove_file)?;
+        anyhow::Ok(())
+    };
+    let (_, detached) = tokio::join!(api.keep(scope), detach);
+    detached?;
+    assert_eq!(attached().await, ["two"]);
     fake.api.shutdown().await;
     Ok(())
 }
@@ -4129,7 +4154,7 @@ async fn an_index_is_built_again_after_an_edit_but_never_in_a_loop() -> anyhow::
     assert_eq!(builds(), 3);
     looks().await;
     assert_eq!(builds(), 3);
-    assert_eq!(api.builds.told(scope)["ended"]["gave_up"], true);
+    assert!(api.gave_up(scope));
     let shot = api.explore(json!({"path":root})).await?;
     let id = shot["exploration_id"].as_str().unwrap();
     let explored = api.exploration(id).await?;
