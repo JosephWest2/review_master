@@ -83,7 +83,30 @@ import { ownStylesheet } from "./stylesheet.mjs";
 const phaseLimit = 90_000;
 const probing = process.env.RVW_PLACEMENT_PROBE;
 
-async function runPhases(report, run) {
+// What a page answers after a failure, each question with a limit of its own. Without any
+// answer a script hangs. Without a frame the browser does not draw it.
+async function pageState(page) {
+  const state = {};
+  const frame = () => new Promise((done) => requestAnimationFrame(() => done(true)));
+  for (const [name, ask] of [
+    ["answers", () => page.evaluate(() => true)],
+    ["visibility", () => page.evaluate(() => document.visibilityState)],
+    ["frame", () => page.evaluate(frame)],
+    ["screenshot", () => page.screenshot().then(() => true)],
+    ["frameAfter", () => page.evaluate(frame)],
+  ]) {
+    let timer;
+    const late = new Promise((done) => {
+      timer = setTimeout(done, 1000, "no answer in 1 s");
+    });
+    state[name] = await Promise.race([ask().catch(() => "failed"), late]);
+    clearTimeout(timer);
+  }
+  return state;
+}
+
+// `look` tells of the open pages once a phase has failed, before they are closed.
+async function runPhases(report, run, look = () => {}) {
   const expired = Promise.withResolvers();
   let current, since, timer;
   let timeout;
@@ -108,11 +131,27 @@ async function runPhases(report, run) {
     record("completed");
   } catch (error) {
     record("failed");
+    clearTimeout(timer);
+    await look();
     throw error;
   } finally {
     clearTimeout(timer);
   }
 }
+
+test("a failed phase reports a page that hangs", async () => {
+  const never = () => new Promise(() => {});
+  assert.deepEqual(
+    await pageState({ evaluate: never, screenshot: () => Promise.reject(Error("Closed")) }),
+    {
+      answers: "no answer in 1 s",
+      visibility: "no answer in 1 s",
+      frame: "no answer in 1 s",
+      screenshot: "failed",
+      frameAfter: "no answer in 1 s",
+    },
+  );
+});
 
 test("a stalled phase fails even after several long successful workflows", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -139,13 +178,19 @@ assert.ok(!chosen || parts[chosen], `There is no part ${chosen} of the desktop t
 for (const part of chosen ? [chosen] : Object.keys(parts))
   test(`installed Review Master, part ${part}`, async (t) => {
     const left = new Set(parts[part]);
+    const pages = {};
     await runPhases(
       (message) => t.diagnostic(message),
       (phase) =>
-        installed(t, part, (name) => {
+        installed(t, part, pages, (name) => {
           phase(name);
           assert.ok(left.delete(name) || probing, `parts.mjs has no phase "${name}" to run here`);
         }),
+      async () => {
+        for (const [name, page] of Object.entries(pages))
+          if (!page.isClosed())
+            t.diagnostic(`The ${name} page ${JSON.stringify(await pageState(page))}`);
+      },
     );
     if (!probing) assert.deepEqual([...left], [], "phases of this part that did not run");
   });
@@ -927,7 +972,7 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   start(rvw, port);
 }
 
-async function installed(t, part, phase) {
+async function installed(t, part, pages, phase) {
   const { root, prefix, env, runtime, executablePath, resources, rvw } = installation();
   const plain = join(root, "plain");
   mkdirSync(plain);
@@ -1001,6 +1046,7 @@ async function installed(t, part, phase) {
     assert.ok(!app.process().spawnargs.some((arg) => /rvwt_|rvwb_/.test(arg)));
     const page = await app.firstWindow({ timeout: 10000 });
     page.setDefaultTimeout(actionTimeout);
+    pages.window = page;
     if (!startup) await page.locator("#root > *").first().waitFor();
     assert.equal(app.windows().length, 1);
     return page;
@@ -1013,6 +1059,7 @@ async function installed(t, part, phase) {
   const openTab = async () => {
     browser = await openBrowser();
     tab = await browser.newPage();
+    pages.browser = tab;
     tab.setDefaultTimeout(5000);
   };
   const pairBrowser = async () => {

@@ -858,7 +858,11 @@ async function keptRows(page, { read, uses, panels, detach }) {
         .waitFor()
         .catch(() => assert.fail(`the row did not open: ${which}`));
       await page.keyboard.press("Escape");
+      // The row was in this file too. Its lines are there before Back has loaded, which
+      // builds them again and closes the list that the next round has open by then.
+      const pane = await page.locator(".code .block").elementHandle();
       await page.goBack();
+      await pane.waitForElementState("hidden");
       await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
     }
     await page.unroute(navigation, answer);
