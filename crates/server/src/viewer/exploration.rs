@@ -64,12 +64,12 @@ pub(super) fn trees(payload: &Value) -> impl Iterator<Item = String> {
         .flatten()
 }
 
-/// Trees of this repository's explorations that were shown lately or that a
-/// comment was written on.
+/// Trees of this repository's explorations that were shown lately, or that are
+/// in `held`.
 pub(super) fn shown(
     directory: &Path,
     repo: &str,
-    commented: &HashSet<String>,
+    held: &HashSet<String>,
 ) -> std::io::Result<HashSet<String>> {
     let entries = match std::fs::read_dir(directory.join("explorations")) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
@@ -78,10 +78,7 @@ pub(super) fn shown(
     let mut found = HashSet::new();
     for entry in entries {
         let entry = entry?;
-        let named = entry
-            .file_name()
-            .to_str()
-            .is_some_and(|n| commented.contains(n));
+        let named = entry.file_name().to_str().is_some_and(|n| held.contains(n));
         if (named || recent(&entry.metadata()?, SHOWN))
             && let Ok(shot) = serde_json::from_slice::<Exploration>(&std::fs::read(entry.path())?)
             && shot.repo == repo

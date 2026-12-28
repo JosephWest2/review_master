@@ -1684,6 +1684,11 @@ async fn a_build_removes_indexes_of_working_trees_that_nothing_shows() -> anyhow
     edit("left")?;
     states.push(("on a page left long ago", build().await?, 0));
     leave(&explore().await?)?;
+    edit("open")?;
+    states.push(("on a page that stays open", build().await?, 2));
+    let id = explore().await?;
+    leave(&id)?;
+    api.viewer.open_exploration(&id);
     edit("shown")?;
     states.push(("on a page in use", build().await?, 2));
     let id = explore().await?;

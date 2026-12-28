@@ -71,6 +71,11 @@ impl Viewer {
         self.cache.clear();
         self.quotes.clear();
     }
+
+    #[cfg(test)]
+    pub(crate) fn open_exploration(&self, id: &str) {
+        self.actions.open_exploration(id);
+    }
 }
 
 impl Default for Viewer {
@@ -256,16 +261,18 @@ impl Api {
         let mut shown: HashSet<_> = payloads.iter().flat_map(exploration::trees).collect();
         shown.extend(attached["tree"].as_str().map(str::to_owned));
         let threads = self.store.repository_threads(scope.clone()).await?;
-        let commented = threads
+        // Comments and open windows hold on to theirs, however old it is.
+        let held = threads
             .iter()
             .filter_map(|t| t.original.data["exploration_id"].as_str())
             .map(str::to_owned)
+            .chain(self.viewer.actions.explorations())
             .collect();
         let (code, directory) = (self.code.clone(), self.directory.clone());
         let newest = self.settings().number("index.max_commits");
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            shown.extend(exploration::shown(&directory, &scope, &commented)?);
+            shown.extend(exploration::shown(&directory, &scope, &held)?);
             let reader = code.reader(&scope).map_err(read_error)?;
             let mut visited = reader.visited().unwrap_or_default();
             // Without a commit no state of the working tree has one.
