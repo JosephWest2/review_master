@@ -32,6 +32,10 @@ interface Report {
   indexes: Index[];
   reused: [language: string, project: string][];
   builds: (Index & { progress: string; seconds: number })[];
+  /** With source here. */
+  languages: string[];
+  /** The code shown is not that of the working tree. */
+  elsewhere: boolean;
   commit?: string;
   tree: string;
 }
@@ -112,9 +116,10 @@ export function Indexes(props: {
   }
 
   const languages = (data: Report) => {
-    return [
-      ...new Set([...data.indexes, ...data.indexers].map((i) => i.language)),
-    ];
+    const here = data.indexers.filter(
+      (i) => i.installed || data.languages.includes(i.language),
+    );
+    return [...new Set([...data.indexes, ...here].map((i) => i.language))];
   };
 
   const busy = () => !!pending().length || running();
@@ -141,7 +146,8 @@ export function Indexes(props: {
         (i) => i.language === language,
       );
       // Without a project file, the root can still be tried.
-      if (!own.length) return ["."];
+      if (!own.length)
+        return report()?.languages.includes(language) ? ["."] : [];
       return [...new Set(own.map((i) => i.project))].sort();
     };
     return (
@@ -222,7 +228,7 @@ export function Indexes(props: {
               Detach
             </button>
           </Show>
-          <Show when={available() !== undefined}>
+          <Show when={available() !== undefined && !report()?.elsewhere}>
             <button
               type="button"
               class="link"
@@ -267,7 +273,11 @@ export function Indexes(props: {
                 Working tree · {attempt().state} · {attempt().seconds}s
               </strong>
               <div>{attempt().error || attempt().progress}</div>
-              <For each={own(attempt())}>
+              <For
+                each={own(attempt())?.filter(
+                  (w) => !index()?.warnings?.includes(w),
+                )}
+              >
                 {(warning) => <p class="warning">{warning}</p>}
               </For>
             </div>
@@ -344,7 +354,13 @@ export function Indexes(props: {
         <Show when={report()} fallback={!loadError() && "Loading indexes…"}>
           {(data) => (
             <>
-              <div class="flex">
+              <Show when={data().elsewhere}>
+                <p>
+                  This code differs from the working tree, so a build would not
+                  help here.
+                </p>
+              </Show>
+              <div class="flex" hidden={data().elsewhere}>
                 <button
                   type="button"
                   class="btn"

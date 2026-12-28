@@ -1083,6 +1083,7 @@ export async function repositoryIndexes(page, fixture) {
     await button(panel, "Retry").click();
     retried.resolve();
     await show(rust, "rust-analyzer 1.2.3 · Not installed");
+    assert.equal(await panel.getByRole("region", { name: "Go" }).count(), 0);
     await page.unroute(reads);
     assert.equal(await panel.locator('[role="alert"]').count(), 0);
     await show(panel, "precise definitions");
@@ -1223,18 +1224,12 @@ export async function repositoryIndexes(page, fixture) {
     await button(panel, "base").click();
     await show(rust, "No index");
     assert.equal(await rust.getByText(reused).count(), 0);
-    const baseBuild = page.waitForResponse(
-      (res) =>
-        res.url().endsWith("/owner/build_index") && res.request().postDataJSON().side === "base",
-    );
-    await button(rust, "Build").click();
-    const response = await baseBuild;
-    assert.ok(response.ok());
-    await response.finished();
-    await show(rust, reused);
-    await show(rust, "No index");
+    // A build covers the working tree, which would not help here.
+    await show(panel, "differs from the working tree");
+    assert.equal(await panel.getByRole("button", { name: /build/i }).count(), 0);
     await button(panel, "head").click();
     await show(rust, "Attached · current");
+    await button(rust, "Rebuild").click();
     await show(rust, reused);
     put("Cargo.lock", "after");
     await focus();
