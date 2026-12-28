@@ -647,7 +647,14 @@ async fn review(State(api): State<Api>, uri: Uri, headers: HeaderMap) -> Respons
             .get("sec-fetch-dest")
             .is_some_and(|v| v == "document")
     {
-        return axum::response::Html(r#"<!doctype html><title>Review Master</title><script type="module" src="/handoff.js"></script>Opening review…"#).into_response();
+        // The page itself knows a reload from a link, and starts the reader in place,
+        // so that a tab keeps its scroll and layout.
+        return axum::response::Html(include_str!("../../../client/dist/index.html").replacen(
+            r#"<script type="module" crossorigin src="#,
+            r#"<script type="module" src="/handoff.js" data-reader="#,
+            1,
+        ))
+        .into_response();
     }
     asset(Uri::from_static("/")).await
 }

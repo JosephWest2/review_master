@@ -110,6 +110,12 @@ export const choice = <T extends Shortcut>(e: KeyboardEvent, ...ids: T[]) =>
 export const closes = (e: KeyboardEvent) => is(e, "close");
 // Escape leaves a text field, and a letter does not.
 export const leaves = (e: KeyboardEvent) => closes(e) && !edits(pressed(e));
+// A card that is open takes a closing key alone. What is under it takes the next.
+export function closesCard(e: KeyboardEvent, card: unknown) {
+  if (!card || !closes(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+}
 
 // The browser closes a dialog on Escape unless its key press is prevented. It
 // also clears a search field, which stays.

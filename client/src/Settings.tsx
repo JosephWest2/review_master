@@ -18,7 +18,7 @@ import { OwnerError, request } from "./api";
 import { shortcutOf } from "./behaviour";
 import { ColorField, type Colors } from "./ColorField";
 import { shown as shownKey } from "./commands";
-import { withoutStylesheet } from "./look";
+import { overruled, withoutStylesheet } from "./look";
 import { ShortcutField } from "./ShortcutField";
 
 export interface Setting {
@@ -441,6 +441,10 @@ export function settingsWindow(
       if (shortcutOf(s.key)) setBefore([...(s.value as string[])]);
     }
     const colors = s.accepted as Colors;
+    const property =
+      s.control === "color"
+        ? colors.property
+        : s.key.replace("viewer.", "").replaceAll("_", "-");
     const follow =
       s.control === "color" &&
       (colors.follows ? "Follow line" : "Follow scheme");
@@ -596,6 +600,18 @@ export function settingsWindow(
                 </div>
               )}
             </For>
+            <Show when={overruled(`--${property}`)}>
+              <div>
+                This is set by{" "}
+                <button
+                  type="button"
+                  class="link"
+                  onClick={() => setQuery("viewer.stylesheet")}
+                >
+                  Your own CSS
+                </button>
+              </div>
+            </Show>
             <Show when={s.control === "css" && withoutStylesheet}>
               <div>
                 This window was opened without your CSS. Open Review Master

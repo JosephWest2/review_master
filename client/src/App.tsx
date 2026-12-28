@@ -104,6 +104,7 @@ import { Launcher } from "./Launcher";
 import { Markdown, readNotes } from "./Markdown";
 import { fades } from "./motion";
 import {
+  closedAt,
   comeBack,
   isCurrent,
   itemPlace,
@@ -114,6 +115,7 @@ import {
   type Position,
   remember,
   returned,
+  sound,
   update,
 } from "./navigation";
 import { Keys, Overlay } from "./Overlay";
@@ -131,7 +133,7 @@ import {
   overlaps,
   type Page,
   query,
-  type Rows,
+  Rows,
 } from "./viewer/rows";
 import {
   fullPath,
@@ -504,14 +506,21 @@ export function App() {
   const input = createMemo(() => inputAt(snapshot()));
   // Reads what another version shows here, so that the code does not go away
   // until its rows are there.
-  async function readAhead(at: Comparison) {
+  async function readAhead(at: Comparison, kept?: number) {
     const wanted = inputAt(at);
     const here = viewer()?.position();
     if (!wanted || !here) return;
-    // The page says itself what is wrong when it opens them.
-    await openRows(wanted)
-      .destination(here.side, here.line)
-      .catch(() => {});
+    const rows = openRows(wanted);
+    try {
+      const row = kept
+        ? await rows.destination("head", kept)
+        : await rows.destination(here.side, here.line);
+      if (kept && row !== undefined)
+        await rows.ensure(row - Rows.pageSize, row + Rows.pageSize);
+      return rows;
+    } catch {
+      // The page says itself what is wrong when it opens them.
+    }
   }
   const active = () =>
     review()?.status === "pending" || review()?.status === "responded";
@@ -991,6 +1000,8 @@ export function App() {
   }
   function answer(option?: Choice) {
     setChoice(option);
+    // What is typed in a comment that is open is a draft from here on.
+    comments.close(false);
     modal("respond");
   }
   const scrolled = (here: Place) => {
@@ -1753,6 +1764,7 @@ export function App() {
   function changeSnapshot(
     next: Comparison & { seek?: boolean },
     mode?: "replace" | { show: number },
+    kept?: ReturnType<Viewer["carried"]>,
   ) {
     const here = place();
     if (!here) return;
@@ -1761,7 +1773,12 @@ export function App() {
     const target = here.target?.checked
       ? { path: source()?.path ?? here.target.path }
       : here.target;
-    const position = viewer()?.position() ?? here.position;
+    const position = kept?.position ?? viewer()?.position() ?? here.position;
+    let match = search.place();
+    if (match && kept) {
+      const line = kept.line(match.side as Side, match.line);
+      match = line ? { ...match, line } : undefined;
+    }
     const { checked, lines, base_lines } = here.target ?? {};
     // Only the rows say which new line an old one leads to, and where a Reload
     // finds the line again. Without them it is the one of its number.
@@ -1783,7 +1800,7 @@ export function App() {
         kept: here.kept,
         baseVisit: baseVisit(),
         scrolled: scrolled(here),
-        match: search.place(),
+        match,
         target,
         position: position ?? shown,
       },
@@ -1882,15 +1899,32 @@ export function App() {
     if (!current || !live()) return;
     let stopped = false,
       running = false;
+    // While Changed on disk waits, only what brings these lines back can change the
+    // screen. So the page looks less and less often, and at once when nothing that a
+    // person has open or marked holds it any more.
+    const every = behaviour("viewer.refresh_ms");
+    let pause = every;
+    let again = 0;
+    let held = false;
+    function waits(exploration_id: string, holds: boolean) {
+      setPending(exploration_id);
+      held = holds;
+      pause = Math.min(2 * pause, Math.max(60_000, every));
+      again = performance.now() + pause;
+    }
     // Peek, a list, a jump that waits for the index, a card and marked text would
     // go with the next version, which can come every few seconds. A pointer can
     // rest on a name for hours, and text can stay marked, so those two hold it up
-    // for a minute.
-    function reads() {
+    // for a minute. When the open file changed they wait for Reload, as marked ranges
+    // do, which have the line numbers of this version.
+    function reads(changed: boolean) {
       if (follow.waits() || follow.peeked() || locations.pins().length)
         return true;
-      if (Date.now() - (newer()?.since ?? 0) > 60_000) return false;
-      const marked = viewer()?.selected();
+      const { lines, base_lines } = input() ?? {};
+      if (changed && (lines?.length || base_lines?.length || viewer()?.marks()))
+        return true;
+      if (!changed && Date.now() - (newer()?.since ?? 0) > 60_000) return false;
+      const marked = viewer()?.marked();
       return (
         !!document.querySelector(".signature") ||
         // Not the text that is selected in a field.
@@ -1901,55 +1935,74 @@ export function App() {
       if (
         running ||
         document.hidden ||
-        pending() ||
         comments.visible() ||
         launcher() ||
         panel()
       )
         return;
+      if (pending() && performance.now() < again && (!held || reads(true)))
+        return;
       running = true;
       try {
         const id = navigation;
-        const result = await capture({ from, refresh: true, watching });
+        const seen = viewer()?.seen();
+        const result = await capture({ from, refresh: true, watching, seen });
         if (stopped || id !== navigation || busy()) return;
         if (result.unchanged) {
           setWatchError("");
+          setPending();
           setFound();
+          pause = every;
           return;
         }
         setWatchError("");
-        if (result.changed || comments.visible())
-          setPending(result.exploration_id);
+        const { exploration_id, changed = false } = result;
+        if (comments.visible()) waits(exploration_id, true);
         else {
-          const { exploration_id } = result;
           const since = newer()?.since;
           // A pointer that passes a name does not bring the notice.
           const stays = since !== undefined;
           setFound({ from, exploration_id, since: since ?? Date.now(), stays });
-          if (reads()) return;
+          const holds = reads(changed);
+          if (changed && (holds || !result.seen_at))
+            return waits(exploration_id, holds);
+          if (!changed) {
+            setPending();
+            pause = every;
+          }
+          if (holds) return;
           const next = { ...from, exploration_id };
           // First, or the rows ask for an index that starts from nothing.
           await goesOn(from, next);
-          await readAhead(next);
+          const rows = await readAhead(next, result.seen_at);
+          const kept =
+            rows && seen && result.seen_at
+              ? viewer()?.carried(rows, seen, result.seen_at)
+              : undefined;
+          // Scrolled meanwhile, it only looks again.
+          const same = String(viewer()?.seen()) === String(seen);
+          if (changed && !kept && same && !stopped && id === navigation)
+            waits(exploration_id, false);
           if (
+            (changed && !kept) ||
             stopped ||
             id !== navigation ||
             busy() ||
             comments.visible() ||
             launcher() ||
             panel() ||
-            reads()
+            reads(changed)
           )
             await goesOn(next, from);
           // Nobody asked for it, so it closes nothing.
-          else goOn({ asked: 0 }, () => changeSnapshot(next, "replace"));
+          else goOn({ asked: 0 }, () => changeSnapshot(next, "replace", kept));
         }
       } catch (e) {
         if (!stopped) setWatchError(String(e));
       } finally {
         running = false;
       }
-    }, behaviour("viewer.refresh_ms"));
+    }, every);
     onCleanup(() => {
       stopped = true;
       clearInterval(timer);
@@ -2889,13 +2942,14 @@ export function App() {
         close();
         return;
       }
-      const covered = compactWindow() && sidebar();
-      dismissSidebar();
-      if (
-        leaves(e)
-          ? document.activeElement?.matches("input,select,textarea")
-          : covered
-      )
+      if (compactWindow() && sidebar()) {
+        // It covers the code, and a list there takes the next press.
+        e.preventDefault();
+        dismissSidebar();
+        focusReader();
+        return;
+      }
+      if (leaves(e) && document.activeElement?.matches("input,select,textarea"))
         focusReader();
     }
     // The browser scrolls a focused Peek with these keys, whichever commands
@@ -2981,7 +3035,46 @@ export function App() {
     // Back leads out of this page. It can also fail, and then the keys work.
     if (loading?.travels) stop();
     const here = place();
-    if (here) leave(state(here));
+    if (!here) return;
+    const last = state(here);
+    leave(last);
+    // The window opens again there.
+    if (desktop && isCurrent())
+      document.dispatchEvent(
+        new CustomEvent("rvw-left", { detail: JSON.stringify(last) }),
+      );
+  }
+  // The place that the window was closed at, as the code is now.
+  async function reopened(kept: Place) {
+    const { target, review_id, revision, base_revision } = kept;
+    if (!kept.exploration_id) return open(kept, "startup");
+    let { exploration_id } = kept;
+    const load = begin();
+    try {
+      const from = { review_id, revision, base_revision, exploration_id };
+      const now = await capture({ from, refresh: true });
+      if (loading !== load) return;
+      if (now.exploration_id) exploration_id = now.exploration_id;
+      if (now.exploration_id && target) {
+        const as = { layout: "unified", changes_only: false } as const;
+        const file = { path: target.path };
+        const rows = openRows(query({ ...from, exploration_id }, file, as));
+        // Only a file that is gone counts. The page says what else is wrong.
+        const gone = await rows.ready.then(
+          () => false,
+          (e) => reason(e) === "This file is not in this version",
+        );
+        if (loading !== load) return;
+        if (gone) {
+          notify(`${target.path} is gone since the window was closed.`);
+          return open({ ...from, exploration_id }, "startup");
+        }
+      }
+    } catch {
+      // Opening the version it had says whether that is there.
+      if (loading !== load) return;
+    }
+    open({ ...kept, exploration_id }, "startup");
   }
   onMount(() => {
     void look.load();
@@ -3058,8 +3151,13 @@ export function App() {
     );
     // A link to the same address opens the place it names. The browser can give
     // it the state of the entry it replaces.
+    const kept = !history.state && closedAt();
     const named = history.state ?? link();
-    open((pageLoad?.type !== "navigate" && left()) || named, "startup");
+    if (kept) void reopened(sound(kept));
+    else {
+      const last = pageLoad?.type !== "navigate" && left();
+      open(sound(last || named), "startup");
+    }
     onCleanup(() => {
       navigation++;
       controller.abort();
@@ -3548,15 +3646,15 @@ export function App() {
                 <Show when={watchError()}>
                   <div class="banner">{watchError()}</div>
                 </Show>
-                <Show when={pending()}>
-                  <div class="banner">
-                    Changed on disk <ReloadButton />
-                  </div>
-                </Show>
                 <session.Banner />
                 <search.Bar />
                 {/* It is there before its text, so that a reader is told of that. */}
                 <div class="otherFiles" role="status" aria-atomic="false">
+                  <Show when={pending()}>
+                    <div class="banner">
+                      Changed on disk <ReloadButton />
+                    </div>
+                  </Show>
                   <Show when={newer()?.stays && !pending()}>
                     <div class="banner">
                       <span class="wide">
@@ -3735,6 +3833,11 @@ export function App() {
                 <Respond
                   view={data() as View}
                   option={choice()}
+                  unsent={comments.unsent()}
+                  drafts={() => {
+                    closePanel();
+                    comments.list();
+                  }}
                   close={closePanel}
                   saved={() => saving}
                   sent={(submitted) => {

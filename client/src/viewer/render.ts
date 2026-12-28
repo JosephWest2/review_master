@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createRoot, on } from "solid-js";
 import type { Interval, Side } from "../api";
-import { type Command, choice, tip } from "../commands";
+import { type Command, choice, closesCard, tip } from "../commands";
 import { ownRules } from "../look";
 import type { Place, Position } from "../navigation";
 import { findLayer } from "./find";
@@ -18,7 +18,7 @@ import {
   repaint,
   strip,
 } from "./paint";
-import { textAround } from "./place";
+import { sameRows, textAround } from "./place";
 import { visibleInk } from "./popover";
 import { removedMarks } from "./removed";
 import {
@@ -423,6 +423,7 @@ export function renderCode(
         baseId: page.before?.id,
         headId: page.after?.id,
         same,
+        around: !same && data?.head ? textAround(rows, cell.line) : undefined,
         headAnchor,
         headOffset,
         offset: top - heights.top(row),
@@ -447,6 +448,66 @@ export function renderCode(
             }
           : undefined,
       };
+  }
+  function rowsInView(): Interval {
+    const last = heights.row(host.scrollTop + host.clientHeight - 1);
+    return [heights.row(host.scrollTop), Math.min(last, total - 1)];
+  }
+  function seen(): Interval | undefined {
+    const [first, last] = rowsInView();
+    const lines: number[] = [];
+    for (let i = first; i <= last; i++) {
+      const line = rows.data.get(i)?.head?.line;
+      if (line) lines.push(line);
+    }
+    const end = lines.at(-1);
+    return end ? [lines[0], end] : undefined;
+  }
+  function carried(next: Rows, [top, end]: Interval, kept: number) {
+    const [first, last] = rowsInView();
+    const here = position();
+    const now = seen();
+    const from = rows.loaded("head", top);
+    const to = next.loaded("head", kept);
+    // Another file to compare with has other lines, and its rows count otherwise.
+    const { page: then } = next;
+    if (!here || !then || then.before?.id !== page.before?.id) return;
+    if (from === undefined || to === undefined) return;
+    if (now?.[0] !== top || now[1] !== end) return;
+    const by = to - from;
+    if (!sameRows(rows, next, first, last, by)) return;
+    const line = (of: Side, line?: number) => {
+      const row = line === undefined ? undefined : rows.loaded(of, line);
+      // Lines that are not on screen can have gone another way.
+      if (row === undefined || row < first || row > last) return;
+      return next.data.get(row + by)?.[of]?.line;
+    };
+    const place = line(here.side, here.line);
+    if (place === undefined) return;
+    const { same, active, went, pressed: click } = here;
+    const both = same && line("head", same.line);
+    const cursor = active && line(active.side, active.line);
+    const name = went && line(went.side, went.line);
+    const clickedLine = click && line(click.side, click.line);
+    const moved: Position = {
+      ...here,
+      line: place,
+      headId: then.after?.id,
+      same: both ? { ...same, line: both } : undefined,
+      around: here.around && textAround(next, place),
+      headAnchor: line("head", here.headAnchor),
+      went: name ? { ...went, line: name } : undefined,
+      pressed: clickedLine ? { ...click, line: clickedLine } : undefined,
+      active: cursor
+        ? {
+            ...active,
+            line: cursor,
+            headLine: line("head", active.headLine),
+            around: active.around && textAround(next, cursor),
+          }
+        : undefined,
+    };
+    return { position: moved, line };
   }
   function context(refresh: () => void) {
     const visibleLines: Partial<Record<Side, [number, number]>> = {};
@@ -976,7 +1037,9 @@ export function renderCode(
         const open = rows.runs(i).every((r) => r.open);
         node = paintRow(row, i, total, rowLayout, open);
         paintRanges(node, row, i, rowLayout, listed, range);
-        pin(node, wrap ? "min-height" : "height", heights.line);
+        // The browser rounds the top and the height down, each for itself. Rows
+        // a trifle taller leave no line of the background between them.
+        pin(node, wrap ? "min-height" : "height", heights.line + 1 / 32);
         block.insertBefore(node, next);
         lines.set(i, node);
         hits.set(i, rowHit(node, row, i, split, counted, heights.line));
@@ -997,7 +1060,9 @@ export function renderCode(
             ? heights.row(y + pointer.y - host.getBoundingClientRect().top)
             : top);
       const before = heights.top(anchor);
-      for (const [i, node] of lines) heights.measure(i, node.offsetHeight);
+      // Neither rounded to whole pixels nor scaled by the zoom of the page.
+      for (const [i, node] of lines)
+        heights.measure(i, parseFloat(getComputedStyle(node).height));
       pin(block, "height", heights.top(total));
       // The opening page can start at the snippet. Its estimated context
       // may clamp at a file edge until the missing rows have wrapped.
@@ -1401,6 +1466,7 @@ export function renderCode(
   document.addEventListener(
     "keydown",
     (e) => {
+      closesCard(e, hint.shown());
       // In particular, holding Ctrl or Cmd to follow a name should leave
       // the preview on screen while deciding whether to click it.
       // Follow commands take the actual card before dismissing the
@@ -2204,6 +2270,7 @@ export function renderCode(
     target,
     selected,
     marked,
+    marks: () => !!selection && !selection.clicked,
     commandTarget,
     selectPeek,
     referenceSelection() {
@@ -2233,6 +2300,8 @@ export function renderCode(
       };
     },
     position,
+    seen,
+    carried,
     open,
     context,
     change,

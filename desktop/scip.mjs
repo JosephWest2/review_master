@@ -205,7 +205,7 @@ async function earlyUses(page, review, run) {
     await page.keyboard.press("w");
     const panel = page.locator(".usagePanel");
     await panel.getByRole("button", { name: "More uses" }).waitFor();
-    assert.equal(await panel.locator(".locationCount").textContent(), "64");
+    assert.equal(await panel.locator(".locationCount").textContent(), "64+");
     await panel.locator(".results button").first().hover();
     await page.keyboard.press("v");
     const peek = page.locator(".peek");
@@ -270,7 +270,7 @@ async function attachmentChanges(page, review, path, run) {
     const showUses = async () => {
       await page.keyboard.press("w");
       await more.waitFor();
-      assert.equal(await count.textContent(), "64");
+      assert.equal(await count.textContent(), "64+");
     };
     if (change === "none") {
       // The new list can also arrive *before* the updated file links.
@@ -361,7 +361,7 @@ async function oneIndex(page, more, panel) {
     await page.locator(".signature .provenance").getByText("Definition", { exact: true }).waitFor();
     await page.keyboard.press("w");
     await more.click();
-    await panel.locator(".locationCount").getByText("68", { exact: true }).waitFor();
+    await panel.locator(".locationCount").getByText("68+", { exact: true }).waitFor();
     await more.click();
     await panel.getByText("Index changed. Run Where used again.").waitFor();
   } finally {

@@ -143,3 +143,66 @@ test("the cursor finds its line again after edits on any side of it", async () =
   ]);
   assert.equal(await go(304, few), 304);
 });
+
+test("the rows on screen are the same only as they were", async () => {
+  const { sameRows } = await load("viewer/place.ts");
+  const file = (lines) => ({
+    data: new Map(
+      lines.map((text, i) => [
+        i,
+        { head: { line: i + 1, text }, base: null, changed: false },
+      ]),
+    ),
+  });
+  const lines = Array.from({ length: 60 }, (_, i) => `line ${i}`);
+  const same = (after, by) => sameRows(file(lines), file(after), 20, 39, by);
+  assert.equal(same(["new", ...lines, "more"], 1), true);
+  assert.equal(same(["new", ...lines], 0), false);
+  assert.equal(same(lines.with(30, "changed"), 0), false);
+  assert.equal(same(lines.slice(0, 39), 0), false);
+});
+
+test("a place of another shape opens its file without its lines", async () => {
+  const { sound } = await load("navigation.ts");
+  const position = {
+    side: "head",
+    line: 20,
+    offset: 0.5,
+    baseId: "",
+    went: { path: "a.ts", side: "head", line: 1, columns: [1, 0] },
+    active: { side: "head", line: 21, column: 1, around: [null, "a"] },
+  };
+  const place = { exploration_id: "a", target: { path: "a.ts" }, position };
+  const bare = { exploration_id: "a", target: { path: "a.ts" } };
+  assert.deepEqual(sound(place), place);
+  assert.deepEqual(sound({ review_id: "rv_1" }), { review_id: "rv_1" });
+  for (const other of [
+    { row: 20 },
+    { ...position, side: "new" },
+    { ...position, line: null },
+    { ...position, active: { side: "head" } },
+    [],
+    null,
+  ])
+    assert.deepEqual(sound({ ...place, position: other }), bare);
+  assert.deepEqual(sound({ ...place, opened: { runs: 1 } }), bare);
+  const target = { path: "a.ts", lines: ["1-2"] };
+  assert.deepEqual(sound({ ...bare, target }), bare);
+});
+
+test("without a cursor in view the line at the top holds the place", async () => {
+  const { followed, textAround } = await load("viewer/place.ts");
+  const lines = Array.from({ length: 300 }, (_, i) => ["", `line ${i}`]);
+  const more = Array.from({ length: 31 }, (_, i) => ["", `new ${i}`]);
+  const place = {
+    side: "head",
+    line: 200,
+    offset: 5,
+    headId: "old",
+    around: textAround(added(lines), 200),
+  };
+  const after = [...more, ...lines];
+  const page = { after: { id: "new" }, head: { lines: after.length } };
+  const { line, offset } = await followed(added(after), page, place);
+  assert.deepEqual([line, offset], [231, 5]);
+});

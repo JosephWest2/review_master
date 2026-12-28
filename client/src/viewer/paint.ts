@@ -198,8 +198,8 @@ export class Heights {
   }
   measure(i: number, height: number) {
     if (!this.tree) return;
-    // offsetHeight rounds to whole pixels, and the count of removed lines
-    // makes a row slightly taller. Keep the exact pitch for one line.
+    // The count of removed lines makes a row slightly taller. Keep the exact
+    // pitch for one line.
     const extra = height < 1.1 * this.line ? 0 : height - this.line;
     const delta = extra - (this.extra(i + 1) - this.extra(i));
     if (delta)

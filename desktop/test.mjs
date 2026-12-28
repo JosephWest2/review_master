@@ -361,6 +361,16 @@ async function refusedStart(t, root, env, executablePath, install) {
   );
 }
 
+// The first whole line in view of a file made by `numbered`.
+const firstLine = (page) =>
+  page.locator(".code").evaluate((el) => {
+    const { left, top } = el.getBoundingClientRect();
+    const row = document.elementFromPoint(left + 150, top + 15).closest(".row");
+    return /Line -?\d+/.exec(row.textContent)[0];
+  });
+const numbered = (first, last) =>
+  Array.from({ length: last - first + 1 }, (_, i) => `Line ${first + i} \n`).join("");
+
 const place = (app) =>
   app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds());
 
@@ -436,8 +446,11 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
 
   phase("port taken during an update");
   const { app, page, closed } = await opened();
-  // It opens where the last one was closed.
-  assert.deepEqual([page.url(), await place(app)], left);
+  // It opens where the last one was closed, at the line that a person read. Others came
+  // above it meanwhile.
+  assert.deepEqual(await place(app), left);
+  await page.locator(".source").filter({ hasText: "Line 200 " }).waitFor();
+  assert.equal(await firstLine(page), "Line 200");
   const comment = await write(page);
   await comment.pressSequentially("Written ");
   await page.evaluate(() => {
@@ -892,7 +905,7 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     return [contents.getURL(), await contents.mainFrame.executeJavaScript("location.href")];
   });
   const opens = (address) => {
-    const id = /#explore=(\w+)$/.exec(address)?.[1];
+    const id = /#explore=(\w+)/.exec(address)?.[1];
     return id && JSON.parse(readFileSync(join(data, "explorations", id), "utf8")).repo;
   };
   // Which page each one names, for a failure.
@@ -908,7 +921,8 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   const saved = JSON.parse(readFileSync(join(data, "desktop/window.json"), "utf8"));
   known.saved = saved.path;
   const url = new URL(shown[0]);
-  assert.equal(saved.path, url.pathname + url.hash, says());
+  // The page adds its place, if it has one yet.
+  assert.equal(saved.path.split("&place=")[0], url.pathname + url.hash, says());
   cli("stop");
   start(rvw, port);
 }
@@ -960,12 +974,26 @@ async function installed(t, part, phase) {
     );
   }
 
+  // Everything that the app asks of another machine comes here, also what Chromium asks
+  // by itself. Its own daemon is on this machine, and Chromium goes there directly.
+  const outside = [];
+  const others = createPages((request, response) => {
+    outside.push(request.url);
+    response.writeHead(502).end();
+  });
+  others.on("connect", (request, socket) => {
+    outside.push(request.url);
+    socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+  });
+  await new Promise((done) => others.listen(0, "127.0.0.1", done));
+  t.after(() => others.close());
+
   const actionTimeout = 5000;
   const launch = async (startup = false, extra = {}) => {
     app = await _electron.launch({
       executablePath,
       env: { ...env, ...extra },
-      args: flags,
+      args: [...flags, `--proxy-server=http://127.0.0.1:${others.address().port}`],
       chromiumSandbox: true,
       timeout: 15000,
     });
@@ -1529,6 +1557,18 @@ async function installed(t, part, phase) {
   );
   assert.equal(await window.evaluate((w) => w.isVisible()), true);
   assert.equal(app.windows().length, 1);
+  // A reload and going back stay in the tab. They start the reader in the same page, which
+  // the browser has the place for.
+  const arrives = async (type) => {
+    await tab.locator("#root > *").first().waitFor();
+    const was = await tab.evaluate(() => performance.getEntriesByType("navigation")[0].type);
+    assert.equal(was, type);
+  };
+  await tab.reload();
+  await arrives("reload");
+  await tab.goBack();
+  await tab.goForward();
+  await arrives("back_forward");
   phase("desktop review");
   assert.doesNotMatch(readFileSync(join(data, "daemon.log"), "utf8"), /rvwt_|rvwb_/);
   const code = codeFixture(root, env, rvw);
@@ -2109,9 +2149,19 @@ async function installed(t, part, phase) {
   const right = workArea.x + workArea.width;
   const size = { y: 50, width: 900, height: 500 };
   await window.evaluate((w, bounds) => w.setBounds(bounds), { x: right - 500, ...size });
-  const left = [page.url(), { x: right - 900, ...size }];
+  const left = { x: right - 900, ...size };
+  const read = join(root, "read");
+  mkdirSync(read);
+  writeFileSync(join(read, "long.txt"), numbered(1, 400));
+  assert.match(cli(read), /window/);
+  await source("Line 1 ");
+  await page.locator(".code").evaluate((el) => {
+    el.scrollTop = 199 * Number.parseFloat(getComputedStyle(el).lineHeight);
+  });
+  await page.locator(".source").filter({ hasText: "Line 200 " }).waitFor();
   await app.close();
   app = null;
+  writeFileSync(join(read, "long.txt"), numbered(-30, 400));
 
   installMain(original);
   const relaunch = async (extra) => {
@@ -2179,6 +2229,7 @@ async function installed(t, part, phase) {
   assert.equal(await owner(tab), 200);
   await app.close();
   app = null;
+  assert.deepEqual(outside, [], "the app connected to other machines");
   env.RVW_PORT = "0";
   phase("desktop refused start");
   await refusedStart(t, root, env, executablePath, (rvw) =>

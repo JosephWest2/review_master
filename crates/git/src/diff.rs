@@ -364,6 +364,106 @@ pub(super) fn strip(bytes: &[u8]) -> &[u8] {
         .unwrap_or(bytes)
 }
 
+/// Where the lines from `first` to `last` of the old text begin in the new one. None if
+/// one of them changed, or if equal lines leave open which of them are meant.
+pub(super) fn kept(a: &[u8], b: &[u8], [first, last]: [usize; 2], limit: usize) -> Option<usize> {
+    fn lines(text: &[u8]) -> Vec<&[u8]> {
+        text.split_inclusive(|b| *b == b'\n').map(strip).collect()
+    }
+    let (old, new) = (lines(a), lines(b));
+    let start = first.checked_sub(1)?;
+    let seen = old.get(start..last).filter(|seen| !seen.is_empty())?;
+    // All that changed is below them, or all of it is above them.
+    let same = |pairs: &mut dyn Iterator<Item = (&&[u8], &&[u8])>| {
+        pairs.take_while(|(a, b)| a == b).count()
+    };
+    if last <= same(&mut old.iter().zip(&new)) {
+        return Some(first);
+    }
+    if old.len() - start <= same(&mut old.iter().rev().zip(new.iter().rev())) {
+        return Some(new.len() - (old.len() - start) + 1);
+    }
+    if old.len().max(new.len()) > limit {
+        return None;
+    }
+    // With changes on both sides a diff can take equal lines for one another.
+    let once = |text: &[&[u8]]| {
+        text.windows(seen.len())
+            .filter(|w| *w == seen)
+            .take(2)
+            .count()
+            == 1
+    };
+    if !once(&old) || !once(&new) {
+        return None;
+    }
+    let input = InternedInput::new(a, b);
+    let mut diff = Diff::compute(Algorithm::Histogram, &input);
+    diff.postprocess_lines(&input);
+    let mut at = first;
+    for hunk in diff.hunks() {
+        let (from, to) = (hunk.before.start as usize, hunk.before.end as usize);
+        if from >= last {
+            break;
+        }
+        if to > start {
+            return None;
+        }
+        at = hunk.after.end as usize + first - to;
+    }
+    Some(at)
+}
+
+#[test]
+fn only_the_very_lines_are_kept() {
+    let find = |old: &[String], new: &[String], lines| {
+        kept(
+            old.concat().as_bytes(),
+            new.concat().as_bytes(),
+            lines,
+            1000,
+        )
+    };
+    let some = |name: &str, n: usize| (1..=n).map(|i| format!("{name} {i}\n")).collect::<Vec<_>>();
+    let edit = |text: &[String], line: usize| {
+        let mut text = text.to_vec();
+        text[line - 1] = "changed\n".into();
+        text
+    };
+    // The block on screen is in the file twice, and a line of it changes.
+    let block = some("block", 50);
+    let twice = [some("a", 100), block.clone(), some("b", 100), block].concat();
+    assert_eq!(find(&twice, &edit(&twice, 121), [106, 140]), None);
+    assert_eq!(find(&twice, &edit(&twice, 271), [106, 140]), Some(106));
+    assert_eq!(find(&twice, &edit(&twice, 121), [256, 290]), Some(256));
+    // Another line of the file becomes what the changed one was.
+    let mut swapped = twice.clone();
+    swapped[270] = "other\n".into();
+    let mut after = swapped.clone();
+    after.swap(120, 270);
+    assert_eq!(find(&swapped, &after, [106, 140]), None);
+    // Equal lines, with one of them changed, and with changes on both sides.
+    for line in ["{ \"count\": 0 },\n", "\n"] {
+        let equal = vec![line.to_owned(); 300];
+        assert_eq!(find(&equal, &edit(&equal, 166), [151, 190]), None);
+        assert_eq!(find(&equal, &edit(&equal, 200), [151, 190]), Some(151));
+        let both = edit(&edit(&equal, 100), 200);
+        assert_eq!(find(&equal, &both, [151, 190]), None);
+    }
+    // Lines that are nowhere else are found between changes, and not in two pieces.
+    let old = some("line", 300);
+    let mut new = edit(&edit(&old, 5), 280);
+    new.splice(10..12, some("new", 9));
+    assert_eq!(find(&old, &new, [101, 140]), Some(108));
+    new.insert(120, "between\n".into());
+    assert_eq!(find(&old, &new, [101, 140]), None);
+    // A line can come after the last one, which had no end.
+    assert_eq!(kept(b"a\nb", b"a\nb\nc", [1, 2], 9), Some(1));
+    assert_eq!(kept(b"a\nb", b"0\na\nb\n", [2, 2], 9), Some(3));
+    assert_eq!(kept(b"a\n", b"", [1, 1], 9), None);
+    assert_eq!(kept(b"a\n", b"a\n", [1, 2], 9), None);
+}
+
 fn rows(a: &[u8], b: &[u8], paired: bool) -> Vec<Row> {
     let mut old = a.split_inclusive(|b| *b == b'\n');
     let mut new = b.split_inclusive(|b| *b == b'\n');

@@ -73,6 +73,7 @@ function LocationHeader(props: Pick<PanelProps, "locations" | "close">) {
       <span class="locationCount">
         {l.index() >= 0 ? `${l.index() + 1} / ` : ""}
         {l.list()?.locations.length}
+        {l.list()?.more ? "+" : ""}
       </span>
       <Show when={l.list()?.badge}>
         {(badge) => <span class="provenance">{badge()}</span>}
@@ -823,6 +824,7 @@ export function searchTools(
     if (floating) return dismissPin(locations.active());
     locations.show();
     if (mode() === "all") close();
+    else viewer()?.focus();
   }
   function stepLocation(delta: number) {
     if (results && results === locations.list() && !results.locations.length)
@@ -1048,7 +1050,7 @@ export function searchTools(
     {
       id: "close",
       name: "Close locations",
-      enabled: !!locations.list()?.origin,
+      enabled: !!locations.list(),
       run: dismiss,
     },
     {
@@ -1247,7 +1249,7 @@ export function searchTools(
     if (at) {
       const line = (at.lines ?? at.base_lines)?.[0]?.[0];
       const place = line ? `${basename(at.path)} line ${line}` : at.path;
-      return `${shown.index() + 1} / ${count} · ${place}`;
+      return `${shown.index() + 1} / ${count}${list?.more ? "+" : ""} · ${place}`;
     }
     if (!list || list.pending || list.status === "Searching…") return "";
     const places = count === 1 ? "1 place" : `${count} places`;

@@ -1033,6 +1033,19 @@ export async function awayDrafts(page, root, { agent }) {
     for (const run of window.retries) run();
   });
   await page.locator(".feedbackButton").filter({ hasNotText: "outdated" }).waitFor();
+  // Answering says how many are not sent, and leads to them where they are now.
+  await press("r");
+  await page.getByText("4 drafts not sent.").waitFor();
+  assert.ok(await page.getByRole("button", { name: "Record response" }).isVisible());
+  await button("Show in Feedback").click();
+  const listed = page.locator(".feedbackRows button").filter({ hasText: "Draft" });
+  assert.equal(await listed.count(), 4);
+  assert.equal(await listed.filter({ hasText: "Outdated" }).count(), 0);
+  await listed.filter({ hasText: "Old side" }).click();
+  assert.equal(await field.inputValue(), "Old side");
+  await page.locator(".blurbTitle b").getByText("base line 21").waitFor();
+  await press("Escape");
+  await field.waitFor({ state: "detached" });
   // The old side of a renamed file, whichever name its place has.
   for (const key of ["c", "p"]) {
     assert.equal(await opens(key, "row20 = 20", "base"), "Old side", key);
@@ -1249,8 +1262,10 @@ export async function feedbackList(page, root, { agent }) {
         await post.focus();
         await press("t");
         await list.waitFor();
-        if (method === "click") await rows.nth(1).click();
+        // The draft itself comes first.
+        if (method === "click") await rows.nth(2).click();
         else {
+          await press("ArrowDown");
           await press("ArrowDown");
           await press("Enter");
         }
@@ -1310,7 +1325,9 @@ export async function feedbackList(page, root, { agent }) {
     await page.locator(".finder .option").first().click();
     await source("function twice").waitFor();
     await press("t");
-    await rows.nth(2).filter({ hasText: "Moved" }).click();
+    // Below the three drafts. That of the reply leads to its discussion.
+    await rows.nth(5).filter({ hasText: "Moved" }).waitFor();
+    await rows.filter({ hasText: "Unsent reply" }).click();
     await topic.filter({ hasText: "head line 5" }).waitFor();
     await source("Math.min").waitFor();
     assert.equal(await field.inputValue(), "Unsent reply");
