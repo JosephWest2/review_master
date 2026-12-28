@@ -2078,12 +2078,12 @@ async function installed(t, part, phase) {
       (node) => node.clientWidth > 0 && node.clientWidth >= node.scrollWidth,
     ),
   );
-  // It hangs over the right edge. The next one has its size and is in view.
+  // It hangs over the right right. The next one has its size and is in view.
   const { workArea } = await app.evaluate(({ screen }) => screen.getPrimaryDisplay());
-  const edge = workArea.x + workArea.width;
+  const right = workArea.x + workArea.width;
   const size = { y: 50, width: 900, height: 500 };
-  await window.evaluate((w, bounds) => w.setBounds(bounds), { x: edge - 500, ...size });
-  const left = [page.url(), { x: edge - 900, ...size }];
+  await window.evaluate((w, bounds) => w.setBounds(bounds), { x: right - 500, ...size });
+  const left = [page.url(), { x: right - 900, ...size }];
   await app.close();
   app = null;
 
