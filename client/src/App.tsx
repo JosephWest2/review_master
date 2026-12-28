@@ -833,18 +833,27 @@ export function App() {
           view ? request("viewer_open", { view }).then(go, fail) : go(),
       },
     ]);
-    if (!view) return;
+    const say = (text: string) =>
+      setMessages((messages) =>
+        messages.map((m) =>
+          m.opens === id && m.offers === view ? { ...m, text } : m,
+        ),
+      );
+    const exploration_id = /#explore=(\w+)/.exec(path)?.[1];
     type Who = { repo: string; agent: string; title?: string };
-    request<Who>("viewer_offered", { view }).then(
-      ({ repo, agent, title: list }) => {
-        const what = [title ?? basename(repo), list].filter(Boolean);
-        const text = `${agent} wants to show ${what.join(" · ")}`;
-        setMessages((messages) =>
-          messages.map((m) => (m.offers === view ? { ...m, text } : m)),
-        );
-      },
-      () => {},
-    );
+    if (view)
+      request<Who>("viewer_offered", { view }).then(
+        ({ repo, agent, title: list }) => {
+          const what = [title ?? basename(repo), list].filter(Boolean);
+          say(`${agent} wants to show ${what.join(" · ")}`);
+        },
+        () => {},
+      );
+    else if (exploration_id)
+      request<{ repo: string }>("get_exploration", { exploration_id }).then(
+        ({ repo }) => say(`Ready to open · ${basename(repo)}`),
+        () => {},
+      );
   }
   // An agent hears that its page is offered for as long as this request lasts. It ends
   // with the notice or with this page, and the notice ends with it.
@@ -3511,7 +3520,10 @@ export function App() {
                 />
               </Show>
               <main>
-                <div class="readerHead">
+                <div
+                  class="readerHead"
+                  classList={{ noted: items().some((item) => item.note) }}
+                >
                   <div class="toolbar bar">
                     <h1 class="cut" title={rev()?.title}>
                       {rev()?.title}
