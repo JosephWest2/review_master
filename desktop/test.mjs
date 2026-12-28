@@ -426,13 +426,52 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     );
   };
 
+  const write = async ({ app, page }) => {
+    await showFolder(page);
+    await page.evaluate(() => {
+      window.keys = [];
+      const note = (e) =>
+        window.keys.push([e.type, e.key, e.code, e.repeat, e.defaultPrevented, e.isTrusted].join());
+      addEventListener("keydown", note, true);
+      addEventListener("keydown", note);
+    });
+    await page.keyboard.press("c");
+    try {
+      await page.locator(".blurb textarea").waitFor();
+    } catch (error) {
+      const shown = await page.evaluate(() => ({
+        url: location.href.replace(/^.*?\d\//, "/"),
+        keys: window.keys,
+        active: document.activeElement?.outerHTML.slice(0, 200),
+        focused: document.hasFocus(),
+        visible: document.visibilityState,
+        size: [innerWidth, innerHeight, devicePixelRatio],
+        footer: document.querySelector("footer")?.innerText,
+        notices: document.querySelector(".messages")?.innerText,
+        row: document.querySelector(".row.active")?.innerText,
+        code: document.querySelector(".code")?.outerHTML.slice(0, 300),
+        rows: document.querySelectorAll(".code .row").length,
+        hovered: [...document.querySelectorAll(":hover")].at(-1)?.outerHTML.slice(0, 200),
+        launcher: !!document.querySelector(".launcher"),
+        dialog: document.querySelector("dialog[open]")?.innerText.slice(0, 200),
+        markers: document.querySelectorAll(".marker").length,
+        blurb: document.querySelector(".blurb")?.innerText,
+        drafts: localStorage.getItem("rvw.drafts"),
+      }));
+      const native = await app.evaluate(({ BrowserWindow, screen }) => {
+        const [w] = BrowserWindow.getAllWindows();
+        return [w.getBounds(), w.isFocused(), screen.getCursorScreenPoint(), w.isVisible()];
+      });
+      throw Error(`c opened no box: ${JSON.stringify({ ...shown, native })}`, { cause: error });
+    }
+    return page.locator(".blurb textarea");
+  };
+
   phase("port taken during an update");
   const { app, page, closed } = await opened();
   // It opens where the last one was closed.
   assert.deepEqual([page.url(), await place(app)], left);
-  await showFolder(page);
-  await page.keyboard.press("c");
-  const comment = page.locator(".blurb textarea");
+  const comment = await write({ app, page });
   await comment.pressSequentially("Written ");
   await page.evaluate(() => {
     window.before = true;
@@ -600,43 +639,7 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   // Each time, the last window took the draft along.
   const resumed = async () => {
     const window = await opened();
-    await showFolder(window.page);
-    await window.page.evaluate(() => {
-      window.keys = [];
-      const note = (e) =>
-        window.keys.push([e.type, e.key, e.code, e.repeat, e.defaultPrevented, e.isTrusted].join());
-      addEventListener("keydown", note, true);
-      addEventListener("keydown", note);
-    });
-    await window.page.keyboard.press("c");
-    try {
-      assert.equal(await window.page.locator(".blurb textarea").inputValue(), draft);
-    } catch (error) {
-      const shown = await window.page.evaluate(() => ({
-        url: location.href.replace(/^.*?\d\//, "/"),
-        keys: window.keys,
-        active: document.activeElement?.outerHTML.slice(0, 200),
-        focused: document.hasFocus(),
-        visible: document.visibilityState,
-        size: [innerWidth, innerHeight, devicePixelRatio],
-        footer: document.querySelector("footer")?.innerText,
-        notices: document.querySelector(".messages")?.innerText,
-        row: document.querySelector(".row.active")?.innerText,
-        code: document.querySelector(".code")?.outerHTML.slice(0, 300),
-        rows: document.querySelectorAll(".code .row").length,
-        hovered: [...document.querySelectorAll(":hover")].at(-1)?.outerHTML.slice(0, 200),
-        launcher: !!document.querySelector(".launcher"),
-        dialog: document.querySelector("dialog[open]")?.innerText.slice(0, 200),
-        markers: document.querySelectorAll(".marker").length,
-        blurb: document.querySelector(".blurb")?.innerText,
-        drafts: localStorage.getItem("rvw.drafts"),
-      }));
-      const native = await window.app.evaluate(({ BrowserWindow, screen }) => {
-        const [w] = BrowserWindow.getAllWindows();
-        return [w.getBounds(), w.isFocused(), screen.getCursorScreenPoint(), w.isVisible()];
-      });
-      throw Error(`c opened no box: ${JSON.stringify({ ...shown, native })}`, { cause: error });
-    }
+    assert.equal(await (await write(window)).inputValue(), draft);
     return window;
   };
 
