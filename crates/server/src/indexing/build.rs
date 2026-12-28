@@ -247,6 +247,18 @@ struct Place {
     separate: Vec<PathBuf>,
     /// The Python files that Git saves in it.
     files: Vec<String>,
+    /// Other worktrees in the repository.
+    worktrees: Vec<String>,
+}
+
+impl Place {
+    /// The other worktree that a directory is in.
+    fn worktree(&self, directory: &Path) -> Option<String> {
+        let directory = directory.canonicalize().ok()?;
+        let repo = self.repo.canonicalize().ok()?;
+        let mut all = self.worktrees.iter();
+        all.find(|w| directory.starts_with(repo.join(w))).cloned()
+    }
 }
 
 impl Builds {
@@ -511,6 +523,7 @@ impl Builds {
             directory: directory.clone(),
             separate: vec![],
             files: vec![],
+            worktrees: vec![],
         };
         let installing = tokio::task::spawn_blocking({
             let data = data.clone();
@@ -578,6 +591,7 @@ impl Builds {
         };
         place.separate = separate;
         place.files = files;
+        place.worktrees = inputs.worktrees.iter().cloned().collect();
         self.update(id, |b| b.code = code);
         let given = |name: &str| environment.iter().find(|(k, _)| k == name).map(|(_, v)| v);
         let mut path = given("PATH")
@@ -712,7 +726,11 @@ impl Builds {
         };
         if let Some(text) = hook {
             let hook = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
+            let text = [include_str!("worktrees.cjs"), text].concat();
             std::fs::write(hook.path(), text)?;
+            let repo = place.repo.canonicalize()?;
+            let worktrees: Vec<_> = place.worktrees.iter().map(|w| repo.join(w)).collect();
+            command.env("RVW_WORKTREES", json!(worktrees).to_string());
             if recipe.language == "python" {
                 // In quotes, these two are the characters Node unescapes.
                 let path = hook.path().to_string_lossy();
@@ -782,14 +800,21 @@ impl Builds {
                 offline(&mut command);
                 // Even readonly go list writes go.work.sum beside the workspace.
                 let file = info["GOWORK"].as_str().unwrap_or_default();
+                let mut spec = Value::Null;
                 if !file.is_empty() && file != "off" {
+                    std::fs::metadata(file).map_err(|e| Outcome::Failed(format!("Cannot read Go workspace {file}. Restore it, correct GOWORK or unset it. {e}")))?;
+                    spec = go(&["work", "edit", "-json", file]).await?;
+                }
+                // Go refuses a module that go.work does not list, so that one
+                // stands alone.
+                if listed(&spec, Path::new(file), root) {
                     work = tempfile::tempdir_in(output.parent().unwrap())?;
                     let copy = work.path().join("go.work");
                     let dest = copy
                         .to_str()
                         .ok_or_else(|| Outcome::Failed("Expected UTF-8".into()))?;
                     let base = Path::new(file).parent().unwrap();
-                    std::fs::copy(file, &copy).map_err(|e| Outcome::Failed(format!("Cannot copy Go workspace {file}. Restore it, correct GOWORK or unset it. {e}")))?;
+                    std::fs::copy(file, &copy)?;
                     let sum = PathBuf::from(format!("{file}.sum"));
                     resolution.record(sum.clone())?;
                     if sum.exists() {
@@ -802,13 +827,6 @@ impl Builds {
                         std::os::unix::fs::symlink(&vendor, work.path().join("vendor"))
                             .map_err(|e| setup("vendored Go modules", &vendor, e))?;
                     }
-                    // Name the file that the person can correct.
-                    let spec = go(&["work", "edit", "-json", dest])
-                        .await
-                        .map_err(|e| match e {
-                            Outcome::Failed(e) => Outcome::Failed(e.replace(dest, file)),
-                            e => e,
-                        })?;
                     let edits =
                         relocate(&spec, base, file).map_err(|e| Outcome::Failed(e.to_string()))?;
                     if !edits.is_empty() {
@@ -820,6 +838,7 @@ impl Builds {
                     command.env("GOWORK", dest);
                     check.env("GOWORK", dest);
                 } else {
+                    resolution.settings["GOWORK"] = json!("off");
                     let flags = info["GOFLAGS"]
                         .as_str()
                         .unwrap_or_default()
@@ -828,21 +847,34 @@ impl Builds {
                         cmd.env("GOWORK", "off").env("GOFLAGS", &flags);
                     }
                 }
+                let packages = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
                 check
-                    .args(["list", "-deps", "-test", "./..."])
-                    .stdout(Stdio::null());
+                    .args(["list", "-deps", "-test", "-f", "{{.Dir}}", "./..."])
+                    .stdout(packages.reopen()?);
                 let (ok, log) = self
                     .run_command(id, cancel, recipe, place, check, memory, remaining())
                     .await?;
                 if !ok {
                     if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
-                        let cause = super::languages::placed(cause, root, &place.repo);
                         return Err(Outcome::Lacks(cause, line));
                     }
                     return Err(Outcome::Failed(format!(
                         "Go cannot load the packages of this module:\n{}\nCorrect that, check go list -deps -test ./... and build again.",
                         log.tail()
                     )));
+                }
+                if !place.worktrees.is_empty() {
+                    let read = std::fs::read_to_string(packages.path())?;
+                    let mut read: std::collections::BTreeSet<_> =
+                        read.lines().map(PathBuf::from).collect();
+                    // Their go.mod counts even if nothing imports them.
+                    let base = Path::new(file).parent().unwrap_or(root);
+                    let all = |key: &str| spec[key].as_array().cloned().unwrap_or_default();
+                    let used = all("Use").into_iter().map(|e| e["DiskPath"].clone());
+                    let new = all("Replace").into_iter().map(|e| e["New"]["Path"].clone());
+                    read.extend(used.chain(new).filter_map(|p| Some(base.join(p.as_str()?))));
+                    let read = read.iter().filter_map(|dir| place.worktree(dir));
+                    resolution.worktrees.extend(read);
                 }
             }
             "typescript" => {
@@ -943,6 +975,8 @@ impl Builds {
             )
             .await?;
         resolution.loaded = Some(log.loaded.unwrap_or(started));
+        let read = log.worktrees.iter().filter_map(|&w| place.worktrees.get(w));
+        resolution.worktrees.extend(read.cloned());
         if success && let Some(report) = trace {
             resolution.include(
                 serde_json::from_reader(std::fs::File::open(report)?)
@@ -1109,6 +1143,17 @@ fn heap(memory: u64) -> u64 {
     }
 }
 
+/// Whether this go.work has the module that a directory belongs to.
+fn listed(spec: &Value, file: &Path, directory: &Path) -> bool {
+    let base = file.parent().unwrap_or(file);
+    let of = |path: &Path| path.canonicalize().ok();
+    let module = directory.ancestors().find(|d| d.join("go.mod").is_file());
+    let module = module.and_then(of);
+    let mut used = spec["Use"].as_array().into_iter().flatten();
+    module.is_some()
+        && used.any(|e| of(&base.join(e["DiskPath"].as_str().unwrap_or("."))) == module)
+}
+
 // Let Go parse and rewrite the workspace, preserving its other directives.
 fn relocate(spec: &Value, base: &Path, file: &str) -> std::io::Result<Vec<String>> {
     let mut edits = vec![];
@@ -1131,13 +1176,16 @@ fn relocate(spec: &Value, base: &Path, file: &str) -> std::io::Result<Vec<String
             && let Some(path) = new["Path"].as_str().filter(|p| Path::new(p).is_relative())
         {
             let old = &entry["Old"];
+            // The indexer names the module by this path, and the import looks for it.
+            let path = base.join(path);
+            let path = path.canonicalize().unwrap_or(path);
             let version = old["Version"]
                 .as_str()
                 .map_or(String::new(), |v| format!("@{v}"));
             edits.push(format!(
                 "-replace={}{version}={}",
                 old["Path"].as_str().unwrap(),
-                base.join(path).display()
+                path.display()
             ));
         }
     }
@@ -1177,6 +1225,8 @@ struct Log {
     loaded: Option<SystemTime>,
     /// Files python.cjs left out.
     left_out: Vec<String>,
+    /// The numbers that worktrees.cjs reported.
+    worktrees: Vec<usize>,
 }
 
 impl Log {
@@ -1190,6 +1240,9 @@ impl Log {
             .and_then(|l| l.split_once(": "))
         {
             self.left_out.push(file.to_owned());
+        }
+        if let Some(worktree) = line.strip_prefix("Read in worktree ") {
+            self.worktrees.extend(worktree.parse::<usize>());
         }
         // Go says this about modules it was told not to fetch.
         if line.starts_with("go: downloading ") {

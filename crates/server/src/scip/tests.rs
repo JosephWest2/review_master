@@ -557,11 +557,15 @@ typedef unsigned char Byte;
 fn a_document_that_does_not_fit_its_file_leaves_that_file_to_the_parser() {
     // scip-python declares PEP 695 classes at the wrong place. One such
     // line in django must not refuse the other 7,000 files.
-    let f = Fixture::new(&[
+    let mut f = Fixture::new(&[
         ("a.py", "class A[T]: pass\n"),
         ("aa.py", ""),
         ("b.py", "b = 1\nb\n"),
     ]);
+    // Old source, or a test of encodings.
+    fs::write(f.dir.path().join("source/ab.py"), b"c = '\xe9'\n").unwrap();
+    f.snapshot = f.reader.snapshot("WORKTREE").unwrap();
+    let latin = doc("ab.py", vec![record("local 0", true, &[0, 0, 1])]);
     let bad = doc(
         "a.py",
         vec![record("scip-python python x 1 a/A#", true, &[0, 8, 9])],
@@ -584,18 +588,19 @@ fn a_document_that_does_not_fit_its_file_leaves_that_file_to_the_parser() {
     // A file without names is not left out in place of the refused one.
     let empty = doc("aa.py", vec![]);
     let result = f
-        .attach(&[bad_symbol.clone(), empty, good, generated])
+        .attach(&[bad_symbol.clone(), empty, latin, good, generated])
         .unwrap();
     assert_eq!(
         (result["documents"].as_u64(), result["occurrences"].as_u64()),
         (Some(2), Some(2))
     );
-    assert_eq!(result["skipped"], 2);
+    assert_eq!(result["skipped"], 3);
     let skipped = result["skipped_files"].to_string();
     assert!(
         skipped.contains("a.py: line 1: SCIP definition differs"),
         "{skipped}"
     );
+    assert!(skipped.contains("ab.py: not UTF-8 text"), "{skipped}");
     assert!(
         skipped.contains("obj/Usings.g.cs: not a saved source file"),
         "{skipped}"
@@ -5220,6 +5225,110 @@ async fn a_go_name_leads_to_the_module_that_the_project_reads() -> Result<()> {
         );
         nav.api.shutdown().await;
     }
+    Ok(())
+}
+
+// A vendored release has no index of its own. A module that go.work puts in
+// place of another has one, and scip-go names it by its path here.
+#[tokio::test]
+async fn a_go_name_leads_to_the_copy_here_that_go_builds() -> Result<()> {
+    let own = "222222222222";
+    let listed = "# ex.com/a v1.0.0\n## explicit\nex.com/a\n";
+    let work = "use ./b\nreplace ex.com/a => \"./my a\" // here\n";
+    for (name, file, text, directory, version, expected) in [
+        (
+            "vendored",
+            "b/vendor/modules.txt",
+            listed,
+            "b/vendor/ex.com/a",
+            "v1.0.0",
+            "jump resolved",
+        ),
+        (
+            "another release",
+            "b/vendor/modules.txt",
+            listed,
+            "b/vendor/ex.com/a",
+            "v1.1.0",
+            "external",
+        ),
+        ("replaced", "go.work", work, "my a", own, "jump scip"),
+    ] {
+        let source = format!("{directory}/a.go");
+        let mut files = vec![
+            (
+                "b/go.mod",
+                "module ex.com/b\ngo 1.21\nrequire ex.com/a v1.0.0\n",
+            ),
+            (
+                "b/b.go",
+                "package b\nimport \"ex.com/a\"\nfunc Go() { a.Add() }\nfunc To(t a.T) { t.Get() }\n",
+            ),
+            (file, text),
+            (
+                &source,
+                "package a\nfunc Add() {}\ntype T int\nfunc (T) Get() {}\n",
+            ),
+        ];
+        // A list without the index, which knows the package and the type.
+        files.push(("b/c.go", "package b\ntype U int\nfunc (U) Get() {}\n"));
+        if name == "replaced" {
+            files.push(("my a/go.mod", "module ex.com/a\n"));
+        }
+        let f = Fixture::new(&files);
+        let path = f.dir.path().canonicalize()?.join("source/my  a");
+        let add = |module: &str| format!("scip-go gomod {module} {version} `ex.com/a`/Add().");
+        let go = format!("scip-go gomod ex.com/b {own} `ex.com/b`/Go().");
+        let module = match name {
+            "replaced" => path.to_str().unwrap(),
+            _ => "ex.com/a",
+        };
+        let calls = vec![
+            record(&go, true, &[2, 5, 7]),
+            record(&add(module), false, &[2, 14, 17]),
+            record(&add(module).replace("Add", "T#Get"), false, &[3, 19, 22]),
+        ];
+        let mut all = vec![("go", "b", vec![doc("b.go", calls)])];
+        if name == "replaced" {
+            let add = record(&add("ex.com/a"), true, &[1, 5, 8]);
+            all.push(("go", "my a", vec![doc("a.go", vec![add])]));
+        }
+        let nav = built(&f, &all, "b/b.go").await?;
+        let (kind, found) = places(&nav, 3, 15).await?;
+        assert_eq!(kind, expected, "{name}");
+        if kind != "external" {
+            assert_eq!(found, [format!("{source}:2")], "{name}");
+        }
+        if name == "vendored" {
+            let (kind, found) = places(&nav, 4, 20).await?;
+            assert_eq!(
+                (&*kind, found),
+                ("jump resolved", vec![format!("{source}:4")])
+            );
+        }
+        nav.api.shutdown().await;
+    }
+    Ok(())
+}
+
+// The code that cgo makes is in Go's cache, outside the repository.
+#[tokio::test]
+async fn a_go_index_can_have_code_from_the_cache_of_go() -> Result<()> {
+    let f = Fixture::new(&[
+        ("go.mod", "module ex.com/a\n"),
+        ("a.go", "package a\nfunc Add() {}\n"),
+    ]);
+    let add = "scip-go gomod ex.com/a 1 `ex.com/a`/Add().";
+    let docs = |path: &str| {
+        let sites = || vec![record(add, true, &[1, 5, 8])];
+        vec![doc("a.go", sites()), doc(path, sites())]
+    };
+    let cached = format!("../../.cache/go-build/ab/{}-d", "ab".repeat(32));
+    let nav = built(&f, &[("go", ".", docs(&cached))], "a.go").await?;
+    assert_eq!(places(&nav, 2, 6).await?.0, "jump scip");
+    nav.api.shutdown().await;
+    let other = built(&f, &[("go", ".", docs("../other/b.go"))], "a.go").await;
+    assert!(other.is_err_and(|e| e.to_string().contains("outside the repository")));
     Ok(())
 }
 

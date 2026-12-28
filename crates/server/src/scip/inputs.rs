@@ -11,7 +11,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-const CHANGED: &str = "Files changed while the index was building.";
+pub(crate) const CHANGED: &str = "Files changed while the index was building.";
 type Hashes = HashMap<String, String>;
 
 fn changed(name: &str, how: &str) -> anyhow::Error {
@@ -54,7 +54,7 @@ fn manifest(name: &str) -> bool {
     )
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Built {
     #[serde(default)]
     pub id: u64,
@@ -79,13 +79,20 @@ pub(crate) struct Built {
 
 /// Count up when a build finds more or other answers in the same code. A
 /// build request then builds again. Until that an older index still answers.
-const FORMAT: u32 = 3;
+fn format(language: &str) -> u32 {
+    match language {
+        "go" | "python" => 4,
+        _ => 3,
+    }
+}
 
 pub(crate) struct Inputs {
     saved: Snapshot,
     pub(super) transfer: Arc<Transfer>,
     stamps: rvw_git::IndexStamps,
     ignored: Hashes,
+    /// Other worktrees among those, where an agent can work meanwhile.
+    pub worktrees: BTreeSet<String>,
     pub built: Built,
 }
 
@@ -119,24 +126,51 @@ fn relevant(language: &str, name: &str) -> bool {
     }
 }
 
-fn ignored_files(root: &Path, saved: &Snapshot, language: &str) -> Result<Hashes> {
+/// Whether this is a worktree of a repository. A submodule has such a link too,
+/// but a Git directory of its own.
+fn worktree(directory: &Path) -> bool {
+    let link = fs::read_to_string(directory.join(".git")).unwrap_or_default();
+    let git = link.strip_prefix("gitdir:").map(str::trim);
+    git.is_some_and(|git| directory.join(git).join("commondir").is_file())
+}
+
+/// Asks for each worktree in the repository whether its files count.
+fn ignored_files(
+    root: &Path,
+    saved: &Snapshot,
+    language: &str,
+    mut counts: impl FnMut(&str) -> bool,
+) -> Result<Hashes> {
     let mut ignored = Hashes::new();
-    let mut dirs = vec![root.to_owned()];
-    while let Some(dir) = dirs.pop() {
+    let mut dirs = vec![(root.to_owned(), false)];
+    while let Some((dir, other)) = dirs.pop() {
         let listing = || format!("Cannot list index inputs in {dir:?}");
-        for entry in fs::read_dir(&dir).with_context(listing)? {
+        let entries = match fs::read_dir(&dir) {
+            // An agent can remove it at any time.
+            Err(_) if other => continue,
+            entries => entries.with_context(listing)?,
+        };
+        for entry in entries {
             let entry = entry.with_context(listing)?;
             let path = entry.path();
             let context = || format!("Cannot read index input {path:?}");
             let kind = entry.file_type().with_context(context)?;
             if kind.is_dir() && !entry.file_name().eq_ignore_ascii_case(".git") {
-                dirs.push(path);
+                let name = path.strip_prefix(root)?.to_str();
+                let found = worktree(&path);
+                if !found || name.is_some_and(&mut counts) {
+                    dirs.push((path, other || found));
+                }
             } else if kind.is_file()
                 && let Some(name) = path.strip_prefix(root)?.to_str()
                 && !saved.files().contains_key(name)
                 && relevant(language, name)
             {
-                ignored.insert(name.to_owned(), digest(root, name).with_context(context)?);
+                let hash = match digest(root, name) {
+                    Err(_) if other => String::new(),
+                    hash => hash.with_context(context)?,
+                };
+                ignored.insert(name.to_owned(), hash);
             }
         }
     }
@@ -274,7 +308,11 @@ impl Inputs {
         transfer: Arc<Transfer>,
         language: &'static str,
     ) -> Result<Self> {
-        let ignored = ignored_files(root, &saved, language)?;
+        let mut worktrees = BTreeSet::new();
+        let ignored = ignored_files(root, &saved, language, |name| {
+            worktrees.insert(name.to_owned());
+            true
+        })?;
         let stamps = Reader::index_stamps(root, &saved)?;
         let mut resolution = crate::indexing::Resolution::default();
         resolution.cargo.asked = ignored
@@ -288,10 +326,11 @@ impl Inputs {
             stamps,
             transfer,
             ignored,
+            worktrees,
             built: Built {
                 language: language.to_owned(),
                 project: ".".into(),
-                format: FORMAT,
+                format: format(language),
                 resolution,
                 ..Default::default()
             },
@@ -368,10 +407,24 @@ impl Inputs {
         if let Some(reason) = self.built.resolution.changed(&mut Seen::new()) {
             anyhow::bail!("{CHANGED} {} Build again.", diagnostic(&reason));
         }
+        // Another worktree matters if the indexer read something there. One around
+        // it then counts as well.
+        let mut built = self.built.clone();
+        let read = &mut built.resolution.worktrees;
+        for name in read.clone() {
+            let around = above(&name).filter(|dir| self.worktrees.contains(*dir));
+            read.extend(around.map(str::to_owned));
+        }
+        let read = &built.resolution.worktrees;
+        let mut ignored = self.ignored.clone();
         if self.built.language != "rust" {
             same(self.saved.files(), snapshot.files())?;
-            let ignored = ignored_files(root, snapshot, &self.built.language)?;
-            same(&self.ignored, &ignored)?;
+            ignored.retain(|name, _| {
+                above(name).all(|dir| !self.worktrees.contains(dir) || read.contains(dir))
+            });
+            let counts = |name: &str| read.contains(name);
+            let now = ignored_files(root, snapshot, &self.built.language, counts)?;
+            same(&ignored, &now)?;
         }
         let mut extra = Hashes::new();
         let mut links = None;
@@ -469,11 +522,11 @@ impl Inputs {
             "INSERT INTO inputs VALUES (?,?,?,?,?)",
             params![
                 serde_json::to_string(&extra)?,
-                serde_json::to_string(&self.built)?,
+                serde_json::to_string(&built)?,
                 if self.built.language == "rust" {
                     None
                 } else {
-                    Some(serde_json::to_string(&self.ignored)?)
+                    Some(serde_json::to_string(&ignored)?)
                 },
                 root.to_str(),
                 snapshot.tree()
@@ -521,7 +574,10 @@ impl Database {
     }
 
     pub(crate) fn reusable(&self, scope: &str, snapshot: &Snapshot) -> bool {
-        let current = self.built.as_ref().is_some_and(|b| b.format == FORMAT);
+        let current = self
+            .built
+            .as_ref()
+            .is_some_and(|b| b.format == format(&b.language));
         if !current || self.extra.is_none() || self.changed(scope, &mut Seen::new()).is_some() {
             return false;
         }
@@ -533,12 +589,7 @@ impl Database {
         {
             return false;
         }
-        let Some(language) = self
-            .built
-            .as_ref()
-            .map(|b| b.language.as_str())
-            .filter(|l| *l != "rust")
-        else {
+        let Some(built) = self.built.as_ref().filter(|b| b.language != "rust") else {
             return true;
         };
         // Recheck the complete dependency tree on a build request. Reading
@@ -554,6 +605,8 @@ impl Database {
         else {
             return false;
         };
-        matches!((serde_json::from_str::<Hashes>(&saved),ignored_files(Path::new(scope),snapshot,language)),(Ok(a),Ok(b)) if a==b)
+        let counts = |name: &str| built.resolution.worktrees.contains(name);
+        let now = ignored_files(Path::new(scope), snapshot, &built.language, counts);
+        serde_json::from_str::<Hashes>(&saved).is_ok_and(|saved| now.is_ok_and(|now| now == saved))
     }
 }
