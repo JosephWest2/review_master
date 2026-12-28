@@ -1924,7 +1924,7 @@ pre {
 }
 /* A box is narrower than a document. Code, such as a path, breaks to fit it. */
 :not(.document) > .markdown td:has(code) {
-  min-width: 10ch;
+  min-width: 8.5ch;
 }
 :not(.document) > .markdown td code {
   overflow-wrap: anywhere;

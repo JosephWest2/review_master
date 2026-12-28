@@ -315,7 +315,7 @@ fn changes_only_counts_the_lines_it_leaves_out() {
             "layout":layout,"changes_only":true
         });
         let base = h.owner("file_rows", request.clone())["before"]["id"].take();
-        request["expanded"] = json!({"base":base,"runs":runs});
+        request["expanded"] = json!({"base":base,"removed":[],"unchanged":runs});
         let fields = extra.as_object().unwrap().clone();
         request.as_object_mut().unwrap().extend(fields);
         h.owner("file_rows", request)
@@ -357,8 +357,12 @@ fn changes_only_counts_the_lines_it_leaves_out() {
             let moved = page(layout, json!([lines]), json!({}));
             assert_eq!(moved["rows"][second + 1]["head"]["line"], 14, "{lines:?}");
         }
+        // Lines that were opened as removed ones are not these.
+        let base = &folded["before"]["id"];
+        let removed = json!({"expanded":{"base":base,"removed":[[1, 60]],"unchanged":[]}});
+        assert_eq!(left_out(&page(layout, json!([]), removed)), rows);
         // The lines belong to one old file.
-        let other = json!({"expanded":{"base":"0000","runs":[[13, 26]]}});
+        let other = json!({"expanded":{"base":"0000","removed":[],"unchanged":[[13, 26]]}});
         assert_eq!(left_out(&page(layout, json!([]), other)), rows);
         // A comment on a line that is left out is on the row that counts it.
         let lines = json!({"locate":{"head":[7, 15, 28],"base":[14]}});
@@ -445,7 +449,7 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
             "layout":"new","marks":true
         });
         let base = h.owner("file_rows", request.clone())["before"]["id"].take();
-        request["expanded"] = json!({"base":base,"runs":runs});
+        request["expanded"] = json!({"base":base,"removed":runs,"unchanged":[]});
         request
             .as_object_mut()
             .unwrap()
@@ -496,8 +500,12 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
     );
     // A run that is not there changes nothing.
     assert_eq!(removed(&page("runs", &[7, 26], json!({}))), marks);
+    // Nor do unchanged lines that were opened, and are removed now.
+    let base = &folded["before"]["id"];
+    let unchanged = json!({"expanded":{"base":base,"removed":[],"unchanged":[[1, 48]]}});
+    assert_eq!(removed(&page("runs", &[], unchanged)), marks);
     // Nor do the runs of another old file.
-    let other = json!({"expanded":{"base":"0000","runs":[[23, 25]]}});
+    let other = json!({"expanded":{"base":"0000","removed":[[23, 25]],"unchanged":[]}});
     assert_eq!(removed(&page("runs", &[], other)), marks);
     // An unchanged line has its old number too.
     assert_eq!(folded["rows"][20]["kept"], 26);

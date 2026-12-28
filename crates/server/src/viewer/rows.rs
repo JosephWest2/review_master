@@ -48,14 +48,15 @@ pub(super) struct Request {
     limit: Option<usize>,
 }
 
-/// The first and last old line of each run that was opened. A run with any of them
-/// is open, so it stays so while the new file changes around it or in it. In
-/// another old file the numbers mean nothing.
+/// The first and last old line of each run that was opened, of removed lines and of
+/// unchanged ones. A run with any of its kind is open, so it stays so while the new
+/// file changes around it or in it. In another old file the numbers mean nothing.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Expanded {
     base: String,
-    runs: Vec<[usize; 2]>,
+    removed: Vec<[usize; 2]>,
+    unchanged: Vec<[usize; 2]>,
 }
 
 #[derive(Deserialize)]
@@ -449,12 +450,10 @@ impl Cache {
                     .or(r.right)
                     .is_some_and(|v| v.base.is_none() || v.head.is_none())
         };
-        let opened = match &data.before {
-            Some(before) if before.id == req.expanded.base => &req.expanded.runs[..],
-            _ => &[],
+        let known = matches!(&data.before, Some(before) if before.id == req.expanded.base);
+        let is_open = |opened: &[[usize; 2]], [first, last]: [usize; 2]| {
+            known && opened.iter().any(|&[a, b]| a <= last && first <= b)
         };
-        let is_open =
-            |[first, last]: [usize; 2]| opened.iter().any(|&[a, b]| a <= last && first <= b);
         let mut shown = Vec::new();
         // The unchanged lines left out between the pieces, by their old and
         // new numbers. Each has an empty row, which stays when they are shown.
@@ -482,7 +481,7 @@ impl Cache {
                         left: None,
                         right: None,
                     });
-                    if is_open(old) {
+                    if is_open(&req.expanded.unchanged, old) {
                         shown.push(old);
                         rows.extend_from_slice(run);
                     }
@@ -507,7 +506,7 @@ impl Cache {
             let open: Vec<_> = removed
                 .filter(|run| run[0].right.is_none())
                 .filter_map(|run| old(&run[0]).zip(old(&run[run.len() - 1])))
-                .map(|(first, last)| is_open([first, last]))
+                .map(|(first, last)| is_open(&req.expanded.removed, [first, last]))
                 .collect();
             let mut open = open.into_iter();
             let mut kept = 0;

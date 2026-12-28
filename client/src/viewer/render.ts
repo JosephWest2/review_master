@@ -24,8 +24,8 @@ import { removedMarks } from "./removed";
 import {
   answered,
   colouring,
+  type Kind,
   linesOf,
-  overlaps,
   type Page,
   type Row,
   Rows,
@@ -100,6 +100,7 @@ interface Options {
   // Open these runs of lines, or fold them if all are open, at the place found
   // in the new rows. `show` never folds them.
   expand: (
+    kind: Kind,
     runs: Interval[],
     place: (next: Rows) => Promise<Position | undefined>,
     show?: boolean,
@@ -694,7 +695,7 @@ export function renderCode(
     const [first] = runs;
     if (!first) return;
     const keys = runs.map(linesOf);
-    options.expand(keys, async (next) => {
+    options.expand(first.kind, keys, async (next) => {
       // Earlier clicks can have moved the run in the new layout.
       const [found] = await next.find([{ side: "base", line: first.first }]);
       if (!found) return;
@@ -718,7 +719,7 @@ export function renderCode(
       const count = runs.reduce((sum, r) => sum + r.count, 0);
       const room = host.clientHeight + offset;
       if (
-        next.open.some((run) => overlaps(run, keys[0])) &&
+        next.isOpen(first.kind, keys[0]) &&
         room < Math.min(count, 3) * heights.line
       )
         offset = -host.clientHeight * 0.25;
@@ -756,6 +757,7 @@ export function renderCode(
     if (signal.aborted || !runs.length) return;
     options.beginJump();
     options.expand(
+      runs[0].kind,
       runs.map(linesOf),
       async () => ({ side: at.side, line: at.line, active: at }),
       true,

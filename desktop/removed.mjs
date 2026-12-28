@@ -831,6 +831,24 @@ async function keepsOpened(page, { put, some, row, y }) {
   await button("Reload").click({ timeout: 12000 });
   await page.locator(".row").filter({ hasText: "changed();" }).waitFor({ state: "attached" });
   await holds("a change in the opened lines");
+  // Lines that are deleted there were not opened as removed ones.
+  await button("New only").click();
+  put("long.js", [
+    ...lines.slice(0, 187),
+    "changed();",
+    ...lines.slice(188, 210),
+    ...lines.slice(220),
+  ]);
+  await button("Reload").click({ timeout: 12000 });
+  await page
+    .locator(".removed")
+    .filter({ hasText: /^−10$/ })
+    .first()
+    .waitFor({ state: "attached" });
+  await row("keep210").waitFor();
+  assert.equal(await row("keep215").count(), 0, "deleted lines are shown");
+  await button("Unified").click();
+  await holds("New only and back");
   await open("tail.js");
   await page.locator('.code[aria-label="tail.js"] .source').first().waitFor();
   await page.goBack();

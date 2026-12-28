@@ -121,6 +121,9 @@ import { records } from "./viewer/links";
 import { howMany } from "./viewer/markers";
 import {
   type FileInfo,
+  type Kind,
+  type Layout,
+  none,
   type Opened,
   overlaps,
   type Page,
@@ -431,7 +434,13 @@ export function App() {
   // The lines that New only and Changes only leave out and were opened. They stay
   // open in any layout and while the new file changes, and fold with another file.
   // Back to a place opens those it had.
-  const opened = createMemo(on(path, () => createSignal<Opened>({ runs: [] })));
+  const opened = createMemo(on(path, () => createSignal(none)));
+  // Those that this layout leaves out, if any.
+  const used = (open: Opened, shown: Layout) =>
+    (shown.layout === "new" && open.removed.length) ||
+    (shown.changes_only && open.unchanged.length)
+      ? open
+      : undefined;
   function inputAt(at: Comparison) {
     const target = place()?.target;
     if (!target) return;
@@ -439,10 +448,7 @@ export function App() {
     const open = opened()[0]();
     return {
       ...query(at, target, shown, !place()?.item),
-      expanded:
-        (shown.layout === "new" || shown.changes_only) && open.runs.length
-          ? open
-          : undefined,
+      expanded: used(open, shown),
     };
   }
   const input = createMemo(() => inputAt(snapshot()));
@@ -1225,6 +1231,7 @@ export function App() {
   // the last one is answered adds to it, and one answer then shows both.
   let expanding: { file: ReturnType<typeof opened>; open: Opened } | undefined;
   async function expandRemoved(
+    kind: Kind,
     keys: Interval[],
     place?: (next: Rows) => Promise<Position | undefined>,
     show?: boolean,
@@ -1236,7 +1243,8 @@ export function App() {
     const base = source()?.before?.id;
     const before = expanding?.file === file ? expanding.open : last();
     // The runs of another old file have other lines.
-    const runs = before.base === base ? before.runs : [];
+    const known = before.base === base ? before : none;
+    const runs = known[kind];
     // A change can have split a run. Its other part stays as it is.
     const others = keys.reduce<Interval[]>(
       (runs, [first, last]) =>
@@ -1250,14 +1258,18 @@ export function App() {
     );
     const opens =
       show ?? keys.some((key) => !runs.some((run) => overlaps(run, key)));
-    const open = { base, runs: opens ? [...others, ...keys] : others };
+    const open = {
+      ...known,
+      base,
+      [kind]: opens ? [...others, ...keys] : others,
+    };
     const mine = { file, open };
     expanding = mine;
     const current = () => expanding === mine && opened() === file;
     try {
       const next = openRows({
         ...from,
-        expanded: open.runs.length ? open : undefined,
+        expanded: used(open, from),
       });
       await next.ready;
       const position = await place?.(next);
