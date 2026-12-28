@@ -299,7 +299,7 @@ export function Selectors(props: {
         onBlur={hide}
         onClick={(e) => open("at", e.currentTarget)}
       >
-        <span class="cut">{head()}</span>
+        <span class="cut">{head()}</span>{" "}
         <Show when={props.payload.head.branch}>
           {(branch) => <span class="branch cut">{branch()}</span>}
         </Show>

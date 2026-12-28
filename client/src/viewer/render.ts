@@ -402,6 +402,7 @@ export function renderCode(
         baseId: page.before?.id,
         headId: page.after?.id,
         same,
+        around: !same && data?.head ? textAround(rows, cell.line) : undefined,
         headAnchor,
         headOffset,
         offset: top - heights.top(row),
@@ -450,6 +451,7 @@ export function renderCode(
       baseId: page.before?.id,
       headId: page.after?.id,
       same: top ? { ...same, line: top } : undefined,
+      around: here.around && textAround(next, to),
       headAnchor: line("head", here.headAnchor),
       went: name ? { ...went, line: name } : undefined,
       active: cursor

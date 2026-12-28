@@ -16,6 +16,9 @@ export interface Position {
   headId?: string;
   // The first line on screen that is in both files, with its old number.
   same?: { old: number; line: number; offset: number };
+  // Without one, the text of the new line at the top, in the middle of the lines
+  // around it.
+  around?: (string | undefined)[];
   headAnchor?: number;
   headOffset?: number;
   active?: {

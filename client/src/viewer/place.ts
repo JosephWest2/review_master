@@ -115,7 +115,7 @@ export async function followed(
   pos: Position,
 ): Promise<Position> {
   const { same, active, baseId, headId } = pos;
-  if (!same && !active?.around) return pos;
+  if (!same && !active?.around && !pos.around) return pos;
   if (headId === page.after?.id || baseId !== page.before?.id) return pos;
   // Without new lines there is nothing to carry over.
   if (!page.head.lines) return pos;
@@ -127,8 +127,17 @@ export async function followed(
     if (row?.head) return { side: "head" as const, line: row.head.line };
     if (row?.base) return { side: "base" as const, line: row.base.line };
   };
-  const top = same && (await cell(same.old));
-  const shift = same && top?.side === "head" ? top.line - same.line : 0;
+  let top = same && (await cell(same.old));
+  if (!same && pos.around) {
+    const expected = Math.min(page.head.lines, pos.line);
+    const line = await foundAgain(rows, pos.around, expected).catch(
+      () => expected,
+    );
+    const last = page.head.lines;
+    top = { side: "head", line: Math.max(1, Math.min(last, line)) };
+  }
+  const was = same ?? pos;
+  const shift = top?.side === "head" ? top.line - was.line : 0;
   // A line that is only in the new file can be gone, with those before or
   // after it.
   const near = (line: number) =>
@@ -150,7 +159,7 @@ export async function followed(
     pos.side === "base" && (await rows.locate("base", pos.line)) !== undefined;
   return {
     ...pos,
-    ...(!stays && { ...top, offset: same.offset }),
+    ...(!stays && { ...top, offset: was.offset }),
     active: moved && {
       ...moved,
       headLine: moved.headLine && near(moved.headLine),

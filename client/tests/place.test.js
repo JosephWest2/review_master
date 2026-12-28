@@ -164,3 +164,20 @@ test("the lines on screen are found in another version only as they were", async
   // The nearest one, if there are more.
   assert.equal(at([...lines, ...lines]), 20);
 });
+
+test("without a cursor in view the line at the top holds the place", async () => {
+  const { followed, textAround } = await load("viewer/place.ts");
+  const lines = Array.from({ length: 300 }, (_, i) => ["", `line ${i}`]);
+  const more = Array.from({ length: 31 }, (_, i) => ["", `new ${i}`]);
+  const place = {
+    side: "head",
+    line: 200,
+    offset: 5,
+    headId: "old",
+    around: textAround(added(lines), 200),
+  };
+  const after = [...more, ...lines];
+  const page = { after: { id: "new" }, head: { lines: after.length } };
+  const { line, offset } = await followed(added(after), page, place);
+  assert.deepEqual([line, offset], [231, 5]);
+});

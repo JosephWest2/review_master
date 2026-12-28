@@ -45,7 +45,7 @@ export async function reviewComparison(page, repo, agent, path) {
   await page.locator(".picker").waitFor({ state: "hidden" });
   assert.ok(await source("live edit").isVisible(), await page.locator(".code").textContent());
   assert.equal(await source("third snapshot").count(), 0);
-  assert.equal((await button("At").textContent()).trim(), "Working tree");
+  assert.equal((await button("At").textContent()).trim(), "Working tree main");
   const field = page.getByLabel("Search branches, tags or commits");
   // The refs will insert branches between Working tree and Revision 2.
   const release = Promise.withResolvers();
