@@ -1649,6 +1649,19 @@ function wordContrast() {
       root.dataset.theme = theme;
       const colors = getComputedStyle(root);
       const { backgroundColor: paper } = getComputedStyle(document.querySelector(".canvas"));
+      // Text of the window on what it stands on, and code in rendered Markdown.
+      if (theme.endsWith("Light"))
+        for (const [name, on] of [
+          ...["ink", "subtle", "comment", "operator", "number"].map((name) => [name, "panel"]),
+          ...["muted", "blue", "green", "red", "amber"].map((name) => [name, "highlight"]),
+          ...[
+            ["amber", "caution"],
+            ["subtle", "raised"],
+          ],
+        ]) {
+          const [ink, fill] = [name, on].map((v) => luminance(colors.getPropertyValue(`--${v}`)));
+          syntax.push({ theme, name, on, contrast: ratio(ink, fill) });
+        }
       for (const side of ["head", "base"]) {
         const cell = document.querySelector(`.${side}:has(.word)`);
         const line = getComputedStyle(cell).backgroundColor;
@@ -4727,7 +4740,7 @@ export async function closingLetter(page, review, window) {
   assert.equal(await palette.getByRole("searchbox").inputValue(), "q");
   await palette.getByRole("searchbox").fill("");
   const close = palette.locator(".cap button");
-  await palette.getByRole("button", { name: /^Keep draft and close\s*Esc\s*q$/ }).waitFor();
+  await palette.getByRole("button", { name: "Keep draft and close", exact: true }).waitFor();
   await close.focus();
   for (let i = 0; i < 3; i++) await page.keyboard.down("q");
   await page.keyboard.up("q");

@@ -58,7 +58,7 @@ pub struct ShallowRepository;
 
 impl std::fmt::Display for ShallowRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("shallow repository: local history is incomplete")
+        f.write_str("shallow repository: local history is incomplete. Run git fetch --unshallow and try again")
     }
 }
 
