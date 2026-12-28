@@ -17,7 +17,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   Where Git refuses a repository, the message says why and what to do.
 - `rvw open [review]` opens the queue or a review in the running window, otherwise in a paired
   browser (`--browser` always uses the browser). A review link in a paired browser opens in the
-  window. Closing the window leaves the daemon running.
+  window. Closing the window leaves the daemon running. It opens again where it was, with the
+  same size and the last page. While you type in the window, what a command opens waits in a notice
+  with **Open**.
   An update that replaces the daemon keeps the window open, with what you are writing in it. A
   notice says so: open the window again to use the new version. A browser tab needs only a reload.
   If the new version does not start, the window says so and goes on once the daemon runs again.
@@ -37,11 +39,14 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - **rvw** counts new reviews since you last viewed the launcher in this window. Open the
   launcher to clear the count. New revisions of existing reviews don’t add to it.
   The count starts at zero the first time this window reads the launcher list from a store.
+- Type the path of a folder in the launcher to open it, `~` included, or click *Open a folder…* in
+  the desktop window.
 - `Shift+l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
   search or filter by mode (*Blocking* or *Non-blocking*). Each entry shows who asked and from
   which session.
 - Click a repository to explore it. The filter button beside it shows only its reviews. `Enter` in
-  the search opens the first match, a review before a repository.
+  the search opens the marked row: the first match, a review before a repository, until `↑` or `↓`
+  chooses another.
 - Pending reviews are the queue; answered, closed and withdrawn ones fold under **Resolved**.
   Expand *Message* to read the note sent with an answer without reopening the review.
   You can also reopen a review or close one yourself.

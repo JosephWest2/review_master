@@ -77,7 +77,9 @@ export async function readReview(page, root, env, rvw) {
   const other = submit("Another harvest");
   const told = notices.filter({ hasText: "Blocking review · Another harvest" });
   await told.waitFor();
-  await page.locator(".entry button").filter({ hasText: "Another harvest" }).first().click();
+  const row = page.locator(".entry button").filter({ hasText: "Another harvest" }).first();
+  assert.doesNotMatch(await row.textContent(), /read/);
+  await row.click();
   // Without a list it opens at the first change, not at the first file.
   await page.locator('.code[aria-label="basket/count.txt"] .row.active').waitFor();
   assert.match(await page.locator(".code .row.active").textContent(), /90.*line 90/);

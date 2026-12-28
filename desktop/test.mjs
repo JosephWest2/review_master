@@ -39,6 +39,7 @@ import {
   desktopComment,
   feedbackList,
   fixture,
+  openWhileTyping,
   zoomComments,
 } from "./comments.mjs";
 import { diagrams } from "./diagrams.mjs";
@@ -359,8 +360,11 @@ async function refusedStart(t, root, env, executablePath, install) {
   );
 }
 
+const place = (app) =>
+  app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds());
+
 // Another build takes the place of the daemon under an open window.
-async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, folder }) {
+async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, folder, left }) {
   const { port } = new URL(origin);
   const start = (binary, port) =>
     execFileSync(binary, ["desktop"], { env: { ...env, RVW_PORT: port }, encoding: "utf8" });
@@ -410,6 +414,8 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
 
   phase("port taken during an update");
   const { app, page, closed } = await opened();
+  // It opens where the last one was closed.
+  assert.deepEqual([page.url(), await place(app)], left);
   assert.match(cli(folder), /window/);
   await page.locator(".source").filter({ hasText: "Plain directory" }).first().waitFor();
   await page.keyboard.press("c");
@@ -471,6 +477,7 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     }
   });
   const file = join(folder, "example.txt");
+  await comment.press("Escape");
   assert.match(execFileSync(newer, [file], { env, encoding: "utf8" }), /window/);
   await page.locator(".source").filter({ hasText: "Plain directory" }).first().waitFor();
   await page.evaluate(() => {
@@ -485,6 +492,8 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   await comment.press("s");
   assert.equal(await comment.inputValue(), draft);
   assert.equal(await page.evaluate(() => sessionStorage.getItem("rvw.drafts")), null);
+  // While someone writes, the pages below would only be offered.
+  await comment.press("Escape");
 
   phase("link opened during an update");
   // A page that a link or a command asks for meanwhile waits for the next daemon. The
@@ -591,6 +600,7 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   start(rvw, port);
   await missing.waitFor({ state: "detached" });
   assert.equal(await waiting.locator(".blurb textarea").inputValue(), draft);
+  await waiting.keyboard.press("Escape");
   // It also says so where a page did not load, or lost its script. The mark goes once the
   // window has seen it.
   const fails = () => {
@@ -734,7 +744,8 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   daemon.close();
 
   phase("page that crashes, and update at another address");
-  const { app: crashing, closed: moved } = await resumed();
+  const { app: crashing, page: written, closed: moved } = await resumed();
+  await written.keyboard.press("Escape");
   // A page that crashes as it loads comes back by itself, and the command is answered. One
   // that crashes again is not loaded for ever, and the next page still opens. A minute
   // later, a page that crashes as it is left does not take the next one along.
@@ -1037,6 +1048,11 @@ async function installed(t, part, phase) {
       return nav.getAllEntries().map((entry) => new URL(entry.url).pathname);
     });
   assert.deepEqual(await history(), ["/"]);
+  await page.getByText("Reviews come from a coding agent").waitFor();
+  const headings = await page
+    .locator(".launcher h2")
+    .evaluateAll((all) => all.map((heading) => heading.getBoundingClientRect().top));
+  assert.ok(Math.abs(headings[0] - headings[1]) < 0.5, `the headings are at ${headings}`);
   assert.equal(await page.goBack(), null);
   await page.locator(".launcher .queue h2").waitFor();
   phase("whole-window zoom");
@@ -1198,6 +1214,31 @@ async function installed(t, part, phase) {
   mkdirSync(other);
   writeFileSync(join(other, "a.txt"), "Another directory");
   writeFileSync(join(other, "b.txt"), "Selected file");
+  // The start page opens a typed path, one that the arrows choose, and one from the system.
+  const input = page.locator(".launcher input");
+  assert.match(cli("open"), /window/);
+  await input.fill("~/../other");
+  await input.press("Enter");
+  await source("Another directory");
+  assert.match(cli("open"), /window/);
+  const row = page.locator(".launcher .repository");
+  const second = row.nth(1);
+  await second.waitFor();
+  await input.press("ArrowDown");
+  assert.match(await second.getAttribute("class"), /chosen/);
+  assert.equal(
+    await input.getAttribute("aria-activedescendant"),
+    await second.locator("button").first().getAttribute("id"),
+  );
+  const last = (await second.locator("strong").textContent()) === "other" ? other : plain;
+  await input.press("Enter");
+  await source(last === other ? "Another directory" : "Plain directory");
+  await app.evaluate(({ dialog }, folder) => {
+    dialog.showOpenDialog = async () => ({ filePaths: [folder] });
+  }, plain);
+  assert.match(cli("open"), /window/);
+  await page.getByRole("button", { name: "Open a folder…" }).click();
+  await source("Plain directory");
   phase("normal folder to visible source");
   assert.match(cli(other), /window/);
   await source("Another directory");
@@ -1814,6 +1855,7 @@ async function installed(t, part, phase) {
   cli("config", "unset", "viewer.colors.background");
   phase("desktop comment");
   await desktopComment(page);
+  await openWhileTyping(page, cli);
   phase("desktop actions");
   await viewerActions(page, root, env, rvw, submission, t);
   phase("desktop overlap");
@@ -2036,6 +2078,8 @@ async function installed(t, part, phase) {
       (node) => node.clientWidth > 0 && node.clientWidth >= node.scrollWidth,
     ),
   );
+  await window.evaluate((w) => w.setBounds({ x: 40, y: 50, width: 900, height: 700 }));
+  const left = [page.url(), await place(app)];
   await app.close();
   app = null;
 
@@ -2044,7 +2088,7 @@ async function installed(t, part, phase) {
     const page = await launch(false, extra);
     return { app, page };
   };
-  await updatedWhileOpen(phase, relaunch, { root, env, rvw, data, origin, folder: plain });
+  await updatedWhileOpen(phase, relaunch, { root, env, rvw, data, origin, folder: plain, left });
   app = null;
   phase("browser review");
   // With the window closed the link and the CLI work in the browser alone.
@@ -2085,8 +2129,12 @@ async function installed(t, part, phase) {
   // Only the first zoom keys come from this file.
   rmSync(join(resources, "app/shortcuts.json"));
   installMain(original);
+  // A screen can be gone by the next start.
+  const away = { path: "/", bounds: { x: 90000, y: 50, width: 900, height: 700 } };
+  writeFileSync(join(data, "desktop/window.json"), JSON.stringify(away));
   const reopened = await launch();
   assert.equal(reopened.url(), `${origin}/`);
+  assert.equal((await place(app)).width, 1280);
   assert.equal(sessions().length, before);
   assert.equal(await owner(reopened), 200);
   cli("sessions", "revoke", String(id));

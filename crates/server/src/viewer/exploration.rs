@@ -199,6 +199,13 @@ impl Api {
     pub(crate) async fn explore(&self, input: Value) -> Result<Value> {
         let set_base = input.get("compare").is_some();
         let mut open: Open = decode(input)?;
+        // A person types it on the start page, where no shell reads it first.
+        if let Some(repo) = &mut open.repo
+            && let Ok(rest) = Path::new(repo).strip_prefix("~")
+            && let Some(home) = std::env::home_dir()
+        {
+            *repo = home.join(rest).to_string_lossy().into_owned();
+        }
         if let (Some(from), Some(id)) = (&mut open.from, &open.follows) {
             return self.go_on(from, id).await;
         }

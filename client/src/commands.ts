@@ -78,10 +78,11 @@ const edits = (key: string) =>
 const lines = /(^|-)(Enter|ArrowUp|ArrowDown|PageUp|PageDown)$/;
 const writes = (id: Shortcut, key: string) =>
   edits(key) || (about(id)[1] === "desktop" && lines.test(key));
+export const writable = (el: Element) =>
+  el.matches("textarea,input:not([type=checkbox],[type=radio])");
 const inText = ({ target }: Event) =>
   target instanceof HTMLElement &&
-  (target.matches("textarea,input:not([type=checkbox],[type=radio])") ||
-    target.isContentEditable);
+  (writable(target) || target.isContentEditable);
 
 export function is(e: KeyboardEvent, id: Shortcut, key = pressed(e)) {
   return (
