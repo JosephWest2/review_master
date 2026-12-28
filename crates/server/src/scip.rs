@@ -225,7 +225,7 @@ pub(crate) fn change(
             )?;
             if let Some(inputs) = inputs {
                 let now = reader.snapshot("WORKTREE")?;
-                inputs::same_checkout(snapshot, &now)?;
+                inputs::same(snapshot.files(), now.files())?;
                 inputs.verify(Path::new(scope), reader, snapshot, &stats.paths, conn)?;
             }
             Ok(target)
