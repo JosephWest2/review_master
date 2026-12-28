@@ -606,6 +606,11 @@ impl Reader {
         if name == "WORKTREE" {
             side["live"] = Value::Bool(true);
             side["checkout"] = json!(snapshot.checkout());
+            // There is none in a plain directory, nor while a commit is checked out.
+            let branch = op.text(&["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
+            if let Some(name) = branch.strip_prefix("refs/heads/") {
+                side["branch"] = json!(name);
+            }
         }
         Ok(side)
     }
