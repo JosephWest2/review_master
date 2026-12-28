@@ -24,3 +24,16 @@ test("agents without a name are short and told apart", async () => {
     "Codex · session-login",
   );
 });
+
+test("a custom property is one name where styles are written", async () => {
+  const { wordAt } = await load("viewer/selection.ts");
+  const text = "a { --my-colour: var(--ink); top: x--y }";
+  const at = (part, language) =>
+    wordAt(text, text.indexOf(part), false, language)?.word;
+  assert.equal(at("colour", "css"), "--my-colour");
+  assert.equal(at("--ink", "scss"), "--ink");
+  assert.equal(at("y }", "css"), "y");
+  assert.equal(at("colour", "typescript"), "colour");
+  assert.equal(wordAt("echo $name", 6, false, "shell").word, "name");
+  assert.equal(wordAt("echo $name", 6, false, "php").word, "$name");
+});

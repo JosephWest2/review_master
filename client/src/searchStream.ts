@@ -14,7 +14,7 @@ export interface Hit {
 export async function search<T>(
   input: object,
   signal: AbortSignal,
-  receive: (hits: T[]) => void,
+  receive: (hits: T[], percent: number) => void,
 ) {
   const response = await owner("search", input, signal);
   if (!response.ok || !response.body)
@@ -41,7 +41,7 @@ export async function search<T>(
           ]
             .filter(Boolean)
             .join(" · ");
-        receive(batch.hits);
+        receive(batch.hits, batch.percent);
       }
     }
     throw Error("Search interrupted");

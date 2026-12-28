@@ -948,15 +948,29 @@ async function keepsPanels(page, { put, some }) {
   await page.keyboard.press("Control+p");
   const finder = page.getByRole("combobox", { name: "Find a file" });
   const option = (name) => page.locator(".finder .option").filter({ hasText: name });
-  // A file that was chosen stays so when the new one comes above it.
   await finder.fill("js");
   await option("only.js").waitFor();
-  for (let i = 0; i < 3; i++) await finder.press("ArrowDown");
   const chosen = page.locator(".finder .chosen");
   const name = await chosen.getAttribute("title");
+  const files = Promise.withResolvers();
+  await page.route("**/owner/file_tree", async (route) => {
+    if (route.request().postDataJSON().names) await files.promise;
+    await route.continue();
+  });
   answer.resolve();
-  await option("z.js").waitFor();
+  await page.locator(".lookup .hint").filter({ hasText: "An older version" }).waitFor();
+  // Enter waits for the new list, and then opens the file that was highlighted,
+  // although the new file comes above it.
+  await finder.press("Enter");
   assert.equal(await chosen.getAttribute("title"), name);
+  files.resolve();
+  await finder.waitFor({ state: "detached" });
+  await page.locator(`.code[aria-label="${name}"] .source`).first().waitFor();
+  await page.unroute("**/owner/file_tree");
+  await page.keyboard.press("Control+p");
+  await finder.fill("js");
+  await option("only.js").waitFor();
+  assert.equal(await chosen.getAttribute("title"), "z.js");
   await finder.fill("z.js");
   await option("z.js").click();
   await page.unroute("**/owner/explore", hold);

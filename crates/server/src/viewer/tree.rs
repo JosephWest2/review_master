@@ -15,6 +15,9 @@ pub(super) struct Filter {
     /// would be. It is for pages without a pattern.
     around: Option<String>,
     limit: Option<usize>,
+    /// All files that open, by path and status only, for a window that finds one
+    /// by its name.
+    names: bool,
 }
 
 pub(super) fn pattern(field: &str, s: &str) -> Result<Option<Regex>> {
@@ -79,6 +82,22 @@ fn named<'a>(reader: &Reader, view: &Comparison<'a>, link: &str) -> Option<&'a s
     opens(view, path).then_some(path)
 }
 
+fn names(view: &Comparison<'_>) -> Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct Name<'a> {
+        path: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<Status>,
+    }
+    let changes = view.changed_paths();
+    let files = view.at.files().iter().filter(|(_, e)| e.mode != 0o120000);
+    let files = files.map(|(path, _)| Name {
+        path,
+        status: changes.and_then(|c| c.get(path)).map(|c| c.status),
+    });
+    json(BTreeMap::from([("files", files.collect::<Vec<_>>())]))
+}
+
 fn omitted(s: Option<&Snapshot>) -> Value {
     json!({"count":s.map_or(0,Snapshot::omitted_count),"paths":s.map_or(&[][..],Snapshot::omitted)})
 }
@@ -89,6 +108,9 @@ pub(super) fn page(
     revision: &Revision,
     filter: Filter,
 ) -> Result<Vec<u8>> {
+    if filter.names {
+        return names(view);
+    }
     let limit = filter.limit.unwrap_or(1024);
     if !(1..=4096).contains(&limit) {
         return Err(invalid("Use 1 to 4096 files per page"));

@@ -457,6 +457,7 @@ export function Explorer(props: {
           },
           signal,
           (paths) => {
+            if (!paths.length) return;
             for (const name of paths) {
               matches.add(name);
               const file = files.get(name);

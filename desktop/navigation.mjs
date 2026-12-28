@@ -23,6 +23,10 @@ export function codeFixture(root, env, rvw) {
   file("more.ts", "export function find() {}\n// find\n");
   // The index skips a file with a line over 16 KiB. It spells only marked_total.
   file("skipped.py", `# ${"x".repeat(16 << 10)}\nmarked_total = 0\n`);
+  mkdirSync(join(repo, "lib"));
+  file("lib/core.py", "def lonely():\n    pass\n");
+  file("lib/user.py", `# ${"x".repeat(16 << 10)}\nfrom core import lonely\n\nlonely()\n`);
+  file("lib/skipped.css", `/* ${"x".repeat(16 << 10)} */\na { --my-colour: red; }\n`);
   file(
     "ledger.py",
     [
@@ -1380,6 +1384,31 @@ export async function skippedNames(page, review) {
   await point(page, "clean_total()", "clean_total");
   await press("g");
   await page.locator('.code[aria-label="ledger.py"] .row.active[data-active=head]').waitFor();
+  // Where no use is known, a search for the name is offered: in the skipped file
+  // itself, and in a file that was read when only a skipped one uses the name.
+  const field = page.getByLabel("Search in all files", { exact: true });
+  for (const [path, line, name, first, last] of [
+    ["skipped.py", "marked_total = 0", "marked_total", "ledger.py", "skipped.py"],
+    ["lib/skipped.css", "--my-colour", "--my-colour", "lib/skipped.css", "lib/skipped.css"],
+    ["lib/core.py", "def lonely", "lonely", "lib/core.py", "lib/user.py"],
+  ]) {
+    await press("Control+p");
+    await page.getByRole("combobox", { name: "Find a file" }).fill(path);
+    await press("Enter");
+    await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
+    await moveToName(page, line, name, "head");
+    await press("w");
+    await page.getByRole("button", { name: `Search all files for ${name}`, exact: true }).click();
+    const found = page.locator(".results button");
+    await found
+      .and(page.locator(`[title^='${last}']`))
+      .first()
+      .waitFor();
+    assert.ok((await found.first().getAttribute("title")).startsWith(first));
+    assert.equal(await field.inputValue(), name);
+    await field.press("Escape");
+    await press("Escape");
+  }
 }
 
 // SCSS is coloured without a grammar, and its custom properties are links all the same.

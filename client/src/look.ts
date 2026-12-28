@@ -335,16 +335,18 @@ export function rowsInView(
     const part = Math.min(row + 1, end) - Math.max(row, top + covered());
     return Math.max(0, part);
   }
+  // Whether the reader did it.
   function scroll() {
     const el = list();
     // Without a box it has no scroll position to read.
-    if (!el?.clientHeight) return;
+    if (!el?.clientHeight) return false;
     if (el !== watched) {
       resized.disconnect();
       resized.observe(el);
       watched = el;
     }
-    if (Math.abs(el.scrollTop - put) > 1) {
+    const moved = Math.abs(el.scrollTop - put) > 1;
+    if (moved) {
       // A row that the reader cut off may stay so while half of it shows.
       const part = visible(el);
       keep = part > whole ? whole : part >= 0.5 ? 0.5 : 0;
@@ -352,6 +354,7 @@ export function rowsInView(
     }
     at = el.scrollTop / height();
     show(Math.floor(at));
+    return moved;
   }
   // The list was put where it is, not scrolled there by the reader.
   function placed() {
