@@ -16,6 +16,7 @@
   },
   "Reviews": {
     "summary": ["Review summary", "code", ["i"], "description"],
+    "read_note": ["Show the whole note", "code", ["Shift-n"], "reading list item description"],
     "policy": ["Rubric and policy", "code", [], "guidelines"],
     "respond": ["Respond", "code", ["r"], "answer"],
     "answer_1": ["Choose answer 1", "respond", ["1"], "option"],
@@ -108,7 +109,7 @@
     "feedback": ["Feedback", "code", ["t"], "threads list"],
     "comment": ["Comment on target", "code", ["c"], "line new"],
     "push": ["Push target to agent", "code", ["p"], "send"],
-    "post": ["Post comment, push or reply", "comment", ["Ctrl-Enter", "Ctrl-Shift-Enter"], "send submit"],
+    "post": ["Post comment, push, reply or answer", "comment", ["Ctrl-Enter", "Ctrl-Shift-Enter"], "send submit record response"],
     "comment_file": ["Comment on file", "code", [], "new"],
     "comment_review": ["Comment on review", "code", [], "new"],
     "open_thread": ["Open thread or draft at target", "code", [], "comment"],

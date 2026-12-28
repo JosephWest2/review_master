@@ -36,7 +36,7 @@ export async function fileNotes(page, review, window) {
       ? window.evaluate((w, size) => w.setContentSize(...size), [width, height])
       : page.setViewportSize({ width, height });
   const bar = page.locator(".note");
-  const toggle = bar.locator("button");
+  const toggle = bar.locator("button[aria-expanded]");
   const open = (id) => page.locator(`[data-item="${id}"] .itemLink`).click();
   const folded = () => bar.getByRole("button", { name: "Expand", expanded: false }).waitFor();
   const expanded = () => bar.getByRole("button", { name: "Collapse", expanded: true }).waitFor();

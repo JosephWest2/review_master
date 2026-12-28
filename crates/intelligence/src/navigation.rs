@@ -1157,6 +1157,13 @@ impl Index {
         self.at(target.path, span.line, span.columns[0])
             .map(|(_, name)| name.name.as_ref())
     }
+    /// The comment of the declaration at this place, and the same in lines.
+    pub fn comment(&self, target: &Location<'_>) -> Option<(Option<&str>, Option<&str>)> {
+        let (file, name) = self.at(target.path, target.span.line, target.span.columns[0])?;
+        let mut declared = file.named(&name.name).map(|d| file.location(d));
+        let found = declared.find(|found| found.span == target.span)?;
+        Some((found.documentation, found.documentation_lines))
+    }
     /// An import alias can hide every spelling of the declaration in a
     /// file that uses it. Any unread file in the family can hold uses.
     pub fn unsure_references(&self, path: &str) -> bool {

@@ -19,7 +19,7 @@ fn changed(name: &str, how: &str) -> anyhow::Error {
 }
 
 /// Fails with the name of a file that only one side has, or that differs.
-fn same<'a, V: PartialEq + 'a>(
+pub(super) fn same<'a, V: PartialEq + 'a>(
     before: impl IntoIterator<Item = (&'a String, &'a V)>,
     after: impl IntoIterator<Item = (&'a String, &'a V)>,
 ) -> Result<()> {
@@ -35,18 +35,6 @@ fn same<'a, V: PartialEq + 'a>(
         Some((name, _)) => Err(changed(name, "was removed")),
         None => Ok(()),
     }
-}
-
-/// The indexer read the checkout, not a saved copy, so nothing there may move.
-pub(super) fn same_checkout(before: &Snapshot, after: &Snapshot) -> Result<()> {
-    if before.tree() != after.tree() {
-        same(before.files(), after.files())?;
-    }
-    ensure!(
-        before.tree() == after.tree() && before.checkout() == after.checkout(),
-        "Another commit was checked out while the index was building. Build again."
-    );
-    Ok(())
 }
 
 fn digest(root: &Path, name: &str) -> Result<String> {
@@ -88,7 +76,7 @@ pub(crate) struct Built {
 
 /// Count up when an import finds more or other answers in the same export. A
 /// build request then builds again. Until that an older index still answers.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 pub(crate) struct Inputs {
     saved: Snapshot,
@@ -96,6 +84,17 @@ pub(crate) struct Inputs {
     stamps: rvw_git::IndexStamps,
     ignored: Hashes,
     pub built: Built,
+}
+
+/// These decide how Cargo builds the code, and with it what names mean.
+fn cargo_setting(name: &str) -> bool {
+    let settings = [
+        ".cargo/config.toml",
+        ".cargo/config",
+        "rust-toolchain.toml",
+        "rust-toolchain",
+    ];
+    settings.iter().any(|s| Path::new(name).ends_with(s))
 }
 
 fn relevant(language: &str, name: &str) -> bool {
@@ -297,18 +296,20 @@ impl Inputs {
     }
 
     pub(super) fn check_saved(&self, snapshot: &Snapshot) -> Result<()> {
+        let source = |p: &String| manifest(p) || p.ends_with(".rs") || cargo_setting(p);
         let mut sources = self.saved.files().iter();
-        let differs = sources.find(|(p, e)| {
-            (manifest(p) || p.ends_with(".rs")) && snapshot.files().get(*p) != Some(*e)
-        });
+        let differs = sources.find(|(p, e)| source(p) && snapshot.files().get(*p) != Some(*e));
         if let Some((name, _)) = differs {
             return Err(changed(name, "changed"));
         }
-        ensure!(
-            self.saved.checkout() == snapshot.checkout(),
-            "Another commit was checked out while the index was building. Build again."
-        );
-        Ok(())
+        // Cargo and build scripts write some during a build.
+        let new = |p: &&String| {
+            source(p) && !p.ends_with("Cargo.lock") && !generated(p) && !self.known(p)
+        };
+        match snapshot.files().keys().find(new) {
+            Some(name) => Err(changed(name, "was added")),
+            None => Ok(()),
+        }
     }
 
     /// The recorded file behind a name the indexer reached through a link.
@@ -365,7 +366,7 @@ impl Inputs {
             anyhow::bail!("{CHANGED} {} Build again.", diagnostic(&reason));
         }
         if self.built.language != "rust" {
-            same_checkout(&self.saved, snapshot)?;
+            same(self.saved.files(), snapshot.files())?;
             let ignored = ignored_files(root, snapshot, &self.built.language)?;
             same(&self.ignored, &ignored)?;
         }

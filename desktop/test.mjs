@@ -68,6 +68,7 @@ import { resizePanes } from "./panes.mjs";
 import { parts } from "./parts.mjs";
 import { wholeFileInPeek } from "./peek.mjs";
 import { placementProbe } from "./probe-placement.mjs";
+import { readReview } from "./reading.mjs";
 import { attachedNavigation } from "./scip.mjs";
 import { readingContext } from "./scroll.mjs";
 import { browserSelections } from "./selections.mjs";
@@ -1877,7 +1878,7 @@ async function installed(t, part, phase) {
   }
   await page.keyboard.press("r");
   await page.locator("dialog .option").first().click();
-  await page.getByRole("button", { name: "Record response", exact: true }).click();
+  await page.getByRole("button", { name: "Record response" }).click();
   const undoButton = top.locator(".hold button");
   await undoButton.waitFor();
   assert.ok(
@@ -1975,8 +1976,8 @@ async function installed(t, part, phase) {
   await search.focus();
   let closers = 0;
   // The first stops can be the window buttons, the resolved reviews and the
-  // repositories.
-  for (let i = 0; i < 24; i++) {
+  // repositories, with two buttons each.
+  for (let i = 0; i < 40; i++) {
     await page.keyboard.press("Shift+Tab");
     if (!(await page.locator(".launcher .resolve:focus").count())) continue;
     closers++;
@@ -2178,6 +2179,8 @@ async function reviewsInBrowser(
     cli("open", "--without-stylesheet", ...review);
     await pairBrowser();
   });
+  phase("browser reading a review");
+  await readReview(tab, root, env, rvw);
   phase("browser controls and motion");
   await controlsAndMotion(tab, root, env, rvw);
   phase("client");

@@ -368,6 +368,16 @@ impl Api {
                 _=indexes.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
             }
         };
+        // The notices call a setting what Settings calls it.
+        for notice in data["events"].as_array_mut().into_iter().flatten() {
+            for change in notice["changes"].as_array_mut().into_iter().flatten() {
+                if let Ok(d) =
+                    crate::settings::declaration(change["key"].as_str().unwrap_or_default())
+                {
+                    change["label"] = json!(d.label);
+                }
+            }
+        }
         data["registered"] = json!(
             windows
                 .entries()

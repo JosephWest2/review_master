@@ -415,22 +415,39 @@ impl Kind for Code {
     }
     fn prepare(&self, request: Prepare<'_>) -> core::Result<Prepared> {
         let mut payload = request.payload;
+        let mut kept = None;
         // Resolve inheritance inside the store's revision plan so a keyed
         // retry has exactly the original input, even after another revision.
         if let Some(previous) = request.previous
             && let Some(fields) = payload.as_object_mut()
             && let Some(base) = previous.payload["base"].as_object()
         {
-            fields
-                .entry("base")
-                .or_insert_with(|| base["requested_commit"].clone());
+            fields.entry("base").or_insert_with(|| {
+                kept = Some(base);
+                base["requested_commit"].clone()
+            });
             fields
                 .entry("compare")
                 .or_insert_with(|| base["compare"].clone());
         }
-        self.reader(request.scope)
-            .and_then(|reader| reader.operation().prepare(payload, self.policy.as_ref()))
-            .map_err(invalid)
+        let reader = self.reader(request.scope).map_err(invalid)?;
+        let mut prepared = reader
+            .operation()
+            .prepare(payload, self.policy.as_ref())
+            .map_err(invalid)?;
+        // The commit of the revision before keeps the name that one gave it only
+        // while the name still means it. HEAD~1 is another commit after a fix.
+        if let Some(base) = kept
+            && let Some(name) = base["requested"].as_str()
+            && let Ok((id, reference)) = reader.operation().resolve(name)
+            && base["requested_commit"] == id
+        {
+            prepared.payload["base"]["requested"] = json!(name);
+            if let Some(reference) = reference {
+                prepared.payload["base"]["requested_ref"] = json!(reference);
+            }
+        }
+        Ok(prepared)
     }
     fn describes(&self, scope: &str, revision: &Revision, payload: Value) -> core::Result<()> {
         self.reader(scope)

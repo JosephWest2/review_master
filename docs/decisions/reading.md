@@ -195,13 +195,16 @@ navigation is approximate and how to build an index, and leaves the choice to th
 can make it once in their [standing instructions](../agents.md#rules-across-tools). In blind runs,
 agents told only to open a project did not build even when the guidance asked them to.
 
-Before starting the indexer, capture the checkout and working tree, and hash ignored
-sources and configuration for the language under the repository root. Check the checkout,
-saved sources, manifests, locks and every exported document against the end of the build. If an input differs or a document has no
-starting identity, discard the whole export and report that the agent should build again.
-A new `Cargo.lock` is allowed. A Rust package that Git ignores, such as one in an agent's worktree,
-is left out only if Cargo is known not to read it. Following paths in the manifests missed other
-ways to reach one, so Cargo is asked, and in every unclear case the manifests are compared. Attach to the final snapshot, checking it again after import.
+Before starting the indexer, capture the working tree, and hash ignored sources and configuration
+for the language under the repository root. Check the saved sources, manifests, locks and every
+exported document against the end of the build. If an input differs or a document has no starting
+identity, discard the whole export and report that the agent should build again. The commit is not
+compared, because agents commit what they are indexing and that leaves the files alone. For Rust,
+new files other than source, manifests and settings of Cargo or the toolchain are allowed, and so is
+a new `Cargo.lock`. A Rust package that Git ignores, such as one in an agent's worktree, is left out
+only if Cargo is known not to read it. Following paths in the manifests missed other ways to reach
+one, so Cargo is asked, and in every unclear case the manifests are compared. Attach to the final
+snapshot, checking it again after import.
 
 Compare file metadata too for paths in the starting snapshot, so a checkout and return that
 rewrites a file invalidates the export. Ignored sources use content alone because build
@@ -242,6 +245,18 @@ source.
 A C or C++ name that is also defined outside the repository is a list even with one definition here, also
 where a library is compiled against an installed copy of itself: the index does not say which one a use
 means. Only the namespace `std` is external.
+
+A precise answer wins. Where the index has nothing, or only a symbol that is known to be
+uncertain, the reader gets what the parser alone would give, with its badge. A list of uses that is
+known to lack some says so.
+
+Two kinds of Python symbols are uncertain. scip-python writes `from . import types` as the standard
+library's `types`, so a module name could be another module of the project. And it takes the first
+declaration of a name that an import and another one share, such as `DEBUG` in settings that begin
+with `from .base import *`, where the last one that ran counts.
+
+Faults of a pinned indexer that could only be guessed at here are mended as it loads (`python.cjs`,
+`configs.cjs`), because it knows the types. Check both when a pin moves.
 
 **Status.** Proposed; built for Rust, TypeScript, JavaScript, Python and Go ([#491](https://github.com/JosephWest2/review_master/issues/491)).
 

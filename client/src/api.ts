@@ -155,6 +155,8 @@ export interface View {
   checks: Checks;
   partial?: Ticks;
   response: Answer | null;
+  answered: Answer | null;
+  since: { revision: number; why: string; notes: string }[];
   threads: Thread[];
   pin_pending: boolean;
 }
