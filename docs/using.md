@@ -89,7 +89,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   more room. While the focus is in the note, `↑`, `↓`, the page keys, `Home` and
   `End` scroll it.
 - `j` and `k` move between items. At the end they say how many are not read. `x` there goes on
-  to the first of those, and says so. Within a multi-range item, `Shift-j` and `Shift-k` move
+  to the first of those, and says so. A held `x` checks off one item. Within a multi-range item, `Shift-j` and `Shift-k` move
   forward and back by starting line, head ranges first, then base ranges. They stop at either
   end. A jump opens the whole source, even from changes only, marks the range in blue and
   shows its number above the code. `Alt-Down` and `Alt-Up` still move between changes.

@@ -1754,6 +1754,8 @@ export function App() {
         request("opened", {
           review_id: route.review_id,
           revision: revision.revision,
+          // Then nobody chose it.
+          agent: startup && !!session.requested,
         }).catch(fail);
       if (revision.revision > 1) {
         request<View>("get_review", {
@@ -2506,6 +2508,14 @@ export function App() {
     }
     return { checks, partial };
   });
+  // Going round to the top is not expected, so a press that follows at once is not
+  // for the entry that is there now.
+  let round = Number.NEGATIVE_INFINITY;
+  const rested = () => performance.now() - round > 1000;
+  function tick() {
+    const item = current();
+    if (item && rested()) check(item, true, true);
+  }
   async function check(
     item: Item,
     read: boolean,
@@ -2563,6 +2573,7 @@ export function App() {
         if (next) go(next);
         else if (above) {
           go(above);
+          round = performance.now();
           toast(`${notRead()} left, from the top`);
         }
       }
@@ -2857,7 +2868,7 @@ export function App() {
         enabled: !!unticked(),
         run: () => {
           const at = unticked();
-          if (at) check(at.item, true, false, at.range);
+          if (at && rested()) check(at.item, true, false, at.range);
         },
       },
       {
@@ -2870,10 +2881,7 @@ export function App() {
       {
         id: "check_off",
         name: checkOff(),
-        run: () => {
-          const item = current();
-          if (item) check(item, true, true);
-        },
+        run: tick,
         enabled: !!current(),
       },
       {
@@ -3851,10 +3859,8 @@ export function App() {
               <button
                 type="button"
                 disabled={!current()}
-                onClick={() => {
-                  const item = current();
-                  if (item) check(item, true, true);
-                }}
+                onKeyDown={(e) => e.repeat && e.preventDefault()}
+                onClick={tick}
               >
                 <Keys id="check_off" first />
                 {checkOff()}

@@ -1036,7 +1036,13 @@ impl Api {
             "opened" | "set_flag" | "close_review" | "undo_response" | "hold_comments" | "publish"
         ) {
             match action {
-                "opened" => self.store.opened(id, decode(v["revision"].take())?).await?,
+                "opened" => {
+                    self.store.opened(id, decode(v["revision"].take())?).await?;
+                    if v["agent"] != true {
+                        let entry = self.store.get_review(id).await?;
+                        self.store.use_scope(entry.review.scope);
+                    }
+                }
                 "set_flag" => {
                     self.store
                         .set_flag(id, decode(v["flagged"].take())?)

@@ -824,7 +824,8 @@ impl Store {
         self.run(move |db| f(db)).await
     }
 
-    /// Remember scopes even when the first operation just reads policy.
+    /// Remember scopes even when the first operation just reads policy. A new one comes
+    /// after all that the person has opened.
     pub async fn register_scope(&self, scope: String) -> Result<()> {
         let name = scope.clone();
         let known = self.read(move |db| {
@@ -835,8 +836,11 @@ impl Store {
             return Ok(());
         }
         self.run(move |db| {
-            db.sql
-                .execute("INSERT OR IGNORE INTO scopes VALUES(?)", [scope])?;
+            db.sql.execute(
+                "INSERT OR IGNORE INTO scopes(rowid,name)
+                 SELECT coalesce(min(rowid),1)-1,? FROM scopes",
+                [scope],
+            )?;
             Ok(())
         })
         .await

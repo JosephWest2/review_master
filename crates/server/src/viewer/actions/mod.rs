@@ -233,7 +233,7 @@ impl Api {
             let shot = if let Some(revision) = latest {
                 json!({"review_id":v["review_id"],"revision":revision})
             } else {
-                let mut input = json!({"repo":repo});
+                let mut input = json!({"repo":repo,"agent":true});
                 if let Some(at) = v.get("at") {
                     input["at"] = reference(at);
                 }

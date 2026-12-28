@@ -324,6 +324,7 @@ impl Api {
                 w.offered = offers;
                 w.held = offers;
                 if !offers {
+                    self.store.use_scope(w.repo.clone());
                     // As a page that a command opens, until it is there.
                     w.launching = true;
                     w.seen = Instant::now();
