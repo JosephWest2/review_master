@@ -527,6 +527,18 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     assert_eq!(filtered["unfiltered_total"], files.len());
     assert_eq!(filtered["next"], 1);
     assert_eq!(filtered["files"][0]["path"], "lines");
+    // The file to open is named at once, also when its page is still to come.
+    for (include, path, changed) in [
+        ("^f$|lines", "lines", true),
+        ("deleted|lines", "deleted", true),
+        ("^f$", "f", false),
+    ] {
+        let page = h.owner(
+            "file_tree",
+            json!({"review_id":id,"revision":1,"include":include,"limit":1}),
+        );
+        assert_eq!(page["first"], json!({"path":path,"changed":changed}));
+    }
     let page = |p: &str| h.owner("file_rows", json!({"review_id":id,"revision":1,"path":p}));
     let rename = page("old.rs");
     assert_eq!(rename["path"], "new.py");

@@ -38,6 +38,14 @@ struct File<'a> {
     items: Vec<&'a str>,
 }
 
+/// What a window opens when nothing else says so: the first changed file, or the
+/// first one when none has changed. The order is that of the tree.
+#[derive(Serialize)]
+struct First<'a> {
+    path: &'a str,
+    changed: bool,
+}
+
 fn omitted(s: Option<&Snapshot>) -> Value {
     json!({"count":s.map_or(0,Snapshot::omitted_count),"paths":s.map_or(&[][..],Snapshot::omitted)})
 }
@@ -67,6 +75,7 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         paths.extend(changes.keys());
     }
     let mut files = vec![];
+    let mut first: Option<First> = None;
     let mut total = 0;
     // The unfiltered tree contains the head plus base-only deletions.
     // Renames already appear at the new path. Count before path matching,
@@ -83,6 +92,16 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         if include.as_ref().is_some_and(|re| !matches(re)) || exclude.as_ref().is_some_and(matches)
         {
             continue;
+        }
+        if first.is_none() || change.is_some() && first.as_ref().is_some_and(|f| !f.changed) {
+            let (before, after) = view.entries(path);
+            // A symlink does not open.
+            if after.or(before).is_some_and(|entry| entry.mode != 0o120000) {
+                first = Some(First {
+                    path,
+                    changed: change.is_some(),
+                });
+            }
         }
         if total >= filter.offset && files.len() < limit && path_bytes < 256 * 1024 {
             path_bytes += path.len() + previous.map_or(0, str::len);
@@ -108,6 +127,7 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         total: usize,
         unfiltered_total: usize,
         files: Vec<File<'a>>,
+        first: Option<First<'a>>,
         omitted: Value,
         maybe_changed: Value,
         notices: &'a [rvw_git::Notice],
@@ -121,6 +141,7 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         total,
         unfiltered_total,
         files,
+        first,
         omitted: json!({"head":omitted(Some(view.at)),"base":omitted(view.base)}),
         maybe_changed: json!({"count":uncertain.len(),"paths":uncertain.iter().take(32).collect::<Vec<_>>()}),
         notices: &view.notices,

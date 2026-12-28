@@ -20,7 +20,7 @@ export function Palette(props: {
     }
   }
   return (
-    <Overlay title="Commands and keys" close={props.close}>
+    <Overlay class="lookup" title="Commands and keys" close={props.close}>
       <input
         type="search"
         data-first

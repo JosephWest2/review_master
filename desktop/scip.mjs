@@ -454,7 +454,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     assert.equal(result.tool, "example");
   };
   const card = page.locator(".signature");
-  const attached = page.locator("footer").getByRole("button", { name: "SCIP", exact: true });
+  const attached = page.locator("footer").getByRole("button", { name: "Indexes · SCIP" });
   const press = (key) => page.keyboard.press(key);
   const requests = [];
   const watch = (req) => {
@@ -631,11 +631,11 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
 async function otherIndexes(page, review, run, attach) {
   const press = (key) => page.keyboard.press(key);
   const panels = page.locator(".usagePanel");
-  const attached = page.locator("footer").getByRole("button", { name: "SCIP", exact: true });
+  const attached = page.locator("footer").getByRole("button", { name: "Indexes · SCIP" });
   const read = async (ref) => {
     const at = page.getByRole("button", { name: "At", exact: true });
     await at.click();
-    const search = page.getByPlaceholder("Search…");
+    const search = page.getByLabel("Search branches, tags or commits");
     await search.fill(ref);
     await search.press("Enter");
     await at.filter({ hasText: ref }).waitFor();
@@ -986,7 +986,7 @@ export async function repositoryIndexes(page, fixture) {
   const rust = panel.getByRole("region", { name: "Rust" });
   const python = panel.getByRole("region", { name: "Python" });
   const button = (scope, name) => scope.getByRole("button", { name, exact: true });
-  const source = (name) => button(page.locator("footer"), name);
+  const source = (name) => button(page.locator("footer"), `Indexes · ${name}`);
   const press = (key) => page.keyboard.press(key);
   const show = (scope, text) => scope.getByText(text).first().waitFor();
   // The shared fixture's policy and index pin notices can cover panel buttons.

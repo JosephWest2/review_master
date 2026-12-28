@@ -34,6 +34,9 @@ async function branchMenus(page, repo, env) {
         return rows.every((row, i) => !i || row.top >= rows[i - 1].bottom);
       }),
     );
+    // A name on one line makes a row of about two lines at most.
+    const row = await list.locator("button").first().boundingBox();
+    assert.ok(row.height < 36, `a row takes ${row.height} px`);
     for (let i = 0; i < 14; i++) await field.press("ArrowDown");
     assert.ok(await list.evaluate((el) => el.scrollTop > 0));
     await field.fill("topic/");
@@ -1227,7 +1230,7 @@ export async function indexAfterCommit(page, root, env, rvw, pair) {
   execFileSync(rvw, ["a.ts"], { cwd: repo, env });
   await pair();
   const footer = page.locator("footer");
-  await footer.getByRole("button", { name: "SCIP", exact: true }).waitFor();
+  await footer.getByRole("button", { name: "Indexes · SCIP" }).waitFor();
   const shown = page.url();
   await page.evaluate(() => {
     window.stayed = true;
@@ -1235,6 +1238,6 @@ export async function indexAfterCommit(page, root, env, rvw, pair) {
   commit();
   await page.waitForURL((url) => url.href !== shown);
   await page.locator(".source").filter({ hasText: "two()" }).first().waitFor();
-  await footer.getByRole("button", { name: "SCIP", exact: true }).waitFor();
+  await footer.getByRole("button", { name: "Indexes · SCIP" }).waitFor();
   assert.ok(await page.evaluate(() => window.stayed));
 }

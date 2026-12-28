@@ -536,7 +536,18 @@ pub struct View {
     pub checks: BTreeMap<String, CheckOff>,
     pub partial: Partial,
     pub response: Option<Response>,
+    /// The latest answer to a revision before this one.
+    pub answered: Option<Response>,
+    /// What the agent said of the revisions between the two, newest first.
+    pub since: Vec<Sent>,
     pub threads: Vec<Thread>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Sent {
+    pub revision: u32,
+    pub why: String,
+    pub notes: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
