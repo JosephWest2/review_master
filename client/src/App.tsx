@@ -294,7 +294,7 @@ export function App() {
     setSummary(false);
     if (indexes()) {
       setIndexes();
-      viewer()?.focus();
+      focusReader();
     } else setIndexes(statusSide);
   }
   function toggleSummary() {
@@ -970,9 +970,17 @@ export function App() {
     document.querySelector<HTMLElement>(".reviewSettings :focus")?.blur();
     setPanel(undefined);
   }
+  // The code, the document or what is said in their place.
+  function focusReader() {
+    const reader =
+      viewer() ??
+      display()?.document ??
+      document.querySelector<HTMLElement>(".readingSurface > .empty");
+    reader?.focus();
+  }
   function closeLauncher() {
     setLauncher(false);
-    (viewer() ?? display()?.document)?.focus();
+    focusReader();
   }
   function modal(name: Panel) {
     setSummary(false);
@@ -1329,9 +1337,13 @@ export function App() {
   function showChanges(on?: boolean) {
     setLayout(on !== undefined, (now) => ({ changes: on ?? !now.changes }));
   }
+  // Also while the code is drawn again and is about to take it.
+  const focusInCode = () =>
+    document.activeElement?.classList.contains("code") ||
+    (focusNext && document.activeElement === document.body);
   function preserve(
     action: () => void,
-    focused = document.activeElement?.classList.contains("code") ?? false,
+    focused = focusInCode(),
     at?: Pick<Place, "position" | "scrolled">,
   ) {
     const here = place();
@@ -1644,11 +1656,7 @@ export function App() {
       else remember(next, startup);
       if (openSince.side <= asked) dismissSidebar();
       setPreviousBase(undefined);
-      focusNext =
-        !place() ||
-        !replace ||
-        restore ||
-        document.activeElement?.classList.contains("code") === true;
+      focusNext = !place() || !replace || restore || focusInCode();
       drawn = !hasRows(next);
       batch(() => {
         if (layoutSetting) {
@@ -2906,7 +2914,7 @@ export function App() {
           ? document.activeElement?.matches("input,select,textarea")
           : covered
       )
-        viewer()?.focus();
+        focusReader();
     }
     // The browser scrolls a focused Peek with these keys, whichever commands
     // have them.
@@ -3444,7 +3452,7 @@ export function App() {
                         else compareWith({ name: compare ?? undefined, run });
                       }}
                       revision={(n) => compareWith(earlier(n, true))}
-                      focus={() => viewer()?.focus()}
+                      focus={focusReader}
                       bind={(fn) => {
                         compare = fn;
                       }}

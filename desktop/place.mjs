@@ -118,16 +118,69 @@ export async function keepsThePlace(page, root, env, rvw) {
   await press("Alt+ArrowRight");
   await shows("use.ts");
 
+  // The keys go on from a line that was clicked, also where nothing scrolls.
+  const blank = (line, more) => {
+    const row = code.locator(".row").filter({ hasText: line }).first();
+    return row.locator(".source").click({ position: { x: 380, y: 5 }, ...more });
+  };
+  await blank("work40();");
+  await press("ArrowDown");
+  await code.locator(".row.active").filter({ hasText: "work79();" }).waitFor();
+  // Marked text stays while they scroll, and is still what a comment is for.
+  await blank("import {", { position: { x: 2, y: 5 } });
+  await blank("work40();", { modifiers: ["Shift"] });
+  await press("ArrowDown");
+  await press("c");
+  await page.locator(".blurb").getByText("use.ts · head lines 1–2").waitFor();
+  await press("Escape");
+  // Another layout keeps that line for the button, whatever the mouse crosses.
+  await blank("work40();");
+  await press("y");
+  await page.locator(".code.wrap").waitFor();
+  const comment = page.locator("footer button").filter({ hasText: "Comment" });
+  const { x, y } = await comment.boundingBox();
+  await page.mouse.move(x + 5, y + 5, { steps: 20 });
+  await comment.click();
+  await page.locator(".blurb").getByText("use.ts · head line 2").waitFor();
+  await press("Escape");
+  await press("y");
+  await page.locator(".code:not(.wrap)").waitFor();
+
   // Going to a line that was out of view is a step too.
   await open("long.ts");
-  for (const line of [280, 20]) {
+  const goTo = async (line) => {
     await press("Control+g");
     await page.getByRole("dialog", { name: "Go to line" }).locator("input").fill(`${line}`);
     await press("Enter");
     await code.locator(`.row.active[aria-label*="line ${line}"]`).waitFor();
-  }
+  };
+  for (const line of [280, 20]) await goTo(line);
   await press("Alt+ArrowLeft");
   await code.locator('.row.active[aria-label*="line 280"]').waitFor();
+  // From a clicked line at an edge the code moves by one line with each key, and not
+  // by a jump. The end of line 125 is on a whole pixel, where sums can differ.
+  for (const [line, key] of [
+    [279, "ArrowUp"],
+    [119, "ArrowDown"],
+  ]) {
+    await goTo(line);
+    await blank(`function work${(line - 3) / 4}()`);
+    await code.evaluate((el, up) => {
+      const row = el.querySelector(".row.active").getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      el.scrollTop += up ? row.top - box.top : row.bottom - box.top - el.clientHeight;
+    }, key === "ArrowUp");
+    await frames(page);
+    for (let i = 1; i <= 7; i++) {
+      const before = await code.evaluate((el) => el.scrollTop);
+      await press(key);
+      const next = key === "ArrowUp" ? line - i : line + i;
+      await code.locator(`.row.active[data-row="${next - 1}"]`).waitFor();
+      const by = await code.evaluate((el, was) => Math.abs(el.scrollTop - was), before);
+      assert.ok(by < 30, `${key} to line ${next} moved the code by ${by} px`);
+    }
+    await page.mouse.move(0, 0);
+  }
 
   // A jump puts its line a third of the way down, also below lines that wrap. The
   // end of the file can be in the way.

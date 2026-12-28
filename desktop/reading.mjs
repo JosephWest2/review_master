@@ -140,9 +140,25 @@ export async function readReview(page, root, env, rvw) {
   // The daemon compares the whole tree for each of these. The steps need one.
   page.off("request", ask);
   assert.ok(asked.length <= 2, `${asked.length} requests for the files`);
+  // A second key while the code for the first one is not there keeps the focus.
+  await page.locator(".code:focus").waitFor();
+  const rows = Promise.withResolvers();
+  await page.route("**/owner/file_rows", (route) => rows.promise.then(() => route.continue()));
+  await page.keyboard.press("z");
+  await page.waitForFunction(() => document.activeElement === document.body);
+  await page.keyboard.press("z");
+  rows.resolve();
+  await page.locator(".code:focus").waitFor();
+  await page.unrouteAll({ behavior: "wait" });
   // A changed link cannot be shown, and is not passed over without a word.
   await page.keyboard.press("Alt+ArrowDown");
-  await page.locator(".empty").filter({ hasText: "This is a symbolic link" }).waitFor();
+  const instead = page.locator(".empty").filter({ hasText: "This is a symbolic link" });
+  await instead.waitFor();
+  // The start page gives the focus back also to what is said in place of the code.
+  await page.keyboard.press("Shift+l");
+  await page.locator(".launcher").waitFor();
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.activeElement.matches(".empty"));
   await page.keyboard.press("Alt+ArrowDown");
   await notices.filter({ hasText: "This is the last changed file" }).waitFor();
   // A step whose request gets no answer is not the end of all steps. A press after
