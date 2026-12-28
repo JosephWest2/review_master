@@ -89,7 +89,7 @@ export a narrower project. A failed replacement keeps the previous attachment.
 A build reuses an index only when its saved tree and the hashes of inputs outside the
 tree still match, and this version would import the same from it. Until it is built again an
 older index keeps answering as before. If inputs change while indexing, `list_indexers` reports a failed build.
-Build again once the files settle. A cached result for the same repository leaves any running
+Build again once the files settle. A commit that leaves the files as they are does not matter. A cached result for the same repository leaves any running
 build visible to `list_indexers` and `cancel_index_build`. Both install and build use the
 caller's proxy settings and the system trust store, or the PEM bundle in `SSL_CERT_FILE` when set.
 
