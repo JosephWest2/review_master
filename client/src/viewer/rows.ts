@@ -139,8 +139,14 @@ export class Rows {
   constructor(readonly input: Query) {
     this.ready = this.load().then(async (page) => {
       // A small file cannot scroll its first selection to the top. Fill in
-      // the preceding rows before revealing it, including during prefetch.
-      if (page.offset && page.total <= 96) await this.load(0);
+      // the preceding rows before revealing it, including during prefetch. What
+      // a changed selection replaced shows above it too.
+      const at = page.offset;
+      const [block] =
+        page.marks?.changes.find(([first, last]) => first < at && at <= last) ??
+        [];
+      if (at && page.total <= 96) await this.load(0);
+      else if (block !== undefined && at - block < 100) await this.load(block);
       this.page = page;
       return page;
     });

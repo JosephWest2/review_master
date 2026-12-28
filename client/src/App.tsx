@@ -79,7 +79,7 @@ import {
   sizes,
   splitWidth,
 } from "./Divider";
-import { Explorer, type ExplorerActions } from "./Explorer";
+import { Explorer, type ExplorerActions, type Page as Tree } from "./Explorer";
 import { type Notice, stream } from "./events";
 import {
   capture,
@@ -286,6 +286,10 @@ export function App() {
   const [initialized, setInitialized] = createSignal(false);
   const [ready, setReady] = createSignal(false);
   const [previousBase, setPreviousBase] = createSignal<string>();
+  const [touched, setTouched] = createSignal<{
+    at: Comparison;
+    ids: string[];
+  }>();
   const [explorer, setExplorer] = createSignal<ExplorerActions>();
   let compare: (() => void) | undefined;
   let started: Promise<void> | undefined;
@@ -1305,7 +1309,8 @@ export function App() {
     if (take) focusNext = false;
     return take;
   }
-  function comparison(base_revision?: number | null) {
+  // `seek` goes to what differs, instead of keeping the place.
+  function comparison(base_revision?: number | null, seek = false) {
     const { review_id, revision } = snapshot();
     const submitted = { review_id, revision, base_revision };
     // Only Submitted resets both sides. Copy an earlier head as the base
@@ -1313,8 +1318,9 @@ export function App() {
     if (shot() && base_revision !== undefined)
       choose(
         base_revision === null ? { compare: null } : { restore: submitted },
+        seek,
       );
-    else changeSnapshot(submitted);
+    else changeSnapshot({ ...submitted, seek });
   }
   let interrupted: { seq: number; id: number; failures: number } | undefined;
   // "shown" is another comparison of the revision on screen, which events keep
@@ -1328,7 +1334,7 @@ export function App() {
     return load(route, mode);
   }
   async function load(
-    route: Partial<Place>,
+    route: Partial<Place> & { seek?: boolean },
     mode?: Opening | "replace" | { show: number },
     late?: Promise<void>,
   ) {
@@ -1451,6 +1457,19 @@ export function App() {
         if (navigation !== id) return;
       }
       const revision = data.revision;
+      let change: Place["change"];
+      if (route.seek && route.target) {
+        const { path } = route.target;
+        const { first, beside } = await changedFiles(snapshot, path);
+        if (navigation !== id) return;
+        const to = beside?.changed ? path : first?.changed && first.path;
+        const item = revision.items.find((i) => i.target.path === to);
+        const reading = item && { id: item.id, target: item.target };
+        if (to) {
+          route = { target: { path: to }, reading };
+          change = "first";
+        }
+      }
       const target = route.item
         ? revision.items.find((i) => i.id === route.item)
         : (revision.items.find((item) => !checked(data.checks, item)) ??
@@ -1469,6 +1488,7 @@ export function App() {
           ? {
               ...snapshot,
               target: initial,
+              change,
               item: route.item,
               itemJump: route.itemJump,
               range: route.range,
@@ -1603,7 +1623,7 @@ export function App() {
     }
   }
   function changeSnapshot(
-    next: Comparison,
+    next: Comparison & { seek?: boolean },
     mode?: "replace" | { show: number },
   ) {
     const here = place();
@@ -1651,11 +1671,14 @@ export function App() {
     lastComparison = from;
     lastBase = base();
   }
-  async function choose(selection: {
-    at?: string;
-    compare?: string | null;
-    restore?: Comparison;
-  }) {
+  async function choose(
+    selection: {
+      at?: string;
+      compare?: string | null;
+      restore?: Comparison;
+    },
+    seek = false,
+  ) {
     follow.close();
     const from = snapshot();
     const load = begin();
@@ -1673,6 +1696,7 @@ export function App() {
           base_revision: selection.at
             ? (from.base_revision ?? undefined)
             : selection.restore?.base_revision,
+          seek,
         }),
       );
     } catch (e) {
@@ -1683,9 +1707,9 @@ export function App() {
     name: rev()?.payload.base?.requested,
     run: () => comparison(),
   });
-  const earlier = (n: number): Named => ({
+  const earlier = (n: number, seek = false): Named => ({
     name: `Revision ${n}`,
-    run: () => comparison(n),
+    run: () => comparison(n, seek),
   });
   // The comparison that `d` turns on.
   function nextComparison(): Named {
@@ -2131,10 +2155,35 @@ export function App() {
     press({
       kind: "step",
       run: () => {
+        if (!items().length) return void stepFile(direction);
         const item = nextItem(direction);
         if (item) go(item);
       },
     });
+  }
+  const changedFiles = (at: Comparison, beside = "") =>
+    request<Tree>("file_tree", { ...at, beside, limit: 1 });
+  // Without a list, the changed files are what there is to go through.
+  async function stepFile(
+    direction: number,
+    change: Place["change"] = "first",
+  ) {
+    if (!compared()) return;
+    const load = begin();
+    try {
+      const { beside } = await changedFiles(snapshot(), path());
+      if (loading !== load) return;
+      const next = direction > 0 ? beside?.next : beside?.previous;
+      if (next)
+        goOn(load, () =>
+          move({ ...snapshot(), target: { path: next }, change }),
+        );
+      else
+        toast(`This is the ${direction > 0 ? "last" : "first"} changed file`);
+      landed();
+    } catch (e) {
+      failed(load.id, e);
+    }
   }
   // Check writes go out one after another, in click order. The list shows
   // them at once, so the next click acts on what the reader sees.
@@ -2403,9 +2452,27 @@ export function App() {
       if (i >= 0) watching.splice(i, 1);
     }
   }
+  // The entries that a comparison of two revisions touches, once the tree is there.
+  function touchedHere() {
+    const known = touched();
+    if (known && snapshot().base_revision && sameSnapshot(known.at, snapshot()))
+      return known.ids;
+  }
   function change(direction: number) {
     locations.seek();
-    viewer()?.change(direction);
+    // On into the next file, where no list says which that is.
+    const on = compared() && !items().length;
+    const v = viewer();
+    if (v ? v.change(direction, !on) || !on : !on || !drawn) return;
+    // A second press while the first one looks for the file does not skip it.
+    const from = path();
+    press({
+      kind: "step",
+      run: () => {
+        if (path() === from)
+          void stepFile(direction, direction > 0 ? "first" : "last");
+      },
+    });
   }
   const checkOff = () =>
     behaviour("review.after_check") === "stay"
@@ -2979,6 +3046,7 @@ export function App() {
                     partial={ticks().partial}
                     range={rangeHere()}
                     changed={data().revision.changed}
+                    touched={touchedHere()}
                     threads={data().threads}
                     selected={selectedId()}
                     editable={editable()}
@@ -3031,13 +3099,12 @@ export function App() {
                   bind={(api) => {
                     setExplorer(api);
                   }}
-                  first={(path, firstChange) => {
+                  first={(path, changed) => {
+                    const change = changed ? "first" : undefined;
                     if (!place()?.target)
-                      move(
-                        { ...snapshot(), target: { path }, firstChange },
-                        true,
-                      );
+                      move({ ...snapshot(), target: { path }, change }, true);
                   }}
+                  touched={(ids) => setTouched({ at: listed(), ids })}
                 />
               </aside>
               <Show when={sidebar()}>
@@ -3087,7 +3154,7 @@ export function App() {
                       <Show when={num() > 1}>
                         <button
                           type="button"
-                          onClick={() => compareWith(earlier(num() - 1))}
+                          onClick={() => compareWith(earlier(num() - 1, true))}
                         >
                           Previous revision
                         </button>
@@ -3106,7 +3173,7 @@ export function App() {
                         if (at !== undefined) run();
                         else compareWith({ name: compare ?? undefined, run });
                       }}
-                      revision={(n) => compareWith(earlier(n))}
+                      revision={(n) => compareWith(earlier(n, true))}
                       focus={() => viewer()?.focus()}
                       bind={(fn) => {
                         compare = fn;
@@ -3393,7 +3460,11 @@ export function App() {
               <button type="button" onClick={() => search.start("all")}>
                 Search
               </button>
-              <button type="button" onClick={() => step(1)}>
+              <button
+                type="button"
+                disabled={!items().length && !compared()}
+                onClick={() => step(1)}
+              >
                 <Keys id="next_item" first />
                 Next
               </button>
@@ -3504,6 +3575,12 @@ export function App() {
                           if (!dialog.isConnected || viewer() !== v) return;
                           closePanel();
                           locations.seek();
+                          // A line out of view is a step that Back undoes.
+                          const here = place();
+                          if (here && v.inView(side, line) === undefined) {
+                            save();
+                            remember(state(here));
+                          }
                           if (i !== undefined) v.jump(i, side);
                           else v.open({ side, line, column: 1 }).catch(fail);
                         })
