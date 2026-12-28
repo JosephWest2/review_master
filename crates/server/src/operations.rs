@@ -513,6 +513,7 @@ impl Operation {
             Action::Context | Action::Show | Action::Annotate => &[
                 "repo",
                 "opening",
+                "offered",
                 "snapshot",
                 "at",
                 "compare",
@@ -556,7 +557,7 @@ impl Operation {
                 ("removed", Action::RemoveList | Action::DetachIndex | Action::RemoveIndexer)
                 | (
                     "allowed" | "withdrawn" | "pin_pending" | "more" | "timed_out" | "restart"
-                    | "opening",
+                    | "opening" | "offered",
                     _,
                 ) => json!("boolean"),
                 (
@@ -573,6 +574,9 @@ impl Operation {
         }
         if self.viewer() {
             schema["properties"]["navigation"] = json!({"type":"array","items":{"type":"object"}});
+            schema["properties"]["offered"]["description"] = json!(
+                "The person is typing in the window, so this is not open yet. A notice there offers it for a minute."
+            );
         }
         if self.action == Action::AttachIndex {
             schema["properties"]["skipped_files"] =

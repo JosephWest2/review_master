@@ -2,6 +2,7 @@
 //! generated entry and which containers we created, never unrelated settings.
 use crate::{control, daemon, data};
 use anyhow::{Context, Result, ensure};
+use rvw_server::Shown;
 use serde_json::{Value, json, value::RawValue};
 use std::{
     collections::BTreeMap,
@@ -506,23 +507,38 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
     Ok(())
 }
 pub async fn open(target: &str, browser: bool) -> Result<()> {
-    launch(target, browser, true).await
+    launch(target, browser, true).await.map(drop)
 }
-/// The page that pairs a browser and opens the target, or nothing when a
-/// running window took the target.
-pub async fn page(target: &str, browser: bool) -> Result<Option<PathBuf>> {
+/// Where a target went.
+pub enum Page {
+    /// The file that pairs a browser and opens the target.
+    Pair(PathBuf),
+    /// A running window took the target.
+    Window(Shown),
+}
+pub fn in_window(shown: Shown) -> &'static str {
+    match shown {
+        Shown::Opened => "Opened in the Review Master window.",
+        Shown::Offered => {
+            "Someone is typing in the Review Master window, so the page is not open yet. A notice there offers it."
+        }
+    }
+}
+pub async fn page(target: &str, browser: bool) -> Result<Page> {
     daemon::ensure_running().await?;
     let dir = data::directory()?;
     let action = if browser { "pair" } else { "open" };
     let file = control::endpoint(&dir, &format!("{action} {target}")).await?;
-    if file == "window" {
-        return Ok(None);
+    match file.as_str() {
+        "window" => return Ok(Page::Window(Shown::Opened)),
+        "offered" => return Ok(Page::Window(Shown::Offered)),
+        _ => {}
     }
     ensure!(
         file.starts_with("pair-") && file.ends_with(".html") && !file.contains('/'),
         "Invalid pairing path"
     );
-    Ok(Some(dir.join(file)))
+    Ok(Page::Pair(dir.join(file)))
 }
 pub fn browse(page: &Path) -> Result<()> {
     let opener = rvw_server::SYSTEM_OPENER;
@@ -533,12 +549,16 @@ pub fn browse(page: &Path) -> Result<()> {
     ensure!(status.success(), "{opener} failed with {status}");
     Ok(())
 }
-pub async fn launch(target: &str, browser: bool, announce: bool) -> Result<()> {
-    let Some(path) = page(target, browser).await? else {
-        if announce {
-            say!("Opened in the Review Master window.");
+/// Says whether a window only offers the page.
+pub async fn launch(target: &str, browser: bool, announce: bool) -> Result<bool> {
+    let path = match page(target, browser).await? {
+        Page::Pair(path) => path,
+        Page::Window(shown) => {
+            if announce {
+                say!("{}", in_window(shown));
+            }
+            return Ok(shown == Shown::Offered);
         }
-        return Ok(());
     };
     if announce {
         say!(
@@ -550,7 +570,7 @@ pub async fn launch(target: &str, browser: bool, announce: bool) -> Result<()> {
     if announce {
         say!("Asked the desktop to open the browser for pairing.");
     }
-    Ok(())
+    Ok(false)
 }
 
 #[cfg(test)]
