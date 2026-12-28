@@ -1406,7 +1406,8 @@ impl Navigation {
             if page["pending"] == false {
                 return Ok(page);
             }
-            assert!(start.elapsed() < Duration::from_secs(5));
+            // Only ends a hang. It does not wait for this.
+            assert!(start.elapsed() < Duration::from_secs(30), "{page}");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }

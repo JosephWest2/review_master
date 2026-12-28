@@ -1012,6 +1012,7 @@ async function viewerVisits(page, agent, url, review_id, path) {
     const context = agent("context", { review_id, view });
     assert.equal(context.file, path);
     assert.deepEqual(context.files, {});
+    assert.deepEqual(context.not_shown.locations, ["selection-changes.txt:1"]);
     assert.equal(await page.locator(".agentBanner").count(), 0);
   }
   // A key pressed after a show whose read failed counts once the show is sent again,

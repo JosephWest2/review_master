@@ -42,6 +42,8 @@ A new operation goes into `crates/server/src/operations.rs` and into this table.
 
 Opening a path with `rvw .` prints how the window or browser opens, then navigation. It starts
 the browser after that, and nothing waits for pairing.
+`get_context` has `not_shown` when the last `show` did not reach the screen, for example because
+the reader began a comment while it loaded. The next `show` that arrives clears it.
 `get_context`, `show` and `annotate` return the same information in `navigation` on both
 interfaces. Each entry names a project with an indexer by language and directory, with the
 `state` of its index for the displayed snapshot. `guidance` says what that means and what to do.

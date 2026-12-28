@@ -213,6 +213,8 @@ pub(super) fn page(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_project_opens_on_its_readme() {
         let mut paths = [
@@ -235,5 +237,37 @@ mod tests {
                 "a.rs"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_page_can_begin_around_a_file() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for i in 0..10 {
+            std::fs::write(repo.join(format!("f{i}")), "").unwrap();
+        }
+        let api = crate::Api::open(root.path(), 0, "a".repeat(64)).await;
+        let api = api.unwrap();
+        let shot = api.explore(json!({"repo":repo})).await.unwrap();
+        for (around, first, last) in [
+            ("f5", 3, 6),
+            // It is not there, and would be after f5.
+            ("f5x", 4, 7),
+            ("f0", 0, 3),
+            ("g", 8, 9),
+        ] {
+            let page = json!({"exploration_id":shot["exploration_id"],"around":around,"limit":4});
+            let page = api.viewer_request("file_tree", page).await.unwrap();
+            let page = axum::body::to_bytes(page.into_body(), 1 << 20).await;
+            let page: Value = serde_json::from_slice(&page.unwrap()).unwrap();
+            let paths = page["files"].as_array().unwrap().iter();
+            let paths: Vec<_> = paths.map(|f| f["path"].as_str().unwrap()).collect();
+            let expected: Vec<_> = (first..=last).map(|i| format!("f{i}")).collect();
+            assert_eq!(paths, expected, "{around}");
+            assert_eq!(page["offset"], first);
+            assert_eq!(page["next"].as_u64(), (last < 9).then_some(last + 1));
+        }
+        api.shutdown().await;
     }
 }

@@ -138,6 +138,28 @@ export async function readReview(page, root, env, rvw) {
   await page.locator(".empty").filter({ hasText: "This is a symbolic link" }).waitFor();
   await page.keyboard.press("Alt+ArrowDown");
   await notices.filter({ hasText: "This is the last changed file" }).waitFor();
+  // A step whose request gets no answer is not the end of all steps. A press after
+  // ten seconds asks again.
+  await page.keyboard.press("k");
+  await at("store/count.txt", "line 90");
+  const lost = Promise.withResolvers();
+  let waits = false;
+  await page.route("**/owner/file_tree", (route) => {
+    if (waits || !route.request().postDataJSON().changed_only) return route.continue();
+    waits = true;
+    lost.resolve();
+  });
+  await page.reload();
+  await at("store/count.txt", "line 90");
+  await lost.promise;
+  await page.keyboard.press("k");
+  await page.evaluate(() => {
+    const now = performance.now.bind(performance);
+    performance.now = () => now() + 10_000;
+  });
+  await page.keyboard.press("k");
+  await at("basket/count.txt", "line 90");
+  await page.unrouteAll({ behavior: "ignoreErrors" });
   const revised = agent("revise", {
     review_id: other.review_id,
     head: "second",

@@ -2766,6 +2766,7 @@ Count all three.`,
   await press("r");
   await page.getByRole("dialog", { name: "Respond to revision 1" }).waitFor();
   await shows("1", "Respond");
+  await find(".messages > div").filter({ hasText: "Stopped opening another page" }).waitFor();
   await press("Escape");
   release();
   await page.unrouteAll({ behavior: "wait" });
@@ -2783,6 +2784,19 @@ Count all three.`,
   await page.unrouteAll({ behavior: "wait" });
   await picker.selectOption("1");
   await page.waitForFunction(() => /Revision 1/.test(document.querySelector("footer").textContent));
+  // Also when it opens before the browser has gone back.
+  await find(".code").focus();
+  await page.evaluate(() => {
+    const gone = new Promise((done) => addEventListener("popstate", done, { once: true }));
+    for (const init of [{ key: "ArrowLeft", altKey: true }, { key: "r" }])
+      document.activeElement.dispatchEvent(
+        new KeyboardEvent("keydown", { ...init, bubbles: true }),
+      );
+    return gone.then(() => {});
+  });
+  await page.waitForFunction(() => history.state.revision === 1);
+  await page.getByRole("dialog", { name: "Respond to revision 1" }).waitFor();
+  await press("Escape");
   await button("Summary").click();
   assert.equal(await find(".summary .reviewMode").count(), 0);
   await press("Escape");
