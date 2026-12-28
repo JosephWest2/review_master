@@ -1,7 +1,7 @@
 import { type Comparison, type Interval, request, type Side } from "../api";
 import type { Peeked } from "../Follow";
 import { peekLine } from "../viewer/selection";
-import { selectedRange, type Viewer } from "../viewer/target";
+import { selectedRange, selectionBounds, type Viewer } from "../viewer/target";
 
 export type Anchor = {
   path: string;
@@ -109,13 +109,18 @@ export function rangeAnchor(range?: Range): Anchor {
   };
 }
 
-export function commentTarget(viewer: Viewer, selection = viewer.selected()) {
-  const target = viewer.target();
+export function commentTarget(viewer: Viewer, button: boolean) {
+  const selection = viewer.marked();
+  const target = viewer.target(false, button);
   const page = viewer.rows.page;
   if (selection && page) {
-    // A whole-line selection can end in a gap where there is no point
-    // target. Keep the blurb by the focus, on the original side.
-    const row = target?.row ?? selection.focus.row;
+    // The pointer can be far from it, or in a gap where there is no target.
+    // Keep the blurb by the focus then, on the original side.
+    const { first, end } = selectionBounds(selection);
+    const row =
+      !button && target && target.row >= first.row && target.row <= end
+        ? target.row
+        : selection.focus.row;
     return selectedRange(viewer.rows, selection).then((range) => {
       if (!range) throw Error("No source lines selected on this side.");
       const { side, lines, columns } = range;

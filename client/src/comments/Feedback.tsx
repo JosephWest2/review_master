@@ -369,15 +369,15 @@ export function feedback(
     latest = key(d);
     show({ ...d, now, gone: !now && places()[key(d)]?.gone }, row);
   }
-  async function comment(push = false) {
+  async function comment(push = false, button = false) {
     const v = viewer();
     if (!v) return;
-    const selection = v.selected();
+    const selection = v.marked();
     try {
       const shown = peeked();
       const excerpt = peekAnchor(v, shown);
       if (excerpt) return create(excerpt, undefined, push, shown?.snapshot);
-      const result = commentTarget(v, selection);
+      const result = commentTarget(v, button);
       if (!(result instanceof Promise)) {
         // Only c resumes a selection or reply just because it starts here.
         // p targets the code, leaving other drafts on the line alone.
@@ -390,7 +390,7 @@ export function feedback(
       // The selection may have been cleared or replaced while loading.
       if (
         viewer() === v &&
-        v.selected() === selection &&
+        v.marked() === selection &&
         !open() &&
         !document.querySelector("dialog[open]")
       )
@@ -737,7 +737,7 @@ export function feedback(
       <button
         type="button"
         disabled={!active() || !viewer()}
-        onClick={() => comment()}
+        onClick={() => comment(false, true)}
       >
         <Keys id="comment" first />
         Comment

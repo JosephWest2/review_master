@@ -514,6 +514,8 @@ export async function browserComments(
   assert.ok(events.every((e) => !("intent" in e.thread)));
 
   await code.focus();
+  // The first one closes the thread, and what is marked counts until the second.
+  await press("Escape");
   await press("Escape");
   const held = source("label 3999");
   await held.hover();

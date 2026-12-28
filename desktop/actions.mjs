@@ -718,12 +718,14 @@ export async function viewerActions(
     await press("Alt+ArrowLeft");
     await code.locator(".range").filter({ hasText: "日本語" }).waitFor();
   }
+  const name = "crates/server/src/settings/registry.rs";
+  const table = `| Where | Again | Meaning |\n|---|---|---|\n| \`${name}\` | \`${name}\` | Ordinary words |`;
   const notes = {
     ...target,
     agent: "Guide",
     set: "Overview",
     notes: [
-      { path, lines: [1, 2], quote: "日本語", body: "**Read** together" },
+      { path, lines: [1, 2], quote: "日本語", body: `**Read** together\n\n${table}` },
       { path, lines: [3, 3], quote: "new value", body: "Updated value" },
     ],
   };
@@ -772,6 +774,11 @@ export async function viewerActions(
   await press("n");
   await marks.first().click();
   await page.locator(".annotationBox strong").filter({ hasText: "Read" }).waitFor();
+  // A table with long code fits the box.
+  const [wide, room] = await page
+    .locator(".annotationBox table")
+    .evaluate((el) => [el.offsetWidth, el.parentElement.clientWidth]);
+  assert.ok(wide <= room, `table of ${wide}px in ${room}px`);
   await press("Escape");
   notes.notes[0].body = "Replacement";
   assert.deepEqual(

@@ -98,7 +98,7 @@ export interface Entry {
     items: { read: number; unread: number };
     updated: number;
   };
-  held: { response: Answer; due: number | null } | null;
+  held: { response: Answer; flag: boolean; due: number | null } | null;
   new_activity: boolean;
   hold_comments: boolean;
 }

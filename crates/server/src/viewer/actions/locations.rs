@@ -102,16 +102,20 @@ impl Api {
             for (i, place) in places.iter().enumerate() {
                 let mut entry = json!(place);
                 entry["status"] = json!("unverified");
-                entry["problem"] = json!("No such text file in this version");
+                entry["problem"] = json!("No such file in this version");
                 result.push(entry);
                 groups
                     .entry((&place.path, matches!(place.side, Side::Base)))
                     .or_insert_with(Vec::new)
                     .push(i);
             }
-            let mut check = |indices: Vec<usize>, text: &str| {
+            let mut check = |indices: Vec<usize>, text: Option<&str>| {
                 for i in indices {
                     let p = &places[i];
+                    let Some(text) = text else {
+                        result[i]["problem"] = json!("Not a file that is shown as text");
+                        continue;
+                    };
                     // A note is kept for later versions, where only its quote can
                     // tell that its lines moved.
                     let quoted = !p.quote.trim().is_empty() || p.body.is_some();
@@ -131,7 +135,9 @@ impl Api {
                         });
                         result[i]["lines"] = json!(lines);
                     } else {
-                        result[i]["problem"] = json!(if quoted {
+                        result[i]["problem"] = json!(if p.quote.trim().is_empty() && quoted {
+                            "A note needs a quote"
+                        } else if quoted {
                             "Its quote does not match one place here"
                         } else {
                             "The file does not have these lines"
@@ -145,7 +151,7 @@ impl Api {
             for ((path, base), indices) in groups {
                 let key = (rows::FileKey::new(&reader, &rev, path)?, base);
                 if let Some(text) = viewer.quotes.get(&key) {
-                    check(indices, &text)
+                    check(indices, Some(&text))
                 } else {
                     missing.push((path, base, key, indices));
                 }
@@ -158,13 +164,18 @@ impl Api {
             with_view(&reader, &rev, |view| {
                 for (path, base, key, indices) in missing {
                     let (before, after) = view.entries(path);
-                    if (if base { before } else { after }).is_none()
-                        || before.into_iter().chain(after).any(|e| e.mode == 0o120000)
-                    {
+                    if (if base { before } else { after }).is_none() {
+                        continue;
+                    }
+                    if before.into_iter().chain(after).any(|e| e.mode == 0o120000) {
+                        check(indices, None);
                         continue;
                     }
                     let file = view.rows(path).map_err(read_error)?;
-                    if file.notices.contains(&rvw_git::Notice::InvalidUtf8) {
+                    use rvw_git::Notice::{Binary, InvalidUtf8, Large, Submodule};
+                    let unread = [Binary, InvalidUtf8, Large, Submodule];
+                    if file.notices.iter().any(|notice| unread.contains(notice)) {
+                        check(indices, None);
                         continue;
                     }
                     let mut text = String::new();
@@ -176,7 +187,7 @@ impl Api {
                             }
                         }
                     }
-                    check(indices, &text);
+                    check(indices, Some(&text));
                     let bytes = text.capacity();
                     viewer.quotes.insert(key, text, bytes, 2 << 20);
                 }

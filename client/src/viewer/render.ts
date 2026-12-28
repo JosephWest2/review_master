@@ -24,6 +24,8 @@ import { removedMarks } from "./removed";
 import {
   answered,
   colouring,
+  type Kind,
+  linesOf,
   type Page,
   type Row,
   Rows,
@@ -98,7 +100,8 @@ interface Options {
   // Open these runs of lines, or fold them if all are open, at the place found
   // in the new rows. `show` never folds them.
   expand: (
-    runs: number[],
+    kind: Kind,
+    runs: Interval[],
     place: (next: Rows) => Promise<Position | undefined>,
     show?: boolean,
   ) => void;
@@ -190,6 +193,8 @@ export function renderCode(
     restored !== undefined && options.position?.offset === undefined;
   let ending = false;
   let origin: typeof pointer;
+  // The line that was last clicked or gone to.
+  let pressed: Point | undefined;
   // The pointer rests on something over the code, such as a list.
   let covered = false;
   // A list open at a name is inside the scroller, but is not code.
@@ -553,10 +558,34 @@ export function renderCode(
       if (current?.anchor.side === side) return current;
     }
   }
+  // Text that a person can read is marked, wherever the pointer went since.
+  function marked() {
+    if (clicked()) return selection;
+    if (!selection || selection.clicked || selection.pendingSide) return;
+    // A sliver at an edge of the code is nothing that a person can read. A line
+    // that wraps, and can be taller than the pane, counts by its pieces.
+    const { top } = host.getBoundingClientRect();
+    const read = (range: Range) =>
+      [...range.getClientRects()].some(
+        (ink) =>
+          ink.width > 0 &&
+          ink.top >= top - 1 &&
+          ink.bottom <= top + host.clientHeight + 1 &&
+          // About one character.
+          visibleInk(host, range, ink).width >=
+            Math.min(ink.width, heights.line / 3),
+      );
+    for (const range of CSS.highlights.get("selection") ?? [])
+      if (range instanceof Range && read(range)) return selection;
+  }
   // Clicks use the ordinary text highlight, but only a clicked name keeps
   // keyboard commands on its row while the pointer previews another one.
-  function target(hover = false) {
-    const chosen = !hover && clicked();
+  // The pointer crosses other lines on its way to a button, so there the line
+  // counts that was clicked or gone to, while it is in view.
+  function target(hover = false, button = false) {
+    const chosen =
+      !hover &&
+      (clicked() || (button && pressed && visible(pressed.row) && pressed));
     if (selection?.pendingSide || (!chosen && !pinned && blank)) return;
     const at = chosen || { row: active, side, column };
     const cell = lines.has(at.row) && rows.data.get(at.row)?.[at.side];
@@ -667,6 +696,8 @@ export function renderCode(
       if (node.dataset.active !== side) node.dataset.active = side;
       options.report(cell.line, spoken);
       if (pinned) goneTo();
+      if (pinned && pinned !== "opening")
+        pressed = { row: active, side: spoken, column };
       if (uncover && pinned) {
         uncover = false;
         revealAcross();
@@ -691,8 +722,8 @@ export function renderCode(
     const runs = rows.runs(row);
     const [first] = runs;
     if (!first) return;
-    const keys = runs.map((r) => r.first);
-    options.expand(keys, async (next) => {
+    const keys = runs.map(linesOf);
+    options.expand(first.kind, keys, async (next) => {
       // Earlier clicks can have moved the run in the new layout.
       const [found] = await next.find([{ side: "base", line: first.first }]);
       if (!found) return;
@@ -716,7 +747,7 @@ export function renderCode(
       const count = runs.reduce((sum, r) => sum + r.count, 0);
       const room = host.clientHeight + offset;
       if (
-        next.open.includes(first.first) &&
+        next.isOpen(first.kind, keys[0]) &&
         room < Math.min(count, 3) * heights.line
       )
         offset = -host.clientHeight * 0.25;
@@ -754,7 +785,8 @@ export function renderCode(
     if (signal.aborted || !runs.length) return;
     options.beginJump();
     options.expand(
-      runs.map((r) => r.first),
+      runs[0].kind,
+      runs.map(linesOf),
       async () => ({ side: at.side, line: at.line, active: at }),
       true,
     );
@@ -1213,6 +1245,8 @@ export function renderCode(
     pinned = mode === "marker" ? "marker" : which ? "jump" : "change";
     side = selection?.anchor.side ?? which ?? "head";
     column = col;
+    // The row can still be on its way, and with it the side.
+    pressed = undefined;
     destination = {
       row: active,
       side,
@@ -1516,6 +1550,7 @@ export function renderCode(
       active = p.row;
       side = p.side;
       column = p.column;
+      pressed = p;
       pointer = pointerAt(e);
       if (e.detail >= 2) {
         selection =
@@ -2116,13 +2151,13 @@ export function renderCode(
     focus,
     target,
     selected,
+    marked,
     commandTarget,
     selectPeek,
     referenceSelection() {
-      const { selection, peek } = commandTarget();
-      // A highlight survives moving the pointer away from it.
-      if (selection && highlighted(selection))
-        return { selection, peek, highlighted: true };
+      const { peek } = commandTarget();
+      const selection = marked();
+      if (selection) return { selection, peek, highlighted: true };
       // Peek takes its room from the bottom of the code. A line behind it is
       // still the reader's, unlike one that was scrolled away.
       const behind = document.querySelector<HTMLElement>(".peek");

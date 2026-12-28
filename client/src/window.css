@@ -53,21 +53,15 @@ dialog .windowButtons {
 .window-controls .top {
   min-width: 0;
   margin-inline: var(--controls-left) var(--controls-right);
-}
-/* Both scrollbars can be present when zoomed out with long answers.
-   Keep room for their labels below the window's top resize edge. */
-.window-controls .top,
-.window-controls .top .answers {
-  /* The standard properties would override the height below. */
+  /* A low scroll bar leaves the labels below the window's top resize edge. The
+     standard properties would override its height. */
   scrollbar-width: auto;
   scrollbar-color: auto;
 }
-.window-controls .top::-webkit-scrollbar,
-.window-controls .top .answers::-webkit-scrollbar {
+.window-controls .top::-webkit-scrollbar {
   height: 0.45rem;
 }
-.window-controls .top::-webkit-scrollbar-thumb,
-.window-controls .top .answers::-webkit-scrollbar-thumb {
+.window-controls .top::-webkit-scrollbar-thumb {
   background: var(--thumb);
   border-radius: 0.25rem;
 }
@@ -77,12 +71,6 @@ dialog .windowButtons {
 }
 .window-controls .top > .link {
   flex: none;
-}
-.window-controls .top .answers {
-  /* Let the answers scroll in the space left by the controls and links.
-     A second scrollbar pushes the labels into the window resize area. */
-  flex-shrink: 1;
-  min-width: 8rem;
 }
 .launcherScroll {
   display: contents;

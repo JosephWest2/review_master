@@ -105,9 +105,11 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   plus button adds a path with optional ranges, section and note; your additions survive an
   agent's replacement list.
 - Respond with a header button or `r` and a number, with an optional note, which is kept until you
-  record it, like a comment draft. `Ctrl-Enter` records it. If required reading is on, every item
-  needs a check first. You can always close without answering, or ask a coding agent to answer for
-  you; the summary shows which session did.
+  record it, like a comment draft. `Ctrl-Enter` records it. One *Respond* button takes the place of
+  the answers where they do not all fit. *Undo* puts the note, the chosen answer and a flag set with
+  it back into the dialog. If required reading is on, every item needs a check first. You can always
+  close without answering, or ask a coding agent to answer for you; the summary shows which session
+  did.
 - *Record response* holds the answer for an undo window (`review.undo_ms`, 15 s); then the answer,
   its note and any held comments reach agents together. When your answer completes the review,
   the launcher opens in the window where you answered, even if you reload or move around
@@ -156,7 +158,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Switch between **Whole file** and **Changes only** with `z`. In Changes only, a row counts the
   unchanged lines left out at each place, and any comments on them. Click it, or press `Shift+U`
   on the line below, to show the lines, and again to fold them. *Go to line* and a step to
-  the next match show them too. Press `y` to wrap lines.
+  the next match show them too. They stay open while the new side changes, and *Back* opens them
+  again. Press `y` to wrap lines.
 - Long lines scroll sideways together. Use the bar below the code, Shift and the wheel, or `←`
   and `→`. In split view each side has its own bar.
 - Middle click code, a panel or a document, then move the pointer to scroll that way. Click, press a
@@ -380,7 +383,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 
 ## Commenting
 
-- Point at a line, in the reader or in Peek, or select text and press `c` to comment. You can also comment on a file or the review.
+- Point at a line, in the reader or in Peek, or select text and press `c` to comment. You can also
+  comment on a file or the review. Marked text counts wherever the pointer is, for `c`, `p` and `l`,
+  while some of it can be read. Without it, the *Comment* button means the line you clicked or went
+  to last, while that is in view.
 - In Peek, start and end the selection inside the code. Stopping at the start of the next line
   leaves it out. Both `c` and `p` use the excerpt's file, side, lines and snapshot.
   When Peek opens under a resting pointer, these keys stay with the reader's line until the
@@ -390,7 +396,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   `c` starts unchecked. You can change the toggle in the box. In a review's custom comparison,
   the selected text must map back to the submission. If it doesn't, the question stays in the editor.
 - Press Esc to keep a draft and its toggle. Click its marker to resume. With no
-  selection, `c` resumes the only draft marked on that side of the line, including a reply or
+  selection in view, `c` resumes the only draft marked on that side of the line, including a reply or
   a comment on selected text. If several drafts share a marker, click it to cycle through them.
   A new selection targets that selection. `p` leaves replies and held comments alone. If the
   exact line or selection already has a comment draft, either key keeps its saved toggle.
