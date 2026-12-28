@@ -884,8 +884,8 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   });
   const hung = ["The page is not responding.", true];
   if (!mac) assert.deepEqual(await questions(), [second, [waits[0], true], hung]);
-  // Playwright's own copy of the address can be of a page that crashed, so the window and
-  // the page say it. It is the folder that was opened last.
+  // After the crashes, Playwright can still name the page before. The window and the page
+  // say which one is there: the folder that was opened last.
   const shown = await crashing.evaluate(async ({ BrowserWindow }) => {
     const contents = BrowserWindow.getAllWindows()[0].webContents;
     return [contents.getURL(), await contents.mainFrame.executeJavaScript("location.href")];
@@ -894,16 +894,19 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     const id = /#explore=(\w+)$/.exec(address)?.[1];
     return id && JSON.parse(readFileSync(join(data, "explorations", id), "utf8")).repo;
   };
-  const known = JSON.stringify({ shown, playwright: written.url(), folder, another });
-  console.log(known, shown.map(opens), opens(written.url()));
-  assert.equal(shown[0], shown[1], known);
-  assert.equal(opens(shown[0]), realpathSync(folder), known);
+  // Which page each one names, for a failure.
+  const known = { shown, playwright: written.url() };
+  const says = () =>
+    JSON.stringify(Object.entries(known).map(([who, at]) => [who, at, [at].flat().map(opens)]));
+  assert.equal(shown[0], shown[1], says());
+  assert.equal(opens(shown[0]), realpathSync(folder), says());
   await ends();
   start(rvw, "0");
   assert.match(await moved, /Could not open Review Master. .* has another address now. Open it/);
   const saved = JSON.parse(readFileSync(join(data, "desktop/window.json"), "utf8"));
+  known.saved = saved.path;
   const url = new URL(shown[0]);
-  assert.equal(saved.path, url.pathname + url.hash, known);
+  assert.equal(saved.path, url.pathname + url.hash, says());
   cli("stop");
   start(rvw, port);
 }
