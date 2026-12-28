@@ -22,7 +22,11 @@ function source(name) {
 
 function fixture(root, env, rvw) {
   const repo = join(root, "peek");
-  const options = { cwd: repo, env: { ...env, RVW_SESSION: "peek" }, encoding: "utf8" };
+  const options = {
+    cwd: repo,
+    env: { ...env, RVW_SESSION: "peek" },
+    encoding: "utf8",
+  };
   const git = (...args) => execFileSync("git", args, options);
   // The desktop and the browser each read a review of their own.
   if (!existsSync(repo)) {
@@ -44,6 +48,45 @@ function fixture(root, env, rvw) {
     const input = JSON.stringify(body);
     return JSON.parse(execFileSync(rvw, [op, "--json", "--input", "-"], { ...options, input }));
   };
+}
+
+// Peek leaves the line it was opened from in view, and gives the code its place
+// back, unless the reader scrolled.
+async function keptLine(page, press) {
+  const code = page.locator(".code");
+  await point(page, "add200(1)", "add200");
+  await press("g");
+  await page.locator('.code[aria-label="counts.ts"] .row.active').waitFor();
+  const top = () => code.evaluate((el) => el.scrollTop);
+  const row = code.locator(".row").filter({ hasText: "return add299(count)" });
+  const below = () =>
+    row.evaluate((el) => {
+      const pane = el.closest(".code");
+      const end = pane.getBoundingClientRect().top + pane.clientHeight;
+      return el.getBoundingClientRect().bottom - end;
+    });
+  for (const scrolls of [false, true]) {
+    await code.evaluate((el) => {
+      const { height } = el.querySelector(".row").getBoundingClientRect();
+      el.scrollTop = 1203 * height - el.clientHeight + 40;
+    });
+    await row.waitFor();
+    const before = await top();
+    assert.ok((await below()) <= 0);
+    await point(page, "return add299(count)", "add299");
+    await press("v");
+    await page.locator(".peek .definition").waitFor();
+    // A pixel for a scale that is no whole number.
+    assert.ok((await below()) <= 1, `${await below()} px of the line are hidden`);
+    assert.ok((await top()) > before);
+    if (scrolls) await code.evaluate((el) => el.scrollBy(0, 30));
+    const last = await top();
+    await press("Escape");
+    await page.locator(".peek").waitFor({ state: "detached" });
+    assert.equal(await top(), scrolls ? last : before);
+  }
+  await page.goBack();
+  await page.locator('.code[aria-label="use.ts"] .source').first().waitFor();
 }
 
 // Peek holds the whole of one side of a file, and names in it have cards.
@@ -150,6 +193,8 @@ export async function wholeFileInPeek(page, root, env, rvw) {
     await press("Escape");
     await page.locator(".peek").waitFor({ state: "detached" });
   }
+
+  await keptLine(page, press);
 
   // A new revision leaves an open Peek on the file it was opened in.
   await point(page, "add200(1)", "add200");
@@ -277,7 +322,11 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   const notice = page.locator(".messages > div").filter({ hasText: "To find what is marked" });
   await notice.evaluate(
     (el, [left, top]) => {
-      Object.assign(el.style, { position: "fixed", left: `${left}px`, top: `${top}px` });
+      Object.assign(el.style, {
+        position: "fixed",
+        left: `${left}px`,
+        top: `${top}px`,
+      });
     },
     [x + width - 20, y - 10],
   );
