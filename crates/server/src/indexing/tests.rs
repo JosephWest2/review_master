@@ -4220,6 +4220,32 @@ async fn an_index_is_built_again_after_an_edit_but_never_in_a_loop() -> anyhow::
 }
 
 #[tokio::test]
+async fn the_panel_says_what_a_build_would_lack_before_it_runs() -> anyhow::Result<()> {
+    let require = "module a\n\ngo 1.22\n\nrequire example.invalid/none v1.0.0\n";
+    let (_dir, root) = repository(&[("go.mod", require), ("a.go", "package a\n")]);
+    let fake = Fake::new(&root).await?;
+    let shot = fake.api.explore(json!({"path":root})).await?;
+    let id = shot["exploration_id"].as_str().unwrap();
+    let revision = rvw_core::Revision {
+        payload: fake.api.exploration(id).await?.payload,
+        ..Default::default()
+    };
+    let list = crate::operations::Action::ListIndexers;
+    let head = json!({"side":"head"});
+    let panel = fake
+        .api
+        .window_indexes(list, fake.scope.clone(), revision, head);
+    let row = panel.await?["indexes"][0].clone();
+    assert_eq!(row["state"], "parser", "{row}");
+    assert!(
+        row["warnings"].to_string().contains("go mod download"),
+        "{row}"
+    );
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_build_that_attached_its_index_is_listed_once() -> anyhow::Result<()> {
     let (_dir, root) = repository(&[("setup.py", ""), ("a.py", "fn add() {}\n")]);
     fake_index(&root, ".", &["a.py"])?;
