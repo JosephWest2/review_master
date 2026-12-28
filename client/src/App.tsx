@@ -1222,6 +1222,7 @@ export function App() {
   async function expandRemoved(
     keys: number[],
     place?: (next: Rows) => Promise<Position | undefined>,
+    show?: boolean,
   ) {
     const from = input();
     if (!from) return;
@@ -1232,8 +1233,8 @@ export function App() {
     // The runs of another old file have other names.
     const runs = before.base === base ? before.runs : [];
     const others = runs.filter((n) => !keys.includes(n));
-    const show = keys.some((n) => !runs.includes(n));
-    const open = { base, runs: show ? [...others, ...keys] : others };
+    const opens = show ?? keys.some((n) => !runs.includes(n));
+    const open = { base, runs: opens ? [...others, ...keys] : others };
     const mine = { file, open };
     expanding = mine;
     const current = () => expanding === mine && opened() === file;

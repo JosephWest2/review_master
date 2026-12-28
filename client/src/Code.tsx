@@ -140,6 +140,7 @@ export function Code(props: {
   expand: (
     runs: number[],
     place?: (next: Rows) => Promise<Position | undefined>,
+    show?: boolean,
   ) => void;
   takeFocus: () => boolean;
   fail: (error: unknown) => void;

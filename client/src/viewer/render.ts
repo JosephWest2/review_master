@@ -96,10 +96,11 @@ interface Options {
   fail: (e: unknown) => void;
   report: (line: number, side: Side) => void;
   // Open these runs of lines, or fold them if all are open, at the place found
-  // in the new rows.
+  // in the new rows. `show` never folds them.
   expand: (
     runs: number[],
     place: (next: Rows) => Promise<Position | undefined>,
+    show?: boolean,
   ) => void;
 }
 export function renderCode(
@@ -745,20 +746,17 @@ export function renderCode(
     });
   }
   // Goes to a line that Changes only leaves out, and shows those around it.
-  async function open(at: Parameters<Viewer["open"]>[0]) {
+  async function open(at: NonNullable<Position["active"]>) {
     const [found] = await rows.find([at]);
     if (!found) return;
     await rows.ensure(found.row, found.row + 1);
     const runs = rows.runs(found.row).filter((r) => !r.open);
     if (signal.aborted || !runs.length) return;
+    options.beginJump();
     options.expand(
       runs.map((r) => r.first),
-      // As far down as a jump puts a line that was out of view.
-      async () => ({
-        side: at.side,
-        line: at.line,
-        active: { ...at, offset: -host.clientHeight * 0.25 },
-      }),
+      async () => ({ side: at.side, line: at.line, active: at }),
+      true,
     );
   }
   function load(first: number, end: number) {
