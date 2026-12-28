@@ -401,6 +401,8 @@ export async function wholeFileInPeek(page, root, env, rvw) {
   await page.unroute(rows);
   await excerpt.locator('[data-line="1"]').waitFor();
   await message.waitFor({ state: "detached" });
+  await excerpt.focus();
   await press("Escape");
+  await page.waitForFunction(() => document.activeElement.matches(".code"));
   agent("withdraw", { review_id: review.review_id });
 }
