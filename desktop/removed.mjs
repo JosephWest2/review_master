@@ -536,7 +536,7 @@ async function followsOnlyItsLines(page, { dir, put, some }) {
 
 // What a reader opened, and where they are, while an agent goes on in the
 // working tree.
-async function liveTree(page, { dir, git, put, some, config }) {
+async function liveTree(page, { dir, git, put, some, config }, phase) {
   const code = page.locator(".code");
   const row = (name) => code.locator(".row").filter({ hasText: `const ${name} =` });
   const y = async (name) => (await row(name).boundingBox()).y;
@@ -889,6 +889,7 @@ async function liveTree(page, { dir, git, put, some, config }) {
   await page.goBack();
   await code.locator(".row").filter({ hasText: "changed(2);" }).waitFor();
   await lost.waitFor({ state: "detached" });
+  phase("client newer versions");
   await keepsReading(page, (n) => put("other.js", some("other", n, n)));
   await tellsOfNewer(page, { dir, put });
   put("runs.js", kept);
@@ -1896,6 +1897,6 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   await open("Revision 2", 80);
   await active("more1").waitFor();
   phase("client live tree");
-  await liveTree(page, { dir, git, put, some, config });
+  await liveTree(page, { dir, git, put, some, config }, phase);
   if ((await code.evaluate((el) => el.classList.contains("wrap"))) !== wrapped) await press("y");
 }
