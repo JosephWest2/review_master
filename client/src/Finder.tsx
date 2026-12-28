@@ -31,7 +31,6 @@ export function Finder(props: {
   // position is announced. An id cannot hold a space.
   const optionId = (path: string) => `${listId}-${encodeURIComponent(path)}`;
   let query = "",
-    moved = false,
     // Enter came before the files of this version, and opens a file with them.
     waiting = false;
   let list!: HTMLDivElement;
@@ -53,7 +52,8 @@ export function Finder(props: {
     const stop = new AbortController();
     onCleanup(() => stop.abort());
     function show(next: File[]) {
-      const path = moved ? matches()[index()]?.file.path : undefined;
+      // What is highlighted stays so, because the person has seen it.
+      const path = matches()[index()]?.file.path;
       const selected = next.find((f) => f.path === path);
       files = next;
       const found = find(files, query, selected);
@@ -68,9 +68,8 @@ export function Finder(props: {
           ),
         );
       });
-      // The file that was chosen can be gone.
-      const opens = waiting && moved === !!selected;
-      moved = !!selected;
+      // That file can be gone.
+      const opens = waiting && !path === !selected;
       waiting = false;
       if (opens) choose(index());
     }
@@ -112,7 +111,7 @@ export function Finder(props: {
         placeholder="Type part of a file name or path"
         onInput={(e) => {
           query = e.currentTarget.value;
-          moved = waiting = false;
+          waiting = false;
           setMatches(find(files, query));
           setIndex(0);
         }}
@@ -124,7 +123,6 @@ export function Finder(props: {
             waiting = message() === "Loading…";
             if (!waiting) choose(index());
           } else {
-            moved = matches().length > 0;
             waiting = false;
             setIndex((i) =>
               Math.max(
