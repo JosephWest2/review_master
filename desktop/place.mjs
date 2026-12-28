@@ -171,6 +171,23 @@ export async function keepsThePlace(page, root, env, rvw) {
   await guide.locator("h2").first().waitFor();
   await frames(page);
   assert.deepEqual(await heading(), was);
+  // Whoever read on in the source gets the document there.
+  await press("Control+f");
+  await shows("guide.md");
+  await frames(page);
+  await scroll(code, (await top(code)) + 1200);
+  const read = await code.evaluate((el) => {
+    const { left, top } = el.getBoundingClientRect();
+    const rows = Array.from({ length: 10 }, (_, i) =>
+      document.elementFromPoint(left + 300, top + 80 + 20 * i).closest(".row"),
+    );
+    return rows.find((row) => row?.textContent.includes("## Part")).textContent;
+  });
+  await press("Escape");
+  await guide.locator("h2").first().waitFor();
+  await frames(page);
+  const number = (text) => Number(text.match(/Part (\d+)/)[1]);
+  assert.ok(Math.abs(number((await heading())[0]) - number(read)) < 3, read);
 
   // After a jump, here to a line, the source stays.
   await press("Control+f");

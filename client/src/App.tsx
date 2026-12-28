@@ -1511,14 +1511,6 @@ export function App() {
         closePanel();
       });
       if (completed(data.entry)) void afterAnswer();
-      // Opening the newest revision answers its notice.
-      if (
-        route.review_id &&
-        revision.revision === data.entry?.review.latest_revision
-      )
-        setMessages((messages) =>
-          messages.filter((m) => m.review !== route.review_id),
-        );
       landed();
       document.title = `${revision.title} · Review Master`;
       // A show can open a review directly on a custom comparison.
@@ -1936,13 +1928,17 @@ export function App() {
       if (!doc) return;
       return () => {
         if (path() !== file || rendered() !== false) return;
+        // Whoever read on in the source goes on from there. Closing Find moves
+        // the code by a rounding error, which can be another line.
+        const now = viewer()?.position();
+        const stayed = !now || !at || Math.abs(now.line - at.line) < 2;
         preserve(
           () => {
             setRendered(before.rendered);
             setChanges(before.changes);
           },
           true,
-          { scrolled: at },
+          stayed ? { scrolled: at } : undefined,
         );
       };
     },
