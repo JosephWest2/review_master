@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createRoot, on } from "solid-js";
 import type { Interval, Side } from "../api";
-import { type Command, choice, tip } from "../commands";
+import { type Command, choice, closesCard, tip } from "../commands";
 import { ownRules } from "../look";
 import type { Place, Position } from "../navigation";
 import { findLayer } from "./find";
@@ -976,7 +976,9 @@ export function renderCode(
         const open = rows.runs(i).every((r) => r.open);
         node = paintRow(row, i, total, rowLayout, open);
         paintRanges(node, row, i, rowLayout, listed, range);
-        pin(node, wrap ? "min-height" : "height", heights.line);
+        // The browser rounds the top and the height down, each for itself. Rows
+        // a trifle taller leave no line of the background between them.
+        pin(node, wrap ? "min-height" : "height", heights.line + 1 / 32);
         block.insertBefore(node, next);
         lines.set(i, node);
         hits.set(i, rowHit(node, row, i, split, counted, heights.line));
@@ -997,7 +999,9 @@ export function renderCode(
             ? heights.row(y + pointer.y - host.getBoundingClientRect().top)
             : top);
       const before = heights.top(anchor);
-      for (const [i, node] of lines) heights.measure(i, node.offsetHeight);
+      // Neither rounded to whole pixels nor scaled by the zoom of the page.
+      for (const [i, node] of lines)
+        heights.measure(i, parseFloat(getComputedStyle(node).height));
       pin(block, "height", heights.top(total));
       // The opening page can start at the snippet. Its estimated context
       // may clamp at a file edge until the missing rows have wrapped.
@@ -1401,6 +1405,7 @@ export function renderCode(
   document.addEventListener(
     "keydown",
     (e) => {
+      closesCard(e, hint.shown());
       // In particular, holding Ctrl or Cmd to follow a name should leave
       // the preview on screen while deciding whether to click it.
       // Follow commands take the actual card before dismissing the

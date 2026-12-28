@@ -391,6 +391,7 @@ export function hover(
   }
   return {
     show,
+    shown: () => !!visible,
     renew,
     take,
     clear,

@@ -1,4 +1,5 @@
 import type { Interval, Side } from "../api";
+import { closesCard } from "../commands";
 import { rangeAnchor } from "../comments/model";
 import { rowHit } from "./geometry";
 import { hover } from "./hover";
@@ -246,6 +247,7 @@ export function renderExcerpt(
   document.addEventListener(
     "keydown",
     (e) => {
+      closesCard(e, hint.shown());
       // Holding Ctrl or Cmd to follow a name leaves its card open.
       if (!["Control", "Meta", "Alt", "Shift"].includes(e.key)) leave();
       settle();

@@ -967,6 +967,8 @@ export function App() {
   }
   function answer(option?: Choice) {
     setChoice(option);
+    // What is typed in a comment that is open is a draft from here on.
+    comments.close(false);
     modal("respond");
   }
   const scrolled = (here: Place) => {
@@ -2865,13 +2867,14 @@ export function App() {
         close();
         return;
       }
-      const covered = compactWindow() && sidebar();
-      dismissSidebar();
-      if (
-        leaves(e)
-          ? document.activeElement?.matches("input,select,textarea")
-          : covered
-      )
+      if (compactWindow() && sidebar()) {
+        // It covers the code, and a list there takes the next press.
+        e.preventDefault();
+        dismissSidebar();
+        focusReader();
+        return;
+      }
+      if (leaves(e) && document.activeElement?.matches("input,select,textarea"))
         focusReader();
     }
     // The browser scrolls a focused Peek with these keys, whichever commands
@@ -3701,6 +3704,11 @@ export function App() {
                 <Respond
                   view={data() as View}
                   option={choice()}
+                  unsent={comments.unsent()}
+                  drafts={() => {
+                    closePanel();
+                    comments.list();
+                  }}
                   close={closePanel}
                   saved={() => saving}
                   sent={(submitted) => {
