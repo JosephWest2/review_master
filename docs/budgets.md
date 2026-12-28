@@ -66,9 +66,9 @@ milliseconds unless a row says otherwise.
   case finished within 20 ms (Linux release, three cores, 2026-12-22, `820f027a`).
 - Links of a Go file whose 5,000 calls all have their definition in another module (2026-12-28, a
   4-core machine 1.5 times slower than that of the budget, two files in turn): about 27 ms of work with
-  one, two, four and eight indexes, within the 29 that 20 are there. Over HTTP it is 47, 43, 43 and 44
-  ms, against 31, 30, 32 and 36 when the names were called external. The first time a file is read
-  adds about 14 ms. `trace_test.go` of opentelemetry-go (2,934 lines, 26 indexes) took 27 ms, 29 before.
+  one, two, four and eight indexes, within the 29 that 20 are there. Over HTTP it is 48, 44, 44 and 44
+  ms, against 31, 31, 33 and 36 when the names were called external. The first time a file is read
+  adds about 14 ms. `trace_test.go` of opentelemetry-go (2,934 lines, 25 indexes) took 27 ms, 29 before.
 - A file without a grammar (2026-12-26, a 4-core Xeon at 2.10 GHz, slower than the machine above,
   headless Chromium, 10 cold files each, median / max in ms). The rows keep the budget for a cold
   file, and the colours have none.
