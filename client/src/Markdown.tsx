@@ -35,6 +35,7 @@ const tags: Record<string, string> = {
   strike: "s",
   link: "span",
   code_block: "pre",
+  front_matter: "pre",
   h1: "h1",
   h2: "h2",
   h3: "h3",

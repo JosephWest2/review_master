@@ -141,7 +141,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   of its lines. Press `u` again to return. Set
   `viewer.default_layout` to `new` to open comparisons this way. Following an old-side
   target switches to **Split** for that visit without changing the default. `u` hides it again.
-- Switch between **Whole file** and **Changes only** with `z`. Press `y` to wrap lines.
+- Switch between **Whole file** and **Changes only** with `z`. In Changes only, a row counts the
+  unchanged lines left out at each place, and any comments on them. Click it, or press `Shift+U`
+  on the line below, to show the lines, and again to fold them. *Go to line* and a step to
+  the next match show them too. Press `y` to wrap lines.
 - Long lines scroll sideways together. Use the bar below the code, Shift and the wheel, or `←`
   and `→`. In split view each side has its own bar.
 - Middle click code, a panel or a document, then move the pointer to scroll that way. Click, press a

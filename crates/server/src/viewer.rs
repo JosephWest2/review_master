@@ -361,6 +361,7 @@ impl Api {
         let command = (name == "open_editor").then(|| self.settings.snapshot().editor());
         let tree = name == "file_tree";
         let lookup = name == "navigation";
+        let texts = name == "source_lines";
         let index = (tree || name == "file_rows")
             && decode::<bool>(fields.remove("navigation").unwrap_or(Value::Bool(false)))?;
         let code = self.code.clone();
@@ -379,6 +380,10 @@ impl Api {
                     .cache
                     .document(&reader, &revision, from_page(input)?)
                     .map(reply);
+            }
+            if texts {
+                let _permit = permit;
+                return search::source_lines(&reader, &revision, from_page(input)?).map(reply);
             }
             let owner = Arc::downgrade(&viewer);
             if tree {

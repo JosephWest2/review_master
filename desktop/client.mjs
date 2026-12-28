@@ -35,7 +35,7 @@ async function diffViews(page) {
   await pressed("New only");
   await pressed("Whole file");
   await code.locator(".head .word").first().waitFor();
-  assert.equal(await code.locator(".source").count(), 16);
+  assert.equal(await code.locator(".source").count(), 18);
   assert.equal(await code.locator('[data-side="base"]').count(), 0);
   await code.focus();
   await page.keyboard.press("Alt+ArrowDown");
@@ -1592,7 +1592,7 @@ export async function exerciseClient(page, rvw, root, env, phase) {
     'review.require_read=true\nreview.rubric={tour="Trace the **quantity**.",stock="Check the limit."}\n',
   );
   put("src/plan.rs", 'fn pick() { count("🍐", 100); }\n');
-  const context = "no change\n".repeat(7);
+  const context = "no change\n".repeat(8);
   put("extra", `Before\n${context}check();\nstop();\n${context}Before\n`);
   put("keep", "Keep\n");
   put("emptied", "check();\n");

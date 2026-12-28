@@ -181,20 +181,16 @@ export function UsageResults(props: { locations: Locations }) {
                       (slot) => file.hits[slot - file.top - 1] ?? [],
                     ),
                   ({ hit, line, index }) => {
-                    const label = [
-                      file.path,
-                      `line ${line}`,
-                      hit.preview,
-                      hit.reason,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ");
+                    const label = () =>
+                      [file.path, `line ${line}`, hit.preview, hit.reason]
+                        .filter(Boolean)
+                        .join(" · ");
                     return (
                       <button
                         type="button"
                         data-index={index}
-                        aria-label={label}
-                        title={label}
+                        aria-label={label()}
+                        title={label()}
                         aria-current={
                           index === locations.index() ? "true" : undefined
                         }

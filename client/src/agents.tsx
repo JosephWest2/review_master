@@ -36,6 +36,8 @@ interface Checked {
   side: Side;
   lines: Interval;
   status: "found" | "corrected" | "unverified";
+  // Why it is unverified.
+  problem?: string;
   reason?: string;
   narration?: string;
   events?: MarkdownEvent[];
@@ -71,6 +73,7 @@ function entry(p: Checked): Location {
   return {
     target,
     status: p.status,
+    problem: p.problem,
     reason: p.reason,
     narration: p.narration,
     events: p.events,
@@ -425,7 +428,7 @@ export function agents(
       side: note.side,
       line: note.lines[0],
       kind: "annotation",
-      title: `${by(set)} · ${set.set} · ${note.status} · ${note.body.split("\n")[0]}`,
+      title: `${by(set)} · ${set.set} · ${note.body.split("\n")[0]}`,
       open: (row, stripLines) => {
         const data = viewer()?.rows.data.get(row);
         setPopup(
@@ -500,7 +503,8 @@ export function agents(
       {(action) => (
         <div class="agentBanner bar">
           <span>
-            {by(action())} · {action().locations[0]?.status ?? "View updated"}
+            {by(action())}
+            {action().locations.length ? "" : " · View updated"}
           </span>
           <Markdown
             text={action().locations[0]?.reason ?? ""}
@@ -528,9 +532,7 @@ export function agents(
           <For each={opened()}>
             {({ set, note }) => (
               <section>
-                <b>
-                  {by(set)} · {note.status}
-                </b>
+                <b>{[by(set), note.problem].filter(Boolean).join(" · ")}</b>
                 <Markdown text={set.set} />
                 <small>
                   {note.path} · {note.side} · {note.lines.join("–")}

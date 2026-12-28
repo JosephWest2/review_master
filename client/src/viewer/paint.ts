@@ -78,6 +78,15 @@ export function paintRow(
   line.ariaPosInSet = String(index + 1);
   line.ariaSetSize = String(total);
   line.dataset.row = String(index);
+  if (row.left_out) {
+    const text = `${length(row.left_out)} unchanged lines`;
+    const mark = element("span", "leftOut", text);
+    mark.classList.toggle("open", open);
+    line.title = tip(`Click to ${open ? "fold" : "show"}`, "removed_lines");
+    line.ariaLabel = `${text}${open ? " shown below" : " left out"}. ${line.title}`;
+    line.append(mark);
+    return line;
+  }
   const labels: string[] = [];
   function cell(side: Side) {
     const c = row[side];

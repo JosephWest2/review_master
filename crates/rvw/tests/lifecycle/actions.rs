@@ -245,7 +245,7 @@ fn notes_survive_restart_and_recheck_against_the_displayed_side() {
         &json!([
             {"path":"f","lines":[1,1],"quote":"next"},
             {"path":"f","lines":[4,4],"quote":"aaa"},
-            {"path":"f","lines":[1,1]},
+            {"path":"f","lines":[4,5]},
             {"path":"f","lines":[0,1],"quote":"🍐"},
             {"path":"f","lines":[2,1],"quote":"🍐"},
             {"path":"f","lines":[1,5],"quote":"🍐"},
@@ -259,8 +259,21 @@ fn notes_survive_restart_and_recheck_against_the_displayed_side() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|p| p["status"] == "unverified")
+            .all(|p| p["status"] == "unverified" && p["problem"].is_string())
     );
+    // Without a quote its lines say where it is. A note needs one, to follow
+    // the code into later versions.
+    let place = r#"[{"path":"f","lines":[3,4]}]"#;
+    let shown = h.rvw(&["show", "--view", &view, "--locations", place]);
+    assert_eq!(shown["locations"][0]["status"], "found");
+    assert_eq!(shown["locations"][0]["lines"], json!([3, 4]));
+    assert!(shown["locations"][0].get("problem").is_none());
+    let note = r#"[{"path":"f","lines":[3,4],"body":"note"}]"#;
+    let noted = h.rvw(&[
+        "annotate", "--view", &view, "--set", "bare", "--notes", note,
+    ]);
+    assert_eq!(noted["notes"][0]["status"], "unverified");
+    h.rvw(&["annotate", "--view", &view, "--set", "bare", "--clear"]);
     assert_eq!(
         h.refused(&["show", "--view", &view, "--include", "("])["code"],
         "invalid"

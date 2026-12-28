@@ -74,11 +74,16 @@
   text-overflow: ellipsis;
 }
 .results button.agentPlace {
-  grid-template-columns: minmax(0, 1fr) 5rem minmax(0, 2fr) 9rem;
+  grid-template-columns: minmax(0, 1fr) 5rem minmax(0, 3fr);
 }
 .results button.agentPlace:disabled {
   opacity: 0.8;
   cursor: default;
+}
+.agentPlace .placeText {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
 }
 .results button.agentPlace:disabled small:last-child {
   color: var(--amber);
