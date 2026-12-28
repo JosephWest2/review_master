@@ -412,12 +412,25 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     await once(daemon, "close");
   };
 
+  // A new window opens on its last page, which can show code too. Keys go to the page of
+  // the folder only once that has taken its place and the window has the focus.
+  const showFolder = async (page) => {
+    await page.evaluate(() => {
+      window.before = true;
+    });
+    assert.match(cli(folder), /window/);
+    await page.waitForFunction(
+      () => !window.before && document.querySelector(".source") && document.hasFocus(),
+      undefined,
+      { polling: 50 },
+    );
+  };
+
   phase("port taken during an update");
   const { app, page, closed } = await opened();
   // It opens where the last one was closed.
   assert.deepEqual([page.url(), await place(app)], left);
-  assert.match(cli(folder), /window/);
-  await page.locator(".source").filter({ hasText: "Plain directory" }).first().waitFor();
+  await showFolder(page);
   await page.keyboard.press("c");
   const comment = page.locator(".blurb textarea");
   await comment.pressSequentially("Written ");
@@ -582,8 +595,7 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   // Each time, the last window took the draft along.
   const resumed = async () => {
     const window = await opened();
-    cli(folder);
-    await window.page.locator(".source").first().waitFor();
+    await showFolder(window.page);
     await window.page.keyboard.press("c");
     assert.equal(await window.page.locator(".blurb textarea").inputValue(), draft);
     return window;
