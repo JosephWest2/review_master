@@ -149,8 +149,11 @@ farAway();
   const focused = async (selector) =>
     page.waitForFunction((selector) => document.activeElement.matches(selector), selector);
   await uses();
+  const partial = page.getByRole("status").filter({ hasText: /places · and more/ });
+  await partial.waitFor();
   await more.press("Enter");
   await count("70");
+  await partial.waitFor({ state: "detached" });
   await focused(".usageResults");
   // Only until the focus leaves it. A press on it then leaves the code focused.
   await page.locator(".code").focus();

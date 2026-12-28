@@ -152,6 +152,17 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     await row("Next item").waitFor();
   };
   await showKeys();
+  // No key names an empty text as its description.
+  const empty = await settings.locator("[aria-describedby]").evaluateAll(
+    (all) =>
+      all.filter((el) =>
+        el
+          .getAttribute("aria-describedby")
+          .split(" ")
+          .every((id) => !document.getElementById(id)?.textContent.trim()),
+      ).length,
+  );
+  assert.equal(empty, 0);
   await row("Next item").locator(".about strong").click();
   await page.keyboard.down("Alt");
   assert.deepEqual(await keys("Next item").allTextContents(), ["Alt-…", "+"]);
@@ -161,6 +172,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   assert.deepEqual(read("next_item"), ["Alt-n"]);
   // The other window shows the key, and only that key works.
   await other.locator("footer kbd").getByText("Alt-n", { exact: true }).waitFor();
+  await other.locator('footer [aria-keyshortcuts="Alt+n"]').waitFor();
   await other.getByText(/^Reader \d+ · Next item · Alt-n$/).waitFor();
   await other.keyboard.press("j");
   await other.keyboard.press("Alt+n");
@@ -441,7 +453,9 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await press("Escape");
   await press("Escape");
   assert.ok(await settings.isVisible());
-  assert.match(await button("F4 z Close").textContent(), /F4/);
+  const closing = button("Close", settings);
+  assert.match(await closing.textContent(), /F4/);
+  assert.equal(await closing.getAttribute("aria-keyshortcuts"), "F4 z");
   await press("F4");
   await gone(settings);
   // Space presses a focused button, also when it is a shortcut.

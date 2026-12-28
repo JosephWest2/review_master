@@ -136,7 +136,11 @@ export async function keepsThePlace(page, root, env, rvw) {
   await press("Control+Shift+f");
   await page.locator(".findBar input").first().fill("function work5");
   await page.locator(".locations").filter({ hasText: "other.ts" }).waitFor();
+  // A screen reader hears what was found, and each place.
+  const heard = (text) => page.getByRole("status").filter({ hasText: text }).waitFor();
+  await heard(/^Search · function work5 · 22 places/);
   await press("F8");
+  await heard(/^1 \/ 22 · long\.ts line 23$/);
   await press("F8");
   await stands("function work50()");
   const before = await top(code);
@@ -187,6 +191,18 @@ export async function keepsThePlace(page, root, env, rvw) {
   const was = await heading();
   await press("Control+f");
   await shows("guide.md");
+  // Nothing is said of a count before the search has ended.
+  const searched = Promise.withResolvers();
+  const late = (route) => searched.promise.then(() => route.continue());
+  await page.route("**/owner/search", late);
+  const asked = page.waitForRequest("**/owner/search");
+  await page.getByLabel("Search in the file").fill("## Part 1");
+  await asked;
+  const counted = page.locator(".findBar [role=status]");
+  assert.equal(await counted.textContent(), "");
+  searched.resolve();
+  await heard("0 of 11");
+  await page.unroute("**/owner/search", late);
   await press("Escape");
   await guide.locator("h2").first().waitFor();
   await frames(page);

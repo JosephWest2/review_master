@@ -12,7 +12,7 @@ import {
   untrack,
 } from "solid-js";
 import { insert } from "solid-js/web";
-import type { Comparison, Interval } from "./api";
+import { basename, type Comparison, type Interval } from "./api";
 import { starting } from "./behaviour";
 import { type Command, choice, closes, is } from "./commands";
 import { rangeAnchor } from "./comments/model";
@@ -1120,6 +1120,12 @@ export function searchTools(
       });
     });
   }
+  // Only once the search has ended, and why when it could not.
+  const counted = () => {
+    if (!text() || status() === "Searching…") return "";
+    if (status() && !hits().length) return status();
+    return `${index() + 1} of ${hits().length}`;
+  };
   const Bar = () => (
     <Show when={mode()}>
       <div class="findBar bar" ref={(bar) => onMount(() => steady(bar))}>
@@ -1182,8 +1188,11 @@ export function searchTools(
           when={mode() === "all"}
           fallback={
             <>
-              <span>
+              <span aria-hidden="true">
                 {index() + 1} / {hits().length}
+              </span>{" "}
+              <span class="spoken" role="status">
+                {counted()}
               </span>
               <button
                 type="button"
@@ -1227,8 +1236,29 @@ export function searchTools(
       </div>
     </Show>
   );
+  // What a list says as it opens, and each place that a step leads to. It is
+  // here before any list, because a new live region is not read.
+  const heard = () => {
+    const shown = locations.pins().at(-1) ?? locations;
+    const list = shown.list();
+    const at = list?.locations[shown.index()]?.target;
+    const count = list?.locations.length;
+    if (at) {
+      const line = (at.lines ?? at.base_lines)?.[0]?.[0];
+      const place = line ? `${basename(at.path)} line ${line}` : at.path;
+      return `${shown.index() + 1} / ${count} · ${place}`;
+    }
+    if (!list || list.pending || list.status === "Searching…") return "";
+    const places = count === 1 ? "1 place" : `${count} places`;
+    return [list.title, places, list.more && "and more", list.status]
+      .filter(Boolean)
+      .join(" · ");
+  };
   const Panel = () => (
     <>
+      <div class="spoken" role="status">
+        {heard()}
+      </div>
       <Show when={locations.list() && !locations.list()?.origin}>
         <LocationPanel locations={locations} viewer={viewer} close={dismiss} />
       </Show>

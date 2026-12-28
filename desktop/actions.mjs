@@ -2526,6 +2526,9 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
 
   await page.locator(".code:focus .source").first().waitFor();
   await marked("1");
+  // The entry's name has its ranges, also while they are listed below it.
+  const entry = page.locator('.itemLink[aria-current="true"]');
+  await entry.filter({ hasText: "−700 · 1, 100–101" }).waitFor();
   // The key's default gives way to a command that the person gave it.
   const config = (...args) => execFileSync(rvw, ["config", ...args], { env, cwd: repo });
   config("set", 'shortcuts.new_side=["Shift-x"]');

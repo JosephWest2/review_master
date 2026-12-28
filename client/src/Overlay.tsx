@@ -1,17 +1,38 @@
-import { For, type JSX, onCleanup, onMount } from "solid-js";
-import { closes, keepOpen, keys, type Shortcut, shown } from "./commands";
+import { createEffect, For, type JSX, onCleanup, onMount } from "solid-js";
+import {
+  closes,
+  keepOpen,
+  keys,
+  type Shortcut,
+  shown,
+  spoken,
+} from "./commands";
 import { fadeOut } from "./motion";
 
-// The keys in use for a command, each followed by a space.
-export const Keys = (props: { id: Shortcut; first?: boolean }) => (
-  <For each={keys(props.id).slice(0, props.first ? 1 : undefined)}>
-    {(key) => (
-      <>
-        <kbd>{shown(key)}</kbd>{" "}
-      </>
-    )}
-  </For>
-);
+// The keys in use for a command, each followed by a space. A button has them as
+// its shortcuts, and not in its name.
+export function Keys(props: { id: Shortcut; first?: boolean }) {
+  let marks!: HTMLSpanElement;
+  onMount(() => {
+    const button = marks.closest("button");
+    if (!button) return;
+    marks.ariaHidden = "true";
+    createEffect(() =>
+      button.setAttribute("aria-keyshortcuts", spoken(props.id)),
+    );
+  });
+  return (
+    <span class="keys" ref={marks}>
+      <For each={keys(props.id).slice(0, props.first ? 1 : undefined)}>
+        {(key) => (
+          <>
+            <kbd>{shown(key)}</kbd>{" "}
+          </>
+        )}
+      </For>
+    </span>
+  );
+}
 
 export function Overlay(props: {
   title: string;

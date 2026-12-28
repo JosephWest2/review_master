@@ -17,7 +17,7 @@ import { type Base, line, type Setting } from "./Settings";
 export function ShortcutField(props: {
   id: Shortcut;
   setting: Setting;
-  description: string;
+  description?: string;
   value: string[];
   base: Base;
   // What was saved before the last change here.

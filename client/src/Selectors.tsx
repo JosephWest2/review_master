@@ -299,24 +299,26 @@ export function Selectors(props: {
       >
         <span class="cut">{head()}</span> <Icon name="down" />
       </button>
-      vs
-      <button
-        class="selector btn"
-        ref={button}
-        type="button"
-        aria-label="Compare with"
-        aria-expanded={picker() === "compare"}
-        aria-description={tip("base")}
-        onMouseEnter={show}
-        onMouseLeave={leave}
-        onFocus={show}
-        onBlur={hide}
-        aria-busy={props.busy}
-        classList={{ none: !props.shown }}
-        onClick={(e) => open("compare", e.currentTarget)}
-      >
-        <span class="cut">{label(props.shown)}</span> <Icon name="down" />
-      </button>
+      <span class="against">
+        vs
+        <button
+          class="selector btn"
+          ref={button}
+          type="button"
+          aria-label="Compare with"
+          aria-expanded={picker() === "compare"}
+          aria-description={tip("base")}
+          onMouseEnter={show}
+          onMouseLeave={leave}
+          onFocus={show}
+          onBlur={hide}
+          aria-busy={props.busy}
+          classList={{ none: !props.shown }}
+          onClick={(e) => open("compare", e.currentTarget)}
+        >
+          <span class="cut">{label(props.shown)}</span> <Icon name="down" />
+        </button>
+      </span>
       <Show when={picker()} keyed>
         <div
           class="picker"

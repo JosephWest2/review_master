@@ -105,7 +105,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   plus button adds a path with optional ranges, section and note; your additions survive an
   agent's replacement list.
 - Respond with a header button or `r` and a number, with an optional note, which is kept until you
-  record it, like a comment draft. `Ctrl-Enter` records it. One *Respond* button takes the place of
+  record it, like a comment draft. `r` opens on the first answer, or on the one that
+  *Undo* put back. `Ctrl-Enter` records it. One *Respond* button takes the place of
   the answers where they do not all fit. *Undo* puts the note, the chosen answer and a flag set with
   it back into the dialog. If required reading is on, every item needs a check first. You can always
   close without answering, or ask a coding agent to answer for you; the summary shows which session
@@ -198,7 +199,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   code also scroll a rendered file. Find shows its source, and closing Find returns to
   the page, at the place you had scrolled on to. After you go to a match or move by keys in the
   source, the source stays.
-- You can read without a mouse, and screen readers hear the active row's side, line and text.
+- You can read without a mouse. Screen readers hear the active row's side, line and text, the match
+  and count of Find, how many places a list has, and each place you step to. A button says its keys
+  apart from its name.
 
 ## Pointing and navigating
 
