@@ -3,7 +3,7 @@
 //! the processes still in that session.
 use super::{Cause, Format, Recipe, install::Transfer};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -240,6 +240,8 @@ struct Place {
     repo: PathBuf,
     /// TypeScript projects below it that its index leaves out.
     separate: Vec<PathBuf>,
+    /// The Python files that Git saves in it.
+    files: Vec<String>,
 }
 
 impl Builds {
@@ -502,6 +504,7 @@ impl Builds {
             repo: root.clone(),
             directory: directory.clone(),
             separate: vec![],
+            files: vec![],
         };
         let installing = tokio::task::spawn_blocking({
             let data = data.clone();
@@ -517,7 +520,7 @@ impl Builds {
                         .iter()
                         .filter(|db| db.language == recipe.language && db.project() == project);
                     if let Some(built) =
-                        own.find_map(|db| super::reusable(db, scope, &snapshot, &env))
+                        own.find_map(|db| super::reusable(db, scope, &snapshot, &env, named))
                     {
                         return Ok(Err(("reused", Some(built.id))));
                     }
@@ -530,25 +533,28 @@ impl Builds {
                 let code = super::codes(&snapshot)
                     .remove(recipe.language)
                     .unwrap_or_default();
-                let mut separate = vec![];
+                let (mut separate, mut files) = (vec![], vec![]);
                 if recipe.language == "typescript" {
                     let below = super::projects::separate(&snapshot, &project);
                     separate.extend(below.iter().map(|d| root.join(d)));
                 }
+                if recipe.language == "python" {
+                    files = super::projects::sources(&snapshot, "python", &project);
+                }
                 let mut inputs =
                     crate::scip::Inputs::capture(&root, snapshot, transfer, recipe.language)?;
                 inputs.built.project = project;
-                inputs.named = named;
+                inputs.built.automatic = !named;
                 inputs.built.id = id;
                 inputs.built.version = release["version"].as_str().unwrap_or_default().into();
                 inputs
                     .built
                     .resolution
                     .capture(&root, &directory, recipe.language, &env)?;
-                anyhow::Ok(Ok((program, inputs, separate, code)))
+                anyhow::Ok(Ok((program, inputs, separate, files, code)))
             }
         });
-        let (program, mut inputs, separate, code) = tokio::select! {
+        let (program, mut inputs, separate, files, code) = tokio::select! {
             biased;
             _ = cancel.notify.notified() => return self.end(id, |b| b.state = "cancelled"),
             result = installing => match result {
@@ -565,6 +571,7 @@ impl Builds {
             },
         };
         place.separate = separate;
+        place.files = files;
         self.update(id, |b| b.code = code);
         let given = |name: &str| environment.iter().find(|(k, _)| k == name).map(|(_, v)| v);
         let mut path = given("PATH")
@@ -902,6 +909,7 @@ impl Builds {
                         .arg(config(Value::Array(packages))?);
                 }
                 command.args(super::python::identity(root, &place.repo));
+                command.env("RVW_PYTHON_FILES", config(json!(place.files))?);
             }
             "rust" if resolution.cargo.asked => {
                 let cargo = super::cargo::packages(|| {

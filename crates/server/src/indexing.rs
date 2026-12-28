@@ -630,7 +630,8 @@ fn partly_covered(
 }
 
 /// For each index, how many files of its project no index answers for, of how
-/// many, and where those are. A file belongs to the closest project listed.
+/// many, and where those are. Installed and vendored code does not count. A
+/// file belongs to the closest project listed.
 fn unanswered(
     snapshot: &rvw_git::Snapshot,
     entries: &[Value],
@@ -654,7 +655,9 @@ fn unanswered(
         let of = RECIPES
             .iter()
             .find(|r| projects::is_source(r.language, path));
-        let Some(of) = of.filter(|_| matches!(entry.mode, 0o100644 | 0o100755)) else {
+        // Nobody expects an index of what is only kept here.
+        let own = matches!(entry.mode, 0o100644 | 0o100755) && !projects::copied(path);
+        let Some(of) = of.filter(|_| own) else {
             continue;
         };
         let above = || std::iter::successors(parent(path), |d| parent(d));
@@ -743,15 +746,27 @@ impl crate::Api {
             return json!([]);
         };
         let mut rows = self.indexes(repo, &head);
-        let languages = |rows: &[Value]| -> HashSet<String> {
-            let attached = rows.iter().filter(|r| r["state"] == "attached");
-            attached
-                .map(|r| r["language"].as_str().unwrap_or_default().into())
-                .collect()
-        };
         let base = base.filter(|b| b.tree() != head.tree());
-        let base = base.map(|b| languages(&self.snapshot_indexes(repo, &b)));
-        let mut compared = HashSet::new();
+        let base = base.map(|b| (self.snapshot_indexes(repo, &b), projects(&b, None)));
+        // Whether the base has an index for a project. None if it has no such
+        // project. One that is not listed there comes with one around it.
+        let there = |row: &Value| {
+            let (rows, found) = base.as_ref()?;
+            let state = |project: &Value| {
+                let same =
+                    |r: &&Value| r["language"] == row["language"] && r["project"] == *project;
+                let row = rows.iter().find(same)?;
+                Some(row["state"] == "attached" || row["answered"] == true)
+            };
+            state(&row["project"]).or_else(|| {
+                let same = |p: &&Project| {
+                    row["language"] == p.recipe.language && row["project"] == p.directory
+                };
+                let own = found.iter().find(same)?;
+                let mut around = found.iter().filter(|p| p.covers(own));
+                Some(around.any(|p| state(&json!(p.directory)) == Some(true)))
+            })
+        };
         // Files of the others have precise answers from an index listed here.
         rows.retain(|row| row["answered"] != true);
         let git = reader.is_worktree_root().unwrap_or(false);
@@ -808,17 +823,13 @@ impl crate::Api {
             if BUILDABLE.contains(&state) && row["inside_warning"].is_string() {
                 warnings.push(row["inside_warning"].clone());
             }
-            // A few files that a project leaves out are normal.
-            let count = |k: &str| row["unanswered"][k].as_u64();
-            let counts = count("files").zip(count("of"));
-            if counts.is_some_and(|(files, of)| files * 10 >= of) {
+            // A few that a project leaves out, such as its settings, are normal.
+            let count = |k: &str| row["unanswered"][k].as_u64().unwrap_or(0);
+            let files = count("files");
+            if files >= 10 && files * 10 >= count("of") {
                 warnings.extend(row["warnings"].as_array().and_then(|w| w.last()).cloned());
             }
-            let language = row["language"].as_str().unwrap_or_default();
-            let there = base.as_ref().map(|b| b.contains(language));
-            if let Some(there) = there.filter(|there| *there != (state == "attached"))
-                && compared.insert(language.to_owned())
-            {
+            if let Some(there) = there(row).filter(|there| *there != (state == "attached")) {
                 warnings.push(json!(if there {
                     "This is about the head of the comparison. Its base has an index, so answers are exact there."
                 } else {
@@ -1246,7 +1257,7 @@ impl crate::Api {
             ));
             b.warnings
                 .extend(lacking_inside(&mut reads, scope, p, &within));
-            let reuse = db.and_then(|db| reusable(db, scope, &snapshot, &env));
+            let reuse = db.and_then(|db| reusable(db, scope, &snapshot, &env, selected.is_some()));
             if let Some(built) = reuse.filter(|_| !defer) {
                 b.id = built.id;
                 b.reuses = Some(built.id);
@@ -1387,8 +1398,10 @@ fn reusable<'a>(
     scope: &str,
     snapshot: &rvw_git::Snapshot,
     env: &[(String, String)],
+    named: bool,
 ) -> Option<&'a crate::scip::Built> {
-    let built = db.built.as_ref()?;
+    // One asked for by name answers for all its files, not for a rest.
+    let built = db.built.as_ref().filter(|b| !named || !b.automatic)?;
     let language = db.language.as_str();
     ((language == "rust" || built.resolution.environment == resolution::identity(language, env))
         && db.reusable(scope, snapshot))

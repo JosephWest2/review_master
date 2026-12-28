@@ -81,6 +81,9 @@ pub(crate) struct Built {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub resolution: crate::indexing::Resolution,
+    /// Nobody asked for the project by name.
+    #[serde(default)]
+    pub automatic: bool,
     /// What an index of this build holds. Zero in those from before a count.
     #[serde(default)]
     pub format: u32,
@@ -96,8 +99,6 @@ pub(crate) struct Inputs {
     stamps: rvw_git::IndexStamps,
     ignored: Hashes,
     pub built: Built,
-    /// It is asked for by name, and not only as others leave it out.
-    pub named: bool,
 }
 
 fn relevant(language: &str, name: &str) -> bool {
@@ -295,7 +296,6 @@ impl Inputs {
                 resolution,
                 ..Default::default()
             },
-            named: false,
         })
     }
 

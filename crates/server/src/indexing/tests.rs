@@ -2101,25 +2101,28 @@ async fn an_agent_is_told_the_state_of_the_index() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn an_index_that_adds_nothing_leaves_the_outer_one_to_answer() -> anyhow::Result<()> {
+async fn an_inner_index_answers_for_what_the_outer_one_leaves_out() -> anyhow::Result<()> {
     let add = "fn add() {}\n";
-    let (_dir, root) = repository(&[
+    let inner: Vec<_> = (0..10).map(|i| format!("lib/in/{i}.py")).collect();
+    let mut files = vec![
         ("pyproject.toml", ""),
         ("a.py", add),
-        // The root index holds one of three here, and its own no more.
+        // The root index holds two of 13 here, and its own one of them.
         ("lib/setup.cfg", ""),
         ("lib/a.py", add),
         ("lib/b.py", add),
-        ("lib/in/c.py", add),
+        ("lib/c.py", add),
         // The configuration leaves this out.
         ("docs/requirements.txt", ""),
         ("docs/conf.py", ""),
-    ]);
-    fake_index(&root, ".", &["a.py", "lib/a.py"])?;
-    fake_index(&root, "lib", &["a.py"])?;
+        // Code of others does not count.
+        ("vendor/v.py", ""),
+    ];
+    files.extend(inner.iter().map(|file| (file.as_str(), add)));
+    let (_dir, root) = repository(&files);
+    fake_index(&root, ".", &["a.py", "lib/a.py", "lib/b.py"])?;
+    fake_index(&root, "lib", &["a.py", "c.py"])?;
     fake_index(&root, "docs", &[])?;
-    commit(&root);
-    std::fs::write(root.join("notes"), "")?;
     let fake = Fake::new(&root).await?;
     fake.build(json!({})).await?;
     let list = fake.settled().await;
@@ -2134,40 +2137,104 @@ async fn an_index_that_adds_nothing_leaves_the_outer_one_to_answer() -> anyhow::
         let snapshot = reader.snapshot("WORKTREE").unwrap();
         let all = crate::scip::Database::all(fake.data.path(), &fake.scope, &snapshot, None);
         let all: Vec<_> = all.iter().collect();
-        let owner = crate::scip::owner(&all, "lib/a.py").unwrap();
-        owner.project().to_owned()
+        ["lib/a.py", "lib/b.py", "lib/c.py"].map(|path| {
+            let owner = crate::scip::owner(&all, path);
+            owner.map_or("", |db| db.project()).to_owned()
+        })
     };
-    assert_eq!(answers(), ".");
-    // Which files have no precise answers is said there and on opening.
+    assert_eq!(answers(), [".", ".", "lib"]);
+    // The list always says which files have no precise answers. Agents hear it
+    // on opening where that is more than a few files.
     let left = [
-        None,
-        Some((1, 1, "1 of 1. ")),
-        Some((2, 3, "2 of 3: lib/b.py, lib/in. ")),
+        (None, "", false),
+        (Some(json!({"files":1,"of":1})), "1 of 1. ", false),
+        (
+            Some(json!({"files":10,"of":13})),
+            "10 of 13: lib/in (10). ",
+            true,
+        ),
     ];
-    let open = fake.api.explore(json!({"path":root,"compare":"HEAD"}));
-    let open = open.await?["navigation"].clone();
-    for (i, left) in left.iter().enumerate() {
+    let open = fake.api.explore(json!({"path":root})).await?["navigation"].clone();
+    for (i, (count, text, told)) in left.iter().enumerate() {
         let row = &list["builds"][i];
-        let count = left.map(|(files, of, _)| json!({"files":files,"of":of}));
         assert_eq!(row["unanswered"], json!(count), "{row}");
-        for row in [row, &open[i]] {
-            let said = row["warnings"].to_string();
-            let text = left.map_or("", |(.., text)| text);
-            assert_eq!(said.contains("without precise answers"), left.is_some());
-            assert!(said.contains(text), "{said}");
-        }
+        assert!(row["warnings"].to_string().contains(text), "{row}");
+        assert_eq!(open[i]["warnings"].is_array(), *told, "{open}");
     }
-    let base = "Answers in its base are approximate";
-    assert_eq!(open.to_string().matches(base).count(), 1, "{open}");
-    // One that is asked for by name can know other packages.
-    let detach = (Some("python"), Some("lib".into()));
-    let detach = fake
-        .api
-        .change_index(fake.scope.clone(), "WORKTREE".into(), None, detach);
-    detach.await?;
-    fake.build(json!({"project":"lib"})).await?;
+    let detach = async |project: &str| {
+        let what = (Some("python"), Some(project.to_owned()));
+        let change = fake
+            .api
+            .change_index(fake.scope.clone(), "WORKTREE".into(), None, what);
+        change.await.unwrap();
+    };
+    // Asked for by name, it is built again and answers for all it holds.
+    let named = fake.build(json!({"project":"lib"})).await?;
+    assert_ne!(named["build"]["state"], "attached", "{named}");
     fake.settled().await;
-    assert_eq!(answers(), "lib");
+    assert_eq!(answers(), ["lib", ".", "lib"]);
+    let again = fake.build(json!({"project":"lib"})).await?;
+    assert_eq!(again["build"]["state"], "attached", "{again}");
+    detach("lib").await;
+    fake.build(json!({})).await?;
+    fake.settled().await;
+    assert_eq!(answers(), [".", ".", "lib"]);
+    // Without the outer one it is all there is.
+    detach(".").await;
+    assert_eq!(answers(), ["lib", "", "lib"]);
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_comparison_says_which_projects_only_one_side_has_an_index_for() -> anyhow::Result<()> {
+    let add = "fn add() {}\n";
+    let (_dir, root) = repository(&[
+        (".gitignore", "index\n"),
+        ("a/go.mod", ""),
+        ("a/a.go", add),
+        ("b/go.mod", ""),
+        ("b/a.go", add),
+    ]);
+    fake_index(&root, "a", &["a.go"])?;
+    fake_index(&root, "b", &["a.go"])?;
+    commit(&root);
+    let fake = Fake::new(&root).await?;
+    let build = async |project: &str| {
+        fake.build(json!({"project":project})).await.unwrap();
+        fake.settled().await;
+    };
+    let said = async || {
+        let input = json!({"path":root,"compare":"HEAD"});
+        let open = fake.api.explore(input).await.unwrap();
+        let rows = open["navigation"].as_array().unwrap().clone();
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        let said = |row: &Value| {
+            let text = row["warnings"].to_string();
+            match (
+                text.contains("Its base has"),
+                text.contains("Only the head"),
+            ) {
+                (true, false) => "base",
+                (false, true) => "head",
+                _ => "",
+            }
+        };
+        rows.iter().map(said).collect::<Vec<_>>()
+    };
+    build("a").await;
+    // A module that the base does not have says nothing about it.
+    std::fs::create_dir(root.join("c"))?;
+    std::fs::write(root.join("c/go.mod"), "")?;
+    std::fs::write(root.join("c/a.go"), add)?;
+    fake_index(&root, "c", &["a.go"])?;
+    assert_eq!(said().await, ["base", "", ""]);
+    build("a").await;
+    build("c").await;
+    // Both sides have one for a, and neither has one for b.
+    assert_eq!(said().await, ["", "", ""]);
+    build("b").await;
+    assert_eq!(said().await, ["", "head", ""]);
     fake.api.shutdown().await;
     Ok(())
 }
@@ -3154,8 +3221,12 @@ const tried=(f)=>{try{return String(f()).trim()}catch(e){return e.message}};
 console.log(programs.execFileSync("sh",["-c","echo ran"],{encoding:"utf8"}).trim());
 for(const f of [()=>programs.spawnSync("sh",["-c","echo ran"]).stdout,()=>programs.execSync("echo ran"),()=>programs.execFileSync("echo",["ran"])])console.log(tried(f));
 console.log(tried(()=>programs.execSync("git rev-parse HEAD",{stdio:"pipe"})).startsWith("Review"));
-for(const d of [{},{include:["src"]},{include:["src"],exclude:["gen"]},{exclude:["gen"]}]){const a={include:[],exclude:[],initializeFromJson(d,m){for(const k of ["include","exclude"])a[k].push(...d[k]??[])}};
-if(d){a.initializeFromJson(d,1);0===a.include.length&&a.include.push("."),0===a.exclude.length&&["usual"].forEach((e=>a.exclude.push(e)))}console.log(`${a.include}|${a.exclude}`)}"#,
+const {writeFileSync}=require("fs"),{join}=require("path");
+process.env.RVW_PYTHON_FILES=join(__dirname,"list");writeFileSync(process.env.RVW_PYTHON_FILES,'["src/a.py","tests/t.py","gen/g.py"]');
+const spec=(d)=>({d,regExp:RegExp("^"+join(process.cwd(),d)+"($|/)")});
+class C{initializeFromJson(d,m){this.include=d.include;this.exclude=(d.exclude??[]).map(spec)}files(){const s={matchFiles:(i)=>i?.map((f)=>join(process.cwd(),f))??["all"]};return new Set(s.matchFiles(this.pyrightConfig.include,this.pyrightConfig.exclude))}}
+for(const d of [{},{include:["src/a.py"]},{include:["src/a.py",".ci/c.py"],exclude:["gen",".ci"]},{include:["src/a.py"],extends:"x"}]){const a=new C();a.pyrightConfig=a;a.initializeFromJson(d,1);
+console.log([...a.files()].map((f)=>f.replace(process.cwd()+"/","")).join())}"#,
     )?;
     let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/indexing/python.cjs");
     for (answer, said) in [
@@ -3170,7 +3241,7 @@ if(d){a.initializeFromJson(d,1);0===a.include.length&&a.include.push("."),0===a.
         node.env_remove("RVW_PYTHON");
         node.envs(answer.map(|a| ("RVW_PYTHON", a)));
         let expected = format!(
-            "Left out a.py: Error: Debug Failure\nindexed b.py\n{said}\nfalse\n.|usual\nsrc,.|usual\nsrc,.|gen,usual\n.|gen\n"
+            "Left out a.py: Error: Debug Failure\nindexed b.py\n{said}\nfalse\nall\nsrc/a.py,tests/t.py,gen/g.py\nsrc/a.py,.ci/c.py,tests/t.py\nsrc/a.py\n"
         );
         assert_eq!(String::from_utf8(node.output()?.stdout)?, expected);
     }

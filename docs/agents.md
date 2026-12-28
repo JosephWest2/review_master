@@ -60,8 +60,8 @@ If the caller's path and its usual install directory lack a tool that the build 
 A project is left out when indexes stored for another language or directory
 answer for at least half of its source, as an attached file can.
 Packages and Go modules that are not installed appear in `warnings`, as in the answer to a build
-request and under `parser` in `list_indexers`. So do a tenth or more of a project's files without
-precise answers, and a comparison where only one side has an index. What concerns several projects
+request and under `parser` in `list_indexers`. So do files without precise answers, if they are ten or more and
+a tenth of the project's, and a project that only one side of a comparison has an index for. What concerns several projects
 is said with the first and names the others.
 
 The indexer languages are `rust`, `typescript` (also `javascript`), `python` and `go`.

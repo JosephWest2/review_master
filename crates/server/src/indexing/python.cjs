@@ -8,15 +8,24 @@ Module.prototype._compile = function (code, file, ...rest) {
       /throw\{currentFilepath:(\w+)\.getFilePath\(\),error:(\w+)\}/,
       "{console.log(`Left out ${$1.getFilePath()}: ${$2}`);return}",
     )
-      // include says what Pyright checks, often without the tests. It answers
-      // in other files as well, and leaves out only what exclude names. With
-      // more to find, the usual excludes hold beside the project's own.
+      // include says what Pyright checks, often without the tests, though it
+      // answers in other files too. Add those that Git saves and exclude
+      // allows. The settings that extends brings are not read, so with those
+      // it is not known what exclude says.
+      .replace(/(\w+)\.initializeFromJson\((\w+),/, "$1.partial=$2.include&&!$2.extends,$&")
       .replace(
-        /(\w+)\.initializeFromJson\((\w+),/,
-        '$1.wide=Array.isArray($2.include)&&$2.include.push("."),$&',
-      )
-      .replace(/0===(\w+)\.exclude\.length/, "($1.wide||$&)");
+        /(\w+\.matchFiles)\((this\.pyrightConfig)\.include,\2\.exclude\)/,
+        "[...$&,...process.rvwSaved($2)]",
+      );
   return compile.call(this, code, file, ...rest);
+};
+
+process.rvwSaved = ({ partial, exclude }) => {
+  const list = process.env.RVW_PYTHON_FILES;
+  if (!partial || !list) return [];
+  return JSON.parse(require("node:fs").readFileSync(list, "utf8"))
+    .map((name) => require("node:path").resolve(name))
+    .filter((file) => !exclude.some((e) => e.regExp.test(file)));
 };
 
 // Pyright starts Python only to ask where its packages are and its version.

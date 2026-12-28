@@ -231,7 +231,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - An agent can attach a SCIP index built from a snapshot (`rvw index attach <rev> <file>` or
   MCP `attach_index`). Each side of a comparison uses its own snapshot's indexes.
   A current index that covers a file answers for the names it knows and the status line shows
-  **SCIP**. Of several, the one built in the closest directory around the file answers.
+  **SCIP**. Of several, the one built in the closest directory around the file answers, except
+  [where a build made an inner one by itself](#precise-index-projects).
   Elsewhere, including files held by two equally close indexes, the parser answers. *Where used* combines uses across indexes only for identical global
   SCIP symbols with a scheme, package manager, package name and valid descriptors.
   Possible uses from the parser follow in files no index answers for.
@@ -555,10 +556,13 @@ builds the directories that also hold source of that language.
   for them too, except for files their config leaves out, such as tests. The indexer does not
   follow `references` in a `jsconfig.json`. A directory without a config uses the closest one
   above it.
-- An inner project's own index is used only if it answers for more of its files than the outer one.
-- Python files that `include` in the Pyright settings leaves out, often the tests, are indexed too.
-  Those in `exclude` are not. The panel and `rvw index list` count the files of a project without
-  precise answers and name the largest directories.
+- When an inner project was built only because the outer index leaves much of it out, its index
+  answers just where the outer one has no answer. Name the project with `--project` to let its own
+  index answer for all its files.
+- Python files that `include` in the Pyright settings leaves out, often the tests, are indexed too
+  if Git does not ignore them. Those in `exclude` are not, and nothing is added when the settings
+  use `extends`. The panel and `rvw index list` count the files of a project without
+  precise answers, without vendored code, and name the largest directories.
 - One request builds up to `index.max_projects`, largest first. Current indexes do not count
   towards it, so building again continues with the rest, then with those that failed, longest ago
   first. One whose failure named something missing goes first, once, so that following the advice

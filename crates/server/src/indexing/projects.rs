@@ -167,6 +167,24 @@ pub(crate) fn answered(
     held > 0 && held * 2 >= project.sources
 }
 
+/// Whether a path is in a directory for code of others or for build output.
+pub(super) fn copied(path: &str) -> bool {
+    let mut parts = path.split('/');
+    parts.any(|p| matches!(p, "node_modules" | "vendor" | "third_party" | "dist"))
+}
+
+/// The saved source files of a project, from its directory.
+pub(super) fn sources(snapshot: &Snapshot, language: &str, directory: &str) -> Vec<String> {
+    let files = snapshot.files().iter();
+    files
+        .filter(|(path, e)| matches!(e.mode, 0o100644 | 0o100755) && is_source(language, path))
+        .filter_map(|(path, _)| match directory {
+            "." => Some(path.clone()),
+            _ => Some(path.strip_prefix(directory)?.strip_prefix('/')?.into()),
+        })
+        .collect()
+}
+
 pub(super) fn is_source(language: &str, name: &str) -> bool {
     let Some((_, ext)) = name.rsplit_once('.') else {
         return false;
