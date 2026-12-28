@@ -67,6 +67,9 @@ milliseconds unless a row says otherwise.
   All three missed the 50 ms p95 target. Where used, key to first results in the DOM,
   took 25.50 / 47.80 / 50.20, 23.40 / 56.20 / 67.40 and 32.20 / 71.50 / 72.70 ms.
 - The index row is a median only: five fresh runs per tree, with no p95, maximum or misses recorded.
+- `index.rebuild_seconds` at 30 on rust-analyzer `7a714337`, with an edit every two minutes for ten
+  minutes (2026-12-28, 4-core cloud Linux): the index answered 37% of the time, against 0.5% without
+  it. A build takes 46 s there. The five took 318 s of processor time and 3.7 GB at the peak.
 - With a SCIP index built by `rvw index build` on rust-analyzer `adef9486`, resolving and
   encoding all 6,555 links in `config.rs` (4,389 lines) took 12.31 / 12.55 / 12.59 ms
   after switching files and 9.13 / 9.35 / 10.26 ms on repeat. All 61 requests in each
