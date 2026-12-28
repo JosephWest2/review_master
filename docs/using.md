@@ -254,7 +254,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   request say so before the build runs. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
 - You can commit while an index builds. If a file or another input differs at the end, or a file was
-  changed and changed back, the build discards the result, names a file and asks you to build again. A file the indexer reached through a link to a
+  changed and changed back, the build discards the result, names a file and asks you to build again.
+  For Rust, a new file counts only if it is source, a manifest or a Cargo or toolchain setting. A file the indexer reached through a link to a
   directory is checked where it really is, and the parser answers for it. A project that reads
   sources through a link to a directory outside the repository gets no index, because nothing can
   show whether those stayed the same. A link to a single file there is followed and compared. An

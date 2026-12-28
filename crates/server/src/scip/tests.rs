@@ -2694,8 +2694,16 @@ async fn shallow_attachment_explains_the_worktree_alternative() -> Result<()> {
 
 #[test]
 fn a_commit_during_a_build_matters_only_if_the_code_differs() -> Result<()> {
-    for (language, new) in [("rust", "new.rs"), ("typescript", "new.ts")] {
-        let f = Fixture::new(&[("a.rs", "one"), ("b.rs", "b")]);
+    let rust = [
+        "new.rs",
+        ".cargo/config.toml",
+        ".cargo/config",
+        "sub/rust-toolchain.toml",
+        "rust-toolchain",
+    ];
+    for (language, added) in [("rust", &rust[..]), ("typescript", &["new.ts"])] {
+        let f = Fixture::new(&[("a.rs", "one"), ("b.rs", "b"), ("sub/c.rs", "")]);
+        fs::create_dir(f.dir.path().join("source/.cargo"))?;
         let root = f.dir.path().join("source");
         let scope = root.to_str().unwrap();
         let git = git_at(&root);
@@ -2738,13 +2746,18 @@ fn a_commit_during_a_build_matters_only_if_the_code_differs() -> Result<()> {
         // The clean-up finds the commit that is checked out in its name.
         assert!(path(f.dir.path(), scope, &now).exists());
 
-        let inputs = capture()?;
-        fs::write(root.join(new), "new")?;
-        git(&["add", "."]);
-        git(&["commit", "-qm", "another file"]);
-        let error = attach(inputs).unwrap_err().to_string();
-        assert!(error.contains(&format!("{new} was added")), "{error}");
-        assert!(!answers("HEAD")?);
+        for new in added {
+            let inputs = capture()?;
+            fs::write(root.join(new), "new")?;
+            git(&["add", "."]);
+            git(&["commit", "-qm", "another file"]);
+            let Err(error) = attach(inputs) else {
+                panic!("{new}");
+            };
+            let error = error.to_string();
+            assert!(error.contains(&format!("{new} was added")), "{error}");
+            assert!(!answers("HEAD")?);
+        }
     }
     Ok(())
 }

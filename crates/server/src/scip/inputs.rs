@@ -86,6 +86,17 @@ pub(crate) struct Inputs {
     pub built: Built,
 }
 
+/// These decide how Cargo builds the code, and with it what names mean.
+fn cargo_setting(name: &str) -> bool {
+    let settings = [
+        ".cargo/config.toml",
+        ".cargo/config",
+        "rust-toolchain.toml",
+        "rust-toolchain",
+    ];
+    settings.iter().any(|s| Path::new(name).ends_with(s))
+}
+
 fn relevant(language: &str, name: &str) -> bool {
     let ext = name.rsplit('.').next().unwrap_or_default();
     match language {
@@ -285,7 +296,7 @@ impl Inputs {
     }
 
     pub(super) fn check_saved(&self, snapshot: &Snapshot) -> Result<()> {
-        let source = |p: &String| manifest(p) || p.ends_with(".rs");
+        let source = |p: &String| manifest(p) || p.ends_with(".rs") || cargo_setting(p);
         let mut sources = self.saved.files().iter();
         let differs = sources.find(|(p, e)| source(p) && snapshot.files().get(*p) != Some(*e));
         if let Some((name, _)) = differs {
