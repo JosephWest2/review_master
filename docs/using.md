@@ -245,7 +245,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   Go modules, Python packages without a version and Cargo packages inheriting a workspace
   version can match any version of the same name.
   A definition in another project of the repository is found too: a Go module that `go.mod` or
-  `go.work` takes from a directory here, and a name that an index around the project also has.
+  `go.work` takes from a directory here, and a name that a second index of the same file knows.
   Without an index of the other project the parser answers. *External* means code outside the
   repository, such as a release of a module that is also here. *No definition* means a name of the
   repository without a known place, as a macro makes. For TypeScript, a declaration or overload

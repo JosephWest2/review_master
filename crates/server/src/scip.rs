@@ -295,6 +295,10 @@ pub(crate) struct Database {
     extra: Option<HashMap<String, String>>,
     pub(crate) built: Option<inputs::Built>,
     reader: Mutex<ReaderState>,
+    /// What the indexes of other modules said about names without a definition
+    /// here, while the same ones answer. Reading them again takes as long as the
+    /// whole file. Locked before a reader, never while one is.
+    others: Mutex<(Vec<String>, HashMap<usize, Option<Other>>)>,
     /// The path, whether it changed, whether it was too large to index and
     /// whether it is left to the parser because of its configuration or
     /// because no name in it has an answer here.
@@ -317,10 +321,6 @@ struct ReaderState {
     /// The saved packages that a name can lead to, each with its version and
     /// directory. An empty version stands for any.
     packages: HashMap<String, Vec<(String, String)>>,
-    /// What the indexes of other modules said about names without a definition
-    /// here, while the same ones answer. Reading them again takes as long as the
-    /// whole file.
-    others: (Vec<String>, HashMap<usize, Option<Other>>),
     last: Option<(String, Arc<Contents>)>,
 }
 
@@ -501,7 +501,9 @@ impl Database {
         .ok()?;
         // Attachments are replaced atomically, never edited in place. Keep
         // one read transaction instead of reopening it for each target.
-        conn.execute_batch("BEGIN").ok()?;
+        // So it can be mapped, which makes thousands of small queries faster.
+        conn.execute_batch("PRAGMA mmap_size=1073741824; BEGIN")
+            .ok()?;
         // A snapshot may still have its original pre-release attachment.
         // Its first replacement, like all new imports, gets a fresh ID.
         let id = if conn.table_exists(None, "attachment").ok()? {
@@ -573,9 +575,9 @@ impl Database {
                 ambiguous: Default::default(),
                 go: false,
                 packages: Default::default(),
-                others: Default::default(),
                 last: None,
             }),
+            others: Default::default(),
             paths,
             outdated: false,
         };
@@ -985,10 +987,10 @@ impl<'db> File<'db> {
         };
         let mut modules = HashMap::new();
         let ids: Vec<_> = self.indexes.iter().map(|db| db.id.clone()).collect();
-        // Not locked meanwhile, as another request can go the other way.
-        let (before, mut known) = std::mem::take(&mut self.db.reader.lock().unwrap().others);
-        if before != ids || known.len() > 1 << 14 {
-            known.clear();
+        // A second request for the file waits here for what the first one finds.
+        let mut others = self.db.others.lock().unwrap();
+        if others.0 != ids || others.1.len() > 1 << 14 {
+            *others = (ids, HashMap::new());
         }
         for (sym, (key, directory)) in missing {
             let module = modules
@@ -997,7 +999,7 @@ impl<'db> File<'db> {
             let Some((i, db, version)) = module else {
                 continue;
             };
-            let symbol = known.entry(sym).or_insert_with(|| {
+            let symbol = others.1.entry(sym).or_insert_with(|| {
                 let reader = db.reader.lock().unwrap();
                 let id = reader.find(&display::with_version(key, version)?)?;
                 let symbol = reader.symbol(id).ok()?;
@@ -1007,7 +1009,6 @@ impl<'db> File<'db> {
                 found.insert(sym, symbol.clone());
             }
         }
-        self.db.reader.lock().unwrap().others = (ids, known);
         found
     }
 
