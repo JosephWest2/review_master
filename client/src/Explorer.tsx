@@ -27,6 +27,7 @@ interface File extends FileInfo {
 export interface Page {
   total: number;
   unfiltered_total: number;
+  offset: number;
   next: number | null;
   files: File[];
   // The one to open when nothing else says which.

@@ -1518,14 +1518,11 @@ export function App() {
       let change: Place["change"];
       if (route.seek && route.target) {
         const { path } = route.target;
-        const files = await changedFiles(snapshot);
+        const { files, first } = await changedAround(snapshot, path);
         if (navigation !== id) return;
-        // A symlink does not open.
-        const opens = ({ before, after }: FileInfo) =>
-          before?.mode !== 40960 && after?.mode !== 40960;
         const to = files.some((f) => f.path === path || f.previous === path)
           ? path
-          : files.find(opens)?.path;
+          : first?.changed && first.path;
         const item = revision.items.find((i) => i.target.path === to);
         const reading = item && { id: item.id, target: item.target };
         if (to) {
@@ -2239,42 +2236,60 @@ export function App() {
       },
     });
   }
-  // The changed files of the last comparison that was asked for, in the order of
-  // the explorer. The daemon compares all files again for each request.
-  let stepping: { at: Comparison; files: Promise<FileInfo[]> } | undefined;
-  function changedFiles(at: Comparison) {
-    if (stepping && sameSnapshot(stepping.at, at)) return stepping.files;
-    const read = async () => {
-      const files: FileInfo[] = [];
-      for (let offset: number | null = 0; offset !== null; ) {
-        const page: Tree = await request("file_tree", {
-          ...at,
-          changed_only: true,
-          limit: 4096,
-          offset,
-        });
-        files.push(...page.files);
-        offset = page.next;
-      }
-      return files;
-    };
-    const mine = { at, files: read() };
-    stepping = mine;
-    mine.files.catch(() => {
-      if (stepping === mine) stepping = undefined;
+  // Some of the changed files around the open one, in the order of the explorer.
+  // The daemon compares all files again for each request, so one is enough for
+  // many steps, and no step needs more than one.
+  let part: { at: Comparison; page: Tree } | undefined;
+  let asking: { at: Comparison; here: string; page: Promise<Tree> } | undefined;
+  function changedAround(at: Comparison, here: string) {
+    if (asking?.here === here && sameSnapshot(asking.at, at))
+      return asking.page;
+    const page = request<Tree>("file_tree", {
+      ...at,
+      changed_only: true,
+      around: here,
+      limit: 1024,
     });
-    return mine.files;
+    const mine = { at, here, page };
+    asking = mine;
+    page
+      .then((page) => {
+        if (asking === mine) part = { at, page };
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (asking === mine) asking = undefined;
+      });
+    return page;
+  }
+  // The changed file before or after this one, if this page tells.
+  function besides(
+    { files, offset, next }: Tree,
+    here: string,
+    direction: number,
+  ) {
+    let at = files.findIndex((f) => f.path === here);
+    if (at < 0) at = files.findIndex((f) => f.previous === here);
+    let after = at + 1;
+    if (at < 0) {
+      // It has not changed, and the steps start from where it would be.
+      after = files.findIndex((f) => f.path > here);
+      if (after < 0 && next === null) after = files.length;
+      if (after < 0 || (after === 0 && offset > 0)) return;
+      at = after;
+    }
+    const to = direction > 0 ? after : at - 1;
+    const known = direction > 0 ? next === null : offset === 0;
+    if (files[to] || known) return { path: files[to]?.path };
   }
   // Without a list, the changed files are what there is to go through.
   async function nextFile(direction: number) {
-    const here = path() ?? "";
-    const files = await changedFiles(snapshot());
-    let at = files.findIndex((f) => f.path === here);
-    if (at < 0) at = files.findIndex((f) => f.previous === here);
-    if (at >= 0) return files[at + direction]?.path;
-    return direction > 0
-      ? files.find((f) => f.path > here)?.path
-      : files.filter((f) => f.path < here).at(-1)?.path;
+    const [at, here] = [snapshot(), path() ?? ""];
+    const kept = part && sameSnapshot(part.at, at) ? part.page : undefined;
+    const found =
+      (kept && besides(kept, here, direction)) ??
+      besides(await changedAround(at, here), here, direction);
+    return found?.path;
   }
   async function stepFile(
     direction: number,
@@ -2868,6 +2883,8 @@ export function App() {
   }
   // Nothing that was asked for is on its way any more.
   function stop() {
+    // One that gets no answer does not hold up the next step too.
+    asking = undefined;
     drop(true);
     moveOn();
   }

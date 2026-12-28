@@ -11,6 +11,9 @@ pub(super) struct Filter {
     exclude: String,
     changed_only: bool,
     offset: usize,
+    /// Instead of an offset, a page with this path in the middle, or where it
+    /// would be. It is for pages without a pattern.
+    around: Option<String>,
     limit: Option<usize>,
 }
 
@@ -114,6 +117,18 @@ pub(super) fn page(
     if let Some(changes) = changes {
         paths.extend(changes.keys());
     }
+    let start = filter.around.as_deref().map_or(filter.offset, |path| {
+        let mut bytes = 0;
+        let path = view.canonical(path).to_owned();
+        let near = paths.range::<String, _>(..&path).rev().take(limit / 2);
+        // The page ends early with very long paths. This one has to be on it.
+        let near = near.take_while(|path| {
+            bytes += path.len();
+            bytes < 64 * 1024
+        });
+        let near = near.count();
+        paths.range::<String, _>(..&path).count() - near
+    });
     let mut files = vec![];
     let mut first: Option<(u8, First)> = None;
     let mut total = 0;
@@ -139,7 +154,7 @@ pub(super) fn page(
             // A README is often a link to the one in another folder.
             let opened = if opens(view, path) {
                 Some(path.as_str())
-            } else if matches!(rank, 1 | 2) && filter.offset == 0 {
+            } else if matches!(rank, 1 | 2) && start == 0 {
                 named(reader, view, path)
             } else {
                 None
@@ -148,7 +163,7 @@ pub(super) fn page(
                 first = Some((rank, First { path, changed }));
             }
         }
-        if total >= filter.offset && files.len() < limit && path_bytes < 256 * 1024 {
+        if total >= start && files.len() < limit && path_bytes < 256 * 1024 {
             path_bytes += path.len() + previous.map_or(0, str::len);
             let (before, after) = view.entries(path);
             files.push(File {
@@ -162,7 +177,7 @@ pub(super) fn page(
         }
         total += 1;
     }
-    let offset = filter.offset.min(total);
+    let offset = start.min(total);
     let next = offset + files.len();
     #[derive(Serialize)]
     struct Page<'a> {
