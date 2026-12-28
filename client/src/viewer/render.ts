@@ -466,10 +466,11 @@ export function renderCode(
     };
     const to = line(here.side, here.line);
     if (to === undefined) return;
-    const { same, active, went } = here;
+    const { same, active, went, pressed: click } = here;
     const top = same && line("head", same.line);
     const cursor = active && line(active.side, active.line);
     const name = went && line(went.side, went.line);
+    const clickedLine = click && line(click.side, click.line);
     const moved: Position = {
       ...here,
       line: to,
@@ -479,6 +480,7 @@ export function renderCode(
       around: here.around && textAround(next, to),
       headAnchor: line("head", here.headAnchor),
       went: name ? { ...went, line: name } : undefined,
+      pressed: clickedLine ? { ...click, line: clickedLine } : undefined,
       active: cursor
         ? {
             ...active,

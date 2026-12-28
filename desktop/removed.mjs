@@ -561,6 +561,18 @@ async function liveTree(page, { dir, git, put, some, config }) {
   await page.keyboard.press("Escape");
   await comes("26const keep19");
   await holds("text was marked");
+  // The clicked line stays the one that *Comment* is for, whatever the mouse crosses.
+  await row("keep21")
+    .locator(".source")
+    .click({ position: { x: 380, y: 5 } });
+  put("runs.js", [...some("more", 1, 8), ...kept]);
+  await comes("29const keep19");
+  const comment = page.locator("footer button").filter({ hasText: "Comment" });
+  const { x: left, y: foot } = await comment.boundingBox();
+  await page.mouse.move(left + 5, foot + 5, { steps: 20 });
+  await comment.click();
+  await page.locator(".blurbTitle").filter({ hasText: "runs.js · head line 31" }).waitFor();
+  await page.keyboard.press("Escape");
   // A line of the block is back. Both parts of it stay open.
   put("runs.js", [...kept.slice(0, 21), ...some("old", 8, 8), ...kept.slice(21)]);
   await reload("22const old8");
