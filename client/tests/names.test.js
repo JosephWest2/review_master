@@ -34,6 +34,16 @@ test("a custom property is one name where styles are written", async () => {
   assert.equal(at("--ink", "scss"), "--ink");
   assert.equal(at("y }", "css"), "y");
   assert.equal(at("colour", "typescript"), "colour");
+  // Beside a script, `--count` can also be a name that is counted down.
+  for (const [text, name] of [
+    ["a { --gap: 1rem; }", "--gap"],
+    ["top: var( --gap);", "--gap"],
+    ['el.style.setProperty("--gap", 0)', "--gap"],
+    ["<p style:--gap={wide}>", "--gap"],
+    ["if (--gap) stop();", "gap"],
+    ["--gap;", "gap"],
+  ])
+    assert.equal(wordAt(text, text.indexOf("gap"), false, "vue").word, name);
   assert.equal(wordAt("echo $name", 6, false, "shell").word, "name");
   assert.equal(wordAt("echo $name", 6, false, "php").word, "$name");
 });

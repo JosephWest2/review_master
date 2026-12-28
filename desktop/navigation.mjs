@@ -1409,6 +1409,15 @@ export async function skippedNames(page, review) {
     await field.press("Escape");
     await press("Escape");
   }
+  // The search does not read the old side, and says so there.
+  const layout = (name) => page.getByRole("button", { name, exact: true }).click();
+  await layout("Split");
+  await page.locator(".code [data-side=base] .source").first().waitFor();
+  await moveToName(page, "def lonely", "lonely", "base");
+  await press("w");
+  await page.getByRole("button", { name: "Search the new side for lonely", exact: true }).waitFor();
+  await press("Escape");
+  await layout("Unified");
 }
 
 // SCSS is coloured without a grammar, and its custom properties are links all the same.

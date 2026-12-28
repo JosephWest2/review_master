@@ -610,7 +610,9 @@ export function followCode(
           : undefined;
       // The uses can be in the files that the index does not have.
       const offer =
-        uses && result.incomplete && name ? () => searchAll(name) : undefined;
+        uses && result.incomplete && name
+          ? { side, run: () => searchAll(name) }
+          : undefined;
       if (uses && answer.kind !== "matches") {
         if (opening)
           lists.replace(opening, {

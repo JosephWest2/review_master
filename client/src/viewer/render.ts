@@ -208,7 +208,7 @@ export function renderCode(
       : baseId === page.before?.id)
   ) {
     const row = rows.loaded(click.side, click.line);
-    if (row === undefined) handed = click;
+    if (row === undefined) handed = { ...click, handed: true };
     else pressed = { row, side: click.side, column: 1 };
   }
   // Where the mouse was then.
@@ -1978,6 +1978,11 @@ export function renderCode(
     top: host.scrollTop,
     short: placed ? Math.max(-1, openingTop() - host.scrollTop) : 0,
   };
+  // The last layout marked another line in the place of this one.
+  if (click?.handed && pressed && visible(pressed.row)) {
+    ({ row: active, side, column } = pressed);
+    announce();
+  }
   if (
     restored?.lastColumn !== undefined &&
     options.position?.offset === undefined

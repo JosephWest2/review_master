@@ -5,7 +5,7 @@ import {
   onCleanup,
   untrack,
 } from "solid-js";
-import type { Comparison, Target } from "./api";
+import type { Comparison, Side, Target } from "./api";
 import { behaviour } from "./behaviour";
 import type { MarkdownEvent } from "./Markdown";
 import type { Place } from "./navigation";
@@ -46,7 +46,7 @@ export interface LocationList {
   pending?: AbortController;
   more?: () => void;
   // Looks for the name as text, when the index does not know all files.
-  search?: () => void;
+  search?: { run: () => void; side: Side };
   by?: string;
   tour?: boolean;
   titleEvents?: MarkdownEvent[];

@@ -101,8 +101,10 @@ function LocationHeader(props: Pick<PanelProps, "locations" | "close">) {
       </Show>
       <Show when={l.list()?.search}>
         {(search) => (
-          <button type="button" class="link" onClick={() => search()()}>
-            Search all files for {l.list()?.usage}
+          <button type="button" class="link" onClick={() => search().run()}>
+            {/* A search reads the new side only. */}
+            Search {search().side === "base" ? "the new side" : "all files"} for{" "}
+            {l.list()?.usage}
           </button>
         )}
       </Show>
