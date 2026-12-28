@@ -2446,6 +2446,9 @@ Count all three.`,
   await find(".progress").filter({ hasText: "/3" }).waitFor();
   await button("Previous revision").click();
   await find('.file[data-path="extra"][data-status=Deleted]').waitFor();
+  // It went to that file, which is gone without the comparison.
+  await find('.code[aria-label="extra"] .row.active').waitFor();
+  await find('[data-item="pick"] .itemLink').click();
   await button("Compare with").click();
   await page.locator(".picker button.none").click();
   await find('.file[data-path="extra"]').waitFor({ state: "detached" });
@@ -2553,7 +2556,7 @@ Count all three.`,
     title: "Plain snapshot",
   });
   await page.goto(empty.url);
-  await find(".code .row").first().waitFor();
+  await find(".empty").filter({ hasText: "Empty file" }).waitFor();
   assert.equal(await find(".item,.badge,.segment").count(), 0);
   // The agent posts a new revision between the click and the server handling it.
   await button("Summary").click();
