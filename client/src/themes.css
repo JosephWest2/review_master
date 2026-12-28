@@ -116,15 +116,16 @@
 
 :root[data-theme="GitHub Light"] {
   color-scheme: light;
+  --tint: 12%;
   --stock-paper: #ffffff;
   --panel: #f6f8fa;
   --raised: #ffffff;
   --ink: #1f2328;
   --strong: #101318;
   --muted: #59636e;
-  --stock-blue: #0969da;
+  --stock-blue: #0863cd;
   --stock-green: #116329;
-  --stock-red: #cf222e;
+  --stock-red: #c6212c;
   --amber: #855300;
   --keyword: #cf222e;
   --operator: #0550ae;
@@ -142,24 +143,25 @@
 
 :root[data-theme="Solarized Light"] {
   color-scheme: light;
+  --tint: 12%;
   --stock-paper: #fdf6e3;
   --panel: #eee8d5;
   --raised: #fffbef;
-  --ink: #586e75;
+  --ink: #546a71;
   --strong: #073642;
-  --muted: #526970;
-  --stock-blue: #126ba7;
-  --stock-green: #526f00;
-  --stock-red: #bd3e2d;
-  --amber: #905b00;
-  --keyword: #617400;
-  --operator: #087b74;
-  --type: #985f00;
-  --function: #186fae;
+  --muted: #4b6167;
+  --stock-blue: #106097;
+  --stock-green: #4b6600;
+  --stock-red: #a73627;
+  --amber: #835300;
+  --keyword: #5d6f00;
+  --operator: #08756e;
+  --type: #925b00;
+  --function: #176caa;
   --property: #a62e72;
-  --string: #087b74;
-  --comment: #58727c;
-  --number: #b34b2d;
+  --string: #08756e;
+  --comment: #536b75;
+  --number: #ad482b;
   --selection: #d1e5df;
   --stock-added: #e9f9d0;
   --stock-deleted: #fff0e6;
@@ -177,7 +179,7 @@
   --line: color-mix(in srgb, var(--ink) 14%, var(--panel));
   --edge: color-mix(in srgb, var(--ink) 32%, var(--panel));
   --thumb: color-mix(in srgb, var(--ink) 37%, var(--panel));
-  --highlight: color-mix(in srgb, var(--blue) 19%, var(--panel));
+  --highlight: color-mix(in srgb, var(--blue) var(--tint, 19%), var(--panel));
   --hover: color-mix(in srgb, var(--ink) 10%, var(--panel));
   --subtle: color-mix(in srgb, var(--ink) 72%, var(--muted));
   --caution: color-mix(in srgb, var(--amber) 12%, var(--panel));

@@ -72,6 +72,7 @@
   opacity: 0;
 }
 .settingsGroups small {
+  color: inherit;
   font-variant-numeric: tabular-nums;
 }
 .settingsMain {

@@ -163,6 +163,9 @@ select {
 )[aria-expanded="true"] {
   --rest: var(--highlight);
 }
+:is(.current, .chosen) {
+  color: var(--strong);
+}
 /* Colours ease, and nothing here lays the page out. */
 :where(
   button,
@@ -335,7 +338,7 @@ pre {
 kbd {
   font-size: 0.82rem;
   padding: 0 0.35rem;
-  background: var(--hover);
+  background: var(--raised);
   color: var(--subtle);
   border-radius: 0.28rem;
   border: 1px solid var(--line);
@@ -846,6 +849,9 @@ main {
 }
 .file[data-status] {
   color: var(--ink);
+}
+.file.current {
+  color: var(--strong);
 }
 .fileSymbols {
   position: absolute;
