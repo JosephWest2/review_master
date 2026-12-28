@@ -57,9 +57,10 @@ export async function browserSelections(page, { agent, review }, phase) {
         }
         await code.focus();
       }
-      async function check(name, expected, lines, quote, columns = null) {
+      async function check(name, expected, lines, quote, columns = null, button = false) {
         const body = `${layout} ${side} ${name}`;
-        await press("c");
+        if (button) await page.getByRole("button", { name: /Comment$/ }).click();
+        else await press("c");
         await field.fill(body);
         await field.press("Control+Enter");
         await field.waitFor({ state: "detached" });
@@ -140,9 +141,16 @@ export async function browserSelections(page, { agent, review }, phase) {
         await press("Shift+ArrowDown");
         await page.mouse.move(...shared);
         await check("shared keyboard", side, [6, 8], `${bidi}\nanother\nrow 6`);
+        // What is marked counts, wherever the pointer went since.
         await page.mouse.move(...(await at("row 7", 3)));
-        const headLine = side === "base" ? 6 : 8;
-        await check("outside selection", "head", [headLine + 1, headLine + 1], "row 7");
+        await check("outside selection", side, [6, 8], `${bidi}\nanother\nrow 6`);
+        await page.mouse.move(...(await at("row 7", 3)));
+        await check("button", side, [6, 8], `${bidi}\nanother\nrow 6`, null, true);
+        // Without a mark a button means the line that was clicked, here beside its text.
+        const [x, y] = await at("another", 7);
+        await page.mouse.click(x + 40, y);
+        await page.mouse.move(...(await at("row 7", 3)));
+        await check("button after a click", side, [7, 7], "another", null, true);
 
         await dragTo(bidi, 4);
         await extendTo("row 6", 3);
@@ -150,10 +158,6 @@ export async function browserSelections(page, { agent, review }, phase) {
 
         // A drag up to the first column ends with the previous newline.
         await dragTo("row 6", 0);
-        await page.mouse.move(...(await at("row 7", 3)));
-        await page.mouse.move(...shared);
-        await check("past newline", "head", [headLine, headLine], "row 6");
-        await page.mouse.move(...(await at("another", 3)));
         await check("on newline", side, [6, 7], `${bidi}\nanother\n`, [1, 8]);
 
         if (side === "base") {
@@ -175,7 +179,6 @@ export async function browserSelections(page, { agent, review }, phase) {
               start: { line: 4, column: 1 },
               end: { line: 6, column: 1 },
             });
-            await check(`${action} on deletion`, "base", [7, 7], "another");
             const back = await context(
               async () => page.mouse.move(...(await at("row 5", 3))),
               (_, t) => t?.text === "row 5",

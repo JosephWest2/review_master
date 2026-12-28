@@ -73,8 +73,9 @@ export interface Viewer {
   ranges(marks: Page["marks"], current?: Place["range"]): void;
   matches(hits: Hit[], selected?: Hit): void;
   commands(): Command[];
-  target(): CodeTarget | undefined;
+  target(hover?: boolean, button?: boolean): CodeTarget | undefined;
   selected(): Selection | undefined;
+  marked(): Selection | undefined;
   referenceSelection(): {
     selection: Selection;
     highlighted: boolean;
