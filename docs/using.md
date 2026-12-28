@@ -285,7 +285,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   Go modules, Python packages without a version and Cargo packages inheriting a workspace
   version can match any version of the same name.
   A definition in another project of the repository is found too: a Go module that `go.mod` or
-  `go.work` takes from a directory here, and a name that a second index of the same file knows.
+  `go.work` takes from a directory here, a release in `vendor/`, and a name that a second index of the
+  same file knows.
   Without an index of the other project the parser answers. *External* means code outside the
   repository, such as a release of a module that is also here. *No definition* means a name of the
   repository without a known place, as a macro in Rust makes. A Python or TypeScript name without a
@@ -329,7 +330,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - TypeScript and JavaScript check extended and referenced configs, root lockfiles and package
   manager install markers. Python checks the active virtual environment, interpreter, package
   names, distribution versions and `.pth` files. Go checks the module, workspace, sums, vendor
-  manifest, toolchain and Go settings. An index answers for the settings shown by
+  manifest, toolchain and Go settings. A Python or TypeScript index built without packages is out
+  of date once they are installed. An index answers for the settings shown by
   `rvw index list` and when opening a repository. Only `rvw index build` compares the
   caller's environment and rebuilds for different settings, even after a restart.
   The window sends no shell environment.
@@ -609,6 +611,11 @@ builds the directories that also hold source of that language.
 - Hidden directories and those named `node_modules`, `vendor`, `third_party`, `dist`, `test`,
   `tests`, `__tests__`, `testdata`, `fixtures`, `example`, `examples` or `templates` are passed
   over. Name one with `--project` to build it.
+- A worktree or clone inside the repository is not its code. An agent can work in a worktree there
+  while the index builds, unless the project uses code from it. A `tsconfig.json` or Pyright that
+  takes in every directory uses each one whose path has no name with a dot in front.
+- A Go module that `go.work` does not list is built without it. In a project with cgo, the parser
+  answers in the files that import `C`, and in every language in files that are not UTF-8.
 - Ignored files, submodules and links are not in the saved tree as files, so they never count.
 - A project inside another of its language is built with the outer one. It gets its own index
   when that build fails or does not answer for most of its files. Go modules, and TypeScript

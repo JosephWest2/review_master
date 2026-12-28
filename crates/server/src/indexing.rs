@@ -357,7 +357,13 @@ fn standing<'a>(
     let same = |l: &str, p: &str| row["language"] == l && row["project"] == p;
     let mut tried = builds.iter().filter(|b| codes[b.language] == b.code);
     match tried.find(|b| same(b.language, &b.project)) {
-        Some(b) if matches!(b.state, "failed" | "cancelled") => (b.state, b.error.as_deref()),
+        // It says to build again, so this is no reason to wait for a change.
+        Some(b)
+            if matches!(b.state, "failed" | "cancelled")
+                && !b.error.iter().any(|e| e.starts_with(crate::scip::CHANGED)) =>
+        {
+            (b.state, b.error.as_deref())
+        }
         _ if row["state"] == "stale" => ("stale", row["error"].as_str()),
         _ if earlier.iter().any(|(l, p)| same(l, p)) => (
             "stale",

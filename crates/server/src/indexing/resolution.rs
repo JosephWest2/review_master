@@ -22,6 +22,9 @@ pub(crate) struct Resolution {
     /// Files in those directories that another configuration was used for.
     #[serde(default)]
     pub elsewhere: BTreeSet<PathBuf>,
+    /// Other worktrees in the repository that the indexer read code from.
+    #[serde(default)]
+    pub worktrees: BTreeSet<String>,
     /// When rust-analyzer had run the build scripts, or else when it started.
     #[serde(skip)]
     pub cargo: cargo::Packages,
@@ -126,9 +129,18 @@ impl Resolution {
         self.environment = identity(lang, env);
         let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v);
         let names = match lang {
-            "typescript" => "tsconfig.json jsconfig.json package.json package-lock.json npm-shrinkwrap.json
+            "typescript" => {
+                // Bun leaves no marker when it installs the packages later.
+                if !languages::installed(&mut Reads::default(), root) {
+                    let above = root.ancestors().take_while(|d| d.starts_with(repo));
+                    for dir in above {
+                        self.record(dir.join("node_modules"))?;
+                    }
+                }
+                "tsconfig.json jsconfig.json package.json package-lock.json npm-shrinkwrap.json
                 yarn.lock pnpm-lock.yaml pnpm-workspace.yaml node_modules/.package-lock.json node_modules/.yarn-integrity
-                node_modules/.yarn-state.yml node_modules/.modules.yaml .yarn/install-state.gz",
+                node_modules/.yarn-state.yml node_modules/.modules.yaml .yarn/install-state.gz"
+            }
             "python" => {
                 self.settings = json!({"VIRTUAL_ENV":get("VIRTUAL_ENV")});
                 if let Some(dir) = get("VIRTUAL_ENV").filter(|d| !d.is_empty()) {
@@ -143,6 +155,12 @@ impl Resolution {
                             self.record(entry.path().join("site-packages"))?;
                         }
                     }
+                } else {
+                    // Packages that come later make the index out of date.
+                    let above = root.ancestors().take_while(|d| d.starts_with(repo));
+                    for dir in above {
+                        self.record(dir.join(".venv/pyvenv.cfg"))?;
+                    }
                 }
                 "pyproject.toml pyrightconfig.json"
             }
@@ -150,9 +168,11 @@ impl Resolution {
                 if let Some(dir) = tool(env) {
                     self.record(dir.join("go"))?;
                 }
-                for file in root.ancestors().map(|dir|dir.join("go.work")) {
+                for file in root.ancestors().map(|dir| dir.join("go.work")) {
                     self.record(file.clone())?;
-                    if file.exists() { break; }
+                    if file.exists() {
+                        break;
+                    }
                 }
                 "go.mod go.sum vendor/modules.txt"
             }
