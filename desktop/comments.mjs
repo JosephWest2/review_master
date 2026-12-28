@@ -133,7 +133,17 @@ export async function openWhileTyping(page, cli, { agent, path }, repo, folder) 
   const here = page.url();
   await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
   await page.keyboard.press("c");
-  await field.pressSequentially("Half a ");
+  await field.waitFor();
+  const another = page.locator(".messages .bar").filter({ hasText: "Another page" });
+  const dismiss = async () => {
+    await another.getByLabel("Dismiss").click();
+    await another.waitFor({ state: "detached" });
+  };
+  // Also with nothing written yet.
+  assert.match(cli("open"), /typing/);
+  await dismiss();
+  await page.keyboard.type("Half a ");
+  assert.equal(await field.inputValue(), "Half a ");
   // The offer of a review leaves its own notice alone, and goes when the review does.
   const { review_id } = agent("submit", {
     repo,
@@ -155,17 +165,14 @@ export async function openWhileTyping(page, cli, { agent, path }, repo, folder) 
   // Until the page is open, each answer says so.
   const again = agent("context", { repo: folder, view });
   assert.deepEqual([again.opening, again.offered], [false, true]);
-  // Dismissed, it is no longer there to open.
+  // Dismissed, it is no longer there to open, and the comment stays as it was.
   const ended = page.waitForResponse((r) => r.url().endsWith("/owner/viewer_close"));
-  const another = page.locator(".messages .bar").filter({ hasText: "Another page" });
-  await another.getByLabel("Dismiss").click();
+  await dismiss();
   await ended;
-  await another.waitFor({ state: "detached" });
   assert.throws(
     () => agent("context", { repo: folder, view }),
     ({ stdout }) => /no longer showing/.test(stdout),
   );
-  await field.focus();
   assert.match(cli("open"), /typing/);
   assert.equal(page.url(), here);
   await page.keyboard.type("text");

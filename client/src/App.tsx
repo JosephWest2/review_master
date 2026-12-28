@@ -3790,7 +3790,13 @@ export function App() {
                   </button>
                 </Show>
                 <Show when={message.toast !== "brief"}>
-                  <button type="button" aria-label="Dismiss" onClick={dismiss}>
+                  <button
+                    type="button"
+                    aria-label="Dismiss"
+                    // Whoever types goes on.
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={dismiss}
+                  >
                     <Icon name="close" />
                   </button>
                 </Show>
