@@ -86,6 +86,20 @@ export async function browserSelections(page, { agent, review }, phase) {
         end: { line: 1103, column: 1 },
       });
       await check("collapsed", side, [98, 1103], large(side).slice(97, 1103).join("\n"));
+      if (layout === "unified" && side === "head") {
+        // A mark counts while a person can read some of it, not by its last pixels.
+        await jump(side, 500);
+        await press("Shift+ArrowDown");
+        await code.evaluate((el) => {
+          const { bottom } = el.querySelector(".row.active").getBoundingClientRect();
+          el.scrollTop += bottom - el.getBoundingClientRect().top - 3;
+        });
+        await code
+          .locator(".ink")
+          .filter({ hasText: /^head 510$/ })
+          .hover();
+        await check("sliver", side, [510, 510], "head 510");
+      }
 
       await open(side === "base" ? "selection-deletions.txt" : "selection-additions.txt");
       const source = code.locator(".ink").filter({ hasText: bidi });
@@ -214,6 +228,12 @@ export async function browserSelections(page, { agent, review }, phase) {
       await jump(other, 4);
       await press("Alt+ArrowDown");
       await check("next change", side, [6, 6], bidi);
+      // The button takes the side that the jump found, also after the pointer
+      // has crossed other lines.
+      await jump(other, 4);
+      await press("Alt+ArrowDown");
+      await code.locator(".ink").filter({ hasText: "row 7" }).first().hover();
+      await check("button after a jump", side, [6, 6], bidi, null, true);
     }
   }
 }

@@ -555,17 +555,20 @@ export function renderCode(
       if (current?.anchor.side === side) return current;
     }
   }
-  // Text that a person can see is marked, wherever the pointer went since.
+  // Text that a person can read is marked, wherever the pointer went since.
   function marked() {
     if (clicked()) return selection;
     if (!selection || selection.clicked || selection.pendingSide) return;
-    const { first, end } = selectionBounds(selection);
-    if (
-      highlighted(selection) &&
-      heights.top(end + 1) > host.scrollTop &&
-      heights.top(first.row) < host.scrollTop + host.clientHeight
-    )
-      return selection;
+    // A sliver at the edge of the pane is nothing that a person can read. A line
+    // that wraps, and can be taller than the pane, counts by its pieces.
+    const { top } = host.getBoundingClientRect();
+    const read = (ink: DOMRect) =>
+      ink.width > 0 &&
+      ink.top >= top - 1 &&
+      ink.bottom <= top + host.clientHeight + 1;
+    for (const range of CSS.highlights.get("selection") ?? [])
+      if (range instanceof Range && [...range.getClientRects()].some(read))
+        return selection;
   }
   // Clicks use the ordinary text highlight, but only a clicked name keeps
   // keyboard commands on its row while the pointer previews another one.
@@ -685,6 +688,8 @@ export function renderCode(
       if (node.dataset.active !== side) node.dataset.active = side;
       options.report(cell.line, spoken);
       if (pinned) goneTo();
+      if (pinned && pinned !== "opening")
+        pressed = { row: active, side: spoken, column };
       if (uncover && pinned) {
         uncover = false;
         revealAcross();
@@ -1231,7 +1236,8 @@ export function renderCode(
     pinned = mode === "marker" ? "marker" : which ? "jump" : "change";
     side = selection?.anchor.side ?? which ?? "head";
     column = col;
-    pressed = { row: active, side, column };
+    // The row can still be on its way, and with it the side.
+    pressed = undefined;
     destination = {
       row: active,
       side,
