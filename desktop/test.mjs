@@ -487,8 +487,8 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
         addEventListener(type, () => say(type), true);
       new MutationObserver(() => {
         const line = document.querySelector(".source");
-        if (!line || window.source) return;
-        window.source = true;
+        if (!line || window.lineSeen) return;
+        window.lineSeen = true;
         say("source");
         for (const el of [line, line.querySelector(".ink")])
           el?.setAttribute("elementtiming", "line");
