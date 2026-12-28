@@ -329,6 +329,124 @@ fn a_python_list_that_lacks_a_use_through_an_alias_says_so() -> Result<()> {
     Ok(())
 }
 
+/// What each name leads to: a place, a package outside, or the parser ("").
+fn led(f: &Fixture, path: &str, columns: &[(u32, u32)]) -> Result<Vec<String>> {
+    let db = f.open();
+    let file = db.file(path, None)?;
+    let at = |&(line, column)| match file.lookup(line, column, false, 0) {
+        Some((_, Answer::Jump { target, .. })) => {
+            format!("{}:{:?}", target.path, target.span.columns)
+        }
+        Some((_, Answer::External { origin, .. })) => origin.to_owned(),
+        _ => String::new(),
+    };
+    Ok(columns.iter().map(at).collect())
+}
+
+#[test]
+fn a_rust_module_leads_to_its_file_and_a_crate_to_its_root() -> Result<()> {
+    let f = Fixture::new(&[
+        (
+            "lib.rs",
+            "mod config;\nuse crate::config;\nuse std::io;\nuse other as own_lib;\n",
+        ),
+        ("config.rs", "pub fn read() {}\n"),
+        ("main.rs", "use own_lib::config;\n"),
+    ]);
+    let own = "rust-analyzer cargo own-lib 1 lib/";
+    let config = &format!("{own}config/");
+    let std = "rust-analyzer cargo std https://example.org lib/";
+    let other = "rust-analyzer cargo other 1 lib/";
+    f.attach(&[
+        doc(
+            "lib.rs",
+            vec![
+                record(own, true, &[0, 0, 4, 0]),
+                record(config, false, &[0, 4, 10]),
+                record(own, false, &[1, 4, 9]),
+                record(config, false, &[1, 11, 17]),
+                record(std, false, &[2, 4, 7]),
+                record(other, false, &[3, 4, 9]),
+                record(other, false, &[3, 13, 20]),
+            ],
+        ),
+        doc("config.rs", vec![record(config, true, &[0, 0, 1, 0])]),
+        doc("main.rs", vec![record(own, false, &[0, 4, 11])]),
+    ])?;
+    let names = [(1, 5), (2, 5), (2, 12), (3, 5), (4, 5), (4, 14)];
+    assert_eq!(
+        led(&f, "lib.rs", &names)?,
+        [
+            "config.rs:[1, 0]",
+            "lib.rs:[1, 0]",
+            "config.rs:[1, 0]",
+            "std",
+            "other",
+            ""
+        ]
+    );
+    assert_eq!(led(&f, "main.rs", &[(1, 5)])?, ["lib.rs:[1, 0]"]);
+    // The file is a target, and no name in it.
+    assert_eq!(f.open().file("config.rs", None)?.links().count(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_python_module_leads_to_its_file_unless_it_can_be_another() -> Result<()> {
+    let f = Fixture::new(&[
+        ("pkg/__init__.py", ""),
+        ("pkg/types.py", "x = 1\n"),
+        (
+            "use.py",
+            "import pkg, os.path\nfrom pkg import types\nimport types\nfrom . import types\nimport pkg.types\nimport pkg.types\nfrom .types import x\n",
+        ),
+    ]);
+    let module = |name: &str| format!("scip-python python p 1 {name}/__init__:");
+    let [pkg, types, short] = ["pkg", "`pkg.types`", "types"].map(module);
+    let path = "scip-python python python-stdlib 3 `os.path`/__init__:";
+    let docs = [
+        doc("pkg/__init__.py", vec![record(&pkg, true, &[0, 0, 0])]),
+        doc("pkg/types.py", vec![record(&types, true, &[0, 0, 0])]),
+        doc(
+            "use.py",
+            vec![
+                record(&pkg, false, &[0, 7, 10]),
+                record(path, false, &[0, 12, 19]),
+                record(&pkg, false, &[1, 5, 8]),
+                record(&types, false, &[1, 16, 21]),
+                record(&short, false, &[2, 7, 12]),
+                record(&short, false, &[3, 14, 19]),
+                record(&types, false, &[4, 7, 16]),
+                // As installed from this source.
+                record(&types.replace("p 1", "p 2"), false, &[5, 7, 16]),
+                record(&short, false, &[6, 5, 11]),
+            ],
+        ),
+    ];
+    f.change(&f.write_index(&docs, Some("scip-python"), &[])?)?;
+    let [pkg, types] = ["pkg/__init__.py:[1, 0]", "pkg/types.py:[1, 0]"];
+    for (at, to) in [
+        ((1, 8), pkg),
+        ((1, 13), "python-stdlib::os"),
+        ((1, 16), "python-stdlib::os.path"),
+        ((2, 17), types),
+        ((3, 8), ""),
+        ((4, 15), ""),
+        ((5, 8), pkg),
+        ((5, 12), types),
+        ((6, 8), ""),
+        ((6, 12), ""),
+        ((7, 7), ""),
+    ] {
+        assert_eq!(led(&f, "use.py", &[at])?, [to], "{at:?}");
+    }
+    let db = f.open();
+    let file = db.file("use.py", None)?;
+    // The relative import can be a use of pkg.types.
+    assert!(file.page(2, 17, true, 0).unwrap().3);
+    Ok(())
+}
+
 #[test]
 fn a_definition_is_no_jump_when_a_library_has_one_too() -> Result<()> {
     let here = "\
@@ -1238,10 +1356,10 @@ impl Navigation {
         external: &[&str],
     ) -> Result<Self> {
         let repo = f.dir.path().canonicalize()?.join("source");
-        let tool = if docs[0].relative_path.ends_with(".rs") {
-            "rust-analyzer"
-        } else {
-            "scip-typescript"
+        let tool = match docs[0].relative_path.rsplit('.').next() {
+            Some("rs") => "rust-analyzer",
+            Some("go") => "scip-go",
+            _ => "scip-typescript",
         };
         let index = f.write_index(docs, Some(tool), external)?;
         let api = crate::Api::open(f.dir.path(), 0, "a".repeat(64)).await?;
@@ -1847,6 +1965,157 @@ async fn a_list_keeps_its_order_unless_the_index_knows_better() -> Result<()> {
         let paths = [0, 1].map(|i| point["answer"]["targets"][i]["path"].clone());
         assert_eq!(paths, order, "{point}");
     }
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+// scip-typescript 0.6.2 gives a field of "A & { field: string }" and a method of
+// an object a symbol of their own file, and none where another file uses them.
+#[tokio::test]
+async fn uses_of_a_member_the_index_cannot_name_elsewhere_follow_as_possible() -> Result<()> {
+    let f = Fixture::new(&[
+        (
+            "a.ts",
+            "export type T = U & { demo: boolean };\nfunction f(demo: T) { demo.demo }\ng().demo;\n",
+        ),
+        ("b.ts", "import { T } from './a';\nlet t: T; t.demo;\n"),
+        ("c.ts", "let demo = 1; demo;\n"),
+    ]);
+    let known = |symbol: &str, text: &str| {
+        let signature = wire::Signature { text: text.into() };
+        wire::Symbol {
+            symbol: symbol.into(),
+            signature: Some(signature),
+            ..Default::default()
+        }
+    };
+    let mut a = doc(
+        "a.ts",
+        vec![
+            record("local 1", true, &[0, 22, 26]),
+            record("local 2", true, &[1, 11, 15]),
+            record("local 2", false, &[1, 22, 26]),
+            record("local 1", false, &[1, 27, 31]),
+            record("local 3", false, &[2, 4, 8]),
+        ],
+    );
+    a.symbols = vec![
+        known("local 1", "(property) demo: boolean"),
+        known("local 2", "(parameter) demo: T"),
+    ];
+    let mut c = doc(
+        "c.ts",
+        vec![
+            record("local 1", true, &[0, 4, 8]),
+            record("local 1", false, &[0, 14, 18]),
+        ],
+    );
+    c.symbols = vec![known("local 1", "var demo: number")];
+    let b = doc("b.ts", vec![record("local 7", false, &[1, 12, 16])]);
+    let nav = Navigation::attach(&f, &[a, b, c], None, &[]).await?;
+    nav.refreshed("head").await?;
+    let uses = async |column: u32, line: u32, offset: usize| {
+        let input = json!({"action":"references","side":"head","line":line,"column":column,"offset":offset});
+        nav.read("navigation", input).await
+    };
+    let first = uses(23, 1, 0).await?;
+    assert_eq!(first["answer"]["targets"].as_array().unwrap().len(), 2);
+    assert_eq!(first["answer"]["truncated"], true);
+    assert_eq!(first["incomplete"], true);
+    let rest = uses(23, 1, 2).await?;
+    assert_eq!(rest["answer"]["badge"], "syntactic");
+    let rest = rest["answer"]["targets"].as_array().unwrap();
+    let rest: Vec<_> = (rest.iter())
+        .map(|t| json!([t["path"], t["line"], t["columns"][0]]))
+        .collect();
+    // The exact use at column 28 of the second line is not listed again.
+    assert_eq!(
+        rest,
+        [
+            json!(["a.ts", 2, 23]),
+            json!(["a.ts", 3, 5]),
+            json!(["b.ts", 2, 13])
+        ]
+    );
+    // A parameter has no uses elsewhere.
+    let own = uses(12, 2, 0).await?;
+    assert_eq!(
+        (&own["answer"]["truncated"], &own["incomplete"]),
+        (&json!(false), &json!(false))
+    );
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_go_package_name_leads_to_its_import_and_keeps_its_uses() -> Result<()> {
+    let f = Fixture::new(&[
+        (
+            "main.go",
+            "package main\n\nimport \"example.org/a/store\"\n\nvar _ = store.New()\n",
+        ),
+        ("store/a.go", "package store\n"),
+        (
+            "store/b.go",
+            "package store\n\nfunc New() int { return 1 }\n",
+        ),
+        ("go.mod", "module example.org/a\n"),
+    ]);
+    let store = "scip-go gomod example.org/a 1 `example.org/a/store`/";
+    let clause = |path| doc(path, vec![record(store, true, &[0, 8, 13])]);
+    let main = doc("main.go", vec![record(store, false, &[4, 8, 13])]);
+    let mut docs = [main, clause("store/a.go"), clause("store/b.go")];
+    docs[1].symbols = vec![wire::Symbol {
+        symbol: store.into(),
+        display_name: "store".into(),
+        documentation: vec!["Package store keeps things.".into()],
+        ..Default::default()
+    }];
+    let nav = Navigation::attach(&f, &docs, None, &[]).await?;
+    let page = nav.refreshed("head").await?;
+    let point = nav.point("head", "definition", 5, 9).await?;
+    for answer in [&link(&page, 5, 9)["answer"], &point["answer"]] {
+        assert_eq!(
+            (&answer["kind"], &answer["target"]["line"]),
+            (&json!("jump"), &json!(3))
+        );
+    }
+    let doc = link(&page, 5, 9)["doc"].as_u64().unwrap() as usize;
+    assert_eq!(page["docs"][doc], "Package store keeps things.");
+    let uses = nav.point("head", "references", 5, 9).await?;
+    assert_eq!(uses["answer"]["badge"], "scip_uses");
+    assert_eq!(uses["answer"]["targets"].as_array().unwrap().len(), 3);
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_comment_the_index_lacks_comes_from_the_parser() -> Result<()> {
+    let f = Fixture::new(&[(
+        "a.rs",
+        "/// From the source.\nfn one() {}\n/// Not this.\nfn two() {}\nfn main() { one(); two() }\n",
+    )]);
+    let [one, two] = ["one", "two"].map(|n| format!("rust-analyzer cargo a 1 {n}()."));
+    let mut a = doc(
+        "a.rs",
+        vec![
+            record(&one, true, &[1, 3, 6]),
+            record(&two, true, &[3, 3, 6]),
+            record(&one, false, &[4, 12, 15]),
+            record(&two, false, &[4, 19, 22]),
+        ],
+    );
+    let described = wire::Symbol {
+        symbol: two,
+        documentation: vec!["From the index.".into()],
+        ..Default::default()
+    };
+    a.symbols = vec![described];
+    let nav = Navigation::attach(&f, &[a], None, &[]).await?;
+    let page = nav.refreshed("head").await?;
+    let shown = [13, 20]
+        .map(|at| page["docs"][link(&page, 5, at)["doc"].as_u64().unwrap() as usize].clone());
+    assert_eq!(shown, ["From the source.", "From the index."]);
     nav.api.shutdown().await;
     Ok(())
 }
@@ -3027,6 +3296,41 @@ fn typescript_inputs(f: &Fixture, root: &Path, project: &str, report: &Path) -> 
     );
     resolution.include(serde_json::from_slice(&fs::read(report)?)?);
     Ok(inputs)
+}
+
+#[test]
+fn a_key_is_found_in_the_members_of_a_union_that_have_it() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = "type A = { once: number }; type B = { once: string };\n\
+        declare function on(options?: boolean | A): void;\ndeclare function any(o: 1 | A | B): void;\n\
+        on({ once: 1 }); any({ once: 1 }); on({ other: 1 });\n";
+    fs::write(dir.path().join("a.ts"), source)?;
+    fs::write(dir.path().join("tsconfig.json"), "{}")?;
+    // What scip-typescript 0.6.2 asks the compiler.
+    let script = r#"const ts = require("typescript");
+const program = ts.createProgram(["a.ts"], { noLib: true, strict: true });
+const checker = program.getTypeChecker();
+(function visit(node) {
+  if (ts.isPropertyAssignment(node)) {
+    const type = checker.getContextualType(node.parent).getNonNullableType();
+    console.log((type.getProperty(node.name.text)?.getDeclarations() ?? []).map((d) => d.pos).join());
+  }
+  ts.forEachChild(node, visit);
+})(program.getSourceFile("a.ts"));"#;
+    fs::write(dir.path().join("script.cjs"), script)?;
+    let server = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let result = std::process::Command::new("node")
+        .current_dir(&dir)
+        .env("NODE_PATH", server.join("../../client/node_modules"))
+        .env("RVW_CONFIGS", dir.path().join("report"))
+        .env("RVW_CONFIG", dir.path().join("tsconfig.json"))
+        .arg("--require")
+        .arg(server.join("src/indexing/configs.cjs"))
+        .arg(dir.path().join("script.cjs"))
+        .output()?;
+    let printed = String::from_utf8(result.stdout)? + &String::from_utf8(result.stderr)?;
+    assert_eq!(printed, "10\n10,37\n\n");
+    Ok(())
 }
 
 #[tokio::test]
@@ -4873,6 +5177,21 @@ async fn a_rust_name_of_another_crate_here_is_not_external() -> Result<()> {
             kind == "external" || found == ["core/src/lib.rs:1"],
             "{found:?}"
         );
+        if kind == "jump scip" {
+            // Both indexes have the two places in this file.
+            let uses = nav.point("head", "references", 2, 12).await?;
+            let uses = uses["answer"]["targets"].as_array().unwrap();
+            let place = |t: &Value| format!("{}:{}", t["path"].as_str().unwrap(), t["line"]);
+            let uses: Vec<_> = uses.iter().map(place).collect();
+            assert_eq!(
+                uses,
+                [
+                    "core/src/lib.rs:1",
+                    "extra/src/lib.rs:1",
+                    "extra/src/lib.rs:2"
+                ]
+            );
+        }
         // The parser finds one in another package than the index names.
         let (kind, _) = places(&nav, 3, 11).await?;
         assert_eq!(kind.contains("saved"), expected != "external", "{kind}");

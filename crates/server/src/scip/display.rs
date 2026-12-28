@@ -11,6 +11,21 @@ pub(super) struct Name {
     pub file: String,
 }
 
+/// Whether this symbol is a module that is defined by its whole file.
+pub(super) fn module(symbol: &str) -> bool {
+    symbol.starts_with("rust-analyzer ") && symbol.ends_with('/')
+        || symbol.starts_with("scip-python ") && symbol.ends_with("/__init__:")
+}
+
+/// The Python module around this one that has no `rest` in its name: "a" for
+/// "a.b" and "b".
+pub(super) fn outer_module(symbol: &str, rest: &str) -> Option<String> {
+    let (package, name) = symbol.strip_suffix("`/__init__:")?.split_once('`')?;
+    let name = name.strip_suffix(rest)?.strip_suffix('.')?;
+    let quote = if name.bytes().all(simple) { "" } else { "`" };
+    Some(format!("{package}{quote}{name}{quote}/__init__:"))
+}
+
 // Spaces in a package component are doubled. Descriptor names use backticks.
 fn component<'a>(input: &mut &'a str) -> Option<&'a str> {
     let mut skip = false;
@@ -157,8 +172,13 @@ pub(super) fn name(mut key: &str) -> Option<Name> {
         if part == "impl" && suffix == b'#' && key.starts_with('[') {
             continue;
         }
-        if part == "crate" && key.is_empty() && !origin.is_empty() {
+        let root = part == "crate" || scheme == "rust-analyzer" && part == "lib";
+        if root && terminal.is_empty() && key.is_empty() && !origin.is_empty() {
             terminal = origin.replace('-', "_");
+            break;
+        }
+        // A Python module, which the descriptor before this one names.
+        if part == "__init__" && suffix == b':' && !terminal.is_empty() {
             break;
         }
         if typescript && key.is_empty() {

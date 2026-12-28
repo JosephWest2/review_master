@@ -236,6 +236,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   Elsewhere, including files held by two equally close indexes, the parser answers. *Where used* combines uses across indexes only for identical global
   SCIP symbols with a scheme, package manager, package name and valid descriptors.
   Possible uses from the parser follow in files no index answers for.
+  They also follow, and the list says *Index incomplete*, for a TypeScript or JavaScript member that
+  the indexer cannot name outside its file: a field in `A & { field: string }`, or a method
+  written `load() {}` in an object.
   With current index files, when two readable manifests in the saved tree declare the same
   package manager, name and version, the parser answers for that package, including hover
   and *Where used*.
@@ -247,6 +250,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   repository, such as a release of a module that is also here. *No definition* means a name of the
   repository without a known place, as a macro makes. For TypeScript, a declaration or overload
   in a separate index can be missing from the answer.
+- Where an index has less than the parser, you get the parser's: the comment of a declaration that
+  the index does not describe, and the import for the name of a Go package. In Rust and Python the
+  name of a module leads to its file.
 - `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python
   and Go [project in the repository](#precise-index-projects), one at a time. The first build fetches the
   indexer and a private Node runtime where needed. Builds can run project code and take minutes.

@@ -3213,6 +3213,66 @@ fn reading_a_project_has_limits_and_takes_no_text_from_elsewhere() -> anyhow::Re
 }
 
 #[test]
+fn the_hook_goes_on_from_an_import_unless_another_declaration_has_its_name() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let script = dir.path().join("scip-python.js");
+    // As in scip-python 0.6.8, which keeps a symbol for each place in the
+    // source. Pyright gives an import the type 8.
+    std::fs::write(
+        &script,
+        r#"class V{constructor(all){this.said=[];this.globalSymbols=new Map([[7,"First"]]);this.documentSymbols=new Map;
+this.evaluator={resolveAliasDeclaration:d=>d.to,getDeclarationsForNameNode:e=>e.found,lookUpSymbolRecursive:()=>({symbol:{getDeclarations:()=>all}})}}
+getPackageInfo(n){return n.own}
+getScipSymbol(n){return this.globalSymbols.get(n.id)??n.id}
+pushNewOccurrence(e,s){this.said.push(`${e.start}-${e.length} lacks ${s}`)}
+visitName(e){const t=this.evaluator.getDeclarationsForNameNode(e)||[];const i=t[0];return this.emitDeclaration(e,i)}
+emitDeclaration(e,t){this.said.push(this.getScipSymbol(t.node))}
+makeScipSymbol(i){const e=this.evaluator.getDeclarationsForNameNode(i.name);if(e){const t=e[0],s=this.evaluator.resolveAliasDeclaration(t,!0);return s.node.id}}}
+const file={statements:[{},{start:20,length:9}]},place=(id,own=true)=>({type:1,node:{id,own,parent:file}});
+const star=(to,own=true)=>({type:8,node:{id:7,isWildcardImport:true,own},to});
+const named=(to)=>({type:8,node:{id:"import",own:true},to});
+const module_=(path)=>({type:8,node:{id:path,own:true},to:{type:8,path,node:{}}});
+const say=(all,node={parent:file},found=all)=>{const v=new V(all);v.visitName({...node,found});console.log(v.said.join(", "))};
+const base=place("base"),late=place("late"),local=place("local");
+say([star(base)]);say([star(place("library",false))]);say([local]);
+say([star(base),local]);say([star(base),star(late)]);say([named(base),local]);say([local,star(base)]);
+say([star(base),local],undefined,[star(base)]);
+const at={id:"local",own:true,parent:file};const own={type:1,node:at};at.found=[star(base),own];const v=new V(at.found);v.visitName(at);console.log(v.said.join(", "));
+say([star(base),star(base)]);say([module_("json"),{...local,isInExceptSuite:true}]);say([module_("os"),module_("os")]);say([star(place("library",false),false),local]);
+const second={name:{found:[named(base)]}};second.name.found.push({type:8,node:second,to:late});console.log(new V().makeScipSymbol(second))"#,
+    )?;
+    let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/indexing/python.cjs");
+    let mut node = std::process::Command::new("node");
+    node.arg("--require").arg(&hook).arg(&script);
+    let said = String::from_utf8(node.output()?.stdout)?;
+    let expected = [
+        // One declaration, in the project, in a library and without an import.
+        "base",
+        "7",
+        "local",
+        // The parser answers, and the uses of what is covered lack this one.
+        "0-29 lacks base",
+        "0-29 lacks base, 0-29 lacks late",
+        "0-29 lacks base",
+        "0-29 lacks base",
+        // "prod.DEBUG", for which Pyright gives the import only.
+        "0-29 lacks base",
+        // The covering declaration is still one.
+        "local, 0-29 lacks base, 0-29 lacks local",
+        // The same twice, and a fallback of "except ImportError".
+        "base",
+        "json",
+        "os",
+        // Two declarations in a library, as of "os.path".
+        "7",
+        // The name in the second of two imports.
+        "late",
+    ];
+    assert_eq!(said.lines().collect::<Vec<_>>(), expected);
+    Ok(())
+}
+
+#[test]
 fn the_hook_leaves_out_a_file_that_stops_pyright_and_answers_for_python() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let script = dir.path().join("scip-python.js");
