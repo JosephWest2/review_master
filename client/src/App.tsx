@@ -283,7 +283,10 @@ export function App() {
   const [initialized, setInitialized] = createSignal(false);
   const [ready, setReady] = createSignal(false);
   const [previousBase, setPreviousBase] = createSignal<string>();
-  const [touched, setTouched] = createSignal<string[]>([]);
+  const [touched, setTouched] = createSignal<{
+    at: Comparison;
+    ids: string[];
+  }>();
   const [explorer, setExplorer] = createSignal<ExplorerActions>();
   let compare: (() => void) | undefined;
   let started: Promise<void> | undefined;
@@ -2384,15 +2387,26 @@ export function App() {
       if (i >= 0) watching.splice(i, 1);
     }
   }
+  // The entries that a comparison of two revisions touches, once the tree is there.
+  function touchedHere() {
+    const known = touched();
+    if (known && snapshot().base_revision && sameSnapshot(known.at, snapshot()))
+      return known.ids;
+  }
   function change(direction: number) {
     locations.seek();
     // On into the next file, where no list says which that is.
     const on = compared() && !items().length;
     const v = viewer();
     if (v ? v.change(direction, !on) || !on : !on || !drawn) return;
+    // A second press while the first one looks for the file does not skip it.
+    const from = path();
     press({
       kind: "step",
-      run: () => void stepFile(direction, direction > 0 ? "first" : "last"),
+      run: () => {
+        if (path() === from)
+          void stepFile(direction, direction > 0 ? "first" : "last");
+      },
     });
   }
   const checkOff = () =>
@@ -2964,7 +2978,7 @@ export function App() {
                     partial={ticks().partial}
                     range={rangeHere()}
                     changed={data().revision.changed}
-                    touched={place()?.base_revision ? touched() : undefined}
+                    touched={touchedHere()}
                     threads={data().threads}
                     selected={selectedId()}
                     editable={editable()}
@@ -3022,7 +3036,7 @@ export function App() {
                     if (!place()?.target)
                       move({ ...snapshot(), target: { path }, change }, true);
                   }}
-                  touched={setTouched}
+                  touched={(ids) => setTouched({ at: listed(), ids })}
                 />
               </aside>
               <Show when={sidebar()}>

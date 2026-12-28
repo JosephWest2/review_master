@@ -197,3 +197,30 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         notices: &view.notices,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_project_opens_on_its_readme() {
+        let mut paths = [
+            ".github/README.md",
+            ".github/logo.svg",
+            "README",
+            "README.de.md",
+            "Readme.md",
+            "a.rs",
+            "docs/readme.md",
+        ];
+        paths.sort_by_key(|path| super::rank(path, *path == "docs/readme.md"));
+        assert_eq!(
+            paths[..5],
+            [
+                "docs/readme.md",
+                "Readme.md",
+                "README",
+                "README.de.md",
+                "a.rs"
+            ]
+        );
+    }
+}
