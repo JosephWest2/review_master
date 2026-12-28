@@ -1111,6 +1111,12 @@ fn resolution_keeps_install_markers_python_versions_and_go_selection() -> anyhow
     fs::write(packages.join("single.py"), "")?;
     assert!(python.changed(&mut Seen::new()).is_some());
     // Packages that are installed only after the build.
+    fs::remove_dir_all(root.join("node_modules"))?;
+    let mut script = Resolution::default();
+    script.capture(root, root, "typescript", &[])?;
+    assert_eq!(script.changed(&mut Seen::new()), None);
+    fs::create_dir(root.join("node_modules"))?;
+    assert!(script.changed(&mut Seen::new()).is_some());
     let mut python = Resolution::default();
     python.capture(root, root, "python", &[])?;
     fs::create_dir(root.join(".venv"))?;
