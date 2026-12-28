@@ -4601,7 +4601,7 @@ async fn built(f: &Fixture, all: &[(&str, &str, Vec<Document>)], file: &str) -> 
     })
 }
 
-/// The kind of an answer with its places. Streamed links and a lookup agree.
+/// The kind of an answer and how it was found, with its places. Streamed links and a lookup agree.
 async fn places(nav: &Navigation, line: u32, column: u32) -> Result<(String, Vec<String>)> {
     let page = nav.refreshed("head").await?;
     let point = nav.point("head", "definition", line, column).await?["answer"].clone();
@@ -4616,7 +4616,9 @@ async fn places(nav: &Navigation, line: u32, column: u32) -> Result<(String, Vec
     let all = one.or_else(|| point["targets"].as_array().cloned());
     let place = |t: &Value| format!("{}:{}", t["path"].as_str().unwrap(), t["line"]);
     let all = all.unwrap_or_default().iter().map(place).collect();
-    Ok((point["kind"].as_str().unwrap().into(), all))
+    let words = ["kind", "badge"].map(|key| point[key].as_str());
+    let kind: Vec<_> = words.into_iter().flatten().collect();
+    Ok((kind.join(" "), all))
 }
 
 #[tokio::test]
@@ -4626,7 +4628,8 @@ async fn a_go_name_leads_to_the_module_that_the_project_reads() -> Result<()> {
     let block = "require ex.com/a v1.0.0\nreplace (\n\tex.com/a v1.0.0 => ../a\n)\n";
     let used = "go 1.21\nuse (\n\t./a\n\t./b\n)\n";
     let overridden = "use ./b\nreplace ex.com/a => ../other\n";
-    let jump = ("jump", vec!["a/a.go:2"]);
+    let jump = ("jump scip", vec!["a/a.go:2"]);
+    let parsed = ("jump resolved", vec!["a/a.go:2"]);
     let external = ("external", vec![]);
     for (name, module, work, version, indexed, expected) in [
         ("replaced", replace("../a").as_str(), "", own, true, &jump),
@@ -4660,7 +4663,7 @@ async fn a_go_name_leads_to_the_module_that_the_project_reads() -> Result<()> {
             &external,
         ),
         // The parser resolves the import, and is right about the directory.
-        ("no index of it", &replace("../a"), "", own, false, &jump),
+        ("no index of it", &replace("../a"), "", own, false, &parsed),
     ] {
         let main = "package b\nimport \"ex.com/a\"\nfunc Go() { a.Add() }\n";
         let module = format!("module ex.com/b\n{module}");
@@ -4705,50 +4708,56 @@ async fn a_go_name_leads_to_the_module_that_the_project_reads() -> Result<()> {
 #[tokio::test]
 async fn a_rust_name_of_another_crate_here_is_not_external() -> Result<()> {
     let package = |name, version| format!("[package]\nname='{name}'\nversion='{version}'\n");
-    let extra = package("extra", "1.0.0") + "[dependencies]\ncore = { path = '../core' }\n";
+    let extra = package("extra", "1.0.0")
+        + "[dependencies]\ncore = { path = '../core' }\nnear = { path = '../near' }\n";
+    let source = "use core::Part;\nfn take(_: Part) {}\nuse near::Other;\n";
     let f = Fixture::new(&[
-        ("Cargo.toml", "[workspace]\nmembers=['core','extra']\n"),
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers=['core','extra','near']\n",
+        ),
         ("core/Cargo.toml", &package("core", "1.0.0")),
         ("core/src/lib.rs", "pub struct Part;\n"),
+        ("near/Cargo.toml", &package("near", "1.0.0")),
+        ("near/src/lib.rs", "pub struct Other;\n"),
         ("extra/Cargo.toml", &extra),
-        ("extra/src/lib.rs", "use core::Part;\nfn take(_: Part) {}\n"),
+        ("extra/src/lib.rs", source),
     ]);
-    let part = |version| format!("rust-analyzer cargo core {version} lib/Part#");
+    let core = |version, name| format!("rust-analyzer cargo core {version} lib/{name}#");
     let take = "rust-analyzer cargo extra 1.0.0 lib/take().";
     let uses = |version| {
-        let import = record(&part(version), false, &[0, 10, 14]);
-        let r#use = record(&part(version), false, &[1, 11, 15]);
-        vec![import, record(take, true, &[1, 3, 7]), r#use]
+        vec![
+            record(&core(version, "Part"), false, &[0, 10, 14]),
+            record(take, true, &[1, 3, 7]),
+            record(&core(version, "Part"), false, &[1, 11, 15]),
+            // As a macro in near can make it from what is in core.
+            record(&core(version, "Other"), false, &[2, 10, 15]),
+        ]
     };
     let own = |version| ("rust", "extra", vec![doc("src/lib.rs", uses(version))]);
-    let declared = doc(
-        "core/src/lib.rs",
-        vec![record(&part("1.0.0"), true, &[0, 11, 15])],
-    );
-    let whole = (
-        "rust",
-        ".",
-        vec![declared, doc("extra/src/lib.rs", uses("1.0.0"))],
-    );
-    for (all, badge) in [
-        (vec![whole, own("1.0.0")], "scip"),
-        (vec![own("1.0.0")], "resolved"),
+    let part = record(&core("1.0.0", "Part"), true, &[0, 11, 15]);
+    let declared = doc("core/src/lib.rs", vec![part]);
+    let whole = vec![declared.clone(), doc("extra/src/lib.rs", uses("1.0.0"))];
+    for (all, expected) in [
+        (vec![("rust", ".", whole), own("1.0.0")], "jump scip"),
+        // It does not hold the file, so it can be of other packages.
+        (
+            vec![("rust", ".", vec![declared]), own("1.0.0")],
+            "jump resolved",
+        ),
+        (vec![own("1.0.0")], "jump resolved"),
         // A release of it from a registry.
         (vec![own("0.9.0")], "external"),
     ] {
         let nav = built(&f, &all, "extra/src/lib.rs").await?;
         let (kind, found) = places(&nav, 2, 12).await?;
-        if badge == "external" {
-            assert_eq!(kind, badge);
-        } else {
-            assert_eq!(
-                (kind.as_str(), found),
-                ("jump", vec!["core/src/lib.rs:1".into()]),
-                "{badge}"
-            );
-            let point = nav.point("head", "definition", 2, 12).await?;
-            assert_eq!(point["answer"]["badge"], badge);
-        }
+        assert_eq!(kind, expected);
+        assert!(
+            kind == "external" || found == ["core/src/lib.rs:1"],
+            "{found:?}"
+        );
+        // The parser finds one in another package than the index names.
+        assert_eq!(places(&nav, 3, 11).await?.0, "external");
         nav.api.shutdown().await;
         fs::remove_dir_all(f.dir.path().join("scip"))?;
     }
@@ -4874,7 +4883,7 @@ async fn a_declaration_in_another_index_never_replaces_the_one_that_is_meant() -
         let nav = built(&f, &all, "main.ts").await?;
         let (kind, found) = places(&nav, 2, 1).await?;
         assert!(
-            kind != "jump" || !found[0].starts_with("b/"),
+            !kind.starts_with("jump") || !found[0].starts_with("b/"),
             "{case}: {found:?}"
         );
         let meant = format!("{}:1", own.0);
