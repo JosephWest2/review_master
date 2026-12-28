@@ -975,7 +975,8 @@ export function renderCode(
             : top);
       const before = heights.top(anchor);
       for (const [i, node] of lines)
-        heights.measure(i, node.getBoundingClientRect().height);
+        // Neither rounded to whole pixels nor scaled by the zoom of the page.
+        heights.measure(i, parseFloat(getComputedStyle(node).height));
       pin(block, "height", heights.top(total));
       // The opening page can start at the snippet. Its estimated context
       // may clamp at a file edge until the missing rows have wrapped.
