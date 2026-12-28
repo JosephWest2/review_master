@@ -559,16 +559,21 @@ export function renderCode(
   function marked() {
     if (clicked()) return selection;
     if (!selection || selection.clicked || selection.pendingSide) return;
-    // A sliver at the edge of the pane is nothing that a person can read. A line
+    // A sliver at an edge of the code is nothing that a person can read. A line
     // that wraps, and can be taller than the pane, counts by its pieces.
     const { top } = host.getBoundingClientRect();
-    const read = (ink: DOMRect) =>
-      ink.width > 0 &&
-      ink.top >= top - 1 &&
-      ink.bottom <= top + host.clientHeight + 1;
+    const read = (range: Range) =>
+      [...range.getClientRects()].some(
+        (ink) =>
+          ink.width > 0 &&
+          ink.top >= top - 1 &&
+          ink.bottom <= top + host.clientHeight + 1 &&
+          // About one character.
+          visibleInk(host, range, ink).width >=
+            Math.min(ink.width, heights.line / 3),
+      );
     for (const range of CSS.highlights.get("selection") ?? [])
-      if (range instanceof Range && [...range.getClientRects()].some(read))
-        return selection;
+      if (range instanceof Range && read(range)) return selection;
   }
   // Clicks use the ordinary text highlight, but only a clicked name keeps
   // keyboard commands on its row while the pointer previews another one.

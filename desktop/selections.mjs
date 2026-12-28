@@ -6,7 +6,9 @@ const extra = [...rows.slice(0, 5), bidi, "another", ...rows.slice(5), "last"];
 // A changed line gives unified view a distinct base-side starting point.
 const common = rows.with(2, "changed 3");
 const large = (side) =>
-  Array.from({ length: 2000 }, (_, i) => `${i >= 100 && i < 1100 ? side : "row"} ${i + 1}`);
+  Array.from({ length: 2000 }, (_, i) => `${i >= 100 && i < 1100 ? side : "row"} ${i + 1}`)
+    // Two lines are wider than the pane.
+    .map((line, i) => (i === 519 || i === 524 ? `${line} ${"wide ".repeat(60)}end` : line));
 
 // Keep the labels document first when the same repository opens in the explorer.
 export function selectionFiles(side) {
@@ -99,6 +101,22 @@ export async function browserSelections(page, { agent, review }, phase) {
           .filter({ hasText: /^head 510$/ })
           .hover();
         await check("sliver", side, [510, 510], "head 510");
+      }
+      if (side === "head") {
+        // Nor when all of it was scrolled away sideways, under the line numbers.
+        const line = (n) => code.locator(".source").filter({ hasText: `head ${n} wide` });
+        await jump(side, 522);
+        await line(520).dblclick({ position: { x: 12, y: 8 } });
+        await line(525).hover();
+        await check("sideways, in view", side, [520, 520], "head", [1, 4]);
+        await line(525).hover();
+        await page.mouse.wheel(400, 0);
+        await page.waitForFunction(() => {
+          const [mark] = CSS.highlights.get("selection");
+          const code = mark.startContainer.parentElement.closest("code");
+          return mark.getBoundingClientRect().right < code.getBoundingClientRect().left;
+        });
+        await check("sideways", side, [525, 525], large(side)[524]);
       }
 
       await open(side === "base" ? "selection-deletions.txt" : "selection-additions.txt");

@@ -62,8 +62,11 @@ export function paneOf(code: HTMLElement, side: string): Pane {
 
 // Clip both the hover and the pinned list to the same horizontal viewport.
 // Unwrapped lines move under the line numbers, in a pane or in Peek.
-export function visibleInk(host: HTMLElement, range: Range) {
-  const ink = range.getBoundingClientRect();
+export function visibleInk(
+  host: HTMLElement,
+  range: Range,
+  ink = range.getBoundingClientRect(),
+) {
   if (host.classList.contains("wrap")) return ink;
   const view = host.getBoundingClientRect();
   const line = range.startContainer.parentElement?.closest("code");
