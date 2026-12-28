@@ -339,11 +339,17 @@ export async function moveToName(page, line, name, side, scope = page.locator(".
   return [x, y];
 }
 
-// The widest strip of the background between two rows of code that follow each other.
+// The widest gap between two rows of code that follow each other. An overlap that is
+// more than a trifle counts as well.
 export const rowGap = (page) =>
   page.locator(".code").evaluate((code) => {
     const rows = [...code.querySelectorAll(".row")].map((row) => row.getBoundingClientRect());
-    return Math.max(...rows.slice(1).map((row, i) => row.top - rows[i].bottom));
+    return Math.max(
+      ...rows.slice(1).map((row, i) => {
+        const gap = row.top - rows[i].bottom;
+        return Math.max(gap, -0.1 - gap);
+      }),
+    );
   });
 
 export async function point(page, line, name, side = "head", scope = page.locator(".code")) {
