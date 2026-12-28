@@ -8,7 +8,7 @@ export interface Notice {
   id: number;
   name: string;
   by: string;
-  changes?: { key: string; scope: string; after: unknown }[];
+  changes?: { key: string; label?: string; scope: string; after: unknown }[];
   file_diagnostics?: boolean;
   repo?: string;
   warnings?: unknown[];

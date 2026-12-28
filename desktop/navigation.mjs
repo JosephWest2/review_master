@@ -1279,7 +1279,7 @@ export async function followExploration(page, { repo, review }) {
   const at = async (name, ref) => {
     const picker = page.getByRole("button", { name, exact: true });
     await picker.click();
-    const search = page.getByPlaceholder("Search…");
+    const search = page.getByLabel("Search branches, tags or commits");
     await search.fill(ref);
     await search.press("Enter");
     const landed = name === "At" ? picker : comparison(page);
@@ -4693,8 +4693,17 @@ export async function closingLetter(page, review, window) {
   await press("Control+p");
   const finder = page.getByLabel("Find a file", { exact: true }).locator("input");
   await finder.waitFor();
+  const opened = page.locator("dialog.lookup");
+  await opened.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  const place = await finder.boundingBox();
   await press("q");
   assert.equal(await finder.inputValue(), "q");
+  // The field fills the window, which stays where it is while its list changes.
+  await finder.fill("no such file");
+  await page.waitForFunction(() => !document.querySelector(".finder .option"));
+  assert.deepEqual(await finder.boundingBox(), place);
+  const { width } = await opened.boundingBox();
+  assert.ok(place.width > width - 40, `the field takes ${place.width} of ${width} px`);
   await closed(finder, "Escape");
 
   await point(page, "twice(local)", "twice");
@@ -5350,7 +5359,7 @@ async function peekLists(page, review) {
   const read = async (ref) => {
     const at = page.getByRole("button", { name: "At", exact: true });
     await at.click();
-    const search = page.getByPlaceholder("Search…");
+    const search = page.getByLabel("Search branches, tags or commits");
     await search.fill(ref);
     await search.press("Enter");
     await at.filter({ hasText: ref }).waitFor();

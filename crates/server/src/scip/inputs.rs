@@ -76,7 +76,7 @@ pub(crate) struct Built {
 
 /// Count up when an import finds more or other answers in the same export. A
 /// build request then builds again. Until that an older index still answers.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 pub(crate) struct Inputs {
     saved: Snapshot,

@@ -47,6 +47,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
         mode: "non_blocking",
         items: paths.map((path, i) => ({
           path,
+          // Its command is only there with a note.
+          note: path.endsWith(".md") ? "Count again." : undefined,
           lines: i
             ? undefined
             : [
@@ -416,8 +418,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   for (const [name, clash] of [
     ["Previous match", "k is also Previous item."],
     ["Previous item", "k is also Previous match."],
-    ["Post comment, push or reply", /p is also Find a file\./],
-    ["Find a file", /p is also Post comment, push or reply\./],
+    ["Post comment, push, reply or answer", /p is also Find a file\./],
+    ["Find a file", /p is also Post comment, push, reply or answer\./],
   ])
     await row(name).getByText(clash).waitFor();
   // A letter works beside a field and is typed in it.
@@ -804,7 +806,6 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await choose("Send future comments immediately");
   // From the repository to the review and a document.
   await press("Shift+l");
-  await page.locator(".repos button", { hasText: "pears" }).click();
   await button("Explore pears").click();
   await gone(launcher);
   await offers();

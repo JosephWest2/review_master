@@ -956,6 +956,33 @@ impl Store {
             } else {
                 None
             };
+            let answered: Option<Response> = db
+                .sql
+                .query_row(
+                    "SELECT answer FROM responses WHERE review=? AND revision<? AND state='delivered'
+                     ORDER BY revision DESC LIMIT 1",
+                    params![id, n],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .map(from_value)
+                .transpose()?;
+            // The first revision has no notes. Its summary is that of the review.
+            let from = answered.as_ref().map_or(1, |answer| answer.revision);
+            let since = db
+                .sql
+                .prepare(
+                    "SELECT number, coalesce(document->>'notes_why',''), coalesce(document->>'notes','')
+                     FROM revisions WHERE review=? AND number>? AND number<? ORDER BY number DESC",
+                )?
+                .query_map(params![id, from, n], |r| {
+                    Ok(Sent {
+                        revision: r.get(0)?,
+                        why: r.get(1)?,
+                        notes: r.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
             let view = View {
                 held_comments: db.sql.query_row(
                     "SELECT count(*) FROM comments c JOIN threads t ON c.thread=t.id WHERE t.review=? AND c.draft",
@@ -967,6 +994,8 @@ impl Store {
                 checks: db.checks(id, n)?,
                 partial: db.partial(id, n)?,
                 response: db.answer(id, n)?,
+                answered,
+                since,
                 threads: db.review_threads(id, n, true)?,
             };
             Ok((view, legacy))

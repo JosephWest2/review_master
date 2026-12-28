@@ -1,0 +1,197 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { change } from "./installation.mjs";
+import { frames } from "./navigation.mjs";
+
+const paragraph =
+  "The scale is read before the total is written, so that the evening count includes the last basket. ".repeat(
+    5,
+  );
+const long = [
+  paragraph,
+  "| Caller | Now |\n| --- | --- |\n| basket | reads the scale |\n| store | reads the scale |",
+  "```mermaid\nflowchart LR\n  A[Pick] --> B[Weigh]\n```",
+  paragraph,
+  "The last line of the note.",
+].join("\n\n");
+
+// What a person does with a review from an agent: read its notes beside the code,
+// answer it, and see what the next revision changed.
+export async function readReview(page, root, env, rvw) {
+  const repo = join(root, "harvest");
+  const options = { cwd: repo, env: { ...env, RVW_SESSION: "harvest" }, encoding: "utf8" };
+  const git = (...args) => execFileSync("git", args, options);
+  const agent = (op, body) =>
+    JSON.parse(
+      execFileSync(rvw, [op, "--json", "--input", "-"], {
+        ...options,
+        input: JSON.stringify(body),
+      }),
+    );
+  const commit = () => {
+    const who = ["-c", "user.name=Example", "-c", "user.email=test@example.invalid"];
+    git("add", ".");
+    git(...who, "commit", "-qm", "Harvest");
+  };
+  const put = (path, changed) => {
+    const lines = Array.from({ length: 120 }, (_, i) => `line ${i + 1}`);
+    if (changed) lines[89] = changed;
+    writeFileSync(join(repo, path), `${lines.join("\n")}\n`);
+  };
+  for (const folder of [".cargo", "basket", "store"])
+    mkdirSync(join(repo, folder), { recursive: true });
+  git("init", "-q", "-b", "main");
+  for (const path of [".cargo/audit.txt", "basket/count.txt", "count.txt", "store/count.txt"])
+    put(path);
+  commit();
+  git("switch", "-qc", "change");
+  for (const path of ["basket/count.txt", "store/count.txt"]) put(path, "measured");
+  commit();
+  const submit = (title, items) =>
+    agent("submit", {
+      ...{ repo, base: "main", head: "change", title, items, mode: "blocking" },
+      summary: "Reads the scale.",
+      options: [
+        { id: "ship", label: "Approve" },
+        { id: "changes", label: "Request changes" },
+      ],
+    });
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const notices = page.locator(".messages > div");
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 1280, height: 720 });
+
+  // The notice of a new review goes when that was opened another way.
+  const review = submit("Weigh the harvest", [
+    { path: "basket/count.txt", note: "One line." },
+    { path: "store/count.txt", note: long },
+    { path: "count.txt" },
+  ]);
+  const notice = notices.filter({ hasText: "Weigh the harvest" });
+  await notice.waitFor();
+  await page.goto(review.items[0].url);
+  await page.locator(".note").waitFor();
+  await page.goto(`${new URL(page.url()).origin}/`);
+  const other = submit("Another harvest");
+  const told = notices.filter({ hasText: "Blocking review · Another harvest" });
+  await told.waitFor();
+  await page.locator(".entry button").filter({ hasText: "Another harvest" }).first().click();
+  // Without a list it opens at the first change, not at the first file.
+  await page.locator('.code[aria-label="basket/count.txt"] .row.active').waitFor();
+  assert.match(await page.locator(".code .row.active").textContent(), /90.*line 90/);
+  await told.waitFor({ state: "detached" });
+  agent("revise", { review_id: other.review_id, head: "change" });
+  await notices.filter({ hasText: "Blocking review · Revision 2 · Another harvest" }).waitFor();
+  agent("withdraw", { review_id: other.review_id });
+
+  // Files of one name show their folders, and one without a folder shows none.
+  await page.goto(review.items[0].url);
+  await page.locator(".note").waitFor();
+  assert.deepEqual(await page.locator(".itemLink .folder").allTextContents(), ["basket", "store"]);
+  // A short note takes its line, and a long one a good part of the window. The
+  // code below keeps more than that.
+  const heights = () =>
+    page.evaluate(() => [
+      document.querySelector(".note").offsetHeight,
+      document.querySelector(".code").offsetHeight,
+    ]);
+  assert.ok((await heights())[0] < 50);
+  assert.equal(await button("Show all").count(), 0);
+  await page.keyboard.press("j");
+  await button("Show all").waitFor();
+  const [note, code] = await heights();
+  assert.ok(note > 0.35 * 720 && code > note, `${note} px of note over ${code} px of code`);
+  // One action shows it whole over the code, which stays where it is. The keys
+  // scroll it, and the next entry closes it.
+  await button("Show all").click();
+  const whole = page.locator(".summary .contents");
+  await whole.locator("canvas").waitFor();
+  assert.deepEqual(await heights(), [note, code]);
+  // Closing it leaves the focus where it was.
+  const focused = (selector) =>
+    page.waitForFunction((s) => document.activeElement.matches(s), selector);
+  await page.keyboard.press("Escape");
+  await focused(".note button:not([aria-expanded])");
+  await page.locator(".code").focus();
+  await page.keyboard.press("Shift+n");
+  await focused(".summary .contents");
+  await page.keyboard.press("Escape");
+  await focused(".code");
+  await button("Show all").click();
+  await page.setViewportSize({ width: 1280, height: 420 });
+  await page.keyboard.press("End");
+  await page.waitForFunction(() => document.querySelector(".summary .contents").scrollTop > 0);
+  await page.keyboard.press("k");
+  await whole.waitFor({ state: "detached" });
+  await page.setViewportSize({ width: 1280, height: 720 });
+
+  execFileSync(rvw, ["config", "set", "review.undo_ms=500"], options);
+  // The key that posts a comment records the answer once there is one.
+  await page.keyboard.press("r");
+  const dialog = page.getByRole("dialog");
+  await dialog.locator("textarea").fill("Keep the old total.");
+  await dialog.locator("textarea").press("Control+Enter");
+  await frames(page);
+  assert.equal(await dialog.count(), 1);
+  await dialog.locator(".option").nth(1).click();
+  const answered = page.waitForResponse((r) => r.url().endsWith("/owner/respond") && r.ok());
+  await page.keyboard.press("Control+Enter");
+  await answered;
+  await dialog.waitFor({ state: "detached" });
+  while (agent("status", { review_id: review.review_id }).review.status !== "responded")
+    await page.waitForTimeout(50);
+
+  // Summary of a later revision starts with the answer and what came since, also
+  // when the agent wrote nothing for the newest one.
+  agent("revise", { review_id: review.review_id, head: "change", notes: "Both totals show." });
+  agent("revise", { review_id: review.review_id, head: "change" });
+  // Its text is there at once, before anything has formatted it.
+  const formatted = Promise.withResolvers();
+  const hold = (route) => formatted.promise.then(() => route.continue());
+  await page.route("**/owner/markdown", hold);
+  await page.goto(new URL(`/r/${review.review_id}`, page.url()).href);
+  await page.locator(".note").waitFor();
+  await button("Summary").click();
+  const plain = (text) => text.replace(/\s/g, "");
+  const text = plain(await whole.textContent());
+  const parts = [
+    "Your answer to revision 1 · Request changes Keep the old total.",
+    "New in revision 3 The agent did not say what changed.",
+    "New in revision 2 Both totals show.",
+    "The whole review Reads the scale.",
+  ];
+  const at = parts.map((part) => text.indexOf(plain(part)));
+  assert.ok(at[0] >= 0 && at.every((n, i) => !i || n > at[i - 1]), text);
+  const breaks = (el) => getComputedStyle(el).whiteSpaceCollapse;
+  assert.equal(await whole.locator(".md-source").first().evaluate(breaks), "preserve");
+  formatted.resolve();
+  await whole.locator(".md-source").first().waitFor({ state: "detached" });
+  await page.unroute("**/owner/markdown", hold);
+  // What is being read stays there when something else about the review changes.
+  const said = whole.locator(".markdown").filter({ hasText: "Both totals show." });
+  const mine = await said.elementHandle();
+  agent("amend", { review_id: review.review_id, revision: 3, mode: "non_blocking" });
+  await whole.getByText("The agent can continue without an answer.").waitFor();
+  assert.ok(await mine.evaluate((el) => el.isConnected));
+  await page.keyboard.press("Escape");
+  // The base keeps the name it had in the first revision.
+  const base = page.locator('.selector[aria-label="Compare with"]');
+  assert.equal((await base.textContent()).trim(), "main");
+
+  // A changed setting is named as in Settings. Its notice goes by itself, but not
+  // from under the pointer.
+  await change(page, "notify.setting_ms", 500);
+  execFileSync(rvw, ["config", "set", "viewer.usage_rows=5"], options);
+  const changed = notices.filter({ hasText: "changed Usage rows → 5" });
+  await changed.hover();
+  await page.waitForTimeout(700);
+  assert.equal(await changed.count(), 1);
+  await page.mouse.move(5, 300);
+  await changed.waitFor({ state: "detached" });
+  for (const key of ["review.undo_ms", "viewer.usage_rows", "notify.setting_ms"])
+    execFileSync(rvw, ["config", "unset", key], options);
+  agent("withdraw", { review_id: review.review_id });
+  await page.setViewportSize(size);
+}

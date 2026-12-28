@@ -585,6 +585,8 @@ export function Code(props: {
         },
       });
       props.viewer(viewer);
+      if (place.firstChange && !pos && page.marks?.changes[0]?.[0])
+        viewer.change(1);
     }
     const opened = file.ready
       .catch(async (error) => {
