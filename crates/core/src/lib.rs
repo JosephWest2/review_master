@@ -607,6 +607,18 @@ impl std::ops::DerefMut for Db {
     }
 }
 
+impl Db {
+    /// The row last written has the highest number, which is all that says when.
+    fn use_scope(&self, scope: &str) -> rusqlite::Result<()> {
+        self.sql.execute(
+            "INSERT OR REPLACE INTO scopes SELECT ?1 WHERE ?1 IS NOT
+             (SELECT name FROM scopes ORDER BY rowid DESC LIMIT 1)",
+            [scope],
+        )?;
+        Ok(())
+    }
+}
+
 impl Reader {
     fn kind(&self, name: &str) -> Result<Arc<dyn Kind>> {
         self.kinds
@@ -828,6 +840,11 @@ impl Store {
             Ok(())
         })
         .await
+    }
+
+    /// The person opened this repository or one of its reviews.
+    pub async fn use_scope(&self, scope: String) -> Result<()> {
+        self.run(move |db| Ok(db.use_scope(&scope)?)).await
     }
 
     /// Wait for another program's lock, so that a caller can still refuse before

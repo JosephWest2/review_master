@@ -134,7 +134,7 @@ export async function openWhileTyping(page, cli, { agent, path }, repo, folder, 
   await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
   await page.keyboard.press("c");
   await field.waitFor();
-  const another = page.locator(".messages .bar").filter({ hasText: "Another page" });
+  const another = page.locator(".messages .bar").filter({ hasText: /Another page|wants to show/ });
   const dismiss = async () => {
     await another.getByLabel("Dismiss").click();
     await another.waitFor({ state: "detached" });
@@ -162,6 +162,8 @@ export async function openWhileTyping(page, cli, { agent, path }, repo, folder, 
   // An agent hears it too.
   const { opening, offered, view } = agent("context", { repo: folder });
   assert.deepEqual([opening, offered], [true, true]);
+  // The notice says which agent, and what.
+  await another.filter({ hasText: `wants to show ${basename(folder)}` }).waitFor();
   // Until the page is open, each answer says so.
   const again = agent("context", { repo: folder, view });
   assert.deepEqual([again.opening, again.offered], [false, true]);

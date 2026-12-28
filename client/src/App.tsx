@@ -237,6 +237,10 @@ export function App() {
     setArrivals(0);
   }
   createEffect(seenLauncher);
+  // Its repositories can have changed without an event.
+  createEffect(
+    on(launcher, (open) => open && refresh().catch(fail), { defer: true }),
+  );
   const [compact, setCompact] = createSignal(compactWindow());
   const [panelChoice, setSidebar] = createSignal<boolean>();
   const sidebar = () =>
@@ -790,6 +794,18 @@ export function App() {
           view ? request("viewer_open", { view }).then(go, fail) : go(),
       },
     ]);
+    if (!view) return;
+    type Who = { repo: string; agent: string; title?: string };
+    request<Who>("viewer_offered", { view }).then(
+      ({ repo, agent, title: list }) => {
+        const what = [title ?? basename(repo), list].filter(Boolean);
+        const text = `${agent} wants to show ${what.join(" · ")}`;
+        setMessages((messages) =>
+          messages.map((m) => (m.offers === view ? { ...m, text } : m)),
+        );
+      },
+      () => {},
+    );
   }
   // An agent hears that its page is offered for as long as this request lasts. It ends
   // with the notice or with this page, and the notice ends with it.
@@ -2315,6 +2331,8 @@ export function App() {
         return item;
     }
   }
+  const notRead = () =>
+    items().filter((item) => !checked(ticks().checks, item)).length;
   function unticked() {
     const item = current();
     const at = rangeHere();
@@ -2331,7 +2349,9 @@ export function App() {
       run: () => {
         if (!items().length) return void stepFile(direction);
         const item = nextItem(direction);
-        if (item) go(item);
+        if (item) return go(item);
+        const end = `This is the ${direction > 0 ? "last" : "first"} entry`;
+        toast(notRead() ? `${end} · ${notRead()} not read` : end);
       },
     });
   }
@@ -2491,7 +2511,12 @@ export function App() {
         checked(ticks().checks, item)
       ) {
         const next = nextItem(1, true);
+        const above = items().find((i) => !checked(ticks().checks, i));
         if (next) go(next);
+        else if (above) {
+          go(above);
+          toast(`${notRead()} left, from the top`);
+        }
       }
     } catch (e) {
       fail(e);
@@ -3486,110 +3511,116 @@ export function App() {
                         Submitted
                       </button>
                     </Show>
-                    <div class="pathSlot">
-                      <button
-                        type="button"
-                        class="path"
-                        title={path()}
-                        aria-description={
-                          path() ? "Copy the full path" : undefined
-                        }
-                        onClick={() => copyLocation(false)}
-                      >
-                        <Show when={path()?.includes("/")}>
-                          <span class="folders">
-                            <bdi dir="ltr">
-                              {`${path()?.split("/").slice(0, -1).join(" / ")} /`}
-                            </bdi>
+                    <div class="fileBar">
+                      <div class="pathSlot">
+                        <button
+                          type="button"
+                          class="path"
+                          title={path()}
+                          aria-description={
+                            path() ? "Copy the full path" : undefined
+                          }
+                          onClick={() => copyLocation(false)}
+                        >
+                          <Show when={path()?.includes("/")}>
+                            <span class="folders">
+                              <bdi dir="ltr">
+                                {`${path()?.split("/").slice(0, -1).join(" / ")} /`}
+                              </bdi>
+                            </span>
+                          </Show>
+                          <span class="name">
+                            {basename(path() ?? "Files")}
                           </span>
-                        </Show>
-                        <span class="name">{basename(path() ?? "Files")}</span>
-                        <Show when={path()}>
-                          <Icon name="copy" />
-                        </Show>
-                      </button>
-                    </div>
-                    <div class="tools">
-                      <Show when={markdown(path())}>
-                        <button type="button" onClick={toggleDocument}>
-                          {documentMode() ? "Source" : "Rendered"}
+                          <Show when={path()}>
+                            <Icon name="copy" />
+                          </Show>
                         </button>
-                      </Show>
-                      <Show
-                        when={
-                          (compared() || ahead().on || awaits("layout")) &&
-                          !documentMode()
-                        }
-                      >
-                        <div class="segment" aria-busy={awaits("layout")}>
-                          <button
-                            type="button"
-                            aria-pressed={!ahead().newOnly && !ahead().split}
-                            onClick={() => showSplit(false)}
-                          >
-                            Unified
+                      </div>
+                      <div class="tools">
+                        <Show when={markdown(path())}>
+                          <button type="button" onClick={toggleDocument}>
+                            {documentMode() ? "Source" : "Rendered"}
                           </button>
-                          <button
-                            type="button"
-                            aria-pressed={!!splits(ahead())}
-                            onClick={() => showSplit(true)}
-                          >
-                            Split
-                          </button>
-                          <button
-                            type="button"
-                            aria-pressed={ahead().newOnly && !ahead().baseVisit}
-                            title={tip("New only", "new_side")}
-                            onClick={() => showNew(true)}
-                          >
-                            New only
-                          </button>
-                        </div>
-                        <div class="segment" aria-busy={awaits("layout")}>
-                          <button
-                            type="button"
-                            aria-pressed={!ahead().changes}
-                            onClick={() => showChanges(false)}
-                          >
-                            Whole file
-                          </button>
-                          <button
-                            type="button"
-                            aria-pressed={ahead().changes}
-                            onClick={() => showChanges(true)}
-                          >
-                            Changes only
-                          </button>
-                        </div>
-                      </Show>
-                      <button
-                        type="button"
-                        aria-label="Open in editor"
-                        title={editorReason() || undefined}
-                        aria-description={
-                          editorReason() ||
-                          (payload()?.head.live && !pending()
-                            ? tip(
-                                "Open the file from the working tree",
-                                "open_editor",
-                              )
-                            : `${tip("Open the file from the working tree", "open_editor")}. You’re reading a snapshot. The file may differ.`)
-                        }
-                        class="editorTip"
-                        disabled={!!editorReason()}
-                        onClick={openEditor}
-                      >
-                        <Icon name="editor" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Wrap lines"
-                        title="Wrap lines"
-                        aria-pressed={wrap()}
-                        onClick={toggleWrap}
-                      >
-                        <Icon name="wrap" />
-                      </button>
+                        </Show>
+                        <Show
+                          when={
+                            (compared() || ahead().on || awaits("layout")) &&
+                            !documentMode()
+                          }
+                        >
+                          <div class="segment" aria-busy={awaits("layout")}>
+                            <button
+                              type="button"
+                              aria-pressed={!ahead().newOnly && !ahead().split}
+                              onClick={() => showSplit(false)}
+                            >
+                              Unified
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={!!splits(ahead())}
+                              onClick={() => showSplit(true)}
+                            >
+                              Split
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={
+                                ahead().newOnly && !ahead().baseVisit
+                              }
+                              title={tip("New only", "new_side")}
+                              onClick={() => showNew(true)}
+                            >
+                              New only
+                            </button>
+                          </div>
+                          <div class="segment" aria-busy={awaits("layout")}>
+                            <button
+                              type="button"
+                              aria-pressed={!ahead().changes}
+                              onClick={() => showChanges(false)}
+                            >
+                              Whole file
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={ahead().changes}
+                              onClick={() => showChanges(true)}
+                            >
+                              Changes only
+                            </button>
+                          </div>
+                        </Show>
+                        <button
+                          type="button"
+                          aria-label="Open in editor"
+                          title={editorReason() || undefined}
+                          aria-description={
+                            editorReason() ||
+                            (payload()?.head.live && !pending()
+                              ? tip(
+                                  "Open the file from the working tree",
+                                  "open_editor",
+                                )
+                              : `${tip("Open the file from the working tree", "open_editor")}. You’re reading a snapshot. The file may differ.`)
+                          }
+                          class="editorTip"
+                          disabled={!!editorReason()}
+                          onClick={openEditor}
+                        >
+                          <Icon name="editor" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Wrap lines"
+                          title="Wrap lines"
+                          aria-pressed={wrap()}
+                          onClick={toggleWrap}
+                        >
+                          <Icon name="wrap" />
+                        </button>
+                      </div>
                     </div>
                   </div>
                   <Show when={current()?.note} keyed>

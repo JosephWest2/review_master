@@ -2533,6 +2533,14 @@ Count all three.`,
   assert.equal(explored.length, 1);
   page.off("request", watch);
   await button("Launcher").click();
+  // A new folder that was typed here is the first one after it was left.
+  mkdirSync(join(root, "orchard"));
+  writeFileSync(join(root, "orchard", "trees.txt"), "Apple\n");
+  await search.fill(join(root, "orchard"));
+  await search.press("Enter");
+  await find(".launcher").waitFor({ state: "detached" });
+  await button("Launcher").click();
+  await find(".repository").first().filter({ hasText: "orchard" }).waitFor();
   await button("Explore fruit").dblclick();
   await find(".launcher").waitFor({ state: "detached" });
   await button("Launcher").click();
@@ -2553,6 +2561,9 @@ Count all three.`,
   await button("Show only reviews of fruit").click();
   await search.fill("not a review");
   assert.equal(await find(".entry").count(), 0);
+  assert.equal(await find(".launcher").getByText("Nothing matches").count(), 2);
+  // In a text field only the key that closes there is shown.
+  assert.deepEqual(await button("Back to code").locator("kbd").allTextContents(), ["Esc"]);
   await search.fill("autumn");
   await button("Close review Autumn harvest").click();
   await find(".resolved").filter({ hasText: "1" }).waitFor();

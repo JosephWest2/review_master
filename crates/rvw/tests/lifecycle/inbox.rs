@@ -173,12 +173,19 @@ fn cross_repository_inbox_matches_reader_counts_without_acknowledging_activity()
     let error = h.owner_status("explore", json!({"repo":other}), 400);
     assert!(error.to_string().contains("is not there"), "{error}");
     assert_eq!(h.owner("inbox", json!({}))["repositories"], repositories);
+    // The one opened last comes first, and one that is gone last, however late it was used.
+    let names = |v: &Value| v["repositories"].as_array().unwrap().clone();
+    assert_eq!(
+        names(&h.owner("inbox", json!({}))).last(),
+        Some(&json!(other))
+    );
     // A file that was typed on the start page is there.
     let file = here.join("typed.txt");
     fs::write(&file, "text").unwrap();
     let id = h.owner("explore", json!({"repo":file}))["exploration_id"].take();
     let typed = h.owner("get_exploration", json!({"exploration_id":id}));
     assert_eq!(typed["target"]["path"], "typed.txt", "{typed}");
+    assert_eq!(names(&h.owner("inbox", json!({})))[0], json!(here));
     assert_eq!(
         list(json!({"all_repositories":true}))["reviews"]
             .as_array()

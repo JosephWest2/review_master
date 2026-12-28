@@ -788,6 +788,7 @@ impl Store {
         self.run(move |db| {
             let review = db.summary(id)?;
             let revision = revision.unwrap_or(review.latest_revision);
+            db.use_scope(&review.scope)?;
             let before: u32 =
                 db.sql
                     .query_row("SELECT opened FROM reviews WHERE id=?", [id], |r| r.get(0))?;

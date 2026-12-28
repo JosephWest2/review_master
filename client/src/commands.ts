@@ -79,7 +79,7 @@ export const silent =
   /^(Alt|AltGraph|CapsLock|Control|Dead|Fn|FnLock|Meta|NumLock|Process|Shift|Unidentified)$/;
 
 // Keys that write or move in a text field.
-const edits = (key: string) =>
+export const edits = (key: string) =>
   /^(Shift-)?.$/u.test(key) ||
   (mac && /^Alt-(Shift-)?.$/u.test(key)) ||
   /(^|-)(Space|Backspace|Delete|ArrowLeft|ArrowRight|Home|End)$/.test(key) ||

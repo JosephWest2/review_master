@@ -290,6 +290,28 @@ impl Api {
         Ok(name)
     }
 
+    /// The last used first, and those whose folder is gone at the end. A disk that does
+    /// not answer holds up one thread, and the list only for a moment.
+    pub(crate) async fn repositories(&self) -> Result<Vec<String>> {
+        let all = self.store.repositories().await?;
+        let mut sorted = all.clone();
+        let turn = self.folders.clone();
+        let sort = async {
+            let turn = turn.lock_owned().await;
+            tokio::task::spawn_blocking(move || {
+                let _turn = turn;
+                sorted.sort_by_cached_key(|path| !std::path::Path::new(path).is_dir());
+                sorted
+            })
+            .await
+        };
+        Ok(
+            tokio::time::timeout(std::time::Duration::from_millis(250), sort)
+                .await
+                .map_or(all, |sorted| sorted.unwrap_or_default()),
+        )
+    }
+
     /// The repository of a path, without adding it to the reader's list.
     async fn resolve_scope(&self, path: &str, action: Action) -> Result<String> {
         let path = PathBuf::from(path);
@@ -869,6 +891,7 @@ impl Api {
                 | "viewer_state"
                 | "viewer_notes"
                 | "viewer_offer"
+                | "viewer_offered"
                 | "viewer_open"
                 | "viewer_close"
         ) {
@@ -904,7 +927,7 @@ impl Api {
         if action == "inbox" {
             let (queue, history) = self.store.inbox().await?;
             return Ok(
-                json!({"queue":queue,"history":history,"repositories":self.store.repositories().await?}),
+                json!({"queue":queue,"history":history,"repositories":self.repositories().await?}),
             );
         }
         if action == "events" {

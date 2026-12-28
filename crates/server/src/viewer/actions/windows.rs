@@ -31,6 +31,8 @@ pub(super) fn update_context(context: &mut Value, shot: Value, files: Value) {
 pub(super) struct Window {
     pub id: String,
     pub context: Value,
+    /// Who asked for it.
+    pub agent: String,
     repo: String,
     browser: Option<i64>,
     launching: bool,
@@ -50,6 +52,7 @@ impl Window {
         getrandom::fill(&mut bytes).map_err(|_| invalid("Cannot allocate a window handle"))?;
         Ok(Self {
             id: format!("vw_{:032x}", u128::from_le_bytes(bytes)),
+            agent: String::new(),
             repo,
             context: empty_context(shot),
             browser: None,
@@ -295,6 +298,14 @@ impl Api {
             .ok_or_else(|| invalid("Expected a window handle"))?
             .to_string();
         let windows = &self.viewer.actions;
+        if action == "viewer_offered" {
+            let entries = windows.entries();
+            let w = entries
+                .get(&id)
+                .ok_or_else(|| invalid("This window request expired"))?;
+            let title = w.queue.front().map(|command| &command["title"]);
+            return Ok(json!({"repo":w.repo,"agent":w.agent,"title":title}));
+        }
         if matches!(action, "viewer_offer" | "viewer_open") {
             {
                 let mut entries = windows.entries();
