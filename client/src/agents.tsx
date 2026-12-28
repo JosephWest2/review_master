@@ -21,7 +21,7 @@ import type { Command } from "./commands";
 import type { ExplorerActions, Filters } from "./Explorer";
 import type { Location, Locations } from "./locations";
 import { Markdown, type MarkdownEvent } from "./Markdown";
-import { Keys, Overlay } from "./Overlay";
+import { Overlay } from "./Overlay";
 import type { Marker } from "./viewer/markers";
 import type { Page } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
