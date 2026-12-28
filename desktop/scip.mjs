@@ -1354,6 +1354,31 @@ export async function repositoryIndexes(page, fixture) {
       return tops.size;
     });
     assert.equal(rows, 1);
+    // Another run of the daemon, and what it says of builds.
+    const messages = page.locator(".messages");
+    let said = { running: false };
+    const events = "**/owner/events";
+    await page.route(events, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      if (json.build) {
+        json.run = 1;
+        Object.assign(json.build, said);
+      }
+      await route.fulfill({ response, json });
+    });
+    const cut = messages.getByText("The index build ended when Review Master restarted.");
+    await cut.waitFor();
+    assert.equal(await building.count(), 0);
+    await press("Escape");
+    await cut.waitFor({ state: "detached" });
+    said = { running: false, gave_up: true };
+    const old = messages.getByText("The index stays out of date for now.");
+    await old.waitFor();
+    said = { running: false };
+    await old.waitFor({ state: "detached" });
+    await page.unroute(events);
+    await building.waitFor();
     index("cancel");
     await building.waitFor({ state: "detached" });
     put("mode", "fail");

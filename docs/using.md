@@ -213,7 +213,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   over other names to read their documentation. Click another name in the viewer or
   Peek to move the selection. While the name is out of view, keys use the pointer again.
   Scroll back to resume using the name. Click outside a name in the code or press Esc to clear the
-  selection. Esc closes open cards and then panels first. So does `q`, except while you type in a text
+  selection. Esc closes open cards and then panels first, and a notice that something failed. So does `q`, except while you type in a text
   field.
   Drag to select text or double-click a word. Ctrl or Cmd + C copies what was marked last, in
   the code or beside it.
@@ -335,7 +335,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   that long. This happens only while a window shows the repository. After three builds in a row
   during which files changed it waits for the next edit, because the build itself can be what writes
   them, and after three that failed it waits until you ask. The panel says so.
-  A project whose index you detach is not built again by itself, until you ask for it.
+  A file that something writes after each build, such as a log, keeps it building unless Git ignores
+  the file. A project whose index you detach is not built again by itself, until you ask for it.
 - The status line says *Building index…* during a build, or that it waits for one of another
   repository, and a notice says how it ended.
 - A Rust method that a macro makes has no place in an index. Its type is listed instead where

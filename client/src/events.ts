@@ -36,13 +36,9 @@ export interface BuildState {
   running: boolean;
   /** For a build of another repository to end. */
   waits: boolean;
-  ended?: {
-    id: number;
-    attached: number;
-    failed: number;
-    /** It is not built again by itself before the next edit. */
-    gave_up?: boolean;
-  };
+  /** It is not built again by itself before the next edit. */
+  gave_up: boolean;
+  ended?: { id: number; attached: number; failed: number };
 }
 
 /** What agents wait on now. */
@@ -74,11 +70,12 @@ export async function stream(
   connection: (message: string) => void,
   session: ViewerSession,
   indexesChanged: (repo?: string) => void,
-  build: (state?: BuildState) => void,
+  build: (state: BuildState, restarted: boolean) => void,
 ) {
   let indexes = 0;
   let version: number | undefined;
   let run: number | undefined;
+  let builds: number | undefined;
   const cursor = sessionStorage.getItem("rvw.after");
   let after = cursor === null ? undefined : Number(cursor);
   let retry = 250;
@@ -119,7 +116,11 @@ export async function stream(
         indexes = data.indexes;
         indexesChanged(data.index_repo);
       }
-      build(data.build ?? undefined);
+      // Another run of the daemon does not know this window at once.
+      if (data.build) {
+        build(data.build, builds !== undefined && builds !== data.run);
+        builds = data.run;
+      }
       for (const event of data.events) notice(event);
       after = data.after;
       sessionStorage.setItem("rvw.after", String(after));
