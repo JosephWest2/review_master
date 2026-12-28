@@ -18,8 +18,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - `rvw open [review]` opens the queue or a review in the running window, otherwise in a paired
   browser (`--browser` always uses the browser). A review link in a paired browser opens in the
   window. Closing the window leaves the daemon running. It opens again where it was, with the
-  same size and the last page. While you type in the window, what a command opens waits in a notice
-  with **Open**.
+  same size and the last page, and moves into view if it was over the edge of the screen. While
+  you type in the window, what a command opens waits in a notice with **Open**.
   An update that replaces the daemon keeps the window open, with what you are writing in it. A
   notice says so: open the window again to use the new version. A browser tab needs only a reload.
   If the new version does not start, the window says so and goes on once the daemon runs again.

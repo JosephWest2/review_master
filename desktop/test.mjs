@@ -2078,8 +2078,16 @@ async function installed(t, part, phase) {
       (node) => node.clientWidth > 0 && node.clientWidth >= node.scrollWidth,
     ),
   );
-  await window.evaluate((w) => w.setBounds({ x: 40, y: 50, width: 900, height: 700 }));
-  const left = [page.url(), await place(app)];
+  // It hangs over the right edge and then fills the screen, as a window manager makes it
+  // full screen. The next one has the size from before and is in view.
+  const { width, height } = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().bounds);
+  const size = { y: 50, width: 900, height: 700 };
+  for (const bounds of [
+    { x: width - 500, ...size },
+    { x: 0, y: 0, width, height },
+  ])
+    await window.evaluate((w, bounds) => w.setBounds(bounds), bounds);
+  const left = [page.url(), { x: width - 900, ...size }];
   await app.close();
   app = null;
 

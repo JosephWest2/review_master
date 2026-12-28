@@ -365,13 +365,14 @@ function recover(window, connected) {
   );
 }
 
-// How the window was when it was closed. It opens in the middle unless both ends of its
-// title bar are still on a screen. A page that does not open is not tried again.
+// How the window was when it was closed. If an end of its title bar is on no screen, it
+// moves into view, and one that is on no screen at all opens as a new one. A page that
+// does not open is not tried again.
 function remembered(file) {
   try {
     const { path, maximized, bounds } = JSON.parse(readFileSync(file, "utf8"));
     rmSync(file);
-    const { x, y, width } = bounds;
+    const { x, y, width, height } = bounds;
     const seen = [x, x + width].every((end) =>
       screen
         .getAllDisplays()
@@ -379,7 +380,15 @@ function remembered(file) {
           ({ bounds: b }) => end >= b.x && end <= b.x + b.width && y >= b.y && y < b.y + b.height,
         ),
     );
-    return { path, maximized, bounds: seen && bounds };
+    if (seen) return { path, maximized, bounds };
+    const { workArea: a } = screen.getDisplayMatching(bounds);
+    if (!(x < a.x + a.width && x + width > a.x && y < a.y + a.height && y + height > a.y))
+      return { path, maximized };
+    bounds.width = Math.min(width, a.width);
+    bounds.height = Math.min(height, a.height);
+    bounds.x = Math.min(Math.max(x, a.x), a.x + a.width - bounds.width);
+    bounds.y = Math.min(Math.max(y, a.y), a.y + a.height - bounds.height);
+    return { path, maximized, bounds };
   } catch {
     return {};
   }
@@ -563,13 +572,22 @@ async function run() {
   page.off("render-process-gone", died);
   page = null;
   recover(window, () => connected);
+  // A window manager can make it full screen, which looks like any other change of size
+  // here. The size to come back to is the last one that did not fill the screen.
+  let normal = window.getNormalBounds();
+  const resized = () => {
+    const now = window.getNormalBounds();
+    const { bounds: whole } = screen.getDisplayMatching(now);
+    if (now.width < whole.width || now.height < whole.height) normal = now;
+  };
+  for (const change of ["resize", "move", "maximize"]) window.on(change, resized);
   window.on("close", () => {
     try {
       const { pathname, hash } = new URL(window.webContents.getURL());
       const state = {
         path: pathname + hash,
         maximized: window.isMaximized(),
-        bounds: window.getNormalBounds(),
+        bounds: normal,
       };
       writeFileSync(saved, JSON.stringify(state));
     } catch {

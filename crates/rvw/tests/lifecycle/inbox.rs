@@ -173,6 +173,11 @@ fn cross_repository_inbox_matches_reader_counts_without_acknowledging_activity()
     let error = h.owner_status("explore", json!({"repo":other}), 400);
     assert!(error.to_string().contains("is not there"), "{error}");
     assert_eq!(h.owner("inbox", json!({}))["repositories"], repositories);
+    // A file that was typed on the start page is there.
+    let file = here.with_file_name("moved.txt");
+    fs::write(&file, "text").unwrap();
+    let typed = h.owner("explore", json!({"repo":file}));
+    assert_eq!(typed["target"]["path"], "moved.txt", "{typed}");
     assert_eq!(
         list(json!({"all_repositories":true}))["reviews"]
             .as_array()
