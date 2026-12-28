@@ -152,6 +152,17 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     await row("Next item").waitFor();
   };
   await showKeys();
+  // No key names an empty text as its description.
+  const empty = await settings.locator("[aria-describedby]").evaluateAll(
+    (all) =>
+      all.filter((el) =>
+        el
+          .getAttribute("aria-describedby")
+          .split(" ")
+          .every((id) => !document.getElementById(id)?.textContent.trim()),
+      ).length,
+  );
+  assert.equal(empty, 0);
   await row("Next item").locator(".about strong").click();
   await page.keyboard.down("Alt");
   assert.deepEqual(await keys("Next item").allTextContents(), ["Alt-…", "+"]);

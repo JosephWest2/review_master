@@ -797,7 +797,15 @@ export function settingsWindow(
               <ShortcutField
                 id={id()}
                 setting={s}
-                description={description}
+                // Most have nothing to say but where they apply.
+                description={
+                  described(s) ||
+                  s.overrides ||
+                  s.rejected?.length ||
+                  edit()?.error
+                    ? description
+                    : undefined
+                }
                 value={list()}
                 base={base()}
                 before={before()}
