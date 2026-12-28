@@ -1133,9 +1133,13 @@ impl<'db> File<'db> {
             let missing = "SELECT 1 FROM sites WHERE sym=? AND line=0";
             let mut check = reader.conn.prepare_cached(missing).ok()?;
             incomplete |= check.exists([id]).ok()?;
-            let mut query=reader.conn.prepare_cached(
-                "SELECT line,col,last,file,def,preview FROM sites JOIN excerpts USING(file,line)
-                WHERE sym=?1 ORDER BY def DESC,file,line,col").ok()?;
+            let mut query = reader
+                .conn
+                .prepare_cached(
+                    "SELECT line,col,last,file,preview FROM sites JOIN excerpts USING(file,line)
+                WHERE sym=?1 AND def=0 ORDER BY file,line,col",
+                )
+                .ok()?;
             let mut rows = query.query([id]).ok()?;
             while targets.len() <= LIMIT
                 && let Some(row) = rows.next().ok()?
@@ -1155,8 +1159,7 @@ impl<'db> File<'db> {
                 count += 1;
                 if count > offset {
                     targets.push(Location {
-                        kind: row.get::<_, bool>(4).ok()?.then_some(Kind::Declaration),
-                        excerpt: Some(row.get::<_, String>(5).ok()?.into_boxed_str()),
+                        excerpt: Some(row.get::<_, String>(4).ok()?.into_boxed_str()),
                         ..db.location((file, place))
                     });
                 }

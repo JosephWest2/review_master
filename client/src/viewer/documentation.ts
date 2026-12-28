@@ -1,4 +1,5 @@
 import { element } from "./paint";
+import { codeRange } from "./selection";
 
 // Consume opaque spans before pairing emphasis. A wildcard in code must
 // never close an outer span. Only open at a word or inline code and close
@@ -124,6 +125,29 @@ function tag(line: string) {
     inline(row, description);
   }
   return row;
+}
+
+// Above a list of uses a card has one signature and the first sentence. The
+// comment from an index can begin with the signature. That one counts only
+// where the card has just the name.
+export function shorten(card: HTMLElement) {
+  const help = card.querySelector<HTMLElement>(".documentation");
+  if (!help) return;
+  const only = (tag: string) => help.querySelector(`:scope > ${tag}`);
+  const bare = /^[\w.$]+$/.test(
+    card.querySelector(".declaration")?.textContent ?? "",
+  );
+  // A simple comment is plain text, without a paragraph around it.
+  const text = only("p") ?? (only(":is(pre, div, ul, ol)") ? null : help);
+  const all = text?.textContent ?? "";
+  const first = /^.*?[.!?](?=\s+[^\s\p{Ll}]|\s*$)/su.exec(all)?.[0];
+  if (text && first)
+    codeRange(text, all, [...first].length + 1).deleteContents();
+  if (text !== help) {
+    const kept = [bare && only("pre"), text].filter((n) => !!n);
+    help.replaceChildren(...kept);
+    if (!kept.length) help.remove();
+  }
 }
 
 export function documentation(text: string, language?: string) {

@@ -34,13 +34,16 @@ const symbol = (id, name, form, help) => [
 function index(destination) {
   const id = "test npm example 1.0 find().";
   const remote = "test npm external 2.1 remote().";
+  // An index can begin a comment with the signature.
+  const help = "```ts\nfind(): Item\n```\nFinds the **current** item. It looks in the cache first.";
   return Buffer.from([
     ...field(1, field(2, field(1, "example"))),
     ...file("main.ts", occurrence(5, 6, 10, id), occurrence(7, 0, 6, remote)),
     ...file(
       destination,
       occurrence(0, 16, 20, id, true),
-      field(3, symbol(id, "find", "find(): Item", "Finds the **current** item.")),
+      occurrence(destination === "extra.ts" ? 2 : 1, 3, 7, id),
+      field(3, symbol(id, "find", "find(): Item", help)),
     ),
     ...field(
       3,
@@ -307,7 +310,7 @@ async function attachmentChanges(page, review, path, run) {
     };
     if (change === "none") {
       await recall();
-      await panel.getByText("69", { exact: true }).waitFor();
+      await panel.getByText("68", { exact: true }).waitFor();
     } else {
       // Its rows are of the old index. More uses can find that out first.
       const answer = Promise.withResolvers();
@@ -341,7 +344,7 @@ async function attachmentChanges(page, review, path, run) {
 // from the first index after that, and none from another one.
 async function oneIndex(page, more, panel) {
   const pattern = "**/owner/navigation";
-  const parser = { 0: "pending", 64: "without-0a", 69: "without-0b" };
+  const parser = { 0: "pending", 64: "without-0a", 68: "without-0b" };
   const answer = async (route) => {
     const { action, offset } = route.request().postDataJSON();
     if (action !== "references") return route.continue();
@@ -357,7 +360,7 @@ async function oneIndex(page, more, panel) {
     await page.locator(".signature .provenance").getByText("Definition", { exact: true }).waitFor();
     await page.keyboard.press("w");
     await more.click();
-    await panel.locator(".locationCount").getByText("69", { exact: true }).waitFor();
+    await panel.locator(".locationCount").getByText("68", { exact: true }).waitFor();
     await more.click();
     await panel.getByText("Index changed. Run Where used again.").waitFor();
   } finally {
@@ -378,8 +381,9 @@ async function partialUses(page, path, run) {
   await page.keyboard.press("w");
   await panel.getByRole("button", { name: "More uses" }).click();
   await rows("uses.ts").first().waitFor();
-  for (const file of ["lib.ts", "main.ts"])
-    assert.doesNotMatch(await rows(file).first().textContent(), /Possible uses/);
+  assert.doesNotMatch(await rows("main.ts").first().textContent(), /Possible uses/);
+  // The definition is no use, as in the parser's list below.
+  assert.equal(await rows("lib.ts").count(), 0);
   for (const row of await rows("uses.ts").allTextContents()) assert.match(row, /Possible uses/);
   assert.equal(await panel.locator(".locationHeader .provenance").count(), 0);
   run("detach", "HEAD");
@@ -449,7 +453,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     writeFileSync(path, index(file));
     const result = run("attach", rev, path);
     rmSync(path);
-    assert.equal(result.occurrences, 3);
+    assert.equal(result.occurrences, 4);
     assert.equal(result.documents, 2);
     assert.equal(result.tool, "example");
   };
@@ -521,16 +525,18 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await point(page, "obj.find", "find");
     await card.waitFor({ state: "hidden" });
     // The declaration stays above its uses, in the same pop-up.
-    assert.match(await panel.locator(".usageDeclaration").textContent(), /find\(\): Item/);
+    // It has one signature and the first sentence, and leaves the room to them.
+    assert.match(
+      await panel.locator(".usageDeclaration").textContent(),
+      /^find\(\): Item(?!.*find\(\): Item).*Finds the current item\.$/,
+    );
     assert.equal(await panel.locator(".locationHeader .provenance").count(), 0);
     assert.doesNotMatch(await panel.textContent(), /\bSCIP\b/);
     await attached.waitFor();
     const uses = await results.locator("button").allTextContents();
     assert.equal(uses.length, 2);
-    assert.match(uses[0], /Definition/);
-    assert.match(uses[0], /export function find\(\)/);
-    assert.match(uses[1], /obj\.find\(\)/);
-    assert.deepEqual(await results.locator(".usageFile").allTextContents(), ["more.ts", "main.ts"]);
+    assert.match(uses[0], /obj\.find\(\)/);
+    assert.deepEqual(await results.locator(".usageFile").allTextContents(), ["main.ts", "more.ts"]);
     // A filename heads its group. Only a line number precedes the excerpt.
     const gutters = await results.locator("button").evaluateAll((rows) =>
       rows.map((row) => {
@@ -544,16 +550,14 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
       JSON.stringify(gutters),
     );
     await press("F8");
-    await page.locator('.code[aria-label="more.ts"] .row.active').waitFor();
-    assert.match(await page.locator(".banner").textContent(), /^Where used · head · line 1\b/);
-    await page.goBack();
-    await page.locator('.code[aria-label="main.ts"] .row.active').waitFor();
+    const arrived = page.locator(".banner").filter({ hasText: /^Where used · head · line 6\b/ });
+    await arrived.waitFor();
     await page.getByRole("button", { name: "Close locations" }).click();
     // Index answers open in the same pop-up as the parser's.
     await point(page, "obj.find", "find");
     await card.filter({ hasText: "more.ts · 1" }).waitFor();
     await press("w");
-    await results.locator("button").nth(1).waitFor();
+    await results.locator("button").first().waitFor();
     await atTheName(page, panel);
     // Closing the list while a chosen row is checked again gives up on the row.
     const checks = (req) =>
@@ -577,16 +581,9 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
       await point(page, "obj.find", "find");
       await card.filter({ hasText: "more.ts · 1" }).waitFor();
       await press("w");
-      await results.locator("button").nth(1).waitFor();
+      await results.locator("button").first().waitFor();
     }
-    await rowKeys(
-      page,
-      results.locator("button").first(),
-      /more\.ts/,
-      page.locator('.code[aria-label="more.ts"] .row.active'),
-    );
-    await page.goBack();
-    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    await rowKeys(page, results.locator("button").first(), /main\.ts/, arrived);
     if (await panel.isVisible())
       await page.getByRole("button", { name: "Close locations" }).click();
     await point(page, "obj.find", "find");
@@ -690,7 +687,9 @@ async function otherIndexes(page, review, run, attach) {
   }
   await uses();
   assert.equal(await panels.count(), 2);
-  const changed = page.getByText("The index changed. Look up find again.", { exact: true });
+  const changed = page.getByText("The index changed. Look up find again.", {
+    exact: true,
+  });
   // A row that is being checked goes with its list, and that is said.
   const checks = (req) =>
     req.url().endsWith("/owner/navigation") && req.postDataJSON().action === "references";
@@ -717,7 +716,7 @@ async function otherIndexes(page, review, run, attach) {
   await press("Escape");
   await read("earlier");
   await recall();
-  await panels.locator(".results button").first().hover();
+  await panels.locator(".results button").last().hover();
   await press("v");
   const peek = page.locator(".peek");
   await peek.filter({ hasText: "more.ts" }).waitFor();
@@ -739,7 +738,12 @@ async function otherIndexes(page, review, run, attach) {
   attach("HEAD", "more.ts");
   await press("Escape");
   await parserFiles(page, { read, uses, recall, panels, changed });
-  await keptRows(page, { read, uses, panels, detach: () => run("detach", "HEAD") });
+  await keptRows(page, {
+    read,
+    uses,
+    panels,
+    detach: () => run("detach", "HEAD"),
+  });
   // What follows starts from the submitted comparison.
   await page.mouse.move(8, 8);
   await press("Escape");
@@ -879,7 +883,10 @@ async function staleActions(page, review, run, attach) {
       const card = page.locator(".signature");
       await card.filter({ hasText: "more.ts · 1" }).waitFor();
       const row = page.locator(".usagePanel button[data-index]").first();
-      const open = page.getByRole("button", { name: "Open definition", exact: true });
+      const open = page.getByRole("button", {
+        name: "Open definition",
+        exact: true,
+      });
       if (action === "row") {
         await page.keyboard.press("w");
         await row.waitFor();
@@ -1070,7 +1077,11 @@ export async function repositoryIndexes(page, fixture) {
     const retried = Promise.withResolvers();
     let refuse = true;
     await page.route(reads, async (route) => {
-      if (refuse) return route.fulfill({ status: 503, json: { error: { message: "Try again" } } });
+      if (refuse)
+        return route.fulfill({
+          status: 503,
+          json: { error: { message: "Try again" } },
+        });
       await retried.promise;
       return route.continue();
     });
@@ -1078,7 +1089,9 @@ export async function repositoryIndexes(page, fixture) {
     await press("Shift+i");
     await show(panel, "Try again");
     assert.equal(await panel.locator("button:focus").count(), 1);
-    await page.addLocatorHandler(dismiss, (button) => button.click(), { noWaitAfter: true });
+    await page.addLocatorHandler(dismiss, (button) => button.click(), {
+      noWaitAfter: true,
+    });
     refuse = false;
     await button(panel, "Retry").click();
     retried.resolve();
@@ -1132,10 +1145,14 @@ export async function repositoryIndexes(page, fixture) {
     await page.locator('.code[aria-label="order.rs"] .source').first().waitFor();
     await button(panel, "Cancel build").click();
     await show(rust, "cancelled");
+    const colour = () =>
+      rust.getByRole("status").evaluate((status) => getComputedStyle(status).color);
+    const cancelled = await colour();
     assert.equal(list()[0].state, "cancelled");
     put("mode", "fail");
     await button(rust, "Build").click();
     await show(rust, "Missing a default Rust toolchain");
+    assert.notEqual(await colour(), cancelled);
     assert.equal(list().length, 1);
     await show(rust, list()[0].error);
     put("mode", "ok");
@@ -1319,7 +1336,7 @@ export async function repositoryIndexes(page, fixture) {
     index("attach", base, join(repo, "base.scip"), "--language", "rust");
     await button(panel, "base").click();
     await show(python, "No index");
-    await show(panel, base.slice(0, 9));
+    await show(panel, `Commit ${base.slice(0, 9)} · tree `);
     await show(rust, "Attached · current");
     await button(rust, "Detach").click();
     await show(rust, "No index");

@@ -363,6 +363,12 @@ button.selector[aria-busy="true"] {
   border-bottom: 1px solid var(--line);
   border-radius: 0.45rem 0.45rem 0 0;
 }
+.usageDeclaration .documentation {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
 .short .usageDeclaration {
   display: none;
 }
