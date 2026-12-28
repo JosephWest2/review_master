@@ -73,6 +73,11 @@ document.addEventListener("pointerleave", () => {
 function pin(node: HTMLElement, name: string, px: number) {
   node.style.setProperty(name, `${px}px`, "important");
 }
+// The one place for what a jump goes to: its middle is a third of the way down,
+// so that the lines above it show, and a tall target starts at the top. This is
+// the room above it. The scroller clamps at either edge of the file.
+const roomAbove = (pane: number, target: number) =>
+  Math.max(0, pane / 3 - target / 2);
 const findBar = () =>
   document.querySelector<HTMLElement>(".findBar")?.offsetHeight ?? 0;
 interface Options {
@@ -1223,7 +1228,7 @@ export function renderCode(
       start < host.scrollTop ||
       start + heights.line > host.scrollTop + host.clientHeight
     )
-      host.scrollTop = Math.max(0, start - host.clientHeight * 0.25);
+      host.scrollTop = start - roomAbove(host.clientHeight, heights.line);
     focus();
     draw();
     if (mode === "line" || mode === "step" || (which && !mode))
@@ -1250,7 +1255,8 @@ export function renderCode(
         ink &&
         (ink.top < box.top || ink.bottom > box.top + host.clientHeight)
       ) {
-        host.scrollTop += ink.top - box.top - host.clientHeight * 0.25;
+        host.scrollTop +=
+          ink.top - box.top - roomAbove(host.clientHeight, ink.height);
         draw();
       }
     }
@@ -1267,9 +1273,8 @@ export function renderCode(
   function revealBetween(top: number, bottom: number) {
     const box = destinationBounds();
     if (!box || (box.top >= top && box.bottom <= bottom)) return;
-    const offset = Math.max(0, (bottom - top - box.height) / 3);
     openingScroll = undefined;
-    host.scrollTop += box.top - top - offset;
+    host.scrollTop += box.top - top - roomAbove(bottom - top, box.height);
     draw();
   }
   function change(direction: number) {
@@ -1769,14 +1774,16 @@ export function renderCode(
   // visible target, even when both views show a comparison.
   function openingTop() {
     const shift = placed ? barGrew : 0;
-    if (restored) return heights.top(active) + restored.offset + shift;
-    const start = heights.top(options.start);
-    if (!options.snippet)
+    if (restored?.offset !== undefined)
+      return heights.top(active) + restored.offset + shift;
+    const start = heights.top(restored ? active : options.start);
+    const { side: of, last: to } = options.range ?? {};
+    const last = restored
+      ? Math.max(active, (of && to && rows.loaded(of, to)) || 0)
+      : options.snippet?.last;
+    if (last === undefined)
       return start + (options.position?.offset ?? 0) + shift;
-    // Leave context above short ranges without hiding the start of tall
-    // ones. The scroller clamps at either file edge.
-    const span = heights.top(options.snippet.last + 1) - start;
-    return start - Math.max(0, host.clientHeight / 3 - span / 2);
+    return start - roomAbove(host.clientHeight, heights.top(last + 1) - start);
   }
   // A short file needs room to move up behind the Find bar. Changes only gives
   // it just when Find opens, so that a change does not go out of view.
@@ -1785,13 +1792,9 @@ export function renderCode(
   host.scrollTop = openingTop();
   // A saved offset can hit the same provisional file edge as a new
   // snippet. Reapply it once the surrounding rows have been measured.
-  if (
-    wrap &&
-    (options.snippet || (restored && options.position?.offset !== undefined))
-  )
-    openingScroll = host.scrollTop;
+  if (wrap && (options.snippet || restored)) openingScroll = host.scrollTop;
   draw();
-  if (!wrap && (placed || options.snippet)) {
+  if (!wrap && (placed || options.snippet || restored)) {
     // The first draw can add a sideways scroll bar.
     const before = host.scrollTop;
     host.scrollTop = openingTop();
@@ -2067,6 +2070,14 @@ export function renderCode(
       const box = host.getBoundingClientRect();
       const top = box.top + heights.top(row) - host.scrollTop;
       return new DOMRect(box.left, top, 0, heights.line);
+    },
+    inView(which, first, last = first) {
+      const top = rows.loaded(which, first);
+      const end = rows.loaded(which, last);
+      if (top === undefined || end === undefined) return;
+      const past = host.scrollTop - heights.top(top);
+      const bottom = host.scrollTop + host.clientHeight;
+      if (past <= 0 && heights.top(end + 1) <= bottom) return past;
     },
     revealBetween,
     commands,

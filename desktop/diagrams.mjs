@@ -412,7 +412,6 @@ async function keepsPlace(page, url, window) {
   });
   assert.ok(Math.abs(first - line) <= 1, `line ${first} on top, and not ${line}`);
   await page.keyboard.press("Escape");
-  await page.keyboard.press("m");
   await doc.waitFor();
 }
 

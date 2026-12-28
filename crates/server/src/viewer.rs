@@ -172,11 +172,19 @@ impl Api {
         tokio::task::spawn_blocking(move || {
             let reader = api.code.reader(&scope).map_err(read_error)?;
             let snapshot = target.read(&reader)?;
-            let builds = api.builds.list(Some(&scope))?;
+            let mut builds = api.builds.list(Some(&scope))?;
+            crate::indexing::once(&mut builds);
+            // While one runs, no other can start.
+            let idle = builds.iter().all(|b| b.finished());
+            let elsewhere = idle && snapshot.commit().is_some() && {
+                let now = reader.clone().unsaved().snapshot("WORKTREE");
+                now.is_ok_and(|now| now.tree() != snapshot.tree())
+            };
             let indexes = api.snapshot_indexes(&scope, &snapshot);
             Ok(serde_json::json!({
                 "indexers":api.indexers(), "indexes":indexes, "builds":builds,
                 "reused":api.reused(&reader, &scope)?,
+                "languages":crate::indexing::sources(&snapshot), "elsewhere":elsewhere,
                 "commit":snapshot.commit(), "tree":snapshot.tree()
             }))
         })

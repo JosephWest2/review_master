@@ -131,8 +131,15 @@ export function followCode(
   lists: Lists,
   originFor: (column: number) => () => Place | undefined,
   visit: (at: Comparison, location: Location, from?: Place) => void,
+  // The paths that this side's snapshot left out, such as submodules.
+  omitted: (side: Side) => string[],
   fail: (error: unknown) => void,
 ) {
+  function incomplete(side: Side) {
+    const [path, ...more] = omitted(side);
+    if (!path) return "Index incomplete: some files were not read";
+    return `Index incomplete without ${path}${more.length ? " and others" : ""}`;
+  }
   const [peek, setPeek] = createSignal<Peek>();
   // The last jump before the pointer last moved or pressed, if that was in
   // Peek. What moves under a pointer at rest is not pointed at.
@@ -569,7 +576,7 @@ export function followCode(
             attachment: result.attachment,
             locations: [],
             status: result.incomplete
-              ? "Index incomplete · No uses found"
+              ? `${incomplete(side)} · No uses found`
               : "No uses found",
           });
         else setMessage("No uses found");
@@ -599,7 +606,7 @@ export function followCode(
         const rows = answer.targets.map((t) =>
           location(t, side, badge, name, cached),
         );
-        const limited = result.incomplete ? "Index incomplete" : "";
+        const limited = result.incomplete ? incomplete(side) : "";
         let list: LocationList = {
           ...description,
           attachment,
@@ -701,7 +708,7 @@ export function followCode(
         setMessage(
           [
             uses ? "No uses found" : "No definition found",
-            result.incomplete && "Index incomplete",
+            result.incomplete && incomplete(side),
           ]
             .filter(Boolean)
             .join(" · "),

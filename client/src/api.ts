@@ -114,6 +114,8 @@ interface Snapshot {
   commit: string | null;
   tree: string | null;
   untracked?: string[];
+  // The first paths it left out.
+  omitted?: string[];
   omitted_count?: number;
 }
 export type Rubric = string | Record<string, string>;

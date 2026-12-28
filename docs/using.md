@@ -179,7 +179,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   but do not open.
 - Markdown opens rendered when there is nothing to compare and as source when there is, and you
   can switch. `viewer.markdown` picks one for all, but items with old lines still open as source. Mermaid diagrams are drawn locally. Summaries, notes, comments and annotations render
-  the same way; links show their destination and images their description.
+  the same way; links show their destination and images their description. The keys that scroll
+  code also scroll a rendered file. Find shows its source, and closing Find without going to a
+  match returns to the page.
 - You can read without a mouse, and screen readers hear the active row's side, line and text.
 
 ## Pointing and navigating
@@ -193,6 +195,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   the code or beside it.
 - Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
   or `f` to search the open file. A right click keeps its browser action.
+- A jump to a definition, a use, a range, a comment or an agent's place shows some lines above it. When
+  the place is in view already, the code does not move.
 - Peek opens at the bottom, on the marked definition with a few lines above it, and scrolls
   through the whole file by itself. Names in it have the same cards and can be selected the same
   way, and their lists open in it. `v` on one of them shows that definition instead. In a
@@ -234,14 +238,16 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   follows running builds, whoever starts them.
 - *Install* gets an indexer for all repositories. *Remove indexer* leaves its indexes in place.
   Each language lists its projects by directory. *Detach* removes one project's index from the
-  selected snapshot. *Build* and *Rebuild* always use the working tree on disk. The panel
+  selected snapshot. *Build* and *Rebuild* always use the working tree on disk, and are not
+  offered while you look at other code. The panel
   says when a build request reused a current index, until the working tree no longer has it.
   Only matching snapshots gain its answers. *Cancel build* also cancels queued projects
   in this repository.
 - An agent can attach a SCIP index built from a snapshot (`rvw index attach <rev> <file>` or
   MCP `attach_index`). Each side of a comparison uses its own snapshot's indexes.
   A current index that covers a file answers for the names it knows and the status line shows
-  **SCIP**. Of several, the one built in the closest directory around the file answers.
+  **SCIP**. Of several, the one built in the closest directory around the file answers, except
+  [where a build made an inner one by itself](#precise-index-projects).
   Elsewhere, including files held by two equally close indexes, the parser answers. *Where used* combines uses across indexes only for identical global
   SCIP symbols with a scheme, package manager, package name and valid descriptors.
   Possible uses from the parser follow in files no index answers for.
@@ -266,9 +272,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - The project supplies Cargo or Go and its modules. The Go indexer has no Intel Mac release.
   Go workspace checksum writes go to a private copy. For missing module checksums, run
   `go mod download all` in the module to populate `go.sum`, then build again.
-  Install the project's JavaScript packages, and its Python packages in an environment that is
-  active or in a `.venv` of the project, for names from dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the build
-  request say so before the build runs. With no TypeScript
+  Install the project's JavaScript packages, download its Go modules, and put its Python
+  packages in an environment that is active or in a `.venv` of the project, for names from
+  dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the
+  build request say so before the build runs. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
 - You can commit while an index builds. If a file or another input differs at the end, or a file was
   changed and changed back, the build discards the result, names a file and asks you to build again.
@@ -312,9 +319,11 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - A window on the working tree goes on to each new version by itself. It stays on its version while
   Peek, a list or a jump that waits is open, and up to a minute for a hover card or marked text.
   *Other files changed on disk* over the code, or *Older version* in a narrow window, then says that a
-  newer one is there. *Reload* goes on at once and closes them. *Find a file*, *Search in all files* and the explorer show the newest
+  newer one is there. *Reload*, also a command, goes on at once and closes them. With no comparison, a
+  file that was renamed meanwhile offers its new name. *Find a file*, *Search in all files* and the explorer show the newest
   version when you open, use or point at them; opening a file or a match from there goes on to it.
-- Back and Forward restore the comparison, layout, scroll and the name you followed.
+- Back and Forward restore the comparison, layout, scroll and the name you followed, also after a
+  page reload.
 - The toolbar shows a layout or comparison as soon as you choose it, with a key or a click. A
   slow file does not hold a layout up. While a comparison or a place from the history loads,
   what you choose takes effect after it, and the keys for the next and previous item, Back and
@@ -572,9 +581,18 @@ builds the directories that also hold source of that language.
   for them too, except for files their config leaves out, such as tests. The indexer does not
   follow `references` in a `jsconfig.json`. A directory without a config uses the closest one
   above it.
+- When an inner project was built only because the outer index leaves much of it out, its index
+  answers just where the outer one has no answer. Name the project with `--project` to let its own
+  index answer for all its files.
+- Python files that `include` in the Pyright settings leaves out, often the tests, are indexed too
+  if Git does not ignore them. Those in `exclude` are not, and nothing is added when the settings
+  use `extends`. The panel and `rvw index list` count the files of a project without
+  precise answers, without vendored code, and name the largest directories.
 - One request builds up to `index.max_projects`, largest first. Current indexes do not count
   towards it, so building again continues with the rest, then with those that failed, longest ago
-  first. When a Rust build writes `Cargo.lock`, an index that was current needs a new build.
+  first. One whose failure named something missing goes first, once, so that following the advice
+  and building again builds it. When a Rust build writes `Cargo.lock`, an index that was current
+  needs a new build.
   Beyond the limit it is listed as cancelled, with the reason.
 
 ### Precise index limits

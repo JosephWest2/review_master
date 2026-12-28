@@ -44,6 +44,7 @@
     "reveal_file": ["Reveal file", "code", ["e"], "explorer tree"],
     "filter_files": ["Filter files", "code", ["Shift-e"], "explorer tree include exclude"],
     "open_editor": ["Open in editor", "code", ["o"], "external"],
+    "reload": ["Reload what changed on disk", "code", [], "refresh working tree version"],
     "copy_reference": ["Copy line reference", "code", ["l"], "path location"],
     "tree_open": ["Open file or folder", "tree", ["Enter", "Space"], "explorer toggle"],
     "tree_up": ["File above", "tree", ["ArrowUp"], "explorer previous"],

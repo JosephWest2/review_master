@@ -347,6 +347,8 @@ pub(crate) struct File<'a> {
     data: Arc<Contents>,
     /// Places already looked up. Thousands of lists can share the same ones.
     free: RefCell<HashMap<(usize, Span), bool>>,
+    /// An inner index that also holds the file, for names this one lacks.
+    rest: Option<Box<File<'a>>>,
 }
 struct Contents {
     sites: Vec<Site>,
@@ -440,6 +442,14 @@ impl Database {
             .map(|b| b.project.as_str())
             .filter(|p| !p.is_empty())
             .unwrap_or(".")
+    }
+
+    /// Whether it was made for what this one around it leaves out.
+    fn fills(&self, outer: &Self) -> bool {
+        self.built.as_ref().is_some_and(|b| b.automatic)
+            && self.language == outer.language
+            && self.project() != outer.project()
+            && inside(self.project(), outer.project())
     }
 
     /// The go.work it was built with.
@@ -578,6 +588,7 @@ impl Database {
                 indexes: &[],
                 data: data.clone(),
                 free: Default::default(),
+                rest: None,
             });
         }
         let data = Arc::new(reader.load(path, line)?);
@@ -589,6 +600,7 @@ impl Database {
             data,
             indexes: &[],
             free: Default::default(),
+            rest: None,
         })
     }
 }
@@ -755,14 +767,28 @@ impl Database {
 }
 
 /// The index that answers for a file: of those that hold it, the one built
-/// closest around it. The parser answers where two are equally close.
+/// closest around it. The parser answers where two are equally close. One that
+/// a build made only because the index around it leaves out much of a project
+/// answers for what that leaves out: the outer one knows more of the code.
 pub(crate) fn owner<'a>(indexes: &[&'a Database], path: &str) -> Option<&'a Database> {
+    closest(path, || {
+        let holders = indexes.iter().copied().filter(|db| db.covers(path));
+        holders.filter(|db| {
+            let mut outer = indexes.iter().filter(|outer| db.fills(outer));
+            !outer.any(|outer| outer.covers(path))
+        })
+    })
+}
+
+fn closest<'a, I: Iterator<Item = &'a Database>>(
+    path: &str,
+    owners: impl Fn() -> I,
+) -> Option<&'a Database> {
     let depth = |db: &Database| match db.project() {
         "." => 1,
         p if inside(path, p) => 1 + p.len(),
         _ => 0,
     };
-    let owners = || indexes.iter().copied().filter(|db| db.covers(path));
     let closest = owners().map(depth).max()?;
     let mut owners = owners().filter(|db| depth(db) == closest);
     let first = owners.next()?;
@@ -795,10 +821,31 @@ impl ReaderState {
 
 impl<'db> File<'db> {
     pub(crate) fn at(indexes: &'db [&'db Database], path: &str, line: Option<u32>) -> Option<Self> {
-        let mut file = owner(indexes, path)?.file(path, line).ok()?;
-        file.indexes = indexes;
+        let open = |db: &'db Database| {
+            let mut file = db.file(path, line).ok()?;
+            file.indexes = indexes;
+            Some(file)
+        };
+        let owner = owner(indexes, path)?;
+        let mut file = open(owner)?;
+        // Other features can bring code in the same file.
+        let holders = || indexes.iter().copied().filter(|db| db.covers(path));
+        let inner = closest(path, holders).filter(|db| db.fills(owner));
+        file.rest = inner.and_then(open).map(Box::new);
         Some(file)
     }
+
+    /// The index with the answer for this name: the inner one where the owner
+    /// has none, or knows only that it comes from elsewhere.
+    fn answering(&self, line: u32, column: u32) -> &Self {
+        let answer = |file: &Self| {
+            let answer = file.definition(file.site(line, column)?)?;
+            Some(!matches!(answer, Answer::External { .. }))
+        };
+        let rest = self.rest.as_deref();
+        rest.filter(|r| answer(r) > answer(self)).unwrap_or(self)
+    }
+
     fn definition<'a>(&'a self, site: &'a Site) -> Option<Answer<'a>> {
         let info = &self.data.symbols[&site.sym];
         let help = site.note.as_deref().unwrap_or(&info.help);
@@ -835,14 +882,31 @@ impl<'db> File<'db> {
         }
     }
 
-    pub(crate) fn links(&self) -> impl Iterator<Item = Link<'_>> {
-        self.data.sites.iter().filter_map(|site| {
-            Some(Link {
-                span: site.span,
-                answer: self.definition(site)?,
-                doc: None,
-                incomplete: false,
-            })
+    pub(crate) fn links(&self) -> Box<dyn Iterator<Item = Link<'_>> + '_> {
+        let own = self.data.sites.iter().map(move |site| (self, site));
+        let Some(rest) = self.rest.as_deref() else {
+            return Box::new(own.filter_map(Self::link));
+        };
+        let start = |s: &Site| (s.span.line, s.span.columns[0]);
+        let inner = rest.data.sites.iter().map(|site| (rest, site));
+        let mut sites: Vec<_> = own.chain(inner).collect();
+        sites.retain(|(file, site)| {
+            let (line, column) = start(site);
+            std::ptr::eq(self.answering(line, column), *file)
+        });
+        sites.sort_by_key(|(_, site)| start(site));
+        sites.dedup_by(|(_, b), (_, a)| {
+            a.span.line == b.span.line && b.span.columns[0] <= a.span.columns[1]
+        });
+        Box::new(sites.into_iter().filter_map(Self::link))
+    }
+
+    fn link<'a>((file, site): (&'a Self, &'a Site)) -> Option<Link<'a>> {
+        Some(Link {
+            span: site.span,
+            answer: file.definition(site)?,
+            doc: None,
+            incomplete: false,
         })
     }
 
@@ -916,6 +980,10 @@ impl<'db> File<'db> {
     // proposed destination belongs to a different symbol. An omitted
     // declaration must still agree with the available descriptor fields.
     pub(crate) fn can_define(&self, span: Span, index: &Index, target: &Location<'_>) -> bool {
+        let this = self.answering(span.line, span.columns[0]);
+        if !std::ptr::eq(this, self) {
+            return this.can_define(span, index, target);
+        }
         let Some(site) = self.site(span.line, span.columns[0]) else {
             return false;
         };
@@ -972,6 +1040,10 @@ impl<'db> File<'db> {
     /// file, or the target is the line that declares this very module. That a
     /// target is not ruled out is no reason.
     pub(crate) fn favors(&self, span: Span, index: &Index, target: &Location<'_>) -> bool {
+        let this = self.answering(span.line, span.columns[0]);
+        if !std::ptr::eq(this, self) {
+            return this.favors(span, index, target);
+        }
         let Some(site) = self.site(span.line, span.columns[0]) else {
             return false;
         };
@@ -987,6 +1059,18 @@ impl<'db> File<'db> {
         self.db.id(target.path).is_some_and(|file| {
             self.exists(SAME_NAME_AT, params![file, line, start, end, site.sym])
         })
+    }
+
+    /// What the inner index calls the name at this place, if it leads to the
+    /// same definition. A project of its own can have another package name.
+    fn inner(&self, db: &Database, site: &Site) -> Option<usize> {
+        let rest = self.rest.as_deref().filter(|r| std::ptr::eq(r.db, db))?;
+        let same = rest.site(site.span.line, site.span.columns[0])?;
+        let target = |file: &Self, site: &Site| match file.definition(site)? {
+            Answer::Jump { target, .. } => Some((target.path.to_owned(), target.span)),
+            _ => None,
+        };
+        (target(self, site)? == target(rest, same)?).then_some(same.sym)
     }
 
     // Numeric IDs are private to one export. Only a full global SCIP symbol
@@ -1007,6 +1091,10 @@ impl<'db> File<'db> {
         let mut targets = vec![];
         let mut count = 0;
         let mut incomplete = false;
+        // An index around another one can hold the same places.
+        let filled = |db: &Database| self.indexes.iter().any(|outer| db.fills(outer));
+        let nested = self.indexes.iter().any(|db| filled(db));
+        let mut listed = HashSet::new();
         for db in std::iter::once(self.db).chain(
             self.indexes
                 .iter()
@@ -1016,6 +1104,8 @@ impl<'db> File<'db> {
             let reader = db.reader.lock().ok()?;
             let id = if std::ptr::eq(db, self.db) {
                 site.sym
+            } else if let Some(sym) = self.inner(db, site) {
+                sym
             } else {
                 let find = |key: &str| {
                     reader
@@ -1053,8 +1143,13 @@ impl<'db> File<'db> {
                 let file: usize = row.get(3).ok()?;
                 let path = &db.paths[file].0;
                 if !self.indexes.is_empty()
-                    && !owner(self.indexes, path).is_some_and(|o| std::ptr::eq(o, db))
+                    && !owner(self.indexes, path)
+                        .is_some_and(|o| std::ptr::eq(o, db) || db.fills(o))
                 {
+                    continue;
+                }
+                let place = span(row).ok()?;
+                if nested && !listed.insert((path, place.line, place.columns[0])) {
                     continue;
                 }
                 count += 1;
@@ -1062,7 +1157,7 @@ impl<'db> File<'db> {
                     targets.push(Location {
                         kind: row.get::<_, bool>(4).ok()?.then_some(Kind::Declaration),
                         excerpt: Some(row.get::<_, String>(5).ok()?.into_boxed_str()),
-                        ..db.location((file, span(row).ok()?))
+                        ..db.location((file, place))
                     });
                 }
             }
@@ -1089,6 +1184,10 @@ impl<'db> File<'db> {
         uses: bool,
         offset: usize,
     ) -> Option<(Span, Answer<'_>, usize, bool)> {
+        let this = self.answering(line, column);
+        if !std::ptr::eq(this, self) {
+            return this.page(line, column, uses, offset);
+        }
         let site = self.site(line, column)?;
         if !uses {
             return Some((site.span, self.definition(site)?, 0, false));
