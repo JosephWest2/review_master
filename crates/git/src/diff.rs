@@ -1,6 +1,6 @@
 use super::*;
 use gix_imara_diff::{Algorithm, Diff, InternedInput};
-use std::{collections::HashMap, sync::Mutex};
+use std::collections::HashMap;
 
 mod words;
 
@@ -324,11 +324,12 @@ impl<'a> Comparison<'a> {
             (false, after, Some(self.at), path),
             (true, before, self.base, previous),
         ];
-        let of = |old: bool, reason: String| {
+        // "A binary file" and such begin a sentence, or say what the old version is.
+        let of = |old: bool, verb: &str, what: String| {
             Some(if old && after.is_some() {
-                format!("The old version: {reason}")
+                format!("The old version {verb} {what}")
             } else {
-                reason
+                what[..1].to_uppercase() + &what[1..]
             })
         };
         for (old, entry, shot, path) in sides {
@@ -359,19 +360,23 @@ impl<'a> Comparison<'a> {
             };
             if !reason.is_empty() {
                 result.notices.push(Notice::Large);
-                result.reason = of(old, reason);
+                result.reason = of(old, "has", reason);
                 return Ok(result);
             }
             if entry.mode == 0o160000 {
                 result.notices.push(Notice::Submodule);
-                result.reason = of(old, "Submodule".into());
+                result.reason = of(old, "is a", "submodule".into());
                 return Ok(result);
             }
         }
         for (old, bytes) in [(false, b), (true, a)] {
             if bytes.contains(&0) {
                 result.notices.push(Notice::Binary);
-                result.reason = of(old, format!("Binary file, {}", size(bytes.len() as u64)));
+                result.reason = of(
+                    old,
+                    "is a",
+                    format!("binary file, {}", size(bytes.len() as u64)),
+                );
                 return Ok(result);
             }
             let (mut count, mut longest) = (0, 0);
@@ -382,14 +387,14 @@ impl<'a> Comparison<'a> {
             let reason = if count > budgets.diff_lines {
                 over(format!("{count} lines"), budgets.diff_lines.to_string())
             } else if longest > LONGEST_LINE {
-                let has = format!("One line has {}", size(longest as u64));
+                let has = format!("one line of {}", size(longest as u64));
                 over(has, size(LONGEST_LINE as u64))
             } else {
                 String::new()
             };
             if !reason.is_empty() {
                 result.notices.push(Notice::Large);
-                result.reason = of(old, reason);
+                result.reason = of(old, "has", reason);
                 return Ok(result);
             }
         }

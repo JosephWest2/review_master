@@ -311,7 +311,7 @@ fn hostile_targets_and_bounded_reads() {
     let view = r.reader.compare(&small, Some(&large)).unwrap();
     assert_eq!(
         view.rows("tracked").unwrap().reason.as_deref(),
-        Some("The old version: 16.1 MB, over the 16 MB that this view shows")
+        Some("The old version has 16.1 MB, over the 16 MB that this view shows")
     );
     let view = r.reader.compare(&large, None).unwrap();
     for path in ["tracked", "new"] {

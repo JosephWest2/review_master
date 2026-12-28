@@ -1903,6 +1903,9 @@ export function App() {
       },
     });
   }
+  // A large file that is written all the time shows new versions only now and then.
+  const behind = () =>
+    pending() || (live() && source()?.notices.includes("Changing"));
   createEffect(() => {
     const from = snapshot();
     const current = shot();
@@ -3675,12 +3678,12 @@ export function App() {
                 <search.Bar />
                 {/* It is there before its text, so that a reader is told of that. */}
                 <div class="otherFiles" role="status" aria-atomic="false">
-                  <Show when={pending()}>
+                  <Show when={behind()}>
                     <div class="banner">
                       Changed on disk <ReloadButton />
                     </div>
                   </Show>
-                  <Show when={newer()?.stays && !pending()}>
+                  <Show when={newer()?.stays && !behind()}>
                     <div class="banner">
                       <span class="wide">
                         Other files changed on disk. This is the version before.

@@ -19,7 +19,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -564,6 +564,7 @@ impl Reader {
         Operation {
             reader: self,
             deadline: Instant::now() + self.timeout,
+            look: false,
             bytes: 0,
             #[cfg(test)]
             file_bytes: 0,
@@ -580,6 +581,8 @@ type ReadHook<'a> = Box<dyn FnMut(&mut Operation<'a>) + Send>;
 struct Operation<'a> {
     reader: &'a Reader,
     deadline: Instant,
+    // Nobody asked for the newest version of the working tree.
+    look: bool,
     bytes: usize,
     #[cfg(test)]
     file_bytes: usize,

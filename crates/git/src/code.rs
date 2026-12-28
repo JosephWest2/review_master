@@ -592,7 +592,16 @@ impl Code {
 impl Reader {
     /// Capture a single side without review policy, pins or a nonempty diff.
     pub fn capture(&self, name: &str) -> core::Result<Value> {
+        self.capture_with(self.operation(), name)
+    }
+    /// The working tree as a page looks at it every few seconds. A large file that
+    /// changed again soon is the last version that was kept, and marked as changing.
+    pub fn look(&self) -> core::Result<Value> {
         let mut op = self.operation();
+        op.look = true;
+        self.capture_with(op, "WORKTREE")
+    }
+    fn capture_with(&self, mut op: Operation<'_>, name: &str) -> core::Result<Value> {
         let (snapshot, reference) = if name == "WORKTREE" {
             (op.worktree().map_err(invalid)?, None)
         } else {

@@ -277,10 +277,18 @@ impl Api {
                 .as_ref()
                 .map(|r| r.payload.clone())
                 .unwrap_or_else(|| json!({"head":null,"base":null}));
+            // Reload watches no file, and gets what is on disk now.
+            let fresh = || match open.refresh && open.watching.is_some() {
+                true => reader.look(),
+                false => reader.capture("WORKTREE"),
+            };
             if let Some(at) = open.at {
                 payload["head"] = reader.capture(&at)?;
             } else if previous.is_none() || open.refresh && payload["head"]["live"] == true {
-                payload["head"] = reader.capture(if bare { "HEAD" } else { "WORKTREE" })?;
+                payload["head"] = match bare {
+                    true => reader.capture("HEAD")?,
+                    false => fresh()?,
+                };
             }
             if let Some(base) = restored {
                 payload["base"] = base;
@@ -290,7 +298,7 @@ impl Api {
                     None => Value::Null,
                 };
             } else if open.refresh && payload["base"]["live"] == true {
-                payload["base"] = reader.capture("WORKTREE")?;
+                payload["base"] = fresh()?;
             }
             if open.refresh && git {
                 let live = |side: &&str| payload[*side]["live"] == true;

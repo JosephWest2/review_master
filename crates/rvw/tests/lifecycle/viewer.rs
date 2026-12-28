@@ -672,7 +672,7 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
         (
             "huge",
             "Large",
-            "One line has 2.1 MB, over the 2 MB that this view shows",
+            "One line of 2.1 MB, over the 2 MB that this view shows",
         ),
     ] {
         let p = page(path);

@@ -14,6 +14,15 @@ const FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::NONBLOCK)
     .union(OFlags::CLOEXEC);
 
+// The last copy of each large file that changes. Copies are not deleted, so a file that is
+// written all the time gets a new one only every 10 s for each MB.
+type Copies = BTreeMap<(PathBuf, String), (Entry, Instant)>;
+static COPIES: Mutex<Copies> = Mutex::new(BTreeMap::new());
+
+fn recent((entry, at): &(Entry, Instant)) -> bool {
+    at.elapsed() < Duration::from_secs(entry.size * 10 >> 20)
+}
+
 struct Candidate {
     path: String,
     index: Option<Entry>,
@@ -682,7 +691,7 @@ impl Operation<'_> {
                     self.reader.budgets.file_bytes
                 });
                 let mut attempt = 0;
-                let (read, mut entry, bytes, verified) = loop {
+                let (read, mut entry, mut bytes, mut verified) = loop {
                     self.check()?;
                     let Some((parent, name, stat)) = locate(&dir, path)
                         .with_context(|| format!("Cannot read {}", diagnostic(path)))?
@@ -737,6 +746,29 @@ impl Operation<'_> {
                         index.filter(|m| *m != 0o120000).unwrap_or(0o100644)
                     }
                 };
+                if only.is_none()
+                    && bytes.is_some()
+                    && entry.size > self.reader.budgets.extra_bytes as u64
+                {
+                    let mut copies = COPIES.lock().unwrap();
+                    copies.retain(|_, copy| recent(copy));
+                    let last = copies.entry((root.clone(), path.clone()));
+                    let (last, _) = last.or_insert_with(|| (entry.clone(), Instant::now()));
+                    if last.id != entry.id && self.look && store.contains(&last.id) {
+                        shot.changing.insert(path.clone());
+                        entry = Entry {
+                            mode: entry.mode,
+                            ..last.clone()
+                        };
+                        bytes = None;
+                        verified = false;
+                    } else if last.id != entry.id {
+                        copies.insert(
+                            (root.clone(), path.clone()),
+                            (entry.clone(), Instant::now()),
+                        );
+                    }
+                }
                 let attr = read.attributes();
                 if !entry.unavailable()
                     && !protected.contains(&entry.id)
