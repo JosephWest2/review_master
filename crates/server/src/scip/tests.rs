@@ -1976,7 +1976,7 @@ async fn uses_of_a_member_the_index_cannot_name_elsewhere_follow_as_possible() -
     let f = Fixture::new(&[
         (
             "a.ts",
-            "export type T = U & { demo: boolean };\nfunction f(demo: T) { demo.demo }\n",
+            "export type T = U & { demo: boolean };\nfunction f(demo: T) { demo.demo }\ng().demo;\n",
         ),
         ("b.ts", "import { T } from './a';\nlet t: T; t.demo;\n"),
         ("c.ts", "let demo = 1; demo;\n"),
@@ -1996,6 +1996,7 @@ async fn uses_of_a_member_the_index_cannot_name_elsewhere_follow_as_possible() -
             record("local 2", true, &[1, 11, 15]),
             record("local 2", false, &[1, 22, 26]),
             record("local 1", false, &[1, 27, 31]),
+            record("local 3", false, &[2, 4, 8]),
         ],
     );
     a.symbols = vec![
@@ -2024,8 +2025,18 @@ async fn uses_of_a_member_the_index_cannot_name_elsewhere_follow_as_possible() -
     let rest = uses(23, 1, 2).await?;
     assert_eq!(rest["answer"]["badge"], "syntactic");
     let rest = rest["answer"]["targets"].as_array().unwrap();
-    assert_eq!(rest.len(), 1, "{rest:?}");
-    assert_eq!(rest[0]["path"], "b.ts");
+    let rest: Vec<_> = (rest.iter())
+        .map(|t| json!([t["path"], t["line"], t["columns"][0]]))
+        .collect();
+    // The exact use at column 28 of the second line is not listed again.
+    assert_eq!(
+        rest,
+        [
+            json!(["a.ts", 2, 23]),
+            json!(["a.ts", 3, 5]),
+            json!(["b.ts", 2, 13])
+        ]
+    );
     // A parameter has no uses elsewhere.
     let own = uses(12, 2, 0).await?;
     assert_eq!(

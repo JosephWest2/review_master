@@ -858,9 +858,10 @@ impl<'db> File<'db> {
     }
 
     /// The files that use a member of this name to which the index gave no
-    /// symbol, if this is such a member.
-    pub(crate) fn unnamed(&self, line: u32, column: u32) -> HashSet<&str> {
-        let mut found = HashSet::new();
+    /// symbol, if this is such a member. Each has its exact uses, which
+    /// are not to be listed again.
+    pub(crate) fn unnamed(&self, line: u32, column: u32) -> HashMap<&str, HashSet<Span>> {
+        let mut found = HashMap::new();
         let Some(site) = self.site(line, column) else {
             return found;
         };
@@ -887,8 +888,17 @@ impl<'db> File<'db> {
                     .into_iter()
                     .flatten()
                     .flatten()
-                    .map(|f| db.paths[f].0.as_str()),
+                    .map(|f| (db.paths[f].0.as_str(), HashSet::new())),
             );
+        }
+        let conn = &self.db.reader.lock().unwrap().conn;
+        if let Ok(mut uses) = conn.prepare("SELECT line,col,last,file FROM sites WHERE sym=?") {
+            let uses = uses.query_map([site.sym], |r| Ok((span(r)?, r.get::<_, usize>(3)?)));
+            for (span, file) in uses.into_iter().flatten().flatten() {
+                if let Some(exact) = found.get_mut(self.db.paths[file].0.as_str()) {
+                    exact.insert(span);
+                }
+            }
         }
         found
     }

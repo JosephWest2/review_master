@@ -984,8 +984,10 @@ impl Subject {
             } = &mut answer
                 && !*truncated
             {
-                let others =
-                    |path: &str| scip::owner(&db, path).is_none() || unnamed.contains(path);
+                let others = |path: &str, span: Span| match unnamed.get(path) {
+                    Some(exact) => !exact.contains(&span),
+                    None => scip::owner(&db, path).is_none(),
+                };
                 if targets.is_empty() && req.offset > 0 {
                     let offset = req.offset.saturating_sub(exact);
                     let rest = index.references_in(&req.path, line, column, offset, others);

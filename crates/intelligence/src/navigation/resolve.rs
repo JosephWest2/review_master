@@ -1737,10 +1737,10 @@ impl Index {
     }
 
     pub fn references(&self, path: &str, line: u32, column: u32, offset: usize) -> Answer<'_> {
-        self.references_in(path, line, column, offset, |_| true)
+        self.references_in(path, line, column, offset, |_, _| true)
     }
 
-    /// The uses in the files `keep` accepts, such as those a partial
+    /// The uses that `keep` accepts, such as those in the files a partial
     /// SCIP export does not cover.
     pub fn references_in(
         &self,
@@ -1748,7 +1748,7 @@ impl Index {
         line: u32,
         column: u32,
         offset: usize,
-        keep: impl Fn(&str) -> bool,
+        keep: impl Fn(&str, Span) -> bool,
     ) -> Answer<'_> {
         let Some((file, at)) = self.at(path, line, column).filter(|(f, n)| !blank(f, n)) else {
             return Answer::None;
@@ -1800,10 +1800,10 @@ impl Index {
             let declared = declared.into_iter().flatten().copied();
             for (id, pos) in spelled.chain(declared).chain(aliases) {
                 let f = &self.files[id as usize];
-                if f.changed != changed || !compatible(file, f) || !keep(&f.path) {
+                let site = &f.symbols.names[pos as usize];
+                if f.changed != changed || !compatible(file, f) || !keep(&f.path, site.span) {
                     continue;
                 }
-                let site = &f.symbols.names[pos as usize];
                 if import.is_some()
                     && (f.path != file.path
                         || import != go_import_line(f, &self.resolve(f, site, Expansion::Names)))
