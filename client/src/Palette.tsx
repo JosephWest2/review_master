@@ -1,5 +1,6 @@
-import { createSignal, For, Show } from "solid-js";
-import { type Command, is, nameOf } from "./commands";
+import { createMemo, createSignal, Show } from "solid-js";
+import { Choices } from "./Choices";
+import { type Command, finds, nameOf } from "./commands";
 import { Keys, Overlay } from "./Overlay";
 export function Palette(props: {
   commands: Command[];
@@ -7,39 +8,34 @@ export function Palette(props: {
   close: () => void;
 }) {
   const [search, setSearch] = createSignal("");
-  const matches = () =>
-    props.commands.filter(
-      (c) =>
-        c.enabled !== false &&
-        nameOf(c).toLowerCase().includes(search().toLowerCase()),
-    );
-  function run(command?: Command) {
-    if (command) {
-      props.close();
-      command.run();
-    }
-  }
+  const [index, setIndex] = createSignal(0);
+  // Those with the words in their name come first.
+  const matches = createMemo(() => {
+    const usable = props.commands.filter((c) => c.enabled !== false);
+    const named = usable.filter((c) => finds(nameOf(c), search()));
+    const others = usable.filter((c) => !named.includes(c));
+    return [...named, ...others.filter((c) => finds(c, search()))];
+  });
   return (
     <Overlay class="lookup" title="Commands and keys" close={props.close}>
-      <input
-        type="search"
-        data-first
-        aria-label="Find a command"
-        onInput={(e) => setSearch(e.currentTarget.value)}
-        onKeyDown={(e) => {
-          if (is(e, "open")) {
-            // Enter would also click the newly focused dialog's Close button.
-            e.preventDefault();
-            run(matches()[0]);
-          }
+      <Choices
+        label="Find a command"
+        list="Matching commands"
+        matches={matches()}
+        none="No matching commands"
+        index={index}
+        setIndex={setIndex}
+        name={nameOf}
+        type={setSearch}
+        choose={(i) => {
+          const command = matches()[i];
+          if (!command) return;
+          props.close();
+          command.run();
         }}
-      />
-      <For
-        each={matches()}
-        fallback={<p role="status">No matching commands</p>}
       >
         {(c) => (
-          <button type="button" class="option" onClick={() => run(c)}>
+          <>
             {nameOf(c)}
             <Show when={c.id}>
               {(id) => (
@@ -48,9 +44,9 @@ export function Palette(props: {
                 </small>
               )}
             </Show>
-          </button>
+          </>
         )}
-      </For>
+      </Choices>
       <p class="hint">
         Click a name to select it, including in Peek. Hover for documentation.
         Click away to clear. Drag to select text or double-click a word.

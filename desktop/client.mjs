@@ -1548,7 +1548,7 @@ export async function reviewSettings(page) {
   await check();
   for (const name of ["Settings", "Rubric and policy"]) {
     await page.keyboard.press("?");
-    const search = page.getByRole("searchbox", { name: "Find a command" });
+    const search = page.getByRole("combobox", { name: "Find a command" });
     await search.fill(name);
     const result = page.locator("dialog .option").filter({ hasText: name });
     assert.equal(await result.count(), 1);

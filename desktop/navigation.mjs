@@ -4788,8 +4788,8 @@ export async function closingLetter(page, review, window) {
   // The dialog returns focus to the draft, which must not get the letter.
   await press("Control+Shift+p");
   await press("q");
-  assert.equal(await palette.getByRole("searchbox").inputValue(), "q");
-  await palette.getByRole("searchbox").fill("");
+  assert.equal(await palette.getByRole("combobox").inputValue(), "q");
+  await palette.getByRole("combobox").fill("");
   const close = palette.locator(".cap button");
   await palette.getByRole("button", { name: "Keep draft and close", exact: true }).waitFor();
   await close.focus();
