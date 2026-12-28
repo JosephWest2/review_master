@@ -130,6 +130,7 @@ export function followCode(
   visit: (at: Comparison, location: Location, from?: Place) => void,
   // The paths that this side's snapshot left out, such as submodules.
   omitted: (side: Side) => string[],
+  searchAll: (name: string) => void,
   fail: (error: unknown) => void,
 ) {
   function incomplete(side: Side) {
@@ -607,6 +608,8 @@ export function followCode(
             status: result.incomplete
               ? `${incomplete(side)} · No uses found`
               : "No uses found",
+            search:
+              result.incomplete && name ? () => searchAll(name) : undefined,
           });
         else setMessage("No uses found");
         return;

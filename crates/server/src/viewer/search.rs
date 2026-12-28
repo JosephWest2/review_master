@@ -6,8 +6,13 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use regex::{Regex, RegexBuilder};
+use rvw_git::Snapshot;
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::{
+    cmp::Reverse,
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 use tokio::sync::mpsc;
 
 #[derive(Default, Deserialize)]
@@ -23,6 +28,8 @@ struct Query {
     regex: bool,
     path: Option<String>,
     directory: String,
+    /// The open file. The folders around it are searched first.
+    near: String,
     changed_only: bool,
     files_only: bool,
 }
@@ -213,44 +220,6 @@ impl Api {
     }
 }
 
-struct Results<'a> {
-    tx: &'a Sender,
-    pattern: Pattern,
-    pending: Vec<Value>,
-    remaining: usize,
-    deadline: Instant,
-}
-
-impl Results<'_> {
-    fn flush(&mut self) -> Result<()> {
-        if !self.pending.is_empty() {
-            send(self.tx, json!({"hits":std::mem::take(&mut self.pending)}))?;
-        }
-        Ok(())
-    }
-    fn check(&self) -> Result<()> {
-        if self.tx.is_closed() || Instant::now() > self.deadline {
-            return Err(invalid("Search stopped. Narrow the query."));
-        }
-        Ok(())
-    }
-    fn line(&mut self, path: &str, line: usize, text: &str) -> Result<()> {
-        if let Some(m) = self.pattern.find(text) {
-            let column = text[..m.start()].chars().count();
-            let preview = preview(text, m.start());
-            self.pending
-                .push(json!({"path":path,"side":"head","line":line,"start":column,
-                "end":column+m.as_str().chars().count(),"preview":preview}));
-            self.remaining -= 1;
-            if self.pending.len() >= 128 {
-                self.flush()?;
-                self.check()?;
-            }
-        }
-        Ok(())
-    }
-}
-
 /// The part of a line that a list shows, with the byte `at`.
 fn preview(text: &str, at: usize) -> String {
     let start = text.floor_char_boundary(at.saturating_sub(64));
@@ -382,6 +351,71 @@ fn file_matches(rows: &[rvw_git::Row], path: &str, pattern: Pattern, tx: &Sender
     send_bytes(tx, last)
 }
 
+/// The most results of a search over all files.
+const RESULTS: usize = 10_000;
+/// How many batches are read at once at most.
+const LANES: usize = 8;
+
+struct Scan<'a> {
+    reader: &'a Reader,
+    snapshot: &'a Snapshot,
+    q: Query,
+    pattern: Pattern,
+    lacks: Option<Regex>,
+    tx: &'a Sender,
+    deadline: Instant,
+}
+
+impl Scan<'_> {
+    fn check(&self) -> Result<()> {
+        if self.tx.is_closed() || Instant::now() > self.deadline {
+            return Err(invalid("Search stopped. Narrow the query."));
+        }
+        Ok(())
+    }
+
+    /// The matches in these files, and how many files hold no text.
+    fn read(&self, paths: &[&str]) -> Result<(Vec<Value>, usize)> {
+        let (mut hits, mut skipped) = (vec![], 0);
+        self.check()?;
+        let batch = self.reader.text_batch(self.snapshot, paths);
+        let batch = batch.map_err(read_error)?;
+        for path in paths {
+            self.check()?;
+            let Some(text) = batch
+                .get(path)
+                .filter(|data| !data.contains(&0))
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            else {
+                skipped += 1;
+                continue;
+            };
+            if self.q.files_only {
+                let lacks = self.lacks.as_ref();
+                if self.pattern.is_match(text) && !lacks.is_some_and(|re| re.is_match(text)) {
+                    hits.push(json!(path));
+                }
+            } else if self.q.regex || self.pattern.is_match(text) {
+                for (index, line) in text.lines().enumerate() {
+                    if index % 512 == 0 {
+                        self.check()?;
+                    }
+                    if let Some(m) = self.pattern.find(line) {
+                        let start = line[..m.start()].chars().count();
+                        hits.push(json!({"path":path,"side":"head","line":index + 1,
+                            "start":start,"end":start+m.as_str().chars().count(),
+                            "preview":preview(line, m.start())}));
+                    }
+                    if hits.len() == RESULTS {
+                        return Ok((hits, skipped));
+                    }
+                }
+            }
+        }
+        Ok((hits, skipped))
+    }
+}
+
 fn scan(
     reader: &Reader,
     view: &Comparison<'_>,
@@ -390,16 +424,8 @@ fn scan(
     lacks: Option<Regex>,
     tx: &Sender,
 ) -> Result<()> {
-    let mut out = Results {
-        tx,
-        pattern,
-        pending: vec![],
-        remaining: 10_000,
-        deadline: Instant::now() + Duration::from_secs(30),
-    };
-    let mut skipped = 0;
     let dir = q.directory.trim_matches('/');
-    let mut files = view
+    let mut files: Vec<_> = view
         .at
         .files()
         .iter()
@@ -415,59 +441,65 @@ fn scan(
                         .changed_paths()
                         .is_some_and(|changes| changes.contains_key(*name)))
         })
-        .peekable();
-    let mut first = true;
-    while files.peek().is_some() && out.remaining > 0 {
-        out.check()?;
-        let mut paths = vec![];
-        let mut bytes = 0;
-        let limit = if first { 64 } else { 512 };
-        for (path, entry) in files.by_ref().take(limit) {
-            paths.push(path.as_str());
-            bytes += entry.size.min(reader.budgets().diff_bytes as u64);
-            if bytes >= reader.budgets().batch_bytes.min(2 << 20) as u64 {
-                break;
-            }
-        }
-        let batch = reader.text_batch(view.at, &paths).map_err(read_error)?;
-        for path in paths {
-            out.check()?;
-            let Some(text) = batch
-                .get(path)
-                .filter(|data| !data.contains(&0))
-                .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            else {
-                skipped += 1;
-                continue;
-            };
-            if q.files_only {
-                if out.pattern.is_match(text) && !lacks.as_ref().is_some_and(|re| re.is_match(text))
-                {
-                    out.pending.push(json!(path));
-                }
-            } else if out.pattern.is_match(text) || q.regex {
-                for (index, line) in text.lines().enumerate() {
-                    if index % 512 == 0 {
-                        out.check()?;
-                    }
-                    out.line(path, index + 1, line)?;
-                    if out.remaining == 0 {
-                        break;
-                    }
-                }
-            }
-            if out.remaining == 0 {
-                break;
-            }
-        }
-        out.flush()?;
-        first = false;
-    }
-    out.flush()?;
-    send(
+        .map(|(name, entry)| (name.as_str(), entry.size))
+        .collect();
+    let folder = q.near.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let shared = |path: &str| {
+        let folders = path.split('/').zip(folder.split('/'));
+        folders.take_while(|(a, b)| a == b).count()
+    };
+    files.sort_by_key(|(path, _)| Reverse(shared(path)));
+    let scan = Scan {
+        reader,
+        snapshot: view.at,
+        q,
+        pattern,
+        lacks,
         tx,
-        json!({"done":true,"limited":out.remaining==0,"skipped":skipped}),
-    )
+        deadline: Instant::now() + Duration::from_secs(30),
+    };
+    let budgets = reader.budgets();
+    // Most of the time goes to Git and to checking what it read, so several
+    // batches are read at once. Their matches are sent in the order of the files.
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|threads| {
+        let mut reading = VecDeque::new();
+        let (mut next, mut read, mut percent) = (0, 0, 0);
+        let (mut remaining, mut skipped) = (RESULTS, 0);
+        while remaining > 0 {
+            while next < files.len() && reading.len() < cores.min(LANES) {
+                let limit = if next == 0 { 64 } else { 512 };
+                let mut bytes = 0;
+                let batch = files[next..].iter().take(limit).take_while(|(_, size)| {
+                    let room = bytes < budgets.batch_bytes.min(2 << 20) as u64;
+                    bytes += size.min(&(budgets.diff_bytes as u64));
+                    room
+                });
+                let paths: Vec<_> = batch.map(|(path, _)| *path).collect();
+                next += paths.len();
+                let scan = &scan;
+                reading.push_back(threads.spawn(move || (paths.len(), scan.read(&paths))));
+            }
+            let Some(batch) = reading.pop_front() else {
+                break;
+            };
+            let (count, found) = batch.join().map_err(|_| invalid("Search failed"))?;
+            let (mut hits, missed) = found?;
+            hits.truncate(remaining);
+            remaining -= hits.len();
+            skipped += missed;
+            read += count;
+            let done = read * 100 / files.len();
+            if !hits.is_empty() || done > percent {
+                percent = done;
+                send(tx, json!({"hits":hits,"percent":percent}))?;
+            }
+        }
+        send(
+            tx,
+            json!({"done":true,"limited":remaining==0,"skipped":skipped}),
+        )
+    })
 }
 
 #[cfg(test)]

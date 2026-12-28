@@ -99,6 +99,13 @@ function LocationHeader(props: Pick<PanelProps, "locations" | "close">) {
           </button>
         )}
       </Show>
+      <Show when={l.list()?.search}>
+        {(search) => (
+          <button type="button" class="link" onClick={() => search()()}>
+            Search all files for {l.list()?.usage}
+          </button>
+        )}
+      </Show>
       <div class="spacer" />
       <LocationControls {...props} />
     </div>
@@ -530,6 +537,9 @@ export function searchTools(
   let version = 0;
   let results: LocationList | undefined;
   let pendingStep = 0;
+  // The file that was open when this text was first searched for. A search that
+  // runs again keeps its order.
+  let near: { text: string; path?: string } | undefined;
   // The occurrence `f` was pressed on becomes the current match.
   let current: Place["match"];
   function place(): Place["match"] {
@@ -761,6 +771,10 @@ export function searchTools(
       !regex() &&
       named() === picked;
     if (same) return pick();
+    take("file", name, picked);
+  }
+  // Looks for a name with its case, as a whole word.
+  function take(kind: Mode, name: string, picked: boolean) {
     before ??= {
       text: text(),
       sensitive: sensitive(),
@@ -768,12 +782,20 @@ export function searchTools(
       regex: regex(),
     };
     batch(() => {
-      setMode("file");
+      setMode(kind);
       setSensitive(true);
       setWord(true);
       setNamed(picked);
       setRegex(false);
       setText(name);
+    });
+  }
+  function all(name: string) {
+    batch(() => {
+      setDirectory("");
+      setChanged(false);
+      take("all", name, true);
+      start("all");
     });
   }
   // A definition or use list may have displaced even a partially streamed
@@ -896,9 +918,13 @@ export function searchTools(
     setStatus("");
     pendingStep = 0;
     results = undefined;
+    if (kind !== "all" || near?.text !== value) near = undefined;
     if (!kind || !value) return;
     const local = kind === "file";
-    if (!local) refresh();
+    if (!local) {
+      refresh();
+      near ??= { text: value, path: untrack(path) };
+    }
     // A newer version alone does not start this again.
     const at = local ? snapshot() : untrack(newest);
     const input = {
@@ -910,6 +936,7 @@ export function searchTools(
       regex: regex(),
       path: local ? path() : undefined,
       directory: local ? "" : directory(),
+      near: near?.path,
       changed_only: !local && compared() && changed(),
     };
     if (local && !input.path) return;
@@ -942,23 +969,31 @@ export function searchTools(
           }
         };
         try {
-          const message = await search<Hit>(input, stop.signal, (batch) => {
-            if (id !== version) return;
-            if (local) {
-              found.push(...batch);
-              return;
-            }
-            const entries = batch.map((hit) => ({
-              target: {
-                path: hit.path,
-                lines: [[hit.line, hit.line] as Interval],
-              },
-              column: hit.start + 1,
-              lastColumn: hit.end,
-              preview: hit.preview,
-            }));
-            update({ ...list, locations: list.locations.concat(entries) });
-          });
+          const message = await search<Hit>(
+            input,
+            stop.signal,
+            (batch, percent) => {
+              if (id !== version) return;
+              if (local) {
+                found.push(...batch);
+                return;
+              }
+              const entries = batch.map((hit) => ({
+                target: {
+                  path: hit.path,
+                  lines: [[hit.line, hit.line] as Interval],
+                },
+                column: hit.start + 1,
+                lastColumn: hit.end,
+                preview: hit.preview,
+              }));
+              update({
+                ...list,
+                locations: list.locations.concat(entries),
+                status: `Searching… ${percent}%`,
+              });
+            },
+          );
           if (id !== version) return;
           if (local) {
             setFound(found);
@@ -984,7 +1019,7 @@ export function searchTools(
       if (local || list !== locations.list()) return;
       // The text was cleared. Closing the bar can empty it too, after `f`.
       if (mode() && !text()) locations.show();
-      else if (list.status === "Searching…")
+      else if (list.status?.startsWith("Searching…"))
         locations.update(
           list.locations.length
             ? { ...list, status: "Search stopped" }
@@ -1250,7 +1285,8 @@ export function searchTools(
       const place = line ? `${basename(at.path)} line ${line}` : at.path;
       return `${shown.index() + 1} / ${count}${list?.more ? "+" : ""} · ${place}`;
     }
-    if (!list || list.pending || list.status === "Searching…") return "";
+    if (!list || list.pending || list.status?.startsWith("Searching…"))
+      return "";
     const places = count === 1 ? "1 place" : `${count} places`;
     return [list.title, places, list.more && "and more", list.status]
       .filter(Boolean)
@@ -1280,6 +1316,7 @@ export function searchTools(
     commands,
     peekWord,
     start,
+    all,
     Bar,
     Panel,
     key,

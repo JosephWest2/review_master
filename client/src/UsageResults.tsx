@@ -93,6 +93,12 @@ export function UsageResults(props: { locations: Locations }) {
   const visible = createMemo(() =>
     Array.from(new Set(drawn().map((slot) => rows().slots[slot]))),
   );
+  // More of a long list comes when its end does.
+  function more() {
+    const { scrollTop, clientHeight, scrollHeight } = scroller;
+    if (scrollTop && scrollTop + clientHeight > scrollHeight - height())
+      locations.list()?.more?.();
+  }
   const { scroll, placed, settle } = rowsInView(
     () => scroller,
     height,
@@ -161,7 +167,10 @@ export function UsageResults(props: { locations: Locations }) {
         "max-height": `${((rows().offsets[locations.rows() - 1] ?? rows().slots.length - 1) + 1) * height()}px`,
         "--usage-line": `${rows().digits}ch`,
       }}
-      onScroll={scroll}
+      onScroll={() => {
+        scroll();
+        more();
+      }}
     >
       <div
         style={{ height: `${rows().slots.length * height()}px` }}

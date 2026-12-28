@@ -43,6 +43,8 @@ export interface LocationList {
   source?: Source;
   pending?: AbortController;
   more?: () => void;
+  // Looks for the name as text, when the index does not know all files.
+  search?: () => void;
   by?: string;
   tour?: boolean;
   titleEvents?: MarkdownEvent[];
