@@ -29,6 +29,8 @@ interface Page {
   unfiltered_total: number;
   next: number | null;
   files: File[];
+  // The one to open when nothing else says which.
+  first: { path: string; changed: boolean } | null;
   omitted: { head: { count: number }; base: { count: number } };
   maybe_changed: { count: number; paths: string[] };
   notices: string[];
@@ -469,9 +471,6 @@ export function Explorer(props: {
               setFailure(String(error));
             }
           });
-      let initial: File | undefined;
-      let removed: File | undefined;
-      let opened = false;
       while (offset !== null && !signal.aborted) {
         let page: Page;
         try {
@@ -537,20 +536,8 @@ export function Explorer(props: {
           shown = page.total;
         }
         publish();
-        // The first changed file, which can come later in a large comparison.
-        if (!opened) {
-          const files = page.files.filter(
-            (file) => file.after && file.after.mode !== 0o120000,
-          );
-          const changed = props.comparison && files.find((file) => file.status);
-          initial ??= files[0];
-          removed ??= page.files.find((file) => file.status === "Deleted");
-          if (changed || !props.comparison || page.next === null) {
-            opened = true;
-            const file = changed || removed || initial;
-            if (file) props.first(file.path, !!changed);
-          }
-        }
+        if (!offset && page.first)
+          props.first(page.first.path, page.first.changed);
         offset = page.next;
       }
       await scan;
