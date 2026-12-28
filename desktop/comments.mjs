@@ -756,6 +756,8 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
       await press("s");
       await page.locator(".code:not(.split) .row").first().waitFor();
     }
+    // The keys leave the change that the file opened at.
+    await page.mouse.move(700, 336);
     await page.mouse.move(240, 336);
     await uncover(240, 336, split ? "base" : "head", path, split ? "Split" : "Unified");
     await zoom("-", 1.25);
