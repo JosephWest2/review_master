@@ -127,9 +127,19 @@ function tag(line: string) {
   return row;
 }
 
-// The first sentence. The dot of "e.g.", "vs." or an initial may not end one.
-const sentence =
-  /^.*?[.!?](?<!(?:(?<![\p{L}\p{N}'’])\p{L}|\b(?:vs|cf|etc))\.)(?=\s+[^\s\p{Ll}]|\s*$)/su;
+// The first sentence. The dot of "e.g.", "vs." or an initial may not end one. The
+// words that begin a comment of protobuf code are none. A comment that begins in
+// Chinese or Japanese has other marks, without a space after them. They end no
+// sentence inside a quote. Each quote can be read in one way only, or a long text
+// with many of them would take for ever.
+const cjk =
+  /(?=\P{L}*[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}])(?:「[^」]*」|『[^』]*』|（[^）]*）|“[^”]*”|"[^"]*"|[^「『（“"])*?[。！？]/u;
+const latin =
+  /.*?[.!?](?<!(?:(?<![\p{L}\p{N}'’])\p{L}|\b(?:vs|cf|etc))\.)(?=\s+[^\s\p{Ll}]|\s*$)/su;
+export const sentence = new RegExp(
+  `^(?:(?:Required|Optional|Immutable|(?:Out|In)put only)\\.\\s+)*(?:${cjk.source}|${latin.source})`,
+  "su",
+);
 
 // Above a list of uses a card has one signature and the first sentence. The
 // comment from an index can begin with the signature. That one counts only
