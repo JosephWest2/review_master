@@ -100,7 +100,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   plus button adds a path with optional ranges, section and note; your additions survive an
   agent's replacement list.
 - Respond with a header button or `r` and a number, with an optional note, which is kept until you
-  record it, like a comment draft. `r` opens on the first answer. `Ctrl-Enter` records it. One *Respond* button takes the place of
+  record it, like a comment draft. `r` opens on the first answer, or on the one that
+  *Undo* put back. `Ctrl-Enter` records it. One *Respond* button takes the place of
   the answers where they do not all fit. *Undo* puts the note, the chosen answer and a flag set with
   it back into the dialog. If required reading is on, every item needs a check first. You can always
   close without answering, or ask a coding agent to answer for you; the summary shows which session
