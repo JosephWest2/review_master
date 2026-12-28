@@ -150,8 +150,11 @@ export async function openWhileTyping(page, cli, { agent, path }, repo, folder) 
   agent("withdraw", { review_id });
   await about.filter({ hasText: "Ready to open" }).waitFor({ state: "detached" });
   // An agent hears it too.
-  const { opening, offered } = agent("context", { repo: folder });
+  const { opening, offered, view } = agent("context", { repo: folder });
   assert.deepEqual([opening, offered], [true, true]);
+  // Until the page is open, each answer says so.
+  const again = agent("context", { repo: folder, view });
+  assert.deepEqual([again.opening, again.offered], [false, true]);
   assert.match(cli("open"), /typing/);
   assert.equal(page.url(), here);
   await page.keyboard.type("text");

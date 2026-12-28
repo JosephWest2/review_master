@@ -145,7 +145,9 @@ impl Api {
         }
         let welcome = serde_json::json!({"origin": self.origin, "ticket": self.desktop_ticket()?});
         stream.write_all(format!("{welcome}\n").as_bytes()).await?;
-        hand_over(stream, rx).await
+        let ended = hand_over(stream, rx).await;
+        self.offers(None);
+        ended
     }
 
     pub async fn open_window(&self, target: &str) -> Option<Shown> {
@@ -161,7 +163,13 @@ impl Api {
         } else {
             format!("/r/{target}")
         };
-        self.desktop.show(&path).await
+        let shown = self.desktop.show(&path).await;
+        match shown {
+            Some(Shown::Offered) => self.offers(target.strip_prefix("view=")),
+            Some(Shown::Opened) => self.offers(None),
+            None => {}
+        }
+        shown
     }
 }
 

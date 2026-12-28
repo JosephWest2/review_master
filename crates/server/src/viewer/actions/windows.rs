@@ -34,6 +34,7 @@ pub(super) struct Window {
     repo: String,
     browser: Option<i64>,
     launching: bool,
+    offered: bool,
     used: Instant,
     seen: Instant,
     reported: u64,
@@ -52,6 +53,7 @@ impl Window {
             context: empty_context(shot),
             browser: None,
             launching: true,
+            offered: false,
             used: Instant::now(),
             seen: Instant::now(),
             reported: 0,
@@ -59,6 +61,10 @@ impl Window {
             last: 0,
             queue: VecDeque::new(),
         })
+    }
+    /// A notice in the desktop window offers it, and nobody has opened it yet.
+    pub fn waits(&self) -> bool {
+        self.offered && self.browser.is_none()
     }
 }
 
@@ -80,7 +86,8 @@ impl Windows {
     fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, Window>> {
         let mut entries = self.entries.lock().unwrap();
         entries.retain(|_, w| {
-            w.seen.elapsed() < Duration::from_secs(if w.browser.is_some() { 35 } else { 60 })
+            w.waits()
+                || w.seen.elapsed() < Duration::from_secs(if w.browser.is_some() { 35 } else { 60 })
         });
         entries
     }
@@ -202,6 +209,17 @@ impl Windows {
 }
 
 impl Api {
+    /// The desktop window has only its last offer, or none after it opened a page.
+    pub(crate) fn offers(&self, id: Option<&str>) {
+        let windows = &self.viewer.actions;
+        let mut entries = windows.entries();
+        if let Some(w) = id.and_then(|id| entries.get_mut(id)) {
+            w.offered = true;
+        }
+        entries.retain(|key, w| Some(key.as_str()) == id || !w.waits());
+        windows.wake.send_modify(|_| {});
+    }
+
     /// Only the private launcher reports an outcome. Registration wins
     /// even if the system opener subsequently exits with an error.
     pub fn finish_launch(&self, id: &str, success: bool) {
@@ -553,6 +571,39 @@ mod tests {
             fresh_id
         );
         assert!(windows.select("repo", &Value::Null, Some(&id)).is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_offer_waits_until_it_is_opened_or_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
+        let windows = &api.viewer.actions;
+        let launch = || {
+            let window = Window::new("repo".into(), json!({"exploration_id":"new"})).unwrap();
+            let id = window.id.clone();
+            windows.entries().insert(id.clone(), window);
+            api.offers(Some(&id));
+            api.finish_launch(&id, true);
+            id
+        };
+        let find = |id: &str| windows.entries().get(id).cloned();
+        let first = launch();
+        tokio::time::advance(Duration::from_secs(600)).await;
+        assert!(find(&first).unwrap().waits());
+        let second = launch();
+        assert!(find(&first).is_none());
+        // Open, it is a window like any other.
+        let mut entries = windows.entries();
+        let w = entries.get_mut(&second).unwrap();
+        w.browser = Some(1);
+        w.seen = Instant::now();
+        assert!(!w.waits());
+        drop(entries);
+        api.offers(None);
+        assert!(find(&second).is_some());
+        let third = launch();
+        api.offers(None);
+        assert!(find(&third).is_none());
     }
 
     #[test]
