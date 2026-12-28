@@ -627,7 +627,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
       },
       () => lastInView(page.locator(".locations .results")),
       async () => {
-        const searching = page.locator(".locationHeader").filter({ hasText: "Searching…" });
+        const searching = page.locator(".locationHeader").filter({ hasText: "Searching… 100%" });
         await searching.waitFor();
         await page.evaluate(() => window.finishSearch());
         await searching.waitFor({ state: "detached" });

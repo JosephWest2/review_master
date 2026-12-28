@@ -1191,7 +1191,11 @@ export async function followNames(page) {
       "uses.ts",
     ]);
     const more = page.getByRole("button", { name: "More uses" });
-    await more.click();
+    await more.waitFor();
+    // The rest comes when the end of the list does.
+    await page.locator(".results").evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+    });
     await page.locator(".locationHeader").getByText("69", { exact: true }).waitFor();
     assert.deepEqual(await readingPosition(page), selection);
     await press("Shift+F8");
@@ -1380,6 +1384,20 @@ export async function skippedNames(page, review) {
   await point(page, "clean_total()", "clean_total");
   await press("g");
   await page.locator('.code[aria-label="ledger.py"] .row.active[data-active=head]').waitFor();
+  // In the skipped file itself no use is known, and a search for the name is offered.
+  await press("Control+p");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("skipped.py");
+  await press("Enter");
+  await page.locator('.code[aria-label="skipped.py"] .source').first().waitFor();
+  await point(page, "marked_total = 0", "marked_total");
+  await press("w");
+  await page.getByRole("button", { name: "Search all files for marked_total" }).click();
+  const found = page.locator(".results button");
+  await found.and(page.locator("[title^='skipped.py']")).waitFor();
+  assert.match(await found.first().getAttribute("title"), /^ledger\.py/);
+  const field = page.getByLabel("Search in all files", { exact: true });
+  assert.equal(await field.inputValue(), "marked_total");
+  await field.press("Escape");
 }
 
 // SCSS is coloured without a grammar, and its custom properties are links all the same.

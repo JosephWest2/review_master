@@ -605,6 +605,39 @@ mod tests {
     }
 
     #[test]
+    fn batches_that_are_read_at_once_come_in_order() {
+        let root = tempfile::tempdir().unwrap();
+        let objects = tempfile::tempdir().unwrap();
+        let store = Arc::new(DirectoryStore::new(objects.path()).unwrap());
+        let reader = Reader::new(root.path(), store).unwrap();
+        // Each large file nearly fills a batch. The small ones after them end sooner.
+        for i in 0..12 {
+            let lines = if i % 3 == 0 { 290_000 } else { 1 };
+            let text = "filler\n".repeat(lines) + "pear\n";
+            fs::write(root.path().join(format!("f{i:02}")), text).unwrap();
+        }
+        let head = reader.snapshot("WORKTREE").unwrap();
+        let view = reader.compare(&head, None).unwrap();
+        let q: Query = decode(json!({"text":"pear"})).unwrap();
+        let (re, lacks) = q.patterns().unwrap();
+        let (tx, mut rx) = mpsc::channel(32);
+        scan(&reader, &view, q, re, lacks, &tx).unwrap();
+        drop(tx);
+        let (mut paths, mut percents) = (vec![], vec![]);
+        while let Ok(chunk) = rx.try_recv() {
+            for batch in records(&chunk).filter(|batch| batch["done"] != true) {
+                percents.push(batch["percent"].as_u64().unwrap());
+                let hits = batch["hits"].as_array().unwrap().iter();
+                paths.extend(hits.map(|hit| hit["path"].as_str().unwrap().to_owned()));
+            }
+        }
+        let expected: Vec<_> = (0..12).map(|i| format!("f{i:02}")).collect();
+        assert_eq!(paths, expected);
+        assert!(percents.len() > 2 && percents.is_sorted());
+        assert_eq!(percents.last(), Some(&100));
+    }
+
+    #[test]
     fn search_uses_saved_bytes_and_reports_scalar_columns() {
         let root = tempfile::tempdir().unwrap();
         let objects = tempfile::tempdir().unwrap();
@@ -670,6 +703,11 @@ mod tests {
             run(json!({"text":"pear","files_only":true})),
             vec![json!("g"), json!("lib/f")]
         );
+        // First the folders around the open file.
+        assert_eq!(
+            run(json!({"text":"pear","files_only":true,"near":"lib/new/file"})),
+            vec![json!("lib/f"), json!("g")]
+        );
         assert_eq!(
             run(json!({"lacks":"PeAr","files_only":true})),
             vec![json!("empty"), json!("literal")]
@@ -682,6 +720,12 @@ mod tests {
             run(json!({"text":"PEAR","lacks":"PeArS","files_only":true})),
             vec![json!("g")]
         );
+        // Nobody reads the answer any more.
+        let q: Query = decode(json!({"text":"pear"})).unwrap();
+        let (re, lacks) = q.patterns().unwrap();
+        let (tx, rx) = mpsc::channel(8);
+        drop(rx);
+        assert!(scan(&reader, &view, q, re, lacks, &tx).is_err());
         assert!(
             run(json!({"text":"pear","lacks":"pears","files_only":true,"changed_only":true}))
                 .is_empty()

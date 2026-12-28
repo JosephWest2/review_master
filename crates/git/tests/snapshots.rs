@@ -90,6 +90,27 @@ impl Repo {
 }
 
 #[test]
+fn files_and_folders_count_alike_in_a_commit_and_a_working_tree() {
+    let r = Repo::new();
+    fs::create_dir_all(r.path.join("a/b")).unwrap();
+    for name in ["a/b/one", "a/two", "three"] {
+        r.file(name, name);
+    }
+    let commit = r.commit();
+    let reader = |files| {
+        r.reader.clone().with_budgets(Budgets {
+            files,
+            ..Default::default()
+        })
+    };
+    for at in ["WORKTREE", &commit] {
+        assert_eq!(reader(5).snapshot(at).unwrap().files().len(), 3);
+        let error = reader(4).snapshot(at).unwrap_err().to_string();
+        assert!(error.contains("files and folders"), "{at}: {error}");
+    }
+}
+
+#[test]
 fn plain_directory_is_immutable_and_comparison_is_optional() {
     let r = Repo::plain();
     r.file(".gitignore", "ignored\n");

@@ -920,10 +920,25 @@ async function keepsPanels(page, { put, some }) {
   await option("only.js").waitFor();
   for (let i = 0; i < 3; i++) await finder.press("ArrowDown");
   const chosen = page.locator(".finder .chosen");
-  const name = await chosen.getAttribute("title");
+  const [name, id] = [await chosen.getAttribute("title"), await chosen.getAttribute("id")];
+  // Meanwhile Enter opens nothing, because another file can come out on top.
+  const files = Promise.withResolvers();
+  await page.route("**/owner/file_tree", async (route) => {
+    if (route.request().postDataJSON().names) await files.promise;
+    await route.continue();
+  });
   answer.resolve();
-  await option("z.js").waitFor();
+  await page.locator(".lookup .hint").filter({ hasText: "An older version" }).waitFor();
+  await finder.press("Enter");
   assert.equal(await chosen.getAttribute("title"), name);
+  await finder.press("ArrowDown");
+  await finder.press("ArrowUp");
+  files.resolve();
+  await option("z.js").waitFor();
+  await page.unroute("**/owner/file_tree");
+  assert.equal(await chosen.getAttribute("title"), name);
+  // The id goes with the file, not with the position.
+  assert.equal(await chosen.getAttribute("id"), id);
   await finder.fill("z.js");
   await option("z.js").click();
   await page.unroute("**/owner/explore", hold);

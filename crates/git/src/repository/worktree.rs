@@ -232,6 +232,29 @@ fn untracked(input: &mut impl BufRead, limit: usize) -> Result<(Vec<u8>, usize)>
     Ok((bytes, extra))
 }
 
+fn tracked(input: impl io::Read, budget: usize, budgets: &Budgets) -> Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    let limit = MAX_OUTPUT.min(budget);
+    input.take(limit as u64 + 1).read_to_end(&mut raw)?;
+    if raw.len() > limit && raw.iter().filter(|b| **b == 0).count() > budgets.files {
+        return Err(budgets.too_many_files());
+    }
+    ensure!(raw.len() <= limit, "git output limit exceeded");
+    Ok(raw)
+}
+
+#[test]
+fn a_listing_past_the_buffer_says_that_there_are_too_many_files() {
+    let budgets = Budgets::default();
+    let message = |record: &str| {
+        let input = record.repeat(MAX_OUTPUT / record.len() + 2);
+        let error = tracked(input.as_bytes(), usize::MAX, &budgets).unwrap_err();
+        error.to_string()
+    };
+    assert!(message(&format!("{}\0", "a".repeat(200))).contains("more than 100,000 files"));
+    assert!(message(&format!("{}\0", "a".repeat(2000))).contains("output limit"));
+}
+
 type IndexStamp = (u64, u64, i64, i64, i64, i64);
 fn index_stamp(path: &Path) -> Result<Option<IndexStamp>> {
     match fs::symlink_metadata(path) {
@@ -470,14 +493,7 @@ impl Operation<'_> {
         let (raw, others, extra) = self.run_with(cmd, &[], move |out, budget| {
             let mut input = io::BufReader::new(out);
             let (others, extra) = untracked(&mut input, limit)?;
-            let mut raw = Vec::new();
-            input
-                .take(MAX_OUTPUT.min(budget) as u64 + 1)
-                .read_to_end(&mut raw)?;
-            if raw.len() > MAX_OUTPUT && raw.split(|b| *b == 0).count() > budgets.files {
-                return Err(budgets.too_many_files());
-            }
-            ensure!(raw.len() <= MAX_OUTPUT, "git output limit exceeded");
+            let raw = tracked(input, budget, &budgets)?;
             Ok((raw.len() + others.len(), (raw, others, extra)))
         })?;
         let time = match (index, stamp) {
