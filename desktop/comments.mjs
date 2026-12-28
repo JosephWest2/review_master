@@ -785,6 +785,8 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   const y = Math.floor(box.y + box.height / 2);
   await page.mouse.click(x, y);
   await page.locator(`.code[aria-label="${file}"] .row`).first().waitFor();
+  await page.mouse.move(700, 336);
+  await page.mouse.move(x, y);
   const line = await uncover(x, y, "head", file, "Sidebar");
   const captureCopy = () =>
     page.evaluate(() => {
