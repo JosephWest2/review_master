@@ -638,3 +638,24 @@ fn relocate(
     data.remove("content_id");
     code.remap_exploration(repo, from, to, &bare)
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_mistyped_path_is_named() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        std::fs::write(repo.join("lib.rs"), "").unwrap();
+        let api = crate::Api::open(root.path(), 0, "a".repeat(64)).await;
+        let api = api.unwrap();
+        for line in [None, Some(3)] {
+            let open = json!({"path":repo.join("lob.rs"),"line":line});
+            let error = api.explore(open).await.unwrap_err().to_string();
+            assert_eq!(error, "lob.rs is not here, or Git ignores it");
+        }
+        api.shutdown().await;
+    }
+}

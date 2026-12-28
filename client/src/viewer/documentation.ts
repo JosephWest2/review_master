@@ -130,7 +130,7 @@ function tag(line: string) {
 // The first sentence. The dot of "e.g.", "vs." or an initial may not end one. The
 // words that begin a comment of protobuf code are none. Chinese and Japanese
 // sentences end without a space.
-const sentence =
+export const sentence =
   /^(?:(?:Required|Optional|Immutable|(?:Out|In)put only)\.\s+)*.*?(?:[。！？]|[.!?](?<!(?:(?<![\p{L}\p{N}'’])\p{L}|\b(?:vs|cf|etc))\.)(?=\s+[^\s\p{Ll}]|\s*$))/su;
 
 // Above a list of uses a card has one signature and the first sentence. The

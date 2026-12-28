@@ -118,6 +118,27 @@ export async function keepsThePlace(page, root, env, rvw) {
   await press("Alt+ArrowRight");
   await shows("use.ts");
 
+  // The keys go on from a line that was clicked, also where nothing scrolls.
+  const blank = (line) => {
+    const row = code.locator(".row").filter({ hasText: line }).first();
+    return row.locator(".source").click({ position: { x: 380, y: 5 } });
+  };
+  await blank("work40();");
+  await press("ArrowDown");
+  await code.locator(".row.active").filter({ hasText: "work79();" }).waitFor();
+  // Another layout keeps that line for the button, whatever the mouse crosses.
+  await blank("work40();");
+  await press("y");
+  await page.locator(".code.wrap").waitFor();
+  const comment = page.locator("footer button").filter({ hasText: "Comment" });
+  const { x, y } = await comment.boundingBox();
+  await page.mouse.move(x + 5, y + 5, { steps: 20 });
+  await comment.click();
+  await page.locator(".blurb").getByText("use.ts · head line 2").waitFor();
+  await press("Escape");
+  await press("y");
+  await page.locator(".code:not(.wrap)").waitFor();
+
   // Going to a line that was out of view is a step too.
   await open("long.ts");
   for (const line of [280, 20]) {
