@@ -1020,12 +1020,14 @@ impl Subject {
             // The parser may still find a local destination for this use.
             // Attached definitions and exact use lists are already final.
             let pending = pending && external;
+            let file = semantic.as_ref().filter(|_| external && !uses);
             return json(serde_json::json!({
                 "pending": pending,
                 "attachment": attachment,
                 "incomplete": pending || unchecked || incomplete,
                 "columns": span.columns,
                 "answer": answer,
+                "type": file.and_then(|f| f.type_of(line, column)),
             }));
         }
         let answer = match req.action {

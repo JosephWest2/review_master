@@ -824,6 +824,35 @@ impl ReaderState {
         query.query_row([key], |r| r.get(0)).ok()
     }
 
+    /// The type of a Rust method that has no place here because a macro made it.
+    /// A type and its own methods are in one package, so if only one type there
+    /// has the name, it is that one.
+    fn type_of(&self, method: usize) -> Option<Symbol> {
+        let conn = &self.conn;
+        let sql = "SELECT symbol FROM globals WHERE id=?";
+        let key: String = conn.query_row(sql, [method], |r| r.get(0)).ok()?;
+        let (package, _) = display::rust_crate(&key)?;
+        let (scope, name) = display::inherent(&key)?;
+        let sql = "SELECT id,symbol FROM globals
+                   WHERE symbol>=?1 AND symbol<?2 AND substr(symbol,-length(?3))=?3";
+        let mut query = conn.prepare_cached(sql).ok()?;
+        let named = format!("{name}#");
+        let end = format!("{}!", package.trim_end());
+        let row = |r: &rusqlite::Row| Ok((r.get::<_, usize>(0)?, r.get::<_, String>(1)?));
+        let all = query.query_map([package, &end, &named], row).ok()?;
+        let all: Vec<_> = all.collect::<rusqlite::Result<_>>().ok()?;
+        let mut types = all.iter().filter(|(_, symbol)| {
+            let before = symbol[..symbol.len() - named.len()].chars().next_back();
+            // Not a longer name, nor a variant of an enum.
+            before.is_none_or(|c| !c.is_alphanumeric() && !"_#".contains(c))
+        });
+        let (Some((id, symbol)), None) = (types.next(), types.next()) else {
+            return None;
+        };
+        let found = self.symbol(*id).ok()?;
+        (found.definitions.len() == 1 && *symbol == format!("{scope}{named}")).then_some(found)
+    }
+
     /// The directory of the saved package that this name is in.
     fn directory(&self, key: &str) -> Option<&str> {
         let (package, version) = display::identity(key)?;
@@ -984,6 +1013,17 @@ impl<'db> File<'db> {
         } else {
             own
         }
+    }
+
+    /// The type of the method here, if that is certain. See [`ReaderState::type_of`].
+    pub(crate) fn type_of(&self, line: u32, column: u32) -> Option<serde_json::Value> {
+        let (this, site) = self.name(line, column)?;
+        let found = this.db.reader.lock().unwrap().type_of(site.sym)?;
+        let place = &found.definitions[0];
+        Some(serde_json::json!(Location {
+            signature: (!found.signature.is_empty()).then_some(&found.signature),
+            ..this.db.location((place.file, place.span))
+        }))
     }
 
     /// The definitions in other modules of the repository that have an index,
