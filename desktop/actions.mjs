@@ -944,7 +944,7 @@ export async function viewerActions(
   await row("new value").waitFor();
 }
 
-async function viewerVisits(page, agent, url, review_id, path) {
+async function viewerVisits(page, root, agent, url, review_id, path) {
   // Hold the daemon's actual response while navigation and reports continue.
   let held = Promise.withResolvers();
   let lost = false;
@@ -963,12 +963,12 @@ async function viewerVisits(page, agent, url, review_id, path) {
     await route.fulfill({ response });
   };
   await page.route(events, intercept);
-  const reported = (ready) =>
+  const reported = (ready, review = review_id) =>
     page.waitForResponse(
       (r) =>
         r.url().endsWith("/owner/viewer_state") &&
         r.ok() &&
-        r.request().postDataJSON().context.snapshot.review_id === review_id &&
+        (r.request().postDataJSON().context.snapshot.review_id ?? null) === review &&
         ready(r.request().postDataJSON()),
     );
   const submitted = () =>
@@ -1012,8 +1012,26 @@ async function viewerVisits(page, agent, url, review_id, path) {
     const context = agent("context", { review_id, view });
     assert.equal(context.file, path);
     assert.deepEqual(context.files, {});
+    assert.deepEqual(context.not_shown.locations, ["selection-changes.txt:1"]);
     assert.equal(await page.locator(".agentBanner").count(), 0);
   }
+  // Who asks about another project in the same window hears nothing of it.
+  const elsewhere = join(root, "elsewhere");
+  mkdirSync(elsewhere);
+  writeFileSync(join(elsewhere, "lib.ts"), "let a = 1;\n");
+  const there = reported(({ context: c }) => c.snapshot.exploration_id, null);
+  await page.evaluate(async (repo) => {
+    const { owner } = await import("/session.js");
+    const { exploration_id } = await (await owner("explore", { repo })).json();
+    location.hash = `explore=${exploration_id}`;
+  }, elsewhere);
+  await there;
+  assert.equal(agent("context", { repo: elsewhere, view }).not_shown, undefined);
+  const back = submitted();
+  await page.goBack();
+  await back;
+  assert.ok(agent("context", { review_id, view }).not_shown);
+  await source("submitted version").waitFor();
   // A key pressed after a show whose read failed counts once the show is sent again,
   // or once a daemon that has started again and lost it answers.
   held = undefined;
@@ -1060,7 +1078,7 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   agent("revise", { review_id, head: "WORKTREE" });
   write("live version");
   const source = (text) => page.locator(".code .source").filter({ hasText: text }).first();
-  await viewerVisits(page, agent, url, review_id, path);
+  await viewerVisits(page, root, agent, url, review_id, path);
   const earlier = source("earlier version");
   const compare = page.getByRole("button", { name: "Compare with", exact: true });
   const { view } = mcp("show", { review_id, compare: 1 });

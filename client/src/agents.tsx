@@ -50,6 +50,7 @@ interface Notes extends Author {
   notes: Note[];
 }
 export interface ShowAction extends Author {
+  repo: string;
   seq: number;
   visit: number;
   opening: boolean;
@@ -90,6 +91,7 @@ export function same(a: Comparison, b: Comparison) {
 
 export function agents(
   snapshot: () => Comparison,
+  scope: () => string,
   path: () => string | undefined,
   checkedId: () => string | undefined,
   itemNote: () => string | undefined,
@@ -118,6 +120,8 @@ export function agents(
     settling = 0,
     active = false;
   let lastContext: string | undefined;
+  // The last show, if it did not reach the screen. The agent can ask for it.
+  let notShown: { repo: string; show: object } | undefined;
   const valid = () => !!(snapshot().review_id || snapshot().exploration_id);
   // An owner navigation ends the visit even if reports coalesce on a round
   // trip. Queued shows can change the comparison within the same visit.
@@ -135,6 +139,8 @@ export function agents(
       visible: null,
       target: null,
       selection: null,
+      // Another project hears nothing of it.
+      ...(notShown?.repo === scope() && { not_shown: notShown?.show }),
     };
   }
   function cancel() {
@@ -316,22 +322,24 @@ export function agents(
   function cancelOpeningJump() {
     openingJumpCancelled = true;
   }
+  // Says whether the reader let it come.
   async function show(action: ShowAction) {
-    if (action.visit !== visit || !same(snapshot(), action.from)) return;
+    if (action.visit !== visit || !same(snapshot(), action.from)) return false;
     const list = action.locations.map(entry);
     const single =
       list.length === 1 &&
       !action.title &&
       !action.tour &&
       list[0].status !== "unverified";
-    if (single && action.opening && openingJumpCancelled) return;
+    if (single && action.opening && openingJumpCancelled) return false;
     const named = action.compare && !action.opening;
     if (single || named || !same(snapshot(), action.snapshot)) {
       const target = single ? list[0].target : undefined;
       await change(action, target);
-      if (action.visit !== visit || !same(action.snapshot, snapshot())) return;
+      if (action.visit !== visit || !same(action.snapshot, snapshot()))
+        return false;
       // A reader can cancel the jump without leaving the snapshot or even the file.
-      if (target && checkedId() !== target.checked?.id) return;
+      if (target && checkedId() !== target.checked?.id) return false;
     }
     batch(() => {
       if (action.filter) explorer()?.patch(action.files);
@@ -350,6 +358,7 @@ export function agents(
       }
       setNotice(single || !list.length ? action : undefined);
     });
+    return true;
   }
   async function receive(
     action: ShowAction | undefined,
@@ -364,7 +373,11 @@ export function agents(
       retryRegistration = 0;
     }
     if (action && action.seq > ack) {
-      await show(action);
+      const { repo, agent, title, locations } = action;
+      const at = locations.map(({ path, lines }) => `${path}:${lines[0]}`);
+      notShown = (await show(action))
+        ? undefined
+        : { repo, show: { agent, title, locations: at } };
       ack = action.seq;
     }
     if (retry) setReconnect((n) => n + 1);

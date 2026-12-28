@@ -38,6 +38,10 @@ milliseconds unless a row says otherwise.
 - `j` without a reading list, in a review of 25 changed files among 50,000 (2026-12-28, e342d058, a
   4-core Xeon at 2.10 GHz, headless Chrome at 1280×720, from the key to the frame with the rows):
   41 / 44 / 53 over 24 steps, before 214 / 227 / 259. It keeps the budget of a prefetched file.
+- With very many changed files the first `j` waits for one request (3dee7dc6, same machine, two
+  runs right after opening a review, one in a working tree, in ms): 30,000 files 25 and 162, and 187.
+  50,000 files 32 and 115, and 286. Before #1069 it was 97 to 201 and 181, and 140 to 305 and 297.
+  A working tree misses the 150 ms of a cold file, because the daemon compares all files first.
 - Indexed jumps used a three-source-file TypeScript fixture on the same i5-13600KF, Linux release build and headless Chrome at 1440×900, capped at three CPU cores and 5 GB of memory with no swap. Each run measured 30 warm jumps after five warmups.
 - With TypeScript and Python indexes attached (2026-12-22, 021ee684), the daemon resolved
   and encoded all links in a 5,000-line TypeScript file in 4.15 / 8.85 / 12.93 ms over 60

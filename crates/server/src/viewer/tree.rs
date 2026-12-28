@@ -11,6 +11,9 @@ pub(super) struct Filter {
     exclude: String,
     changed_only: bool,
     offset: usize,
+    /// Instead of an offset, a page with this path in the middle, or where it
+    /// would be. It is for pages without a pattern.
+    around: Option<String>,
     limit: Option<usize>,
 }
 
@@ -114,6 +117,22 @@ pub(super) fn page(
     if let Some(changes) = changes {
         paths.extend(changes.keys());
     }
+    let (start, position) = filter
+        .around
+        .as_deref()
+        .map_or((filter.offset, None), |path| {
+            let mut bytes = 0;
+            let path = view.canonical(path).to_owned();
+            let near = paths.range::<String, _>(..&path).rev().take(limit / 2);
+            // The page ends early with very long paths. This one has to be on it.
+            let near = near.take_while(|path| {
+                bytes += path.len();
+                bytes < 64 * 1024
+            });
+            let near = near.count();
+            let position = paths.range::<String, _>(..&path).count();
+            (position - near, Some(position))
+        });
     let mut files = vec![];
     let mut first: Option<(u8, First)> = None;
     let mut total = 0;
@@ -139,7 +158,7 @@ pub(super) fn page(
             // A README is often a link to the one in another folder.
             let opened = if opens(view, path) {
                 Some(path.as_str())
-            } else if matches!(rank, 1 | 2) && filter.offset == 0 {
+            } else if matches!(rank, 1 | 2) && start == 0 {
                 named(reader, view, path)
             } else {
                 None
@@ -148,7 +167,7 @@ pub(super) fn page(
                 first = Some((rank, First { path, changed }));
             }
         }
-        if total >= filter.offset && files.len() < limit && path_bytes < 256 * 1024 {
+        if total >= start && files.len() < limit && path_bytes < 256 * 1024 {
             path_bytes += path.len() + previous.map_or(0, str::len);
             let (before, after) = view.entries(path);
             files.push(File {
@@ -162,12 +181,14 @@ pub(super) fn page(
         }
         total += 1;
     }
-    let offset = filter.offset.min(total);
+    let offset = start.min(total);
     let next = offset + files.len();
     #[derive(Serialize)]
     struct Page<'a> {
         comparison: bool,
         offset: usize,
+        /// Where the path that was asked for is in the list, or would be.
+        position: Option<usize>,
         next: Option<usize>,
         total: usize,
         unfiltered_total: usize,
@@ -184,6 +205,7 @@ pub(super) fn page(
     json(Page {
         comparison: changes.is_some(),
         offset,
+        position,
         next: (next < total).then_some(next),
         total,
         unfiltered_total,
@@ -198,6 +220,8 @@ pub(super) fn page(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_project_opens_on_its_readme() {
         let mut paths = [
@@ -220,5 +244,38 @@ mod tests {
                 "a.rs"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_page_can_begin_around_a_file() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for i in 0..10 {
+            std::fs::write(repo.join(format!("f{i}")), "").unwrap();
+        }
+        let api = crate::Api::open(root.path(), 0, "a".repeat(64)).await;
+        let api = api.unwrap();
+        let shot = api.explore(json!({"repo":repo})).await.unwrap();
+        for (around, position, first, last) in [
+            ("f5", 5, 3, 6),
+            // It is not there, and would be after f5.
+            ("f5x", 6, 4, 7),
+            ("f0", 0, 0, 3),
+            ("g", 10, 8, 9),
+        ] {
+            let page = json!({"exploration_id":shot["exploration_id"],"around":around,"limit":4});
+            let page = api.viewer_request("file_tree", page).await.unwrap();
+            let page = axum::body::to_bytes(page.into_body(), 1 << 20).await;
+            let page: Value = serde_json::from_slice(&page.unwrap()).unwrap();
+            let paths = page["files"].as_array().unwrap().iter();
+            let paths: Vec<_> = paths.map(|f| f["path"].as_str().unwrap()).collect();
+            let expected: Vec<_> = (first..=last).map(|i| format!("f{i}")).collect();
+            assert_eq!(paths, expected, "{around}");
+            assert_eq!(page["offset"], first);
+            assert_eq!(page["position"], position);
+            assert_eq!(page["next"].as_u64(), (last < 9).then_some(last + 1));
+        }
+        api.shutdown().await;
     }
 }

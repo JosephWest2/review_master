@@ -289,6 +289,8 @@ impl Api {
             return Err(invalid("Give an agent name or omit it to use the session"));
         }
         if action == Action::Show {
+            // It is about the one before.
+            result.as_object_mut().unwrap().remove("not_shown");
             let tour = v["tour"] == true;
             let list = if let Some(input) = v.get("locations") {
                 places(input, false, tour)?
@@ -311,7 +313,7 @@ impl Api {
             // checked comparison so cancelling just the jump leaves the
             // reader and subsequent queued commands on the same snapshot.
             let from = if opening { &shot } else { from };
-            let mut message = json!({"agent":agent,"session":session,"title":v["title"],"tour":tour,
+            let mut message = json!({"repo":repo,"agent":agent,"session":session,"title":v["title"],"tour":tour,
                 "locations":checked,"from":from,"snapshot":shot,"files":v.get("files"),"filter":v.get("files").is_some(),
                 "compare":v.get("compare").is_some()});
             // Make the first screen one delivery. Later rows use the same

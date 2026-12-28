@@ -352,7 +352,8 @@ export function Indexes(props: {
         </p>
         <Show when={loadError()}>
           <p role="alert">
-            {loadError()}{" "}
+            {loadError()}
+            {report() && " · This may be the state of an older version."}{" "}
             <button type="button" class="link" onClick={refresh}>
               Retry
             </button>

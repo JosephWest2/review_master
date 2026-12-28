@@ -160,6 +160,10 @@ lists, open threads and repository waits also work in a plain directory. A call 
 or a thread can also give its repository. It is a check, and another repository is refused. The
 filesystem root, the home directory and missing directories are refused.
 
+**A `show` that did not arrive.** `get_context` has `not_shown` when the last `show` did not reach
+the screen, for example because the reader began a comment while it loaded. The next `show` that
+arrives clears it. Only the project that the `show` was for has it.
+
 **Quotes.** The daemon quotes the saved source, not the caller's text. `show` and `annotate` match
 a quote with CRLF and LF alike, may move its start to a unique match nearby, and report each place
 as `found`, `corrected` or `unverified`. An unverified place cannot be opened, and its `problem`
