@@ -1802,6 +1802,10 @@ dialog.leaving {
 .indexes [role="status"] {
   color: var(--blue);
 }
+.indexes .failed {
+  color: var(--red);
+  white-space: pre-line;
+}
 .contents h2 {
   font-size: 1.28rem;
   margin-bottom: 0.5rem;

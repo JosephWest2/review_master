@@ -153,10 +153,9 @@ fn position_units_typed_ranges_document_local_names_and_overrides() {
         let (_, Answer::Matches { targets, .. }) = file.lookup(1, 4, true, 0).unwrap() else {
             panic!()
         };
-        assert_eq!(targets.len(), 2);
-        assert_eq!(targets[0].excerpt.as_deref(), Some("🍐 ré"));
-        assert_eq!(targets[0].kind, Some(Kind::Declaration));
-        assert!(targets.iter().all(|t| t.path == path));
+        // The definition is no use.
+        assert_eq!(targets.len(), 1);
+        assert_eq!((targets[0].path, targets[0].span.line), (path, 2));
     }
 }
 
@@ -325,7 +324,7 @@ fn a_python_list_that_lacks_a_use_through_an_alias_says_so() -> Result<()> {
     let db = f.open();
     let file = db.file("m.py", None)?;
     let (_, _, count, marked) = file.page(2, 3, true, 0).unwrap();
-    assert_eq!((count, marked), (2, true));
+    assert_eq!((count, marked), (1, true));
     Ok(())
 }
 
@@ -1128,8 +1127,8 @@ fn uses_page_in_symbol_order_across_files_with_a_distinct_same_named_method() {
     let mut hits = uses(0);
     assert_eq!(hits.len(), 64);
     hits.extend(uses(64));
-    assert_eq!(hits.len(), 70);
-    assert_eq!(hits[0].path, "lib.ts");
+    assert_eq!(hits.len(), 69);
+    assert_eq!(hits[0].path, "calls.ts");
     assert_eq!(hits.last().unwrap().span.line, 70);
     assert!(hits.iter().all(|l| l.span.line != 7));
 }
@@ -1976,9 +1975,12 @@ async fn uses_of_a_member_the_index_cannot_name_elsewhere_follow_as_possible() -
     let f = Fixture::new(&[
         (
             "a.ts",
-            "export type T = U & { demo: boolean };\nfunction f(demo: T) { demo.demo }\ng().demo;\n",
+            "export type T = U & { demo: boolean; only: 1 };\nfunction f(demo: T) { demo.demo }\ng().demo;\n",
         ),
-        ("b.ts", "import { T } from './a';\nlet t: T; t.demo;\n"),
+        (
+            "b.ts",
+            "import { T } from './a';\nlet t: T; t.demo; t.only;\n",
+        ),
         ("c.ts", "let demo = 1; demo;\n"),
     ]);
     let known = |symbol: &str, text: &str| {
@@ -1993,6 +1995,7 @@ async fn uses_of_a_member_the_index_cannot_name_elsewhere_follow_as_possible() -
         "a.ts",
         vec![
             record("local 1", true, &[0, 22, 26]),
+            record("local 4", true, &[0, 37, 41]),
             record("local 2", true, &[1, 11, 15]),
             record("local 2", false, &[1, 22, 26]),
             record("local 1", false, &[1, 27, 31]),
@@ -2002,6 +2005,7 @@ async fn uses_of_a_member_the_index_cannot_name_elsewhere_follow_as_possible() -
     a.symbols = vec![
         known("local 1", "(property) demo: boolean"),
         known("local 2", "(parameter) demo: T"),
+        known("local 4", "(property) only: 1"),
     ];
     let mut c = doc(
         "c.ts",
@@ -2011,7 +2015,13 @@ async fn uses_of_a_member_the_index_cannot_name_elsewhere_follow_as_possible() -
         ],
     );
     c.symbols = vec![known("local 1", "var demo: number")];
-    let b = doc("b.ts", vec![record("local 7", false, &[1, 12, 16])]);
+    let b = doc(
+        "b.ts",
+        vec![
+            record("local 7", false, &[1, 12, 16]),
+            record("local 8", false, &[1, 20, 24]),
+        ],
+    );
     let nav = Navigation::attach(&f, &[a, b, c], None, &[]).await?;
     nav.refreshed("head").await?;
     let uses = async |column: u32, line: u32, offset: usize| {
@@ -2019,10 +2029,10 @@ async fn uses_of_a_member_the_index_cannot_name_elsewhere_follow_as_possible() -
         nav.read("navigation", input).await
     };
     let first = uses(23, 1, 0).await?;
-    assert_eq!(first["answer"]["targets"].as_array().unwrap().len(), 2);
+    assert_eq!(first["answer"]["targets"].as_array().unwrap().len(), 1);
     assert_eq!(first["answer"]["truncated"], true);
     assert_eq!(first["incomplete"], true);
-    let rest = uses(23, 1, 2).await?;
+    let rest = uses(23, 1, 1).await?;
     assert_eq!(rest["answer"]["badge"], "syntactic");
     let rest = rest["answer"]["targets"].as_array().unwrap();
     let rest: Vec<_> = (rest.iter())
@@ -2037,6 +2047,11 @@ async fn uses_of_a_member_the_index_cannot_name_elsewhere_follow_as_possible() -
             json!(["b.ts", 2, 13])
         ]
     );
+    // Without an exact use, the first page has the possible ones.
+    let only = uses(38, 1, 0).await?;
+    assert_eq!(only["answer"]["badge"], "syntactic", "{only}");
+    assert_eq!(only["answer"]["targets"][0]["path"], "b.ts");
+    assert_eq!(only["incomplete"], true);
     // A parameter has no uses elsewhere.
     let own = uses(12, 2, 0).await?;
     assert_eq!(
@@ -2084,7 +2099,7 @@ async fn a_go_package_name_leads_to_its_import_and_keeps_its_uses() -> Result<()
     assert_eq!(page["docs"][doc], "Package store keeps things.");
     let uses = nav.point("head", "references", 5, 9).await?;
     assert_eq!(uses["answer"]["badge"], "scip_uses");
-    assert_eq!(uses["answer"]["targets"].as_array().unwrap().len(), 3);
+    assert_eq!(uses["answer"]["targets"].as_array().unwrap().len(), 1);
     nav.api.shutdown().await;
     Ok(())
 }
@@ -3867,7 +3882,7 @@ async fn mixed_indexes_share_global_uses_and_yield_overlaps_to_the_parser() -> R
     assert_eq!(exact["answer"]["badge"], "scip_uses", "{exact}");
     let rows = exact["answer"]["targets"].as_array().unwrap();
     assert_eq!(rows.len(), 64);
-    assert_eq!(rows[2]["path"], "client.py");
+    assert_eq!(rows[1]["path"], "client.py");
     let more = async |offset: usize| {
         nav.read(
             "navigation",
@@ -3878,11 +3893,11 @@ async fn mixed_indexes_share_global_uses_and_yield_overlaps_to_the_parser() -> R
     let tail = more(64).await?;
     assert_eq!(
         tail["answer"]["targets"].as_array().unwrap().len(),
-        5,
+        4,
         "{tail}"
     );
     assert_eq!(tail["answer"]["truncated"], true);
-    let rest = more(69).await?;
+    let rest = more(68).await?;
     assert_eq!(rest["answer"]["badge"], "syntactic", "{rest}");
     assert_eq!(
         rest["answer"]["targets"]
@@ -3982,16 +3997,16 @@ async fn an_inner_index_answers_for_names_the_outer_one_lacks() -> Result<()> {
     }
     // From any use, each place is there once, over all pages.
     let ones = (0..70).map(|i| ("web/a.ts", 2, i * 4 + 1));
-    let ones = ones.chain([("main.ts", 1, 1), ("web/a.ts", 1, 1)]);
+    let ones = ones.chain([("web/a.ts", 1, 1)]);
     let lists = [
-        ones.collect::<Vec<_>>(),
-        vec![("web/a.ts", 1, 5), ("web/b.ts", 1, 1)],
-        vec![("web/a.ts", 1, 9), ("web/b.ts", 1, 5)],
-        vec![("web/a.ts", 1, 15), ("web/b.ts", 1, 11)],
+        (("main.ts", 1, 1), ones.collect::<Vec<_>>()),
+        (("web/b.ts", 1, 1), vec![("web/a.ts", 1, 5)]),
+        (("web/b.ts", 1, 5), vec![("web/a.ts", 1, 9)]),
+        (("web/a.ts", 1, 15), vec![("web/b.ts", 1, 11)]),
     ];
-    for mut places in lists {
+    for (definition, mut places) in lists {
         places.sort_unstable();
-        for (path, line, column) in places.iter().rev().take(2).chain(places.first()) {
+        for (path, line, column) in places.iter().rev().take(2).chain([&definition]) {
             nav.path = (*path).into();
             let mut found = vec![];
             loop {
@@ -4079,7 +4094,7 @@ async fn the_index_built_closest_around_a_file_answers_for_it() -> Result<()> {
             .map(|t| t["path"].as_str().unwrap())
             .collect();
         paths.sort_unstable();
-        assert_eq!(paths, ["main.ts", "main.ts", "web-old/b.ts", "web/a.ts"]);
+        assert_eq!(paths, ["main.ts", "web-old/b.ts", "web/a.ts"]);
     }
     // A symbol names its file from the project too.
     let page = nav.refreshed("head").await?;
@@ -4229,9 +4244,9 @@ fn only_qualified_symbols_share_exact_uses_between_indexes() -> Result<()> {
             let mut paths = targets.iter().map(|t| t.path).collect::<Vec<_>>();
             paths.sort_unstable();
             let expected = if shared {
-                vec!["a.py", "a.py", "lib.ts", "main.ts"]
+                vec!["a.py", "main.ts"]
             } else {
-                vec![definition, path]
+                vec![path]
             };
             assert_eq!(paths, expected, "{key} from {path}");
         }
@@ -4347,7 +4362,8 @@ fn uses_are_joined_when_only_the_commit_in_a_symbol_differs() -> Result<()> {
             let (_, Answer::Matches { targets, .. }) = file.lookup(1, 1, true, 0).unwrap() else {
                 panic!("missing uses in {path}");
             };
-            assert_eq!(targets.len(), 1 + usize::from(joined), "{def} {use} {path}");
+            let uses = usize::from(joined || path == "b/b");
+            assert_eq!(targets.len(), uses, "{def} {use} {path}");
         }
     }
     Ok(())
@@ -4746,7 +4762,7 @@ fn skipped_scip_source_marks_other_indexes_even_past_a_full_page() -> Result<()>
     let file = File::at(&both, "b.ts", None).unwrap();
     for offset in [0, 64] {
         let (_, _, count, incomplete) = file.page(1, 1, true, offset).unwrap();
-        assert_eq!(count, if offset == 0 { 65 } else { 66 });
+        assert_eq!(count, 65);
         assert!(incomplete);
     }
     let (_, _, _, incomplete) = File::at(&both, "a.ts", None)
@@ -5281,14 +5297,7 @@ async fn a_rust_name_of_another_crate_here_is_not_external() -> Result<()> {
             let uses = uses["answer"]["targets"].as_array().unwrap();
             let place = |t: &Value| format!("{}:{}", t["path"].as_str().unwrap(), t["line"]);
             let uses: Vec<_> = uses.iter().map(place).collect();
-            assert_eq!(
-                uses,
-                [
-                    "core/src/lib.rs:1",
-                    "extra/src/lib.rs:1",
-                    "extra/src/lib.rs:2"
-                ]
-            );
+            assert_eq!(uses, ["extra/src/lib.rs:1", "extra/src/lib.rs:2"]);
         }
         // The parser finds one in another package than the index names.
         let (kind, _) = places(&nav, 3, 11).await?;

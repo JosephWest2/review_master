@@ -1312,15 +1312,15 @@ impl<'db> File<'db> {
             let missing = "SELECT 1 FROM sites WHERE sym=? AND line=0";
             let mut check = reader.conn.prepare_cached(missing).ok()?;
             incomplete |= check.exists([id]).ok()?;
-            let sql = "SELECT line,col,last,file,def FROM sites
-                WHERE sym=?1 AND line>0 ORDER BY def DESC,file,line,col";
+            let sql = "SELECT line,col,last,file FROM sites
+                WHERE sym=?1 AND line>0 AND def=0 ORDER BY file,line,col";
             let mut query = reader.conn.prepare_cached(sql).ok()?;
-            let rows = query.query_map([id], |r| Ok((span(r)?, r.get(3)?, r.get(4)?)));
-            let places: Vec<(Span, usize, bool)> = rows.ok()?.collect::<Result<_, _>>().ok()?;
+            let rows = query.query_map([id], |r| Ok((span(r)?, r.get(3)?)));
+            let places: Vec<(Span, usize)> = rows.ok()?.collect::<Result<_, _>>().ok()?;
             drop((query, check));
             // The other index of a file is asked with this one unlocked.
             drop(reader);
-            for (span, file, definition) in places {
+            for (span, file) in places {
                 if targets.len() > LIMIT {
                     break;
                 }
@@ -1335,7 +1335,6 @@ impl<'db> File<'db> {
                     let preview = preview.query_row([file, span.line as usize], |r| r.get(0));
                     let preview: String = preview.unwrap_or_default();
                     targets.push(Location {
-                        kind: definition.then_some(Kind::Declaration),
                         excerpt: Some(preview.into_boxed_str()),
                         ..db.location((file, span))
                     });

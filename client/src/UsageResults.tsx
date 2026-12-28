@@ -20,8 +20,8 @@ interface FileGroup {
   hits: { hit: Location; index: number; line: number }[];
 }
 
-// Keep the server's ordering, including definitions before references in
-// the same file. Headers occupy a row but never count as a keyboard stop.
+// Keep the server's ordering. Headers occupy a row but never count as a
+// keyboard stop.
 function layout(hits: Location[]) {
   const slots: FileGroup[] = [];
   const offsets: number[] = [];
