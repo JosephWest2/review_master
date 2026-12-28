@@ -256,7 +256,13 @@ export function Respond(props: {
             <button
               type="button"
               class="option"
-              data-first={!props.option && !index() ? true : undefined}
+              // An answer that Undo put back is chosen already.
+              data-first={
+                !props.option &&
+                option === (selected() ?? props.view.revision.options[0])
+                  ? true
+                  : undefined
+              }
               aria-pressed={selected() === option}
               onClick={() => setChoice(option)}
             >

@@ -2325,7 +2325,13 @@ Count all three.`,
   // Undo gives back what was written, to correct it.
   await press("r");
   assert.equal(await note.inputValue(), "Ready to land.");
+  // It starts on the chosen answer, where Enter neither changes nor records it.
+  const chosen = find("dialog .option[aria-pressed=true]:focus");
+  await chosen.filter({ hasText: "Request changes" }).waitFor();
+  await press("Enter");
+  assert.equal(await chosen.filter({ hasText: "Request changes" }).count(), 1);
   assert.equal(await find("dialog .option[aria-pressed=true]").count(), 1);
+  assert.equal(read().status, "pending");
   assert.equal(await flag.getAttribute("aria-pressed"), "true");
   await press("Escape");
   agent("amend", { review_id, revision: 1, mode: "blocking" });
