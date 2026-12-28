@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { change } from "./installation.mjs";
@@ -46,15 +46,26 @@ export async function readReview(page, root, env, rvw) {
   git("init", "-q", "-b", "main");
   for (const path of [".cargo/audit.txt", "basket/count.txt", "count.txt", "store/count.txt"])
     put(path);
+  const link = join(repo, "today");
+  symlinkSync("count.txt", link);
   commit();
   git("switch", "-qc", "change");
   for (const path of ["basket/count.txt", "store/count.txt"]) put(path, "measured");
+  unlinkSync(link);
+  symlinkSync("store/count.txt", link);
   commit();
-  // Another version replaces a block in a third file.
+  // Another version replaces a short and a long block in a third file.
   git("switch", "-qc", "second");
-  const block = (word) => Array.from({ length: 12 }, (_, i) => `${word} ${i + 60}`).join("\n");
+  const block = (word, first, length) =>
+    Array.from({ length }, (_, i) => `${word} ${i + first}`).join("\n");
   const audit = join(repo, ".cargo/audit.txt");
-  writeFileSync(audit, readFileSync(audit, "utf8").replace(block("line"), block("fresh")));
+  let lines = readFileSync(audit, "utf8");
+  for (const at of [
+    [20, 22],
+    [60, 12],
+  ])
+    lines = lines.replace(block("line", ...at), block("fresh", ...at));
+  writeFileSync(audit, lines);
   commit();
   git("switch", "-q", "change");
   const submit = (title, items) =>
@@ -106,6 +117,9 @@ export async function readReview(page, root, env, rvw) {
       .locator(`.code[aria-label="${path}"] .row.active`)
       .filter({ hasText: new RegExp(`${line}$`) })
       .waitFor();
+  const asked = [];
+  const ask = (r) => r.url().endsWith("/owner/file_tree") && asked.push(r);
+  page.on("request", ask);
   for (const [key, path] of [
     ["j", "store"],
     ["k", "basket"],
@@ -116,22 +130,33 @@ export async function readReview(page, root, env, rvw) {
     await page.keyboard.press(key);
     await at(`${path}/count.txt`, "line 90");
   }
+  // The daemon compares the whole tree for each of these. The steps need one.
+  page.off("request", ask);
+  assert.ok(asked.length <= 2, `${asked.length} requests for the files`);
+  // A changed link cannot be shown, and is not passed over without a word.
+  await page.keyboard.press("Alt+ArrowDown");
+  await page.locator(".empty").filter({ hasText: "This is a symbolic link" }).waitFor();
   await page.keyboard.press("Alt+ArrowDown");
   await notices.filter({ hasText: "This is the last changed file" }).waitFor();
   const revised = agent("revise", {
     review_id: other.review_id,
     head: "second",
-    items: [{ path: "basket/count.txt" }, { path: ".cargo/audit.txt", lines: [[60, 71]] }],
+    items: [
+      { path: "basket/count.txt" },
+      { path: ".cargo/audit.txt", lines: [[60, 71]] },
+      { path: ".cargo/audit.txt", lines: [[20, 20]] },
+    ],
   });
   await notices.filter({ hasText: "Blocking review · Revision 2 · Another harvest" }).waitFor();
   // The revision before leads to what changed since, and the list marks it.
   await page.goto(revised.items[0].url);
   await at("basket/count.txt", "line 1");
   await button("Previous revision").click();
-  await at(".cargo/audit.txt", "line 60");
+  await at(".cargo/audit.txt", "line 20");
   const marked = page.locator(".item").filter({ hasText: "Changed" });
-  await marked.filter({ hasText: "audit.txt" }).waitFor();
-  assert.equal(await marked.count(), 1);
+  await marked.first().waitFor();
+  assert.equal(await marked.filter({ hasText: "audit.txt" }).count(), 2);
+  assert.equal(await marked.count(), 2);
   // A jump to a new block starts at the lines that it replaced.
   await button("Submitted").click();
   await page.keyboard.press("k");
@@ -147,6 +172,15 @@ export async function readReview(page, root, env, rvw) {
     return [box("line 60").top - top, bottom - box("fresh 71").bottom];
   });
   assert.ok(edges[0] >= -1 && edges[1] >= 0, `${edges} px of room`);
+  // Below a long one the new code still has more than half of the pane.
+  await page.keyboard.press("j");
+  await at(".cargo/audit.txt", "fresh 20");
+  await frames(page);
+  const share = await page.locator(".code").evaluate((el) => {
+    const { top, height } = el.getBoundingClientRect();
+    return (el.querySelector(".row.active").getBoundingClientRect().top - top) / height;
+  });
+  assert.ok(share < 0.5, `the new code starts at ${share} of the pane`);
   agent("withdraw", { review_id: other.review_id });
 
   // A diagram that is drawn after the code is shown does not move it.

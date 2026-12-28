@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { frames, point } from "./navigation.mjs";
@@ -41,7 +41,10 @@ export async function keepsThePlace(page, root, env, rvw) {
   };
   for (const [name, last] of Object.entries(endings))
     put(`${name}.md`, [...steps.flatMap(part), ...last]);
-  put("README.md", ["# Read this first"]);
+  // The README is a link, as in projects that keep it with their documents.
+  mkdirSync(join(repo, "docs"));
+  put("docs/start.md", ["# Read this first"]);
+  symlinkSync("docs/start.md", join(repo, "README.md"));
   put("LICENSE", ["Permission"]);
   for (const i of steps) put(`z${i}.txt`, ["Fills the tree."]);
   git("add", ".");
@@ -95,7 +98,27 @@ export async function keepsThePlace(page, root, env, rvw) {
     await at("long.ts", 900, "back to a place that was scrolled since");
   }
 
-  // So is going to a line that was out of view.
+  // A comment stops Back, and what was ahead is still there.
+  await open("use.ts");
+  await press("Alt+ArrowLeft");
+  await shows("long.ts");
+  const held = Promise.withResolvers();
+  const loads = "**/owner/get_exploration";
+  const hold = (route) => held.promise.then(() => route.continue());
+  await page.route(loads, hold);
+  const asked = page.waitForRequest(loads);
+  await page.goBack();
+  await asked;
+  await code.focus();
+  await press("c");
+  await page.locator(".blurb textarea").waitFor();
+  held.resolve();
+  await page.unrouteAll({ behavior: "wait" });
+  await press("Escape");
+  await press("Alt+ArrowRight");
+  await shows("use.ts");
+
+  // Going to a line that was out of view is a step too.
   await open("long.ts");
   for (const line of [280, 20]) {
     await press("Control+g");

@@ -35,6 +35,9 @@ milliseconds unless a row says otherwise.
 - The note was timed from the click to its paint on a review of two prometheus commits (665 to
   3,315-line Go files), with software drawing and other jobs running: next, back and cold entries.
   With two more busy processes it took 15.70 / 104.20 / 164.80 over 20 entries.
+- `j` without a reading list, in a review of 25 changed files among 50,000 (2026-12-28, d92870ed, a
+  4-core Xeon at 2.10 GHz, headless Chrome at 1280×720, from the key to the frame with the rows):
+  42 / 48 / 48 over 24 steps, before 212 / 227 / 259. It keeps the budget of a prefetched file.
 - Indexed jumps used a three-source-file TypeScript fixture on the same i5-13600KF, Linux release build and headless Chrome at 1440×900, capped at three CPU cores and 5 GB of memory with no swap. Each run measured 30 warm jumps after five warmups.
 - With TypeScript and Python indexes attached (2026-12-22, 021ee684), the daemon resolved
   and encoded all links in a 5,000-line TypeScript file in 4.15 / 8.85 / 12.93 ms over 60

@@ -798,9 +798,40 @@ async function liveTree(page, { dir, put, some, config }) {
   await lost.waitFor({ state: "detached" });
   await keepsReading(page, (n) => put("other.js", some("other", n, n)));
   await tellsOfNewer(page, { dir, put });
+  await keepsPanels(page, { put, some });
   put("runs.js", kept);
   config("unset", "viewer.refresh_ms");
   unlinkSync(join(dir, "other.js"));
+}
+
+// A new version that nobody asked for closes nothing.
+async function keepsPanels(page, { put, some }) {
+  const [found, answer] = [Promise.withResolvers(), Promise.withResolvers()];
+  const hold = async (route) => {
+    const response = await route.fetch();
+    if (!(await response.json()).unchanged) {
+      found.resolve();
+      await answer.promise;
+    }
+    await route.fulfill({ response });
+  };
+  await page.route("**/owner/explore", hold);
+  put("later.js", some("later", 1, 2));
+  await found.promise;
+  await page.keyboard.press("Control+p");
+  const finder = page.getByRole("combobox", { name: "Find a file" });
+  await finder.fill("later");
+  answer.resolve();
+  await page.locator(".finder .option").filter({ hasText: "later.js" }).click();
+  await page.unroute("**/owner/explore", hold);
+  await page.locator('.code[aria-label="later.js"] .source').first().waitFor();
+  const indexes = page.locator(".indexes");
+  await page.locator(".indexSource").click();
+  await indexes.waitFor();
+  put("latest.js", some("latest", 1, 1));
+  await page.locator('.file[data-path="latest.js"]').waitFor({ timeout: 12000 });
+  assert.equal(await indexes.count(), 1);
+  await page.locator(".indexSource").click();
 }
 
 // Lines that were opened in Changes only stay so when a change splits them, and come
