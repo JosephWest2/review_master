@@ -886,9 +886,9 @@ const SAME_NAME_AT: &str = "SELECT 1 FROM sites
     WHERE file=?1 AND line=CAST(?2 AS INTEGER) AND col=?3 AND last=?4 AND sym=?5";
 
 impl ReaderState {
-    /// The names that are defined at this place.
-    fn keys_at(&self, file: usize, span: Span) -> Vec<String> {
-        let sql = "SELECT symbol FROM sites JOIN globals ON id=sym
+    /// The symbols that are defined at this place.
+    fn defined(&self, file: usize, span: Span) -> Vec<usize> {
+        let sql = "SELECT sym FROM sites
             WHERE file=?1 AND line=?2 AND last>=?3 AND col<=?4 AND def=1";
         let [start, end] = span.columns;
         let query = self.conn.prepare_cached(sql).and_then(|mut q| {
@@ -1208,10 +1208,9 @@ impl<'db> File<'db> {
             .or_insert_with(|| this.exists(CHECK_TARGET, params![file, line, start, end]));
         free || symbol.saved.as_ref().is_some_and(|saved| {
             let reader = this.db.reader.lock().unwrap();
-            reader
-                .keys_at(file, target.span)
-                .iter()
-                .any(|key| display::same_code(key, &saved.0))
+            let defined = reader.defined(file, target.span);
+            let mut keys = defined.into_iter().filter_map(|id| reader.key(id));
+            keys.any(|key| display::same_code(&key, &saved.0))
         })
     }
 
@@ -1256,6 +1255,19 @@ impl<'db> File<'db> {
         let version = reader.version(self.db.built.is_some(), &self.db.language);
         let mut incomplete = key.as_ref().is_some_and(|key| reader.named_twice(key));
         drop(reader);
+        let place = match self.definition(site) {
+            Some(Answer::Jump { target, .. }) => Some((target.path.to_owned(), target.span)),
+            _ => None,
+        };
+        // A project inside another can have a package name of its own, so that
+        // its index calls the same thing otherwise.
+        let same = |db: &Database, reader: &ReaderState| {
+            let (path, span) = place.as_ref().filter(|_| db.nested(self.db))?;
+            match reader.defined(db.id(path)?, *span)[..] {
+                [id] => Some(id),
+                _ => None,
+            }
+        };
         let mut targets = vec![];
         let mut count = 0;
         for db in std::iter::once(self.db).chain(
@@ -1268,7 +1280,7 @@ impl<'db> File<'db> {
             let id = if std::ptr::eq(db, self.db) {
                 site.sym
             } else {
-                let Some(id) = key.as_ref().and_then(|key| {
+                let named = key.as_ref().and_then(|key| {
                     reader.find(key).or_else(|| {
                         // scip-go gives "." to the other modules of a go.work.
                         // Another workspace can have another module of that path.
@@ -1280,7 +1292,8 @@ impl<'db> File<'db> {
                         known(reader.version(db.built.is_some(), &db.language))
                             .find_map(|v| reader.find(&display::with_version(key, &v)?))
                     })
-                }) else {
+                });
+                let Some(id) = named.or_else(|| same(db, &reader)) else {
                     continue;
                 };
                 id
