@@ -470,7 +470,8 @@ export function searchTools(
   locations: Lists,
   { anchor }: Pick<ReturnType<typeof followCode>, "anchor">,
   // Shows the source, and returns the way back if it was a rendered document.
-  source: () => (() => void) | undefined,
+  // Ask for that while the bar is open, because closing it moves the code.
+  source: () => (() => (() => void) | undefined) | undefined,
   fail: (e: unknown) => void,
 ) {
   const [mode, setMode] = createSignal<Mode>();
@@ -675,7 +676,9 @@ export function searchTools(
     set(on);
   }
   // How to go back to the document that Find opened on. A jump leaves it.
-  let rendered: { back: () => void; jumps: number } | undefined;
+  let rendered:
+    | { back: () => (() => void) | undefined; jumps: number }
+    | undefined;
   function stop() {
     rendered = undefined;
     batch(() => {
@@ -804,10 +807,11 @@ export function searchTools(
     });
   }
   function close() {
-    const from = rendered;
+    const back =
+      rendered?.jumps === locations.jumped() ? rendered.back() : undefined;
     stop();
     viewer()?.focus();
-    if (from?.jumps === locations.jumped()) from.back();
+    back?.();
   }
   function dismissPin(pin: Locations) {
     locations.close(pin);

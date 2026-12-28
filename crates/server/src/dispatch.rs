@@ -1008,7 +1008,7 @@ impl Api {
             "opened" | "set_flag" | "close_review" | "undo_response" | "hold_comments" | "publish"
         ) {
             match action {
-                "opened" => self.store.opened(id).await?,
+                "opened" => self.store.opened(id, decode(v["revision"].take())?).await?,
                 "set_flag" => {
                     self.store
                         .set_flag(id, decode(v["flagged"].take())?)

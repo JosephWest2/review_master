@@ -24,13 +24,16 @@ import type { FileInfo } from "./viewer/rows";
 interface File extends FileInfo {
   items: string[];
 }
-interface Page {
+export interface Page {
   total: number;
   unfiltered_total: number;
   next: number | null;
   files: File[];
   // The one to open when nothing else says which.
   first: { path: string; changed: boolean } | null;
+  // On either side of the changed file that was asked about.
+  beside: { changed: boolean; previous?: string; next?: string } | null;
+  touched: string[];
   omitted: { head: { count: number }; base: { count: number } };
   maybe_changed: { count: number; paths: string[] };
   notices: string[];
@@ -163,6 +166,8 @@ export function Explorer(props: {
   open: (path: string) => void;
   bind: (actions: ExplorerActions) => void;
   first: (path: string, changed: boolean) => void;
+  // The reading list's entries for the changed files of the snapshot.
+  touched: (ids: string[]) => void;
 }) {
   let filterButton!: HTMLButtonElement;
   let tree!: HTMLDivElement, includeField!: HTMLInputElement;
@@ -540,6 +545,7 @@ export function Explorer(props: {
           shown = page.total;
         }
         publish();
+        if (!offset) props.touched(page.touched);
         if (!offset && page.first)
           props.first(page.first.path, page.first.changed);
         offset = page.next;

@@ -493,6 +493,7 @@ async function liveTree(page, { dir, put, some, config }) {
   }, dir);
   await page.goto(new URL(`/#explore=${id}`, page.url()).href);
   await page.reload();
+  await keepsOpened(page, { put, some, row, y });
   await page.locator('.file[data-path="runs.js"]').click();
   await page.getByRole("button", { name: "New only", exact: true }).click();
   await code
@@ -505,8 +506,8 @@ async function liveTree(page, { dir, put, some, config }) {
   });
   const names = ["old1", "keep30"];
   const before = await Promise.all(names.map(y));
-  const holds = async (what, count = 2) => {
-    const now = await Promise.all(names.slice(0, count).map(y));
+  const holds = async (what) => {
+    const now = await Promise.all(names.map(y));
     assert.ok(
       now.every((v, i) => Math.abs(v - before[i]) < 1),
       `${what}: ${now} and ${before}`,
@@ -530,17 +531,17 @@ async function liveTree(page, { dir, put, some, config }) {
   await reload("24const keep19");
   await row("old2").waitFor();
   await holds("lines added above");
-  // A line of the block is back, and what is below it can fold.
+  // A line of the block is back. Both parts of it stay open.
   put("runs.js", [...kept.slice(0, 21), ...some("old", 8, 8), ...kept.slice(21)]);
   await reload("22const old8");
-  await holds("the block changed", 1);
+  await holds("the block changed");
   // With the cursor out of view, an unchanged line at the top holds the place.
   const scroll = (rows) =>
     code.evaluate((el, rows) => {
       el.scrollTop = rows * parseFloat(getComputedStyle(el).lineHeight);
     }, rows);
-  await scroll(34);
-  assert.ok((await y("old1")) + 20 < (await code.boundingBox()).y, "the cursor is in view");
+  await scroll(41);
+  await row("old1").waitFor({ state: "detached" });
   const still = await y("keep40");
   put("runs.js", [...some("more", 1, 9), ...kept]);
   await reload("51const keep40");
@@ -800,6 +801,60 @@ async function liveTree(page, { dir, put, some, config }) {
   put("runs.js", kept);
   config("unset", "viewer.refresh_ms");
   unlinkSync(join(dir, "other.js"));
+}
+
+// Lines that were opened in Changes only stay so when a change splits them, and come
+// back with the place. The reader's line does not move.
+async function keepsOpened(page, { put, some, row, y }) {
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const open = (name) => page.locator(`.file[data-path="${name}"]`).click();
+  await open("long.js");
+  await row("keep1").waitFor();
+  await button("Changes only").click();
+  await page
+    .locator(".leftOut")
+    .first()
+    .click({ position: { x: 60, y: 8 } });
+  await row("keep1").waitFor();
+  await page.locator(".code").evaluate((el) => {
+    el.scrollTop = 195 * parseFloat(getComputedStyle(el).lineHeight);
+  });
+  await row("keep200").locator(".source").last().click();
+  const before = await y("keep200");
+  const holds = async (what) => {
+    await row("keep200").waitFor();
+    const now = await y("keep200");
+    assert.ok(Math.abs(now - before) < 1, `${what}: ${now} and ${before}`);
+  };
+  const lines = some("keep", 1, 600);
+  put("long.js", [...lines.slice(0, 187), "changed();", ...lines.slice(188)]);
+  await button("Reload").click({ timeout: 12000 });
+  await page.locator(".row").filter({ hasText: "changed();" }).waitFor({ state: "attached" });
+  await holds("a change in the opened lines");
+  // Lines that are deleted there were not opened as removed ones.
+  await button("New only").click();
+  put("long.js", [
+    ...lines.slice(0, 187),
+    "changed();",
+    ...lines.slice(188, 210),
+    ...lines.slice(220),
+  ]);
+  await button("Reload").click({ timeout: 12000 });
+  await page
+    .locator(".removed")
+    .filter({ hasText: /^−10$/ })
+    .first()
+    .waitFor({ state: "attached" });
+  await row("keep210").waitFor();
+  assert.equal(await row("keep215").count(), 0, "deleted lines are shown");
+  await button("Unified").click();
+  await holds("New only and back");
+  await open("tail.js");
+  await page.locator('.code[aria-label="tail.js"] .source').first().waitFor();
+  await page.goBack();
+  await holds("Back");
+  await button("Whole file").click();
+  put("long.js", lines);
 }
 
 // The row for the lines that Changes only leaves out: a click and the key show them

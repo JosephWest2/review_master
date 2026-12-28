@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { change } from "./installation.mjs";
 import { frames } from "./navigation.mjs";
 
@@ -49,6 +50,13 @@ export async function readReview(page, root, env, rvw) {
   git("switch", "-qc", "change");
   for (const path of ["basket/count.txt", "store/count.txt"]) put(path, "measured");
   commit();
+  // Another version replaces a block in a third file.
+  git("switch", "-qc", "second");
+  const block = (word) => Array.from({ length: 12 }, (_, i) => `${word} ${i + 60}`).join("\n");
+  const audit = join(repo, ".cargo/audit.txt");
+  writeFileSync(audit, readFileSync(audit, "utf8").replace(block("line"), block("fresh")));
+  commit();
+  git("switch", "-q", "change");
   const submit = (title, items) =>
     agent("submit", {
       ...{ repo, base: "main", head: "change", title, items, mode: "blocking" },
@@ -67,24 +75,94 @@ export async function readReview(page, root, env, rvw) {
   const review = submit("Weigh the harvest", [
     { path: "basket/count.txt", note: "One line." },
     { path: "store/count.txt", note: long },
-    { path: "count.txt" },
+    { path: "count.txt", note: "```mermaid\nflowchart TD\n  A --> B --> C --> D\n```" },
   ]);
   const notice = notices.filter({ hasText: "Weigh the harvest" });
   await notice.waitFor();
   await page.goto(review.items[0].url);
   await page.locator(".note").waitFor();
   await page.goto(`${new URL(page.url()).origin}/`);
+  execFileSync(rvw, ["open", "--browser"], options);
+  const second = await page.context().browser().newPage();
+  const launch = readFileSync(join(env.HOME, "launch"), "utf8");
+  await second.goto(pathToFileURL(launch).href, { waitUntil: "commit" });
+  await second.locator(".launcher .entry").first().waitFor();
   const other = submit("Another harvest");
-  const told = notices.filter({ hasText: "Blocking review · Another harvest" });
+  const about = { hasText: "Blocking review · Another harvest" };
+  const told = notices.filter(about);
   await told.waitFor();
+  const toldThere = second.locator(".messages > div").filter(about);
+  await toldThere.waitFor();
   await page.locator(".entry button").filter({ hasText: "Another harvest" }).first().click();
   // Without a list it opens at the first change, not at the first file.
   await page.locator('.code[aria-label="basket/count.txt"] .row.active').waitFor();
   assert.match(await page.locator(".code .row.active").textContent(), /90.*line 90/);
   await told.waitFor({ state: "detached" });
-  agent("revise", { review_id: other.review_id, head: "change" });
+  await toldThere.waitFor({ state: "detached" });
+  await second.close();
+  // It also goes through the changed files, and from change to change.
+  const at = (path, line) =>
+    page
+      .locator(`.code[aria-label="${path}"] .row.active`)
+      .filter({ hasText: new RegExp(`${line}$`) })
+      .waitFor();
+  for (const [key, path] of [
+    ["j", "store"],
+    ["k", "basket"],
+    ["Alt+ArrowDown", "store"],
+    ["Alt+ArrowUp", "basket"],
+    ["j", "store"],
+  ]) {
+    await page.keyboard.press(key);
+    await at(`${path}/count.txt`, "line 90");
+  }
+  await page.keyboard.press("Alt+ArrowDown");
+  await notices.filter({ hasText: "This is the last changed file" }).waitFor();
+  const revised = agent("revise", {
+    review_id: other.review_id,
+    head: "second",
+    items: [{ path: "basket/count.txt" }, { path: ".cargo/audit.txt", lines: [[60, 71]] }],
+  });
   await notices.filter({ hasText: "Blocking review · Revision 2 · Another harvest" }).waitFor();
+  // The revision before leads to what changed since, and the list marks it.
+  await page.goto(revised.items[0].url);
+  await at("basket/count.txt", "line 1");
+  await button("Previous revision").click();
+  await at(".cargo/audit.txt", "line 60");
+  const marked = page.locator(".item").filter({ hasText: "Changed" });
+  await marked.filter({ hasText: "audit.txt" }).waitFor();
+  assert.equal(await marked.count(), 1);
+  // A jump to a new block starts at the lines that it replaced.
+  await button("Submitted").click();
+  await page.keyboard.press("k");
+  await at("basket/count.txt", "line 1");
+  await page.keyboard.press("j");
+  await at(".cargo/audit.txt", "fresh 60");
+  await frames(page);
+  const edges = await page.locator(".code").evaluate((el) => {
+    const { top, bottom } = el.getBoundingClientRect();
+    const rows = [...el.querySelectorAll(".row")];
+    const box = (text) =>
+      rows.find((row) => row.textContent.endsWith(text)).getBoundingClientRect();
+    return [box("line 60").top - top, bottom - box("fresh 71").bottom];
+  });
+  assert.ok(edges[0] >= -1 && edges[1] >= 0, `${edges} px of room`);
   agent("withdraw", { review_id: other.review_id });
+
+  // A diagram that is drawn after the code is shown does not move it.
+  const drawn = Promise.withResolvers();
+  const later = (route) => drawn.promise.then(() => route.continue());
+  await page.route("**/diagram.html", later);
+  await page.goto(review.items[2].url);
+  const code = page.locator('.code[aria-label="count.txt"]');
+  await code.locator(".source").first().waitFor();
+  await page.locator(".note.expanded pre").waitFor();
+  const before = await code.boundingBox();
+  drawn.resolve();
+  await page.locator(".note canvas").waitFor();
+  await frames(page);
+  assert.deepEqual(await code.boundingBox(), before);
+  await page.unroute("**/diagram.html", later);
 
   // Files of one name show their folders, and one without a folder shows none.
   await page.goto(review.items[0].url);
@@ -101,14 +179,14 @@ export async function readReview(page, root, env, rvw) {
   assert.equal(await button("Show all").count(), 0);
   await page.keyboard.press("j");
   await button("Show all").waitFor();
-  const [note, code] = await heights();
-  assert.ok(note > 0.35 * 720 && code > note, `${note} px of note over ${code} px of code`);
+  const [note, below] = await heights();
+  assert.ok(note > 0.35 * 720 && below > note, `${note} px of note over ${below} px of code`);
   // One action shows it whole over the code, which stays where it is. The keys
   // scroll it, and the next entry closes it.
   await button("Show all").click();
   const whole = page.locator(".summary .contents");
   await whole.locator("canvas").waitFor();
-  assert.deepEqual(await heights(), [note, code]);
+  assert.deepEqual(await heights(), [note, below]);
   // Closing it leaves the focus where it was.
   const focused = (selector) =>
     page.waitForFunction((s) => document.activeElement.matches(s), selector);
@@ -162,8 +240,8 @@ export async function readReview(page, root, env, rvw) {
     "New in revision 2 Both totals show.",
     "The whole review Reads the scale.",
   ];
-  const at = parts.map((part) => text.indexOf(plain(part)));
-  assert.ok(at[0] >= 0 && at.every((n, i) => !i || n > at[i - 1]), text);
+  const found = parts.map((part) => text.indexOf(plain(part)));
+  assert.ok(found[0] >= 0 && found.every((n, i) => !i || n > found[i - 1]), text);
   const breaks = (el) => getComputedStyle(el).whiteSpaceCollapse;
   assert.equal(await whole.locator(".md-source").first().evaluate(breaks), "preserve");
   formatted.resolve();

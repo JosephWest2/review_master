@@ -1,5 +1,6 @@
 import type { Comparison, Item, Side, Target } from "./api";
 import type { Drawing } from "./drawings";
+import type { Opened } from "./viewer/rows";
 import type { Source } from "./viewer/target";
 
 export interface Position {
@@ -42,8 +43,8 @@ export interface Place extends Comparison {
   kept?: Place["range"];
   target?: Target;
   position?: Position;
-  // Opens at the first change of the file.
-  firstChange?: boolean;
+  // Opens at this change of the file.
+  change?: "first" | "last";
   reading?: Pick<Item, "id" | "target">;
   changes?: boolean;
   split?: boolean;
@@ -57,6 +58,8 @@ export interface Place extends Comparison {
   rendered?: boolean;
   // The match of Find that the reader was at.
   match?: { side: string; line: number; column: number };
+  // The lines that were left out and opened.
+  opened?: Opened;
   scrolled?: { line: number; into: number; drawings?: Drawing[] };
 }
 

@@ -8,7 +8,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { request, type Side } from "./api";
+import { type Interval, request, type Side } from "./api";
 import type { Command } from "./commands";
 import { Divider, splitWidth } from "./Divider";
 import { drawings, reserve } from "./drawings";
@@ -17,7 +17,13 @@ import type { Place, Position } from "./navigation";
 import { subject } from "./viewer/links";
 import { followed } from "./viewer/place";
 import { renderCode } from "./viewer/render";
-import { type Page, type Query, type Row, Rows } from "./viewer/rows";
+import {
+  type Kind,
+  type Page,
+  type Query,
+  type Row,
+  Rows,
+} from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
 
 const cache = new Map<string, Rows>();
@@ -138,7 +144,8 @@ export function Code(props: {
   report: (status: string, side?: Side, indexed?: boolean) => void;
   display: (display?: Display) => void;
   expand: (
-    runs: number[],
+    kind: Kind,
+    runs: Interval[],
     place?: (next: Rows) => Promise<Position | undefined>,
     show?: boolean,
   ) => void;
@@ -164,12 +171,28 @@ export function Code(props: {
   // Blocks that are not drawn have an estimated height. Those around the place
   // are drawn first, so that nothing on screen moves after the jump. Drawing
   // all of a long document would take too long.
-  function openDocument(at: NonNullable<Place["scrolled"]>) {
-    const { line, into } = at;
+  function openDocument(line: number, at?: Place["scrolled"]) {
     const doc = surface.querySelector(".document");
-    if (doc) reserve(doc, at);
+    if (doc && at) reserve(doc, at);
     const block = doc && blockAt(doc, line);
-    if (block) openAt(doc, block, into);
+    if (!block) return;
+    openAt(doc, block, at?.into ?? 0);
+    if (!at) openAt(doc, block, intoBlock(block, line));
+  }
+  // How far down the block the line is: at its table row, list item or other
+  // block inside, or among the lines of code.
+  function intoBlock(block: Element, line: number) {
+    const linesOf = (node: Element) =>
+      ((node as HTMLElement).dataset.lines ?? "").split("-").map(Number);
+    const node =
+      [...block.querySelectorAll("[data-lines]:not(em, strong, s, span)")]
+        .filter((inner) => linesOf(inner)[0] <= line)
+        .pop() ?? block;
+    const { top, height } = node.getBoundingClientRect();
+    const [first, last] = linesOf(node);
+    const share = (line - first) / (last - first + 1);
+    const code = node.matches("pre") ? Math.min(1, Math.max(0, share)) : 0;
+    return top - topOf(block) + height * code;
   }
   function openAt(doc: Element, block: Element, into: number) {
     const room = 3 * doc.clientHeight;
@@ -423,8 +446,9 @@ export function Code(props: {
           if (abort.signal.aborted) return;
           setDoc(events);
           const line = place.position?.line ?? first;
-          const at = place.scrolled ?? (line ? { line, into: 0 } : undefined);
-          if (at) openDocument(at);
+          const at = place.scrolled;
+          if (at) openDocument(at.line, at);
+          else if (line) openDocument(line);
           if (props.takeFocus()) focusDocument();
           setMessage("");
           props.report("Markdown");
@@ -586,7 +610,10 @@ export function Code(props: {
         },
       });
       props.viewer(viewer);
-      if (place.firstChange && !pos && page.marks?.changes[0]?.[0])
+      const changes = page.marks?.changes;
+      // From the first row, a step back goes round to the last change.
+      if (!pos && changes?.length && place.change === "last") viewer.change(-1);
+      if (!pos && changes?.[0]?.[0] && place.change === "first")
         viewer.change(1);
     }
     const opened = file.ready
@@ -695,7 +722,7 @@ export function Code(props: {
                 ref={(button) => {
                   if (props.takeFocus()) queueMicrotask(() => button.focus());
                 }}
-                onClick={() => props.expand([1])}
+                onClick={() => props.expand("removed", [[1, allRemoved()]])}
               >
                 Show {allRemoved()} removed{" "}
                 {allRemoved() === 1 ? "line" : "lines"}

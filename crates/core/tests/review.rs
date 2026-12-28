@@ -452,7 +452,7 @@ async fn start_thread_keeps_pending_answers_private_and_marks_new_activity_after
     );
     clock.advance(60_000);
     assert_eq!(db.get(review).await.unwrap().status, Status::Responded);
-    db.opened(review).await.unwrap();
+    db.opened(review, None).await.unwrap();
     assert_eq!(start("first").await.unwrap(), first);
     assert!(!db.view(review, None).await.unwrap().entry.new_activity);
     assert_ne!(start("second").await.unwrap(), first);
@@ -610,6 +610,11 @@ async fn flags_follow_delivered_reviews_and_stay_private() {
     assert!(snapshot["response"].get("flag").is_none());
     db.revise("s".into(), None, next(id)).await.unwrap();
     assert!(db.inbox().await.unwrap().0[0].flagged);
+    // Opening an older revision leaves the notice of the latest in place.
+    db.opened(id, Some(2)).await.unwrap();
+    assert!(!db.inbox().await.unwrap().0[0].opened);
+    db.opened(id, None).await.unwrap();
+    assert!(db.inbox().await.unwrap().0[0].opened);
     let mut clear = answer();
     clear.flag = Some(false);
     db.respond_from(None, id, 3, clear, Value::Null)
@@ -1137,8 +1142,8 @@ async fn changing_wait_set_preserves_each_position_and_replays() {
         .unwrap();
     assert!(empty.timed_out);
     assert_eq!(empty.cursor, page.cursor);
-    db.opened(a).await.unwrap();
-    db.opened(a).await.unwrap();
+    db.opened(a, None).await.unwrap();
+    db.opened(a, None).await.unwrap();
     db.mode(None, None, b, 1, Mode::NonBlocking).await.unwrap();
     let page = db
         .wait(
@@ -1652,7 +1657,7 @@ async fn agent_thread_state_survives_restart_and_marks_answered_reviews() {
     assert!(view.checks.contains_key("it_1"));
     assert_eq!(view.held_comments, 2);
     assert_eq!(view.entry.review.status, Status::Responded);
-    db.opened(id).await.unwrap();
+    db.opened(id, None).await.unwrap();
     let reopened = db
         .reply("other".into(), None, change(thread, State::Open))
         .await
@@ -1662,7 +1667,7 @@ async fn agent_thread_state_survives_restart_and_marks_answered_reviews() {
     assert_eq!(reopened.state_session.as_deref(), Some("other"));
     assert_eq!(db.get(id).await.unwrap().open_threads, 1);
     assert!(db.inbox().await.unwrap().1[0].new_activity);
-    db.opened(id).await.unwrap();
+    db.opened(id, None).await.unwrap();
     let replay = db
         .reply("s".into(), Some("done".into()), resolve)
         .await
@@ -1984,7 +1989,7 @@ async fn history_activity_and_queue_order() {
     let (queue, history) = db.inbox().await.unwrap();
     assert_eq!(queue.len(), 1);
     assert!(history[0].new_activity);
-    db.opened(a).await.unwrap();
+    db.opened(a, None).await.unwrap();
     assert!(!db.inbox().await.unwrap().1[0].new_activity);
     db.revise("s".into(), Some("r".into()), next(a))
         .await
@@ -2901,7 +2906,7 @@ async fn agent_thread_and_reply_never_wake_their_own_session() {
     )
     .await
     .unwrap();
-    db.opened(id).await.unwrap();
+    db.opened(id, None).await.unwrap();
     assert!(poll(&db, id, Until::Actionable).await.timed_out);
     let other = db
         .wait(
@@ -2923,7 +2928,7 @@ async fn agent_thread_and_reply_never_wake_their_own_session() {
 async fn json_for_each_event_and_stored_document() {
     let db = Clock::default().memory().await;
     let id = submit(&db, "tree").await;
-    db.opened(id).await.unwrap();
+    db.opened(id, None).await.unwrap();
     let mut edit = Amendment {
         review: id,
         revision: 1,

@@ -11,8 +11,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - `rvw install` registers the MCP server in the clients it finds (Claude Code, Codex, Antigravity
   CLI, Gemini CLI) and pairs a browser. `--dry-run` shows the plan; `rvw uninstall` removes it.
 - `rvw .`, `rvw <path>[:line]` or `rvw <path> --at <rev> --compare <rev>` opens a repository like
-  an editor would; a plain directory opens without comparisons, and a subdirectory opens its
-  repository with the explorer there. Linked worktrees and submodules are separate scopes. A
+  an editor would, on the README of its root or else the first file there; a plain directory opens
+  without comparisons, and a subdirectory opens its repository with the explorer there. Linked worktrees and submodules are separate scopes. A
   `.git` directory with neither `HEAD` nor `objects` counts as none, and a damaged one is refused.
   Where Git refuses a repository, the message says why and what to do.
 - `rvw open [review]` opens the queue or a review in the running window, otherwise in a paired
@@ -53,7 +53,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   later agent replies only mark its history entry.
 - A new blocking review or revision shows a notice with **Open**, and a desktop notification if the
   browser already has permission. The desktop window has none. The notice shows the title, mode and
-  revision the review has now, and goes once you open it or it is answered or withdrawn.
+  revision the review has now, and goes once you open it in any window or it is answered or
+  withdrawn.
   `notify.blocking`, `notify.non_blocking` and `notify.desktop_alerts` choose what you hear about,
   also per repository.
 
@@ -72,14 +73,18 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   ticked yet, you start at the top. A link to a specific item still takes you there. A review
   without a reading list opens at the first change of the first changed file.
 - The current item's note opens at the top right, below the controls in a narrow window, and takes
-  up to 40% of the window's height, less while Peek is open. *Show all* (`Shift-n`) opens a longer
-  one whole over the code, until you close it or go to another item. You can also scroll inside it, or use *Collapse* to
-  give the code more room. While the focus is in the note, `↑`, `↓`, the page keys, `Home` and
+  up to 40% of the window's height, less while Peek is open. A note with a diagram takes all of
+  that from the start, except for a flowchart from left to right, which can move the code when it
+  is drawn. *Show all* (`Shift-n`) opens a longer one whole over the code, until you
+  close it or go to another item. You can also scroll inside it, or use *Collapse* to give the code
+  more room. While the focus is in the note, `↑`, `↓`, the page keys, `Home` and
   `End` scroll it.
 - `j` and `k` move between items. Within a multi-range item, `Shift-j` and `Shift-k` move
   forward and back by starting line, head ranges first, then base ranges. They stop at either
   end. A jump opens the whole source, even from changes only, marks the range in blue and
   shows its number above the code. `Alt-Down` and `Alt-Up` still move between changes.
+  Without a reading list, and in a comparison while you explore, `j` and `k` go through the changed
+  files in the order of the explorer, and `Alt-Down` and `Alt-Up` go on into the next one.
   The line above the code also says when the layout hides the range you are at, and how many
   ranges a shortened file no longer has. A reload keeps the range, the layout and the scroll
   position.
@@ -104,8 +109,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   the review during the undo window. `review.after_answer` can open the next review instead, or stay. If you undo, switch reviews or answer an older revision,
   you stay in the reader.
 - *Revision* appears once the agent has sent a second version and chooses which one to read.
-  A newer one arrives as a notice, and you can still answer an older one. *Previous revision*, or an earlier revision in *Compare with*, shows what
-  changed between submissions; *Submitted* restores both sides.
+  A newer one arrives as a notice, and you can still answer an older one. *Previous revision*,
+  or an earlier revision in *Compare with*, goes to the first change between the submissions, in the
+  open file if it changed, and the reading list marks the entries it touches; *Submitted* restores
+  both sides.
 - You can look at any other comparison in a review; check-offs and your answer stay with the
   submitted one. A comment made there anchors to the review's head or base when its line exists.
   Otherwise it belongs to the whole review, and **Outside the review** shows the file, line,
@@ -144,7 +151,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Switch between **Whole file** and **Changes only** with `z`. In Changes only, a row counts the
   unchanged lines left out at each place, and any comments on them. Click it, or press `Shift+U`
   on the line below, to show the lines, and again to fold them. *Go to line* and a step to
-  the next match show them too. Press `y` to wrap lines.
+  the next match show them too. They stay open while the new side changes, and *Back* opens them
+  again. Press `y` to wrap lines.
 - Long lines scroll sideways together. Use the bar below the code, Shift and the wheel, or `←`
   and `→`. In split view each side has its own bar.
 - Middle click code, a panel or a document, then move the pointer to scroll that way. Click, press a
@@ -180,8 +188,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Markdown opens rendered when there is nothing to compare and as source when there is, and you
   can switch. `viewer.markdown` picks one for all, but items with old lines still open as source. Mermaid diagrams are drawn locally. Summaries, notes, comments and annotations render
   the same way; links show their destination and images their description. The keys that scroll
-  code also scroll a rendered file. Find shows its source, and closing Find without going to a
-  match returns to the page.
+  code also scroll a rendered file. Find shows its source, and closing Find returns to
+  the page, at the place you had scrolled on to. After you go to a match or move by keys in the
+  source, the source stays.
 - You can read without a mouse, and screen readers hear the active row's side, line and text.
 
 ## Pointing and navigating
@@ -195,8 +204,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   the code or beside it.
 - Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
   or `f` to search the open file. A right click keeps its browser action.
-- A jump to a definition, a use, a range, a comment or an agent's place shows some lines above it. When
-  the place is in view already, the code does not move.
+- A jump to a definition, a use, a range, a comment or an agent's place shows some lines above it, or
+  all the removed lines that it replaced if they fit. When the place is in view already, the code
+  does not move.
 - Peek opens at the bottom, on the marked definition with a few lines above it, and scrolls
   through the whole file by itself. Names in it have the same cards and can be selected the same
   way, and their lists open in it. `v` on one of them shows that definition instead. In a
@@ -351,7 +361,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - Find a file with Ctrl+P by typing words in any order, skipping letters as needed.
   A capital makes that word case-sensitive, `'word` matches consecutive letters,
   `^word` and `word$` anchor the path and `!word` excludes it.
-- Go to a line.
+- Go to a line. *Back* returns from one that was out of view.
 - The explorer shows every file of the snapshot (a commit exactly, a working tree without ignored
   files), with status letters in a comparison and a dot on listed files, and reveals the open file.
 - A Git LFS file is shown as the pointer that Git stores. "Filtered files may have changed" means

@@ -1088,6 +1088,11 @@ main:has(.peek) .note {
 .note.expanded {
   container-type: scroll-state;
 }
+/* A diagram is drawn after the code is shown, and must not push it down then.
+   One from left to right is mostly low and would leave the room empty. */
+.note.expanded:has([data-diagram="tall"]) {
+  height: 40vh;
+}
 @container scroll-state(scrollable: bottom) {
   .note.expanded > div::after {
     content: "";
@@ -1926,6 +1931,13 @@ pre {
   border-collapse: collapse;
   padding: 0.4em;
 }
+/* A box is narrower than a document. Code, such as a path, breaks to fit it. */
+:not(.document) > .markdown td:has(code) {
+  min-width: 8.5ch;
+}
+:not(.document) > .markdown td code {
+  overflow-wrap: anywhere;
+}
 .document {
   container-type: inline-size;
   overflow: auto;
@@ -2320,6 +2332,12 @@ textarea {
     white-space: normal;
     overflow-wrap: anywhere;
     text-align: left;
+  }
+}
+/* Here a little less padding keeps the buttons of a Markdown file on one row. */
+@container window (38.5rem <= width <= 41.85rem) {
+  .toolbar .segment button {
+    padding-inline: 0.5rem;
   }
 }
 @container window (max-width: 33.24rem) {

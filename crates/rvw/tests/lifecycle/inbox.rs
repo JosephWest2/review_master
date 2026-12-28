@@ -168,6 +168,11 @@ fn cross_repository_inbox_matches_reader_counts_without_acknowledging_activity()
         false
     );
     fs::rename(&other, here.with_file_name("moved")).unwrap();
+    // Exploring one that is gone says so, and does not list its parent.
+    let repositories = h.owner("inbox", json!({}))["repositories"].take();
+    let error = h.owner_status("explore", json!({"repo":other}), 400);
+    assert!(error.to_string().contains("is not there"), "{error}");
+    assert_eq!(h.owner("inbox", json!({}))["repositories"], repositories);
     assert_eq!(
         list(json!({"all_repositories":true}))["reviews"]
             .as_array()

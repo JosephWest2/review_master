@@ -26,6 +26,10 @@ export async function keepsThePlace(page, root, env, rvw) {
   put("use.ts", ['import { work40, work79 } from "./long";', "work40();", "work79();"]);
   const part = (i) => [`## Part ${i}`, "", "Some words. ".repeat(60), ""];
   put("guide.md", steps.flatMap(part));
+  const uneven = (i) => [`## Part ${i}`, "", "Some words. ".repeat(16 + (i % 5) * 24), ""];
+  put("uneven.md", steps.slice(0, 60).flatMap(uneven));
+  const linked = `${"Some words. ".repeat(200)}[the link](https://example.invalid)`;
+  put("link.md", [...steps.slice(0, 20).flatMap(part), linked, "", ...steps.flatMap(part)]);
   const endings = {
     rule: ["---"],
     image: ["![A picture](picture.png)"],
@@ -33,9 +37,12 @@ export async function keepsThePlace(page, root, env, rvw) {
     code: ["```js", ...steps.map((i) => `step(${i});`), "```"],
     diagram: ["```mermaid", "flowchart TD", "a --> b --> c --> d", "```"],
     html: ["<div>Left out</div>"],
+    list: steps.map((i) => `- Entry ${i}`),
   };
   for (const [name, last] of Object.entries(endings))
     put(`${name}.md`, [...steps.flatMap(part), ...last]);
+  put("README.md", ["# Read this first"]);
+  put("LICENSE", ["Permission"]);
   for (const i of steps) put(`z${i}.txt`, ["Fills the tree."]);
   git("add", ".");
   const who = ["-c", "user.name=Example", "-c", "user.email=test@example.invalid"];
@@ -66,6 +73,8 @@ export async function keepsThePlace(page, root, env, rvw) {
     assert.ok(Math.abs((await top(code)) - expected) <= 1, `${what}: ${await top(code)}`);
   };
 
+  await guide.getByText("Read this first").waitFor();
+
   // Back and Forward, with the keys and with the buttons of the browser.
   for (const [back, forward] of [
     [() => press("Alt+ArrowLeft"), () => press("Alt+ArrowRight")],
@@ -85,6 +94,17 @@ export async function keepsThePlace(page, root, env, rvw) {
     await back();
     await at("long.ts", 900, "back to a place that was scrolled since");
   }
+
+  // So is going to a line that was out of view.
+  await open("long.ts");
+  for (const line of [280, 20]) {
+    await press("Control+g");
+    await page.getByRole("dialog", { name: "Go to line" }).locator("input").fill(`${line}`);
+    await press("Enter");
+    await code.locator(`.row.active[aria-label*="line ${line}"]`).waitFor();
+  }
+  await press("Alt+ArrowLeft");
+  await code.locator('.row.active[aria-label*="line 280"]').waitFor();
 
   // A jump puts its line a third of the way down, also below lines that wrap. The
   // end of the file can be in the way.
@@ -171,6 +191,65 @@ export async function keepsThePlace(page, root, env, rvw) {
   await guide.locator("h2").first().waitFor();
   await frames(page);
   assert.deepEqual(await heading(), was);
+  // Whoever read on in the source gets the document there.
+  await press("Control+f");
+  await shows("guide.md");
+  await frames(page);
+  await scroll(code, (await top(code)) + 1200);
+  const read = await code.evaluate((el) => {
+    const { left, top } = el.getBoundingClientRect();
+    const rows = Array.from({ length: 10 }, (_, i) =>
+      document.elementFromPoint(left + 300, top + 80 + 20 * i).closest(".row"),
+    );
+    return rows.find((row) => row?.textContent.includes("## Part")).textContent;
+  });
+  await press("Escape");
+  await guide.locator("h2").first().waitFor();
+  await frames(page);
+  const number = (text) => Number(text.match(/Part (\d+)/)[1]);
+  assert.ok(Math.abs(number((await heading())[0]) - number(read)) < 3, read);
+  // The end of the source comes before the line at the top of the document's end.
+  // Wrapped lines get their heights only once they are drawn.
+  for (const wrap of [true, false]) {
+    await open("use.ts");
+    await press("y");
+    await page.waitForFunction((wrap) => !!document.querySelector(".code.wrap") === wrap, wrap);
+    for (const name of ["uneven.md", "list.md"]) {
+      await open(name);
+      await press("End");
+      await frames(page);
+      await press("Control+f");
+      await shows(name);
+      await frames(page);
+      await press("Escape");
+      await guide.locator("h2").first().waitFor();
+      await frames(page);
+      const left = await guide.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+      assert.ok(left < 2, `${name}: ${left} px above the end, wrapped: ${wrap}`);
+    }
+  }
+  // Inside a long list it goes on at the entry.
+  await press("Control+f");
+  await shows("list.md");
+  await frames(page);
+  await scroll(code, (await top(code)) - 300);
+  const entry = (pane, rows) =>
+    pane.evaluate((el, rows) => {
+      const { top } = el.getBoundingClientRect();
+      const seen = [...el.querySelectorAll(rows)].filter(
+        (row) => row.getBoundingClientRect().top > top - 5 && /Entry \d/.test(row.textContent),
+      );
+      const first = Math.min(...seen.map((row) => Number(row.textContent.match(/Entry (\d+)/)[1])));
+      return first;
+    }, rows);
+  const reached = await entry(code, ".row");
+  assert.ok(reached > 9, `Entry ${reached}`);
+  await press("Escape");
+  await guide.locator("h2").first().waitFor();
+  await frames(page);
+  const shown = await entry(guide, "li");
+  assert.ok(Math.abs(shown - reached) < 4, `Entry ${shown}, not ${reached}`);
+  await open("guide.md");
 
   // After a jump, here to a line, the source stays.
   await press("Control+f");
@@ -201,4 +280,25 @@ export async function keepsThePlace(page, root, env, rvw) {
   await press("Enter");
   await page.getByRole("button", { name: "Open renamed.ts" }).click();
   await at("renamed.ts", 700, "renamed");
+
+  // A line opens at the start of its paragraph, not at a link in it.
+  const submit = ["submit", "--json", "--input", "-"];
+  const item = { path: "link.md", lines: [[81, 81]] };
+  const review = JSON.parse(
+    execFileSync(rvw, submit, {
+      ...options,
+      env: { ...env, RVW_SESSION: "places" },
+      input: JSON.stringify({ repo, head: "HEAD", mode: "non_blocking", items: [item] }),
+    }),
+  );
+  await page.goto(review.items[0].url);
+  const paragraph = guide.locator("p").filter({ hasText: "the link" });
+  await paragraph.waitFor();
+  await frames(page);
+  const [pane, start] = [await guide.boundingBox(), await paragraph.boundingBox()];
+  assert.ok(start.y >= pane.y - 1, `The line starts ${pane.y - start.y} px above the pane`);
+  execFileSync(rvw, ["withdraw", review.review_id], {
+    ...options,
+    env: { ...env, RVW_SESSION: "places" },
+  });
 }
