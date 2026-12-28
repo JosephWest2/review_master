@@ -289,10 +289,16 @@ export function App() {
       if (opens[name]()) openSince[name] = performance.now();
     });
   // A build of an index, whoever started it, and the last one that ended.
-  const [building, setBuilding] = createSignal(false);
+  const [building, setBuilding] = createSignal("");
   const ended = new Map<string, number | undefined>();
   function build(state?: BuildState) {
-    setBuilding(!!state?.running);
+    setBuilding(
+      state?.running
+        ? "Building index… · "
+        : state?.waits
+          ? "Index build waiting… · "
+          : "",
+    );
     if (!state) return;
     const { repo, ended: now } = state;
     const news = ended.has(repo) && ended.get(repo) !== now?.id;
@@ -3705,7 +3711,7 @@ export function App() {
               </button>
               <span class="cut">
                 {/* In here it takes no room from the buttons, which could wrap. */}
-                <output>{building() && "Building index… · "}</output>
+                <output>{building()}</output>
                 {status()} {review() ? ` · Revision ${num()}` : ""}
               </span>
               <Show when={git()}>

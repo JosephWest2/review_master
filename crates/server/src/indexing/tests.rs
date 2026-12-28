@@ -430,6 +430,12 @@ async fn one_build_runs_at_a_time_and_a_repeat_request_joins_it() {
     // Another repository takes its turn.
     let other = builds.start_one(Build::new("b".into(), recipe, "1".into()));
     let (other, cancel) = other.ok().unwrap();
+    assert_eq!(other.progress, "Waiting for the index build of a");
+    let told = |repo| {
+        let told = builds.told(repo);
+        [&told["running"], &told["waits"]].map(|v| v == true)
+    };
+    assert_eq!([told("a"), told("b")], [[true, false], [false, true]]);
     let turn = builds.turn(other.id, cancel.as_ref().unwrap());
     tokio::pin!(turn);
     tokio::select! {
@@ -439,6 +445,7 @@ async fn one_build_runs_at_a_time_and_a_repeat_request_joins_it() {
     }
     builds.finish(first.0, vec![]);
     turn.await;
+    assert_eq!(told("b"), [true, false]);
 }
 
 #[test]
@@ -3721,6 +3728,99 @@ async fn the_members_of_a_cargo_workspace_are_built_with_it() -> anyhow::Result<
     Ok(())
 }
 
+/// One round that builds. The one before it can find that the tree moved.
+async fn rebuilt(api: &crate::Api, scope: &str) -> Option<String> {
+    let before = api.builds.list(Some(scope)).unwrap().last().map(|b| b.id);
+    loop {
+        let done = api.keep(scope, Duration::ZERO).await;
+        if done.is_some() || api.builds.list(Some(scope)).unwrap().last().map(|b| b.id) != before {
+            return done;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_quiet_begins_again_with_each_edit() {
+    let watches = super::Watches::default();
+    let seconds = Duration::from_secs;
+    assert!(watches.looked("repo", "one"));
+    let start = tokio::time::Instant::now();
+    // The window looks every few seconds, whether something changed or not.
+    let window = async {
+        for tree in ["one", "two", "two", "three", "three", "three"] {
+            tokio::time::sleep(seconds(4)).await;
+            assert!(!watches.looked("repo", tree), "somebody waits already");
+        }
+    };
+    let still = async {
+        watches.still("repo", seconds(10)).await;
+        start.elapsed()
+    };
+    let ((), waited) = tokio::join!(window, still);
+    assert_eq!(waited, seconds(4 * 4 + 10));
+}
+
+#[tokio::test]
+async fn a_detached_project_is_built_again_only_if_somebody_asks() -> anyhow::Result<()> {
+    let add = "fn add() {}\n";
+    let (_dir, root) = repository(&[
+        (".gitignore", "index\n"),
+        ("one/setup.py", ""),
+        ("one/a.py", add),
+        ("two/setup.py", ""),
+        ("two/a.py", add),
+    ]);
+    fake_index(&root, "one", &["a.py"])?;
+    fake_index(&root, "two", &["a.py"])?;
+    let fake = Fake::new(&root).await?;
+    let (api, scope) = (&fake.api, &fake.scope);
+    fake.set("index.rebuild_seconds", 1).await;
+    api.viewer.open(scope, json!({}));
+    let edit = |n: usize| {
+        for project in ["one", "two"] {
+            let text = format!("{add}{}", "#\n".repeat(n));
+            std::fs::write(root.join(project).join("a.py"), text).unwrap();
+        }
+    };
+    let attached = async || {
+        while api.keep(scope, Duration::ZERO).await.is_none() {}
+        let snapshot = api
+            .code
+            .reader(scope)
+            .unwrap()
+            .snapshot("WORKTREE")
+            .unwrap();
+        let all = crate::scip::Database::all(fake.data.path(), scope, &snapshot, None);
+        let mut all: Vec<_> = all.iter().map(|db| db.project().to_owned()).collect();
+        all.sort();
+        all
+    };
+    fake.build(json!({})).await?;
+    fake.settled().await;
+    // An index of an earlier state is left, as with a review.
+    let shot = api.explore(json!({"path":root})).await?;
+    api.exploration(shot["exploration_id"].as_str().unwrap())
+        .await?;
+    edit(1);
+    assert_eq!(attached().await, ["one", "two"]);
+    let one = (Some("python"), Some("one".into()));
+    api.change_index(scope.clone(), "WORKTREE".into(), None, one)
+        .await?;
+    edit(2);
+    assert_eq!(attached().await, ["two"]);
+    // A request for the other one says nothing about it.
+    fake.build(json!({"project":"two"})).await?;
+    fake.settled().await;
+    edit(3);
+    assert_eq!(attached().await, ["two"]);
+    fake.build(json!({"project":"one"})).await?;
+    fake.settled().await;
+    edit(4);
+    assert_eq!(attached().await, ["one", "two"]);
+    fake.api.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_index_is_built_again_after_an_edit_but_never_in_a_loop() -> anyhow::Result<()> {
     use std::fs;
@@ -3771,11 +3871,20 @@ async fn an_index_is_built_again_after_an_edit_but_never_in_a_loop() -> anyhow::
     // A build that writes a file that is not ignored.
     fs::write(root.join("log"), "")?;
     looks().await;
-    assert_eq!(fs::read_to_string(root.join("log"))?.len(), 3);
+    let builds = || fs::read_to_string(root.join("log")).unwrap().len();
+    assert_eq!(builds(), 3);
     edit();
     looks().await;
-    assert_eq!(fs::read_to_string(root.join("log"))?.len(), 3);
+    assert_eq!(builds(), 3);
     assert_eq!(api.builds.told(scope), told);
+    // Somebody who edits between two of them has three tries again.
+    api.watches.asked(scope, &[]);
+    for _ in 0..2 {
+        assert!(rebuilt(api, scope).await.is_none());
+    }
+    edit();
+    looks().await;
+    assert_eq!(builds(), 3 + 2 + 3);
     fs::remove_file(root.join("log"))?;
 
     // One that fails waits for an edit, and after three for a request.
@@ -3802,7 +3911,9 @@ async fn an_index_is_built_again_after_an_edit_but_never_in_a_loop() -> anyhow::
         while api.builds.told(scope)["running"] == false {
             changes.changed().await?;
         }
+        let unasked = api.builds.list(Some(scope))?.last().unwrap().id;
         let asked = fake.build(json!({})).await?["build"]["id"].as_u64();
+        assert!(asked > Some(unasked), "it does not wait for the other one");
         fs::remove_file(root.join("wait"))?;
         assert_eq!(last().await.unwrap(), (asked.unwrap(), json!("attached")));
         anyhow::Ok(())

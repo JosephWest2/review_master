@@ -326,11 +326,13 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   navigation or build status, and refreshes indexed links on window focus. A jump or selection
   from an indexed list checks the source again before opening the destination. Hover uses cached
   links. An edit while a file stays open takes effect at the next check. An out-of-date index
-  gives way to the parser. Rebuild with `rvw index build`, or set `index.rebuild_seconds` to have
-  what was built once built again when its code has been unchanged for that long. This happens only
-  while a window shows the repository, and stops after three builds in a row that failed or found
-  files changed, until you ask for a build.
-- The status line says *Building index…* during a build, and a notice says how it ended.
+  gives way to the parser. Rebuild with `rvw index build`, or set
+  `index.rebuild_seconds` to have what was built once built again when its code has been unchanged for
+  that long. This happens only while a window shows the repository. It stops until you ask for a build
+  after three builds in a row that failed, or during which files changed that nobody edits in between.
+  A project whose index you detach is not built again by itself, until you ask for it.
+- The status line says *Building index…* during a build, or that it waits for one of another
+  repository, and a notice says how it ended.
 - A Rust method that a macro makes has no place in an index. Its type is listed instead where
   only one can be meant.
 - TypeScript and JavaScript check extended and referenced configs, root lockfiles and package

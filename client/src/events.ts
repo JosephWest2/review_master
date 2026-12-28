@@ -34,6 +34,8 @@ interface Update {
 export interface BuildState {
   repo: string;
   running: boolean;
+  /** For a build of another repository to end. */
+  waits: boolean;
   ended?: { id: number; attached: number; failed: number };
 }
 

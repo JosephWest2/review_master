@@ -325,12 +325,14 @@ impl Api {
                 &settings,
             )
             .map_err(|e| invalid(format!("{e:#}")));
+            if result.is_ok() && file.is_none() {
+                watches.detach(&directory, &scope, language, project.as_deref());
+            }
             if let Ok(value) = &result
                 && value["removed"] != false
             {
                 if file.is_none() {
                     builds.detach(&scope, language, project.as_deref());
-                    watches.stop(&scope);
                 }
                 viewer.background.invalidate(&scope);
                 viewer.index_changed(&scope);

@@ -186,6 +186,12 @@ impl State {
         })
     }
 
+    /// What the builds of a repository wait for, if that is another one's.
+    fn waits(&self, repo: &str) -> Option<String> {
+        let (first, _) = self.running.front().filter(|(b, _)| b.repo != repo)?;
+        Some(format!("Waiting for the index build of {}", first.repo))
+    }
+
     fn forget(&mut self, build: &Build) {
         self.builds.retain(|b| !b.same(build));
         self.reused.retain(|b| !b.same(build));
@@ -203,6 +209,7 @@ impl State {
         if !self.running.is_empty() {
             build.state = "queued";
             build.started = None;
+            build.progress = self.waits(&build.repo).unwrap_or_default();
         }
         let job = (build.clone(), self.transfer()?);
         self.running.push_back(job.clone());
@@ -430,23 +437,34 @@ impl Builds {
         }
     }
 
-    /// Whether a build runs for this repository, and how the last request ended.
+    /// Whether a build runs for this repository or waits for one of another, and
+    /// how the last request ended.
     pub(crate) fn told(&self, repo: &str) -> Value {
         let Ok(state) = self.state.lock() else {
             return Value::Null;
         };
-        let running = state.running.iter().any(|(b, _)| b.repo == repo);
-        json!({"repo":repo,"running":running,"ended":state.ended.get(repo)})
+        let any = state.running.iter().any(|(b, _)| b.repo == repo);
+        let waits = any && state.waits(repo).is_some();
+        json!({"repo":repo,"running":any && !waits,"waits":waits,"ended":state.ended.get(repo)})
     }
 
     /// Waits for the builds before this one, unless it is cancelled.
     pub(super) async fn turn(&self, id: u64, cancel: &Transfer) {
         let mut changed = self.changed.subscribe();
-        let first = || {
-            let state = self.state.lock();
-            state.is_ok_and(|s| s.running.front().is_none_or(|(b, _)| b.id == id))
-        };
-        while !cancel.cancelled() && !first() {
+        while !cancel.cancelled() {
+            if let Ok(mut state) = self.state.lock() {
+                let Some((front, _)) = state.running.front().filter(|(b, _)| b.id != id) else {
+                    return;
+                };
+                let progress = match state.running.iter().find(|(b, _)| b.id == id) {
+                    Some((b, _)) if b.repo != front.repo => state.waits(&b.repo),
+                    _ => None,
+                };
+                // The next one before this can be of a third repository.
+                for (b, _) in state.running.iter_mut().filter(|(b, _)| b.id == id) {
+                    b.progress = progress.clone().unwrap_or_default();
+                }
+            }
             tokio::select! {
                 _ = cancel.notify.notified() => return,
                 changed = changed.changed() => if changed.is_err() { return },

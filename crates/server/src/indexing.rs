@@ -1394,6 +1394,9 @@ impl crate::Api {
             )));
         }
         let mut jobs = VecDeque::from(self.builds.start(&mut builds)?);
+        if !unasked {
+            self.watches.allow(&self.directory, &builds);
+        }
         // Wake open panels even for builds started outside the window.
         if !jobs.is_empty() || !unasked {
             self.viewer.index_changed(&request.scope);
@@ -1454,6 +1457,10 @@ impl crate::Api {
                 jobs.extend(api.builds.finish(done, more));
             }
             if !ended.is_empty() {
+                if !unasked {
+                    // Also those that made room for others.
+                    api.watches.allow(&api.directory, &ended);
+                }
                 api.builds.tell(&ended);
                 api.viewer.index_changed(&request.scope);
             }
