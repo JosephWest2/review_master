@@ -56,6 +56,15 @@ fn read_input(path: &Path) -> Result<String> {
             let real = path.canonicalize()?;
             return Ok(format!("{real:?} {} {:?}", m.len(), m.modified()?));
         }
+        Some("node_modules") => {
+            // Tools keep a cache there before anything is installed.
+            let names = fs::read_dir(path)?.take(2);
+            let names = names.map(|e| Ok(e?.file_name()));
+            if names.collect::<Result<Vec<_>>>()? == [".cache"] {
+                return Ok(String::new());
+            }
+            hash.update("packages");
+        }
         Some("site-packages") => {
             // Distribution directory names include the installed versions.
             let mut entries = fs::read_dir(path)?.collect::<Result<Vec<_>>>()?;

@@ -478,7 +478,11 @@ impl Api {
                 .is_some_and(|w| w.browser == Some(browser))
         );
         let repo = windows.entries().get(id).map(|w| w.repo.clone());
-        data["build"] = repo.map_or(Value::Null, |repo| self.builds.told(&repo));
+        data["build"] = repo.map_or(Value::Null, |repo| {
+            let mut told = self.builds.told(&repo);
+            told["gave_up"] = json!(self.gave_up(&repo));
+            told
+        });
         data["annotations"] = json!(*wake.borrow());
         let current = indexes.borrow();
         data["indexes"] = json!(current.0);

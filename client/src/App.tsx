@@ -294,32 +294,42 @@ export function App() {
     createEffect(() => {
       if (opens[name]()) openSince[name] = performance.now();
     });
-  // A build of an index, whoever started it, and the last one that ended.
+  // A build of an index, whoever started it, and what was said of the last one.
   const [building, setBuilding] = createSignal("");
-  const ended = new Map<string, number | undefined>();
-  function build(state?: BuildState) {
+  const builds = new Map<string, BuildState>();
+  function build(now: BuildState, restarted: boolean) {
     setBuilding(
-      state?.running
+      now.running
         ? "Building index… · "
-        : state?.waits
+        : now.waits
           ? "Index build waiting… · "
           : "",
     );
-    if (!state) return;
-    const { repo, ended: now } = state;
-    const news = ended.has(repo) && ended.get(repo) !== now?.id;
-    ended.set(repo, now?.id);
+    const going = (state: BuildState) => state.running || state.waits;
+    const last = builds.get(now.repo);
+    builds.set(now.repo, now);
+    const failed = "An index build failed.";
+    const cut = "The index build ended when Review Master restarted.";
+    const old = "The index stays out of date for now.";
+    // None of them outlasts what it says.
+    const over = [...(going(now) ? [failed, cut] : []), now.gave_up ? "" : old];
+    if (messages().some((m) => over.includes(m.text)))
+      setMessages((items) => items.filter((m) => !over.includes(m.text)));
     // The panel shows how each one ended.
-    if (!news || !now || indexes()) return;
-    if (now.failed || now.gave_up)
-      toast(
-        now.failed
-          ? "An index build failed."
-          : "The index stays out of date for now.",
-        "failed",
-        { action: "Show why", run: () => setIndexes(statusSide) },
-      );
-    else toast("The index is ready.");
+    if (!last || indexes()) return;
+    const { ended } = now;
+    const warn = (text: string) =>
+      toast(text, "failed", {
+        action: text === cut ? "Show" : "Show why",
+        run: () => setIndexes(statusSide),
+      });
+    if (restarted) {
+      if (going(last) && !going(now)) warn(cut);
+    } else if (now.gave_up && !last.gave_up) warn(old);
+    else if (ended && ended.id !== last.ended?.id) {
+      if (ended.failed) warn(failed);
+      else toast("The index is ready.");
+    }
   }
   let statusSide: Side = "head";
   function toggleIndexes() {
@@ -3008,6 +3018,8 @@ export function App() {
         focusReader();
         return;
       }
+      // The key still does what it does without one.
+      setMessages((items) => items.filter((m) => m.toast !== "failed"));
       if (leaves(e) && document.activeElement?.matches("input,select,textarea"))
         focusReader();
     }

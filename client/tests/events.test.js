@@ -25,23 +25,25 @@ async function asks(t, { userAgent = "Chrome", hidden, daemon = { run: 1 } }) {
       daemon.ends = false;
       throw new TypeError("Failed to fetch");
     }
-    const { run, shows = [] } = daemon;
+    const { run, shows = [], build } = daemon;
     const news = { events: [], after: 0, indexes: 0 };
     const show = shows.shift();
-    return Response.json({ ...news, version: run ?? 9, run, show });
+    return Response.json({ ...news, version: run ?? 9, run, show, build });
   });
   const session = { view: "vw_1", epoch: () => 0, receive: async () => {} };
   const none = () => {};
   const said = [];
   const refresh = async () => said.push("refreshed");
   const connection = (message) => said.push(message);
-  stream(closed.signal, refresh, none, connection, session, none, none);
+  const builds = [];
+  const build = (state, restarted) => builds.push([state, restarted]);
+  stream(closed.signal, refresh, none, connection, session, none, build);
   t.after(() => closed.abort());
   const settled = async () => {
     for (let i = 0; i < 100; i++) await new Promise((r) => setImmediate(r));
   };
   await settled();
-  return { asked, said, settled };
+  return { asked, said, builds, settled };
 }
 
 test("a tab that nobody sees asks now and then, and at once when it is seen", async (t) => {
@@ -70,7 +72,7 @@ test("a hidden desktop window waits for news as one in view does", async (t) => 
 test("a hidden tab reconnects to a daemon that took the place of its own", async (t) => {
   const lost = "Connection lost. Reconnecting…";
   const daemon = { run: 1 };
-  const { said, settled } = await asks(t, { hidden: true, daemon });
+  const { said, builds, settled } = await asks(t, { hidden: true, daemon });
   const news = async (run, ends) => {
     Object.assign(daemon, { run, ends });
     said.length = 0;
@@ -88,4 +90,16 @@ test("a hidden tab reconnects to a daemon that took the place of its own", async
     [undefined, false],
   ])
     assert.deepEqual(await news(run, ends), [lost, "refreshed", ""]);
+  // What is said of builds comes once the new run knows the window.
+  daemon.build = "one";
+  await news(4, false);
+  daemon.build = undefined;
+  await news(5, false);
+  builds.length = 0;
+  daemon.build = "none";
+  for (let i = 0; i < 2; i++) await news(5, false);
+  assert.deepEqual(builds.slice(0, 2), [
+    ["none", true],
+    ["none", false],
+  ]);
 });

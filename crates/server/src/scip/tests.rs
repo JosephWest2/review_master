@@ -3796,6 +3796,18 @@ async fn reusing_a_go_tree_selects_its_settings_across_restart() -> Result<()> {
 }
 
 #[test]
+fn an_index_that_cannot_be_deleted_is_logged_once() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    // Nobody can delete a directory as a file, not even root.
+    let stuck = data.path().join("stuck.sqlite");
+    fs::create_dir(&stuck)?;
+    let gone = data.path().join("gone.sqlite");
+    let news = [&stuck, &stuck, &gone].map(|path| unused::remove(data.path(), path));
+    assert_eq!(news, [true, false, false]);
+    Ok(())
+}
+
+#[test]
 fn unreadable_index_inputs_name_the_path() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new(&[("tsconfig.json", "{}"), (".gitignore", "node_modules/\n")]);

@@ -109,7 +109,7 @@ pub(crate) fn remove_unused(
         let mut built = visited.iter().map(|(commit, _)| name(scope, commit, &tree));
         if !committed.contains(&tree) && built.any(|name| stem == Some(&name)) {
             if !lately.contains(&tree) {
-                remove(&path);
+                remove(directory, &path);
             }
         } else if let Ok(written) = fs::metadata(&path).and_then(|m| m.modified()) {
             let (last, paths) = commits.entry(tree).or_insert((written, vec![]));
@@ -120,21 +120,29 @@ pub(crate) fn remove_unused(
     let mut commits: Vec<_> = commits.into_values().collect();
     commits.sort_by_key(|(written, _)| std::cmp::Reverse(*written));
     for path in commits.iter().skip(newest).flat_map(|(_, paths)| paths) {
-        remove(path);
+        remove(directory, path);
     }
 }
 
-/// The others can go even if this one cannot.
-fn remove(path: &Path) {
-    match fs::remove_file(path) {
+/// The others can go even if this one cannot. Whether that is news for the log:
+/// each build tries again.
+pub(super) fn remove(directory: &Path, path: &Path) -> bool {
+    static STUCK: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+    let news = match fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            eprintln!("Cannot remove an index that nothing uses: {e}");
+            let news = STUCK.lock().unwrap().insert(path.into());
+            if news {
+                let name = path.strip_prefix(directory).unwrap_or(path).display();
+                eprintln!("Cannot remove {name}, an index that nothing uses: {e}");
+            }
+            news
         }
-        _ => {}
-    }
+        _ => false,
+    };
     let projects = path.parent().filter(|p| p.extension().is_some());
     if let Some(projects) = projects {
         // Fails while it holds the index of another project.
         let _ = fs::remove_dir(projects);
     }
+    news
 }
