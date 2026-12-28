@@ -164,7 +164,6 @@ export function Note(props: {
       classList={{
         expanded: props.expanded && more(),
         "expandable pressable": more(),
-        clipped: props.expanded && clipped(),
       }}
     >
       <Markdown text={props.text} events={events} />

@@ -19,6 +19,7 @@ import {
   Respond,
   ReviewPolicy,
   Summary,
+  summaryTexts,
 } from "./Answers";
 import { appearance } from "./Appearance";
 import { agents, same } from "./agents";
@@ -2123,15 +2124,22 @@ export function App() {
   createEffect(() => {
     const list = items();
     const at = list.findIndex((i) => i.id === selectedItem()?.id);
-    if (!ready() || at < 0) return;
-    const nearby = [
-      ...list.slice(at + 1, at + 4),
-      ...list.slice(Math.max(0, at - 3), at),
-    ];
+    if (!ready()) return;
+    const nearby =
+      at < 0
+        ? []
+        : [
+            ...list.slice(at + 1, at + 4),
+            ...list.slice(Math.max(0, at - 3), at),
+          ];
+    const data = reviewing();
     const abort = new AbortController();
     onCleanup(() => abort.abort());
     void readNotes(
-      nearby.filter((i) => !i.note_events).map((i) => i.note),
+      nearby
+        .filter((i) => !i.note_events)
+        .map((i) => i.note)
+        .concat(data ? summaryTexts(data) : []),
       abort.signal,
     );
   });
@@ -3204,6 +3212,7 @@ export function App() {
                   >
                     {/* A refresh sends the same document again. */}
                     <Markdown
+                      atOnce
                       text={text}
                       events={untrack(() => current()?.note_events)}
                     />

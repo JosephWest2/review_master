@@ -286,12 +286,29 @@ function Given(props: { answer: Answer; title: string }) {
           Recorded by agent session <bdi>{props.answer.agent_session}</bdi>
         </small>
       </Show>
-      <Markdown text={props.answer.note ?? ""} />
+      <Markdown atOnce text={props.answer.note ?? ""} />
     </>
   );
 }
 
 type ReviewMode = Entry["review"]["mode"];
+
+// What Summary shows, to read before it opens.
+export const summaryTexts = ({
+  revision: r,
+  answered,
+  since,
+  response,
+}: View) => [
+  answered?.note ?? "",
+  r.notes_why,
+  r.notes,
+  ...since.flatMap((sent) => [sent.why, sent.notes]),
+  r.why,
+  r.summary,
+  ...r.options.map((option) => option.detail ?? ""),
+  response?.note ?? "",
+];
 
 export function Summary(props: {
   view: View;
@@ -383,14 +400,14 @@ export function Summary(props: {
               <h3>New in revision {sent().revision}</h3>
               <Show when={sent().why.trim()}>
                 <div class="reason">
-                  <Markdown text={sent().why} />
+                  <Markdown atOnce text={sent().why} />
                 </div>
               </Show>
               <Show
                 when={sent().notes.trim() || sent().why.trim()}
                 fallback={<small>The agent did not say what changed.</small>}
               >
-                <Markdown text={sent().notes} />
+                <Markdown atOnce text={sent().notes} />
               </Show>
             </>
           )}
@@ -399,10 +416,10 @@ export function Summary(props: {
       </Show>
       <Show when={revision().why.trim()}>
         <div class="reason">
-          <Markdown text={revision().why} />
+          <Markdown atOnce text={revision().why} />
         </div>
       </Show>
-      <Markdown text={revision().summary} />
+      <Markdown atOnce text={revision().summary} />
       <h3>
         {revision().repository_options ? "Repository answers" : "Answers"}
       </h3>
@@ -411,7 +428,7 @@ export function Summary(props: {
           <div class="option">
             <span>
               <bdi>{option.label}</bdi>
-              <Markdown text={option.detail ?? ""} />
+              <Markdown atOnce text={option.detail ?? ""} />
             </span>
           </div>
         )}

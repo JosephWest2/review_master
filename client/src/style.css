@@ -1070,18 +1070,26 @@ main {
   color: var(--muted);
   padding: 0;
 }
-/* The last line in view fades, so that it is not cut in half. */
-.note.clipped > div::after {
-  content: "";
-  display: block;
-  position: sticky;
-  bottom: -0.65rem;
-  height: 1.7rem;
-  background: linear-gradient(transparent, var(--rest));
-  pointer-events: none;
+/* The last line in view fades while there are more below it, so that it is not
+   cut in half. The fade takes no room: a note that grew while a key scrolls it
+   would stop before its end. */
+.note.expanded {
+  container-type: scroll-state;
 }
-.note.clipped:hover > div::after {
-  background: linear-gradient(transparent, var(--over));
+@container scroll-state(scrollable: bottom) {
+  .note.expanded > div::after {
+    content: "";
+    display: block;
+    position: sticky;
+    bottom: -0.65rem;
+    height: 1.7rem;
+    margin-top: -1.7rem;
+    background: linear-gradient(transparent, var(--rest));
+    pointer-events: none;
+  }
+  .note.expanded:hover > div::after {
+    background: linear-gradient(transparent, var(--over));
+  }
 }
 /* An arrow turns with what it opens. */
 [data-icon="arrow"],

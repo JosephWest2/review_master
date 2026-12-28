@@ -134,6 +134,10 @@ export async function readReview(page, root, env, rvw) {
   // when the agent wrote nothing for the newest one.
   agent("revise", { review_id: review.review_id, head: "change", notes: "Both totals show." });
   agent("revise", { review_id: review.review_id, head: "change" });
+  // Its text is there at once, before anything has formatted it.
+  const formatted = Promise.withResolvers();
+  const hold = (route) => formatted.promise.then(() => route.continue());
+  await page.route("**/owner/markdown", hold);
   await page.goto(new URL(`/r/${review.review_id}`, page.url()).href);
   await page.locator(".note").waitFor();
   await button("Summary").click();
@@ -147,6 +151,9 @@ export async function readReview(page, root, env, rvw) {
   ];
   const at = parts.map((part) => text.indexOf(plain(part)));
   assert.ok(at[0] >= 0 && at.every((n, i) => !i || n > at[i - 1]), text);
+  formatted.resolve();
+  await whole.locator(".md-source").first().waitFor({ state: "detached" });
+  await page.unroute("**/owner/markdown", hold);
   // What is being read stays there when something else about the review changes.
   const said = whole.locator(".markdown").filter({ hasText: "Both totals show." });
   const mine = await said.elementHandle();
