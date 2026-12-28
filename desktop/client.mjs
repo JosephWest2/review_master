@@ -2510,11 +2510,19 @@ Count all three.`,
   await page.getByLabel("Blocking filter").selectOption("non_blocking");
   assert.equal(await find(".entry").count(), 0);
   // Without a matching review, Enter in the search opens the project, and so
-  // does a double click on it.
+  // does a double click on it. With nothing typed, Enter opens none, also when
+  // a filter leaves no review.
   const search = page.getByRole("searchbox");
+  const explored = [];
+  const watch = (request) => request.url().endsWith("/owner/explore") && explored.push(request);
+  page.on("request", watch);
+  await button("Show only reviews of fruit").click();
+  await search.press("Enter");
   await search.fill("fruit");
   await search.press("Enter");
   await find(".launcher").waitFor({ state: "detached" });
+  assert.equal(explored.length, 1);
+  page.off("request", watch);
   await button("Launcher").click();
   await button("Explore fruit").dblclick();
   await find(".launcher").waitFor({ state: "detached" });

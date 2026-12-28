@@ -175,7 +175,8 @@ export function Launcher(props: {
               if (!ready()) return;
               const first = pending()[0] ?? history()[0];
               if (first) props.open(first.review.id);
-              else if (repositories().length) props.explore(repositories()[0]);
+              else if (search().trim() && repositories().length)
+                props.explore(repositories()[0]);
             }
           }}
         />
