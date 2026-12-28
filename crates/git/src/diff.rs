@@ -1,6 +1,6 @@
 use super::*;
 use gix_imara_diff::{Algorithm, Diff, InternedInput};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Mutex};
 
 mod words;
 

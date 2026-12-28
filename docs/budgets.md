@@ -129,8 +129,7 @@ milliseconds unless a row says otherwise.
   on it when a revision comes: 10 comments took 3.5 s in 3 MB of YAML and 3.1 s in 8 MB of JSON.
 
   Untracked files keep their limit of 1 MB, because the page looks every 2.5 s and each look at a
-  changed file keeps a copy: a growing log of 3.6 MB wrote 38 MB in 30 s. Of a tracked file over 1 MB
-  they keep one for each 10 s and MB: a growing log of 10 MB wrote 10 MB in 30 s, before 97 MB.
+  changed file keeps a copy: a growing log of 3.6 MB wrote 38 MB in 30 s.
 - Scroll: the budget counts main-thread work, the part the harness can attribute to the
   application. No row was blank in 720 samples per tree.
 - Very large repositories (2026-12-28, 2452e1ab, a 4-core machine slower than the one above, median

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { moveToName, point } from "./navigation.mjs";
 import { comparison, layout, routesApply } from "./responses.mjs";
@@ -653,6 +653,16 @@ async function liveTree(page, { dir, git, put, some, config }, phase) {
   await comment.click();
   await page.locator(".blurbTitle").filter({ hasText: "runs.js · head line 40" }).waitFor();
   await page.keyboard.press("Escape");
+  // A line that the pointer went to since then is the marked one instead.
+  await row("keep30")
+    .locator(".source")
+    .click({ position: { x: 380, y: 5 } });
+  await page.keyboard.press("z");
+  await code.locator(".leftOut").first().waitFor();
+  await row("keep20").locator(".source").hover();
+  await page.keyboard.press("z");
+  await row("keep30").waitFor();
+  await row("keep20").and(page.locator(".active")).waitFor();
   // A line of the block is back. Both parts of it stay open.
   put("runs.js", [...kept.slice(0, 21), ...some("old", 8, 8), ...kept.slice(21)]);
   await reload("22const old8");
@@ -928,23 +938,6 @@ async function liveTree(page, { dir, git, put, some, config }, phase) {
   phase("client newer versions");
   await keepsReading(page, (n) => put("other.js", some("other", n, n)));
   await tellsOfNewer(page, { dir, put });
-  // A large file that changes again soon stays as it was, and the page says so.
-  const tail = readFileSync(join(dir, "tail.js"));
-  const large = (n) => put("tail.js", [`const large${n};`, ...Array(9000).fill("/".repeat(130))]);
-  const reads = (n) => code.locator(".row").filter({ hasText: `const large${n};` });
-  await page.locator('.file[data-path="tail.js"]').click();
-  await row("keep1").waitFor();
-  large(1);
-  await button.click({ timeout: 12000 });
-  await reads(1).waitFor();
-  await button.waitFor({ state: "detached" });
-  large(2);
-  await button.waitFor({ timeout: 12000 });
-  await reads(1).waitFor();
-  await button.click();
-  await reads(2).waitFor();
-  await button.waitFor({ state: "detached" });
-  writeFileSync(join(dir, "tail.js"), tail);
   put("runs.js", kept);
   config("unset", "viewer.refresh_ms");
   for (const name of ["other.js", "z.js", "latest.js"]) unlinkSync(join(dir, name));

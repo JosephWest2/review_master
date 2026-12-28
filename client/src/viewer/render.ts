@@ -208,7 +208,7 @@ export function renderCode(
       : baseId === page.before?.id)
   ) {
     const row = rows.loaded(click.side, click.line);
-    if (row === undefined) handed = { ...click, handed: true };
+    if (row === undefined) handed = { ...click, hidden: true };
     else pressed = { row, side: click.side, column: 1 };
   }
   // Where the mouse was then.
@@ -434,7 +434,13 @@ export function renderCode(
         offset: top - heights.top(row),
         left: across.offsets(),
         pressed:
-          pressed && click ? { side: pressed.side, line: click.line } : handed,
+          pressed && click
+            ? {
+                side: pressed.side,
+                line: click.line,
+                marked: active === pressed.row && side === pressed.side,
+              }
+            : handed,
         active: selected
           ? {
               side: at.side,
@@ -1702,6 +1708,7 @@ export function renderCode(
       )
         return;
       pinned = fromClick = false;
+      if (handed) handed = { ...handed, marked: false };
       point(e.clientX, e.clientY, true);
     },
     { signal },
@@ -1979,7 +1986,7 @@ export function renderCode(
     short: placed ? Math.max(-1, openingTop() - host.scrollTop) : 0,
   };
   // The last layout marked another line in the place of this one.
-  if (click?.handed && pressed && visible(pressed.row)) {
+  if (click?.hidden && click.marked && pressed && visible(pressed.row)) {
     ({ row: active, side, column } = pressed);
     announce();
   }

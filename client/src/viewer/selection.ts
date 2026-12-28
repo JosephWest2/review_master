@@ -288,9 +288,8 @@ export async function reference(
 // The name around a UTF-16 offset, if the offset touches one. A name is
 // what Whole word treats as one: word characters (as the server's regex
 // \w) and `$`, which in a shell only reads the name after it. A custom property
-// is one name with its dashes, where styles are written. Where scripts are too, only
-// before a colon, in var() or in quotes, as `--count` counts down there. A caret
-// between characters also touches the name that ends there.
+// is one name with its dashes, where styles are written. A caret between
+// characters also touches the name that ends there.
 export function wordAt(
   text: string,
   offset: number,
@@ -298,14 +297,10 @@ export function wordAt(
   language?: string | null,
 ) {
   const letters = String.raw`\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}`;
-  const property = `(?<![${letters}-])--[${letters}-]+`;
-  const styles = /^(s?css|less)$/.test(language ?? "")
-    ? `${property}|`
-    : /^(vue|svelte|astro)$/.test(language ?? "")
-      ? `(?<=var\\(\\s*|["'\`:])${property}|${property}(?=\\s*:)|`
-      : "";
+  const styles = /^(s?css|less|vue|svelte|astro)$/.test(language ?? "");
   const name = new RegExp(
-    `${styles}[${letters}${language === "shell" ? "" : "$"}]+`,
+    (styles ? `(?<![${letters}-])--[${letters}-]+|` : "") +
+      `[${letters}${language === "shell" ? "" : "$"}]+`,
     "gu",
   );
   for (const match of text.matchAll(name)) {
