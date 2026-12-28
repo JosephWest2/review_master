@@ -262,7 +262,8 @@ declaration of a name that an import and another one share, such as `DEBUG` in s
 with `from .base import *`, where the last one that ran counts.
 
 Faults of a pinned indexer that could only be guessed at here are mended as it loads (`python.cjs`,
-`configs.cjs`), because it knows the types. Check both when a pin moves.
+`configs.cjs`), because it knows the types. A build warns when `python.cjs` no longer
+fits. Check `configs.cjs` when its pin moves.
 
 **Status.** Proposed; built for Rust, TypeScript, JavaScript, Python and Go ([#491](https://github.com/JosephWest2/review_master/issues/491)).
 

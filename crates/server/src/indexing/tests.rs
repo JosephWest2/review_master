@@ -3228,6 +3228,7 @@ pushNewOccurrence(e,s){this.said.push(`${e.start}-${e.length} lacks ${s}`)}
 visitName(e){const t=this.evaluator.getDeclarationsForNameNode(e)||[];const i=t[0];return this.emitDeclaration(e,i)}
 emitDeclaration(e,t){this.said.push(this.getScipSymbol(t.node))}
 makeScipSymbol(i){const e=this.evaluator.getDeclarationsForNameNode(i.name);if(e){const t=e[0],s=this.evaluator.resolveAliasDeclaration(t,!0);return s.node.id}}}
+/*throw{currentFilepath:i.getFilePath(),error:e} e.initializeFromJson(t,i) e.matchFiles(this.pyrightConfig.include,this.pyrightConfig.exclude)*/
 const file={statements:[{},{start:20,length:9}]},place=(id,own=true)=>({type:1,node:{id,own,parent:file}});
 const star=(to,own=true)=>({type:8,node:{id:7,isWildcardImport:true,own},to});
 const named=(to)=>({type:8,node:{id:"import",own:true},to});
@@ -3238,7 +3239,9 @@ say([star(base)]);say([star(place("library",false))]);say([local]);
 say([star(base),local]);say([star(base),star(late)]);say([named(base),local]);say([local,star(base)]);
 say([star(base),local],undefined,[star(base)]);
 const at={id:"local",own:true,parent:file};const own={type:1,node:at};at.found=[star(base),own];const v=new V(at.found);v.visitName(at);console.log(v.said.join(", "));
-say([star(base),star(base)]);say([module_("json"),{...local,isInExceptSuite:true}]);say([module_("os"),module_("os")]);say([star(place("library",false),false),local]);
+say([star(base),star(base)]);
+const trySuite={},except={parent:{trySuite,exceptClauses:[]}},under={type:1,isInExceptSuite:true,node:{id:"local",own:true,parent:{parent:except}}};except.parent.exceptClauses.push(except);
+const json=module_("json");json.node.parent={parent:trySuite};say([json,under]);say([star(base),under]);say([module_("os"),module_("os")]);say([star(place("library",false),false),local]);
 const second={name:{found:[named(base)]}};second.name.found.push({type:8,node:second,to:late});console.log(new V().makeScipSymbol(second))"#,
     )?;
     let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/indexing/python.cjs");
@@ -3262,6 +3265,8 @@ const second={name:{found:[named(base)]}};second.name.found.push({type:8,node:se
         // The same twice, and a fallback of "except ImportError".
         "base",
         "json",
+        // The "except" of another statement than the import's.
+        "0-29 lacks base",
         "os",
         // Two declarations in a library, as of "os.path".
         "7",
@@ -3276,7 +3281,9 @@ const second={name:{found:[named(base)]}};second.name.found.push({type:8,node:se
 fn the_hook_leaves_out_a_file_that_stops_pyright_and_answers_for_python() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let script = dir.path().join("scip-python.js");
-    // As in scip-python 0.6.8.
+    // As in scip-python 0.6.8, without the two other texts that the hook replaces.
+    let other = "python.cjs does not fit this scip-python\n";
+    assert!((super::languages::PYTHON.warnings.iter()).any(|c| other.contains(c.text)));
     std::fs::write(
         &script,
         r#"["a.py","b.py"].forEach((p=>{const i={getFilePath:()=>p};try{if(p==="a.py")throw Error("Debug Failure")}catch(e){throw{currentFilepath:i.getFilePath(),error:e}}console.log(`indexed ${p}`)}));
@@ -3305,7 +3312,7 @@ console.log([...a.files()].map((f)=>f.replace(process.cwd()+"/","")).join())}"#,
         node.env_remove("RVW_PYTHON");
         node.envs(answer.map(|a| ("RVW_PYTHON", a)));
         let expected = format!(
-            "Left out a.py: Error: Debug Failure\nindexed b.py\n{said}\nfalse\nall\nsrc/a.py,tests/t.py,gen/g.py\nsrc/a.py,.ci/c.py,tests/t.py\nsrc/a.py\n"
+            "{other}{other}Left out a.py: Error: Debug Failure\nindexed b.py\n{said}\nfalse\nall\nsrc/a.py,tests/t.py,gen/g.py\nsrc/a.py,.ci/c.py,tests/t.py\nsrc/a.py\n"
         );
         assert_eq!(String::from_utf8(node.output()?.stdout)?, expected);
     }

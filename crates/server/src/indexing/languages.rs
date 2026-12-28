@@ -83,11 +83,18 @@ pub(super) const PYTHON: Recipe = Recipe {
             supply: "Activate the project's Python 3.10+ environment with pip and its dependencies, then build again.",
         },
     ],
-    warnings: &[Cause {
-        text: "could not be parsed",
-        missing: "readable Python configuration",
-        supply: "Check the project's Pyright configuration and rebuild for project-specific imports.",
-    }],
+    warnings: &[
+        Cause {
+            text: "could not be parsed",
+            missing: "readable Python configuration",
+            supply: "Check the project's Pyright configuration and rebuild for project-specific imports.",
+        },
+        Cause {
+            text: "python.cjs does not fit",
+            missing: "a scip-python release that Review Master can mend",
+            supply: "Some names may lead to the wrong declaration.",
+        },
+    ],
     version: "0.6.8",
     url: "https://registry.npmjs.org/@sourcegraph/scip-python/-/scip-python-{version}.tgz",
     sha256: &[(
