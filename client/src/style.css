@@ -988,6 +988,7 @@ main {
   /* The file name always fits. The bar wraps before it would be cut. */
   min-width: min-content;
   display: flex;
+  justify-content: center;
 }
 /* Here a short name still fits beside the commits. */
 @container window (max-width: 41.85rem) {
