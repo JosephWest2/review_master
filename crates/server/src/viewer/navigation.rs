@@ -293,6 +293,11 @@ fn run(queue: Weak<Mutex<Queue>>, wake: mpsc::Receiver<()>) {
     let mut cache = blobs();
     while let Some(jobs) = queue.upgrade() {
         let wait = work(&jobs, &mut cache, &Instant::now);
+        // An open page goes on to look for changes, and agents go on too. What
+        // that frees stays with the allocator until somebody asks for it.
+        if jobs.lock().unwrap().is_empty() {
+            super::trim();
+        }
         drop(jobs);
         if matches!(
             wake.recv_timeout(wait),

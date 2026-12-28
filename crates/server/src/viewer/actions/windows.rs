@@ -168,6 +168,19 @@ impl Windows {
     pub fn notes_changed(&self) {
         self.wake.send_modify(|epoch| *epoch += 1);
     }
+    /// The explorations in the windows that are still there.
+    pub fn explorations(&self) -> Vec<String> {
+        let entries = self.entries();
+        let shown = entries.values().map(|w| &w.context["snapshot"]);
+        shown
+            .filter_map(|shot| Some(shot["exploration_id"].as_str()?.to_owned()))
+            .collect()
+    }
+    #[cfg(test)]
+    pub fn open_exploration(&self, id: &str) {
+        let window = Window::new("test".into(), json!({"exploration_id":id})).unwrap();
+        self.entries().insert(window.id.clone(), window);
+    }
     pub(super) fn publish(
         &self,
         window: Window,

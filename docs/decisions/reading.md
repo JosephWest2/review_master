@@ -251,8 +251,11 @@ names of installed packages the project's own name, so for Python nothing is cer
 An agent that edits and builds would leave one index for each state of the working tree, so a build
 [removes those nobody can expect](../using.md#pointing-and-navigating). A file goes only on proof
 that it is no commit's: its name matches a commit in the checkout's reflog, and no commit there has
-its tree. In doubt it stays. An open window saves a snapshot for each change it notices, so a saved
-snapshot counts for a day after a page last read it, or always once it has a comment.
+its tree. In doubt it counts as a commit's, and the last few of those stay. The limit is a number of
+commits, because that is easier to say than a size. What is in a review, has a comment or is in an open
+window is never removed and does not count. An open window saves a snapshot for each change it notices.
+One of an uncommitted state counts as in use for a day after a page last read it. One of a commit does
+not: whoever follows an agent's commits reads each of them, and all would stay.
 
 A definition whose name is not the text at its place is how an index of other source shows, so
 the import leaves that file to the parser. In an index built here the sources were compared, and
@@ -292,9 +295,9 @@ nobody bounding it.
 
 **Alternatives.** Reading workspace members from each manifest format: four parsers, and still
 only a guess at what the indexer does. One index merged from all projects: a change in one would
-rebuild the others, and one failure would cost them all. For old indexes: keeping the newest few would
-remove those of commits and open reviews; keeping every saved snapshot would remove nothing while
-a window is open; a size limit or an age needs a setting and removes indexes still in use.
+rebuild the others, and one failure would cost them all. For old indexes: keeping only the newest few
+would remove those of open reviews; keeping every saved snapshot would remove nothing while a window
+is open; keeping those of all commits took 1 GB in two hours beside an agent (#1078).
 
 **What would change it.** An indexer the toolchain ships that release binaries cannot match, or
 measurements showing reviews need indexes of commits other than the one checked out.
