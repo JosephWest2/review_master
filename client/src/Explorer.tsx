@@ -31,8 +31,6 @@ export interface Page {
   files: File[];
   // The one to open when nothing else says which.
   first: { path: string; changed: boolean } | null;
-  // On either side of the changed file that was asked about.
-  beside: { changed: boolean; previous?: string; next?: string } | null;
   touched: string[];
   omitted: { head: { count: number }; base: { count: number } };
   maybe_changed: { count: number; paths: string[] };
