@@ -85,7 +85,7 @@ const probing = process.env.RVW_PLACEMENT_PROBE;
 
 // What a page answers after a failure, each question with a limit of its own. Without any
 // answer a script hangs. Without a frame the browser does not draw it.
-async function pageState(page) {
+async function pageState(page, limit = 1000) {
   const state = {};
   const frame = () => new Promise((done) => requestAnimationFrame(() => done(true)));
   for (const [name, ask] of [
@@ -97,7 +97,7 @@ async function pageState(page) {
   ]) {
     let timer;
     const late = new Promise((done) => {
-      timer = setTimeout(done, 1000, "no answer in 1 s");
+      timer = setTimeout(done, limit, `no answer in ${limit} ms`);
     });
     state[name] = await Promise.race([ask().catch(() => "failed"), late]);
     clearTimeout(timer);
@@ -141,16 +141,15 @@ async function runPhases(report, run, look = () => {}) {
 
 test("a failed phase reports a page that hangs", async () => {
   const never = () => new Promise(() => {});
-  assert.deepEqual(
-    await pageState({ evaluate: never, screenshot: () => Promise.reject(Error("Closed")) }),
-    {
-      answers: "no answer in 1 s",
-      visibility: "no answer in 1 s",
-      frame: "no answer in 1 s",
-      screenshot: "failed",
-      frameAfter: "no answer in 1 s",
-    },
-  );
+  const page = { evaluate: never, screenshot: () => Promise.reject(Error("Closed")) };
+  const late = "no answer in 5 ms";
+  assert.deepEqual(await pageState(page, 5), {
+    answers: late,
+    visibility: late,
+    frame: late,
+    screenshot: "failed",
+    frameAfter: late,
+  });
 });
 
 test("a stalled phase fails even after several long successful workflows", async (t) => {
