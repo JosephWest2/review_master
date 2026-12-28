@@ -1239,12 +1239,18 @@ async function installed(t, part, phase) {
   writeFileSync(join(other, "a.txt"), "Another directory");
   writeFileSync(join(other, "b.txt"), "Selected file");
   // The start page opens a typed path, one that the arrows choose, and one from the system.
+  // Keys that come before it is painted are lost.
+  const paint = await page.addInitScript(reportPaint);
   const input = page.locator(".launcher input");
-  assert.match(cli("open"), /window/);
+  const startPage = async () => {
+    assert.match(cli("open"), /window/);
+    await page.locator(".launcher .queue:has(h2[data-presented])").waitFor();
+  };
+  await startPage();
   await input.fill("~/../other");
   await input.press("Enter");
   await source("Another directory");
-  assert.match(cli("open"), /window/);
+  await startPage();
   const row = page.locator(".launcher .repository");
   const second = row.nth(1);
   await second.waitFor();
@@ -1260,9 +1266,10 @@ async function installed(t, part, phase) {
   await app.evaluate(({ dialog }, folder) => {
     dialog.showOpenDialog = async () => ({ filePaths: [folder] });
   }, plain);
-  assert.match(cli("open"), /window/);
+  await startPage();
   await page.getByRole("button", { name: "Open a folder…" }).click();
   await source("Plain directory");
+  await paint.dispose();
   phase("normal folder to visible source");
   assert.match(cli(other), /window/);
   await source("Another directory");
