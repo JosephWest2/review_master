@@ -126,6 +126,13 @@ impl Snapshot {
     pub fn omitted(&self) -> &[String] {
         &self.omitted
     }
+    /// Whether files of this repository are missing here. Another repository or
+    /// a worktree in one of its directories has code of its own, and Git names
+    /// it with a slash at the end.
+    pub fn incomplete(&self) -> bool {
+        let others = self.omitted.iter().filter(|p| p.ends_with('/')).count();
+        self.omitted_count > others
+    }
 }
 
 /// Immutable, daemon-owned blobs and snapshot manifests. Implementations must

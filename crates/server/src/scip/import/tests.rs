@@ -7,6 +7,7 @@ fn import_limits_account_for_symbol_strings_even_from_the_snapshot() -> Result<(
     assert!(strings.charge(1).is_err());
 
     let mut import = Import {
+        modules: HashMap::new(),
         macros: Default::default(),
         built: false,
         misplaced: Vec::new(),

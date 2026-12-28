@@ -140,7 +140,6 @@ pub(super) const GO: Recipe = Recipe {
             missing: "the Go version required by go.mod",
             supply: "Put that Go toolchain on PATH and build again.",
         },
-        UNLISTED,
         Cause {
             text: "listed in go.work file: open",
             missing: "the go.mod of a directory that go.work lists",
@@ -181,28 +180,11 @@ pub(super) const GO: Recipe = Recipe {
     ],
 };
 
-/// Go says the same when there is no module at all. See `placed`.
-const UNLISTED: Cause = Cause {
-    text: "does not contain modules listed in go.work",
-    missing: "a line for this Go module in go.work",
-    supply: "Run go work use . in the module's directory, or build it alone with GOWORK=off.",
-};
-
 const NO_MODULE: Cause = Cause {
     text: "does not contain main module",
     missing: "a Go module in this directory",
     supply: "Name a directory with a go.mod as the project, or create one with go mod init.",
 };
-
-/// The cause that fits what is on disk, where Go's message leaves it open.
-pub(super) fn placed(cause: &'static Cause, root: &Path, repo: &Path) -> &'static Cause {
-    let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
-    if cause.text == UNLISTED.text && !above.any(|d| d.join("go.mod").is_file()) {
-        &NO_MODULE
-    } else {
-        cause
-    }
-}
 
 const fn embedded(text: &'static str) -> Cause {
     Cause {

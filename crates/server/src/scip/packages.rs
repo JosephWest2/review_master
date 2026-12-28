@@ -142,6 +142,24 @@ impl Directories {
     }
 }
 
+/// The whole path of each saved Go module, and how it calls itself. scip-go
+/// names one by its path if it takes the place of another by a whole path.
+pub(super) fn go_modules(
+    root: &Path,
+    reader: &Reader,
+    snapshot: &Snapshot,
+) -> Result<HashMap<String, String>> {
+    let mut names = HashMap::new();
+    declared(reader, snapshot, &["go.mod"], |path, key, _| {
+        let directory = root.join(path);
+        let directory = directory.parent().and_then(Path::to_str);
+        if let (Some(directory), Some(name)) = (directory, key.strip_prefix("gomod ")) {
+            names.insert(directory.replace(' ', "  "), name.to_owned());
+        }
+    })?;
+    Ok(names)
+}
+
 /// The directory, the manager with the name, and the version of a package.
 type Saved = (String, String, String);
 
@@ -220,12 +238,18 @@ fn modules(
                     }
                 }
                 [name, "=>", to, ..] => {
-                    let to = to.starts_with('.').then(|| module(file, to)).flatten();
+                    let to = to
+                        .starts_with(['.', '/'])
+                        .then(|| module(file, to))
+                        .flatten();
                     read.entry(format!("gomod {name}")).or_insert(to);
                 }
                 // One for the version that is used wins over one for any.
                 [name, version, "=>", to, ..] if used(name, version) => {
-                    let to = to.starts_with('.').then(|| module(file, to)).flatten();
+                    let to = to
+                        .starts_with(['.', '/'])
+                        .then(|| module(file, to))
+                        .flatten();
                     read.insert(format!("gomod {name}"), to);
                 }
                 _ => {}
@@ -245,14 +269,73 @@ fn modules(
     sure.flatten().cloned().collect()
 }
 
+/// The `vendor` directory that a module is in, with the slash.
+pub(super) fn vendor(module: &str) -> Option<&str> {
+    let start = module.rfind("vendor/")?;
+    let whole = start == 0 || module[..start].ends_with('/');
+    whole.then(|| &module[..start + "vendor/".len()])
+}
+
+/// The name, version and directory of each release that Go takes from the
+/// `vendor` directory of a project or of its workspace.
+fn vendored(
+    db: &Database,
+    scope: &Path,
+    reader: &Reader,
+    snapshot: &Snapshot,
+) -> Vec<(String, String, String)> {
+    let project = scope.join(db.project());
+    let work = db.workspace().map(Path::new).and_then(Path::parent);
+    let above = work.unwrap_or(&project).join("vendor");
+    let Some(vendor) = above.strip_prefix(scope).ok().and_then(Path::to_str) else {
+        return vec![];
+    };
+    let vendor = vendor.strip_prefix("./").unwrap_or(vendor);
+    let list = format!("{vendor}/modules.txt");
+    let texts = reader.text_batch(snapshot, &[&list]).unwrap_or_default();
+    let text = texts.into_values().next().unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let modules = text.lines().filter_map(|line| {
+        let words: Vec<_> = line.strip_prefix("# ")?.split_whitespace().collect();
+        let (path, name, version) = match words[..] {
+            [path, version] => (path, path, version),
+            // One release in place of another, under its own name.
+            [path, _, "=>", name, version] => (path, name, version),
+            _ => return None,
+        };
+        let name = format!("gomod {name}");
+        Some((name, version.to_owned(), format!("{vendor}/{path}")))
+    });
+    modules.collect()
+}
+
+/// The words of a line up to a comment. One in quotes can have spaces.
+fn words(mut line: &str) -> Vec<&str> {
+    let mut words = vec![];
+    loop {
+        line = line.trim_start();
+        if line.is_empty() || line.starts_with("//") {
+            return words;
+        }
+        let quoted = line.strip_prefix(['"', '`']);
+        let (word, rest) = match quoted {
+            Some(text) => text.split_once(['"', '`']).unwrap_or((text, "")),
+            None => {
+                let ends = [line.find(char::is_whitespace), line.find("//")];
+                line.split_at(ends.into_iter().flatten().min().unwrap_or(line.len()))
+            }
+        };
+        words.push(word);
+        line = rest;
+    }
+}
+
 /// Each line of a go.mod or go.work as its verb and words.
 fn directives(text: &str) -> Vec<(&str, Vec<&str>)> {
     let mut all = vec![];
     let mut block = "";
     for line in text.lines() {
-        let line = line.split("//").next().unwrap_or_default();
-        let words = line.split_whitespace().map(|w| w.trim_matches('"'));
-        let words: Vec<_> = words.collect();
+        let words = words(line);
         match words[..] {
             [verb, "("] => block = verb,
             [")"] => block = "",
@@ -338,11 +421,14 @@ pub(crate) fn navigation(
                 // scip-go gives "." to the other modules of a go.work.
                 let work = db.workspace().map(|_| ".");
                 let tag = version.as_deref().unwrap_or_default();
-                let modules = modules(db, Path::new(scope), reader, snapshot, &saved, tag);
-                for (name, directory) in modules {
+                let scope = Path::new(scope);
+                for (name, directory) in modules(db, scope, reader, snapshot, &saved, tag) {
                     for version in version.as_deref().into_iter().chain(work) {
                         add(&name, version, &directory);
                     }
+                }
+                for (name, version, directory) in vendored(db, scope, reader, snapshot) {
+                    add(&name, &version, &directory);
                 }
             } else if db.language == "rust" {
                 for (directory, name, version) in crates(db, &paths, &saved) {

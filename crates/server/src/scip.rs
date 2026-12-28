@@ -5,7 +5,7 @@ mod import;
 mod inputs;
 mod packages;
 mod unused;
-pub(crate) use inputs::{Built, Inputs};
+pub(crate) use inputs::{Built, CHANGED, Inputs};
 pub(crate) use packages::navigation;
 pub(crate) use unused::{built, remove_unused, repositories};
 #[cfg(test)]
@@ -152,8 +152,15 @@ pub(crate) fn change(
     settings: &crate::settings::Snapshot,
 ) -> Result<Value> {
     ensure!(
-        !snapshot.tree().is_empty() && snapshot.omitted_count() == 0,
-        "SCIP needs a complete saved Git tree"
+        !snapshot.tree().is_empty() && !snapshot.incomplete(),
+        "SCIP needs a complete saved Git tree{}",
+        match snapshot.omitted().iter().find(|p| !p.ends_with('/')) {
+            Some(path) => format!(
+                ". This one lacks {}. Rename, ignore or commit such files, then try again.",
+                format_args!("{path:?}")
+            ),
+            None => String::new(),
+        }
     );
     let existing: Vec<_> = stored(root, scope, snapshot)
         .into_iter()
@@ -493,7 +500,7 @@ impl Database {
     }
 
     fn read(path: PathBuf, snapshot: &Snapshot, other: Option<&Snapshot>) -> Option<Self> {
-        if snapshot.tree().is_empty() || snapshot.omitted_count() != 0 {
+        if snapshot.tree().is_empty() || snapshot.incomplete() {
             return None;
         }
         let conn = Connection::open_with_flags(
@@ -772,6 +779,10 @@ impl ReaderState {
                     // scip-python says that of installed packages too.
                     let own = path.is_some() && key.starts_with("rust-analyzer ");
                     let directory = if own { "." } else { self.directory(key)? };
+                    // The import of a release is about code from elsewhere.
+                    if key.ends_with('/') && packages::vendor(directory).is_some() {
+                        return None;
+                    }
                     Some(Box::new((key.to_owned(), directory.to_owned())))
                 });
                 let within = saved.as_ref().filter(|_| path.is_none());
@@ -1223,6 +1234,27 @@ impl<'db> File<'db> {
             let mut keys = defined.into_iter().filter_map(|id| reader.key(id));
             keys.any(|key| display::same_code(&key, &saved.0))
         })
+    }
+
+    /// The one of these that must be it, for a name that Go takes from a `vendor`
+    /// directory. The index names its package, and so the directory.
+    pub(crate) fn vendored(
+        &self,
+        span: Span,
+        index: &Index,
+        targets: &[Location<'_>],
+    ) -> Option<usize> {
+        let (this, site) = self.name(span.line, span.columns[0])?;
+        let (key, module) = this.data.symbols[&site.sym].saved.as_deref()?;
+        let vendor = packages::vendor(module)?;
+        let package = key.split('`').nth(1)?;
+        let own = |t: &Location<'_>| {
+            let rest = t.path.strip_prefix(vendor);
+            rest.and_then(parent) == Some(package) && self.can_define(span, index, t)
+        };
+        let mut own = targets.iter().enumerate().filter(|(_, t)| own(t));
+        let (at, _) = own.next()?;
+        own.next().is_none().then_some(at)
     }
 
     fn exists(&self, query: &str, params: impl rusqlite::Params) -> bool {

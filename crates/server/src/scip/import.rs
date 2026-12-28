@@ -272,7 +272,12 @@ fn expansions(occurrences: &[Bytes]) -> Result<HashMap<[usize; 4], Vec<String>>>
     Ok(found)
 }
 
+/// How scip-go names a module that it knows by its path.
+const GO_PATH: &str = "scip-go gomod /";
+
 struct Import<'a> {
+    /// The names of saved Go modules by their path.
+    modules: HashMap<String, String>,
     limit: &'a Limit,
     macros: HashMap<String, Macro>,
     /// Review Master built the index and compares the sources itself.
@@ -303,8 +308,16 @@ pub(super) fn spelling(word: &str) -> &str {
 }
 
 impl Import<'_> {
-    fn intern(&mut self, key: String) -> Result<usize> {
+    fn intern(&mut self, mut key: String) -> Result<usize> {
         ensure!(!key.is_empty() && key.len() <= 8192, "Invalid SCIP symbol");
+        // Its own index has the other name.
+        if key.starts_with(GO_PATH)
+            && let Some((package, _)) = display::identity(&key)
+            && let Some(path) = package.strip_prefix("gomod ")
+            && let Some(name) = self.modules.get(path)
+        {
+            key = key.replacen(path, name, 1);
+        }
         let local = key.starts_with("local ");
         let names = if local {
             &mut self.locals
@@ -724,6 +737,18 @@ fn rebase(project: &str, mut path: &str) -> Option<String> {
     })
 }
 
+/// Code that cgo writes into Go's build cache, such as a0/a01f…-d. The name is
+/// a hash of its content, so it never changes.
+fn go_cache(path: &str) -> bool {
+    let mut parts = path.rsplit('/');
+    let name = parts.next().and_then(|name| name.strip_suffix("-d"));
+    name.is_some_and(|hash| {
+        hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && parts.next() == Some(&hash[..2])
+    })
+}
+
 fn saved_source(entry: &Entry) -> bool {
     matches!(entry.mode, 0o100644 | 0o100755) && !entry.unavailable()
 }
@@ -764,6 +789,9 @@ pub(super) fn compile(
             skipped.push(format!("{path}: outside the repository"));
             continue;
         };
+        if index.tool == "scip-go" && go_cache(&path) {
+            continue;
+        }
         ensure!(
             !path.starts_with("../"),
             "The index has a file outside the repository, {}. Leave it out, such as by removing a \
@@ -804,6 +832,11 @@ pub(super) fn compile(
         CREATE INDEX uses ON sites(sym,def DESC,file,line,col);")?;
     let transaction = conn.transaction()?;
     let mut import = Import {
+        modules: if index.tool == "scip-go" {
+            super::packages::go_modules(root, reader, snapshot)?
+        } else {
+            HashMap::new()
+        },
         typescript: index.tool == "scip-typescript",
         clang: index.tool == "scip-clang",
         // Clang counts bytes. scip-python is JavaScript and counts as that does.
@@ -859,7 +892,11 @@ pub(super) fn compile(
                 ));
                 continue;
             };
-            let text = std::str::from_utf8(&bytes).context("Expected UTF-8 source for SCIP")?;
+            // Old source and tests of encodings. The columns would not fit.
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                skipped.push(format!("{name}: not UTF-8 text"));
+                continue;
+            };
             let mut doc = wire::Document::decode(record)?;
             doc.relative_path.clone_from(&name);
             match import.document(&transaction, id, doc, text) {
