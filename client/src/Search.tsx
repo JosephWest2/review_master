@@ -1124,7 +1124,7 @@ export function searchTools(
   const counted = () => {
     if (!text() || status() === "Searching…") return "";
     if (status() && !hits().length) return status();
-    return `${index() + 1} / ${hits().length}`;
+    return `${index() + 1} of ${hits().length}`;
   };
   const Bar = () => (
     <Show when={mode()}>
@@ -1190,7 +1190,7 @@ export function searchTools(
             <>
               <span aria-hidden="true">
                 {index() + 1} / {hits().length}
-              </span>
+              </span>{" "}
               <span class="spoken" role="status">
                 {counted()}
               </span>

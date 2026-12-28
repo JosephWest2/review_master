@@ -201,7 +201,7 @@ export async function keepsThePlace(page, root, env, rvw) {
   const counted = page.locator(".findBar [role=status]");
   assert.equal(await counted.textContent(), "");
   searched.resolve();
-  await heard("0 / 11");
+  await heard("0 of 11");
   await page.unroute("**/owner/search", late);
   await press("Escape");
   await guide.locator("h2").first().waitFor();
