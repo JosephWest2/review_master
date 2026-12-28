@@ -20,7 +20,7 @@ type Copies = BTreeMap<(PathBuf, String), (Entry, Instant)>;
 static COPIES: Mutex<Copies> = Mutex::new(BTreeMap::new());
 
 fn recent((entry, at): &(Entry, Instant)) -> bool {
-    at.elapsed() < Duration::from_secs(entry.size * 10 >> 20)
+    at.elapsed() < Duration::from_secs((entry.size * 10) >> 20)
 }
 
 struct Candidate {
