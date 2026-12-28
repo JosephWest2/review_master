@@ -79,8 +79,9 @@ export function Launcher(props: {
   });
   const pending = createMemo(() => entries(props.inbox.queue));
   const history = createMemo(() => entries(props.inbox.history));
-  // Enter opens the first row, until the arrows choose another. New reviews
-  // can come in above it, so it is known by its review or path.
+  // Enter opens the row that was typed in full, such as a path, or the first
+  // one, until the arrows choose another. New reviews can come in above it, so
+  // it is known by its review or path.
   const [picked, setPicked] = createSignal("");
   const rows = createMemo(() => [
     ...[...pending(), ...(resolved() || search() ? history() : [])].map(
@@ -88,8 +89,13 @@ export function Launcher(props: {
     ),
     ...repositories(),
   ]);
-  const chosen = () =>
-    ready() ? (rows().includes(picked()) ? picked() : rows()[0]) : undefined;
+  const chosen = () => {
+    if (!ready()) return;
+    const all = rows();
+    return (
+      [picked(), search().trim()].find((row) => all.includes(row)) ?? all[0]
+    );
+  };
   const prefix = createUniqueId();
   const rowId = (row: string) => `${prefix}-${encodeURIComponent(row)}`;
   function choose(step: number) {

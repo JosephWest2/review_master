@@ -79,6 +79,11 @@ export async function readReview(page, root, env, rvw) {
   await told.waitFor();
   const row = page.locator(".entry button").filter({ hasText: "Another harvest" }).first();
   assert.doesNotMatch(await row.textContent(), /read/);
+  // Enter opens a folder that was typed, and not a review of it.
+  const search = page.locator(".launcher input");
+  await search.fill(repo);
+  await page.locator(".launcher .repository.chosen").waitFor();
+  await search.fill("");
   await row.click();
   // Without a list it opens at the first change, not at the first file.
   await page.locator('.code[aria-label="basket/count.txt"] .row.active').waitFor();
