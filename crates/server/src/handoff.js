@@ -15,6 +15,7 @@ async function handedOver() {
 
 // The window may have closed between the navigation and the POST.
 if (await handedOver().catch(() => false)) {
+  document.body.style.padding = "1rem";
   document.body.textContent = "Opened in the Review Master window. You can close this tab.";
 } else {
   root.textContent = "";

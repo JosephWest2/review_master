@@ -904,7 +904,7 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
     return [contents.getURL(), await contents.mainFrame.executeJavaScript("location.href")];
   });
   const opens = (address) => {
-    const id = /#explore=(\w+)$/.exec(address)?.[1];
+    const id = /#explore=(\w+)/.exec(address)?.[1];
     return id && JSON.parse(readFileSync(join(data, "explorations", id), "utf8")).repo;
   };
   // Which page each one names, for a failure.
@@ -919,7 +919,8 @@ async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, f
   const saved = JSON.parse(readFileSync(join(data, "desktop/window.json"), "utf8"));
   known.saved = saved.path;
   const url = new URL(shown[0]);
-  assert.equal(saved.path, url.pathname + url.hash, says());
+  // The page adds its place, if it has one yet.
+  assert.equal(saved.path.split("&place=")[0], url.pathname + url.hash, says());
   cli("stop");
   start(rvw, port);
 }
