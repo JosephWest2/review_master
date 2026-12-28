@@ -1022,7 +1022,7 @@ export async function repositoryIndexes(page, fixture) {
       "fn add() {}\nfn total() { add() }\nfn main() { total(); big(); pick(); tall(); raw() }\n",
     );
     put("other.rs", "fn pick() {}\n");
-    put("tall.rs", `fn tall() {}${"\n".repeat(100002)}`);
+    put("tall.rs", `fn tall() {}${"\n".repeat(500_002)}`);
     put("raw.rs", "fn raw() {}\0");
     put("generated.rs", `fn big() {} fn pick() {} //${"x".repeat(2 ** 21)}`);
     commit();
@@ -1162,7 +1162,7 @@ export async function repositoryIndexes(page, fixture) {
     await source("SCIP").waitFor();
     assert.equal(list().length, 1);
     await show(rust, "generated.rs:");
-    assert.match(await rust.textContent(), /Files skipped · 1.*git.diff_bytes/);
+    assert.match(await rust.textContent(), /Files skipped · 1.*over the 2097152 that an index reads/);
     await press("Escape");
     await point(page, "fn total", "add");
     await press("v");

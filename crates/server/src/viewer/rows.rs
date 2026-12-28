@@ -295,11 +295,10 @@ impl Cache {
         let size = file.base.styles.as_ref().map_or(0, |s| s.1.bytes())
             + file.head.styles.as_ref().map_or(0, |s| s.1.bytes())
             + rows.capacity() * size_of::<Row>()
-            + rows
-                .iter()
-                .map(|r| r.text.capacity() + r.ending.capacity() + 32)
-                .sum::<usize>();
-        Ok(self.files.insert(key, file, size, 32 << 20))
+            + rows.iter().map(|r| r.text.capacity() + 16).sum::<usize>();
+        // A file that needs more is kept alone, or each page would read all of it.
+        let budget = 32 << 20;
+        Ok(self.files.insert(key, file, size.min(budget), budget))
     }
 
     fn side(
@@ -706,6 +705,7 @@ impl Cache {
             before: &data.before,
             after: &data.after,
             notices: &data.notices,
+            reason: data.reason.as_deref(),
             base,
             head,
             offset,
@@ -728,7 +728,7 @@ fn source<'a>(rows: impl Iterator<Item = &'a Row>) -> String {
     let mut text = String::new();
     for row in rows {
         text.push_str(&row.text);
-        text.push_str(&row.ending);
+        text.push_str(row.ending);
     }
     text
 }
@@ -933,7 +933,7 @@ impl Side {
             line,
             selected,
             text: &r.text,
-            ending: &r.ending,
+            ending: r.ending,
             words: vec![],
             tokens: self.tokens(line, &r.text),
         }
@@ -982,6 +982,8 @@ struct Page<'a> {
     before: &'a Option<Entry>,
     after: &'a Option<Entry>,
     notices: &'a [Notice],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
     base: &'a Side,
     head: &'a Side,
     offset: usize,
@@ -1012,7 +1014,7 @@ mod tests {
         let reader = Reader::new(root.path(), store).unwrap();
         fs::write(
             root.path().join("long.ts"),
-            "f(1, \"ab\");\n".repeat(100_000),
+            "f(1, \"ab\");\n".repeat(400_000),
         )
         .unwrap();
         let head = reader.capture("WORKTREE").unwrap();

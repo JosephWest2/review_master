@@ -214,7 +214,14 @@ fn worktree_is_raw_ignores_untracked_output_and_never_changes_git() {
     let view = r.reader.compare(&wt, Some(&base)).unwrap();
     assert_eq!(view.rows("tracked").unwrap().rows[1].text, "dirty");
     assert_eq!(view.rows("tracked").unwrap().notices, [Notice::RawFilter]);
-    assert!(view.rows("big").unwrap().notices.contains(&Notice::Large));
+    let big = view.rows("big").unwrap();
+    assert!(big.notices.contains(&Notice::Large));
+    assert_eq!(
+        big.reason.as_deref(),
+        Some(
+            "1.1 MB, over the 1 MB for a file that Git does not track. After git add the limit is 16 MB"
+        )
+    );
     assert_eq!(
         r.reader
             .compare(&base, Some(&wt))
@@ -263,14 +270,10 @@ fn hostile_targets_and_bounded_reads() {
         .unwrap();
     let large = r.unhurried().snapshot("WORKTREE").unwrap();
     assert!(large.files()["tracked"].unavailable());
+    let rows = r.reader.compare(&large, None).unwrap().rows("tracked");
     assert_eq!(
-        r.reader
-            .compare(&large, None)
-            .unwrap()
-            .rows("tracked")
-            .unwrap()
-            .notices,
-        [Notice::Large]
+        rows.unwrap().reason.as_deref(),
+        Some("16.1 MB, over the 16 MB that this view shows")
     );
 }
 

@@ -666,11 +666,18 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     assert_eq!(rename["head"]["language"], "python");
     assert_eq!(page("deleted")["rows"][0]["base"]["text"], "gone");
     assert_eq!(page("f")["rows"][0]["changed"], false);
-    for (path, notice) in [("binary", "Binary"), ("huge", "Large")] {
+    for (path, notice, reason) in [
+        ("binary", "Binary", "Binary file, 5 bytes"),
+        (
+            "huge",
+            "Large",
+            "One line has 2.1 MB, over the 2 MB that this view shows",
+        ),
+    ] {
         let p = page(path);
         assert_eq!(p["notices"], json!([notice]));
+        assert_eq!(p["reason"], reason);
         assert_eq!(p["rows"], json!([]));
-        assert!(p["after"]["size"].as_u64().unwrap() > 0);
     }
     request["path"] = json!("lines");
     request["marks"] = json!(true);

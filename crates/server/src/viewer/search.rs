@@ -390,6 +390,7 @@ fn scan(
     lacks: Option<Regex>,
     tx: &Sender,
 ) -> Result<()> {
+    let reader = &reader.of_many();
     let mut out = Results {
         tx,
         pattern,
@@ -495,7 +496,7 @@ mod tests {
                 base: Some(3),
                 head: None,
                 text: format!("🦀{}", "x".repeat(count)),
-                ending: String::new(),
+                ending: "",
             };
             let (tx, mut rx) = mpsc::channel(32);
             file_matches(&[row], "f", pattern.clone(), &tx).unwrap();
