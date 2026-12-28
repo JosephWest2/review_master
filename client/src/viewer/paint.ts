@@ -219,6 +219,22 @@ export class Heights {
   }
 }
 
+// A browser cuts off an element that is too tall, in Chrome at about 33 million pixels
+// of the screen. Zoom, text size, wrapping and another screen all move that point, so
+// ask how tall the lines became. Calls back when their end is lost or comes back.
+export function watchEnd(
+  block: HTMLElement,
+  tall: () => number,
+  cut: (cut: boolean) => void,
+  signal: AbortSignal,
+) {
+  const observer = new ResizeObserver(() =>
+    cut(block.getBoundingClientRect().height < tall() - 4),
+  );
+  observer.observe(block);
+  signal.addEventListener("abort", () => observer.disconnect());
+}
+
 // More rows than a window can show. A person's stylesheet can make the element
 // they scroll in as tall as all of them.
 export const mostRows = 2000;

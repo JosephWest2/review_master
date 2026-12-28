@@ -311,7 +311,9 @@ export function Code(props: {
   }
   const [message, setMessage] = createSignal("");
   const [notices, setNotices] = createSignal("");
-  const banner = () => [props.badge, notices()].filter(Boolean).join(" · ");
+  const [cut, setCut] = createSignal("");
+  const banner = () =>
+    [props.badge, notices(), cut()].filter(Boolean).join(" · ");
   const [doc, setDoc] = createSignal<MarkdownEvent[]>();
   const [visible, setVisible] = createSignal(false);
   const [allRemoved, setAllRemoved] = createSignal(0);
@@ -349,6 +351,7 @@ export function Code(props: {
     setNewName();
     setVisible(false);
     setNotices("");
+    setCut("");
     props.report("");
     if (!input || place.target?.missing) {
       setMessage(
@@ -605,6 +608,12 @@ export function Code(props: {
         beginJump: props.beginJump,
         expand: props.expand,
         fail: props.fail,
+        cut: (cut) =>
+          setCut(
+            cut
+              ? `The end of this file does not show, because the browser cannot draw a page this tall. Smaller text ${page.comparison && input.layout !== "new" ? "or New only " : ""}shows more of it, and your editor shows all`
+              : "",
+          ),
         report: (line, side) => {
           const { links } = file;
           const attached = links.attached(side);

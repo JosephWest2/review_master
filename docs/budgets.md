@@ -112,19 +112,24 @@ milliseconds unless a row says otherwise.
   text of a cold 1,500-line Rust file takes 99 to 117 ms beside them, and 65 to 81 ms alone.
 - Large text files have no budget of their own. The limits of the view (16 MB, 500,000 lines, 2 MB for
   a line) come from these numbers (2026-12-28, #1089, a 4-core machine 1.5 times slower than that of the
-  budget, headless Chrome), each file with one changed line, compared with its old version:
+  budget, headless Chrome). Each file has one changed line, unless the table says otherwise.
 
-  | File | Open | End, not read yet | Find | Daemon, highest |
-  | --- | --- | --- | --- | --- |
-  | 3 MB, 200,000 lines | 36 to 135 ms | 56 ms | 27 ms | 128 MB |
-  | 6 MB, 400,000 lines | 212 ms | 54 ms | 39 ms | 164 MB |
-  | 14 MB, 480,000 lines | 278 ms | 39 to 67 ms | | 115 MB |
-  | The same, all lines in another order | 4.9 s | 62 to 77 ms | | 187 MB |
-  | One line of 1.5 / 2 / 5 MB | 1.2 to 1.6 / 1.9 / 4.4 s | | | |
+  | File | Open | A jump to rows not read yet | Daemon, highest |
+  | --- | --- | --- | --- |
+  | 3 MB, 200,000 lines | 36 to 135 ms | 56 ms | 128 MB |
+  | 6 MB, 400,000 lines | 212 ms | 54 ms | 164 MB |
+  | 14 MB, 480,000 lines | 78 to 278 ms | 30 to 67 ms | 115 MB |
+  | The same, all lines in another order | 3.3 s | 58 to 67 ms | 188 MB |
+  | One line of 1.5 / 2 / 5 MB | 1.2 to 1.6 / 1.9 / 4.4 s | | |
 
-  The window holds 5 to 8 MB of script memory with any of them, and the daemon is back at 33 MB after
-  80 s idle. Untracked files keep their limit of 1 MB, because the page looks every 2.5 s and each
-  look at a changed file keeps a copy: a growing log of 3.6 MB wrote 38 MB in 30 s.
+  The comparison alone took 0.1 to 0.2 s with a line added to each of 100,000 records or every
+  second of 480,000 equal lines changed, and 1.2 to 3.1 s with 500,000 lines in another order.
+  The daemon is back at 32 MB after 80 s idle. It keeps one such file beside smaller ones. Two that are
+  read in turn, as in two windows, are compared again for each page. So is the file for each comment
+  on it when a revision comes: 10 comments took 3.5 s in 3 MB of YAML and 3.1 s in 8 MB of JSON.
+
+  Untracked files keep their limit of 1 MB, because the page looks every 2.5 s and each look at a
+  changed file keeps a copy: a growing log of 3.6 MB wrote 38 MB in 30 s.
 - Scroll: the budget counts main-thread work, the part the harness can attribute to the
   application. No row was blank in 720 samples per tree.
 - Peek scrolls the whole file (2026-12-26, 87e8fa3a, a 4-core Xeon at 2.30 GHz, slower than the machine

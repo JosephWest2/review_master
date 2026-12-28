@@ -28,8 +28,8 @@ impl Default for Budgets {
             timeout_ms: 8000,
             bytes: MAX_BYTES,
             files: MAX_FILES,
-            // All that a snapshot holds of a file. A page has 27 pixels for a line, and a
-            // browser gives an element about 33 million.
+            // All that a snapshot holds of a file. The end of 500,000 lines can still be
+            // past what a browser draws, and then the page says so (`watchEnd`).
             diff_bytes: MAX_FILE,
             diff_lines: 500_000,
             file_bytes: MAX_FILE,

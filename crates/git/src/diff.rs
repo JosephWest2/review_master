@@ -320,13 +320,23 @@ impl<'a> Comparison<'a> {
         let b = data(after);
         let budgets = &op.reader.budgets;
         // The new file first, whose size a person means.
-        let sides = [(after, Some(self.at), path), (before, self.base, previous)];
-        for (entry, shot, path) in sides {
+        let sides = [
+            (false, after, Some(self.at), path),
+            (true, before, self.base, previous),
+        ];
+        let of = |old: bool, reason: String| {
+            Some(if old && after.is_some() {
+                format!("The old version: {reason}")
+            } else {
+                reason
+            })
+        };
+        for (old, entry, shot, path) in sides {
             let Some(entry) = entry else { continue };
             let untracked = || shot.is_some_and(|s| s.untracked.iter().any(|p| p == path));
             let absent = entry.unavailable();
             let limit = if absent {
-                budgets.file_bytes
+                budgets.file_bytes.min(budgets.diff_bytes)
             } else {
                 budgets.diff_bytes
             } as u64;
@@ -349,19 +359,19 @@ impl<'a> Comparison<'a> {
             };
             if !reason.is_empty() {
                 result.notices.push(Notice::Large);
-                result.reason = Some(reason);
+                result.reason = of(old, reason);
                 return Ok(result);
             }
             if entry.mode == 0o160000 {
                 result.notices.push(Notice::Submodule);
-                result.reason = Some("Submodule".into());
+                result.reason = of(old, "Submodule".into());
                 return Ok(result);
             }
         }
-        for bytes in [b, a] {
+        for (old, bytes) in [(false, b), (true, a)] {
             if bytes.contains(&0) {
                 result.notices.push(Notice::Binary);
-                result.reason = Some(format!("Binary file, {}", size(bytes.len() as u64)));
+                result.reason = of(old, format!("Binary file, {}", size(bytes.len() as u64)));
                 return Ok(result);
             }
             let (mut count, mut longest) = (0, 0);
@@ -379,7 +389,7 @@ impl<'a> Comparison<'a> {
             };
             if !reason.is_empty() {
                 result.notices.push(Notice::Large);
-                result.reason = Some(reason);
+                result.reason = of(old, reason);
                 return Ok(result);
             }
         }
@@ -436,16 +446,14 @@ fn similarity(a: &[u8], b: &[u8]) -> usize {
     common * 100 / size
 }
 
-// Histogram is quadratic where equal lines moved: 24 s for 300,000 lines whose blocks
-// changed places. Myers takes 3.4 s at worst for 500,000.
+// Above 100,000 lines Myers, because Histogram is quadratic where equal lines moved: 24 s
+// for 300,000. The step that moves changes to better places is quadratic too, between
+// equal lines, and only makes them read better.
 fn compare(input: &InternedInput<&[u8]>) -> Diff {
-    let long = input.before.len().max(input.after.len()) > 100_000;
-    let algorithm = if long {
-        Algorithm::Myers
-    } else {
-        Algorithm::Histogram
-    };
-    let mut diff = Diff::compute(algorithm, input);
+    if input.before.len().max(input.after.len()) > 100_000 {
+        return Diff::compute(Algorithm::Myers, input);
+    }
+    let mut diff = Diff::compute(Algorithm::Histogram, input);
     diff.postprocess_lines(input);
     diff
 }

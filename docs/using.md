@@ -614,7 +614,9 @@ is in. These names stay the same from one version to the next. Other class names
 
 A text file shows, with its changes, up to 16 MB, 500,000 lines and 2 MB for one line. A new file
 that Git does not track shows up to 1 MB, and up to 16 MB after `git add`. For any other file the
-page says what it is or which limit it passes, and has a button for your editor. `rvw config search
+page says what it is or which limit it passes, and has a button for your editor. A browser cannot draw
+a page of any height, so with large text or on a sharp screen the end of a very long file can be out of
+reach. A line above the code says so. `rvw config search
 git` lists the reader limits you can change. These you cannot:
 
 - Search in all files leaves out files over 2 MB and says how many it skipped. Find in the open file

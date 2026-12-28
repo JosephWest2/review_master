@@ -296,9 +296,9 @@ impl Cache {
             + file.head.styles.as_ref().map_or(0, |s| s.1.bytes())
             + rows.capacity() * size_of::<Row>()
             + rows.iter().map(|r| r.text.capacity() + 16).sum::<usize>();
-        // A file that needs more is kept alone, or each page would read all of it.
-        let budget = 32 << 20;
-        Ok(self.files.insert(key, file, size.min(budget), budget))
+        // Each page of a file that is not kept reads all of it again. So one that needs more
+        // is kept too, and leaves room for the next file, which the window reads ahead.
+        Ok(self.files.insert(key, file, size.min(24 << 20), 32 << 20))
     }
 
     fn side(
@@ -1017,14 +1017,17 @@ mod tests {
             "f(1, \"ab\");\n".repeat(400_000),
         )
         .unwrap();
+        fs::write(root.path().join("next.ts"), "f(1);\n").unwrap();
         let head = reader.capture("WORKTREE").unwrap();
         let revision = Revision {
             payload: json!({ "head": head }),
             ..Default::default()
         };
         let cache = Cache::default();
-        let read = || cache.file(&reader, &revision, "long.ts", None).unwrap();
-        assert!(Arc::ptr_eq(&read(), &read()));
+        let read = |path| cache.file(&reader, &revision, path, None).unwrap();
+        let long = read("long.ts");
+        read("next.ts");
+        assert!(Arc::ptr_eq(&long, &read("long.ts")));
     }
 
     // c.hl.header-uses-c-query

@@ -1390,6 +1390,15 @@ async function generatedFiles(page, { dir, git, agent, run, rvw }) {
   const row = (text) => page.locator(".code .row").filter({ hasText: text });
   await row('"id": 1,').first().waitFor();
   await page.locator(".banner").filter({ hasText: "Plain text · too long to colour" }).waitFor();
+  // With large text the lines are taller than what a browser draws, and the page says
+  // that the end is missing. It is back with the text as it was, in the open file.
+  const cut = page.locator(".banner").filter({ hasText: "The end of this file does not show" });
+  const looks = ["viewer.code_scale", "viewer.line_spacing"];
+  run(rvw, ["config", "set", `${looks[0]}=300`]);
+  run(rvw, ["config", "set", `${looks[1]}=200`]);
+  await cut.waitFor();
+  for (const key of looks) run(rvw, ["config", "unset", key]);
+  await cut.waitFor({ state: "detached" });
   await page.keyboard.press("End");
   await row('"id": 49998,').first().waitFor();
   const anchor = JSON.stringify({ path: "api.json", lines: [250_001, 250_001] });
