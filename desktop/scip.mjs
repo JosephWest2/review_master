@@ -1316,15 +1316,16 @@ export async function repositoryIndexes(page, fixture) {
     await show(python, "Attached · current");
     await press("Escape");
 
-    // A page that follows the working tree, after an edit.
+    // A page that follows the working tree, after an edit in another file.
     await page.evaluate(async (repo) => {
       const { owner } = await import("/session.js");
       const { exploration_id } = await (await owner("explore", { repo })).json();
       location.hash = `explore=${exploration_id}`;
     }, repo);
+    await page.locator('.file[data-path="order.rs"]').click();
     await source("SCIP").waitFor();
-    const saved = readFileSync(join(repo, "order.rs"));
-    put("order.rs", `${saved}// edited\n`);
+    const saved = readFileSync(join(repo, "order.py"));
+    put("order.py", `${saved}# edited\n`);
     await source("Parser").waitFor();
     await press("Shift+i");
     await rust.getByTitle("Built for an earlier state").waitFor();
@@ -1346,7 +1347,7 @@ export async function repositoryIndexes(page, fixture) {
     index("build", "--language", "rust");
     await show(page.locator(".messages"), "The index is ready.");
     await source("SCIP").waitFor();
-    put("order.rs", saved);
+    put("order.py", saved);
     await page.goto(review.items[0].url);
     await source("SCIP").click();
 
@@ -1380,7 +1381,8 @@ export async function repositoryIndexes(page, fixture) {
     await show(rust, "Attached · current");
     put("order.rs", "// checkout moved\n");
     await button(rust, "Detach").click();
-    await show(rust, "No index");
+    // The one of the edited state is left.
+    await rust.getByTitle("Built for an earlier state").waitFor();
     await show(python, "Attached · current");
     await source("Parser").waitFor();
     await press("Escape");
