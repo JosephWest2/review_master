@@ -58,6 +58,9 @@ export interface Viewer {
   across(side: Side): number;
   // The place the cursor last went to, to measure again with nameRect.
   destination(): Source | undefined;
+  // How far the code is scrolled past the start of these lines, while all of
+  // them are in view.
+  inView(side: Side, first: number, last?: number): number | undefined;
   // Where that name is now, also above or below the visible rows.
   nameRect(source: Source): DOMRect | undefined;
   // Where its line is in the scrolled content, and its text while painted.

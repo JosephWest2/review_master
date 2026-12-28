@@ -4712,10 +4712,9 @@ export async function closingLetter(page, review, window) {
   await press("q");
   // The dialog returns focus to the draft, which must not get the letter.
   await press("Control+Shift+p");
-  // Escape first clears the search, as the browser does it.
   await press("q");
-  await press("Escape");
-  assert.equal(await palette.getByRole("searchbox").inputValue(), "");
+  assert.equal(await palette.getByRole("searchbox").inputValue(), "q");
+  await palette.getByRole("searchbox").fill("");
   const close = palette.locator(".cap button");
   await palette.getByRole("button", { name: /^Keep draft and close\s*Esc\s*q$/ }).waitFor();
   await close.focus();

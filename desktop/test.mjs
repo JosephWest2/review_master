@@ -67,6 +67,7 @@ import { fileNotes, noteFromAnotherComparison, noteReview } from "./notes.mjs";
 import { resizePanes } from "./panes.mjs";
 import { parts } from "./parts.mjs";
 import { wholeFileInPeek } from "./peek.mjs";
+import { keepsThePlace } from "./place.mjs";
 import { placementProbe } from "./probe-placement.mjs";
 import { readReview } from "./reading.mjs";
 import { attachedNavigation } from "./scip.mjs";
@@ -2148,6 +2149,8 @@ async function reviewsInBrowser(
   await exploration(tab, root, env, rvw, pairBrowser, submission, phase);
   phase("late colours");
   await lateColours(tab, root, env, rvw, pairBrowser);
+  phase("keeping the place");
+  await keepsThePlace(tab, root, env, rvw);
   phase("filtered files");
   await filteredFiles(tab, root, env, rvw, pairBrowser);
   phase("index after a commit");

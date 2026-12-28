@@ -1894,6 +1894,10 @@ pre {
   min-height: 0;
   padding: 2rem;
 }
+/* It fills the pane, and has the keyboard whenever it opens. */
+.document:focus-visible {
+  outline: none;
+}
 .document article {
   max-width: 75ch;
   font-size: 1.1rem;

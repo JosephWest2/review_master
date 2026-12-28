@@ -774,9 +774,7 @@ async function diffAppearance(page) {
     await page.locator(".top .settingsButton").click();
     await dialog.getByRole("searchbox").fill("comparisons");
   };
-  // Escape clears the search first when a reset has moved focus there.
   const close = async () => {
-    await dialog.getByRole("searchbox").fill("");
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
   };

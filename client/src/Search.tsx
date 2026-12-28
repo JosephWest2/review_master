@@ -196,7 +196,13 @@ function NavigationPanel(
             <code class="cut" title={l.list()?.title}>
               {l.list()?.definition}
             </code>
-            <span class="provenance">
+            <span
+              class="provenance"
+              title={
+                l.list()?.badge &&
+                "Only the name leads here. The code it is from can be missing, such as a submodule that is not checked out."
+              }
+            >
               {choicesTitle(
                 l.list()?.badge ? "Possible" : "Multiple",
                 l.list()?.locations.length ?? 0,
@@ -458,7 +464,8 @@ export function searchTools(
   newOnly: () => boolean,
   locations: Lists,
   { anchor }: Pick<ReturnType<typeof followCode>, "anchor">,
-  source: () => void,
+  // Shows the source, and returns the way back if it was a rendered document.
+  source: () => (() => void) | undefined,
   fail: (e: unknown) => void,
 ) {
   const [mode, setMode] = createSignal<Mode>();
@@ -491,6 +498,7 @@ export function searchTools(
   let seen: Place["match"];
   function arrive(at?: Place["match"]) {
     moved = true;
+    rendered = undefined;
     seen = at;
     setMatch();
   }
@@ -661,7 +669,10 @@ export function searchTools(
     if (before) before[option] = on;
     set(on);
   }
+  // How to go back to the document that Find opened on. A jump leaves it.
+  let rendered: { back: () => void; jumps: number } | undefined;
   function stop() {
+    rendered = undefined;
     batch(() => {
       setMode();
       restore();
@@ -776,8 +787,10 @@ export function searchTools(
     ),
   );
   function start(next: Mode) {
-    if (next === "file") source();
-    else if (results && !sameSnapshot(results.snapshot, newest()))
+    if (next === "file") {
+      const back = source();
+      if (back) rendered = { back, jumps: locations.jumped() };
+    } else if (results && !sameSnapshot(results.snapshot, newest()))
       setRefresh((n) => n + 1);
     setMode(next);
     queueMicrotask(() => {
@@ -786,8 +799,10 @@ export function searchTools(
     });
   }
   function close() {
+    const from = rendered;
     stop();
     viewer()?.focus();
+    if (from?.jumps === locations.jumped()) from.back();
   }
   function dismissPin(pin: Locations) {
     locations.close(pin);

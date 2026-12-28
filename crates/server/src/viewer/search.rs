@@ -343,11 +343,13 @@ fn scan(
         .at
         .files()
         .iter()
-        .filter(|(name, _)| {
-            (dir.is_empty()
-                || name
-                    .strip_prefix(dir)
-                    .is_some_and(|rest| rest.starts_with('/')))
+        .filter(|(name, entry)| {
+            // A link or a submodule has no text of its own to skip.
+            matches!(entry.mode, 0o100644 | 0o100755)
+                && (dir.is_empty()
+                    || name
+                        .strip_prefix(dir)
+                        .is_some_and(|rest| rest.starts_with('/')))
                 && (!q.changed_only
                     || view
                         .changed_paths()
@@ -526,6 +528,7 @@ mod tests {
         fs::write(root.path().join("empty"), "").unwrap();
         fs::write(root.path().join("binary"), b"other\x00text").unwrap();
         fs::write(root.path().join("invalid"), b"other\xfftext").unwrap();
+        std::os::unix::fs::symlink("g", root.path().join("link")).unwrap();
         fs::write(root.path().join("literal"), "a.*b").unwrap();
         fs::write(root.path().join("deleted"), "pear").unwrap();
         let before = reader.snapshot("WORKTREE").unwrap();
@@ -547,6 +550,8 @@ mod tests {
             loop {
                 for batch in records(&rx.try_recv().unwrap()) {
                     if batch["done"] == true {
+                        // The binary and the invalid file at most, not the link.
+                        assert!(batch["skipped"].as_u64() <= Some(2), "{batch}");
                         return hits;
                     }
                     hits.extend(batch["hits"].as_array().unwrap().iter().cloned());

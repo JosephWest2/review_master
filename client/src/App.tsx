@@ -104,6 +104,7 @@ import {
   isCurrent,
   itemPlace,
   leave,
+  left,
   link,
   type Place,
   type Position,
@@ -117,7 +118,13 @@ import { Palette } from "./Palette";
 import { AddItem, Note, Reading } from "./Reading";
 import { records } from "./viewer/links";
 import { howMany } from "./viewer/markers";
-import { type Opened, type Page, query, type Rows } from "./viewer/rows";
+import {
+  type FileInfo,
+  type Opened,
+  type Page,
+  query,
+  type Rows,
+} from "./viewer/rows";
 import {
   fullPath,
   peekLine,
@@ -164,6 +171,11 @@ export function App() {
   const waiting = () => inbox().queue.filter((e) => e.review.scope === scope());
   const payload = () => shot()?.revision.payload ?? rev()?.payload;
   const git = () => shot()?.git ?? true;
+  // Whether a side is the working tree, which can change.
+  const live = () => {
+    const { head, base } = shot()?.revision.payload ?? {};
+    return !!head?.live || !!base?.live;
+  };
   const [place, setTarget] = createSignal<Place>();
   // The place the file was opened at. An amendment changes only the target.
   const [openedAt, setOpenedAt] = createSignal<Place>();
@@ -891,6 +903,8 @@ export function App() {
     if (changes !== undefined) setChanges(changes);
     if (baseVisit !== undefined) setBaseVisit(baseVisit);
   }
+  // The rendered document takes the keys that the code takes.
+  const reader = () => viewer() ?? display()?.document;
   // These act on what is on screen. One that comes while something loads waits
   // for it, and for those before it, so that quick presses end where slow ones
   // do. The toolbar shows at once what they lead to. Buttons press them too.
@@ -1107,7 +1121,16 @@ export function App() {
     const before = range.side === "base" ? (item.target.lines?.length ?? 0) : 0;
     return { ...range, index: before + range.index };
   }
-  function atRange({ index, side, first, last }: NonNullable<Place["range"]>) {
+  // Where the code already shows these lines, they stay.
+  function stays(path: string, side: Side, first: number, last?: number) {
+    const page = source();
+    const shown = side === "base" ? (page?.previous ?? page?.path) : page?.path;
+    return path === shown ? viewer()?.inView(side, first, last) : undefined;
+  }
+  // A path says that the item is from the snapshot on screen.
+  function atRange(range: NonNullable<Place["range"]>, path?: string) {
+    const { index, side, first, last } = range;
+    const offset = path ? stays(path, side, first, last) : undefined;
     return {
       range: { index, side, first, last },
       changes: false,
@@ -1117,13 +1140,13 @@ export function App() {
       position: {
         side,
         line: first,
-        active: { side, line: first, column: 1, offset: 0 },
+        active: { side, line: first, column: 1, offset },
       },
     };
   }
   function goRange(item: Item, range: ItemRange) {
     batch(() => {
-      go(item, true, atRange(displayed(item, range)));
+      go(item, true, atRange(displayed(item, range), item.target.path));
       setRendered(false);
     });
   }
@@ -1134,6 +1157,24 @@ export function App() {
     if (!newer()) return move(next);
     dismissSidebar();
     open(next);
+  }
+  // The name that a file of the last commit has in the working tree. A
+  // comparison opens it under that name by itself.
+  async function newName(old: string) {
+    const here = place();
+    if (!here || compared() || !git() || !payload()?.head.live) return;
+    const { exploration_id } = await capture({
+      from: snapshot(),
+      compare: "HEAD",
+    });
+    const { files } = await request<{ files: FileInfo[] }>("file_tree", {
+      exploration_id,
+      include: `^${old.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}$`,
+    });
+    const file = files.find((f) => f.previous === old);
+    if (!file) return;
+    const { path } = file;
+    return { path, open: () => move({ ...here, target: { path } }) };
   }
   // Without a value, these turn it on or off.
   function showSplit(on?: boolean) {
@@ -1154,7 +1195,7 @@ export function App() {
   function preserve(
     action: () => void,
     focused = document.activeElement?.classList.contains("code") ?? false,
-    position?: Position,
+    at?: Pick<Place, "position" | "scrolled">,
   ) {
     const here = place();
     if (!here) return;
@@ -1162,8 +1203,7 @@ export function App() {
       const kept = readerRange();
       const was = showing();
       action();
-      const next = { ...state(here), kept };
-      if (position) next.position = position;
+      const next = { ...state(here), kept, ...at };
       update(next);
       if (showing() === was) return;
       focusNext = focused;
@@ -1203,7 +1243,8 @@ export function App() {
       const position = await place?.(next);
       if (!current()) return;
       // Another layout can have replaced the code the place was taken from.
-      if (input() === from) preserve(() => setOpen(open), true, position);
+      if (input() === from)
+        preserve(() => setOpen(open), true, position && { position });
       else preserve(() => setOpen(open));
     } catch (e) {
       if (current()) fail(e);
@@ -1639,13 +1680,7 @@ export function App() {
     const watching = path();
     // It was said of the file that was open before.
     setPending();
-    if (
-      !current ||
-      ![current.revision.payload.head, current.revision.payload.base].some(
-        (s) => s?.live,
-      )
-    )
-      return;
+    if (!current || !live()) return;
     let stopped = false,
       running = false;
     // Peek, a list, a jump that waits for the index, a card and marked text would
@@ -1799,10 +1834,15 @@ export function App() {
     const { target, column = 1, lastColumn, badge } = location;
     const side = target.base_lines ? "base" : "head";
     const line = (target.base_lines ?? target.lines)?.[0]?.[0] ?? 1;
+    const here = place(),
+      v = viewer(),
+      page = v?.rows.page;
+    const same = JSON.stringify(at) === JSON.stringify(snapshot());
+    const offset = same ? stays(target.path, side, line) : undefined;
     const position = {
       side,
       line,
-      active: { side, line, column, lastColumn, offset: 0 },
+      active: { side, line, column, lastColumn, offset },
     } as const;
     const next: Place = {
       ...at,
@@ -1813,13 +1853,10 @@ export function App() {
       changes: false,
       badge: badge && [badge, side, `line ${line}`].join(" · "),
     };
-    if (JSON.stringify(at) !== JSON.stringify(snapshot())) {
+    if (!same) {
       open(next);
       return;
     }
-    const here = place(),
-      v = viewer(),
-      page = v?.rows.page;
     if (
       badge &&
       here &&
@@ -1854,6 +1891,7 @@ export function App() {
     locations,
     originFor,
     visit,
+    (side) => payload()?.[side]?.omitted ?? [],
     fail,
   );
   createEffect(
@@ -1876,15 +1914,30 @@ export function App() {
     () => {
       const doc = display()?.document;
       const at = doc?.scrolled();
+      const file = path();
+      const before = { rendered: rendered(), changes: changes() };
+      const position: Position | undefined = doc &&
+        at && { side: doc.side, line: at.line, offset: 0, passive: true };
       preserve(
         () => {
           if (doc || !display()) setRendered(false);
           setChanges(false);
         },
         false,
-        doc &&
-          at && { side: doc.side, line: at.line, offset: 0, passive: true },
+        position && { position },
       );
+      if (!doc) return;
+      return () => {
+        if (path() !== file || rendered() !== false) return;
+        preserve(
+          () => {
+            setRendered(before.rendered);
+            setChanges(before.changes);
+          },
+          true,
+          { scrolled: at },
+        );
+      };
     },
     fail,
   );
@@ -1982,7 +2035,7 @@ export function App() {
     const range = list[index];
     if (!range) return;
     batch(() => {
-      move({ ...here, ...atRange(range) });
+      move({ ...here, ...atRange(range, here.target?.path) });
       setRendered(false);
     });
   }
@@ -2298,7 +2351,7 @@ export function App() {
       ...session.commands(),
       ...search.commands(),
       { id: "find_file", run: () => modal("finder") },
-      ...(viewer()?.commands() ?? []),
+      ...(reader()?.commands() ?? []),
       {
         id: "copy_reference",
         enabled: !!viewer() || documentMode(),
@@ -2379,6 +2432,11 @@ export function App() {
         run: openEditor,
         enabled: !editorReason(),
       },
+      {
+        id: "reload",
+        run: () => void reload(),
+        enabled: live(),
+      },
       { id: "reveal_file", run: () => reveal() },
       { id: "filter_files", run: () => reveal(true) },
       {
@@ -2443,7 +2501,7 @@ export function App() {
         run: () => modal("line"),
         enabled: !!viewer(),
       },
-      { id: "focus_code", run: () => viewer()?.focus() },
+      { id: "focus_code", run: () => reader()?.focus() },
       { id: "back", run: () => travel("back") },
       { id: "forward", run: () => travel("forward") },
       { id: "commands", run: () => modal("commands") },
@@ -2515,7 +2573,17 @@ export function App() {
       return;
     // A held key does not go on once it is let go.
     if (e.repeat && keys().length) return;
-    if (!launcher() && view()) dispatch(commands(), e);
+    if (launcher() || !view()) return;
+    // A list or panel with the focus scrolls with its own keys while a document
+    // is open.
+    const elsewhere =
+      e.target instanceof Element &&
+      !e.target.matches("body,.document,.document *");
+    const own = elsewhere ? (display()?.document?.commands() ?? []) : [];
+    dispatch(
+      commands().filter((c) => !own.some(({ id }) => id === c.id)),
+      e,
+    );
   }
   // The browser answers later, and only where there is somewhere to go.
   function travel(way: "back" | "forward") {
@@ -2529,7 +2597,9 @@ export function App() {
     });
   }
   function back(e: PopStateEvent) {
-    const restore = () => open(e.state?.left ?? e.state ?? link(), "restore");
+    const here = place();
+    if (here) leave(state(here));
+    const restore = () => open(left() ?? e.state ?? link(), "restore");
     if (loading?.travels) goOn(loading, restore);
     else restore();
   }
@@ -2538,8 +2608,7 @@ export function App() {
     drop(true);
     moveOn();
   }
-  const reopen = () =>
-    open(history.state?.left ?? history.state ?? link(), "restore");
+  const reopen = () => open(left() ?? history.state ?? link(), "restore");
   // The browser can bring a page back as it was when it was left. What it still
   // waited for then belongs to that visit.
   function comesBack(e: PageTransitionEvent) {
@@ -2617,8 +2686,8 @@ export function App() {
     });
     // A link to the same address opens the place it names. The browser can give
     // it the state of the entry it replaces.
-    const { left, ...named } = history.state ?? link();
-    open(left && pageLoad?.type !== "navigate" ? left : named, "startup");
+    const named = history.state ?? link();
+    open((pageLoad?.type !== "navigate" && left()) || named, "startup");
     onCleanup(() => {
       navigation++;
       controller.abort();
@@ -3144,6 +3213,7 @@ export function App() {
                   oldComments={oldComments()}
                   input={input()}
                   offline={!!offline()}
+                  renamed={newName}
                   onward={() =>
                     (locations.list()?.locations.length ?? 0) > 1
                       ? tip(

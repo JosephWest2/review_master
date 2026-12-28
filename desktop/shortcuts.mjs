@@ -374,10 +374,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     assert.match(await clash.textContent(), new RegExp(`^${key} is also ${other}`));
     assert.deepEqual(await found.allTextContents(), rows);
   }
-  // Escape clears the search first, and the same key again changes nothing.
-  await search.focus();
-  await press("Escape");
-  assert.equal(await search.inputValue(), "");
+  // The same key again changes nothing.
+  await search.fill("");
   await button("Change e for Reveal file").click();
   await press("e");
   await live(() => config({ add_item: ["F8"] }));
@@ -810,6 +808,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await press("Shift+l");
   await button("Explore pears").click();
   await gone(launcher);
+  await offers();
   await press("Shift+l");
   await launcher.fill("weigh");
   await press("Enter");
