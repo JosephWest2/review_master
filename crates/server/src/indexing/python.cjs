@@ -56,6 +56,12 @@ function declared(visitor, node, declarations) {
 }
 const compile = Module.prototype._compile;
 Module.prototype._compile = function (code, file, ...rest) {
+  // In "from a import x" the name is that of this import, also after another.
+  if (file.endsWith("scip-python.js"))
+    code = code.replace(
+      /(getDeclarationsForNameNode\((\w+)\.name\);if\((\w+)\)\{const \w+=)\3\[0\]/,
+      "$1$3.find((d)=>d.node===$2)??$3[0]",
+    );
   if (file.endsWith("scip-python.js"))
     code = `${code.replace(/const (\w+)=(\w+)\[0\];return this\.emitDeclaration\((\w+),\1\)/, "return declared(this,$3,$2)")}\n${declared}`;
   if (file.endsWith("scip-python.js"))

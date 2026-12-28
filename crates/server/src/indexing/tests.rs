@@ -2968,7 +2968,8 @@ getPackageInfo(n){return n.own}
 getScipSymbol(n){return this.globalSymbols.get(n.id)??n.id}
 pushNewOccurrence(e,s){this.said.push(`${e.start}-${e.length} lacks ${s}`)}
 visitName(e){const t=this.evaluator.getDeclarationsForNameNode(e)||[];const i=t[0];return this.emitDeclaration(e,i)}
-emitDeclaration(e,t){this.said.push(this.getScipSymbol(t.node))}}
+emitDeclaration(e,t){this.said.push(this.getScipSymbol(t.node))}
+makeScipSymbol(i){const e=this.evaluator.getDeclarationsForNameNode(i.name);if(e){const t=e[0],s=this.evaluator.resolveAliasDeclaration(t,!0);return s.node.id}}}
 const file={statements:[{},{start:20,length:9}]},place=(id,own=true)=>({type:1,node:{id,own,parent:file}});
 const star=(to,own=true)=>({type:8,node:{id:7,isWildcardImport:true,own},to});
 const named=(to)=>({type:8,node:{id:"import",own:true},to});
@@ -2979,7 +2980,8 @@ say([star(base)]);say([star(place("library",false))]);say([local]);
 say([star(base),local]);say([star(base),star(late)]);say([named(base),local]);say([local,star(base)]);
 say([star(base),local],undefined,[star(base)]);
 const at={id:"local",own:true,parent:file};const own={type:1,node:at};at.found=[star(base),own];const v=new V(at.found);v.visitName(at);console.log(v.said.join(", "));
-say([star(base),star(base)]);say([module_("json"),{...local,isInExceptSuite:true}]);say([module_("os"),module_("os")]);say([star(place("library",false),false),local])"#,
+say([star(base),star(base)]);say([module_("json"),{...local,isInExceptSuite:true}]);say([module_("os"),module_("os")]);say([star(place("library",false),false),local]);
+const second={name:{found:[named(base)]}};second.name.found.push({type:8,node:second,to:late});console.log(new V().makeScipSymbol(second))"#,
     )?;
     let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/indexing/python.cjs");
     let mut node = std::process::Command::new("node");
@@ -3005,6 +3007,8 @@ say([star(base),star(base)]);say([module_("json"),{...local,isInExceptSuite:true
         "os",
         // Two declarations in a library, as of "os.path".
         "7",
+        // The name in the second of two imports.
+        "late",
     ];
     assert_eq!(said.lines().collect::<Vec<_>>(), expected);
     Ok(())
