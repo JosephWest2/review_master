@@ -2303,6 +2303,8 @@ Count all three.`,
       .count(),
     0,
   );
+  const flag = find("dialog").getByRole("button", { name: "Flag this review" });
+  await flag.click();
   await button(/Record response/).press("Enter");
   // The note is kept until the answer is recorded.
   await find("dialog").waitFor({ state: "detached" });
@@ -2324,6 +2326,7 @@ Count all three.`,
   await press("r");
   assert.equal(await note.inputValue(), "Ready to land.");
   assert.equal(await find("dialog .option[aria-pressed=true]").count(), 1);
+  assert.equal(await flag.getAttribute("aria-pressed"), "true");
   await press("Escape");
   agent("amend", { review_id, revision: 1, mode: "blocking" });
   await badge.waitFor();

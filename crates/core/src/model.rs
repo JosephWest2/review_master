@@ -523,6 +523,8 @@ pub struct Entry {
 #[derive(Debug, Clone, Serialize)]
 pub struct Held {
     pub response: Response,
+    /// The review was flagged with this answer. Undo takes both back.
+    pub flag: bool,
     /// None means the review ended without sending this answer.
     pub due: Option<Time>,
 }

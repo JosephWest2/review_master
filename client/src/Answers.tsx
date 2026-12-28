@@ -129,7 +129,7 @@ export function Hold(props: {
 // What was written with an answer, for the next time the dialog opens. It outlasts
 // the window like a comment that is not sent.
 const noteKey = (id: string) => `rvw.note.${id}`;
-const choiceKey = (id: string) => `rvw.answer.${id}`;
+const answerKey = (id: string) => `rvw.undone.${id}`;
 function store(key: string, text?: string | null) {
   try {
     if (text) storage.setItem(key, text);
@@ -139,13 +139,21 @@ function store(key: string, text?: string | null) {
   }
 }
 // An answer that was undone. A newer note stays.
-export function putBack(id: string, { option, note, revision }: Answer) {
+export function putBack(
+  id: string,
+  { response: { option, note, revision }, flag }: NonNullable<Entry["held"]>,
+) {
   if (storage.getItem(noteKey(id))) return;
   store(noteKey(id), note);
-  store(choiceKey(id), chosen(revision, option));
+  store(answerKey(id), JSON.stringify({ revision, option: option.id, flag }));
 }
-// It is a choice among the answers of its revision only.
-const chosen = (revision: number, option: Choice) => `${revision}/${option.id}`;
+// It belongs to its own revision only.
+function undone({ entry, revision }: View) {
+  const saved = storage.getItem(answerKey(entry.review.id));
+  const answer = saved && JSON.parse(saved);
+  if (answer?.revision === revision.revision)
+    return answer as { option: string; flag: boolean };
+}
 
 export function Respond(props: {
   view: View;
@@ -155,13 +163,10 @@ export function Respond(props: {
   sent: (submitted: View) => void;
 }) {
   const id = props.view.entry.review.id;
+  const before = undone(props.view);
   const [choice, setChoice] = createSignal(
     props.option ??
-      props.view.revision.options.find(
-        (o) =>
-          chosen(props.view.revision.revision, o) ===
-          storage.getItem(choiceKey(id)),
-      ),
+      props.view.revision.options.find((o) => o.id === before?.option),
   );
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -174,7 +179,9 @@ export function Respond(props: {
     );
   let note!: HTMLTextAreaElement;
   let submit!: HTMLButtonElement;
-  const [flag, setFlag] = createSignal<boolean>();
+  const [flag, setFlag] = createSignal<boolean | undefined>(
+    before?.flag || undefined,
+  );
   const flagged = () => flag() ?? props.view.entry.flagged;
   function key(e: KeyboardEvent) {
     if (is(e, "post")) {
@@ -210,7 +217,7 @@ export function Respond(props: {
         flag: flag(),
       });
       store(noteKey(id));
-      store(choiceKey(id));
+      store(answerKey(id));
       props.sent(submitted);
     } catch (e) {
       setError(String(e));

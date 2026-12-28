@@ -1715,12 +1715,20 @@ impl Reader {
         let held = self
             .sql
             .query_row(
-                "SELECT answer,due FROM responses WHERE review=? AND state!='delivered'",
+                "SELECT answer,due,EXISTS(SELECT 1 FROM review_flags f
+                    WHERE f.review=r.review AND f.revision=r.revision)
+                 FROM responses r WHERE review=? AND state!='delivered'",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
-            .map(|(value, due)| from_value(value).map(|response| Held { response, due }))
+            .map(|(value, due, flag)| {
+                from_value(value).map(|response| Held {
+                    response,
+                    flag,
+                    due,
+                })
+            })
             .transpose()?;
         Ok(Entry {
             review,

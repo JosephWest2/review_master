@@ -2710,7 +2710,7 @@ export function App() {
   });
   const undo = ({ review: { id: review_id }, held }: Entry) =>
     act("undo_response", { review_id }, () => {
-      if (held) putBack(review_id, held.response);
+      if (held) putBack(review_id, held);
     });
   const latest = () => review()?.latest_revision ?? 1;
   const stale = () => num() !== latest();
