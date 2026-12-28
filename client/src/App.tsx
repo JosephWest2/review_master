@@ -2522,7 +2522,17 @@ export function App() {
       return;
     // A held key does not go on once it is let go.
     if (e.repeat && keys().length) return;
-    if (!launcher() && view()) dispatch(commands(), e);
+    if (launcher() || !view()) return;
+    // A list or panel with the focus scrolls with its own keys while a document
+    // is open.
+    const elsewhere =
+      e.target instanceof Element &&
+      !e.target.matches("body,.document,.document *");
+    const own = elsewhere ? (display()?.document?.commands() ?? []) : [];
+    dispatch(
+      commands().filter((c) => !own.some(({ id }) => id === c.id)),
+      e,
+    );
   }
   // The browser answers later, and only where there is somewhere to go.
   function travel(way: "back" | "forward") {

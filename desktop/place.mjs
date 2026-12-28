@@ -26,6 +26,17 @@ export async function keepsThePlace(page, root, env, rvw) {
   put("use.ts", ['import { work40, work79 } from "./long";', "work40();", "work79();"]);
   const part = (i) => [`## Part ${i}`, "", "Some words. ".repeat(60), ""];
   put("guide.md", steps.flatMap(part));
+  const endings = {
+    rule: ["---"],
+    image: ["![A picture](picture.png)"],
+    table: ["| a | b |", "| - | - |", "| 1 | 2 |"],
+    code: ["```js", ...steps.map((i) => `step(${i});`), "```"],
+    diagram: ["```mermaid", "flowchart TD", "a --> b --> c --> d", "```"],
+    html: ["<div>Left out</div>"],
+  };
+  for (const [name, last] of Object.entries(endings))
+    put(`${name}.md`, [...steps.flatMap(part), ...last]);
+  for (const i of steps) put(`z${i}.txt`, ["Fills the tree."]);
   git("add", ".");
   const who = ["-c", "user.name=Example", "-c", "user.email=test@example.invalid"];
   git(...who, "commit", "-qm", "Places");
@@ -40,7 +51,7 @@ export async function keepsThePlace(page, root, env, rvw) {
   const shows = (name) => page.locator(`.code[aria-label="${name}"] .source`).first().waitFor();
   const open = async (name) => {
     await page.locator(`.file[data-path="${name}"]`).click();
-    if (name !== "guide.md") return shows(name);
+    if (!name.endsWith(".md")) return shows(name);
     await guide.locator("h2").first().waitFor();
     await frames(page);
   };
@@ -120,11 +131,31 @@ export async function keepsThePlace(page, root, env, rvw) {
   await open("guide.md");
   await press("PageDown");
   await page.waitForFunction(() => document.querySelector(".document").scrollTop > 100);
-  await press("End");
-  await frames(page);
-  assert.ok(await guide.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop < 2));
   await press("Home");
   assert.equal(await top(guide), 0);
+  for (const name of Object.keys(endings)) {
+    await open(`${name}.md`);
+    await press("End");
+    // It is higher than its source, and is drawn later.
+    if (name === "diagram") await guide.locator("canvas").waitFor({ timeout: 11_000 });
+    await frames(page);
+    const left = await guide.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+    assert.ok(left < 2 && (await top(guide)) > 1000, `${name}: ${left} px below the end`);
+  }
+  // A list with the focus keeps its keys.
+  await open("guide.md");
+  await press("e");
+  await page.waitForFunction(() => document.activeElement.matches(".tree"));
+  await press("PageDown");
+  await page.waitForFunction(() => document.querySelector(".tree").scrollTop > 100);
+  await press("t");
+  await page.locator(".feedbackMenu").waitFor();
+  await page.waitForFunction(() => document.activeElement.closest(".feedbackMenu"));
+  await press("PageDown");
+  await frames(page);
+  await press("Escape");
+  assert.equal(await top(guide), 0);
+  await scroll(page.locator(".tree"), 0);
   // Find shows the source. Without a jump, closing it brings the document back.
   await scroll(guide, 1500);
   const heading = () =>

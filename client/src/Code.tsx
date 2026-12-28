@@ -168,10 +168,12 @@ export function Code(props: {
     const doc = surface.querySelector(".document");
     if (doc) reserve(doc, at);
     const block = doc && blockAt(doc, line);
-    if (!block) return;
+    if (block) openAt(doc, block, into);
+  }
+  function openAt(doc: Element, block: Element, into: number) {
     const room = 3 * doc.clientHeight;
     function draw(next: "previousElementSibling" | "nextElementSibling") {
-      let last = block as Element;
+      let last = block;
       for (let node: Element | null = last; node; ) {
         for (let i = 0; node && i < 8; i++) {
           last = node;
@@ -179,7 +181,7 @@ export function Code(props: {
           node = node[next];
         }
         const edge = last.getBoundingClientRect();
-        const place = topOf(block as Element) + into;
+        const place = topOf(block) + into;
         if (Math.max(place - edge.top, edge.bottom - place) > room) break;
       }
     }
@@ -189,7 +191,7 @@ export function Code(props: {
   }
   const documentPane = () => surface.querySelector<HTMLElement>(".document");
   const focusDocument = () => documentPane()?.focus({ preventScroll: true });
-  // The keys that scroll the code scroll a document too, wherever the focus is.
+  // The commands that scroll the code scroll a document too.
   function documentCommands(): Command[] {
     const by = (id: Command["id"], pages: number, pixels = 0) => ({
       id,
@@ -208,14 +210,25 @@ export function Code(props: {
         id: "last_line",
         run() {
           const doc = documentPane();
-          const last = doc?.querySelector("article")?.lastElementChild;
-          const line = Number(
-            (last as HTMLElement)?.dataset.lines?.split("-")[0],
-          );
-          if (!doc || !line) return;
-          // Its blocks are drawn first, or the end would move away.
-          openDocument({ line, into: 0 });
-          doc.scrollTop = 1e9;
+          const article = doc?.querySelector("article");
+          if (!doc || !article) return;
+          let end = 0;
+          // The blocks there are drawn first, or the end would move away.
+          const go = () => {
+            const last = article.lastElementChild;
+            if (last) openAt(doc, last, 0);
+            doc.scrollTop = 1e9;
+            end = doc.scrollTop;
+          };
+          go();
+          // A diagram takes the place of its source later, and can be higher.
+          const drawn = new MutationObserver(() => {
+            // One that is not laid out yet can be lower, which moves the page up.
+            const most = doc.scrollHeight - doc.clientHeight;
+            if (doc.scrollTop >= Math.min(end, most) - 1) go();
+            else drawn.disconnect();
+          });
+          drawn.observe(article, { childList: true });
         },
       },
     ];
