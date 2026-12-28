@@ -1123,7 +1123,11 @@ async function installed(t, part, phase) {
     t.diagnostic(`Compact launcher ${JSON.stringify(state)}`);
     throw error;
   }
-  await launcher.evaluate((w) => w.webContents.setZoomFactor(1));
+  // The next window has the size of this one. The steps in it need the side panel.
+  await launcher.evaluate((w) => {
+    w.webContents.setZoomFactor(1);
+    w.setSize(1280, 840);
+  });
   phase("window buttons");
   if (!mac) await windowButtons(app, page, launcher);
   await app.close();
