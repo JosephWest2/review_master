@@ -208,6 +208,8 @@ export function renderCode(
   }
   // Where the mouse was then.
   let pressedAt: typeof pointer;
+  // The keys go on from there.
+  let fromClick = false;
   // The pointer rests on something over the code, such as a list.
   let covered = false;
   // A list open at a name is inside the scroller, but is not code.
@@ -1249,6 +1251,7 @@ export function renderCode(
     lastColumn?: number,
   ) {
     openingScroll = undefined;
+    if (mode !== "step" && mode !== "extend") fromClick = false;
     afterJump = options.beginJump();
     // Moving line by line keeps the columns being read.
     uncover = mode !== "extend" && mode !== "step";
@@ -1639,15 +1642,31 @@ export function renderCode(
     jump(row, split ? side : undefined, 1, "step");
   }
   // The keys start from a line that was clicked, until the mouse moves on. A
-  // clicked name stays chosen while they scroll.
+  // clicked name and marked text stay while they scroll.
   function startAtClick() {
-    if (pinned || !pressed || clicked() || !visible(pressed.row)) return;
+    if (pinned || !pressed || !visible(pressed.row)) return;
+    if (selection && highlighted(selection)) return;
     if (!pointer || !pressedAt) return;
     if (Math.hypot(pointer.x - pressedAt.x, pointer.y - pressedAt.y) > 4)
       return;
     ({ row: active, side, column } = pressed);
     pinned = "jump";
     origin = pointer;
+    fromClick = true;
+  }
+  // From there the code moves no more than the next line needs.
+  function bring(row: number) {
+    if (!fromClick) return;
+    const end = Math.max(0, Math.min(total - 1, row));
+    const to = beside(end, end < active);
+    const [top, bottom] = [heights.top(to), heights.top(to + 1)];
+    // The browser rounds, and a line that is cut would be a jump.
+    if (top < host.scrollTop) host.scrollTop = Math.floor(top);
+    else if (bottom > host.scrollTop + host.clientHeight)
+      host.scrollTop = Math.min(
+        Math.floor(top),
+        Math.ceil(bottom - host.clientHeight),
+      );
   }
   function moveLine(direction: number, extend: boolean) {
     startAtClick();
@@ -1666,8 +1685,12 @@ export function renderCode(
       )
         row += direction;
       if (row < 0 || row >= total) return;
+      bring(row);
       jump(row, which, 1, "extend");
-    } else moveToRow(row);
+    } else {
+      bring(row);
+      moveToRow(row);
+    }
   }
   // Marks the name that the keys went to.
   function shadeName() {

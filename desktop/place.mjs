@@ -119,13 +119,20 @@ export async function keepsThePlace(page, root, env, rvw) {
   await shows("use.ts");
 
   // The keys go on from a line that was clicked, also where nothing scrolls.
-  const blank = (line) => {
+  const blank = (line, more) => {
     const row = code.locator(".row").filter({ hasText: line }).first();
-    return row.locator(".source").click({ position: { x: 380, y: 5 } });
+    return row.locator(".source").click({ position: { x: 380, y: 5 }, ...more });
   };
   await blank("work40();");
   await press("ArrowDown");
   await code.locator(".row.active").filter({ hasText: "work79();" }).waitFor();
+  // Marked text stays while they scroll, and is still what a comment is for.
+  await blank("import {", { position: { x: 2, y: 5 } });
+  await blank("work40();", { modifiers: ["Shift"] });
+  await press("ArrowDown");
+  await press("c");
+  await page.locator(".blurb").getByText("use.ts · head lines 1–2").waitFor();
+  await press("Escape");
   // Another layout keeps that line for the button, whatever the mouse crosses.
   await blank("work40();");
   await press("y");
@@ -149,6 +156,19 @@ export async function keepsThePlace(page, root, env, rvw) {
   }
   await press("Alt+ArrowLeft");
   await code.locator('.row.active[aria-label*="line 280"]').waitFor();
+  // From a clicked line at the edge the code moves by one line, and not by a jump.
+  await blank("function work69()");
+  await code.evaluate((el) => {
+    const row = el.querySelector(".row.active").getBoundingClientRect();
+    el.scrollTop += row.top - el.getBoundingClientRect().top;
+  });
+  await frames(page);
+  const edge = await code.evaluate((el) => el.scrollTop);
+  await press("ArrowUp");
+  await code.locator(".row.active").filter({ hasText: "// This remark" }).waitFor();
+  await frames(page);
+  const by = await code.evaluate((el, edge) => edge - el.scrollTop, edge);
+  assert.ok(by > 0 && by < 30, `the code moved by ${by} px`);
 
   // A jump puts its line a third of the way down, also below lines that wrap. The
   // end of the file can be in the way.

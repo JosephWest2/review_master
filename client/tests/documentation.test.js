@@ -10,6 +10,10 @@ test("the first sentence of a comment", async () => {
     ["Required. The name of it. More.", "Required. The name of it."],
     ["Output only. Its size.", "Output only. Its size."],
     ["Required.", "Required."],
+    ['Returns "。" when it is wide.', 'Returns "。" when it is wide.'],
+    ["Splits at 。 and at ！ too. More.", "Splits at 。 and at ！ too."],
+    ["「はい。」と答える。次の文。", "「はい。」と答える。"],
+    ["Required. 名前です。二番目。", "Required. 名前です。"],
   ])
     assert.equal(sentence.exec(text)?.[0], first);
 });

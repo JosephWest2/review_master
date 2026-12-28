@@ -57,8 +57,9 @@ export function drawings(doc: Element): Drawing[] {
 // Nothing will be drawn, so the source takes its own height. What fills most
 // of the pane stays there: the text after the diagram, or else the source.
 export function release(pre: HTMLElement) {
-  // A note need not keep the room for it.
-  delete pre.dataset.diagram;
+  // A note need not keep the large room for it. The code would move up into the
+  // small one.
+  if (pre.dataset.diagram === "tall") delete pre.dataset.diagram;
   const figure = pre.closest<HTMLElement>(".md-diagram.reserved");
   const doc = figure?.closest(".document");
   if (!figure || !doc) return;
