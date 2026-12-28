@@ -554,10 +554,8 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
                 "Expected a review or item link",
             );
         }
-        let shown = api.desktop.show(path).await;
-        return api.respond(Ok(
-            json!({"opened": shown.is_some(), "offered": shown == Some(desktop::Shown::Offered)}),
-        ));
+        let opened = api.desktop.show(path).await.is_some();
+        return api.respond(Ok(json!({"opened": opened})));
     }
     if name == "settings_events" {
         let Some(after) = input["after"].as_i64().filter(|&id| id >= 0) else {
