@@ -228,9 +228,10 @@ export function watchEnd(
   cut: (cut: boolean) => void,
   signal: AbortSignal,
 ) {
-  const observer = new ResizeObserver(() =>
-    cut(block.getBoundingClientRect().height < tall() - 4),
-  );
+  const observer = new ResizeObserver(([{ contentRect }]) => {
+    // The code is hidden, and has no height, while a file opens.
+    if (contentRect.height) cut(contentRect.height < tall() - 4);
+  });
   observer.observe(block);
   signal.addEventListener("abort", () => observer.disconnect());
 }
