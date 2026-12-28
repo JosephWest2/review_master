@@ -240,6 +240,8 @@ export function Reading(props: {
   range?: Pick<ItemRange, "side" | "first" | "last">;
   threads: Thread[];
   changed: string[];
+  // Those of the changed files in a comparison of two revisions.
+  touched?: string[];
   selected?: string;
   editable: boolean;
   hidden: boolean;
@@ -445,7 +447,12 @@ export function Reading(props: {
                     <Show
                       when={target()?.missing}
                       fallback={
-                        <Show when={!read() && props.changed.includes(id)}>
+                        <Show
+                          when={
+                            props.touched?.includes(id) ??
+                            (!read() && props.changed.includes(id))
+                          }
+                        >
                           <small class="warning">Changed</small>
                         </Show>
                       }

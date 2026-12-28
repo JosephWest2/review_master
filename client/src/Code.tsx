@@ -534,6 +534,12 @@ export function Code(props: {
         start = missing.row;
         await file.ensure(start, start + 1);
       }
+      // What the lines that open replaced shows above them.
+      const block = page.marks?.changes.find(
+        ([first, last]) => first < start && start <= last,
+      );
+      if (!pos && block && start - block[0] < 100)
+        await file.ensure(block[0], start);
       const active = pos?.active;
       let row: number | undefined;
       if (active && active.line <= page[active.side].lines) {
@@ -586,7 +592,10 @@ export function Code(props: {
         },
       });
       props.viewer(viewer);
-      if (place.firstChange && !pos && page.marks?.changes[0]?.[0])
+      const changes = page.marks?.changes;
+      // From the first row, a step back goes round to the last change.
+      if (!pos && changes?.length && place.change === "last") viewer.change(-1);
+      if (!pos && changes?.[0]?.[0] && place.change === "first")
         viewer.change(1);
     }
     const opened = file.ready

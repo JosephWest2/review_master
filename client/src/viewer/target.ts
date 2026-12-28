@@ -85,7 +85,8 @@ export interface Viewer {
   open(at: NonNullable<Position["active"]>): Promise<void>;
   jump(row: number, side?: Side, column?: number, lastColumn?: number): void;
   focus(): void;
-  change(direction: number): void;
+  // Whether there was one. Past the last it goes round, unless told not to.
+  change(direction: number, round?: boolean): boolean;
   destroy(): void;
 }
 export function ordered({ anchor, focus }: Selection) {

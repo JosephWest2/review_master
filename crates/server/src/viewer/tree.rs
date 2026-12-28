@@ -3,6 +3,7 @@ use regex::{Regex, RegexBuilder};
 use rvw_git::{Entry, Snapshot, Status};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound;
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -10,6 +11,8 @@ pub(super) struct Filter {
     include: String,
     exclude: String,
     changed_only: bool,
+    /// Also name the changed files on either side of this one.
+    beside: Option<String>,
     offset: usize,
     limit: Option<usize>,
 }
@@ -38,12 +41,39 @@ struct File<'a> {
     items: Vec<&'a str>,
 }
 
-/// What a window opens when nothing else says so: the first changed file, or the
-/// first one when none has changed. The order is that of the tree.
+/// What a window opens when nothing else says so: the first changed file. When none
+/// has changed, the README of the root, else the first file there, else the first
+/// one. The order is that of the tree.
 #[derive(Serialize)]
 struct First<'a> {
     path: &'a str,
     changed: bool,
+}
+
+fn rank(path: &str, changed: bool) -> u8 {
+    let name = path.to_ascii_lowercase();
+    match name.split_once('.') {
+        _ if changed => 0,
+        Some(("readme", "md")) => 1,
+        None if name == "readme" => 2,
+        Some(("readme", extension)) if !extension.contains(['.', '/']) => 2,
+        _ if !name.contains('/') => 3,
+        _ => 4,
+    }
+}
+
+/// The changed files before and after one, for a reader without a list.
+#[derive(Serialize)]
+struct Beside<'a> {
+    changed: bool,
+    previous: Option<&'a str>,
+    next: Option<&'a str>,
+}
+
+/// A symlink does not open.
+fn opens(view: &Comparison<'_>, path: &str) -> bool {
+    let (before, after) = view.entries(path);
+    after.or(before).is_some_and(|entry| entry.mode != 0o120000)
 }
 
 fn omitted(s: Option<&Snapshot>) -> Value {
@@ -67,6 +97,11 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         }
     }
     let changes = view.changed_paths();
+    let touched = items
+        .iter()
+        .filter(|(path, _)| changes.is_some_and(|c| c.contains_key(**path)))
+        .flat_map(|(_, ids)| ids.iter().copied())
+        .collect();
     let mut paths = BTreeSet::new();
     if !filter.changed_only || changes.is_none() {
         paths.extend(view.at.files().keys());
@@ -75,7 +110,7 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         paths.extend(changes.keys());
     }
     let mut files = vec![];
-    let mut first: Option<First> = None;
+    let mut first: Option<(u8, First)> = None;
     let mut total = 0;
     // The unfiltered tree contains the head plus base-only deletions.
     // Renames already appear at the new path. Count before path matching,
@@ -93,15 +128,10 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         {
             continue;
         }
-        if first.is_none() || change.is_some() && first.as_ref().is_some_and(|f| !f.changed) {
-            let (before, after) = view.entries(path);
-            // A symlink does not open.
-            if after.or(before).is_some_and(|entry| entry.mode != 0o120000) {
-                first = Some(First {
-                    path,
-                    changed: change.is_some(),
-                });
-            }
+        let changed = change.is_some();
+        let rank = rank(path, changed);
+        if first.as_ref().is_none_or(|(best, _)| rank < *best) && opens(view, path) {
+            first = Some((rank, First { path, changed }));
         }
         if total >= filter.offset && files.len() < limit && path_bytes < 256 * 1024 {
             path_bytes += path.len() + previous.map_or(0, str::len);
@@ -117,6 +147,21 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         }
         total += 1;
     }
+    let beside = filter
+        .beside
+        .as_deref()
+        .zip(changes)
+        .map(|(path, changes)| {
+            let path = view.canonical(path);
+            let opens = |path: &&String| opens(view, path);
+            let before = changes.range::<str, _>((Bound::Unbounded, Bound::Excluded(path)));
+            let after = changes.range::<str, _>((Bound::Excluded(path), Bound::Unbounded));
+            Beside {
+                changed: changes.contains_key(path),
+                previous: before.rev().map(|c| c.0).find(opens).map(String::as_str),
+                next: after.map(|c| c.0).find(opens).map(String::as_str),
+            }
+        });
     let offset = filter.offset.min(total);
     let next = offset + files.len();
     #[derive(Serialize)]
@@ -128,6 +173,9 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         unfiltered_total: usize,
         files: Vec<File<'a>>,
         first: Option<First<'a>>,
+        beside: Option<Beside<'a>>,
+        /// The reading list's entries for changed files.
+        touched: Vec<&'a str>,
         omitted: Value,
         maybe_changed: Value,
         notices: &'a [rvw_git::Notice],
@@ -141,7 +189,9 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         total,
         unfiltered_total,
         files,
-        first,
+        first: first.map(|(_, first)| first),
+        beside,
+        touched,
         omitted: json!({"head":omitted(Some(view.at)),"base":omitted(view.base)}),
         maybe_changed: json!({"count":uncertain.len(),"paths":uncertain.iter().take(32).collect::<Vec<_>>()}),
         notices: &view.notices,
