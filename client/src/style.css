@@ -23,7 +23,8 @@
   /* What 1rem is at the default interface size, scaled for code. */
   --code-unit: calc(1rem / var(--interface-scale, 1) * var(--code-scale, 1));
   --code-size: calc(0.98 * var(--code-unit));
-  --code-line: calc(1.56 * var(--code-unit) * var(--line-spacing, 1));
+  /* Whole pixels, so that the code stays where it is when lines come above it. */
+  --code-line: round(1.56 * var(--code-unit) * var(--line-spacing, 1), 1px);
   /* Its breakpoints count in the interface's own size, which @media cannot. */
   container: window / inline-size;
   overflow: hidden;
@@ -85,8 +86,11 @@ input,
 textarea,
 select {
   font: inherit;
-  color: inherit;
   min-width: 0;
+}
+/* A colour under the pointer comes before this one. */
+:where(button, input, textarea, select) {
+  color: inherit;
 }
 /* Everything that takes a click. A control with a look of its own sets the
    fill it rests on and the fills under the pointer and while it is pressed,
@@ -106,6 +110,13 @@ select {
   [type="color"],
   .pressable
 ):hover:not(:disabled) {
+  --ink: var(--deep-ink);
+  --muted: var(--deep-muted);
+  --blue: var(--deep-blue);
+  --green: var(--deep-green);
+  --red: var(--deep-red);
+  --amber: var(--deep-amber);
+  --subtle: var(--deep-ink);
   background-color: var(--over);
   &:active {
     background-color: var(--down);
