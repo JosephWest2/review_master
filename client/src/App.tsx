@@ -2391,7 +2391,8 @@ export function App() {
       const input = query(snapshot(), item.target, layout());
       const timer = setTimeout(() => openRows(input), 0);
       onCleanup(() => clearTimeout(timer));
-    } else if (ready() && compared() && !items().length) {
+    } else if (ready() && compared() && !items().length && !live()) {
+      // A working tree has another version every few seconds, so it waits for a step.
       const [at, shown] = [snapshot(), layout()];
       let stopped = false;
       onCleanup(() => {

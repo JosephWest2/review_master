@@ -493,6 +493,8 @@ async function liveTree(page, { dir, put, some, config }) {
   }, dir);
   await page.goto(new URL(`/#explore=${id}`, page.url()).href);
   await page.reload();
+  // First, while nothing else changes.
+  await keepsPanels(page, { put, some });
   await keepsOpened(page, { put, some, row, y });
   await page.locator('.file[data-path="runs.js"]').click();
   await page.getByRole("button", { name: "New only", exact: true }).click();
@@ -798,14 +800,14 @@ async function liveTree(page, { dir, put, some, config }) {
   await lost.waitFor({ state: "detached" });
   await keepsReading(page, (n) => put("other.js", some("other", n, n)));
   await tellsOfNewer(page, { dir, put });
-  await keepsPanels(page, { put, some });
   put("runs.js", kept);
   config("unset", "viewer.refresh_ms");
-  unlinkSync(join(dir, "other.js"));
+  for (const name of ["other.js", "later.js", "latest.js"]) unlinkSync(join(dir, name));
 }
 
 // A new version that nobody asked for closes nothing.
 async function keepsPanels(page, { put, some }) {
+  await page.locator(".code .source").first().waitFor();
   const [found, answer] = [Promise.withResolvers(), Promise.withResolvers()];
   const hold = async (route) => {
     const response = await route.fetch();
@@ -832,6 +834,7 @@ async function keepsPanels(page, { put, some }) {
   await page.locator('.file[data-path="latest.js"]').waitFor({ timeout: 12000 });
   assert.equal(await indexes.count(), 1);
   await page.locator(".indexSource").click();
+  await indexes.waitFor({ state: "detached" });
 }
 
 // Lines that were opened in Changes only stay so when a change splits them, and come
