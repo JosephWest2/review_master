@@ -81,7 +81,7 @@ pub(crate) struct Built {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub resolution: crate::indexing::Resolution,
-    /// Nobody asked for the project by name.
+    /// Nobody asked for it by name, and a project around it covers it.
     #[serde(default)]
     pub automatic: bool,
     /// What an index of this build holds. Zero in those from before a count.

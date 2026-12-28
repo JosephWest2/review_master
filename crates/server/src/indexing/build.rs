@@ -52,6 +52,9 @@ pub(crate) struct Build {
     /// It has a place within index.max_projects.
     #[serde(skip)]
     pub counted: bool,
+    /// Nobody named it, and an index of a project around it would cover it.
+    #[serde(skip)]
+    pub automatic: bool,
     /// The attempt before this one lacked something too.
     #[serde(skip)]
     again: bool,
@@ -86,6 +89,7 @@ impl Build {
             code: String::new(),
             reuses: None,
             counted: false,
+            automatic: false,
             again: false,
             environment: vec![],
         }
@@ -222,6 +226,7 @@ pub(crate) struct Plan {
     pub project: String,
     /// The request names the project.
     pub named: bool,
+    pub automatic: bool,
     pub recipe: &'static Recipe,
     pub release: Value,
     pub data: PathBuf,
@@ -485,6 +490,7 @@ impl Builds {
             allowed,
             project,
             named,
+            automatic,
             reader,
             recipe,
             release,
@@ -544,7 +550,7 @@ impl Builds {
                 let mut inputs =
                     crate::scip::Inputs::capture(&root, snapshot, transfer, recipe.language)?;
                 inputs.built.project = project;
-                inputs.built.automatic = !named;
+                inputs.built.automatic = automatic;
                 inputs.built.id = id;
                 inputs.built.version = release["version"].as_str().unwrap_or_default().into();
                 inputs

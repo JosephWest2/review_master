@@ -205,6 +205,7 @@ impl Run {
     fn plan(&self, memory: u64, time: Duration) -> Plan {
         Plan {
             named: false,
+            automatic: false,
             recheck: false,
             allowed: true,
             project: ".".into(),
@@ -2168,7 +2169,10 @@ async fn an_inner_index_answers_for_what_the_outer_one_leaves_out() -> anyhow::R
             .change_index(fake.scope.clone(), "WORKTREE".into(), None, what);
         change.await.unwrap();
     };
-    // Asked for by name, it is built again and answers for all it holds.
+    // The root's is what it was, whoever asks.
+    let named = fake.build(json!({"project":"."})).await?;
+    assert_eq!(named["build"]["state"], "attached", "{named}");
+    // Asked for by name, the inner one is built again and answers for all it holds.
     let named = fake.build(json!({"project":"lib"})).await?;
     assert_ne!(named["build"]["state"], "attached", "{named}");
     fake.settled().await;

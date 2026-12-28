@@ -869,28 +869,31 @@ impl<'db> File<'db> {
         }
     }
 
-    pub(crate) fn links(&self) -> impl Iterator<Item = Link<'_>> {
-        let mut sites: Vec<_> = self.data.sites.iter().map(|site| (self, site)).collect();
-        if let Some(rest) = &self.rest {
-            let start = |s: &Site| (s.span.line, s.span.columns[0]);
-            let answers = |file: &Self, s: &Site| {
-                let (line, column) = start(s);
-                std::ptr::eq(self.answering(line, column), file)
-            };
-            sites.extend(rest.data.sites.iter().map(|site| (&**rest, site)));
-            sites.retain(|(file, site)| answers(file, site));
-            sites.sort_by_key(|(_, site)| start(site));
-            sites.dedup_by(|(_, b), (_, a)| {
-                a.span.line == b.span.line && b.span.columns[0] <= a.span.columns[1]
-            });
-        }
-        sites.into_iter().filter_map(|(file, site)| {
-            Some(Link {
-                span: site.span,
-                answer: file.definition(site)?,
-                doc: None,
-                incomplete: false,
-            })
+    pub(crate) fn links(&self) -> Box<dyn Iterator<Item = Link<'_>> + '_> {
+        let own = self.data.sites.iter().map(move |site| (self, site));
+        let Some(rest) = self.rest.as_deref() else {
+            return Box::new(own.filter_map(Self::link));
+        };
+        let start = |s: &Site| (s.span.line, s.span.columns[0]);
+        let inner = rest.data.sites.iter().map(|site| (rest, site));
+        let mut sites: Vec<_> = own.chain(inner).collect();
+        sites.retain(|(file, site)| {
+            let (line, column) = start(site);
+            std::ptr::eq(self.answering(line, column), *file)
+        });
+        sites.sort_by_key(|(_, site)| start(site));
+        sites.dedup_by(|(_, b), (_, a)| {
+            a.span.line == b.span.line && b.span.columns[0] <= a.span.columns[1]
+        });
+        Box::new(sites.into_iter().filter_map(Self::link))
+    }
+
+    fn link<'a>((file, site): (&'a Self, &'a Site)) -> Option<Link<'a>> {
+        Some(Link {
+            span: site.span,
+            answer: file.definition(site)?,
+            doc: None,
+            incomplete: false,
         })
     }
 

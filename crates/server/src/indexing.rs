@@ -1244,6 +1244,7 @@ impl crate::Api {
             let version = release["version"].as_str().unwrap_or_default().into();
             let mut b = build::Build::new(scope.clone(), p.recipe, version);
             b.project.clone_from(&p.directory);
+            b.automatic = selected.is_none() && found.iter().any(|outer| outer.covers(p));
             b.code.clone_from(&codes[b.language]);
             let root = Path::new(scope).join(&p.directory);
             let given = &request.environment;
@@ -1340,6 +1341,7 @@ impl crate::Api {
                     allowed: counted || budget > 0,
                     project: b.project.clone(),
                     named: request.project.is_some(),
+                    automatic: b.automatic,
                     reader: reader.clone(),
                     recipe,
                     release: settings.value(&recipe.setting()),
