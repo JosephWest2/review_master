@@ -534,8 +534,7 @@ header {
   flex: none;
 }
 .answers {
-  max-width: 57%;
-  overflow: auto;
+  overflow: hidden;
   /* Keep the revision and repository links inside their click targets. */
   min-width: 8rem;
   flex: 0 1 auto;
@@ -548,8 +547,12 @@ header {
 .answer + .answer {
   box-shadow: inset 1px 0 var(--edge);
 }
-.compact {
+.compact,
+.answers.tight {
   display: none;
+}
+.tight + .compact {
+  display: inline-flex;
 }
 .workspace {
   align-items: stretch;
@@ -2227,10 +2230,6 @@ textarea {
   }
 }
 @container window (max-width: 91.08rem) {
-  .answers {
-    max-width: 49%;
-  }
-
   .entry button:first-child {
     flex-wrap: wrap;
     gap: 0.4rem;

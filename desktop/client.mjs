@@ -2320,6 +2320,11 @@ Count all three.`,
   await find(".top .hold button").click();
   await find(".answers button").first().waitFor();
   assert.equal(read().status, "pending");
+  // Undo gives back what was written, to correct it.
+  await press("r");
+  assert.equal(await note.inputValue(), "Ready to land.");
+  assert.equal(await find("dialog .option[aria-pressed=true]").count(), 1);
+  await press("Escape");
   agent("amend", { review_id, revision: 1, mode: "blocking" });
   await badge.waitFor();
   phase("client reconnect and settings");

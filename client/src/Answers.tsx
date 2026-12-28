@@ -1,4 +1,5 @@
 import {
+  createEffect,
   createSignal,
   For,
   Index,
@@ -52,6 +53,41 @@ export function AnswerButtons(props: {
     </For>
   );
 }
+// All answers side by side, or one button for them where they do not fit.
+export function AnswerGroup(props: {
+  view: View;
+  choose: (option?: Choice) => void;
+}) {
+  let group!: HTMLDivElement;
+  onMount(() => {
+    const header = group.parentElement;
+    const fit = () => {
+      // Their own width only shows while they are there.
+      group.classList.remove("tight");
+      group.classList.toggle("tight", group.scrollWidth > group.clientWidth);
+    };
+    const resize = new ResizeObserver(fit);
+    createEffect(() => {
+      // An amendment can bring longer ones.
+      void props.view.revision.options;
+      fit();
+    });
+    // The space between the controls changes with what is beside them.
+    for (const node of [header, header?.querySelector(".spacer")])
+      if (node) resize.observe(node);
+    onCleanup(() => resize.disconnect());
+  });
+  return (
+    <>
+      <div class="answers" ref={group}>
+        <AnswerButtons view={props.view} choose={props.choose} />
+      </div>
+      <button type="button" class="btn compact" onClick={() => props.choose()}>
+        Respond
+      </button>
+    </>
+  );
+}
 export function Hold(props: {
   entry: Entry;
   undo: () => void;
@@ -90,6 +126,25 @@ export function Hold(props: {
   );
 }
 
+// What was written with an answer, for the next time the dialog opens. It outlasts
+// the window like a comment that is not sent.
+const noteKey = (id: string) => `rvw.note.${id}`;
+const choiceKey = (id: string) => `rvw.answer.${id}`;
+function store(key: string, text?: string | null) {
+  try {
+    if (text) storage.setItem(key, text);
+    else storage.removeItem(key);
+  } catch {
+    // Storage can be full. The text stays in the field.
+  }
+}
+// An answer that was undone. A newer note stays.
+export function putBack(id: string, { option, note }: Answer) {
+  if (storage.getItem(noteKey(id))) return;
+  store(noteKey(id), note);
+  store(choiceKey(id), option.id);
+}
+
 export function Respond(props: {
   view: View;
   option?: Choice;
@@ -97,7 +152,13 @@ export function Respond(props: {
   saved: () => Promise<unknown>;
   sent: (submitted: View) => void;
 }) {
-  const [choice, setChoice] = createSignal(props.option);
+  const id = props.view.entry.review.id;
+  const [choice, setChoice] = createSignal(
+    props.option ??
+      props.view.revision.options.find(
+        (o) => o.id === storage.getItem(choiceKey(id)),
+      ),
+  );
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const selected = () =>
@@ -109,16 +170,6 @@ export function Respond(props: {
     );
   let note!: HTMLTextAreaElement;
   let submit!: HTMLButtonElement;
-  // It outlasts the window like a comment that is not sent.
-  const draft = `rvw.note.${props.view.entry.review.id}`;
-  function keep(text: string) {
-    try {
-      if (text) storage.setItem(draft, text);
-      else storage.removeItem(draft);
-    } catch {
-      // Storage can be full. The text stays in the field.
-    }
-  }
   const [flag, setFlag] = createSignal<boolean>();
   const flagged = () => flag() ?? props.view.entry.flagged;
   function key(e: KeyboardEvent) {
@@ -154,7 +205,8 @@ export function Respond(props: {
         note: note.value || null,
         flag: flag(),
       });
-      keep("");
+      store(noteKey(id));
+      store(choiceKey(id));
       props.sent(submitted);
     } catch (e) {
       setError(String(e));
@@ -211,8 +263,8 @@ export function Respond(props: {
           <textarea
             data-first={props.option ? true : undefined}
             ref={note}
-            value={storage.getItem(draft) ?? ""}
-            onInput={() => keep(note.value)}
+            value={storage.getItem(noteKey(id)) ?? ""}
+            onInput={() => store(noteKey(id), note.value)}
           />
         </label>
         <Show when={props.view.held_comments > 0}>
