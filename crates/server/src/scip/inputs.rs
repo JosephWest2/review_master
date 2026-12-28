@@ -11,7 +11,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-const CHANGED: &str = "Files changed while the index was building.";
+pub(crate) const CHANGED: &str = "Files changed while the index was building.";
 type Hashes = HashMap<String, String>;
 
 fn changed(name: &str, how: &str) -> anyhow::Error {
@@ -79,7 +79,12 @@ pub(crate) struct Built {
 
 /// Count up when a build finds more or other answers in the same code. A
 /// build request then builds again. Until that an older index still answers.
-const FORMAT: u32 = 3;
+fn format(language: &str) -> u32 {
+    match language {
+        "go" | "python" => 4,
+        _ => 3,
+    }
+}
 
 pub(crate) struct Inputs {
     saved: Snapshot,
@@ -119,6 +124,12 @@ fn relevant(language: &str, name: &str) -> bool {
     }
 }
 
+/// Another worktree of a repository, where an agent can work meanwhile.
+fn worktree(directory: &Path) -> bool {
+    let link = fs::read_to_string(directory.join(".git"));
+    link.is_ok_and(|link| link.starts_with("gitdir:") && link.contains("/worktrees/"))
+}
+
 fn ignored_files(root: &Path, saved: &Snapshot, language: &str) -> Result<Hashes> {
     let mut ignored = Hashes::new();
     let mut dirs = vec![root.to_owned()];
@@ -130,7 +141,10 @@ fn ignored_files(root: &Path, saved: &Snapshot, language: &str) -> Result<Hashes
             let context = || format!("Cannot read index input {path:?}");
             let kind = entry.file_type().with_context(context)?;
             if kind.is_dir() && !entry.file_name().eq_ignore_ascii_case(".git") {
-                dirs.push(path);
+                // Cargo says which of them it reads.
+                if language == "rust" || !worktree(&path) {
+                    dirs.push(path);
+                }
             } else if kind.is_file()
                 && let Some(name) = path.strip_prefix(root)?.to_str()
                 && !saved.files().contains_key(name)
@@ -291,7 +305,7 @@ impl Inputs {
             built: Built {
                 language: language.to_owned(),
                 project: ".".into(),
-                format: FORMAT,
+                format: format(language),
                 resolution,
                 ..Default::default()
             },
@@ -377,11 +391,12 @@ impl Inputs {
         let mut links = None;
         let mut sources = vec![];
         for name in docs {
-            sources.push(if self.known(name) {
-                name.clone()
-            } else {
-                self.target(root, reader, &mut links, name)?
-            });
+            let mut inside = above(name).filter(|dir| !dir.is_empty());
+            if self.known(name) {
+                sources.push(name.clone());
+            } else if !inside.any(|dir| worktree(&root.join(dir))) {
+                sources.push(self.target(root, reader, &mut links, name)?);
+            }
         }
         // Leave out a package only when Cargo is known not to read it, such as
         // those in a worktree that an agent works in. A manifest can matter
@@ -521,7 +536,10 @@ impl Database {
     }
 
     pub(crate) fn reusable(&self, scope: &str, snapshot: &Snapshot) -> bool {
-        let current = self.built.as_ref().is_some_and(|b| b.format == FORMAT);
+        let current = self
+            .built
+            .as_ref()
+            .is_some_and(|b| b.format == format(&b.language));
         if !current || self.extra.is_none() || self.changed(scope, &mut Seen::new()).is_some() {
             return false;
         }

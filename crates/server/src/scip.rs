@@ -5,7 +5,7 @@ mod import;
 mod inputs;
 mod packages;
 mod unused;
-pub(crate) use inputs::{Built, Inputs};
+pub(crate) use inputs::{Built, CHANGED, Inputs};
 pub(crate) use packages::navigation;
 pub(crate) use unused::{built, remove_unused, repositories};
 #[cfg(test)]
@@ -152,8 +152,15 @@ pub(crate) fn change(
     settings: &crate::settings::Snapshot,
 ) -> Result<Value> {
     ensure!(
-        !snapshot.tree().is_empty() && snapshot.omitted_count() == 0,
-        "SCIP needs a complete saved Git tree"
+        !snapshot.tree().is_empty() && !snapshot.incomplete(),
+        "SCIP needs a complete saved Git tree{}",
+        match snapshot.omitted().first() {
+            Some(path) => format!(
+                ". This one lacks {}. Rename, ignore or commit such files, then try again.",
+                format_args!("{path:?}")
+            ),
+            None => String::new(),
+        }
     );
     let existing: Vec<_> = stored(root, scope, snapshot)
         .into_iter()
@@ -493,7 +500,7 @@ impl Database {
     }
 
     fn read(path: PathBuf, snapshot: &Snapshot, other: Option<&Snapshot>) -> Option<Self> {
-        if snapshot.tree().is_empty() || snapshot.omitted_count() != 0 {
+        if snapshot.tree().is_empty() || snapshot.incomplete() {
             return None;
         }
         let conn = Connection::open_with_flags(
