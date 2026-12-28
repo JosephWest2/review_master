@@ -95,9 +95,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   plus button adds a path with optional ranges, section and note; your additions survive an
   agent's replacement list.
 - Respond with a header button or `r` and a number, with an optional note, which is kept until you
-  record it, like a comment draft. `Ctrl-Enter` records it. If required reading is on, every item
-  needs a check first. You can always close without answering, or ask a coding agent to answer for
-  you; the summary shows which session did.
+  record it, like a comment draft. `Ctrl-Enter` records it. One *Respond* button takes the place of
+  the answers where they do not all fit. *Undo* puts the note and the chosen answer back into the
+  dialog. If required reading is on, every item needs a check first. You can always close without
+  answering, or ask a coding agent to answer for you; the summary shows which session did.
 - *Record response* holds the answer for an undo window (`review.undo_ms`, 15 s); then the answer,
   its note and any held comments reach agents together. When your answer completes the review,
   the launcher opens in the window where you answered, even if you reload or move around
@@ -362,6 +363,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 ## Commenting
 
 - Point at a line, in the reader or in Peek, or select text and press `c` to comment. You can also comment on a file or the review.
+  Text that is marked and in view counts wherever the pointer is, for `c`, `p` and `l`. Without it,
+  the *Comment* button means the line you clicked or went to last, while that is in view.
 - In Peek, start and end the selection inside the code. Stopping at the start of the next line
   leaves it out. Both `c` and `p` use the excerpt's file, side, lines and snapshot.
   When Peek opens under a resting pointer, these keys stay with the reader's line until the
@@ -371,7 +374,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   `c` starts unchecked. You can change the toggle in the box. In a review's custom comparison,
   the selected text must map back to the submission. If it doesn't, the question stays in the editor.
 - Press Esc to keep a draft and its toggle. Click its marker to resume. With no
-  selection, `c` resumes the only draft marked on that side of the line, including a reply or
+  selection in view, `c` resumes the only draft marked on that side of the line, including a reply or
   a comment on selected text. If several drafts share a marker, click it to cycle through them.
   A new selection targets that selection. `p` leaves replies and held comments alone. If the
   exact line or selection already has a comment draft, either key keeps its saved toggle.
