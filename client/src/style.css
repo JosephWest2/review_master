@@ -2253,6 +2253,9 @@ textarea {
     max-width: 94vw;
     box-shadow: 0 16px 30px #0007;
   }
+  .toolbar .segment button {
+    padding-inline: 0.5rem;
+  }
   .launcher {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto auto;
