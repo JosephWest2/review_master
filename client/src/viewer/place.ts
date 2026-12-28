@@ -1,5 +1,5 @@
 import type { Position } from "../navigation";
-import { type Page, Rows } from "./rows";
+import { length, type Page, type Row, Rows } from "./rows";
 
 // The new line at `line`, in the middle of the ten lines on each side of it. The
 // history keeps them, so long lines are cut. Indentation can change around a line.
@@ -156,4 +156,44 @@ export async function followed(
       headLine: moved.headLine && near(moved.headLine),
     },
   };
+}
+
+// What a person reads of a row. Its line numbers can change.
+const reads = (row?: Row) =>
+  row &&
+  JSON.stringify([
+    row.head?.text,
+    row.base?.text,
+    row.changed,
+    [row.left_out, row.removed_before, row.removed_after].map(
+      (lines) => lines && length(lines),
+    ),
+  ]);
+
+// Where the rows from `first` to `last` begin in another version of the file, if
+// all of them are there as they were, with nothing between them. The nearest
+// place, if there are more.
+export function sameRows(
+  rows: Pick<Rows, "data">,
+  next: Pick<Rows, "data">,
+  first: number,
+  last: number,
+) {
+  const here: string[] = [];
+  for (let i = first; i <= last; i++) {
+    const row = reads(rows.data.get(i));
+    if (!row) return;
+    here.push(row);
+  }
+  if (!here.length) return;
+  const there = new Map([...next.data].map(([i, row]) => [i, reads(row)]));
+  const away = (at: number) => Math.abs(at - first);
+  let best: number | undefined;
+  for (const at of there.keys())
+    if (
+      (best === undefined || away(at) < away(best)) &&
+      here.every((row, i) => row === there.get(at + i))
+    )
+      best = at;
+  return best;
 }

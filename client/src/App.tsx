@@ -104,6 +104,7 @@ import { Launcher } from "./Launcher";
 import { Markdown, readNotes } from "./Markdown";
 import { fades } from "./motion";
 import {
+  closedAt,
   comeBack,
   isCurrent,
   itemPlace,
@@ -131,7 +132,7 @@ import {
   overlaps,
   type Page,
   query,
-  type Rows,
+  Rows,
 } from "./viewer/rows";
 import {
   fullPath,
@@ -480,14 +481,34 @@ export function App() {
   const input = createMemo(() => inputAt(snapshot()));
   // Reads what another version shows here, so that the code does not go away
   // until its rows are there.
-  async function readAhead(at: Comparison) {
+  async function readAhead(at: Comparison, changed = false) {
     const wanted = inputAt(at);
-    const here = viewer()?.position();
-    if (!wanted || !here) return;
-    // The page says itself what is wrong when it opens them.
-    await openRows(wanted)
-      .destination(here.side, here.line)
-      .catch(() => {});
+    const shown = viewer();
+    const here = shown?.position();
+    if (!wanted || !shown || !here) return;
+    const rows = openRows(wanted);
+    try {
+      if (!changed) {
+        await rows.destination(here.side, here.line);
+        return;
+      }
+      // The lines on screen moved as far as the file grew, or less where some of
+      // that is below them.
+      const { total } = await rows.ready;
+      const row = shown.rows.loaded(here.side, here.line) ?? 0;
+      const moved = row + total - (shown.rows.page?.total ?? total);
+      const [first, last] = row < moved ? [row, moved] : [moved, row];
+      const { pageSize } = Rows;
+      if (last - first > 10 * pageSize)
+        await rows.ensure(first - pageSize, first + pageSize);
+      await rows.ensure(
+        Math.max(first, last - 10 * pageSize) - pageSize,
+        last + pageSize,
+      );
+      return rows;
+    } catch {
+      // The page says itself what is wrong when it opens them.
+    }
   }
   const active = () =>
     review()?.status === "pending" || review()?.status === "responded";
@@ -1721,6 +1742,7 @@ export function App() {
   function changeSnapshot(
     next: Comparison & { seek?: boolean },
     mode?: "replace" | { show: number },
+    kept?: ReturnType<Viewer["carried"]>,
   ) {
     const here = place();
     if (!here) return;
@@ -1729,7 +1751,12 @@ export function App() {
     const target = here.target?.checked
       ? { path: source()?.path ?? here.target.path }
       : here.target;
-    const position = viewer()?.position() ?? here.position;
+    const position = kept?.position ?? viewer()?.position() ?? here.position;
+    let match = search.place();
+    if (match && kept) {
+      const line = kept.line(match.side as Side, match.line);
+      match = line ? { ...match, line } : undefined;
+    }
     const { checked, lines, base_lines } = here.target ?? {};
     // Only the rows say which new line an old one leads to, and where a Reload
     // finds the line again. Without them it is the one of its number.
@@ -1751,7 +1778,7 @@ export function App() {
         kept: here.kept,
         baseVisit: baseVisit(),
         scrolled: scrolled(here),
-        match: search.place(),
+        match,
         target,
         position: position ?? shown,
       },
@@ -1850,15 +1877,21 @@ export function App() {
     if (!current || !live()) return;
     let stopped = false,
       running = false;
+    // The version in which the lines on screen are not as they are here.
+    let differs: string | undefined;
     // Peek, a list, a jump that waits for the index, a card and marked text would
     // go with the next version, which can come every few seconds. A pointer can
     // rest on a name for hours, and text can stay marked, so those two hold it up
-    // for a minute.
-    function reads() {
+    // for a minute. When the open file changed they wait for Reload, as marked ranges
+    // do, which have the line numbers of this version.
+    function reads(changed: boolean) {
       if (follow.waits() || follow.peeked() || locations.pins().length)
         return true;
-      if (Date.now() - (newer()?.since ?? 0) > 60_000) return false;
-      const marked = viewer()?.selected();
+      const { lines, base_lines } = input() ?? {};
+      if (changed && (lines?.length || base_lines?.length || viewer()?.marks()))
+        return true;
+      if (!changed && Date.now() - (newer()?.since ?? 0) > 60_000) return false;
+      const marked = viewer()?.marked();
       return (
         !!document.querySelector(".signature") ||
         // Not the text that is selected in a field.
@@ -1869,7 +1902,6 @@ export function App() {
       if (
         running ||
         document.hidden ||
-        pending() ||
         comments.visible() ||
         launcher() ||
         panel()
@@ -1882,35 +1914,45 @@ export function App() {
         if (stopped || id !== navigation || busy()) return;
         if (result.unchanged) {
           setWatchError("");
+          setPending();
           setFound();
           return;
         }
         setWatchError("");
-        if (result.changed || comments.visible())
-          setPending(result.exploration_id);
+        const { exploration_id, changed = false } = result;
+        if (comments.visible()) setPending(exploration_id);
         else {
-          const { exploration_id } = result;
           const since = newer()?.since;
           // A pointer that passes a name does not bring the notice.
           const stays = since !== undefined;
           setFound({ from, exploration_id, since: since ?? Date.now(), stays });
-          if (reads()) return;
+          if (reads(changed) || differs === exploration_id) {
+            setPending(changed ? exploration_id : undefined);
+            return;
+          }
           const next = { ...from, exploration_id };
           // First, or the rows ask for an index that starts from nothing.
           await goesOn(from, next);
-          await readAhead(next);
+          const rows = await readAhead(next, changed);
+          const kept = rows && viewer()?.carried(rows);
+          if (changed && !kept) {
+            // Reload is there for it, and another change can bring them back.
+            differs = exploration_id;
+            if (!stopped && id === navigation) setPending(exploration_id);
+          }
           if (
+            differs === exploration_id ||
             stopped ||
             id !== navigation ||
             busy() ||
             comments.visible() ||
             launcher() ||
             panel() ||
-            reads()
+            reads(changed)
           )
             await goesOn(next, from);
           // Nobody asked for it, so it closes nothing.
-          else goOn({ asked: 0 }, () => changeSnapshot(next, "replace"));
+          else goOn({ asked: 0 }, () => changeSnapshot(next, "replace", kept));
         }
       } catch (e) {
         if (!stopped) setWatchError(String(e));
@@ -2949,7 +2991,46 @@ export function App() {
     // Back leads out of this page. It can also fail, and then the keys work.
     if (loading?.travels) stop();
     const here = place();
-    if (here) leave(state(here));
+    if (!here) return;
+    const last = state(here);
+    leave(last);
+    // The window opens again there.
+    if (desktop && isCurrent())
+      document.dispatchEvent(
+        new CustomEvent("rvw-left", { detail: JSON.stringify(last) }),
+      );
+  }
+  // The place that the window was closed at, as the code is now.
+  async function reopened(kept: Place) {
+    const { target, review_id, revision, base_revision } = kept;
+    if (!kept.exploration_id) return open(kept, "startup");
+    let { exploration_id } = kept;
+    const load = begin();
+    try {
+      const from = { review_id, revision, base_revision, exploration_id };
+      const now = await capture({ from, refresh: true });
+      if (loading !== load) return;
+      if (now.exploration_id) exploration_id = now.exploration_id;
+      if (now.exploration_id && target) {
+        const as = { layout: "unified", changes_only: false } as const;
+        const file = { path: target.path };
+        const rows = openRows(query({ ...from, exploration_id }, file, as));
+        // Only a file that is gone counts. The page says what else is wrong.
+        const gone = await rows.ready.then(
+          () => false,
+          (e) => reason(e) === "This file is not in this version",
+        );
+        if (loading !== load) return;
+        if (gone) {
+          notify(`${target.path} is gone since the window was closed.`);
+          return open({ ...from, exploration_id }, "startup");
+        }
+      }
+    } catch {
+      // Opening the version it had says whether that is there.
+      if (loading !== load) return;
+    }
+    open({ ...kept, exploration_id }, "startup");
   }
   onMount(() => {
     void look.load();
@@ -3018,8 +3099,10 @@ export function App() {
     });
     // A link to the same address opens the place it names. The browser can give
     // it the state of the entry it replaces.
+    const kept = !history.state && closedAt();
     const named = history.state ?? link();
-    open((pageLoad?.type !== "navigate" && left()) || named, "startup");
+    if (kept) void reopened(kept);
+    else open((pageLoad?.type !== "navigate" && left()) || named, "startup");
     onCleanup(() => {
       navigation++;
       controller.abort();
@@ -3508,15 +3591,15 @@ export function App() {
                 <Show when={watchError()}>
                   <div class="banner">{watchError()}</div>
                 </Show>
-                <Show when={pending()}>
-                  <div class="banner">
-                    Changed on disk <ReloadButton />
-                  </div>
-                </Show>
                 <session.Banner />
                 <search.Bar />
                 {/* It is there before its text, so that a reader is told of that. */}
                 <div class="otherFiles" role="status" aria-atomic="false">
+                  <Show when={pending()}>
+                    <div class="banner">
+                      Changed on disk <ReloadButton />
+                    </div>
+                  </Show>
                   <Show when={newer()?.stays && !pending()}>
                     <div class="banner">
                       <span class="wide">

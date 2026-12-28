@@ -69,6 +69,9 @@ document.addEventListener("rvw-choose_folder", async () => {
   if (detail) document.dispatchEvent(new CustomEvent("rvw-folder", { detail }));
 });
 
+// The place that the page is left at. The window can be gone right after.
+document.addEventListener("rvw-left", ({ detail }) => ipcRenderer.sendSync("left", detail));
+
 // Someone began to type in the page before the next one arrived.
 document.addEventListener("rvw-stay", () => ipcRenderer.send("stay"));
 

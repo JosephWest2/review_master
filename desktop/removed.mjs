@@ -394,7 +394,7 @@ async function tellsOfNewer(page, { dir, put }) {
   // The notice of a file goes with it, and the page goes on.
   await file("near.js").click();
   await near.waitFor();
-  put("near.js", ['import { far } from "./far.js";', "far();", "far(2);"]);
+  put("near.js", ['import { far } from "./far.js";', "far(2);", "far();"]);
   const own = page.locator(".banner").filter({ hasText: /^Changed on disk/ });
   await own.waitFor({ timeout: 12000 });
   await file("far.js").click();
@@ -479,9 +479,21 @@ async function tellsOfNewer(page, { dir, put }) {
     rmSync(join(dir, name), { recursive: true });
 }
 
+// The page goes on to a version with these rows by itself, or waits for Reload when
+// they change what is on screen.
+async function arrives(page, rows) {
+  const button = page.getByRole("button", { name: "Reload", exact: true });
+  await rows.or(button).first().waitFor({ state: "attached", timeout: 12000 });
+  // It goes again when the file was only half written.
+  if (!(await rows.count())) await button.click().catch(() => {});
+  await rows.first().waitFor({ state: "attached" });
+}
+const edited = (lines, name) =>
+  lines.map((line) => (line.startsWith(`const ${name} `) ? `${line} // edited` : line));
+
 // What a reader opened, and where they are, while an agent goes on in the
 // working tree.
-async function liveTree(page, { dir, put, some, config }) {
+async function liveTree(page, { dir, git, put, some, config }) {
   const code = page.locator(".code");
   const row = (name) => code.locator(".row").filter({ hasText: `const ${name} =` });
   const y = async (name) => (await row(name).boundingBox()).y;
@@ -516,23 +528,39 @@ async function liveTree(page, { dir, put, some, config }) {
     );
   };
   const button = page.getByRole("button", { name: "Reload", exact: true });
-  const reload = async (text) => {
-    await button.click({ timeout: 12000 });
-    await code.locator(".row").filter({ hasText: text }).waitFor({ state: "attached" });
-  };
+  const reload = (text) => arrives(page, code.locator(".row").filter({ hasText: text }));
   put("other.js", some("other", 1, 1));
   await page.locator('.file[data-path="other.js"]').waitFor({ timeout: 12000 });
   await row("old2").waitFor();
   await holds("another file changed");
-  // The same block, further down in the file. Reload shows the file as it is
-  // now, also when the button came while it was half written.
+  // The toolbar goes after the branch, also when no file changes with it.
+  const reading = page.getByRole("button", { name: "At", exact: true });
+  for (const branch of ["topic", "main"]) {
+    git("-C", dir, "switch", "-q", ...(branch === "topic" ? ["-c"] : []), branch);
+    await reading.getByText(branch, { exact: true }).waitFor({ timeout: 12000 });
+  }
+  // The same block, further down in the file. The page waits for Reload while the
+  // lines on screen are gone, and goes on by itself once they are there again.
   const kept = ["pick(0);", "function pick(n) { return n; }", ...some("keep", 1, 60)];
   put("runs.js", []);
   await button.waitFor({ timeout: 12000 });
   put("runs.js", [...some("more", 1, 3), ...kept]);
-  await reload("24const keep19");
+  const comes = (text) =>
+    code.locator(".row").filter({ hasText: text }).waitFor({ state: "attached", timeout: 12000 });
+  await comes("24const keep19");
+  await button.waitFor({ state: "detached" });
   await row("old2").waitFor();
   await holds("lines added above");
+  // Marked text keeps the page as it is.
+  await row("keep21")
+    .locator(".source")
+    .click({ position: { x: 11, y: 5 } });
+  await page.keyboard.press("Shift+ArrowDown");
+  put("runs.js", [...some("more", 1, 5), ...kept]);
+  await button.waitFor({ timeout: 12000 });
+  await page.keyboard.press("Escape");
+  await comes("26const keep19");
+  await holds("text was marked");
   // A line of the block is back. Both parts of it stay open.
   put("runs.js", [...kept.slice(0, 21), ...some("old", 8, 8), ...kept.slice(21)]);
   await reload("22const old8");
@@ -550,7 +578,7 @@ async function liveTree(page, { dir, put, some, config }) {
   assert.ok(Math.abs((await y("keep40")) - still) < 1, "an unchanged line at the top moved");
   // Also when `d` comes before the new rows do.
   const there = await y("keep40");
-  put("runs.js", [...some("more", 1, 12), ...kept]);
+  put("runs.js", [...some("more", 1, 12), ...edited(kept, "keep44")]);
   await button.waitFor({ timeout: 12000 });
   const release = Promise.withResolvers();
   await page.route("**/owner/file_rows", async (route) => {
@@ -596,8 +624,13 @@ async function liveTree(page, { dir, put, some, config }) {
   const swap = async (block) => {
     const old = await code.locator(".block").elementHandle();
     put("runs.js", [...above, ...block, ...below]);
-    await button.click({ timeout: 12000 });
-    await old.waitForElementState("hidden");
+    const came = old.waitForElementState("hidden", { timeout: 12000 });
+    const waits = button.waitFor({ timeout: 12000 }).then(
+      () => true,
+      () => false,
+    );
+    if (await Promise.race([came, waits])) await button.click().catch(() => {});
+    await came;
     await code.locator(".row").first().waitFor();
   };
   for (const [size, cursor, top] of [
@@ -666,13 +699,16 @@ async function liveTree(page, { dir, put, some, config }) {
 
   // Reload says that it works, once. What is opened meanwhile stops it, and
   // all of the typing goes there.
-  put("runs.js", kept);
+  put("runs.js", edited(kept, "keep10"));
   await button.waitFor({ timeout: 12000 });
   const held = [];
-  const hold = (route) => held.push(route);
+  // The page goes on looking by itself meanwhile.
+  const reloads = (request) =>
+    request.url().endsWith("/owner/explore") && !request.postDataJSON().watching;
+  const hold = (route) => (reloads(route.request()) ? held.push(route) : route.continue());
   await page.route("**/owner/explore", hold);
   await routesApply(page);
-  const asked = page.waitForRequest("**/owner/explore");
+  const asked = page.waitForRequest(reloads);
   await button.click();
   await asked;
   const works = page.getByRole("button", { name: "Reloading…", exact: true });
@@ -692,7 +728,7 @@ async function liveTree(page, { dir, put, some, config }) {
   await button.waitFor();
   await against("HEAD").waitFor();
   assert.equal(held.length, 1, "a second click asked again");
-  const answer = page.waitForResponse("**/owner/explore");
+  const answer = page.waitForResponse((response) => reloads(response.request()));
   await held[0].continue();
   await (await answer).finished();
   await page.unroute("**/owner/explore", hold);
@@ -742,12 +778,11 @@ async function liveTree(page, { dir, put, some, config }) {
   await titled("runs.js · head line 7");
   assert.equal(await field.inputValue(), "Is this still used?");
   await page.keyboard.press("Escape");
-  // The change is gone again when Reload looks.
-  put("runs.js", [...kept, "pick(61);"]);
+  // The change is gone again, which also ends the notice without Reload.
+  put("runs.js", edited(kept, "keep5"));
   await button.waitFor({ timeout: 12000 });
-  put("runs.js", kept);
-  await button.click();
-  await button.waitFor({ state: "detached" });
+  put("runs.js", edited(kept, "keep10"));
+  await button.waitFor({ state: "detached", timeout: 12000 });
   await works.waitFor({ state: "detached" });
   await keysWork();
   // Reload closes the box. The draft is on the same code further down. A box
@@ -879,8 +914,7 @@ async function keepsOpened(page, { put, some, row, y }) {
   };
   const lines = some("keep", 1, 600);
   put("long.js", [...lines.slice(0, 187), "changed();", ...lines.slice(188)]);
-  await button("Reload").click({ timeout: 12000 });
-  await page.locator(".row").filter({ hasText: "changed();" }).waitFor({ state: "attached" });
+  await arrives(page, page.locator(".row").filter({ hasText: "changed();" }));
   await holds("a change in the opened lines");
   // Lines that are deleted there were not opened as removed ones.
   await button("New only").click();
@@ -890,12 +924,7 @@ async function keepsOpened(page, { put, some, row, y }) {
     ...lines.slice(188, 210),
     ...lines.slice(220),
   ]);
-  await button("Reload").click({ timeout: 12000 });
-  await page
-    .locator(".removed")
-    .filter({ hasText: /^−10$/ })
-    .first()
-    .waitFor({ state: "attached" });
+  await arrives(page, page.locator(".removed").filter({ hasText: /^−10$/ }));
   await row("keep210").waitFor();
   assert.equal(await row("keep215").count(), 0, "deleted lines are shown");
   await button("Unified").click();
@@ -1809,6 +1838,6 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   await open("Revision 2", 80);
   await active("more1").waitFor();
   phase("client live tree");
-  await liveTree(page, { dir, put, some, config });
+  await liveTree(page, { dir, git, put, some, config });
   if ((await code.evaluate((el) => el.classList.contains("wrap"))) !== wrapped) await press("y");
 }

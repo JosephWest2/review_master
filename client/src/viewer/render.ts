@@ -18,7 +18,7 @@ import {
   repaint,
   strip,
 } from "./paint";
-import { textAround } from "./place";
+import { sameRows, textAround } from "./place";
 import { visibleInk } from "./popover";
 import { removedMarks } from "./removed";
 import {
@@ -422,6 +422,46 @@ export function renderCode(
             }
           : undefined,
       };
+  }
+  function carried(next: Rows) {
+    const first = heights.row(host.scrollTop);
+    const last = heights.row(host.scrollTop + host.clientHeight - 1);
+    const at = sameRows(rows, next, first, Math.min(last, total - 1));
+    const here = position();
+    const { page } = next;
+    if (at === undefined || !here || !page) return;
+    const line = (of: Side, line?: number) => {
+      const row = line === undefined ? undefined : rows.loaded(of, line);
+      if (row === undefined) return;
+      const cell = next.data.get(row + at - first)?.[of];
+      return cell?.text === rows.data.get(row)?.[of]?.text
+        ? cell?.line
+        : undefined;
+    };
+    const to = line(here.side, here.line);
+    if (to === undefined) return;
+    const { same, active, went } = here;
+    const top = same && line("head", same.line);
+    const cursor = active && line(active.side, active.line);
+    const name = went && line(went.side, went.line);
+    const moved: Position = {
+      ...here,
+      line: to,
+      baseId: page.before?.id,
+      headId: page.after?.id,
+      same: top ? { ...same, line: top } : undefined,
+      headAnchor: line("head", here.headAnchor),
+      went: name ? { ...went, line: name } : undefined,
+      active: cursor
+        ? {
+            ...active,
+            line: cursor,
+            headLine: line("head", active.headLine),
+            around: active.around && textAround(next, cursor),
+          }
+        : undefined,
+    };
+    return { position: moved, line };
   }
   function context(refresh: () => void) {
     const visibleLines: Partial<Record<Side, [number, number]>> = {};
@@ -2154,6 +2194,7 @@ export function renderCode(
     target,
     selected,
     marked,
+    marks: () => !!selection && !selection.clicked,
     commandTarget,
     selectPeek,
     referenceSelection() {
@@ -2183,6 +2224,7 @@ export function renderCode(
       };
     },
     position,
+    carried,
     open,
     context,
     change,

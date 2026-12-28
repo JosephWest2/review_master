@@ -143,3 +143,24 @@ test("the cursor finds its line again after edits on any side of it", async () =
   ]);
   assert.equal(await go(304, few), 304);
 });
+
+test("the lines on screen are found in another version only as they were", async () => {
+  const { sameRows } = await load("viewer/place.ts");
+  const file = (lines) => ({
+    data: new Map(
+      lines.map((text, i) => [
+        i,
+        { head: { line: i + 1, text }, base: null, changed: false },
+      ]),
+    ),
+  });
+  const lines = Array.from({ length: 60 }, (_, i) => (i % 3 ? "}" : `f${i}`));
+  const at = (after) => sameRows(file(lines), file(after), 20, 39);
+  assert.equal(at(["new", ...lines, "more"]), 21);
+  assert.equal(at(lines.slice(20)), 0);
+  assert.equal(at(lines.with(30, "changed")), undefined);
+  assert.equal(at(lines.toSpliced(30, 0, "between")), undefined);
+  assert.equal(at(lines.slice(0, 39)), undefined);
+  // The nearest one, if there are more.
+  assert.equal(at([...lines, ...lines]), 20);
+});

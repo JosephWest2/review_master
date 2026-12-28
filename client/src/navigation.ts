@@ -68,12 +68,22 @@ export function itemPlace(snapshot: Comparison, item: Item): Place {
 }
 
 export function link(): Partial<Place> {
-  const exploration_id = /^#explore=([a-f0-9]{64})$/.exec(location.hash)?.[1];
+  const exploration_id = /^#explore=([a-f0-9]{64})\b/.exec(location.hash)?.[1];
   if (exploration_id) return { exploration_id };
   const match = /^\/r\/(rv_[a-f0-9]+)(?:\/([a-zA-Z0-9_-]+))?$/.exec(
     location.pathname,
   );
   return match ? { review_id: match[1], item: match[2] } : {};
+}
+
+// The window opens with the place that it was closed at in its address.
+export function closedAt(): Place | undefined {
+  const place = /[#&]place=(.+)$/.exec(location.hash)?.[1];
+  try {
+    if (place) return JSON.parse(decodeURIComponent(place));
+  } catch {
+    // The rest of the address still names a place.
+  }
 }
 
 // The history entry of the place on screen. Another one is current on the

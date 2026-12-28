@@ -76,12 +76,22 @@ export interface Viewer {
   target(hover?: boolean, button?: boolean): CodeTarget | undefined;
   selected(): Selection | undefined;
   marked(): Selection | undefined;
+  // Whether text is marked, also where it was scrolled out of view.
+  marks(): boolean;
   referenceSelection(): {
     selection: Selection;
     highlighted: boolean;
     peek?: Range;
   };
   position(): Position | undefined;
+  // The place on screen in another version of the file, and where a line of this
+  // one is there. None if a row on screen would change or move.
+  carried(next: Rows):
+    | {
+        position: Position;
+        line(side: Side, line?: number): number | undefined;
+      }
+    | undefined;
   context(refresh: () => void): object;
   open(at: NonNullable<Position["active"]>): Promise<void>;
   jump(row: number, side?: Side, column?: number, lastColumn?: number): void;
