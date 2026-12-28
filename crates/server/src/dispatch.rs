@@ -309,7 +309,7 @@ impl Api {
                 |p: &std::path::Path| p.parent().is_none() || Some(p) == home.as_deref();
             if forbidden(&path) {
                 return Err(invalid(
-                    "Choose a directory other than the filesystem root or home directory",
+                    "The home directory and the filesystem root cannot be opened, nor a file directly in them. Choose a directory further in",
                 ));
             }
             let works_without_tree = matches!(
