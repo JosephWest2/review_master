@@ -1062,6 +1062,11 @@ main {
 .note:not(.expanded) {
   overflow: clip;
 }
+/* A diagram is drawn after the code is shown, and must not push it down then.
+   One from left to right is mostly low and would leave the room empty. */
+.note.expanded:has([data-diagram="tall"]) {
+  height: 40vh;
+}
 /* Peek needs the room for the code between them. */
 main:has(.peek) .note {
   max-height: min(24vh, 11rem);
