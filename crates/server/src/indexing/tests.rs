@@ -3771,6 +3771,7 @@ async fn an_index_is_built_again_after_an_edit_but_never_in_a_loop() -> anyhow::
     edit();
     looks().await;
     assert_eq!(fs::read_to_string(root.join("log"))?.len(), 3);
+    assert_eq!(api.builds.told(scope), told);
     fs::remove_file(root.join("log"))?;
 
     // One that fails waits for an edit, and after three for a request.

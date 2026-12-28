@@ -413,11 +413,14 @@ impl Builds {
         Ok(jobs)
     }
 
-    /// Keeps what a window says about these. It does not say that an index is
-    /// ready to somebody who did not ask for it.
+    /// Keeps what a window says about these. Of a build that nobody asked for it
+    /// says only that it failed, and not if that was because of an edit.
     pub(super) fn tell(&self, ended: &[Build]) {
         let count = |state| ended.iter().filter(|b| b.state == state).count();
-        let (attached, failed) = (count("attached"), count("failed"));
+        let edited =
+            |b: &&Build| b.unasked && b.error.iter().any(|e| e.starts_with(crate::scip::CHANGED));
+        let attached = count("attached");
+        let failed = count("failed") - ended.iter().filter(edited).count();
         let asked = ended.iter().any(|b| !b.unasked && b.state == "attached");
         if let (Some(last), Ok(mut state), true) =
             (ended.last(), self.state.lock(), asked || failed > 0)
