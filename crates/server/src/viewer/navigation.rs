@@ -952,8 +952,9 @@ impl Subject {
         let semantic = scip::File::at(&db, &req.path, Some(line));
         let index = side.index.read().unwrap();
         let attachment = self.identity(req.side == Which::Base, &db);
-        let parser_response = |columns, answer| {
-            let incomplete = pending
+        let parser_response = |columns, answer, incomplete| {
+            let incomplete = incomplete
+                || pending
                 || if uses {
                     index.unsure_references(&req.path)
                 } else {
@@ -988,17 +989,15 @@ impl Subject {
                     Some(exact) => !exact.contains(&span),
                     None => scip::owner(&db, path).is_none(),
                 };
-                if targets.is_empty() && req.offset > 0 {
-                    let offset = req.offset.saturating_sub(exact);
-                    let rest = index.references_in(&req.path, line, column, offset, others);
-                    return parser_response(Some(span.columns), rest);
+                let offset = req.offset.saturating_sub(exact);
+                let rest = index.references_in(&req.path, line, column, offset, others);
+                let more = pending
+                    || matches!(&rest, Answer::Matches { targets, .. } if !targets.is_empty());
+                if targets.is_empty() && (more || req.offset > 0) {
+                    return parser_response(Some(span.columns), rest, incomplete);
                 }
                 unchecked = pending;
-                *truncated = pending
-                    || matches!(
-                        index.references_in(&req.path, line, column, 0, others),
-                        Answer::Matches { targets, .. } if !targets.is_empty()
-                    );
+                *truncated = more;
             }
             let package = !uses && semantic.as_ref().and_then(|f| f.package(span)).is_some();
             let external = package || matches!(answer, Answer::External { .. });
@@ -1012,7 +1011,7 @@ impl Subject {
                     if let Some(file) = &semantic {
                         put_first(&mut local, |t| file.favors(span, &index, t));
                     }
-                    return parser_response(Some(span.columns), local);
+                    return parser_response(Some(span.columns), local, false);
                 }
             }
             // The parser may still find a local destination for this use.
@@ -1033,7 +1032,7 @@ impl Subject {
         // A point lookup can reach the reader before the streamed links.
         // Return the same parser range for positioning the results then.
         let columns = index.name_span(&req.path, line, column).map(|s| s.columns);
-        parser_response(columns, answer)
+        parser_response(columns, answer, false)
     }
 
     pub(super) fn both(&self, head: &str, base: &str) -> Result<Vec<u8>> {

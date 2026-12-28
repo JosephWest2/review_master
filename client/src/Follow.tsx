@@ -5,6 +5,7 @@ import {
   onCleanup,
   onMount,
   Show,
+  untrack,
 } from "solid-js";
 import { type Comparison, type Interval, request, type Side } from "./api";
 import { behaviour } from "./behaviour";
@@ -70,11 +71,7 @@ function location(
       return text();
     },
     setPreview: known === undefined ? setText : undefined,
-    reason: [
-      badge === "scip_uses" && target.kind === "declaration" && "Definition",
-      target.container,
-      target.changed && "Changed",
-    ]
+    reason: [target.container, target.changed && "Changed"]
       .filter(Boolean)
       .join(" · "),
     skipped: target.skipped,
@@ -141,6 +138,32 @@ export function followCode(
     return `Index incomplete without ${path}${more.length ? " and others" : ""}`;
   }
   const [peek, setPeek] = createSignal<Peek>();
+  // Peek takes its room from the bottom of the code. Keep the line it was opened
+  // from in view, and go back when it closes, unless the reader scrolled.
+  let lifted:
+    | { v: Viewer; code: Element; from: number; to: number }
+    | undefined;
+  const still = () =>
+    lifted?.v === viewer() && lifted?.code.scrollTop === lifted?.to;
+  function keepLine(v: Viewer, source: Source) {
+    const code = document.querySelector(".code");
+    const taken = document.querySelector<HTMLElement>(".peek")?.offsetHeight;
+    const line = v.lineAt(source);
+    if (!code || !taken || !line) return;
+    const top = code.scrollTop;
+    const bottom = top + code.clientHeight;
+    const below = line.bottom - bottom;
+    if (below <= 0 || line.top < top || line.top >= bottom + taken) return;
+    const from = lifted && still() ? lifted.from : top;
+    // The start of a wrapped line that is taller than the pane stays.
+    code.scrollTop = Math.ceil(top + Math.min(below, line.top - top));
+    lifted = { v, code, from, to: code.scrollTop };
+  }
+  createEffect(() => {
+    if (peek()) return;
+    if (lifted && untrack(still)) lifted.code.scrollTop = lifted.from;
+    lifted = undefined;
+  });
   // The last jump before the pointer last moved or pressed, if that was in
   // Peek. What moves under a pointer at rest is not pointed at.
   let pointedAfter: number | undefined;
@@ -429,7 +452,13 @@ export function followCode(
     }
     const uses = action === "references";
     if (excerpt) moved();
-    else close();
+    else {
+      // The name stays under the pointer while this looks it up.
+      const was = lifted;
+      lifted = undefined;
+      close();
+      if (action === "peek") lifted = was;
+    }
     let opening: LocationList | undefined;
     const origin = from?.origin ?? originFor(column);
     const describe = (columns?: Interval) => {
@@ -597,6 +626,13 @@ export function followCode(
           return;
         }
         await showPeek(at, found, side, origin, attachment, signal, confirm);
+        if (point && peek() && !signal.aborted)
+          keepLine(v, {
+            path,
+            side,
+            line: cell.line,
+            columns: [column, column],
+          });
       } else if (answer.kind === "matches") {
         const { badge } = answer;
         // The excerpt or a recalled list can be from a different revision.

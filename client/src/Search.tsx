@@ -38,6 +38,7 @@ import { Keys } from "./Overlay";
 import { type Hit, search } from "./searchStream";
 import { UsageResults } from "./UsageResults";
 import { choicesTitle } from "./viewer/candidate";
+import { shorten } from "./viewer/documentation";
 import type { Rows } from "./viewer/rows";
 import { codeRange, wordAt } from "./viewer/selection";
 import { ordered, type Point, type Source, type Viewer } from "./viewer/target";
@@ -150,6 +151,7 @@ function declarationOf(card?: HTMLElement) {
   const copy = document.createElement("div");
   copy.className = "symbolCard";
   copy.append(...card.childNodes);
+  shorten(copy);
   return copy;
 }
 
