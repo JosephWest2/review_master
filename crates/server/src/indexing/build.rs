@@ -3,7 +3,7 @@
 //! the processes still in that session.
 use super::{Cause, Format, Recipe, install::Transfer};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -52,6 +52,12 @@ pub(crate) struct Build {
     /// It has a place within index.max_projects.
     #[serde(skip)]
     pub counted: bool,
+    /// Nobody named it, and an index of a project around it would cover it.
+    #[serde(skip)]
+    pub automatic: bool,
+    /// The attempt before this one lacked something too.
+    #[serde(skip)]
+    again: bool,
     /// The caller's values for the names in ENVIRONMENT, for this project.
     #[serde(skip)]
     pub environment: Vec<(String, String)>,
@@ -83,6 +89,8 @@ impl Build {
             code: String::new(),
             reuses: None,
             counted: false,
+            automatic: false,
+            again: false,
             environment: vec![],
         }
     }
@@ -103,6 +111,35 @@ impl Build {
         self.fail(format!("Missing {missing}. {supply}"));
         self.missing = Some(missing.into());
         self.supply = Some(supply.into());
+    }
+}
+
+/// Say once what several builds lacked, with the first of them.
+pub(crate) fn once(builds: &mut [Build]) {
+    for i in 0..builds.len() {
+        let (first, rest) = builds[i..].split_first_mut().unwrap();
+        let (Some(missing), Some(supply)) = (&first.missing, &first.supply) else {
+            continue;
+        };
+        let mut others = vec![];
+        for b in rest {
+            if b.repo == first.repo && b.missing == first.missing && b.supply == first.supply {
+                let said = b.error.take().unwrap_or_default();
+                let own = said.strip_prefix(&format!("Missing {missing}. {supply}"));
+                let own = own.unwrap_or_default();
+                b.error = Some(format!(
+                    "Missing {missing}, as for {}.{own}",
+                    super::place(&first.project)
+                ));
+                b.supply = None;
+                others.push(super::place(&b.project).to_owned());
+            }
+        }
+        if !others.is_empty() {
+            let known = format!("Missing {missing}. {supply}");
+            let named = format!("{known} The same stopped {}.", others.join(", "));
+            first.error = first.error.take().map(|e| e.replacen(&known, &named, 1));
+        }
     }
 }
 
@@ -149,6 +186,8 @@ impl State {
     }
 
     fn reserve(&mut self, build: &mut Build) -> rvw_core::Result<Job> {
+        let mut earlier = self.builds.iter().filter(|b| b.same(build));
+        build.again = earlier.any(|b| b.missing.is_some());
         self.forget(build);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -185,6 +224,9 @@ pub(crate) struct Plan {
     /// Whether the request may still build this when it cannot be reused.
     pub allowed: bool,
     pub project: String,
+    /// The request names the project.
+    pub named: bool,
+    pub automatic: bool,
     pub recipe: &'static Recipe,
     pub release: Value,
     pub data: PathBuf,
@@ -203,6 +245,8 @@ struct Place {
     repo: PathBuf,
     /// TypeScript projects below it that its index leaves out.
     separate: Vec<PathBuf>,
+    /// The Python files that Git saves in it.
+    files: Vec<String>,
 }
 
 impl Builds {
@@ -257,6 +301,14 @@ impl Builds {
         let builds = self.list(Some(repo)).unwrap_or_default();
         let failed = builds.iter().filter(|b| b.state == "failed");
         failed.map(|b| (b.key(), b.id)).collect()
+    }
+
+    /// Those of the failed that go first, as what they lacked may be there now.
+    /// Only once, so that the others get their turn.
+    pub(super) fn first(&self, repo: &str) -> std::collections::HashSet<super::Key> {
+        let builds = self.list(Some(repo)).unwrap_or_default();
+        let first = |b: &&Build| b.state == "failed" && b.missing.is_some() && !b.again;
+        builds.iter().filter(first).map(Build::key).collect()
     }
 
     pub(crate) fn detach(&self, repo: &str, language: Option<&str>, project: Option<&str>) {
@@ -437,6 +489,8 @@ impl Builds {
             recheck,
             allowed,
             project,
+            named,
+            automatic,
             reader,
             recipe,
             release,
@@ -456,6 +510,7 @@ impl Builds {
             repo: root.clone(),
             directory: directory.clone(),
             separate: vec![],
+            files: vec![],
         };
         let installing = tokio::task::spawn_blocking({
             let data = data.clone();
@@ -471,7 +526,7 @@ impl Builds {
                         .iter()
                         .filter(|db| db.language == recipe.language && db.project() == project);
                     if let Some(built) =
-                        own.find_map(|db| super::reusable(db, scope, &snapshot, &env))
+                        own.find_map(|db| super::reusable(db, scope, &snapshot, &env, named))
                     {
                         return Ok(Err(("reused", Some(built.id))));
                     }
@@ -481,25 +536,31 @@ impl Builds {
                 }
                 let program = super::install(&transfer, recipe, &release, &data, &env)?;
                 let snapshot = reader.snapshot("WORKTREE")?;
-                let code = super::code(&snapshot);
-                let mut separate = vec![];
+                let code = super::codes(&snapshot)
+                    .remove(recipe.language)
+                    .unwrap_or_default();
+                let (mut separate, mut files) = (vec![], vec![]);
                 if recipe.language == "typescript" {
                     let below = super::projects::separate(&snapshot, &project);
                     separate.extend(below.iter().map(|d| root.join(d)));
                 }
+                if recipe.language == "python" {
+                    files = super::projects::sources(&snapshot, "python", &project);
+                }
                 let mut inputs =
                     crate::scip::Inputs::capture(&root, snapshot, transfer, recipe.language)?;
                 inputs.built.project = project;
+                inputs.built.automatic = automatic;
                 inputs.built.id = id;
                 inputs.built.version = release["version"].as_str().unwrap_or_default().into();
                 inputs
                     .built
                     .resolution
                     .capture(&root, &directory, recipe.language, &env)?;
-                anyhow::Ok(Ok((program, inputs, separate, code)))
+                anyhow::Ok(Ok((program, inputs, separate, files, code)))
             }
         });
-        let (program, mut inputs, separate, code) = tokio::select! {
+        let (program, mut inputs, separate, files, code) = tokio::select! {
             biased;
             _ = cancel.notify.notified() => return self.end(id, |b| b.state = "cancelled"),
             result = installing => match result {
@@ -516,6 +577,7 @@ impl Builds {
             },
         };
         place.separate = separate;
+        place.files = files;
         self.update(id, |b| b.code = code);
         let given = |name: &str| environment.iter().find(|(k, _)| k == name).map(|(_, v)| v);
         let mut path = given("PATH")
@@ -536,13 +598,16 @@ impl Builds {
             b.state = "running";
             // It may have been installed while this build was queued.
             b.warnings.clear();
-            b.warnings.extend(super::lacking(
-                &mut super::reads::Reads::default(),
-                recipe.language,
-                &place.directory,
-                &place.repo,
-                &environment,
-            ));
+            // Go itself checks that next.
+            if recipe.language != "go" {
+                b.warnings.extend(super::lacking(
+                    &mut super::reads::Reads::default(),
+                    recipe.language,
+                    &place.directory,
+                    &place.repo,
+                    &environment,
+                ));
+            }
             b.progress = format!("Starting {}", recipe.indexer);
         });
         let output = data.join("indexers").join(format!(".build-{id}.scip"));
@@ -585,6 +650,9 @@ impl Builds {
         self.end(id, |b| match result {
             Ok(_) => b.state = "attached",
             Err(Outcome::Cancelled) => b.state = "cancelled",
+            Err(Outcome::Failed(e)) if e.ends_with("No documents in this SCIP index") => {
+                b.fail(format!("{} found no file to index here. The project's configuration leaves all of them out.", recipe.indexer));
+            }
             Err(Outcome::Failed(e)) => b.fail(e),
             Err(Outcome::Io(e)) => b.fail(format!("Cannot prepare index files in {dir}. {e}")),
             Err(Outcome::Lacks(cause, line)) => {
@@ -775,7 +843,7 @@ impl Builds {
                         &Cause {
                             text: "",
                             missing: "Go packages required by this module",
-                            supply: "Run go mod download in this directory with the project's Go toolchain, then check go list -deps -test ./... and build again.",
+                            supply: "Run go mod download in the module's directory with the project's Go toolchain, then check go list -deps -test ./... and build again.",
                         },
                         log.tail(),
                     ));
@@ -847,6 +915,7 @@ impl Builds {
                         .arg(config(Value::Array(packages))?);
                 }
                 command.args(super::python::identity(root, &place.repo));
+                command.env("RVW_PYTHON_FILES", config(json!(place.files))?);
             }
             "rust" if resolution.cargo.asked => {
                 let cargo = super::cargo::packages(|| {

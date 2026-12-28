@@ -77,9 +77,26 @@ Module.prototype._compile = function (code, file, ...rest) {
       /throw\{currentFilepath:(\w+)\.getFilePath\(\),error:(\w+)\}/,
       "{console.log(`Left out ${$1.getFilePath()}: ${$2}`);return}",
     );
+    // include says what Pyright checks, often without the tests, though it
+    // answers in other files too. Add those that Git saves and exclude
+    // allows. The settings that extends brings are not read, so with those
+    // it is not known what exclude says.
+    mend(/(\w+)\.initializeFromJson\((\w+),/, "$1.partial=$2.include&&!$2.extends,$&");
+    mend(
+      /(\w+\.matchFiles)\((this\.pyrightConfig)\.include,\2\.exclude\)/,
+      "[...$&,...process.rvwSaved($2)]",
+    );
     code += `\n${declared}`;
   }
   return compile.call(this, code, file, ...rest);
+};
+
+process.rvwSaved = ({ partial, exclude }) => {
+  const list = process.env.RVW_PYTHON_FILES;
+  if (!partial || !list) return [];
+  return JSON.parse(require("node:fs").readFileSync(list, "utf8"))
+    .map((name) => require("node:path").resolve(name))
+    .filter((file) => !exclude.some((e) => e.regExp.test(file)));
 };
 
 // Pyright starts Python only to ask where its packages are and its version.

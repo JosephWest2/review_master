@@ -212,7 +212,6 @@ pub(super) fn read(mut input: Bytes, [_, docs, syms, occurrences]: &[Limit; 4]) 
             }
         }
     }
-    ensure!(!documents.is_empty(), "No documents in this SCIP index");
     let tool = metadata
         .and_then(|m| m.tool)
         .map(|t| t.name)

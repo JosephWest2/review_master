@@ -38,8 +38,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   launcher to clear the count. New revisions of existing reviews don’t add to it.
   The count starts at zero the first time this window reads the launcher list from a store.
 - `Shift+l` opens the launcher: reviews from every repository, and agents beside repositories. Sort,
-  search or filter by repository and mode (*Blocking* or *Non-blocking*). Each entry shows who
-  asked and from which session.
+  search or filter by mode (*Blocking* or *Non-blocking*). Each entry shows who asked and from
+  which session.
+- Click a repository to explore it. The filter button beside it shows only its reviews. `Enter` in
+  the search opens the first match, a review before a repository.
 - Pending reviews are the queue; answered, closed and withdrawn ones fold under **Resolved**.
   Expand *Message* to read the note sent with an answer without reopening the review.
   You can also reopen a review or close one yourself.
@@ -49,26 +51,31 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   immediately. You can also clear a flag when recording a response. Agents cannot see your flags.
 - Answering takes a review out of the queue at once, with undo. A new revision brings it back;
   later agent replies only mark its history entry.
-- A new blocking review or revision shows a notice with **Open**, and a desktop notification if
-  the browser already has permission. The desktop window has none. The notice shows the title and
-  mode the review has now, and goes once it is answered or withdrawn. `notify.blocking`,
-  `notify.non_blocking` and `notify.desktop_alerts` choose what you hear about, also per repository.
+- A new blocking review or revision shows a notice with **Open**, and a desktop notification if the
+  browser already has permission. The desktop window has none. The notice shows the title, mode and
+  revision the review has now, and goes once you open it or it is answered or withdrawn.
+  `notify.blocking`, `notify.non_blocking` and `notify.desktop_alerts` choose what you hear about,
+  also per repository.
 
 ## Reviewing
 
 - The header shows a *Blocking* mark on blocking reviews only, *Summary* and the
   review's answers. *Summary* shows why the change is needed, the agent's summary and, on the latest pending revision,
   *Make non-blocking* or *Make blocking* unless policy requires blocking;
-  agents can change the mode too.
+  agents can change the mode too. For a later revision it starts with your last answer and what
+  the agent has said of each revision since.
 - The review name and commit pickers sit to the left of the file path. The reading list keeps
   the author's sections and order, with each file's ranges, check and open threads.
   The header counts what you have read.
   Reopen a review or a repository from the launcher to go to the first unchecked item, at its
   first unticked range if you have read part of it. If every item is checked, or nothing is
-  ticked yet, you start at the top. A link to a specific item still takes you there.
-- The current item's note opens at the top right, below the controls in a narrow window.
-  Scroll inside it to read a long note, or use *Collapse* to give the code more room. While
-  *Collapse* has the focus, `↑`, `↓`, the page keys, `Home` and `End` scroll the note.
+  ticked yet, you start at the top. A link to a specific item still takes you there. A review
+  without a reading list opens at the first change of the first changed file.
+- The current item's note opens at the top right, below the controls in a narrow window, and takes
+  up to 40% of the window's height, less while Peek is open. *Show all* (`Shift-n`) opens a longer
+  one whole over the code, until you close it or go to another item. You can also scroll inside it, or use *Collapse* to
+  give the code more room. While the focus is in the note, `↑`, `↓`, the page keys, `Home` and
+  `End` scroll it.
 - `j` and `k` move between items. Within a multi-range item, `Shift-j` and `Shift-k` move
   forward and back by starting line, head ranges first, then base ranges. They stop at either
   end. A jump opens the whole source, even from changes only, marks the range in blue and
@@ -88,9 +95,9 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   plus button adds a path with optional ranges, section and note; your additions survive an
   agent's replacement list.
 - Respond with a header button or `r` and a number, with an optional note, which is kept until you
-  record it, like a comment draft. If required reading is on, every item needs a check first. You
-  can always close without answering, or ask a coding agent to answer for you; the summary shows
-  which session did.
+  record it, like a comment draft. `Ctrl-Enter` records it. If required reading is on, every item
+  needs a check first. You can always close without answering, or ask a coding agent to answer for
+  you; the summary shows which session did.
 - *Record response* holds the answer for an undo window (`review.undo_ms`, 15 s); then the answer,
   its note and any held comments reach agents together. When your answer completes the review,
   the launcher opens in the window where you answered, even if you reload or move around
@@ -217,20 +224,23 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   selected. With no visible clicked name, `f` finds the list’s name and `w` shows its uses.
 - Offline cards cover Python built-ins, Go predeclared identifiers, Rust primitives and JavaScript
   standard globals. For some Python functions the definition opens bundled source, read-only.
-- Click **Parser** or **SCIP** on the status line or press `Shift-i` for *Repository indexes*.
-  The panel opens on the side you were reading. Choose *head* or *base* to see that snapshot's
-  indexes and skipped files. Tab to an action. Keep reading with the panel open, or press
-  `Esc` to close it. It refreshes on focus and follows running builds, whoever starts them.
+- Click **Indexes** on the status line, which also says what answers for the file (*Parser* or
+  *SCIP*), or press `Shift-i` for *Repository indexes*. The panel opens on the side you were
+  reading. Choose *head* or *base* to see that snapshot's indexes and skipped files. Tab to an
+  action. Keep reading with the panel open, or press `Esc` to close it. It refreshes on focus and
+  follows running builds, whoever starts them.
 - *Install* gets an indexer for all repositories. *Remove indexer* leaves its indexes in place.
   Each language lists its projects by directory. *Detach* removes one project's index from the
-  selected snapshot. *Build* and *Rebuild* always use the working tree on disk. The panel
+  selected snapshot. *Build* and *Rebuild* always use the working tree on disk, and are not
+  offered while you look at other code. The panel
   says when a build request reused a current index, until the working tree no longer has it.
   Only matching snapshots gain its answers. *Cancel build* also cancels queued projects
   in this repository.
 - An agent can attach a SCIP index built from a snapshot (`rvw index attach <rev> <file>` or
   MCP `attach_index`). Each side of a comparison uses its own snapshot's indexes.
   A current index that covers a file answers for the names it knows and the status line shows
-  **SCIP**. Of several, the one built in the closest directory around the file answers.
+  **SCIP**. Of several, the one built in the closest directory around the file answers, except
+  [where a build made an inner one by itself](#precise-index-projects).
   Elsewhere, including files held by two equally close indexes, the parser answers. *Where used* combines uses across indexes only for identical global
   SCIP symbols with a scheme, package manager, package name and valid descriptors.
   Possible uses from the parser follow in files no index answers for.
@@ -255,9 +265,10 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - The project supplies Cargo or Go and its modules. The Go indexer has no Intel Mac release.
   Go workspace checksum writes go to a private copy. For missing module checksums, run
   `go mod download all` in the module to populate `go.sum`, then build again.
-  Install the project's JavaScript packages, and its Python packages in an environment that is
-  active or in a `.venv` of the project, for names from dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the build
-  request say so before the build runs. With no TypeScript
+  Install the project's JavaScript packages, download its Go modules, and put its Python
+  packages in an environment that is active or in a `.venv` of the project, for names from
+  dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the
+  build request say so before the build runs. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
 - You can commit while an index builds. If a file or another input differs at the end, or a file was
   changed and changed back, the build discards the result, names a file and asks you to build again.
@@ -436,7 +447,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
 - In a review, *Rubric and policy* shows the rules saved with the
   revision. The gear turns amber for a policy change or a review warning.
 - You can also ask a coding agent or use `rvw config` (`search`, `get`, `set`,
-  `unset`, `log`, `undo`). Open windows show who changed what, with **Undo**.
+  `unset`, `log`, `undo`). Open windows show who changed what, with **Undo**, for 15 seconds
+  (`notify.setting_ms`).
 - Your settings are in `review-master/config.toml` in the platform's config directory, and hand
   edits apply at once. Review Master changes only the settings you ask it to change. One unknown
   key, wrong value or line that is not valid TOML refuses the whole file. The last valid settings
@@ -560,9 +572,18 @@ builds the directories that also hold source of that language.
   for them too, except for files their config leaves out, such as tests. The indexer does not
   follow `references` in a `jsconfig.json`. A directory without a config uses the closest one
   above it.
+- When an inner project was built only because the outer index leaves much of it out, its index
+  answers just where the outer one has no answer. Name the project with `--project` to let its own
+  index answer for all its files.
+- Python files that `include` in the Pyright settings leaves out, often the tests, are indexed too
+  if Git does not ignore them. Those in `exclude` are not, and nothing is added when the settings
+  use `extends`. The panel and `rvw index list` count the files of a project without
+  precise answers, without vendored code, and name the largest directories.
 - One request builds up to `index.max_projects`, largest first. Current indexes do not count
   towards it, so building again continues with the rest, then with those that failed, longest ago
-  first. When a Rust build writes `Cargo.lock`, an index that was current needs a new build.
+  first. One whose failure named something missing goes first, once, so that following the advice
+  and building again builds it. When a Rust build writes `Cargo.lock`, an index that was current
+  needs a new build.
   Beyond the limit it is listed as cancelled, with the reason.
 
 ### Precise index limits

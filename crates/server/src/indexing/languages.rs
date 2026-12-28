@@ -257,16 +257,17 @@ fn uninstalled(reads: &mut Reads, root: &Path, repo: &Path) -> Option<(usize, us
     (missing > 0).then_some((missing, named.len()))
 }
 
-/// What an index of this project would lack, known before it is built.
+/// What an index of this project would lack, known before it is built. The
+/// place is the active Python environment, or where Go keeps modules.
 pub(super) fn lacking(
     reads: &mut Reads,
     language: &str,
     root: &Path,
     repo: &Path,
-    virtual_env: Option<&str>,
+    place: Option<&str>,
 ) -> Option<String> {
     reads.over = None;
-    let lacks = packages(reads, language, root, repo, virtual_env);
+    let lacks = packages(reads, language, root, repo, place);
     reads.over.take().map(|file| unread(reads, &file)).or(lacks)
 }
 
@@ -286,7 +287,7 @@ pub(super) fn packages(
     language: &str,
     root: &Path,
     repo: &Path,
-    virtual_env: Option<&str>,
+    place: Option<&str>,
 ) -> Option<String> {
     let install = "Install dependencies with the project's package manager, then build the index.";
     let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
@@ -314,7 +315,8 @@ pub(super) fn packages(
             }
             Some(warning)
         }
-        "python" => python::lacking(reads, root, repo, virtual_env),
+        "python" => python::lacking(reads, root, repo, place),
+        "go" => go::lacking(reads, root, repo, Path::new(place?)),
         _ => None,
     }
 }

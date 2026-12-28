@@ -738,7 +738,7 @@ async function outsideEdits(page, env, config) {
   // The address can hold a private path, so the notice leaves it out.
   config("set", "assistant.address=http://example.invalid/private");
   config("unset", "assistant.address");
-  const notice = page.locator(".messages > div").filter({ hasText: "changed assistant.address" });
+  const notice = page.locator(".messages > div").filter({ hasText: "changed Address" });
   await notice.nth(1).waitFor();
   for (const text of await notice.allTextContents()) assert.doesNotMatch(text, /→|private/);
   await dialog.getByRole("button", { name: /Close/ }).click();
@@ -787,11 +787,19 @@ async function diffAppearance(page) {
       ([name, value]) => document.querySelector(`[aria-label="Pick ${name}"]`).value === value,
       [name, value],
     );
+  // The sample is in its own group, and not among the matches in all of them.
+  const sampled = async (look) => {
+    await dialog.getByRole("radio", { name: "Colors" }).check();
+    const seen = await look();
+    await dialog.getByRole("radio", { name: "All groups" }).check();
+    assert.equal(await dialog.locator(".appearancePreview").count(), 0);
+    return seen;
+  };
   await open();
   // A fill here would cover the tint of a changed line that ends on the same pixel.
   const number = dialog.locator(".appearancePreview .cell:not(.head, .base) .number").first();
   assert.equal(
-    await number.evaluate((el) => getComputedStyle(el).backgroundColor),
+    await sampled(() => number.evaluate((el) => getComputedStyle(el).backgroundColor)),
     "rgba(0, 0, 0, 0)",
   );
   assert.equal(await added.inputValue(), "Green");
@@ -917,7 +925,7 @@ async function diffAppearance(page) {
       word,
     );
     const after = await readWord(word);
-    const sample = await readWord(".appearancePreview .head .word");
+    const sample = await sampled(() => readWord(".appearancePreview .head .word"));
     assert.notEqual(before.color, after.color);
 
     assert.equal(after.backgroundColor, sample.backgroundColor);
@@ -1000,8 +1008,8 @@ async function schemeColors(page, config) {
   config("set", "--changes", JSON.stringify(changes));
   await settled("One Dark", true);
   assert.equal(await drawn(), "light");
-  const notice = page.locator(".messages > div").filter({ hasText: "viewer.colors." }).first();
-  await notice.filter({ hasText: `and ${colors.length - 5} more` }).waitFor();
+  const more = `and ${colors.length - 5} more`;
+  await page.locator(".messages > div").filter({ hasText: more }).waitFor();
   await page.locator(".top .settingsButton").click();
   const preview = page.locator(".appearancePreview");
   // A click on it must not reach a setting that has scrolled behind it.
@@ -1076,6 +1084,7 @@ async function schemeColors(page, config) {
       continue;
     }
     await query.fill("appearance");
+    await settings.locator(".settingsSide select").selectOption("Appearance");
     let visits = 0;
     for (const key of ["Tab", "Shift+Tab"]) {
       for (let i = 0; i < 40; i++) {
@@ -1412,6 +1421,9 @@ async function wrappedAppearance(page, { repo, put, agent }) {
   await page.keyboard.press("Control+,");
   await dialog.waitFor();
   const settingsSearch = dialog.getByRole("searchbox", { name: "Search settings" });
+  await settingsSearch.fill("After checking off");
+  await dialog.getByText("Choose “Next with x” to go on").waitFor();
+  await settingsSearch.fill("");
   await settingsSearch.pressSequentially("ligatures");
   const toggle = dialog.getByRole("checkbox", { name: "Ligatures and arrows" });
   await toggle.waitFor();
@@ -1767,6 +1779,11 @@ Count all three.`,
             problems.push(`gap after ${name}`);
         });
       }
+      const tools = [
+        ...document.querySelectorAll(".toolbar .segment, .toolbar [aria-label='Wrap lines']"),
+      ];
+      if (new Set(tools.map((el) => el.getBoundingClientRect().top)).size > 1)
+        problems.push("an icon wraps alone");
       const path = document.querySelector(".path");
       const name = path.querySelector(".name");
       if (name.scrollWidth > name.clientWidth) problems.push("file name cut");
@@ -1803,6 +1820,10 @@ Count all three.`,
   // With a single revision there is nothing to choose.
   assert.equal(await page.getByLabel("Revision", { exact: true }).count(), 0);
   assert.deepEqual(await checkBars(), []);
+  for (const width of [1280, 1200, 1120, 1040]) {
+    await page.setViewportSize({ width, height: 740 });
+    assert.deepEqual(await checkBars(), [], `the bars at ${width} px`);
+  }
   await page.setViewportSize({ width: 620, height: 740 });
   await checkHeader(button("Respond"));
   await checkHover();
@@ -1898,11 +1919,11 @@ Count all three.`,
   assert.deepEqual(emphasis[0], emphasis[1]);
   await press("Escape");
   await find(".answers button").first().click();
-  assert.equal(await button("Record response").isDisabled(), true);
+  assert.equal(await button(/Record response/).isDisabled(), true);
   await checkOptions("dialog");
   assert.deepEqual(await find("dialog .option kbd").allTextContents(), ["1", "2"]);
   await find("dialog .option").last().click();
-  assert.equal(await button("Record response").isDisabled(), true);
+  assert.equal(await button(/Record response/).isDisabled(), true);
   await press("Escape");
   await find(".row .head .word").filter({ hasText: "200" }).waitFor();
   await press("s");
@@ -2284,7 +2305,7 @@ Count all three.`,
       .count(),
     0,
   );
-  await button("Record response").press("Enter");
+  await button(/Record response/).press("Enter");
   // The note is kept until the answer is recorded.
   await find("dialog").waitFor({ state: "detached" });
   assert.equal(await find(".top .hold .cut").textContent(), "Request changes · Revision 1");
@@ -2339,7 +2360,7 @@ Count all three.`,
   await updated.getByLabel("Dismiss").click();
   await page.unrouteAll({ behavior: "wait" });
   await find(".code").focus();
-  const setting = find(".messages > div").filter({ hasText: /reader-test.*review.undo_ms/ });
+  const setting = find(".messages > div").filter({ hasText: /reader-test.*Undo window/ });
   await setting.waitFor();
   assert.equal(typeof interrupted.after, "number");
   assert.deepEqual(resumed, interrupted);
@@ -2352,7 +2373,7 @@ Count all three.`,
     await recorded.promise;
     await route.continue();
   });
-  await button("Record response").click();
+  await button(/Record response/).click();
   await find("dialog").waitFor({ state: "detached" });
   await code.focus();
   await press("c");
@@ -2377,7 +2398,7 @@ Count all three.`,
   await press("Escape");
   await setting.getByText("Undo", { exact: true }).click();
   await find(".messages > div")
-    .filter({ hasText: /browser:.*review.undo_ms/ })
+    .filter({ hasText: /browser:.*Undo window/ })
     .waitFor();
   await press("Shift+l");
   await find(".resolved").click();
@@ -2407,7 +2428,7 @@ Count all three.`,
   await find(".progress").filter({ hasText: "3/4" }).waitFor();
   await savedChecks(3);
   await find(".answers button").first().click();
-  assert.equal(await button("Record response").isDisabled(), true);
+  assert.equal(await button(/Record response/).isDisabled(), true);
   await press("Escape");
   assert.equal(
     await page.evaluate(async (review_id) => {
@@ -2488,10 +2509,39 @@ Count all three.`,
   await button("Launcher").click();
   await page.getByLabel("Blocking filter").selectOption("non_blocking");
   assert.equal(await find(".entry").count(), 0);
-  await page.getByLabel("Blocking filter").selectOption("blocking");
-  await page.getByLabel("Sort reviews").selectOption("Title");
-  await find(".repos button").filter({ hasText: "fruit" }).click();
+  // Without a matching review, Enter in the search opens the project, and so
+  // does a double click on it. With nothing typed, Enter opens none, also when
+  // a filter leaves no review.
   const search = page.getByRole("searchbox");
+  const explored = [];
+  const watch = (request) => request.url().endsWith("/owner/explore") && explored.push(request);
+  page.on("request", watch);
+  await button("Show only reviews of fruit").click();
+  await search.press("Enter");
+  await search.fill("fruit");
+  await search.press("Enter");
+  await find(".launcher").waitFor({ state: "detached" });
+  assert.equal(explored.length, 1);
+  page.off("request", watch);
+  await button("Launcher").click();
+  await button("Explore fruit").dblclick();
+  await find(".launcher").waitFor({ state: "detached" });
+  await button("Launcher").click();
+  await page.getByLabel("Blocking filter").selectOption("blocking");
+  await page.setViewportSize({ width: 800, height: 720 });
+  const wide = await find(".entry .cut")
+    .first()
+    .evaluate((title) => {
+      title.prepend("A long title ".repeat(20));
+      const launcher = title.closest(".launcher");
+      const wide = launcher.scrollWidth > launcher.clientWidth;
+      title.firstChild.remove();
+      return wide;
+    });
+  assert.ok(!wide, "a long title makes the start page wider than its window");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByLabel("Sort reviews").selectOption("Title");
+  await button("Show only reviews of fruit").click();
   await search.fill("not a review");
   assert.equal(await find(".entry").count(), 0);
   await search.fill("autumn");
@@ -2811,7 +2861,7 @@ Count all three.`,
     await press("Escape");
     await button("Keep left").click();
     await button("Flag this review").click();
-    await button("Record response").click();
+    await button(/Record response/).click();
     await find(".top .hold .cut").filter({ hasText: "Keep left · Revision 1" }).waitFor();
     await find(".top .hold button").click();
     await button("Keep left").waitFor();

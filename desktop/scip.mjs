@@ -454,7 +454,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     assert.equal(result.tool, "example");
   };
   const card = page.locator(".signature");
-  const attached = page.locator("footer").getByRole("button", { name: "SCIP", exact: true });
+  const attached = page.locator("footer").getByRole("button", { name: "Indexes · SCIP" });
   const press = (key) => page.keyboard.press(key);
   const requests = [];
   const watch = (req) => {
@@ -631,11 +631,11 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
 async function otherIndexes(page, review, run, attach) {
   const press = (key) => page.keyboard.press(key);
   const panels = page.locator(".usagePanel");
-  const attached = page.locator("footer").getByRole("button", { name: "SCIP", exact: true });
+  const attached = page.locator("footer").getByRole("button", { name: "Indexes · SCIP" });
   const read = async (ref) => {
     const at = page.getByRole("button", { name: "At", exact: true });
     await at.click();
-    const search = page.getByPlaceholder("Search…");
+    const search = page.getByLabel("Search branches, tags or commits");
     await search.fill(ref);
     await search.press("Enter");
     await at.filter({ hasText: ref }).waitFor();
@@ -986,7 +986,7 @@ export async function repositoryIndexes(page, fixture) {
   const rust = panel.getByRole("region", { name: "Rust" });
   const python = panel.getByRole("region", { name: "Python" });
   const button = (scope, name) => scope.getByRole("button", { name, exact: true });
-  const source = (name) => button(page.locator("footer"), name);
+  const source = (name) => button(page.locator("footer"), `Indexes · ${name}`);
   const press = (key) => page.keyboard.press(key);
   const show = (scope, text) => scope.getByText(text).first().waitFor();
   // The shared fixture's policy and index pin notices can cover panel buttons.
@@ -1083,6 +1083,7 @@ export async function repositoryIndexes(page, fixture) {
     await button(panel, "Retry").click();
     retried.resolve();
     await show(rust, "rust-analyzer 1.2.3 · Not installed");
+    assert.equal(await panel.getByRole("region", { name: "Go" }).count(), 0);
     await page.unroute(reads);
     assert.equal(await panel.locator('[role="alert"]').count(), 0);
     await show(panel, "precise definitions");
@@ -1223,18 +1224,12 @@ export async function repositoryIndexes(page, fixture) {
     await button(panel, "base").click();
     await show(rust, "No index");
     assert.equal(await rust.getByText(reused).count(), 0);
-    const baseBuild = page.waitForResponse(
-      (res) =>
-        res.url().endsWith("/owner/build_index") && res.request().postDataJSON().side === "base",
-    );
-    await button(rust, "Build").click();
-    const response = await baseBuild;
-    assert.ok(response.ok());
-    await response.finished();
-    await show(rust, reused);
-    await show(rust, "No index");
+    // A build covers the working tree, which would not help here.
+    await show(panel, "differs from the working tree");
+    assert.equal(await panel.getByRole("button", { name: /build/i }).count(), 0);
     await button(panel, "head").click();
     await show(rust, "Attached · current");
+    await button(rust, "Rebuild").click();
     await show(rust, reused);
     put("Cargo.lock", "after");
     await focus();

@@ -69,12 +69,15 @@ pub(crate) struct Built {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub resolution: crate::indexing::Resolution,
+    /// Nobody asked for it by name, and a project around it covers it.
+    #[serde(default)]
+    pub automatic: bool,
     /// What an index of this build holds. Zero in those from before a count.
     #[serde(default)]
     pub format: u32,
 }
 
-/// Count up when an import finds more or other answers in the same export. A
+/// Count up when a build finds more or other answers in the same code. A
 /// build request then builds again. Until that an older index still answers.
 const FORMAT: u32 = 2;
 

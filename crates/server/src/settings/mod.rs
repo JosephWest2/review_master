@@ -6,6 +6,7 @@ mod shortcuts;
 use crate::operations::{self, Action, Operation};
 pub(crate) use layers::agent_rules;
 use layers::{Project, User, View};
+pub(crate) use registry::declaration;
 use registry::*;
 use rvw_core::{Error, Result, Settings, Store};
 use rvw_git::{Budgets, Code, Configuration, Policy, ProjectRevision, Reader};

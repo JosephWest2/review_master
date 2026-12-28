@@ -84,7 +84,7 @@ export function Finder(props: {
     }
   }
   return (
-    <Overlay title="Find a file" close={props.close}>
+    <Overlay class="lookup" title="Find a file" close={props.close}>
       <input
         data-first
         role="combobox"

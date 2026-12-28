@@ -24,6 +24,7 @@ import {
 } from "./api";
 import { starting } from "./behaviour";
 import { Count } from "./Count";
+import { tip } from "./commands";
 import type { Thread } from "./comments/model";
 import { Heading } from "./Heading";
 import { Icon } from "./Icon";
@@ -50,12 +51,15 @@ export function Note(props: {
   events?: MarkdownEvent[];
   expanded: boolean;
   expand: (value: boolean) => void;
+  // Shows it over the code, where it has more room.
+  whole: () => void;
 }) {
   let bar!: HTMLDivElement;
   // A refresh sends the same document again. Rebuilding it would drop a
   // selection in the note. A changed text mounts a new Note.
   const events = untrack(() => props.events ?? noteEvents(props.text));
   const [more, setMore] = createSignal(false);
+  const [clipped, setClipped] = createSignal(false);
   let pending: number | undefined;
   const cancel = () => window.clearTimeout(pending);
   const toggle = () => {
@@ -110,6 +114,12 @@ export function Note(props: {
       }
     }
     const resize = new ResizeObserver(measure);
+    // A diagram arrives later. A few pixels are only rounding.
+    const room = new ResizeObserver(() =>
+      setClipped(bar.scrollHeight > bar.clientHeight + 4),
+    );
+    room.observe(bar);
+    if (bar.firstElementChild) room.observe(bar.firstElementChild);
     // Expanding changes the bar's height. Observe the available space
     // instead, so removing a redundant control cannot feed back into resize.
     if (bar.parentElement) resize.observe(bar.parentElement);
@@ -142,6 +152,7 @@ export function Note(props: {
       cancel();
       document.removeEventListener("pointerdown", cancel, true);
       resize.disconnect();
+      room.disconnect();
       content.disconnect();
       bar.removeEventListener("click", click);
     });
@@ -157,10 +168,21 @@ export function Note(props: {
     >
       <Markdown text={props.text} events={events} />
       <Show when={more()}>
-        <button type="button" aria-expanded={props.expanded} onClick={toggle}>
-          <Icon name="down" />
-          {props.expanded ? "Collapse" : "Expand"}
-        </button>
+        <span class="noteActions">
+          <button type="button" aria-expanded={props.expanded} onClick={toggle}>
+            <Icon name="down" />
+            {props.expanded ? "Collapse" : "Expand"}
+          </button>
+          <Show when={props.expanded && clipped()}>
+            <button
+              type="button"
+              title={tip("Show the whole note", "read_note")}
+              onClick={props.whole}
+            >
+              Show all
+            </button>
+          </Show>
+        </span>
       </Show>
     </div>
   );
@@ -251,6 +273,24 @@ export function Reading(props: {
         heading: heading ? item.section : undefined,
       });
       heading = false;
+    }
+    return result;
+  });
+  // Files of the same name are told apart by the folders they do not share.
+  const folders = createMemo(() => {
+    const names = new Map<string, Set<string>>();
+    for (const { target } of props.items) {
+      const name = basename(target.path);
+      names.set(name, (names.get(name) ?? new Set()).add(target.path));
+    }
+    const result = new Map<string, string>();
+    for (const paths of names.values()) {
+      if (paths.size < 2) continue;
+      const split = [...paths].map((path) => path.split("/").slice(0, -1));
+      const tail = (n: number) => split.map((p) => p.slice(-n).join("/"));
+      let n = 1;
+      while (new Set(tail(n)).size < paths.size) n++;
+      [...paths].forEach((path, i) => void result.set(path, tail(n)[i]));
     }
     return result;
   });
@@ -393,6 +433,9 @@ export function Reading(props: {
                     >
                       {basename(target()?.path ?? "")}
                     </span>
+                    <Show when={folders().get(target()?.path ?? "")}>
+                      {(folder) => <small class="folder cut">{folder()}</small>}
+                    </Show>
                     <small class="cut">{parts().length ? "" : range()}</small>
                     <Show when={openThreads()}>
                       <small class="warning" title="Open threads">

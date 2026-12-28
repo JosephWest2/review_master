@@ -316,7 +316,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
     await find(".top .answer").filter({ hasText: label }).click();
     await find("dialog textarea").fill(note);
     if (flag) await button("Flag this review").click();
-    await button("Record response").click();
+    await button(/Record response/).click();
   };
   const delivered = (cursor, revision, id, note) => {
     const result = agent("wait", { reviews: [review_id], until: "response", cursor });
@@ -482,11 +482,11 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   cli("config", "set", `${setting}=100`);
   assert.equal(delay(), 100);
   const notice = find(".messages > div").filter({
-    hasText: /author.*viewer\.signature_delay_ms.*100/,
+    hasText: /author.*Signature delay.*100/,
   });
   await notice.getByText("Undo", { exact: true }).click();
   await find(".messages > div")
-    .filter({ hasText: /browser:.*viewer\.signature_delay_ms/ })
+    .filter({ hasText: /browser:.*Signature delay/ })
     .waitFor();
   assert.equal(delay(), before);
 
