@@ -1359,13 +1359,16 @@ export async function repositoryIndexes(page, fixture) {
     let said = { running: false };
     const events = "**/owner/events";
     await page.route(events, async (route) => {
-      const response = await route.fetch();
+      // The daemon does not hold the answer for a tab that nobody sees.
+      const postData = { ...route.request().postDataJSON(), unseen: true };
+      const response = await route.fetch({ postData });
       const json = await response.json();
       if (json.build) {
         json.run = 1;
         Object.assign(json.build, said);
       }
-      await route.fulfill({ response, json });
+      // One can be under way when the route goes.
+      await route.fulfill({ response, json }).catch(() => {});
     });
     const cut = messages.getByText("The index build ended when Review Master restarted.");
     await cut.waitFor();

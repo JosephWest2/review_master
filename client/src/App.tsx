@@ -316,7 +316,7 @@ export function App() {
     const { ended } = now;
     const warn = (text: string) =>
       toast(text, "failed", {
-        action: "Show why",
+        action: text === cut ? "Show" : "Show why",
         run: () => setIndexes(statusSide),
       });
     if (restarted) {
