@@ -916,10 +916,18 @@ main {
   overflow: auto;
   white-space: nowrap;
 }
+/* The bar wraps before it cuts a title shorter than this. Room that is left
+   goes to the title, up to its text, and to the path. */
 .toolbar h1 {
   color: var(--ink);
-  max-width: min(18rem, 40%);
+  flex: 1 1 min(18rem, 40%);
+  max-width: max-content;
   padding-inline: var(--bar-inset);
+}
+/* They wrap together. A bar too narrow for all of them breaks between them. */
+.tools {
+  display: flex;
+  flex-wrap: wrap;
 }
 /* The picker for each side, with "vs" between them. */
 .toolbar .selector:has(+ .selector) {
@@ -928,7 +936,7 @@ main {
 .toolbar .selector + .selector {
   margin-left: 0.5rem;
 }
-.bar :is(.segment, .answers, .hold, .pathSlot) {
+.bar :is(.segment, .answers, .hold, .pathSlot, .tools) {
   align-self: stretch;
 }
 .bar .answers {
@@ -1876,6 +1884,18 @@ dialog {
   padding: 0;
   max-height: 90vh;
 }
+/* The field stays in place while the list below it changes. */
+:root dialog.lookup {
+  margin-top: 10vh;
+  max-height: 80vh;
+}
+.lookup .contents {
+  padding: 1rem;
+}
+.lookup input {
+  width: 100%;
+  margin-bottom: 0.5rem;
+}
 .reviewPolicy {
   margin-top: 1.6rem;
 }
@@ -2037,25 +2057,40 @@ textarea {
   border-top: 1px solid var(--edge);
   margin-top: 1rem;
 }
-.repos > button {
-  display: block;
-  text-align: left;
-  width: 100%;
-  --rest: var(--raised);
-  --over: color-mix(in srgb, var(--ink) 12%, var(--raised));
+/* Its two buttons fill it: one explores the repository, the other filters the reviews. */
+.repository {
+  display: flex;
   border: 1px solid var(--line);
-  padding: 1rem;
-  margin-top: 0.8rem;
   border-radius: 0.65rem;
+  margin-top: 0.8rem;
+  overflow: hidden;
+}
+.repository :where(button) {
+  --rest: var(--raised);
+  --over: color-mix(in srgb, var(--ink) 12%, var(--rest));
+  border-radius: 0;
+  padding: 0.8rem 1rem;
+}
+.repository :where(button:first-child) {
+  flex: 1;
+  justify-content: space-between;
+  text-align: left;
+  gap: 1rem;
+}
+.repository :where(button > span:last-child) {
+  color: var(--blue);
+}
+.repository :where(button + button) {
+  border-left: 1px solid var(--line);
 }
 .launcher header button {
   align-self: stretch;
   padding-inline: 1.3rem;
   border-radius: 0;
 }
-.repos > button[aria-pressed="true"] {
+.repository button[aria-pressed="true"] {
   --rest: var(--highlight);
-  border-color: var(--blue);
+  color: var(--blue);
 }
 /* It scrolls, so it cuts off shadows at its edges. The padding is the room
    that the notices' shadows need. */
@@ -2180,7 +2215,7 @@ textarea {
     box-shadow: 0 16px 30px #0007;
   }
   .launcher {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto auto;
     overflow: auto;
     align-content: start;
@@ -2190,6 +2225,9 @@ textarea {
   }
   .launcher header input {
     margin-block: 1rem;
+  }
+  .launcher header:not(:has(button)) {
+    padding-right: 1rem;
   }
   .queue,
   .repos {

@@ -2954,86 +2954,88 @@ export function App() {
                         </Show>
                       </button>
                     </div>
-                    <Show when={markdown(path())}>
-                      <button type="button" onClick={toggleDocument}>
-                        {documentMode() ? "Source" : "Rendered"}
+                    <div class="tools">
+                      <Show when={markdown(path())}>
+                        <button type="button" onClick={toggleDocument}>
+                          {documentMode() ? "Source" : "Rendered"}
+                        </button>
+                      </Show>
+                      <Show
+                        when={
+                          (compared() || ahead().on || awaits("layout")) &&
+                          !documentMode()
+                        }
+                      >
+                        <div class="segment" aria-busy={awaits("layout")}>
+                          <button
+                            type="button"
+                            aria-pressed={!ahead().newOnly && !ahead().split}
+                            onClick={() => showSplit(false)}
+                          >
+                            Unified
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={!!splits(ahead())}
+                            onClick={() => showSplit(true)}
+                          >
+                            Split
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={ahead().newOnly && !ahead().baseVisit}
+                            title={tip("New only", "new_side")}
+                            onClick={() => showNew(true)}
+                          >
+                            New only
+                          </button>
+                        </div>
+                        <div class="segment" aria-busy={awaits("layout")}>
+                          <button
+                            type="button"
+                            aria-pressed={!ahead().changes}
+                            onClick={() => showChanges(false)}
+                          >
+                            Whole file
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={ahead().changes}
+                            onClick={() => showChanges(true)}
+                          >
+                            Changes only
+                          </button>
+                        </div>
+                      </Show>
+                      <button
+                        type="button"
+                        aria-label="Open in editor"
+                        title={editorReason() || undefined}
+                        aria-description={
+                          editorReason() ||
+                          (payload()?.head.live && !pending()
+                            ? tip(
+                                "Open the file from the working tree",
+                                "open_editor",
+                              )
+                            : `${tip("Open the file from the working tree", "open_editor")}. You’re reading a snapshot. The file may differ.`)
+                        }
+                        class="editorTip"
+                        disabled={!!editorReason()}
+                        onClick={openEditor}
+                      >
+                        <Icon name="editor" />
                       </button>
-                    </Show>
-                    <Show
-                      when={
-                        (compared() || ahead().on || awaits("layout")) &&
-                        !documentMode()
-                      }
-                    >
-                      <div class="segment" aria-busy={awaits("layout")}>
-                        <button
-                          type="button"
-                          aria-pressed={!ahead().newOnly && !ahead().split}
-                          onClick={() => showSplit(false)}
-                        >
-                          Unified
-                        </button>
-                        <button
-                          type="button"
-                          aria-pressed={!!splits(ahead())}
-                          onClick={() => showSplit(true)}
-                        >
-                          Split
-                        </button>
-                        <button
-                          type="button"
-                          aria-pressed={ahead().newOnly && !ahead().baseVisit}
-                          title={tip("New only", "new_side")}
-                          onClick={() => showNew(true)}
-                        >
-                          New only
-                        </button>
-                      </div>
-                      <div class="segment" aria-busy={awaits("layout")}>
-                        <button
-                          type="button"
-                          aria-pressed={!ahead().changes}
-                          onClick={() => showChanges(false)}
-                        >
-                          Whole file
-                        </button>
-                        <button
-                          type="button"
-                          aria-pressed={ahead().changes}
-                          onClick={() => showChanges(true)}
-                        >
-                          Changes only
-                        </button>
-                      </div>
-                    </Show>
-                    <button
-                      type="button"
-                      aria-label="Open in editor"
-                      title={editorReason() || undefined}
-                      aria-description={
-                        editorReason() ||
-                        (payload()?.head.live && !pending()
-                          ? tip(
-                              "Open the file from the working tree",
-                              "open_editor",
-                            )
-                          : `${tip("Open the file from the working tree", "open_editor")}. You’re reading a snapshot. The file may differ.`)
-                      }
-                      class="editorTip"
-                      disabled={!!editorReason()}
-                      onClick={openEditor}
-                    >
-                      <Icon name="editor" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Wrap lines"
-                      title="Wrap lines"
-                      aria-pressed={wrap()}
-                      onClick={toggleWrap}
-                    >
-                      <Icon name="wrap" />
-                    </button>
+                      <button
+                        type="button"
+                        aria-label="Wrap lines"
+                        title="Wrap lines"
+                        aria-pressed={wrap()}
+                        onClick={toggleWrap}
+                      >
+                        <Icon name="wrap" />
+                      </button>
+                    </div>
                   </div>
                   <Show when={current()?.note} keyed>
                     <Note
@@ -3205,11 +3207,9 @@ export function App() {
                   aria-expanded={!!indexes()}
                   onClick={toggleIndexes}
                 >
-                  {indexed() === undefined
-                    ? "Indexes"
-                    : indexed()
-                      ? "SCIP"
-                      : "Parser"}
+                  Indexes
+                  {indexed() !== undefined &&
+                    (indexed() ? " · SCIP" : " · Parser")}
                 </button>
               </Show>
             </footer>

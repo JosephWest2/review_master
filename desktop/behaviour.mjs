@@ -378,7 +378,6 @@ export async function behaviourSettings(page, root, env, rvw) {
     // Only a working tree is looked at again.
     assert.ok(!(await page.evaluate(() => window.timers.includes(1500))));
     await press("Shift+l");
-    await find(".repos strong").getByText("choices", { exact: true }).click();
     await button("Explore choices").click();
     await page.waitForFunction(() => window.timers.includes(1500));
     for (const id of announced) if (id !== announced[1]) agent("withdraw", { review_id: id });

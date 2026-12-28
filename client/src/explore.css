@@ -120,15 +120,17 @@ button.selector[aria-busy="true"] {
 }
 .choices,
 .finder {
-  max-height: 40vh;
+  max-height: 50vh;
   overflow: auto;
 }
-.choices button {
+.picker .choices :where(button) {
   display: flex;
   width: 100%;
   align-items: baseline;
   justify-content: flex-start;
-  padding: 0.5rem 1rem;
+  /* It is inside the toolbar's bar, whose controls are as high as that. */
+  min-height: 0;
+  padding: 0.35rem 1rem;
   gap: 1rem;
   border-radius: 0;
   text-align: start;

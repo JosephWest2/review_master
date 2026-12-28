@@ -3287,7 +3287,6 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     );
   const open = async () => {
     await page.goto(new URL("/", url).href);
-    await page.locator(".launcher").getByTitle(repo, { exact: true }).click();
     await page.getByRole("button", { name: "Explore thread-test" }).click();
   };
   list("set", input);
