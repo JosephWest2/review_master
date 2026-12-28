@@ -4676,7 +4676,7 @@ fn import_limits_skip_a_large_saved_source_and_verify_the_rest() -> Result<()> {
     assert_eq!(result["skipped"], 1);
     assert_eq!(
         result["skipped_files"][0],
-        "a.go: 4 bytes exceed git.diff_bytes=3. Too large for navigation. Definitions open at the top of this file."
+        "a.go: 4 bytes, over the 3 that an index reads. Too large for navigation. Definitions open at the top of this file."
     );
     let db = Database::open(f.dir.path(), scope, &f.snapshot, None).unwrap();
     assert!(!db.covers("a.go"));
@@ -5478,6 +5478,41 @@ async fn a_helper_shared_by_tests_is_found_from_each() -> Result<()> {
         nav.path = path.into();
         let uses = nav.point("head", "references", line, column).await?;
         assert_eq!(uses["incomplete"], incomplete, "{path}: {uses}");
+    }
+    nav.api.shutdown().await;
+    Ok(())
+}
+
+// salsa makes `loc`. The index has a name for it, but no place.
+#[tokio::test]
+async fn a_method_that_a_macro_made_offers_its_type_if_that_is_certain() -> Result<()> {
+    let main = "struct Id;\nenum Any { Id }\nstruct Two;\nmod b { struct Two; }\nfn f() { loc(); two(); eq(); far() }\n";
+    let f = Fixture::new(&[
+        ("Cargo.toml", "[package]\nname='app'\nversion='1.0.0'\n"),
+        ("src/lib.rs", main),
+    ]);
+    let name = |name| format!("rust-analyzer cargo app 1.0.0 lib/{name}");
+    let sites = vec![
+        record(&name("Id#"), true, &[0, 7, 9]),
+        record(&name("Any#Id#"), true, &[1, 11, 13]),
+        record(&name("Two#"), true, &[2, 7, 10]),
+        record(&name("b/Two#"), true, &[3, 15, 18]),
+        record(&name("impl#[`Id<'db>`]loc()."), false, &[4, 9, 12]),
+        record(&name("impl#[Two]two()."), false, &[4, 16, 19]),
+        record(&name("impl#[Id][Eq]eq()."), false, &[4, 23, 25]),
+        record(&name("b/impl#[Id]far()."), false, &[4, 29, 32]),
+    ];
+    let docs = vec![doc("src/lib.rs", sites)];
+    let nav = built(&f, &[("rust", ".", docs)], "src/lib.rs").await?;
+    for (column, line) in [
+        (10, json!(1)),
+        (17, json!(null)),
+        (24, json!(null)),
+        (30, json!(null)),
+    ] {
+        let made = nav.point("head", "definition", 5, column).await?;
+        assert_eq!(made["answer"]["kind"], "external", "{made}");
+        assert_eq!(made["type"]["line"], line, "{made}");
     }
     nav.api.shutdown().await;
     Ok(())

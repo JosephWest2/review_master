@@ -82,7 +82,7 @@ import {
   splitWidth,
 } from "./Divider";
 import { Explorer, type ExplorerActions, type Page as Tree } from "./Explorer";
-import { type Notice, stream } from "./events";
+import { type BuildState, type Notice, stream } from "./events";
 import {
   capture,
   type Exploration,
@@ -290,6 +290,33 @@ export function App() {
     createEffect(() => {
       if (opens[name]()) openSince[name] = performance.now();
     });
+  // A build of an index, whoever started it, and the last one that ended.
+  const [building, setBuilding] = createSignal("");
+  const ended = new Map<string, number | undefined>();
+  function build(state?: BuildState) {
+    setBuilding(
+      state?.running
+        ? "Building index… · "
+        : state?.waits
+          ? "Index build waiting… · "
+          : "",
+    );
+    if (!state) return;
+    const { repo, ended: now } = state;
+    const news = ended.has(repo) && ended.get(repo) !== now?.id;
+    ended.set(repo, now?.id);
+    // The panel shows how each one ended.
+    if (!news || !now || indexes()) return;
+    if (now.failed || now.gave_up)
+      toast(
+        now.failed
+          ? "An index build failed."
+          : "The index stays out of date for now.",
+        "failed",
+        { action: "Show why", run: () => setIndexes(statusSide) },
+      );
+    else toast("The index is ready.");
+  }
   let statusSide: Side = "head";
   function toggleIndexes() {
     setSummary(false);
@@ -323,6 +350,8 @@ export function App() {
     refreshId = 0,
     checking = false,
     focusNext = false;
+  // What had the focus when a person asked for the content on its way.
+  let focusFrom: Element | null = null;
   const entry = () => view()?.entry;
   const review = () => entry()?.review;
   const rev = () => view()?.revision;
@@ -1086,6 +1115,7 @@ export function App() {
       loading &&
       key.kind === "step" &&
       performance.now() - loading.since > 10_000;
+    focusFrom = document.activeElement;
     if (late) {
       if (awaits("comparison"))
         fail("The comparison took too long. Choose it again.");
@@ -1136,6 +1166,7 @@ export function App() {
   // comparison that were asked for still count there.
   function moveOn() {
     if (!acting) {
+      focusFrom = document.activeElement;
       runs();
       setReloading();
       setKeys((keys) =>
@@ -1411,12 +1442,17 @@ export function App() {
   }
   // Whether newly opened content takes the keyboard.
   function takeFocus() {
+    const now = document.activeElement;
+    // Another control that got the focus meanwhile keeps it.
+    const moved =
+      now !== document.body && now !== focusFrom && focusFrom?.isConnected;
     const take =
       focusNext &&
+      !(moved && !now?.classList.contains("code")) &&
       !comments.visible() &&
       !panel() &&
       !launcher() &&
-      !document.activeElement?.matches("input,textarea");
+      !now?.matches("input,textarea");
     if (take) focusNext = false;
     return take;
   }
@@ -1451,6 +1487,7 @@ export function App() {
   ) {
     const restore = mode === "restore";
     const startup = mode === "startup";
+    if (restore || startup) route = sound(route);
     const replace = restore || startup || mode === "replace";
     const seq = typeof mode === "object" ? mode.show : undefined;
     const retry = interrupted?.seq === seq ? interrupted : undefined;
@@ -1877,11 +1914,14 @@ export function App() {
       running = false;
     // While Changed on disk waits, only what brings these lines back can change the
     // screen. So the page looks less and less often, and at once when nothing that a
-    // person has open or marked holds it any more.
+    // person has open or marked holds it any more, or when they rest at other lines.
     const every = behaviour("viewer.refresh_ms");
     let pause = every;
     let again = 0;
     let held = false;
+    // The lines on screen at the last look, and a moment ago.
+    let looked = "";
+    let passing = "";
     function waits(exploration_id: string, holds: boolean) {
       setPending(exploration_id);
       held = holds;
@@ -1916,8 +1956,16 @@ export function App() {
         panel()
       )
         return;
-      if (pending() && performance.now() < again && (!held || reads(true)))
+      const lines = String(viewer()?.seen());
+      const rests = lines !== looked && lines === passing;
+      passing = lines;
+      if (
+        pending() &&
+        performance.now() < again &&
+        (held ? reads(true) : !rests)
+      )
         return;
+      looked = lines;
       running = true;
       try {
         const id = navigation;
@@ -3112,12 +3160,20 @@ export function App() {
       // The daemon answers, and does not send the interrupted show again.
       if (!message && interrupted && loading?.id === interrupted.id) landed();
     };
-    stream(controller.signal, refresh, setting, connection, session, (repo) => {
-      const affected = !repo || repo === scope();
-      refreshIndexes(viewer(), affected);
-      follow.check();
-      if (affected) setIndexChange((n) => n + 1);
-    });
+    stream(
+      controller.signal,
+      refresh,
+      setting,
+      connection,
+      session,
+      (repo) => {
+        const affected = !repo || repo === scope();
+        refreshIndexes(viewer(), affected);
+        follow.check();
+        if (affected) setIndexChange((n) => n + 1);
+      },
+      build,
+    );
     // A link to the same address opens the place it names. The browser can give
     // it the state of the entry it replaces.
     const kept = !history.state && closedAt();
@@ -3125,7 +3181,7 @@ export function App() {
     if (kept) void reopened(sound(kept));
     else {
       const last = pageLoad?.type !== "navigate" && left();
-      open(sound(last || named), "startup");
+      open(last || named, "startup");
     }
     onCleanup(() => {
       navigation++;
@@ -3660,6 +3716,7 @@ export function App() {
                   wrap={wrap()}
                   rendered={rendered()}
                   editorPath={setEditorPath}
+                  openEditor={editorReason() ? undefined : openEditor}
                   source={setSource}
                   viewer={(v) => {
                     // Leaving a file dismisses its comments. Arriving in the
@@ -3777,6 +3834,8 @@ export function App() {
                 Explorer
               </button>
               <span class="cut">
+                {/* In here it takes no room from the buttons, which could wrap. */}
+                <output>{building()}</output>
                 {status()} {review() ? ` · Revision ${num()}` : ""}
               </span>
               <Show when={git()}>

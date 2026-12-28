@@ -241,7 +241,23 @@ fn worktree_is_raw_ignores_untracked_output_and_never_changes_git() {
     let view = r.reader.compare(&wt, Some(&base)).unwrap();
     assert_eq!(view.rows("tracked").unwrap().rows[1].text, "dirty");
     assert_eq!(view.rows("tracked").unwrap().notices, [Notice::RawFilter]);
-    assert!(view.rows("big").unwrap().notices.contains(&Notice::Large));
+    let big = view.rows("big").unwrap();
+    assert!(big.notices.contains(&Notice::Large));
+    assert_eq!(
+        big.reason.as_deref(),
+        Some(
+            "1.1 MB, over the 1 MB for a file that Git does not track. After git add the limit is 16 MB"
+        )
+    );
+    let less = r.reader.clone().with_budgets(Budgets {
+        diff_bytes: 1 << 20,
+        ..Default::default()
+    });
+    let view = less.compare(&wt, Some(&base)).unwrap();
+    assert_eq!(
+        view.rows("big").unwrap().reason.as_deref(),
+        Some("1.1 MB, over the 1 MB that this view shows")
+    );
     assert_eq!(
         r.reader
             .compare(&base, Some(&wt))
@@ -284,21 +300,26 @@ fn hostile_targets_and_bounded_reads() {
             .is_err()
     );
     assert!(start.elapsed() < Duration::from_secs(1));
-    fs::File::create(r.path.join("tracked"))
-        .unwrap()
-        .set_len((16 << 20) + 1)
-        .unwrap();
+    for path in ["tracked", "new"] {
+        let file = fs::File::create(r.path.join(path)).unwrap();
+        file.set_len((16 << 20) + 1).unwrap();
+    }
     let large = r.unhurried().snapshot("WORKTREE").unwrap();
     assert!(large.files()["tracked"].unavailable());
+    // The other way round, the file on the screen is a short one.
+    let small = r.shot("HEAD");
+    let view = r.reader.compare(&small, Some(&large)).unwrap();
     assert_eq!(
-        r.reader
-            .compare(&large, None)
-            .unwrap()
-            .rows("tracked")
-            .unwrap()
-            .notices,
-        [Notice::Large]
+        view.rows("tracked").unwrap().reason.as_deref(),
+        Some("The old version: 16.1 MB, over the 16 MB that this view shows")
     );
+    let view = r.reader.compare(&large, None).unwrap();
+    for path in ["tracked", "new"] {
+        assert_eq!(
+            view.rows(path).unwrap().reason.as_deref(),
+            Some("16.1 MB, over the 16 MB that this view shows")
+        );
+    }
 }
 
 impl Repo {

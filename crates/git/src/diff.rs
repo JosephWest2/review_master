@@ -1,6 +1,6 @@
 use super::*;
 use gix_imara_diff::{Algorithm, Diff, InternedInput};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Mutex};
 
 mod words;
 
@@ -34,7 +34,7 @@ pub struct Row {
     pub base: Option<usize>,
     pub head: Option<usize>,
     pub text: String,
-    pub ending: String,
+    pub ending: &'static str,
 }
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct SplitRow<'a> {
@@ -46,6 +46,8 @@ pub struct FileRows {
     pub before: Option<Entry>,
     pub after: Option<Entry>,
     pub notices: Vec<Notice>,
+    /// Why a file has no rows, for a person.
+    pub reason: Option<String>,
     pub rows: Vec<Row>,
 }
 
@@ -86,6 +88,24 @@ impl FileRows {
     }
 }
 
+// The browser lays out all of a line at once: 1.5 s for 2 MB and 4 s for 5 MB.
+const LONGEST_LINE: usize = 2 << 20;
+
+fn over(what: String, limit: String) -> String {
+    format!("{what}, over the {limit} that this view shows")
+}
+
+fn size(bytes: u64) -> String {
+    let (n, unit) = match bytes {
+        0..1024 => return format!("{bytes} bytes"),
+        1024..1_048_576 => (bytes as f64 / 1024.0, "KB"),
+        _ => (bytes as f64 / 1_048_576.0, "MB"),
+    };
+    // Up, so that what is over a limit does not read like the limit.
+    let n = (n * 10.0).ceil() / 10.0;
+    format!("{n} {unit}")
+}
+
 pub struct Comparison<'a> {
     reader: &'a Reader,
     pub at: &'a Snapshot,
@@ -93,6 +113,8 @@ pub struct Comparison<'a> {
     pub(super) changes: BTreeMap<String, Change>,
     aliases: BTreeMap<String, String>,
     pub notices: Vec<Notice>,
+    // Items often name many ranges of one file.
+    last: Mutex<Option<(String, Arc<FileRows>)>>,
 }
 
 impl<'a> Comparison<'a> {
@@ -116,6 +138,7 @@ impl<'a> Comparison<'a> {
             changes: BTreeMap::new(),
             aliases: BTreeMap::new(),
             notices: vec![],
+            last: Mutex::default(),
         };
         let Some(old) = base else { return Ok(view) };
         let mut deleted = BTreeMap::<_, Vec<_>>::new();
@@ -246,6 +269,15 @@ impl<'a> Comparison<'a> {
     pub fn rows(&self, path: &str) -> Result<FileRows> {
         self.render(&mut self.reader.operation(), path)
     }
+    pub(super) fn read(&self, op: &mut Operation<'_>, path: &str) -> Result<Arc<FileRows>> {
+        let mut last = self.last.lock().unwrap();
+        if let Some((_, file)) = last.as_ref().filter(|(p, _)| p == path) {
+            return Ok(file.clone());
+        }
+        let file = Arc::new(self.render(op, path)?);
+        *last = Some((path.into(), file.clone()));
+        Ok(file)
+    }
     pub(super) fn render(&self, op: &mut Operation<'_>, path: &str) -> Result<FileRows> {
         let (before, after) = self.entries(path);
         ensure!(
@@ -286,25 +318,82 @@ impl<'a> Comparison<'a> {
         };
         let a = data(before);
         let b = data(after);
-        for entry in [before, after].into_iter().flatten() {
-            if entry.unavailable() || entry.size > op.reader.budgets.diff_bytes as u64 {
+        let budgets = &op.reader.budgets;
+        // The new file first, whose size a person means.
+        let sides = [
+            (false, after, Some(self.at), path),
+            (true, before, self.base, previous),
+        ];
+        let of = |old: bool, reason: String| {
+            Some(if old && after.is_some() {
+                format!("The old version: {reason}")
+            } else {
+                reason
+            })
+        };
+        for (old, entry, shot, path) in sides {
+            let Some(entry) = entry else { continue };
+            let untracked = || shot.is_some_and(|s| s.untracked.iter().any(|p| p == path));
+            let absent = entry.unavailable();
+            let limit = if absent {
+                budgets.file_bytes.min(budgets.diff_bytes)
+            } else {
+                budgets.diff_bytes
+            } as u64;
+            let reason = if entry.size > limit {
+                over(size(entry.size), size(limit))
+            } else if absent && untracked() && entry.size > budgets.extra_bytes as u64 {
+                format!(
+                    "{}, over the {} for a file that Git does not track. After git add the limit is {}",
+                    size(entry.size),
+                    size(budgets.extra_bytes as u64),
+                    size(limit)
+                )
+            } else if absent {
+                format!(
+                    "{}. The working tree has more changed text than one version keeps",
+                    size(entry.size)
+                )
+            } else {
+                String::new()
+            };
+            if !reason.is_empty() {
                 result.notices.push(Notice::Large);
+                result.reason = of(old, reason);
                 return Ok(result);
             }
             if entry.mode == 0o160000 {
                 result.notices.push(Notice::Submodule);
+                result.reason = of(old, "Submodule".into());
+                return Ok(result);
+            }
+        }
+        for (old, bytes) in [(false, b), (true, a)] {
+            if bytes.contains(&0) {
+                result.notices.push(Notice::Binary);
+                result.reason = of(old, format!("Binary file, {}", size(bytes.len() as u64)));
+                return Ok(result);
+            }
+            let (mut count, mut longest) = (0, 0);
+            for line in bytes.split_inclusive(|b| *b == b'\n') {
+                count += 1;
+                longest = longest.max(line.len());
+            }
+            let reason = if count > budgets.diff_lines {
+                over(format!("{count} lines"), budgets.diff_lines.to_string())
+            } else if longest > LONGEST_LINE {
+                let has = format!("One line has {}", size(longest as u64));
+                over(has, size(LONGEST_LINE as u64))
+            } else {
+                String::new()
+            };
+            if !reason.is_empty() {
+                result.notices.push(Notice::Large);
+                result.reason = of(old, reason);
                 return Ok(result);
             }
         }
         for bytes in [a, b] {
-            if bytes.contains(&0) {
-                result.notices.push(Notice::Binary);
-                return Ok(result);
-            }
-            if bytes.split_inclusive(|b| *b == b'\n').count() > op.reader.budgets.diff_lines {
-                result.notices.push(Notice::Large);
-                return Ok(result);
-            }
             if std::str::from_utf8(bytes).is_err() {
                 result.notices.push(Notice::InvalidUtf8);
             }
@@ -357,6 +446,18 @@ fn similarity(a: &[u8], b: &[u8]) -> usize {
     common * 100 / size
 }
 
+// Above 100,000 lines Myers, because Histogram is quadratic where equal lines moved: 24 s
+// for 300,000. The step that moves changes to better places is quadratic too, between
+// equal lines, and only makes them read better.
+fn compare(input: &InternedInput<&[u8]>) -> Diff {
+    if input.before.len().max(input.after.len()) > 100_000 {
+        return Diff::compute(Algorithm::Myers, input);
+    }
+    let mut diff = Diff::compute(Algorithm::Histogram, input);
+    diff.postprocess_lines(input);
+    diff
+}
+
 pub(super) fn strip(bytes: &[u8]) -> &[u8] {
     bytes
         .strip_suffix(b"\r\n")
@@ -398,8 +499,7 @@ pub(super) fn kept(a: &[u8], b: &[u8], [first, last]: [usize; 2], limit: usize) 
         return None;
     }
     let input = InternedInput::new(a, b);
-    let mut diff = Diff::compute(Algorithm::Histogram, &input);
-    diff.postprocess_lines(&input);
+    let diff = compare(&input);
     let mut at = first;
     for hunk in diff.hunks() {
         let (from, to) = (hunk.before.start as usize, hunk.before.end as usize);
@@ -474,14 +574,13 @@ fn rows(a: &[u8], b: &[u8], paired: bool) -> Vec<Row> {
             base,
             head,
             text: String::from_utf8_lossy(content).into_owned(),
-            ending: String::from_utf8_lossy(&line[content.len()..]).into_owned(),
+            ending: ["", "\n", "\r\n"][line.len() - content.len()],
         });
     };
     let (mut i, mut j) = (0, 0);
     if paired && a != b {
         let input = InternedInput::new(a, b);
-        let mut diff = Diff::compute(Algorithm::Histogram, &input);
-        diff.postprocess_lines(&input);
+        let diff = compare(&input);
         for hunk in diff.hunks() {
             while i < hunk.before.start as usize {
                 old.next();

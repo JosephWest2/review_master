@@ -639,6 +639,13 @@ fn verification_allows_large_trees_and_expires_idle_caches() {
 }
 
 impl Reader {
+    /// For what reads many files, such as a search or an index. Its limit for one is that
+    /// of a file with colours and names, or images and archives would cost it seconds.
+    pub fn of_many(&self) -> Self {
+        let mut reader = self.clone();
+        reader.budgets.diff_bytes = reader.budgets.diff_bytes.min(2 << 20);
+        reader
+    }
     /// Read a bounded batch from a saved manifest. The caller can release all
     /// blobs before requesting the next batch, even on very large trees.
     pub fn text_batch<'a>(

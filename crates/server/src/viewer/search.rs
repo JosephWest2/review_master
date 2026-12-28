@@ -424,6 +424,7 @@ fn scan(
     lacks: Option<Regex>,
     tx: &Sender,
 ) -> Result<()> {
+    let reader = &reader.of_many();
     let dir = q.directory.trim_matches('/');
     let mut files: Vec<_> = view
         .at
@@ -527,7 +528,7 @@ mod tests {
                 base: Some(3),
                 head: None,
                 text: format!("🦀{}", "x".repeat(count)),
-                ending: String::new(),
+                ending: "",
             };
             let (tx, mut rx) = mpsc::channel(32);
             file_matches(&[row], "f", pattern.clone(), &tx).unwrap();
@@ -616,6 +617,9 @@ mod tests {
             let text = "filler\n".repeat(lines) + "pear\n";
             fs::write(root.path().join(format!("f{i:02}")), text).unwrap();
         }
+        // The page shows a file of this size, but a search does not read it.
+        let large = "filler\n".repeat(300_000) + "pear\n";
+        fs::write(root.path().join("large"), large).unwrap();
         let head = reader.snapshot("WORKTREE").unwrap();
         let view = reader.compare(&head, None).unwrap();
         let q: Query = decode(json!({"text":"pear"})).unwrap();
@@ -625,7 +629,11 @@ mod tests {
         drop(tx);
         let (mut paths, mut percents) = (vec![], vec![]);
         while let Ok(chunk) = rx.try_recv() {
-            for batch in records(&chunk).filter(|batch| batch["done"] != true) {
+            for batch in records(&chunk) {
+                if batch["done"] == true {
+                    assert_eq!(batch["skipped"], 1);
+                    continue;
+                }
                 percents.push(batch["percent"].as_u64().unwrap());
                 let hits = batch["hits"].as_array().unwrap().iter();
                 paths.extend(hits.map(|hit| hit["path"].as_str().unwrap().to_owned()));

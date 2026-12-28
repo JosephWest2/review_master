@@ -3,7 +3,7 @@ import { closesCard } from "../commands";
 import { rangeAnchor } from "../comments/model";
 import { rowHit } from "./geometry";
 import { hover } from "./hover";
-import { element, highlight, lineHeight, mostRows } from "./paint";
+import { element, highlight, lineHeight, mostRows, watchEnd } from "./paint";
 import { answered, colouring, type Page, type Rows } from "./rows";
 import { codeRange, writeClipboard } from "./selection";
 import { uncovered } from "./sideways";
@@ -18,6 +18,8 @@ interface Options {
   marked: (line: HTMLElement) => boolean;
   listed: (line: number, column: number) => boolean;
   fail: (e: unknown) => void;
+  // The end of the lines is past what the browser draws, or shows again.
+  cut: (cut: boolean) => void;
   signal: AbortSignal;
 }
 
@@ -195,6 +197,7 @@ export function renderExcerpt(
     `${page.marks?.columns[side][tab] ?? 0}ch`,
   );
   block.style.height = `${total * height}px`;
+  watchEnd(block, () => total * height, options.cut, signal);
   // The lines above the definition often are its comment.
   const over = Math.floor(host.clientHeight / height / 4);
   host.scrollTop = (line - 1 - over) * height;

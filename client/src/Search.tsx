@@ -213,10 +213,11 @@ function NavigationPanel(
                 "Only the name leads here. The code it is from can be missing, such as a submodule that is not checked out."
               }
             >
-              {choicesTitle(
-                l.list()?.badge ? "Possible" : "Multiple",
-                l.list()?.locations.length ?? 0,
-              )}
+              {l.list()?.heading ??
+                choicesTitle(
+                  l.list()?.badge ? "Possible" : "Multiple",
+                  l.list()?.locations.length ?? 0,
+                )}
             </span>
           </div>
           <DefinitionResults locations={l} />

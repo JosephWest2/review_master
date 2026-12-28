@@ -735,11 +735,20 @@ export function followCode(
         } else lists.show(list, preview);
         if (uses) readUses(at, side, rows).catch(() => {});
       } else if (answer.kind === "external") {
-        setMessage(
-          [answer.origin || name, "No definition in the attached index"].join(
-            " · ",
-          ),
-        );
+        const none = "No definition in the attached index";
+        if (result.type && !uses) {
+          const type = location(result.type, side, "scip", name);
+          lists.show(
+            {
+              ...description,
+              attachment,
+              heading: "Its type",
+              locations: [type],
+              status: none,
+            },
+            preview,
+          );
+        } else setMessage([answer.origin || name, none].join(" · "));
       } else if (answer.kind === "outside") {
         const card = reference(answer.reference);
         if (!uses && !result.incomplete && !result.pending && card?.source) {
@@ -802,7 +811,9 @@ export function followCode(
       run: close,
     },
   ];
+  const [cut, setCut] = createSignal(false);
   function mount(host: HTMLElement, shown: Peek) {
+    setCut(false);
     const { rows, page, side, line, location } = shown;
     const { column, lastColumn = column } = location;
     const abort = new AbortController();
@@ -824,6 +835,7 @@ export function followCode(
           return source.columns[0] <= column && column <= source.columns[1];
         }),
       fail,
+      cut: setCut,
       signal: abort.signal,
     });
     createEffect(() => excerpt.setDelay(cardDelay()));
@@ -858,6 +870,7 @@ export function followCode(
                 </strong>
                 <small>
                   {side} · {about(shown)}
+                  {cut() && " · too tall to show to its end"}
                 </small>
                 <div class="spacer" />
                 <button

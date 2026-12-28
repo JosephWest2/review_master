@@ -67,6 +67,14 @@ milliseconds unless a row says otherwise.
   All three missed the 50 ms p95 target. Where used, key to first results in the DOM,
   took 25.50 / 47.80 / 50.20, 23.40 / 56.20 / 67.40 and 32.20 / 71.50 / 72.70 ms.
 - The index row is a median only: five fresh runs per tree, with no p95, maximum or misses recorded.
+- `index.rebuild_seconds` at 30, with an edit every two minutes (2026-12-28, 4-core cloud Linux). It
+  leaves 0.5% without the setting.
+
+  | Project | The index answers | A build takes | Processor time | Peak memory |
+  | --- | --- | --- | --- | --- |
+  | rust-analyzer `7a714337`, 2,403 files | 36 to 37% | 46 s | 318 s in ten minutes | 3.7 GB |
+  | cobra `7e34714` (Go), 17,000 lines | 74% | 1 to 2 s | 19 s in eight minutes | 0.2 GB |
+
 - With a SCIP index built by `rvw index build` on rust-analyzer `adef9486`, resolving and
   encoding all 6,555 links in `config.rs` (4,389 lines) took 12.31 / 12.55 / 12.59 ms
   after switching files and 9.13 / 9.35 / 10.26 ms on repeat. All 61 requests in each
@@ -102,6 +110,26 @@ milliseconds unless a row says otherwise.
   takes longer than 0.1 s. With twenty files open that use up their time, on the same
   4 cores (2026-12-26), four helpers run at most and all files have their colours after 101 s. The
   text of a cold 1,500-line Rust file takes 99 to 117 ms beside them, and 65 to 81 ms alone.
+- Large text files have no budget of their own. The limits of the view (16 MB, 500,000 lines, 2 MB for
+  a line) come from these numbers (2026-12-28, #1089, a 4-core machine 1.5 times slower than that of the
+  budget, headless Chrome). Each file has one changed line, unless the table says otherwise.
+
+  | File | Open | A jump to rows not read yet | Daemon, highest |
+  | --- | --- | --- | --- |
+  | 3 MB, 200,000 lines | 36 to 135 ms | 56 ms | 128 MB |
+  | 6 MB, 400,000 lines | 212 ms | 54 ms | 164 MB |
+  | 14 MB, 480,000 lines | 78 to 278 ms | 30 to 67 ms | 115 MB |
+  | The same, all lines in another order | 3.3 s | 58 to 67 ms | 188 MB |
+  | One line of 1.5 / 2 / 5 MB | 1.2 to 1.6 / 1.9 / 4.4 s | | |
+
+  The comparison alone took 0.1 to 0.2 s with a line added to each of 100,000 records or every
+  second of 480,000 equal lines changed, and 1.2 to 3.1 s with 500,000 lines in another order.
+  The daemon is back at 32 MB after 80 s idle. It keeps one such file beside smaller ones. Two that are
+  read in turn, as in two windows, are compared again for each page. So is the file for each comment
+  on it when a revision comes: 10 comments took 3.5 s in 3 MB of YAML and 3.1 s in 8 MB of JSON.
+
+  Untracked files keep their limit of 1 MB, because the page looks every 2.5 s and each look at a
+  changed file keeps a copy: a growing log of 3.6 MB wrote 38 MB in 30 s.
 - Scroll: the budget counts main-thread work, the part the harness can attribute to the
   application. No row was blank in 720 samples per tree.
 - Very large repositories (2026-12-28, 2452e1ab, a 4-core machine slower than the one above, median
