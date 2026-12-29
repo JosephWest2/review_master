@@ -1798,8 +1798,12 @@ export async function visibleDestinations(page, review, phase, window) {
     await resize(width, height);
     await page.goto(review.items[0].url);
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
-    // Keys do nothing in a window without the focus.
-    await page.waitForFunction(() => document.hasFocus());
+    // Keys do nothing in a window without the focus, and Chromium drops those that come
+    // before a new page is on screen.
+    await page.waitForFunction(
+      () =>
+        document.hasFocus() && performance.getEntriesByName("first-contentful-paint").length > 0,
+    );
     await press("Control+p");
     await page.getByRole("combobox", { name: "Find a file" }).fill(path);
     await page.locator(".finder .option").filter({ hasText: path }).first().click();

@@ -311,6 +311,7 @@ async function earlyEnter(page, tree) {
       await (lost ? route.abort() : route.continue()).catch(() => {});
     };
     await page.route(tree, hold);
+    await routesApply(page);
     try {
       await press("Control+p");
       await field.fill(query);
