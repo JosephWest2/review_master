@@ -164,7 +164,12 @@ function alternatives(
   footer.append(summary);
   const open = element("span", "candidateOpen");
   const [key] = keys("definition");
-  if (key) open.append(element("kbd", "", shown(key)), " to choose");
+  const one = count === "1" && !pending;
+  if (key)
+    open.append(
+      element("kbd", "", shown(key)),
+      one ? " twice to go there" : " to choose",
+    );
   footer.append(open);
   card.append(header, choices, footer);
   return card;

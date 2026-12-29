@@ -1031,7 +1031,7 @@ export async function followNames(page) {
       .waitFor();
     // The hints on a card follow the keys, also when they change under an open card.
     for (const [line, name, action, key, text] of [
-      ["obj.only", "only", "definition", "g", (key) => `${key} to choose`],
+      ["obj.only", "only", "definition", "g", (key) => `${key} twice to go there`],
       ["a.b(c)", "b", "uses", "w", (key) => `No definition found · ${key} Where used`],
     ]) {
       await moveToName(page, line, name, "head");
@@ -1125,6 +1125,23 @@ export async function followNames(page) {
       await closeList.waitFor({ state: "hidden" });
       assert.deepEqual(await readingPosition(page), before);
     }
+    // The list shows the guess. Asking again goes there.
+    await point(page, "obj.only", "only");
+    await press("g");
+    for (const key of ["g", "Enter"]) {
+      await closeList.waitFor();
+      await press(key);
+      await active("extra.ts", "head", 2);
+      await page.goBack();
+      await active("main.ts", "head", 7);
+    }
+    await press("v");
+    await page.locator(".secondPane").filter({ hasText: "function only" }).waitFor();
+    // The list closes first, and then the pane.
+    await press("q");
+    await closeList.waitFor({ state: "detached" });
+    await press("q");
+    await page.locator(".secondPane").waitFor({ state: "detached" });
     await page.mouse.dblclick(...(await point(page, "math.compute", "compute")));
     assert.equal(await card.count(), 0, "selecting a word hides its card");
     await moveToName(page, "math.compute", "local", "head");

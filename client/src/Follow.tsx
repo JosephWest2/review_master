@@ -92,7 +92,8 @@ async function readUses(at: Comparison, side: Side, locations: Location[]) {
     if (lines[i]) setPreview?.(lines[i]);
 }
 
-type Action = "definition" | "second_pane" | "references";
+// "again" only goes on to a place that a list shows already.
+type Action = "definition" | "second_pane" | "references" | "again";
 
 export function followCode(
   snapshot: () => Comparison,
@@ -279,6 +280,57 @@ export function followCode(
       return { pin, list, index, found };
   }
 
+  // A list of definitions that is open at this name has been read, so asking again
+  // goes to the row that it marks, or to its first.
+  function listedRow(
+    at: Comparison,
+    source: Omit<Source, "columns">,
+    column: number,
+  ) {
+    const pin = lists.pins().find((p) => {
+      const list = p.list();
+      const s = list?.source;
+      return (
+        list?.definition !== undefined &&
+        !list.pending &&
+        s?.pane === source.pane &&
+        s?.path === source.path &&
+        s.side === source.side &&
+        s.line === source.line &&
+        s.columns[0] <= column &&
+        column <= s.columns[1] &&
+        sameSnapshot(list.snapshot, at)
+      );
+    });
+    const list = pin?.list();
+    const index = Math.max(0, pin?.cursor() ?? 0);
+    const found = list?.locations[index];
+    if (pin && list && found) return { pin, list, index, found };
+  }
+  async function goTo(
+    { pin, list, index, found }: NonNullable<ReturnType<typeof chosenRow>>,
+    beside: boolean,
+  ) {
+    if (!beside) return pin.select(index);
+    if (!(await pin.holds())) return;
+    close();
+    const controller = begin(list.source?.pane ?? "main", true);
+    try {
+      await show(
+        list.snapshot,
+        found,
+        list.attachment ?? null,
+        controller.signal,
+      );
+      // The pane takes its room from the code and can push the name out.
+      pin.pinned.wants = "row";
+    } catch (e) {
+      if (!controller.signal.aborted) fail(e);
+    } finally {
+      end(controller);
+    }
+  }
+
   async function follow(
     action: Action = "definition",
     prior?: Omit<LocationList, "locations">,
@@ -288,28 +340,7 @@ export function followCode(
       .aimed()
       ?.commandTarget(!prior && action !== "references");
     const chosen = chosenRow(aim?.row);
-    if (chosen) {
-      const { list, index, found } = chosen;
-      if (action === "definition") return chosen.pin.select(index);
-      if (!(await chosen.pin.holds())) return;
-      close();
-      const controller = begin(list.source?.pane ?? "main", true);
-      try {
-        await show(
-          list.snapshot,
-          found,
-          list.attachment ?? null,
-          controller.signal,
-        );
-        // The pane takes its room from the code and can push the name out.
-        chosen.pin.pinned.wants = "row";
-      } catch (e) {
-        if (!controller.signal.aborted) fail(e);
-      } finally {
-        end(controller);
-      }
-      return;
-    }
+    if (chosen) return goTo(chosen, action === "second_pane");
     // A name that no pane shows now. Its list still knows which one it is.
     let apart = prior?.source;
     let v = prior ? viewerOf(prior.source) : second.aimed();
@@ -339,6 +370,12 @@ export function followCode(
     const { link, column, complete } = point
       ? v.rows.links.name(point)
       : { link: undefined, column: apart?.columns[0] ?? 1, complete: false };
+    if (!prior && action !== "references") {
+      const from = { pane: apart?.pane ?? pane, path, side, line: cell.line };
+      const listed = listedRow(at, from, column);
+      if (listed) return goTo(listed, action === "second_pane");
+      if (action === "again") return;
+    }
     const preview = point && v.takePreview(column);
     close();
     if (complete && !link && !(point && v.rows.links.leftOut(side))) {
@@ -678,6 +715,11 @@ export function followCode(
       id: "second_pane",
       enabled: !!viewer() || !!second.viewer(),
       run: () => follow("second_pane"),
+    },
+    {
+      id: "open",
+      enabled: lists.pins().some((pin) => pin.list()?.definition),
+      run: () => follow("again"),
     },
     {
       id: "uses",

@@ -166,7 +166,7 @@ export function firstKey(e: KeyboardEvent) {
       held =
         recorder() ||
         (e.key !== "Escape" && closes(e)) ||
-        choice(e, "check_off", "tick_range")
+        choice(e, "check_off", "tick_range", "definition", "second_pane")
           ? e.key.toLowerCase()
           : undefined;
   } else if (held === e.key.toLowerCase()) return stop();
