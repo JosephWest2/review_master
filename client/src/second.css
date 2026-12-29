@@ -32,6 +32,10 @@
   height: var(--second-height);
   border-top: 1px solid var(--edge);
 }
+/* A list at one of its names makes room for itself in a low window. */
+.panes[data-place="bottom"] > .secondPane:has(.navigationResults) {
+  min-height: min(17rem, 75%);
+}
 .divider.secondEdge {
   inset: 0 auto 0 -4px;
 }

@@ -293,7 +293,8 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
 async function tellsOfNewer(page, { dir, put }) {
   const text = (n) => [`export function far() { return ${n}; }`];
   put("far.js", text(1));
-  put("near.js", ['import { far } from "./far.js";', "far();"]);
+  // The use is low enough to stay in view below the bar for a search.
+  put("near.js", ['import { far } from "./far.js";', "", "", "", "far();"]);
   const file = (name) => page.locator(`.file[data-path="${name}"]`);
   const near = page.locator('.code[aria-label="near.js"] .row').filter({ hasText: "far();" });
   // A screen reader is told of what comes into an element that was there before.
@@ -387,7 +388,7 @@ async function tellsOfNewer(page, { dir, put }) {
   await page.getByRole("button", { name: "All files", exact: true }).click();
   await match("second_thread").waitFor();
   // Its text is selected, and does not hold the page like marked code.
-  await page.mouse.click(...(await point(page, "far();", "far")));
+  await page.mouse.click(...(await moveToName(page, "far();", "far", "head")));
   await page.mouse.move(0, 0);
   put("fresh.js", ["const thread = 1;", "const third_thread = 3;"]);
   await match("third_thread").waitFor({ timeout: 12000 });
