@@ -783,7 +783,7 @@ impl Operation<'_> {
         }
         let explain = |e: anyhow::Error, reason: &str| {
             let text = format!("{e:#}");
-            if exhausted(&e) || text.contains("timed out") || refusal(&e).is_some() {
+            if command::stopped(&e).is_some() {
                 return e;
             }
             let dot = dot.display();

@@ -12,18 +12,6 @@ use std::path::PathBuf;
 fn invalid(message: impl Into<String>) -> Error {
     Error::Invalid(message.into())
 }
-/// Why a repository cannot be used, in Git's or our words where they help.
-fn unusable(error: anyhow::Error, otherwise: &str) -> Error {
-    if rvw_git::exhausted(&error) {
-        Error::Descriptors
-    } else if let Some(refusal) = rvw_git::refusal(&error) {
-        invalid(refusal.to_string())
-    } else if format!("{error:#}").contains("timed out") {
-        invalid("Git timed out checking the working tree")
-    } else {
-        invalid(otherwise)
-    }
-}
 fn decode<T: DeserializeOwned>(v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|e| invalid(rvw_core::misfit(&e)))
 }
@@ -347,7 +335,7 @@ impl Api {
                     return Err(invalid("Choose a working directory outside Git metadata"));
                 }
                 let found = rvw_git::repository_at(root)
-                    .map_err(|e| unusable(e.into(), "Cannot inspect the repository path"))?;
+                    .map_err(|e| rvw_git::unreadable(&e.into(), "Cannot inspect the repository path"))?;
                 let Some(found) = found else {
                     continue;
                 };
@@ -358,7 +346,7 @@ impl Api {
                 if bare && (root != path || root.ancestors().any(|p| p.ends_with(".git"))) {
                     return Err(invalid("Choose a working directory outside Git metadata"));
                 }
-                let failed = |e| unusable(e, "Git failed to check the working tree");
+                let failed = |e| rvw_git::unreadable(&e, "Git failed to check the working tree");
                 let reader = code
                     .reader(
                         root.to_str()
@@ -824,7 +812,7 @@ impl Api {
             let reader = tokio::task::spawn_blocking(move || code.reader(&scope))
                 .await
                 .map_err(|_| Error::Panic)?;
-            Some(reader.map_err(|e| unusable(e, "Cannot open repository"))?)
+            Some(reader.map_err(|e| rvw_git::unreadable(&e, "Cannot open repository"))?)
         } else {
             None
         };
