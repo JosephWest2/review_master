@@ -127,8 +127,7 @@ async function keepsReading(page, change) {
   assert.equal(gone, 0, "frames without code");
 }
 
-// A list that takes several pages, the later ones slow. New files come at once, the
-// rest with the last page, and a newer version waits for that.
+// A list that is slow to come. The old one stays until then, and a newer version waits.
 async function readsSlowly(page, { dir, put, file, tree, stays }) {
   const url = "**/owner/file_tree";
   const loading = page.locator(".files .late");
@@ -136,10 +135,13 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   let gate = Promise.withResolvers();
   const slow = async (route) => {
     const input = route.request().postDataJSON();
-    if (!input.offset) starts.push(input.exploration_id);
-    else await gate.promise;
+    // The other requests are for a step to the next file.
+    if (input.folders) {
+      starts.push(input.exploration_id);
+      await gate.promise;
+    }
     // The page can have given it up.
-    await route.continue({ postData: { ...input, limit: 10 } }).catch(() => {});
+    await route.continue().catch(() => {});
   };
   const moved = async (change) => {
     const before = page.url();
@@ -152,7 +154,7 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   put("many/00.js", ["1;"]);
   rmSync(join(dir, "many/55.js"));
   await loading.waitFor({ timeout: 12000 });
-  await stays();
+  await stays(0);
   assert.equal(await file("many/55.js").count(), 1, "half a list");
   await moved(() => put("many/001.js", ["1;"]));
   await moved(() => put("many/002.js", ["1;"]));
@@ -160,8 +162,8 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   await loading.waitFor();
   gate.resolve();
   await loading.waitFor({ state: "detached" });
-  // Two came above, and one went further down.
-  await stays(2);
+  // Three came above, and one went further down.
+  await stays(3);
   assert.equal(await file("many/55.js").count(), 0);
   assert.equal(starts.length, 2);
   // The read under way ends before the rows of another comparison are there. The list
@@ -227,23 +229,28 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   await file("text.js").waitFor();
   await loading.waitFor({ state: "detached" });
   await page.unroute("**/owner/search", search);
-  // The first of several pages does not have them all either. One read gives them.
-  let reads = 0;
+  // The first of several pages does not have them all either. One read gives them. Only
+  // a filter still has several. The page gives up the read without one that comes before.
+  const offsets = [];
   const pages = async (route) => {
     const input = route.request().postDataJSON();
-    if (!input.offset) reads++;
-    await route.continue({ postData: { ...input, limit: 10 } });
+    if (input.include) offsets.push(input.offset);
+    const limit = input.include ? 10 : input.limit;
+    await route.continue({ postData: { ...input, limit } }).catch(() => {});
   };
   await page.route(url, pages);
-  const ended = page.waitForResponse(
-    async (r) => r.url().endsWith("/owner/file_tree") && (await r.json()).next === null,
-  );
-  await page.getByRole("button", { name: "Clear", exact: true }).click();
-  await panel.click();
+  await contains.fill("");
+  await page.getByLabel("Include", { exact: true }).fill("*");
+  // While pages are to come it also says "Loading…".
+  await page
+    .locator(".files .hint")
+    .filter({ hasText: /^\s*(\d+)\/\1 files\s*$/ })
+    .waitFor();
   const many = page.getByRole("treeitem", { name: "many" }).locator(".count");
   await many.filter({ hasText: `${readdirSync(join(dir, "many")).length}` }).waitFor();
-  await ended;
-  assert.equal(reads, 1);
+  const tens = Array.from({ length: offsets.length }, (_, i) => 10 * i);
+  assert.ok(offsets.length > 5, `${offsets.length} pages`);
+  assert.deepEqual(offsets, tens, "not one read");
   await page.unroute(url, pages);
   // A read that hears nothing for a minute does not hold up the newest version. One
   // that hears of a page goes on.
@@ -286,6 +293,9 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   await page.evaluate(() => {
     Date.now = window.clock;
   });
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await panel.click();
+  await loading.waitFor({ state: "detached" });
 }
 
 // While the page stays on its version it says so, and who looks for a file or a
@@ -552,6 +562,26 @@ async function followsOnlyItsLines(page, { dir, put, some }) {
     const by = (await top(line)) - y;
     assert.ok(Math.abs(by) < 0.1, `${name} moved by ${by} px as it went on`);
   }
+  // Only a very large repository gets a pause after a long look. Here the clock of the page
+  // jumps during one, as on a busy machine, and the next ones come as before.
+  const look = "**/owner/explore";
+  let slowed = false;
+  const slow = async (route) => {
+    if (!slowed) {
+      slowed = true;
+      await page.evaluate(() => {
+        const now = performance.now.bind(performance);
+        performance.now = () => now() + 20_000;
+      });
+    }
+    await route.continue().catch(() => {});
+  };
+  await page.route(look, slow);
+  await routesApply(page);
+  // One can be under way before the route. The third comes after the long one.
+  for (let i = 0; i < 3; i++) await page.waitForRequest(look, { timeout: 12000 });
+  await page.unroute(look, slow);
+  await page.evaluate(() => delete performance.now);
   // At other lines the page looks again soon, however long it was to wait.
   await page.locator('.file[data-path="twice.js"]').click();
   const rows = page.locator('.code[aria-label="twice.js"] .row');

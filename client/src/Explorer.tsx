@@ -10,7 +10,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { basename, type Comparison, inOrder, request } from "./api";
+import { basename, type Comparison, request } from "./api";
 import { behaviour, starting } from "./behaviour";
 import { Count } from "./Count";
 import { closes, control } from "./commands";
@@ -26,6 +26,12 @@ import type { FileInfo } from "./viewer/rows";
 interface File extends FileInfo {
   items: string[];
 }
+// A folder, with the number of changed files in it, and of all.
+interface Folder {
+  folder: string;
+  count: number;
+  files: number;
+}
 export interface Page {
   total: number;
   unfiltered_total: number;
@@ -34,6 +40,9 @@ export interface Page {
   position: number | null;
   next: number | null;
   files: File[];
+  // Instead of the files, when they are more than one page: what is directly in the
+  // folders that were asked for.
+  folders?: Record<string, (File | Folder)[]>;
   // The one to open when nothing else says which.
   first: { path: string; changed: boolean } | null;
   touched: string[];
@@ -50,6 +59,8 @@ interface Branch {
   count: number;
   files: number;
   file?: File;
+  // A folder whose content was not read yet.
+  waits?: boolean;
 }
 function branch(path: string, depth: number): Branch {
   const name = basename(path);
@@ -72,18 +83,31 @@ function append(root: Branch, file: File) {
   }
   parent.file = file;
 }
-// Adds a file, unless the tree has it already. Gives the folder to sort then.
-function insert(root: Branch, file: File) {
-  let parent = root;
-  const keys = file.path.split(/(?<=\/)/);
-  for (const key of keys) {
-    const next = parent.children.get(key);
-    if (next?.file) return;
-    if (!next) break;
-    parent = next;
+// The folders above a file, from the root on.
+function above(path: string) {
+  const names = path.split("/").slice(0, -1);
+  return ["", ...names.map((_, i) => names.slice(0, i + 1).join("/"))];
+}
+// Puts what was read into its folders. Those that are filled already stay.
+function fill(root: Branch, folders: NonNullable<Page["folders"]>) {
+  for (const path of Object.keys(folders).sort()) {
+    let node: Branch | undefined = root;
+    for (const name of path ? path.split("/") : [])
+      node = node?.children.get(`${name}/`);
+    if (!node?.waits) continue;
+    node.waits = false;
+    for (const row of folders[path]) {
+      const folder = "folder" in row;
+      const child = branch(folder ? row.folder : row.path, node.depth + 1);
+      if (folder) {
+        const { count, files } = row;
+        Object.assign(child, { count, files, waits: true });
+      } else child.file = row;
+      node.children.set(folder ? `${child.name}/` : child.name, child);
+      if (node === root)
+        root.count += folder ? row.count : Number(!!row.status);
+    }
   }
-  append(root, file);
-  return parent;
 }
 // Keep the mappings next to the bundled Symbols subset. Try exact filenames
 // before extensions so Cargo.lock and package-lock.json can share a glyph.
@@ -132,6 +156,11 @@ for (const [icon, patterns] of Object.entries({
 })) {
   for (const pattern of patterns.split(" ")) icons.set(pattern, icon);
 }
+
+// Files in one page. A tree with more is read folder by folder.
+const limit = 4096;
+// The same with a filter, which has no folders to open one by one.
+const many = 16384;
 
 function treeIcon(node: Branch) {
   const name = node.name.toLowerCase();
@@ -232,6 +261,8 @@ export function Explorer(props: {
   const filtered = () => count() > 0;
   const opened = (node: Branch) =>
     toggles().get(node.path) ?? (node.depth === 0 || filtered());
+  // Open folders on screen whose content is to be read.
+  let empty: string[] = [];
   const marks = createMemo(() => props.marks);
   // Marks come and go with the row at the top and the chosen one in place.
   const [read, setRead] = createSignal<Set<string>>(new Set());
@@ -249,7 +280,8 @@ export function Explorer(props: {
       });
     });
   });
-  // How many files of the tree are marked in each folder.
+  // How many files of the tree are marked in each folder. One that was not read yet
+  // is as sure to have them, because marked files are among the changed ones.
   const readIn = createMemo(() => {
     const result = new Map<string, number>();
     for (const path of read()) {
@@ -257,10 +289,11 @@ export function Explorer(props: {
       let node: Branch | undefined = root();
       for (const key of path.split(/(?<=\/)/)) {
         folders.push(node.path);
+        if (node.waits) break;
         node = node.children.get(key);
         if (!node) break;
       }
-      if (node?.file)
+      if (node?.file || node?.waits)
         for (const folder of folders)
           result.set(folder, (result.get(folder) ?? 0) + 1);
     }
@@ -280,7 +313,10 @@ export function Explorer(props: {
       : node.count === node.files && !props.path?.startsWith(`${node.path}/`));
   const flat = createMemo(() => {
     const result: Branch[] = [];
+    empty = [];
     const join = behaviour("explorer.join_folders");
+    // Another order comes with the next list, which keeps the row at the top.
+    const order = untrack(() => behaviour("explorer.order"));
     function visit(first: Branch, depth: number) {
       // Keep the repository root separate. A later page may add siblings,
       // so fold only the displayed rows, leaving the source tree intact.
@@ -295,9 +331,14 @@ export function Explorer(props: {
         const name = node.path.slice(first.path.length - first.name.length);
         result.push({ ...node, name, depth });
       }
-      if (!node.file && opened(node))
-        for (const child of node.children.values())
+      if (node.waits && opened(node)) empty.push(node.path);
+      if (!node.file && opened(node)) {
+        const inside = [...node.children.values()];
+        if (order === "folders_first")
+          inside.sort((a, b) => Number(!!a.file) - Number(!!b.file));
+        for (const child of inside)
           if (!isHidden(child)) visit(child, depth + 1);
+      }
     }
     visit(root(), 0);
     return result;
@@ -371,6 +412,34 @@ export function Explorer(props: {
       setCursor(now(chosen));
     }, now);
   }
+  const reads = new Set<string>();
+  async function load(paths: string[]) {
+    const asked = paths.filter((path) => !reads.has(path));
+    if (!asked.length) return;
+    for (const path of asked) reads.add(path);
+    const { snapshot } = props;
+    try {
+      const page = await request<Page>("file_tree", {
+        ...snapshot,
+        folders: asked,
+        limit,
+      });
+      // Another version reads its open folders itself.
+      if (!page.folders || snapshot !== props.snapshot) return;
+      fill(root(), page.folders);
+      setRoot(root());
+    } catch (e) {
+      if (snapshot === props.snapshot) setFailure(String(e));
+    } finally {
+      for (const path of asked) reads.delete(path);
+      // Folders of the version that came meanwhile may have waited for this.
+      if (snapshot !== props.snapshot) setRoot(root());
+    }
+  }
+  createEffect(() => {
+    flat();
+    if (empty.length) void load(empty);
+  });
   function reveal(path?: string) {
     if (!path) return;
     const toggled = new Map(toggles());
@@ -381,6 +450,12 @@ export function Explorer(props: {
       const next = parent.children.get(`${name}/`);
       if (!next) return;
       parent = next;
+      if (parent.waits) {
+        const all = above(path);
+        // An older version has folders that this one does not have.
+        void load(all).then(() => !parent.waits && reveal(path));
+        return;
+      }
     }
     if (!parent.children.has(names.at(-1) ?? "")) return;
     toggled.set(parent.path, true);
@@ -485,6 +560,13 @@ export function Explorer(props: {
     const stop = new AbortController();
     const { signal } = stop;
     let again = false;
+    // The ones that are open, or will be.
+    const folders = () => {
+      const left =
+        kept.scope === scope && filtered() ? kept.toggles : toggles();
+      const open = [...left].filter(([, open]) => open).map(([path]) => path);
+      return [...new Set([...open, ...above(untrack(() => props.path) ?? "")])];
+    };
     async function read() {
       again = question === asked;
       if (!again) asked = undefined;
@@ -497,30 +579,18 @@ export function Explorer(props: {
       const rootNode = branch("", 0);
       rootNode.name = basename(scope);
       let offset: number | null = 0;
-      const files = new Map<string, File>();
-      const matches = new Set<string>();
+      // What a search found, whose status and place on the list are asked for.
+      let found = Promise.resolve();
       let scanning = !!contentFilters,
         paging = true,
         started = false,
         shown = 0;
-      let added = 0;
-      const touched = new Set<Branch>();
       const publish = () => {
         if (reading) reading.heard = Date.now();
         const partial = scanning || paging;
         if (!started || signal.aborted) return;
-        if (again && partial) {
-          // New files come at once. What changed or went follows with the rest.
-          if (added) {
-            for (const folder of touched)
-              folder.children = inOrder(folder.children, folders_first);
-            touched.clear();
-            setLoaded(loaded() + added);
-            replace(root());
-          }
-          added = 0;
-          return;
-        }
+        // The list on screen stays until the new one is there.
+        if (again && partial) return;
         if (again) replace(rootNode);
         else setRoot(rootNode);
         setLoaded(shown);
@@ -530,11 +600,11 @@ export function Explorer(props: {
       function add(file: File) {
         append(rootNode, file);
         shown++;
-        const folder = again && insert(root(), file);
-        if (!folder) return;
-        touched.add(folder);
-        added++;
       }
+      let begins!: () => void;
+      const first = new Promise<void>((done) => {
+        begins = done;
+      });
       const scan =
         contentFilters &&
         search<string>(
@@ -548,15 +618,21 @@ export function Explorer(props: {
           signal,
           (paths) => {
             if (!paths.length) return;
-            for (const name of paths) {
-              matches.add(name);
-              const file = files.get(name);
-              if (file) add(file);
-            }
-            publish();
+            const ask = async () => {
+              const { files } = await request<Page>(
+                "file_tree",
+                { ...snapshot, ...filters, paths, limit: many },
+                signal,
+              );
+              for (const file of files) add(file);
+              publish();
+            };
+            // An invalid pattern is known after the first page.
+            found = Promise.all([found, first]).then(ask);
           },
         )
-          .then((warning) => {
+          .then(async (warning) => {
+            await found;
             scanning = false;
             publish();
             if (!signal.aborted) setScanNotice(warning);
@@ -568,6 +644,7 @@ export function Explorer(props: {
               setFailure(String(error));
             }
           });
+      const all = () => !Object.values(filters).some(Boolean);
       while (offset !== null && !signal.aborted) {
         let page: Page;
         try {
@@ -578,8 +655,10 @@ export function Explorer(props: {
               ...filters,
               folders_first,
               navigation,
-              limit: 4096,
+              // The files of a search are asked for by their names.
+              limit: contentFilters ? 1 : all() ? limit : many,
               offset,
+              folders: contentFilters ? undefined : untrack(folders),
             },
             signal,
           );
@@ -631,21 +710,21 @@ export function Explorer(props: {
             [...paths, ...(more ? [`and ${more} more`] : [])].join("\n"),
           );
         }
-        paging = page.next !== null;
-        if (contentFilters) {
-          for (const file of page.files) {
-            files.set(file.path, file);
-            if (matches.has(file.path)) add(file);
-          }
-        } else {
+        paging = page.next !== null && !contentFilters;
+        if (!contentFilters) {
           for (const file of page.files) add(file);
+          if (page.folders) {
+            rootNode.waits = true;
+            fill(rootNode, page.folders);
+          }
           shown = page.total;
         }
         publish();
         if (!offset) props.touched(page.touched, !page.unfiltered_total);
         if (!offset && page.first)
           props.first(page.first.path, page.first.changed);
-        offset = page.next;
+        offset = paging ? page.next : null;
+        begins();
       }
       await scan;
     }

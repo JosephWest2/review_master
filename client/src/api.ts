@@ -234,19 +234,6 @@ export function by(author: { agent?: string; session?: string } = {}) {
   );
   return agent === session ? agent : `${agent} · ${session}`;
 }
-// By name, as the daemon lists them. It compares code points, JavaScript UTF-16.
-// A folder's name ends in a slash.
-export function inOrder<T>(files: Map<string, T>, foldersFirst = false) {
-  return new Map(
-    [...files].sort(([a], [b]) => {
-      const folders = Number(b.endsWith("/")) - Number(a.endsWith("/"));
-      if (foldersFirst && folders) return folders;
-      let i = 0;
-      while (i < a.length && a[i] === b[i]) i++;
-      return (a.codePointAt(i) ?? -1) - (b.codePointAt(i) ?? -1);
-    }),
-  );
-}
 export function basename(path: string) {
   return path.split("/").at(-1) || path;
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reviewComparison } from "./comparison.mjs";
 import { comparison, routesApply } from "./responses.mjs";
@@ -1190,6 +1190,125 @@ export async function filteredFiles(page, root, env, rvw, pair) {
   assert.equal(await hint.getAttribute("title"), "a.nb");
   await page.getByText("May have changed. Only its Git filter or encoding could tell").waitFor();
   assert.equal(await page.getByText(/RawFilter|MaybeChanged|Unchanged in/).count(), 0);
+}
+
+// With more files than fit one page, the explorer reads a folder when it is opened.
+export async function largeExplorer(page, root, env, rvw, pair) {
+  const repo = join(root, "large");
+  const git = (...args) => execFileSync("git", args, { cwd: repo, env });
+  const put = (path, text) => writeFileSync(join(repo, path), text);
+  for (const folder of ["fill", "alone/in/here", "other", "whole"])
+    mkdirSync(join(repo, folder), { recursive: true });
+  for (let i = 0; i < 4100; i++) put(`fill/${i}.txt`, "");
+  for (const path of ["alone/in/here/deep.txt", "alone/in/here/next.txt", "other/gone.txt"])
+    put(path, "first\n");
+  const whole = ["whole/a.txt", "whole/b.txt"];
+  for (const path of whole) put(path, "first\n");
+  put("other/kept.txt", "needle\n");
+  put("README.md", "# Large\n");
+  git("init", "-q");
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "one");
+  for (const path of ["alone/in/here/deep.txt", ...whole]) put(path, "second\n");
+  rmSync(join(repo, "other/gone.txt"));
+  let names = 0;
+  const lists = async (response) => {
+    if (!response.url().endsWith("/owner/file_tree")) return;
+    const text = await response.text().catch(() => "");
+    names += text.split("fill/").length - 1;
+  };
+  page.on("response", lists);
+  execFileSync(rvw, ["other/kept.txt", "--compare", "HEAD"], { cwd: repo, env });
+  await pair();
+  const row = (path) => page.locator(`.tree .file[data-path="${path}"]`);
+  // The open file is there, with the folder it is in and what was deleted beside it.
+  await row("other/kept.txt").and(page.locator(".current")).waitFor();
+  await row("other/gone.txt").and(page.locator('[data-status="Deleted"]')).waitFor();
+  // A folder says how much changed in it. One that has only another shows both.
+  const alone = row("alone/in/here");
+  assert.match(await alone.textContent(), /^\s*alone\/in\/here\s*1\s*$/);
+  assert.equal(await row("alone/in/here/deep.txt").count(), 0);
+  // Files count as read in a folder that was never opened, also when j reached them.
+  const config = (setting) => execFileSync(rvw, ["config", "set", setting], { env });
+  const ticked = (path) => row(path).getByLabel("Read", { exact: true });
+  const counted = (n) =>
+    page.locator(".readFiles").getByLabel(`${n} read`, { exact: true }).waitFor();
+  const shown = (path) => page.locator(`.code[aria-label="${path}"]`).waitFor();
+  config("explorer.follow=false");
+  await counted("0 of 4");
+  await page.locator(".code").focus();
+  await page.keyboard.press("j");
+  await shown(whole[0]);
+  await page.keyboard.press("x");
+  await counted("1 of 4");
+  assert.equal(await ticked("whole").count(), 0, "one of two is not all");
+  await page.keyboard.press("j");
+  await shown(whole[1]);
+  await page.keyboard.press("x");
+  await ticked("whole").waitFor();
+  await counted("2 of 4");
+  // An edit there takes the mark back.
+  put(whole[0], "third\n");
+  await ticked("whole").waitFor({ state: "detached", timeout: 12000 });
+  await counted("1 of 4");
+  await page.keyboard.press("k");
+  await shown(whole[0]);
+  await page.keyboard.press("x");
+  await ticked("whole").waitFor();
+  for (const _ of "12") await page.keyboard.press("k");
+  await shown("alone/in/here/deep.txt");
+  await page.keyboard.press("x");
+  await ticked("alone/in/here").waitFor();
+  // Only a folder without other files is hidden.
+  await page.getByRole("button", { name: "Hide read files" }).click();
+  await row("whole").waitFor({ state: "detached" });
+  await counted("3 of 4");
+  assert.equal(await alone.getAttribute("aria-expanded"), "false");
+  await page.getByRole("button", { name: "Show read files" }).click();
+  assert.equal(await row("whole").getAttribute("aria-expanded"), "false");
+  await row("whole").click();
+  for (const path of ["whole", ...whole]) await ticked(path).waitFor();
+  // The other order holds for what is read by folder too.
+  const top = () =>
+    page
+      .locator('.tree .file[aria-level="2"]')
+      .evaluateAll((all) => all.map((f) => f.dataset.path));
+  const folders = ["alone/in/here", "fill", "other", "whole"];
+  assert.deepEqual(await top(), ["README.md", ...folders]);
+  config("explorer.order=folders_first");
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.tree .file[aria-level="2"]')].at(-1)?.dataset.path ===
+      "README.md",
+  );
+  assert.deepEqual(await top(), [...folders, "README.md"]);
+  for (const setting of ["explorer.order", "explorer.follow"])
+    execFileSync(rvw, ["config", "unset", setting], { env });
+  // It goes to the open file again.
+  await row("alone/in/here/deep.txt").and(page.locator('[data-status="Modified"]')).waitFor();
+  // It stays open when files come and go on disk.
+  put("alone/in/here/new.txt", "");
+  await row("alone/in/here/new.txt").waitFor({ timeout: 12000 });
+  await row("alone/in/here/next.txt").waitFor();
+  assert.equal(names, 0, "files of a folder that nobody opened were sent");
+  // Another file opens the folders above it.
+  await page.keyboard.press("Control+p");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("fill/77.txt");
+  await page.keyboard.press("Enter");
+  await row("fill/77.txt").and(page.locator(".current")).waitFor();
+  // A search in the filter asks for the files that it found.
+  await page.locator(".cap .filter").click();
+  await page.getByLabel("Contains", { exact: true }).fill("needle");
+  await row("other/kept.txt").waitFor();
+  await page
+    .locator(".files .hint")
+    .filter({ hasText: /^\s*1\/4108 files\s*$/ })
+    .waitFor();
+  assert.equal(await page.locator('.tree .file[data-path$=".txt"]').count(), 1);
+  await page.locator(".filters").getByRole("button", { name: "Clear" }).click();
+  await row("fill/77.txt").waitFor();
+  await page.locator(".cap .filter").click();
+  page.off("response", lists);
 }
 
 // The commit has the tree that the index was built for.

@@ -110,15 +110,90 @@ fn size(bytes: u64) -> String {
     format!("{n} {unit}")
 }
 
+/// What differs between two snapshots, by path. The new one if it has two.
+#[derive(Default)]
+pub struct Changes {
+    pub(super) changes: BTreeMap<String, Change>,
+    aliases: BTreeMap<String, String>,
+    pub notices: Vec<Notice>,
+}
+
+impl std::ops::Deref for Comparison<'_> {
+    type Target = Changes;
+    fn deref(&self) -> &Changes {
+        &self.found
+    }
+}
+
 pub struct Comparison<'a> {
     reader: &'a Reader,
     pub at: &'a Snapshot,
     pub base: Option<&'a Snapshot>,
-    pub(super) changes: BTreeMap<String, Change>,
-    aliases: BTreeMap<String, String>,
-    pub notices: Vec<Notice>,
+    found: Arc<Changes>,
     // Items often name many ranges of one file.
     last: Mutex<Option<(String, Arc<FileRows>)>>,
+}
+
+impl Changes {
+    fn find(op: &Operation<'_>, at: &Snapshot, old: &Snapshot) -> Result<Arc<Self>> {
+        let known = at.manifest.as_deref().zip(old.manifest.as_deref());
+        if let Some(found) = known.and_then(|(at, old)| kept::changes(at, old, &op.reader.budgets))
+        {
+            return Ok(found);
+        }
+        let mut view = Self::default();
+        let (mut from, mut to) = (vec![], vec![]);
+        for (path, before, after) in old.files.differences(&at.files) {
+            op.check()?;
+            let status = match (before, after) {
+                (Some(before), Some(after)) => {
+                    let same = before.mode == after.mode
+                        && old
+                            .content_id(path, before)
+                            .is_some_and(|id| Some(id) == at.content_id(path, after));
+                    if same {
+                        continue;
+                    }
+                    Status::Modified
+                }
+                (Some(before), None) => {
+                    from.push((path, before));
+                    Status::Deleted
+                }
+                (_, after) => {
+                    to.extend(after.map(|after| (path, after)));
+                    Status::Added
+                }
+            };
+            let previous = None;
+            view.changes
+                .insert(path.into(), Change { status, previous });
+        }
+        let (found, more) = renames::find(op, (old, at), from, to)?;
+        for (from, to) in found {
+            view.rename(from, to);
+        }
+        if more {
+            view.notices.push(Notice::RenameLimit);
+        }
+        op.check()?;
+        let view = Arc::new(view);
+        if let Some((at, old)) = known {
+            kept::keep_changes(at, old, &op.reader.budgets, &view);
+        }
+        Ok(view)
+    }
+    fn rename(&mut self, from: &str, to: &str) {
+        self.changes.remove(from);
+        self.aliases.insert(from.into(), to.into());
+        self.changes.insert(
+            to.into(),
+            Change {
+                status: Status::Renamed,
+                previous: Some(from.into()),
+            },
+        );
+    }
 }
 
 impl<'a> Comparison<'a> {
@@ -135,62 +210,18 @@ impl<'a> Comparison<'a> {
         base: Option<&'a Snapshot>,
     ) -> Result<Self> {
         op.check()?;
-        let mut view = Self {
-            reader: op.reader,
+        let reader = op.reader;
+        let found = match base {
+            None => Arc::default(),
+            Some(old) => Changes::find(op, at, old)?,
+        };
+        Ok(Self {
+            reader,
             at,
             base,
-            changes: BTreeMap::new(),
-            aliases: BTreeMap::new(),
-            notices: vec![],
+            found,
             last: Mutex::default(),
-        };
-        let Some(old) = base else { return Ok(view) };
-        for (path, entry) in &at.files {
-            op.check()?;
-            let status = match old.files.get(path) {
-                Some(before)
-                    if before.mode == entry.mode
-                        && old
-                            .content_id(path, before)
-                            .is_some_and(|id| Some(id) == at.content_id(path, entry)) =>
-                {
-                    continue;
-                }
-                Some(_) => Status::Modified,
-                None => Status::Added,
-            };
-            view.change(path, status);
-        }
-        for path in old.files.keys() {
-            if !at.files.contains_key(path) {
-                view.change(path, Status::Deleted);
-            }
-        }
-        let (found, more) = renames::find(op, old, at)?;
-        for (from, to) in found {
-            view.rename(from, to);
-        }
-        if more {
-            view.notices.push(Notice::RenameLimit);
-        }
-        op.check()?;
-        Ok(view)
-    }
-    fn change(&mut self, path: &str, status: Status) {
-        let previous = None;
-        self.changes
-            .insert(path.into(), Change { status, previous });
-    }
-    fn rename(&mut self, from: &str, to: &str) {
-        self.changes.remove(from);
-        self.aliases.insert(from.into(), to.into());
-        self.changes.insert(
-            to.into(),
-            Change {
-                status: Status::Renamed,
-                previous: Some(from.into()),
-            },
-        );
+        })
     }
 
     /// No line diffs. None distinguishes an unpaired snapshot from an empty diff.

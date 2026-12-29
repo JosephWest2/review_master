@@ -462,8 +462,10 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   opened at chosen lines, or while a card, marked text or a comment is open, *Changed on disk*
   waits for you to *Reload*. With `viewer.changed_file` at `reload`, changed lines and rendered
   documents show by themselves, and only what you have open, marked or chosen still waits. Lines that are in the file more than once can also wait. The page then looks for the lines
-  less and less often, up to once a minute, and soon after you scroll to others. For other files it stays on its version while
-  a list or a jump that waits is open, and up to a minute for a hover card or marked text.
+  less and less often, up to once a minute, and soon after you scroll to others. With more
+  than 100,000 files the page rests after each look for four times as long as it took. For other
+  files it stays on its version while a list or a jump that waits is open, and up to a minute for a
+  hover card or marked text.
   *Other files changed on disk* over the code, or *Older version* in a narrow window, then says that a
   newer one is there. *Reload*, also a command, goes on at once and closes them. With no comparison, a
   file that was renamed meanwhile offers its new name. *Find a file*, *Search in all files* and the explorer show the newest
@@ -499,6 +501,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - Go to a line. *Back* returns from one that was out of view.
 - The explorer shows every file of the snapshot (a commit exactly, a working tree without ignored
   files), with status letters in a comparison and a dot on listed files, and reveals the open file.
+  With more than 4,096 files it reads a folder when you open it.
   `explorer.order` can put folders first, also for `j` and `k`. With `explorer.follow` off the
   explorer stays where it is, and `e` goes to the open file.
   Moved files are found the way `git diff -M` finds them. With very many left to compare, those
@@ -758,9 +761,10 @@ that Git does not track shows up to 1 MB, and up to 16 MB after `git add`. For a
 page says what it is or which limit it passes, and has a button for your editor. A browser cannot draw
 a page of any height, so with large text or on a sharp screen the end of a very long file can be out of
 reach. A line above the code says so. `rvw config search
-git` lists the reader limits you can change. These you cannot:
+git` lists the reader limits you can change. One is `git.files`: a repository, or a commit you compare
+with, can have up to 1,000,000 files and folders together, and up to 10,000,000 if you raise it. These
+you cannot change:
 
-- A repository, or a commit you compare with, can have up to 100,000 files and folders together.
 - Search in all files leaves out files over 2 MB and says how many it skipped. Find in the open file
   has no such limit.
 - Search takes a query up to 4,096 bytes, stops at 100,000 matches in a file or 10,000 matching

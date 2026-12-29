@@ -2179,6 +2179,11 @@ export function App() {
     const asks = behaviour("viewer.changed_file") === "ask";
     let pause = every;
     let again = 0;
+    // Each look at a very large repository keeps a processor busy for a while, so the page
+    // rests for four times as long. In any other one it never does, however slow the
+    // machine is at the moment.
+    let large = false;
+    let rested = 0;
     let held = false;
     // The lines on screen at the last look, and a moment ago.
     let looked = "";
@@ -2216,6 +2221,7 @@ export function App() {
         panel()
       )
         return;
+      if (performance.now() < rested) return;
       const lines = String(viewer()?.seen());
       const rests = lines !== looked && lines === passing;
       passing = lines;
@@ -2227,10 +2233,12 @@ export function App() {
         return;
       looked = lines;
       running = true;
+      const start = performance.now();
       try {
         const id = navigation;
         const seen = viewer()?.seen();
         const result = await capture({ from, refresh: true, watching, seen });
+        large = !!result.large;
         if (stopped || id !== navigation || busy()) return;
         if (result.unchanged) {
           setWatchError("");
@@ -2285,6 +2293,8 @@ export function App() {
       } catch (e) {
         if (!stopped) setWatchError(String(e));
       } finally {
+        const end = performance.now();
+        if (large) rested = end + Math.min(4 * (end - start), 60_000);
         running = false;
       }
     }, every);
