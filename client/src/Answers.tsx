@@ -332,6 +332,8 @@ export function Respond(props: {
 export function Box(props: {
   title: string;
   label: string;
+  // The name a person's stylesheet has for it.
+  area: string;
   close: () => void;
   children: JSX.Element;
   // Whether the keys scroll it as soon as it opens. The focus goes back to where
@@ -350,7 +352,12 @@ export function Box(props: {
       from.focus({ preventScroll: true });
   });
   return (
-    <section class="summary" ref={fades} aria-label={props.label}>
+    <section
+      class="summary"
+      data-area={props.area}
+      ref={fades}
+      aria-label={props.label}
+    >
       <div class="cap bar">
         <span class="cut">{props.title}</span>
         <button type="button" onClick={props.close}>
@@ -424,6 +431,7 @@ export function Summary(props: {
     <Box
       title={`Summary · From ${props.view.entry.review.agent}`}
       label="Review summary"
+      area="summary"
       close={props.close}
     >
       <h2>{revision().title}</h2>

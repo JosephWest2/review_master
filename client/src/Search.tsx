@@ -1168,7 +1168,11 @@ export function searchTools(
   };
   const Bar = () => (
     <Show when={mode()}>
-      <div class="findBar bar" ref={(bar) => onMount(() => steady(bar))}>
+      <div
+        class="findBar bar"
+        data-area="find-bar"
+        ref={(bar) => onMount(() => steady(bar))}
+      >
         <button
           type="button"
           aria-pressed={mode() === "file"}

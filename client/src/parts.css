@@ -1,5 +1,5 @@
-/* The parts of the code view that a person has hidden. The preview in the
-   settings has the same parts. */
+/* The parts of the window and of the code view that a person has hidden. The
+   preview in the settings has the same parts of the code view. */
 :root[data-hide~="added_sign"] .head .sign,
 :root[data-hide~="deleted_sign"] .base .sign {
   color: transparent;
@@ -54,4 +54,17 @@
 }
 :root[data-hide~="italic_comments"] .t-comment {
   font-style: normal;
+}
+/* The Feedback menu opens from here, also by its key. */
+:root[data-hide~="status_bar"] {
+  & .app {
+    --status-row: auto;
+  }
+  & footer > :not(.feedbackMenu) {
+    display: none;
+  }
+}
+/* In a list to choose from, the keys are what a row says. */
+:root[data-hide~="key_hints"] button:not([role="option"]) .keys {
+  display: none;
 }

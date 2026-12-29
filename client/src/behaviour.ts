@@ -23,11 +23,15 @@ const initial = {
     | "stop"
     | "next_file",
   "viewer.autoscroll": 100,
+  "viewer.changed_file": "ask" as "ask" | "reload",
+  "viewer.list_paths": "name" as "name" | "folder" | "path",
   "review.after_check": "next_with_x" as "next_with_x" | "always_next" | "stay",
   "review.after_answer": "launcher" as "launcher" | "next_review" | "stay",
   "explorer.open": true,
   "explorer.changed_only": false,
   "explorer.join_folders": true,
+  "explorer.order": "path" as "path" | "folders_first",
+  "explorer.follow": true,
   "search.match_case": false,
   "search.whole_word": false,
   "search.regex": false,
@@ -38,6 +42,7 @@ const initial = {
   "launcher.show_resolved": false,
   "notify.brief_ms": 3000,
   "notify.setting_ms": 15000,
+  "notify.seconds": 0,
 };
 type Sections = typeof shortcuts;
 export type Shortcut = {

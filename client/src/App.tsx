@@ -167,6 +167,9 @@ interface Message {
   // The review it is about. It goes once that was opened or no longer waits.
   review?: string;
   dismissed?: () => void;
+  // It goes after `notify.seconds`. Errors, warnings and what asks the person to
+  // do something stay.
+  passes?: boolean;
   action?: string;
   run?: () => void;
 }
@@ -569,8 +572,8 @@ export function App() {
     if (revision?.payload.policy_notice) return "Policy files changed";
     if (revision?.warnings.length) return "Review warnings";
   };
-  function notify(text: string, action?: string, run?: () => void) {
-    setMessages((messages) => [...messages, { text, action, run }]);
+  function notify(text: string, passes = true) {
+    setMessages((messages) => [...messages, { text, passes }]);
   }
   // Another build of the app has taken the place of the daemon. Each page says so
   // once. The shell of the window stays the old one through a load, so there it is
@@ -681,15 +684,24 @@ export function App() {
     },
     () => follow.peeked(),
   );
-  // Goes by itself, unless nobody can see it or the pointer or the focus is on
-  // the notices. `rvw config undo` still takes the change back.
-  function passing(message: Message) {
-    const wait = () =>
-      setTimeout(() => {
+  // Calls `go` in a while, unless nobody can see the notices or the pointer or the
+  // focus is on them. What it returns stops that.
+  function later(ms: number, go: () => void) {
+    let timer: number;
+    const wait = () => {
+      timer = window.setTimeout(() => {
         if (document.hidden || notices.matches(":hover, :focus-within")) wait();
-        else setMessages((items) => items.filter((m) => m !== message));
-      }, behaviour("notify.setting_ms"));
+        else go();
+      }, ms);
+    };
     wait();
+    return () => clearTimeout(timer);
+  }
+  // `rvw config undo` still takes the change back.
+  function passing(message: Message) {
+    later(behaviour("notify.setting_ms"), () =>
+      setMessages((items) => items.filter((m) => m !== message)),
+    );
     return message;
   }
   function setting(event: Notice) {
@@ -713,9 +725,8 @@ export function App() {
       follow.settings().catch(fail);
     if (event.changes?.some((c) => behaves(c.key))) void loadBehaviour();
     if (event.name === "settings.warning") {
-      notify(
-        `Policy warning · ${event.repo ?? ""} ${JSON.stringify(event.warnings ?? event)}`,
-      );
+      const text = `Policy warning · ${event.repo ?? ""} ${JSON.stringify(event.warnings ?? event)}`;
+      setMessages((messages) => [...messages, { text }]);
       return;
     }
     const changes = event.changes;
@@ -802,6 +813,7 @@ export function App() {
       ...messages.filter((m) => m.review !== r.id),
       {
         review: r.id,
+        passes: true,
         get text() {
           return title();
         },
@@ -860,6 +872,7 @@ export function App() {
       {
         text: `Ready to open · ${title ?? (id || "Another page")}`,
         opens: id,
+        passes: true,
         action: "Open",
         offers: view,
         run: () =>
@@ -1036,7 +1049,7 @@ export function App() {
       target?.path !== old.target.path ||
       !lines?.some(([a, b]) => a === range.first && b === range.last)
     ) {
-      notify("The list changed. Select an item again to check it off.");
+      notify("The list changed. Select an item again to check it off.", false);
       return;
     }
     const next = {
@@ -1853,7 +1866,17 @@ export function App() {
     const load = begin();
     try {
       const result = await capture({ repo });
-      if (loading === load) await goOn(load, () => open(result));
+      if (loading !== load) return;
+      const before = place();
+      await goOn(load, () => open(result));
+      const { notice, exploration_id } = result;
+      // Another place can have been chosen meanwhile, and then nothing opened.
+      if (!notice || place() === before) return;
+      if (snapshot().exploration_id !== exploration_id) return;
+      const said = { text: notice, passes: true };
+      setMessages((messages) => [...messages, said]);
+      forget = () =>
+        setMessages((messages) => messages.filter((m) => m !== said));
     } catch (e) {
       forget = failed(load.id, e);
     }
@@ -2000,6 +2023,7 @@ export function App() {
     // screen. So the page looks less and less often, and at once when nothing that a
     // person has open or marked holds it any more, or when they rest at other lines.
     const every = behaviour("viewer.refresh_ms");
+    const asks = behaviour("viewer.changed_file") === "ask";
     let pause = every;
     let again = 0;
     let held = false;
@@ -2072,7 +2096,7 @@ export function App() {
           const stays = since !== undefined;
           setFound({ from, exploration_id, since: since ?? Date.now(), stays });
           const holds = reads(changed);
-          if (changed && (holds || !result.seen_at))
+          if (changed && (holds || (asks && !result.seen_at)))
             return waits(exploration_id, holds);
           if (!changed) {
             setPending();
@@ -2089,10 +2113,11 @@ export function App() {
               : undefined;
           // Scrolled meanwhile, it only looks again.
           const same = String(viewer()?.seen()) === String(seen);
-          if (changed && !kept && same && !stopped && id === navigation)
+          const lost = asks && changed && !kept;
+          if (lost && same && !stopped && id === navigation)
             waits(exploration_id, false);
           if (
-            (changed && !kept) ||
+            lost ||
             stopped ||
             id !== navigation ||
             busy() ||
@@ -2484,6 +2509,7 @@ export function App() {
     const page = request<Tree>("file_tree", {
       ...at,
       changed_only: true,
+      folders_first: behaviour("explorer.order") === "folders_first",
       around: here,
       limit: 1024,
     });
@@ -2499,6 +2525,16 @@ export function App() {
       });
     return page;
   }
+  createEffect(
+    on(
+      () => behaviour("explorer.order"),
+      () => {
+        part = undefined;
+        asking = undefined;
+      },
+      { defer: true },
+    ),
+  );
   // The changed file before or after this one, if this page tells. Without the
   // file it tells nothing, unless it was read for it: the file can have another
   // name elsewhere in the list.
@@ -3666,7 +3702,7 @@ export function App() {
                   class="readerHead"
                   classList={{ noted: items().some((item) => item.note) }}
                 >
-                  <div class="toolbar bar">
+                  <div class="toolbar bar" data-area="toolbar">
                     <h1 class="cut" title={rev()?.title}>
                       {rev()?.title}
                     </h1>
@@ -3978,6 +4014,7 @@ export function App() {
                   <Box
                     title={`Note · ${basename(path() ?? "")}`}
                     label="Whole note"
+                    area="note"
                     close={() => setSummary(false)}
                     focus
                   >
@@ -4004,7 +4041,7 @@ export function App() {
                 />
               </Show>
             </div>
-            <footer class="bar" inert={launcher()}>
+            <footer class="bar" data-area="status-bar" inert={launcher()}>
               <button
                 type="button"
                 class="commandsButton"
@@ -4237,7 +4274,12 @@ export function App() {
           </look.Controls>
         </Overlay>
       </Show>
-      <section class="messages" aria-live="polite" ref={notices}>
+      <section
+        class="messages"
+        data-area="notices"
+        aria-live="polite"
+        ref={notices}
+      >
         <Show when={offline()}>
           <div class="bar" ref={fades}>
             <span>{offline()}</span>
@@ -4260,6 +4302,11 @@ export function App() {
               setMessages((items) => items.filter((m) => m !== message));
               message.dismissed?.();
             };
+            // A notice on screen follows the setting too.
+            createEffect(() => {
+              const seconds = message.passes && behaviour("notify.seconds");
+              if (seconds) onCleanup(later(seconds * 1000, dismiss));
+            });
             return (
               <div
                 class="bar"

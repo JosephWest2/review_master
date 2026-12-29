@@ -446,19 +446,28 @@ fn each_color_of_the_client_has_one_setting() {
         .filter(|name| !name.starts_with("stock-"))
         .collect();
     let mut settings = std::collections::BTreeSet::new();
+    let mut light = std::collections::BTreeSet::new();
     for d in REGISTRY.values().filter(|d| d.control == Some("color")) {
         let property = d.accepted["property"].as_str().unwrap();
-        assert!(settings.insert(property), "{property} has two settings");
+        let set = if d.group == "Light colors" {
+            &mut light
+        } else {
+            &mut settings
+        };
+        assert!(set.insert(property), "{property} has two settings");
+        // Neither set takes a colour from the other.
+        if let Some(line) = d.accepted["follows"].as_str() {
+            assert_eq!(REGISTRY[line].group, d.group, "{}", d.key);
+        }
         assert!(colors.contains(property), "{property} has no default");
         assert!(
             source.contains(&format!("var(--{property})"))
                 || source.contains(&format!("\"{property}\")")),
             "{property} paints nothing"
         );
-        if !d.key.starts_with("viewer.colors.") {
+        if d.default != "Scheme" {
             continue;
         }
-        assert_eq!(d.default, "Scheme");
         d.check(&json!("Scheme")).unwrap();
         d.check(&json!("#abc")).unwrap();
         // Names are literal here. One that stood for a scheme colour would let
@@ -470,6 +479,7 @@ fn each_color_of_the_client_has_one_setting() {
     }
     let missing: Vec<_> = colors.difference(&settings).collect();
     assert!(missing.is_empty(), "no setting for {missing:?}");
+    assert_eq!(light, settings);
 }
 
 #[tokio::test]
@@ -502,6 +512,9 @@ async fn reader_appearance_uses_global_defaults_and_undo() {
     }
     for (key, default) in [
         ("viewer.color_scheme", json!("One Dark")),
+        ("viewer.light_scheme", json!("None")),
+        ("viewer.show.status_bar", json!(true)),
+        ("viewer.show.key_hints", json!(true)),
         ("viewer.motion", json!("System")),
         ("viewer.code_ligatures", json!(true)),
         ("viewer.added_color", json!("Green")),
@@ -1940,6 +1953,7 @@ async fn window_edits_and_file_rejections_share_the_registry() {
             json!("other"),
         ),
         (BRANCH, "text", json!("dev"), json!("a..b")),
+        (COMPARE, "text", json!("origin/dev"), json!("--all")),
         (
             "viewer.added_highlight_color",
             "color",
@@ -2748,6 +2762,7 @@ async fn a_key_finds_the_command_it_is_bound_to() {
     for words in ["dark", "dark mode", "light mode"] {
         let found = find(words).await;
         assert!(found.contains(&"viewer.color_scheme".into()), "{found:?}");
+        assert!(found.contains(&"viewer.light_scheme".into()), "{found:?}");
     }
 }
 
