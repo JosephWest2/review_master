@@ -825,12 +825,13 @@ export function feedback(
       run: () => changeState(false),
     },
   ];
-  const Controls = () => (
+  // In a rendered document there is no line to comment on. `instead` leads to one.
+  const Controls = (props: { instead?: () => void }) => (
     <>
       <button
         type="button"
-        disabled={!active() || !viewer()}
-        onClick={() => comment(false, true)}
+        disabled={!props.instead && (!active() || !viewer())}
+        onClick={() => (props.instead ? props.instead() : comment(false, true))}
       >
         <Keys id="comment" first />
         Comment
