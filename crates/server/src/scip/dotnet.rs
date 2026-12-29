@@ -70,6 +70,12 @@ pub(super) fn starts(text: &str) -> Vec<(usize, usize)> {
     starts
 }
 
+/// Whether some lines end where the reader does not see it. The grammar can take what
+/// follows for a comment then.
+pub(super) fn odd(text: &str) -> bool {
+    starts(text).len() != text.split('\n').count()
+}
+
 /// What the reader has for a place in such a line. None if the line ends before it.
 pub(super) fn shown(starts: &[(usize, usize)], line: usize, at: usize) -> Option<(usize, usize)> {
     let &(row, units) = starts.get(line)?;
@@ -108,6 +114,135 @@ pub(super) fn argument(lines: &[&str], row: usize, end: usize) -> bool {
         rest => rest,
     };
     rest.starts_with(':') && !rest.starts_with("::")
+}
+
+/// Whether each project is for a platform such as Windows, by the directory of what
+/// MSBuild generates for it.
+pub(super) fn platforms(documents: &[(String, Bytes)]) -> Result<HashMap<String, bool>> {
+    let mut found = HashMap::new();
+    for (path, record) in documents {
+        if let Some((directory, name)) = path.rsplit_once('/')
+            && name.ends_with(".AssemblyInfo.cs")
+        {
+            let (sites, _) = read(record)?;
+            let platform = |s: &String| s.contains("/TargetPlatformAttribute#");
+            found.insert(directory.to_owned(), sites.values().any(platform));
+        }
+    }
+    Ok(found)
+}
+
+/// The framework that this generated file says a project is built for. Its name lacks
+/// the platform, as in net10.0-windows. Most directories have that, but also what does
+/// not matter here, as in debug_net10.0_linux-x64. Without either, the directory
+/// itself stands for a framework that no other project has.
+pub(super) fn framework(path: &str, platforms: &HashMap<String, bool>) -> Option<String> {
+    let (directory, name) = path
+        .strip_suffix(".AssemblyAttributes.cs")?
+        .rsplit_once('/')?;
+    let Some(version) = name.strip_prefix(".NETCoreApp,Version=v") else {
+        return Some(name.to_owned());
+    };
+    let after = |part: &str| {
+        let part = part
+            .strip_prefix("netcoreapp")
+            .or(part.strip_prefix("net"))?;
+        Some(part.strip_prefix(version)?.to_owned())
+    };
+    let named = directory.rsplit(['/', '_']).take(3).find_map(after);
+    let platform = match (named, platforms.get(directory)) {
+        (Some(platform), _) if !platform.is_empty() => platform,
+        (Some(_), None) | (_, Some(false)) => String::new(),
+        _ => directory.to_owned(),
+    };
+    Some(format!("{name}{platform}"))
+}
+
+/// The names of a type and of its member that a symbol or a parameter belongs to.
+pub(super) fn member(symbol: &str) -> (String, String) {
+    let of = overload(symbol).map_or(symbol.trim_end_matches(['.', '#']), |(start, _)| start);
+    let mut parts = of
+        .rsplit(['#', '/', ' '])
+        .map(|p| p.trim_matches('`').to_owned());
+    let name = parts.next().unwrap_or_default();
+    let of = parts.next().filter(|_| !symbol.ends_with('#'));
+    (of.unwrap_or_else(|| name.clone()), name)
+}
+
+/// Whether a name can be that of something that is declared here, after this text on
+/// its line or on the one above: a type or a modifier is there, and no operator.
+fn declares(line: &str, above: &str) -> bool {
+    let (text, own) = match (line.trim(), above.trim()) {
+        ("", above) => (
+            above,
+            !above.starts_with(['#', '/']) && !above.ends_with(')'),
+        ),
+        (line, _) => (line, true),
+    };
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let last = text.rsplit(|c| !word(c)).next().unwrap_or_default();
+    let call = [
+        "return", "await", "new", "throw", "else", "do", "in", "is", "or", "and", "not",
+    ];
+    let of_type = text.ends_with(['>', ']', ')', '?', '*']) && !text.ends_with("=>");
+    own && !call.contains(&last) && (of_type || !last.is_empty())
+}
+
+/// What this file declares in an #if, each with its type and itself, and whether that
+/// is code which the index does not have. It has nothing on those rows.
+pub(super) fn conditional(
+    text: &str,
+    words: &[(usize, usize, &str)],
+    rows: Option<&HashSet<usize>>,
+    found: &mut HashMap<(String, String), bool>,
+) {
+    if rows.is_some() && !text.contains('#') {
+        return;
+    }
+    let mut depth = usize::from(rows.is_none());
+    let (mut at, mut lines) = (0, vec![]);
+    for line in text.split_inclusive(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+        if !(line == "\n" && text[..at].ends_with('\r')) {
+            let directive = line.trim_start_matches('\u{feff}').trim_start();
+            let directive = directive.strip_prefix('#').unwrap_or_default().trim_start();
+            if directive.starts_with("if") {
+                depth += 1;
+            } else if directive.starts_with("endif") {
+                depth = depth.saturating_sub(1);
+            }
+            lines.push((at, line, depth > 0));
+        }
+        at += line.len();
+    }
+    let (mut types, mut members) = (HashSet::new(), HashMap::<_, bool>::new());
+    for (_, _, name) in words {
+        // Each word is a part of the text.
+        let at = name.as_ptr() as usize - text.as_ptr() as usize;
+        let row = lines.partition_point(|line| line.0 <= at) - 1;
+        let (start, line, some) = lines[row];
+        let before = line[..at - start].trim_end();
+        let left_out = rows.is_none_or(|rows| !rows.contains(&row));
+        let kinds = ["class", "struct", "interface", "record", "enum"];
+        if kinds.iter().any(|kind| before.ends_with(kind)) {
+            types.insert(*name);
+            for member in [name, ".ctor"].into_iter().filter(|_| some) {
+                let of = (name.to_string(), member.to_string());
+                *found.entry(of).or_default() |= left_out;
+            }
+            continue;
+        }
+        let above = row.checked_sub(1).map_or("", |row| lines[row].1);
+        if some && declares(before, above) {
+            *members.entry(*name).or_default() |= left_out;
+        }
+    }
+    for of in types {
+        for (&name, left_out) in &members {
+            // A constructor is not its type.
+            let name = if name == of { ".ctor" } else { name };
+            *found.entry((of.to_owned(), name.to_owned())).or_default() |= left_out;
+        }
+    }
 }
 
 /// Where two projects that both compile a file mean different things in it, and what
