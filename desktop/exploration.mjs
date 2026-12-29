@@ -148,6 +148,8 @@ async function branchMenus(page, repo, env) {
 }
 
 export async function testEditor(page, root, env, run, repo, path) {
+  // Each setting has one notice, so several of them fill the list.
+  const others = ["max_projects=9", "max_commits=6", "memory_mb=8193", "timeout_minutes=61"];
   const launch = join(env.HOME, "launch");
   async function opened(expected) {
     const until = Date.now() + 3000;
@@ -220,6 +222,7 @@ export async function testEditor(page, root, env, run, repo, path) {
     writeFileSync(join(env.HOME, "fail"), "");
     await failed("exit status: 13").waitFor();
     // A new message shows even when the notices are scrolled away from it.
+    for (const other of others) run("config", "set", `index.${other}`);
     shell("exit 4");
     await page.locator(".messages > div").filter({ hasText: "exit 4" }).waitFor();
     await page.locator(".messages").evaluate((el) => {
@@ -239,6 +242,7 @@ export async function testEditor(page, root, env, run, repo, path) {
       await failed(status).getByRole("button", { name: "Dismiss" }).click();
   } finally {
     run("config", "unset", "editor.command");
+    for (const other of others) run("config", "unset", `index.${other.split("=")[0]}`);
   }
   // The live file can disappear after the snapshot was captured. Its new
   // name on disk is not a file the page can open from that snapshot.

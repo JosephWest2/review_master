@@ -11,8 +11,9 @@ lint: client
 	cargo fmt --all --check
 	cargo clippy --locked --workspace --all-targets -- -D warnings
 	npm --prefix client run lint
-	client/node_modules/.bin/biome check --error-on-warnings --indent-style=space --line-width=100 desktop/*.mjs desktop/*.cjs crates/server/src/handoff.js scripts/parser-support-counts.mjs
+	client/node_modules/.bin/biome check --error-on-warnings --indent-style=space --line-width=100 desktop/*.mjs desktop/*.cjs crates/server/src/handoff.js scripts/parser-support-counts.mjs scripts/check-docs.mjs
 	node scripts/parser-support-counts.mjs >/dev/null
+	node scripts/check-docs.mjs
 
 parser-counts:
 	node scripts/parser-support-counts.mjs
