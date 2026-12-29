@@ -195,6 +195,8 @@ operations! {
         &["body"], &["review_id","revision","exploration_id","anchor","repo","key"], &["thread_id"];
     Reply, "reply_to_thread", "reply", "Claim an open thread or release your claim. A push needs a claim before or with the reply. Reply or mark it addressed or declined. Resolve or reopen it at the reader's request.",
         &["thread_id"], &["claim","release","body","state","repo","key"], &["thread"];
+    EditHeld, "edit_held_comment", "thread edit", "Change or discard a comment that the reader holds, for the reader. Give the text it has now, and body or discard. No command lists held comments, and a published one stays as it is: a reply corrects it.",
+        &["review_id","comment"], &["thread_id","body","discard","repo"], &["discarded"];
     Withdraw, "withdraw_review", "withdraw", "Take back abandoned work. Its history remains available.",
         &["review_id"], &["repo","key"], &["withdrawn"];
     Decide, "record_review_decision", "decide", "Record the reader's chosen option on the latest revision, close the review at their request, or do both. Closing ends the discussion and prevents further revisions.",
@@ -209,7 +211,7 @@ operations! {
         &["repo"], &[], &["repo","title","items"];
     RemoveList, "remove_reading_list", "reading-list remove", "Remove a repository list containing only agent additions.",
         &["repo"], &["key"], &["removed"];
-    Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target. not_shown is the last show, if it did not reach the screen, for example because the reader stopped it.",
+    Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target. not_shown is the last show of your session, if it did not reach the screen, for example because the reader stopped it.",
         &[], &["repo","review_id","view"], &["view","repo","snapshot","at","compare","files"];
     Show, "show", "show", "Open a repo by path and report navigation precision. Show quoted locations or a tour, set a comparison or filter files for a repo or review_id, optionally in a specific view.",
         &[], &["repo","review_id","view","agent","title","tour","locations","at","compare","files"], &["view","locations"];
@@ -300,6 +302,10 @@ fn field(name: &str) -> Value {
             json!({"type":"string","description":"What changes overall, and what else to know before reading the code. The reason goes in why. Markdown."})
         }
         "notes" | "body" => json!({"type":"string","description":"Markdown."}),
+        "comment" => json!({"type":"string","description":"The whole text as it is held."}),
+        "discard" => {
+            json!({"type":"boolean","description":"Remove it. A thread with no other comment goes too."})
+        }
         "option" => {
             json!({"type":"string","description":"ID of an answer offered on this revision."})
         }
@@ -352,6 +358,7 @@ impl Operation {
         !matches!(
             self.action,
             Action::Gate
+                | Action::EditHeld
                 | Action::GetSetting
                 | Action::Unset
                 | Action::SettingsList
@@ -461,8 +468,9 @@ impl Operation {
                     json!({"type":"string","description":"Branch, tag, commit or working-tree."});
                 schema["properties"]["compare"] = json!({"type":["string","integer"],"description":"As at, or none, review base or earlier revision number."});
                 schema["properties"]["tour"] = json!({"type":"boolean"});
+                let paths = json!({"type":["string","array","null"],"items":{"type":"string"},"description":"A regular expression, or a list of file patterns such as [\"*.yaml\", \"docs/\"]."});
                 schema["properties"]["files"] = json!({"type":["object","null"],"description":"Omit to keep, null to clear, including individual filters.","additionalProperties":false,"properties":{
-                    "include":{"type":["string","null"]},"exclude":{"type":["string","null"]},"contains":{"type":["string","null"]},"lacks":{"type":["string","null"]},"changed":{"type":["boolean","null"]}
+                    "include":paths,"exclude":paths,"contains":{"type":["string","null"]},"lacks":{"type":["string","null"]},"changed":{"type":["boolean","null"]}
                 }});
             }
             if self.action == Action::Annotate {
@@ -557,7 +565,7 @@ impl Operation {
                 ("removed", Action::RemoveList | Action::DetachIndex | Action::RemoveIndexer)
                 | (
                     "allowed" | "withdrawn" | "pin_pending" | "more" | "timed_out" | "restart"
-                    | "opening" | "offered",
+                    | "opening" | "offered" | "discarded",
                     _,
                 ) => json!("boolean"),
                 (
@@ -575,7 +583,7 @@ impl Operation {
         if self.viewer() {
             schema["properties"]["navigation"] = json!({"type":"array","items":{"type":"object"}});
             schema["properties"]["offered"]["description"] = json!(
-                "The person is typing in the window, so this is not open yet. A notice there offers it. If the notice goes and nobody opened it, the view ends too."
+                "The person is typing in the window, so this is not on screen yet. A notice there offers it. With opening, the view ends if the notice goes and nobody opened it. Otherwise get_context says in not_shown whether it still waits."
             );
         }
         if self.action == Action::AttachIndex {

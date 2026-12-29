@@ -1,5 +1,6 @@
 import { createEffect, For, on, onCleanup, onMount } from "solid-js";
 import type { Locations } from "./locations";
+import { resultRow } from "./look";
 import { candidateContent } from "./viewer/candidate";
 import "./definition-results.css";
 
@@ -30,7 +31,11 @@ export function DefinitionResults(props: { locations: Locations }) {
     onCleanup(() => observer.disconnect());
   });
   return (
-    <div ref={scroller} class="results candidateRows">
+    <div
+      ref={scroller}
+      class="results candidateRows"
+      style={{ "--row-height": `${resultRow()}px` }}
+    >
       <For each={locations.list()?.locations}>
         {(hit, index) => {
           const { path, lines, base_lines } = hit.target;

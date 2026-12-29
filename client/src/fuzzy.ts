@@ -148,7 +148,11 @@ export function find(files: File[], query: string, selected?: File) {
     if (rank !== undefined) results.push({ file, rank });
   }
   results.sort(
-    (a, b) => b.rank - a.rank || a.file.path.length - b.file.path.length,
+    (a, b) =>
+      Number(a.file.status === "Deleted") -
+        Number(b.file.status === "Deleted") ||
+      b.rank - a.rank ||
+      a.file.path.length - b.file.path.length,
   );
   const shown = results.slice(0, 100).map((m) => m.file);
   if (selected && !shown.includes(selected)) shown[99] = selected;

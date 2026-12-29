@@ -13,8 +13,28 @@ pub(crate) struct Caller {
     pub named: bool,
 }
 
+/// The window tells of the last show of each session that is not on the screen. An agent
+/// hears of its own. An unnamed command has another session each time, so it hears of the
+/// last one.
+fn own_show(caller: &Caller, result: &mut Value) {
+    let Some(shows) = result.get("not_shown").and_then(Value::as_array) else {
+        return;
+    };
+    let any = caller.command_line && !caller.named;
+    let own = shows
+        .iter()
+        .rfind(|s| any || s["session"] == caller.session)
+        .map(|s| s["show"].clone());
+    if let Some(own) = own {
+        result["not_shown"] = own;
+    } else if let Some(fields) = result.as_object_mut() {
+        fields.remove("not_shown");
+    }
+}
+
 impl Api {
     pub(crate) async fn next(&self, action: Action, caller: &Caller, result: &mut Value) {
+        own_show(caller, result);
         let id = match action {
             Action::Submit | Action::Amend | Action::Revise => &result["review_id"],
             Action::Status => &result["review"]["id"],

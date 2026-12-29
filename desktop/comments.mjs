@@ -130,7 +130,14 @@ export async function desktopComment(page) {
 }
 
 // A command that opens another page while someone writes only offers it.
-export async function openWhileTyping(page, cli, { agent, path }, repo, folder, reportPaint) {
+export async function openWhileTyping(
+  page,
+  cli,
+  { agent, path, review },
+  repo,
+  folder,
+  reportPaint,
+) {
   const field = page.locator(".blurb textarea");
   const here = page.url();
   await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
@@ -150,6 +157,49 @@ export async function openWhileTyping(page, cli, { agent, path }, repo, folder, 
   await project.getByLabel("Dismiss").click();
   await page.keyboard.type("Half a ");
   assert.equal(await field.inputValue(), "Half a ");
+  // What agents show in this window waits as well, and each hears of its own.
+  const { review_id: current } = review;
+  const show = (session, what) => agent("show", { review_id: current, ...what }, session).offered;
+  const missed = (session) => agent("context", { review_id: current }, session).not_shown;
+  const waiting = (session) =>
+    page.locator(".messages .bar").filter({ hasText: `${session} wants to show` });
+  const places = [44, 64].map((n) => ({ path, lines: [n, n] }));
+  assert.equal(show("guide", { locations: places.slice(1) }), true);
+  await waiting("guide")
+    .filter({ hasText: `${path}:64` })
+    .waitFor();
+  assert.equal(show("other", { files: { include: "js$" } }), true);
+  await waiting("other").waitFor();
+  // The last one of an agent takes the place of the one before.
+  assert.equal(show("guide", { title: "Two labels", locations: places }), true);
+  await waiting("guide").filter({ hasText: "Two labels" }).waitFor();
+  assert.equal(await waiting("guide").count(), 1);
+  const told = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/owner/viewer_state") &&
+      r.ok() &&
+      r
+        .request()
+        .postDataJSON()
+        .context.not_shown.some((s) => !s.show.offered),
+  );
+  await waiting("other").getByLabel("Dismiss").click();
+  await told;
+  assert.deepEqual([missed("other").agent, missed("other").offered], ["other", undefined]);
+  assert.deepEqual([missed("guide").title, missed("guide").offered], ["Two labels", true]);
+  assert.equal(missed("third"), undefined);
+  await page.keyboard.type("long ");
+  assert.equal(await field.inputValue(), "Half a long ");
+  await waiting("guide").getByRole("button", { name: "Show", exact: true }).click();
+  const list = page.locator(".locations").filter({ hasText: "Two labels" });
+  await list.waitFor();
+  assert.equal(await field.count(), 0);
+  await page.keyboard.press("Escape");
+  await list.waitFor({ state: "detached" });
+  await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
+  await page.keyboard.press("c");
+  await field.waitFor();
+  assert.equal(await field.inputValue(), "Half a long ");
   // The offer of a review leaves its own notice alone, and goes when the review does.
   const { review_id } = agent("submit", {
     repo,
@@ -203,13 +253,13 @@ export async function openWhileTyping(page, cli, { agent, path }, repo, folder, 
   assert.match(cli("open"), /typing/);
   assert.equal(page.url(), here);
   await page.keyboard.type("text");
-  assert.equal(await field.inputValue(), "Half a text");
+  assert.equal(await field.inputValue(), "Half a long text");
   const offer = page.locator(".messages .bar").filter({ hasText: "Ready to open" });
   await offer.getByRole("button", { name: "Open", exact: true }).click();
   await page.locator(".launcher .queue h2").waitFor();
   await page.goBack();
   await page.locator(".code .marker.draft").first().click();
-  assert.equal(await field.inputValue(), "Half a text");
+  assert.equal(await field.inputValue(), "Half a long text");
   await field.fill("");
   // Nobody has to say that the page with the notice went away. The pages after it take keys
   // once they are painted.
@@ -375,7 +425,7 @@ export async function browserComments(
   await post("Removed");
   const thread_id = check("Removed", "base", [3, 3], removed);
   const marker = code.locator(".base .marker");
-  async function preserveReply(line, body) {
+  async function preserveReply(line, body, label = "Reply") {
     await field.fill(body);
     await field.press("Escape");
     await line.hover();
@@ -385,7 +435,7 @@ export async function browserComments(
     await field.press("Escape");
     await line.hover();
     await press("c");
-    assert.equal(await field.getAttribute("aria-label"), "Reply");
+    assert.equal(await field.getAttribute("aria-label"), label);
     assert.equal(await field.inputValue(), body);
   }
   await marker.click();
@@ -641,7 +691,8 @@ export async function browserComments(
   await field.waitFor({ state: "detached" });
   await feedback.filter({ hasText: "1 held" }).waitFor();
   await code.locator(".marker.draft").click();
-  await preserveReply(held, "Private reply");
+  // What is written there changes the held comment.
+  await preserveReply(held, "Private change", "Held comment");
   await field.fill("");
   await field.press("Escape");
   assert.ok(!author().some((t) => t.comments[0].body === "Held line"));
@@ -1228,7 +1279,20 @@ export async function feedbackList(page, root, { agent }) {
     await page.getByLabel("Hold until I publish").click();
     await page.locator(".feedbackButton").filter({ hasText: "Holding" }).waitFor();
     await press("Escape");
-    await send("initial =", "Name this value in milliseconds.", "c");
+    await send("initial =", "Nmae this value.", "c");
+    // A held comment opens again with its text, from its mark and from the list.
+    await page.locator(".code .marker.draft").click();
+    assert.equal(await field.inputValue(), "Nmae this value.");
+    await field.fill("Name this value in milliseconds.");
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+    await send("function delay", "Never mind", "c");
+    await press("t");
+    await rows.filter({ hasText: "Never mind" }).click();
+    assert.equal(await field.inputValue(), "Never mind");
+    await button("Discard").click();
+    await page.locator(".feedbackButton").filter({ hasText: "1 held" }).waitFor();
+    assert.equal(await field.count(), 0);
     await send("ceiling =", "Should this limit be configurable?", "p");
     await send("Math.min", "How long is the first retry delayed?", "p");
     await press("t");
@@ -1284,6 +1348,20 @@ export async function feedbackList(page, root, { agent }) {
       await topic.filter({ hasText: "head line 4" }).waitFor();
       await press("Escape");
     }
+    // Published while it is being changed, it stays as it was, and the text is kept.
+    await press("t");
+    await rows.first().click();
+    assert.equal(await field.inputValue(), "Is that per client?");
+    await field.fill("Is that per client or per call?");
+    await page.evaluate(async (review_id) => {
+      const { owner } = await import("/session.js");
+      await owner("publish", { review_id });
+    }, review_id);
+    await page.getByText("This comment is no longer held.").waitFor();
+    assert.equal(await field.inputValue(), "Is that per client or per call?");
+    await page.locator(".reply").filter({ hasText: "Is that per client?" }).waitFor();
+    await field.fill("");
+    await press("Escape");
 
     await press("t");
     await page.getByLabel("Hold until I publish").click();
