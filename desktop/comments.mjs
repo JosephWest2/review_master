@@ -163,7 +163,7 @@ export async function openWhileTyping(
   const guide = page.locator(".messages .bar").filter({ hasText: "guide wants to show" });
   assert.equal(show("guide", { locations: [label(40)] }), true);
   await guide.filter({ hasText: `${path}:44` }).waitFor();
-  assert.equal(show("other", { files: { include: "*.js" } }), true);
+  assert.equal(show("other", { files: { include: "js$" } }), true);
   const files = page.locator(".messages .bar").filter({ hasText: "other wants to show" });
   await files.getByLabel("Dismiss").click();
   // The last one of an agent takes the place of the one before.
