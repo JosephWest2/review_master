@@ -1508,19 +1508,22 @@ fn processes() -> Option<Vec<Process>> {
             let Some(id) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
                 continue;
             };
-            let stat = match std::fs::read_to_string(entry.path().join("stat")) {
-                Ok(s) => s,
+            // Newer kernels give no exact memory in the first one.
+            let read = |file| std::fs::read_to_string(entry.path().join(file));
+            let (stat, memory) = match read("stat").and_then(|s| Ok((s, read("statm")?))) {
+                Ok(both) => both,
                 // It ended before this opened the file, or before it read it.
                 Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => continue,
                 Err(_) => return None,
             };
             // The name in parentheses can hold spaces and parentheses.
-            let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(1);
+            let (_, fields) = stat.rsplit_once(')')?;
+            let pages: u64 = memory.split_whitespace().nth(1)?.parse().ok()?;
             found.push(Process {
                 id,
-                parent: fields.next()?.parse().ok()?,
+                parent: fields.split_whitespace().nth(1)?.parse().ok()?,
                 session: session(id),
-                bytes: fields.nth(19)?.parse::<u64>().ok()? * page,
+                bytes: pages * page,
             });
         }
     }
