@@ -478,7 +478,7 @@ export async function readReview(page, root, env, rvw) {
   await another();
   await page.locator(".itemLink").first().click();
   await entry(0);
-  await at("basket/count.txt", "line 90");
+  await at("basket/count.txt", "measured");
   // One that is on no list leaves the place there.
   await byName("weigh");
   await page.locator('.code[aria-label="attic/weigh.txt"]').waitFor();
