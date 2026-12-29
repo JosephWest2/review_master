@@ -2930,6 +2930,12 @@ export function App() {
   }
   // The step that found no file after the last one, and said so.
   let ended = Number.NaN;
+  // The file that opens when nobody has chosen one.
+  function openFirst(path: string, changed: boolean) {
+    const change = changed ? "first" : undefined;
+    if (!place()?.target)
+      move({ ...snapshot(), target: { path }, change }, true);
+  }
   async function stepFile(
     direction: number,
     change: Place["change"] = "first",
@@ -2939,6 +2945,12 @@ export function App() {
     if (!compared()) return;
     const load = begin();
     try {
+      // The explorer has not told yet which file opens first. The step starts there.
+      if (!path()) {
+        const { first } = await changedAround(snapshot(), "");
+        if (loading !== load) return;
+        if (first) openFirst(first.path, first.changed);
+      }
       const next = await nextFile(direction);
       if (loading !== load) return;
       if (next)
@@ -4088,11 +4100,7 @@ export function App() {
                   bind={(api) => {
                     setExplorer(api);
                   }}
-                  first={(path, changed) => {
-                    const change = changed ? "first" : undefined;
-                    if (!place()?.target)
-                      move({ ...snapshot(), target: { path }, change }, true);
-                  }}
+                  first={openFirst}
                   touched={(ids, empty) =>
                     setTouched({ at: listed(), ids, empty })
                   }
