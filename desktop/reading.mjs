@@ -343,7 +343,7 @@ export async function readReview(page, root, env, rvw) {
         (text) => {
           name.textContent = text;
           const { x, y } = bar.querySelector(".tools").getBoundingClientRect();
-          return [bar.offsetHeight, x, y, name.scrollWidth > name.clientWidth];
+          return [bar.offsetHeight, x, y, name.clientWidth / name.scrollWidth];
         },
       );
       // The room that is kept for a longer name takes no row from a short one.
@@ -361,8 +361,10 @@ export async function readReview(page, root, env, rvw) {
     });
     const [short, ordinary, long, [height, least]] = rows;
     assert.deepEqual(ordinary.slice(0, 3), short.slice(0, 3), `at ${width} px`);
-    assert.deepEqual(long, [...short.slice(0, 3), true], `a long name at ${width} px`);
-    assert.ok(!short[3], `a short name is cut at ${width} px`);
+    assert.deepEqual(long.slice(0, 3), short.slice(0, 3), `a long name at ${width} px`);
+    assert.ok(short[3] === 1 && long[3] < 1, `what is cut at ${width} px`);
+    // The note gives way to an ordinary name.
+    if (width >= 1280) assert.ok(ordinary[3] > 0.7, `${ordinary[3]} of a name at ${width} px`);
     assert.equal(height, least, `a short name costs a row at ${width} px`);
     // An entry without a note leaves the pickers, the path and the buttons in place.
     const places = await page.locator(".readerHead").evaluate((head) => {

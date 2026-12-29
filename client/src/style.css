@@ -975,8 +975,8 @@ main {
   white-space: nowrap;
 }
 /* From here on there is room beside a note for the layout buttons and the name of
-   a file on one row. */
-@container window (width >= 101.5rem) {
+   a file on one row, once the note gives up what it can. */
+@container window (width >= 96.5rem) {
   .toolbar {
     flex-basis: clamp(34rem, 100cqw - var(--panel-width) - 26.5rem, 53rem);
   }
