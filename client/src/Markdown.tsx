@@ -69,15 +69,33 @@ export async function readNotes(texts: string[], signal: AbortSignal) {
   }
 }
 
+// Whether a click is the end of a drag that selects text in the link. A click on selected
+// text is not.
+function dragged(node: HTMLElement) {
+  const chosen = () => getSelection()?.toString();
+  let before: string | undefined;
+  node.addEventListener("mousedown", () => {
+    before = chosen();
+  });
+  return () => !!chosen() && chosen() !== before;
+}
+
 // Without an address, so that nothing but `follow` acts on it.
 function link(to: string, follow: (to: string) => void) {
   const node = element("span", "md-link");
   node.role = "link";
   node.tabIndex = 0;
   node.title = to;
+  const selects = dragged(node);
+  node.addEventListener("mousedown", () => {
+    // Chrome selects no text from inside an element that a press gives the focus.
+    node.removeAttribute("tabindex");
+    setTimeout(() => {
+      node.tabIndex = 0;
+    });
+  });
   node.addEventListener("click", (e) => {
-    // Text can be selected in it.
-    if (!e.defaultPrevented && !getSelection()?.toString()) follow(to);
+    if (!e.defaultPrevented && !selects()) follow(to);
   });
   node.addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
@@ -106,9 +124,10 @@ function webLink(address: string) {
   node.rel = "noopener noreferrer";
   // A link that is dropped on the page would open there.
   node.draggable = false;
+  const selects = dragged(node);
   node.addEventListener("click", (e) => {
-    // Text can be selected in it. Enter also arrives as a click, without a count.
-    if (e.detail && getSelection()?.toString()) e.preventDefault();
+    // Enter also arrives as a click, without a count.
+    if (e.detail && selects()) e.preventDefault();
   });
   return node;
 }

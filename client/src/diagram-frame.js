@@ -93,18 +93,56 @@ function configure(ground) {
 }
 
 // A source that gives a box a fill of its own often leaves out the colour of the text.
-// Where that cannot be read on it, the label is dark or light instead.
+// Where a label cannot be read on what is drawn under it, it is dark or light instead.
+// One at the end of a line with a marker, like the circle of a step's number, is on
+// something that is not measured here, and stays as Mermaid has it.
 function fitLabels(svg, ground) {
   document.body.append(svg);
-  for (const box of svg.querySelectorAll(".node, .cluster")) {
-    const shape = box.querySelector("rect, polygon, circle, ellipse, path");
-    const fill = shape && getComputedStyle(shape).fill;
-    if (!fill || !CSS.supports("color", fill)) continue;
-    const under = luminance(drawn(ground, fill));
-    for (const text of box.querySelectorAll("text, tspan")) {
-      const own = luminance(drawn(ground, fill, getComputedStyle(text).fill));
-      if (contrast(own, under) >= 3) continue;
-      const color = contrast(0, under) > contrast(1, under) ? "#000" : "#fff";
+  const shapes = [];
+  const marked = [];
+  for (const node of svg.querySelectorAll(
+    "text, rect, polygon, circle, ellipse, path, line, polyline",
+  )) {
+    const { fill, fillOpacity, opacity, markerStart, markerEnd } =
+      getComputedStyle(node);
+    const box = node.getBoundingClientRect();
+    if (node.localName !== "text") {
+      if (markerStart !== "none" || markerEnd !== "none")
+        for (const at of [0, node.getTotalLength()])
+          marked.push(
+            node.getPointAtLength(at).matrixTransform(node.getScreenCTM()),
+          );
+      const share = 100 * fillOpacity * opacity;
+      if (fill !== "none" && box.width)
+        shapes.push({
+          node,
+          box,
+          fill: `color-mix(in srgb, ${fill} ${share}%, transparent)`,
+        });
+      continue;
+    }
+    const inside = ({ x, y }) =>
+      x > box.left && x < box.right && y > box.top && y < box.bottom;
+    if (marked.some(inside)) continue;
+    const x = (box.left + box.right) / 2;
+    const y = (box.top + box.bottom) / 2;
+    const under = [ground];
+    for (const { node, box, fill } of shapes) {
+      if (x < box.left || x > box.right || y < box.top || y > box.bottom)
+        continue;
+      const matrix = node.getScreenCTM()?.inverse();
+      if (
+        matrix &&
+        node.isPointInFill(new DOMPoint(x, y).matrixTransform(matrix))
+      )
+        under.push(fill);
+    }
+    if (!under.every((color) => CSS.supports("color", color))) continue;
+    const base = luminance(drawn(...under));
+    for (const text of [node, ...node.querySelectorAll("tspan")]) {
+      const own = drawn(...under, getComputedStyle(text).fill);
+      if (contrast(luminance(own), base) >= 3) continue;
+      const color = contrast(0, base) > contrast(1, base) ? "#000" : "#fff";
       text.style.setProperty("fill", color, "important");
     }
   }
@@ -194,7 +232,6 @@ async function draw({ source, ground }) {
   ).documentElement.firstElementChild;
   if (node.getAttribute("aria-roledescription") === "journey")
     fitJourney(node, primaryTextColor);
-  fitLabels(node, ground);
   const { width, height } = node.viewBox.baseVal;
   // Give small diagrams enough pixels for high-density screens, while
   // bounding the size of a single image even for very wide graphs.
@@ -208,6 +245,7 @@ async function draw({ source, ground }) {
   node.setAttribute("width", Math.ceil(width * scale));
   node.setAttribute("height", Math.ceil(height * scale));
   node.style.maxWidth = "none";
+  fitLabels(node, ground);
   const url = URL.createObjectURL(
     new Blob([new XMLSerializer().serializeToString(node)], {
       type: "image/svg+xml",

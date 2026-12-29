@@ -212,7 +212,9 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - Web links (`http` and `https`) in a rendered file, summary, note or comment open in your browser, from
   a browser window in a new tab. A click or `Enter` opens one, and its address stands beside it. One to
   the app itself opens in the desktop window. In an answer's button and in location lists they are text.
-- Comments are on the source: in a rendered file `c` shows it at the same place.
+- Comments are on the source: in a rendered file `c` and *Comment* show it at the same place. `m`
+  switches between the two, and keeps the line you went to in the source in view. A drag over a
+  link selects its text, and does not follow it.
 - Summaries, notes, comments and annotations render the same way, and images show their description. The keys that scroll
   code also scroll a rendered file. Find shows its source, and closing Find returns to
   the page, at the place you had scrolled on to. After you go to a match or move by keys in the
@@ -220,6 +222,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - You can read without a mouse. Screen readers hear the active row's side, line and text, the match
   and count of Find, how many places a list has, and each place you step to. A button says its keys
   apart from its name.
+- A file name too long for the bar over the code is cut there, and nothing beside it moves. Pointing
+  at it shows the whole path.
 
 ## Pointing and navigating
 
@@ -247,7 +251,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   zoom uncovers code under it.
 - Pointing at a resolved name shows its signature, how it was found, owner, path and comment
   (`viewer.signature_delay_ms` delays it). **Scoped** and **Resolved** answers open directly;
-  **Best matches** asks you to choose. A name from outside the repository shows its import.
+  **Best matches** asks you to choose. A name from outside the repository shows its import. With
+  an index, an overloaded Python function shows all its forms, one under the other.
 - `var(--name)` in a stylesheet or component leads to the declaration of the
   [CSS custom property](parser-support/css.md), or lists all of them.
 - Choices and *Where used* open beside the name, in place of its card, with an

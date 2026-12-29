@@ -102,6 +102,7 @@ export function agents(
   stopSearch: () => void,
   change: (action: ShowAction, target?: Target) => Promise<void>,
   fail: (e: unknown) => void,
+  focus: () => void,
 ) {
   const requested = /^#view=(vw_[a-f0-9]{32})$/.exec(location.hash)?.[1];
   const newView = () => `vw_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -404,9 +405,11 @@ export function agents(
           JSON.stringify(data) !== JSON.stringify(sets())
         ) {
           setSets(data);
-          setPopup((open) =>
-            open === "sets" && data.length ? open : undefined,
-          );
+          const open = popup();
+          if (!open || (open === "sets" && data.length)) return;
+          setPopup();
+          // What opened the list can be gone with the notes.
+          if (document.activeElement === document.body) focus();
         }
       })
       .catch((e) => {
