@@ -1015,10 +1015,12 @@ async function indexOffer(page, near, cli, agent) {
   };
   const wish = (repo) => JSON.parse(cli("config", "get", "--repo", repo, "index.build"));
   const offer = (tab) => tab.locator(".messages > div").filter({ hasText: "precise index" });
-  const other = await page.context().newPage();
+  const popup = page.waitForEvent("popup");
+  await page.evaluate(() => void window.open(location.href));
+  const other = await popup;
+  other.setDefaultTimeout(5000);
   try {
     cli("config", "unset", "index.build");
-    await other.goto(page.url());
     const [yes, no] = [project("offered"), project("refused")];
     await open(page, yes);
     await open(other, yes);

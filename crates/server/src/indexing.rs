@@ -1296,9 +1296,6 @@ impl crate::Api {
             // What was built before does not count again.
             let before = request.again.as_ref();
             let before = before.is_some_and(|a| a.built.contains(&p.key()));
-            if request.again.is_some() && !before && budget == 0 {
-                continue;
-            }
             let within = waiting_inside(p, &found, &current, &failed);
             inside += within.len();
             let release = request.settings.value(&p.recipe.setting());

@@ -365,8 +365,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   - Nothing is offered where no project can be built, because the toolchain is not there. Missing
     packages do not stop the offer, and the panel names them.
   - Such a build runs at a lower priority, and on Linux stops when less than an eighth of the
-    memory, or 1 GB on a larger machine, is left. What fails is said once. It is tried again after an edit or an install, up to three
-    times until you ask or Review Master restarts. After three builds in a row during which files
+    memory, or 1 GB on a larger machine, is left. What fails is said once. It is tried again after an
+    edit or an install, up to three times until you ask or Review Master restarts. After three builds in a row during which files
     changed it waits for the next edit, because the build itself can be what writes them.
   - A file that something writes after each build, such as a log, keeps it building unless Git ignores
     the file. A project whose index you detach is not built again by itself, until you ask for it.

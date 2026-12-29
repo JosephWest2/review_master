@@ -124,14 +124,17 @@ export function Indexes(props: {
     }
   }
 
-  async function keep(on: boolean) {
+  async function keep(box: HTMLInputElement) {
     setFailure("");
     try {
       await request("change_settings", {
         repo: report()?.repo,
-        changes: [{ key: "index.build", value: on ? "always" : "never" }],
+        changes: [
+          { key: "index.build", value: box.checked ? "always" : "never" },
+        ],
       });
     } catch (error) {
+      box.checked = !box.checked;
       setFailure((error as Error).message);
     } finally {
       refresh();
@@ -434,7 +437,7 @@ export function Indexes(props: {
                   <input
                     type="checkbox"
                     checked={!!data().keeps}
-                    onChange={(e) => keep(e.currentTarget.checked)}
+                    onChange={(e) => keep(e.currentTarget)}
                   />{" "}
                   Build indexes here automatically and keep them up to date
                 </label>

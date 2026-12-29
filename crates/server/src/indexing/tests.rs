@@ -4636,10 +4636,15 @@ async fn a_worktree_has_the_answer_of_its_repository_and_no_file_in_it_can_give_
     main.keeps().await;
     assert!(main.projects().is_empty());
     assert!(!other.looks(), "one offer for both");
-    main.wants(true, "always").await;
+    // What was built in one before there was a setting is built in the other.
     for project in ["one", "two"] {
         fake_index(&linked, project, &["a.py"])?;
     }
+    fake.build(json!({"project":"one"})).await?;
+    fake.settled().await;
+    other.keeps().await;
+    assert_eq!(other.projects(), ["python one"]);
+    main.wants(true, "always").await;
     assert!(!main.looks());
     other.looks();
     other.keeps().await;
@@ -4698,7 +4703,8 @@ async fn a_build_nobody_asked_for_leaves_the_machine_its_memory() -> anyhow::Res
         std::fs::write(root.join(project).join("wait"), "")?;
     }
     window.looks();
-    window.keeps().await;
+    let ends = tokio::time::timeout(Duration::from_secs(20), window.keeps());
+    ends.await.expect("the build is stopped");
     let list = fake.settled().await;
     let error = list["builds"][0]["error"].as_str().unwrap_or_default();
     assert!(error.contains("almost no memory left"), "{list}");
