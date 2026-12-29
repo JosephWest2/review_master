@@ -38,6 +38,11 @@ impl std::error::Error for Failure {}
 
 pub(super) const NO_BLOB: &str = "the file is not in that revision.";
 
+/// The reason when Git gave none that is known here. It helps when a repository does
+/// not open. A read of its objects can fail in one that `git status` finds healthy.
+const UNCLEAR: &str =
+    "something in it or in its Git configuration is not valid. Run git status there to see what.";
+
 /// Why Git failed, in words for a person.
 pub(super) fn said(error: &anyhow::Error) -> Option<&str> {
     error.downcast_ref::<Failure>()?.reason.as_deref()
@@ -75,12 +80,16 @@ pub(super) fn stopped(error: &anyhow::Error) -> Option<core::Error> {
 /// `otherwise`, and the errors go to the daemon's log.
 pub fn unreadable(error: &anyhow::Error, otherwise: &str) -> core::Error {
     stopped(error).unwrap_or_else(|| {
-        core::Error::Invalid(if let Some(reason) = said(error) {
-            format!("Git cannot read the repository: {reason}")
-        } else {
-            eprintln!("{otherwise} ({})", diagnostic(&format!("{error:#}")));
-            otherwise.into()
-        })
+        core::Error::Invalid(
+            if let Some(reason) = said(error).filter(|r| *r != UNCLEAR) {
+                format!("Git cannot read the repository: {reason}")
+            } else {
+                // eprintln! panics when the log cannot be written.
+                let chain = diagnostic(&format!("{error:#}"));
+                let _ = writeln!(std::io::stderr(), "{otherwise} ({chain})");
+                otherwise.into()
+            },
+        )
     })
 }
 
@@ -98,6 +107,10 @@ fn reason(message: &str, common: Option<&Path>) -> Option<String> {
     }
     if line("error: unable to resolve config blob").is_some() {
         return Some(NO_BLOB.into());
+    }
+    // Git before 2.45 tries to, which is not allowed here, and says that first.
+    if line("fatal: could not fetch ").is_some_and(|l| l.ends_with(" from promisor remote")) {
+        return Some("some of its objects were not downloaded, because it is a partial clone. Run git fetch --refetch --no-filter there to get them all.".into());
     }
     let fatal = line("fatal: ")?;
     let starts = |starts: &[&str]| starts.iter().any(|s| fatal.starts_with(s));
@@ -140,7 +153,7 @@ fn reason(message: &str, common: Option<&Path>) -> Option<String> {
     } else if starts(&["not a git repository"]) {
         "Git does not accept its HEAD, objects or refs."
     } else {
-        "something in it or in its Git configuration is not valid. Run git status there to see what."
+        UNCLEAR
     };
     Some(reason.into())
 }
@@ -191,7 +204,7 @@ impl Operation<'_> {
                     .filter_map(|p| p.join("git").canonicalize().ok())
                     .find(|p| p.is_file() && !p.starts_with(&self.reader.root))
             })
-            .context("Git missing from PATH (need Git 2.36 or later)")?;
+            .ok_or_else(|| Refusal("Git missing from PATH (need Git 2.36 or later)".into()))?;
         let mut probe = Command::new(&executable);
         probe.env_clear().current_dir("/").arg("--version");
         let output = String::from_utf8(
@@ -203,7 +216,7 @@ impl Operation<'_> {
         let pair = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
         ensure!(
             pair >= (2, 36),
-            "found Git {version}, need Git 2.36 or later"
+            Refusal(format!("found Git {version}, need Git 2.36 or later"))
         );
         Ok(GIT.get_or_init(|| (executable, pair >= (2, 45))))
     }
@@ -613,6 +626,10 @@ mod tests {
             (
                 "fatal: unable to access 'SECRET': Too many open files in system",
                 "Too many open files",
+            ),
+            (
+                "fatal: transport 'SECRET' not allowed\nfatal: could not fetch SECRET from promisor remote",
+                "partial clone. Run git fetch --refetch --no-filter",
             ),
             ("SECRET", "git exited"),
         ] {

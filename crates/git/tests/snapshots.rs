@@ -2939,7 +2939,7 @@ fn config_diagnostics_cannot_add_lines_or_terminal_controls() {
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("Git cannot read the repository")
+        err.contains("Git repository")
             && !err.contains("fatal:")
             && !err.contains("bad text")
             && !err.chars().any(char::is_control),
