@@ -371,6 +371,14 @@ impl Builds {
         }
     }
 
+    /// Drops the failure of a project that the index of another one now holds.
+    pub(super) fn repaired(&self, repo: &str, key: &super::Key) {
+        if let Ok(mut state) = self.state.lock() {
+            let gone = |b: &Build| b.state == "failed" && b.repo == repo && b.key() == *key;
+            state.builds.retain(|b| !gone(b));
+        }
+    }
+
     /// Failed projects. A higher number was tried later.
     pub(super) fn failed(&self, repo: &str) -> std::collections::HashMap<super::Key, u64> {
         let builds = self.list(Some(repo)).unwrap_or_default();
@@ -1275,7 +1283,7 @@ impl Builds {
                         ),
                     });
                 }
-                if csharp::several(root, &targets) {
+                if csharp::several(&place.repo, root, &targets) {
                     warnings.push(
                         "Some projects are for several frameworks. The index has the code for one of them, and the parser answers in the rest.".into(),
                     );

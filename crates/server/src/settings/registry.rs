@@ -1290,7 +1290,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         Auto,
         TEXT,
         json!(
-            "No index covers this code as it is now, so definitions and uses are approximate. Review Master's window offers the person one, once per project, so leave the offer to it. Build one if their request or standing instructions ask for an index or for exact definitions: rvw index build (build_index). It runs the project's own build scripts and macros{download}, in the background, and takes seconds for a small project, minutes and several GB of memory for a large one. A build of the whole repository also keeps the index up to date from then on."
+            "No index covers this code as it is now, so definitions and uses are approximate. Review Master's window offers the person one, once per project, so leave the offer to it. Build one if their request or standing instructions ask for an index or for exact definitions: rvw index build (build_index). It runs the project's own build scripts and macros{download}, in the background, and takes seconds for a small project, minutes and several GB of memory for a large one. After a build of the whole repository, the index is also kept up to date while a window shows the project."
         ),
         json!("text"),
         "Guidance when a project opens without a precise index.",

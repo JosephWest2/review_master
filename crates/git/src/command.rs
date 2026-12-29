@@ -3,6 +3,7 @@
 //! the index. Gitoxide decodes objects, hashes content and computes diffs.
 use super::*;
 use anyhow::anyhow;
+use rvw_core as core;
 use std::{
     io::Seek,
     os::unix::{ffi::OsStringExt, process::CommandExt},
@@ -37,9 +38,59 @@ impl std::error::Error for Failure {}
 
 pub(super) const NO_BLOB: &str = "the file is not in that revision.";
 
+/// The reason when Git gave none that is known here. It helps when a repository does
+/// not open. A read of its objects can fail in one that `git status` finds healthy.
+const UNCLEAR: &str =
+    "something in it or in its Git configuration is not valid. Run git status there to see what.";
+
 /// Why Git failed, in words for a person.
 pub(super) fn said(error: &anyhow::Error) -> Option<&str> {
     error.downcast_ref::<Failure>()?.reason.as_deref()
+}
+
+/// Git or a thread that reads from it could not be started. The system's error follows.
+const NOT_STARTED: &str = "Git could not be started";
+
+/// The answer when a read stopped for a reason that is not in what Git said.
+pub(super) fn stopped(error: &anyhow::Error) -> Option<core::Error> {
+    if exhausted(error) {
+        return Some(core::Error::Descriptors);
+    }
+    if let Some(refusal) = refusal(error) {
+        return Some(core::Error::Invalid(diagnostic(&refusal.to_string())));
+    }
+    let cause = error.root_cause().to_string();
+    if error.chain().any(|e| e.to_string() == NOT_STARTED) {
+        let message = format!("{NOT_STARTED}: {cause}.");
+        return Some(core::Error::Invalid(message));
+    }
+    // Only our own words, never a name that holds them.
+    let late = [
+        "git timed out",
+        "repository operation timed out",
+        "timed out while hashing",
+    ];
+    late.iter().any(|late| cause.starts_with(late)).then(|| {
+        let message = "Git timed out. Try again, or raise git.timeout_ms for a large repository.";
+        core::Error::Invalid(message.into())
+    })
+}
+
+/// The answer when a repository cannot be read: the reason where it is known. Else it is
+/// `otherwise`, and the errors go to the daemon's log.
+pub fn unreadable(error: &anyhow::Error, otherwise: &str) -> core::Error {
+    stopped(error).unwrap_or_else(|| {
+        core::Error::Invalid(
+            if let Some(reason) = said(error).filter(|r| *r != UNCLEAR) {
+                format!("Git cannot read the repository: {reason}")
+            } else {
+                // eprintln! panics when the log cannot be written.
+                let chain = diagnostic(&format!("{error:#}"));
+                let _ = writeln!(std::io::stderr(), "{otherwise} ({chain})");
+                otherwise.into()
+            },
+        )
+    })
 }
 
 /// What a person can do about Git's message, which is in English because the
@@ -56,6 +107,10 @@ fn reason(message: &str, common: Option<&Path>) -> Option<String> {
     }
     if line("error: unable to resolve config blob").is_some() {
         return Some(NO_BLOB.into());
+    }
+    // Git before 2.45 tries to, which is not allowed here, and says that first.
+    if line("fatal: could not fetch ").is_some_and(|l| l.ends_with(" from promisor remote")) {
+        return Some("some of its objects were not downloaded, because it is a partial clone. Run git fetch --refetch --no-filter there to get them all.".into());
     }
     let fatal = line("fatal: ")?;
     let starts = |starts: &[&str]| starts.iter().any(|s| fatal.starts_with(s));
@@ -98,7 +153,7 @@ fn reason(message: &str, common: Option<&Path>) -> Option<String> {
     } else if starts(&["not a git repository"]) {
         "Git does not accept its HEAD, objects or refs."
     } else {
-        "something in it or in its Git configuration is not valid. Run git status there to see what."
+        UNCLEAR
     };
     Some(reason.into())
 }
@@ -149,7 +204,7 @@ impl Operation<'_> {
                     .filter_map(|p| p.join("git").canonicalize().ok())
                     .find(|p| p.is_file() && !p.starts_with(&self.reader.root))
             })
-            .context("Git missing from PATH (need Git 2.36 or later)")?;
+            .ok_or_else(|| Refusal("Git missing from PATH (need Git 2.36 or later)".into()))?;
         let mut probe = Command::new(&executable);
         probe.env_clear().current_dir("/").arg("--version");
         let output = String::from_utf8(
@@ -161,7 +216,7 @@ impl Operation<'_> {
         let pair = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
         ensure!(
             pair >= (2, 36),
-            "found Git {version}, need Git 2.36 or later"
+            Refusal(format!("found Git {version}, need Git 2.36 or later"))
         );
         Ok(GIT.get_or_init(|| (executable, pair >= (2, 45))))
     }
@@ -288,22 +343,27 @@ impl Operation<'_> {
             .process_group(0)
             .stderr(Stdio::piped())
             .stdout(Stdio::piped())
-            .spawn()?;
+            .spawn()
+            .context(NOT_STARTED)?;
         let mut stderr = child.stderr.take().unwrap();
         let (errors, diagnostics) = mpsc::sync_channel(1);
         let output = child.stdout.take().unwrap();
         let (tx, rx) = mpsc::sync_channel(1);
         let mut reaped = false;
         let result = (|| {
-            thread::Builder::new().spawn(move || {
-                let mut message = Vec::new();
-                let _ = stderr.by_ref().take(4096).read_to_end(&mut message);
-                let _ = std::io::copy(&mut stderr, &mut std::io::sink());
-                let _ = errors.send(message);
-            })?;
-            thread::Builder::new().spawn(move || {
-                let _ = tx.send(read(output, budget));
-            })?;
+            thread::Builder::new()
+                .spawn(move || {
+                    let mut message = Vec::new();
+                    let _ = stderr.by_ref().take(4096).read_to_end(&mut message);
+                    let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+                    let _ = errors.send(message);
+                })
+                .context(NOT_STARTED)?;
+            thread::Builder::new()
+                .spawn(move || {
+                    let _ = tx.send(read(output, budget));
+                })
+                .context(NOT_STARTED)?;
             let (count, value) = rx
                 .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
                 .map_err(|_| anyhow!("git timed out"))??;
@@ -453,6 +513,24 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_did_not_start_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(DirectoryStore::new(tmp.path()).unwrap());
+        let reader = Reader::new(tmp.path(), store).unwrap();
+        let missing = Command::new(tmp.path().join("missing"));
+        let error = reader.operation().run(missing, &[], 10).unwrap_err();
+        let error = error.context("missing local commit main");
+        let answer = unreadable(&error, "otherwise").to_string();
+        assert!(
+            answer.contains("could not be started: No such file"),
+            "{answer}"
+        );
+        // A name in another error is not the reason.
+        let named = anyhow!("Cannot read git timed out.txt");
+        assert_eq!(unreadable(&named, "otherwise").to_string(), "otherwise");
+    }
+
+    #[test]
     fn only_known_reasons_leave_a_failed_command() {
         let tmp = tempfile::tempdir().unwrap();
         let mut reader = Reader::new(
@@ -548,6 +626,10 @@ mod tests {
             (
                 "fatal: unable to access 'SECRET': Too many open files in system",
                 "Too many open files",
+            ),
+            (
+                "fatal: transport 'SECRET' not allowed\nfatal: could not fetch SECRET from promisor remote",
+                "partial clone. Run git fetch --refetch --no-filter",
             ),
             ("SECRET", "git exited"),
         ] {

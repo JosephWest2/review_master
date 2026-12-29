@@ -1271,6 +1271,78 @@ fn csharp_overload_numbers_and_missing_uses_are_not_trusted() -> Result<()> {
     Ok(())
 }
 
+/// C# ends a line at more characters than the reader does.
+#[test]
+fn csharp_places_are_read_with_the_line_ends_of_csharp() -> Result<()> {
+    let text = "class S\n{\n// a\r\r\nint F(int a) => 1;\nint F(long a) => 2;\n// F(more)\n\
+        int G() => 1;\u{85} int H() => 2; // c\u{2028} /* 🍐 */ int I() => G<int>();\u{2029} int J() => 4;\r int K() => 5;\n}\n";
+    let used = "class U { int M(S s) => s.F(1) + s.F(1L) + s.H() + s.I() + s.J() + s.K(); }\n";
+    let f = Fixture::new(&[
+        ("S.cs", text),
+        ("U.cs", used),
+        ("X.cs", "class X {\r int B; }\n"),
+    ]);
+    let own =
+        |name: &str, def, at: [i32; 3]| record(&format!("scip-dotnet nuget . . {name}"), def, &at);
+    // As scip-dotnet 0.2.16 writes them.
+    let places = [
+        ("S#F().", [4, 4, 5]),
+        ("S#F(+1).", [5, 4, 5]),
+        ("S#H().", [8, 5, 6]),
+        ("S#I().", [9, 14, 15]),
+        ("S#J().", [10, 5, 6]),
+        ("S#K().", [11, 5, 6]),
+    ];
+    let defs = [("S#", [0, 6, 7]), ("S#G().", [7, 4, 5])];
+    let defs = defs
+        .into_iter()
+        .chain(places)
+        .map(|(s, at)| own(s, true, at));
+    let columns: Vec<_> = used.match_indices("s.").map(|(at, _)| at + 2).collect();
+    let uses = places.iter().zip(&columns);
+    let uses = uses.map(|((s, _), &at)| own(s, false, [0, at as i32, at as i32 + 1]));
+    let docs = [
+        doc("S.cs", defs.collect()),
+        doc("U.cs", uses.collect()),
+        // Past the end of its line, and not on the next one.
+        doc(
+            "X.cs",
+            vec![own("X#", true, [0, 6, 7]), own("X#B.", true, [0, 15, 16])],
+        ),
+    ];
+    f.export(&docs, Some("scip-dotnet"))?;
+    let db = f.open();
+    let lines: Vec<_> = text.split('\n').collect();
+    let column =
+        |row: usize, name: &str| lines[row][..lines[row].find(name).unwrap()].chars().count();
+    let shown = [
+        (4, "F(int"),
+        (5, "F(long"),
+        (7, "H("),
+        (7, "I("),
+        (7, "J("),
+        (7, "K("),
+    ];
+    let file = db.file("U.cs", None)?;
+    for (at, (line, name)) in columns.into_iter().zip(shown) {
+        let found = file.page(1, at as u32 + 1, false, 0);
+        let Some((_, Answer::Jump { target, .. }, ..)) = found else {
+            panic!("{name}");
+        };
+        let at = column(line as usize - 1, name) as u32 + 1;
+        assert_eq!(
+            (target.path, target.span.line, target.span.columns[0]),
+            ("S.cs", line, at),
+            "{name}"
+        );
+    }
+    // A name that it did not record, after a comment that ends at one of these.
+    let (.., incomplete) = db.file("S.cs", None)?.page(7, 5, true, 0).unwrap();
+    assert!(incomplete);
+    assert!(db.covers("S.cs") && !db.covers("X.cs"));
+    Ok(())
+}
+
 /// The first document of a file answers for all projects that compile it.
 #[test]
 fn csharp_branches_of_other_projects_are_left_to_the_parser() -> Result<()> {

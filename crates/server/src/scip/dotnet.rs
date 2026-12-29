@@ -51,6 +51,33 @@ fn texts(text: &str) -> Vec<Range<usize>> {
     }
 }
 
+/// Where each line of C# begins, by the row and the UTF-16 column that the reader has
+/// for it. C# also ends a line at a lone "\r" and at three other characters.
+pub(super) fn starts(text: &str) -> Vec<(usize, usize)> {
+    let mut starts = vec![(0, 0)];
+    let (mut row, mut units) = (0, 0);
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        (row, units) = match c {
+            '\n' => (row + 1, 0),
+            _ => (row, units + c.len_utf16()),
+        };
+        let ends = matches!(c, '\n' | '\u{85}' | '\u{2028}' | '\u{2029}');
+        if ends || c == '\r' && rest.peek() != Some(&'\n') {
+            starts.push((row, units));
+        }
+    }
+    starts
+}
+
+/// What the reader has for a place in such a line. None if the line ends before it.
+pub(super) fn shown(starts: &[(usize, usize)], line: usize, at: usize) -> Option<(usize, usize)> {
+    let &(row, units) = starts.get(line)?;
+    let next = starts.get(line + 1).filter(|next| next.0 == row);
+    let at = units + at;
+    next.is_none_or(|next| at < next.1).then_some((row, at))
+}
+
 /// Every word that can be a name, by line and byte. In a page any can be.
 pub(super) fn words(text: &str, page: bool) -> Vec<(usize, usize, &str)> {
     let mut found = vec![];
