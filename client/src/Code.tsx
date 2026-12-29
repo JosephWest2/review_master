@@ -672,7 +672,7 @@ export function Code(props: {
       });
       props.viewer(viewer);
       const changes = page.marks?.changes;
-      // From the first row, a step back goes round to the last change.
+      // A step to this file opens it at its first or its last change.
       if (!pos && changes?.length && place.change === "last")
         viewer.change(-1, true, true);
       if (!pos && changes?.[0]?.[0] && place.change === "first")

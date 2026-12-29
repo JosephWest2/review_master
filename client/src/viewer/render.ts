@@ -1448,7 +1448,10 @@ export function renderCode(
   function change(direction: number, round = true, opening = false) {
     const places = page.marks?.changes.map((r) => r[0]) ?? [];
     if (direction < 0) places.reverse();
-    const next = places.find((n) => (n - active) * direction > 0);
+    // A file that opens can be at its first change already.
+    const next = opening
+      ? places[0]
+      : places.find((n) => (n - active) * direction > 0);
     const to = next ?? (round ? places[0] : undefined);
     if (to === undefined) return false;
     jump(to, undefined, 1, opening ? "open" : "line");

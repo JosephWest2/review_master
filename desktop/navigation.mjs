@@ -3525,6 +3525,10 @@ export async function autoscroll(page) {
       if (!answer.ok) throw Error(await answer.text());
     }, value);
     await (await read).finished();
+    // Its notice would cover the code.
+    const notice = page.locator(".messages > div").filter({ hasText: "Middle-click scrolling" });
+    await notice.getByLabel("Dismiss").click();
+    await notice.waitFor({ state: "detached" });
     await frames(page);
   };
   await speed(300);

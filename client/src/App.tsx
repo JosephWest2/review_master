@@ -636,7 +636,7 @@ export function App() {
     on(
       () => behaviour("viewer.context_lines"),
       (lines) => {
-        if (place()) preserve(() => setContext(lines));
+        if (place() && layout().changes_only) preserve(() => setContext(lines));
         else setContext(lines);
       },
       { defer: true },
