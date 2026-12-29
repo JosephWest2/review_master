@@ -120,7 +120,7 @@ pub trait Kind: Send + Sync + 'static {
     ) -> Result<ItemChanges>;
 
     /// The payload of the version that the lines of these new items of a scope's list are
-    /// from: the snapshot, or the scope as it is now.
+    /// from: the snapshot, or the scope as it is now. It keeps their text.
     fn origin(
         &self,
         _scope: &str,

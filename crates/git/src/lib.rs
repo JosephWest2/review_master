@@ -101,7 +101,7 @@ impl Snapshot {
         self.checkout.as_deref()
     }
     /// These files alone, to compare without the others.
-    fn keep(&mut self, paths: &BTreeSet<&str>) {
+    fn keep(&mut self, paths: &BTreeSet<String>) {
         let kept = paths.iter().filter_map(|p| self.files.get_key_value(p));
         self.files = Files::new(kept.map(|(p, e)| (p.clone(), e.clone())).collect(), &[]);
         self.manifest = None;

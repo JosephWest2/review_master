@@ -565,7 +565,11 @@ impl Operation<'_> {
 
     /// These files as they are, saved like all of a working tree.
     pub(crate) fn some(&mut self, paths: &BTreeSet<String>) -> Result<Snapshot> {
-        let mut shot = self.standalone(paths)?;
+        let shot = self.standalone(paths)?;
+        self.preserve(shot)
+    }
+
+    pub(crate) fn preserve(&mut self, mut shot: Snapshot) -> Result<Snapshot> {
         for (id, bytes) in &self.blobs {
             self.reader.store.put(id, bytes)?;
             shot.stored.insert(id.clone());

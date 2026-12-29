@@ -174,16 +174,17 @@ impl Store {
         let mut items = blocking(move || {
             let existing = revision.as_ref().map_or(previous.as_slice(), |r| &r.items);
             check_addition(existing, &items)?;
-            let origin = match &revision {
+            let kept = |items: &[_]| origin(kind.as_ref(), &scope, snapshot.as_ref(), items);
+            let read = revision.as_ref().or(snapshot.as_ref());
+            let mut origin = match read {
                 Some(_) => None,
-                None => origin(kind.as_ref(), &scope, snapshot.as_ref(), &items)?,
+                None => kept(&items)?,
             };
-            kind.prepare_items(
-                &scope,
-                revision.as_ref().or(origin.as_ref()).or(snapshot.as_ref()),
-                ItemSource::Addition(existing),
-                &mut items,
-            )?;
+            let source = ItemSource::Addition(existing);
+            kind.prepare_items(&scope, read.or(origin.as_ref()), source, &mut items)?;
+            if snapshot.is_some() {
+                origin = kept(&items)?;
+            }
             for item in &mut items {
                 item.origin = origin.as_ref().map(|r| r.payload.clone());
             }

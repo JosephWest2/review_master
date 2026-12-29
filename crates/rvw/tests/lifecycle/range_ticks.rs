@@ -361,8 +361,11 @@ fn entries_of_a_repository_list_follow_their_code() {
     let mut tick = json!({"repo":repo,"exploration_id":after,"item":"many","read":true,
         "range":{"side":"head","index":0},"target":shown(&after)["target"]});
     home.owner("check_range", tick.clone());
-    tick["target"]["lines"] = json!([[4, 4], [6, 8]]);
-    home.owner_status("check_range", tick, 409);
+    // Nor on the numbers that the list was written with, which are other code by now.
+    for other in [json!([[4, 4], [6, 8]]), lines.clone()] {
+        tick["target"]["lines"] = other;
+        home.owner_status("check_range", tick.clone(), 409);
+    }
     let ticked = || read()["progress"]["ranges"][0]["read"] == true;
     assert!(ticked());
     // An agent that sends back what it read changes nothing.
@@ -412,4 +415,107 @@ fn entries_of_a_repository_list_follow_their_code() {
     assert_eq!(shown(&page())["target"]["path"], "g");
     std::fs::remove_file(repo.join("g")).unwrap();
     assert_eq!(read()["missing"], true);
+}
+
+#[test]
+fn an_entry_takes_in_no_neighbour() {
+    let home = setup();
+    let path = home.root.path().join("repo/f");
+    let after = |old: &str, lines: [usize; 2], new: &str| {
+        std::fs::write(&path, old).unwrap();
+        let items = json!([{"path":"f","lines":[lines]}]).to_string();
+        home.rvw(&["reading-list", "set", "--title", "List", "--items", &items]);
+        std::fs::write(&path, new).unwrap();
+        let list = home.rvw(&["reading-list", "get"]);
+        list["items"][0]["lines"][0].clone()
+    };
+    let total = "function total(prices, tax) {\n  const sum = add(prices);\n";
+    let main = "\nfunction main() {\n  show(total([1], 2));\n}\n";
+    let round = "\nfunction round(value) {\n  return Math.round(value);\n}\n";
+    let old = format!("{total}  return sum + tax;\n}}\n{main}");
+    let new = format!("{total}  return round(sum + tax);\n}}\n{round}{main}");
+    assert_eq!(after(&old, [1, 4], &new), json!([1, 4]));
+    // Nor at its start, where another test begins in the same way.
+    let test = |name: &str, body: &str| format!("#[test]\nfn {name}() {{\n    {body}\n}}\n\n");
+    let old = test("adds", "check(1);\n    more();");
+    let new = test("counts", "count();") + &test("adds_up", "check(1);\n    more();");
+    assert_eq!(after(&old, [1, 5], &new), json!([6, 10]));
+}
+
+#[test]
+fn an_entry_that_cannot_be_read_keeps_its_lines() {
+    let home = setup();
+    let repo = home.root.path().join("repo");
+    let git = |args: &[&str]| home.git(args);
+    let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
+    let set = |items: Value| {
+        let items = items.to_string();
+        home.rvw(&["reading-list", "set", "--title", "List", "--items", &items])
+    };
+    let get = || {
+        let list = home.rvw(&["reading-list", "get"]);
+        let items = list["items"].as_array().unwrap().clone();
+        let of = |i: &Value| {
+            (
+                i["path"].clone(),
+                i["lines"][0].clone(),
+                i["missing"] == true,
+            )
+        };
+        items.iter().map(of).collect::<Vec<_>>()
+    };
+    // Both branches change the same line of a file.
+    let conflict = |name: &str| {
+        git(&["tag", "-f", "base"]);
+        for branch in ["theirs", "ours"] {
+            git(&["checkout", "-q", "-B", branch, "base"]);
+            write(name, &FILE.replace("two", branch));
+            git(&["commit", "-qam", branch]);
+        }
+        git(&["read-tree", "-m", "base", "ours", "theirs"]);
+    };
+    for name in ["k", "gone", "other"] {
+        write(name, FILE);
+    }
+    git(&["add", "."]);
+    git(&["commit", "-qm", "files"]);
+    let items =
+        json!([{"id":"f","path":"f","lines":[[3,4]]},{"id":"k","path":"k","lines":[[3,4]]}]);
+    set(items.clone());
+    conflict("f");
+    write("k", &format!("zero\n{FILE}"));
+    let here = |path: &str, lines: [usize; 2]| (json!(path), json!(lines), false);
+    assert_eq!(get(), [here("f", [3, 4]), here("k", [4, 5])]);
+    set(json!([{"id":"k","path":"k","lines":[[4,5]]}]));
+    assert_eq!(get(), [here("k", [4, 5])]);
+    git(&["reset", "-q"]);
+
+    // One in a file of no entry, while a listed file has gone.
+    write("k", FILE);
+    set(json!([{"id":"k","path":"k","lines":[[3,4]]},{"id":"g","path":"gone","lines":[[1,2]]}]));
+    conflict("other");
+    write("k", &format!("zero\n{FILE}"));
+    std::fs::remove_file(repo.join("gone")).unwrap();
+    let left = [here("k", [4, 5]), (json!("gone"), json!([1, 2]), true)];
+    assert_eq!(get(), left);
+    set(json!([{"id":"k","path":"k","lines":[[4,5]]}]));
+    git(&["reset", "-q"]);
+
+    // Git drops the commit that the page showed.
+    write("k", FILE);
+    write("late", FILE);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "late"]);
+    set(json!([]));
+    let page = home.owner("explore", json!({"path":repo}))["exploration_id"].clone();
+    let items = json!([{"path":"late","lines":[[3,4]]}]);
+    home.owner(
+        "add_items",
+        json!({"repo":repo,"exploration_id":page,"items":items}),
+    );
+    write("late", &format!("zero\n{FILE}"));
+    git(&["commit", "-qa", "--amend", "-m", "later"]);
+    git(&["reflog", "expire", "--expire=now", "--all"]);
+    git(&["gc", "-q", "--prune=now"]);
+    assert_eq!(get(), [here("late", [4, 5])]);
 }

@@ -798,11 +798,10 @@ impl Api {
             None => None,
         };
         let now = self.mapped_items(repo, to.as_ref(), vec![item]).await?;
-        Ok(if now[0].target == shown {
-            stored
-        } else {
-            shown
-        })
+        if now[0].target != shown {
+            return Err(rvw_core::Conflict::StaleItem.into());
+        }
+        Ok(stored)
     }
 
     pub(crate) async fn mapped_threads(

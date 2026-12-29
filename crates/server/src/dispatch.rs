@@ -997,9 +997,7 @@ impl Api {
                     )
                     .await?;
                 if action == "get_reading_list" {
-                    let mut view = self.store.list_view(scope).await?;
-                    view.list = self.items_now(view.list).await?;
-                    return Ok(json!(view));
+                    return Ok(json!(self.store.list_view(scope).await?));
                 }
                 Target::Scope {
                     scope,

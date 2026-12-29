@@ -333,10 +333,61 @@ fn move_lines(
         let (Some(start), Some(end)) = (map.get(a), map.get(b)) else {
             return Ok(false);
         };
-        *a = *start;
-        *b = *end;
+        let mut now = [*start, *end];
+        if !edited {
+            own_ends(&file.rows, [*a, *b], &mut now);
+        }
+        [*a, *b] = now;
     }
     Ok(true)
+}
+
+// The line that ends a function can be found again at the end of another one that was added
+// below it, and the same goes for its first line and for some between them. So the range ends
+// at the first line like its last one after what is left of it, and starts at the last one
+// like its first. Where the last one is not indented, as at the end of a function, each new
+// line like it ends something, and only the part with most of the old lines counts.
+fn own_ends(rows: &[Row], [a, b]: Range, [start, end]: &mut Range) {
+    if a == b {
+        return;
+    }
+    let text = |n| rows.iter().find(|r| r.base == Some(n)).map(|r| &r.text);
+    let [first, last] = [text(a), text(b)];
+    let inside = |r: &&Row| r.base > Some(a) && r.base < Some(b);
+    let old = rows.iter().filter(inside);
+    let whole = last.is_some_and(|t| !t.starts_with([' ', '\t']))
+        && !old.clone().any(|r| Some(&r.text) == last);
+    let kept: Vec<_> = old.filter_map(|r| r.head).collect();
+    let within = |from, to| {
+        let new = rows.iter().filter_map(|r| Some((r.head?, &r.text)));
+        new.filter(move |(n, _)| (from..=to).contains(n))
+    };
+    if whole {
+        let mut from = *start;
+        let mut most: Option<(usize, usize, usize)> = None;
+        for (to, _) in within(*start, *end).filter(|(_, t)| Some(*t) == last) {
+            let count = kept.iter().filter(|n| (from..to).contains(n)).count();
+            if most.is_none_or(|(n, ..)| count > n) {
+                most = Some((count, from, to));
+            }
+            from = to + 1;
+        }
+        if let Some((_, from, to)) = most {
+            if from > *start {
+                let code = within(from, to).find(|(_, t)| !t.trim().is_empty());
+                *start = code.map_or(from, |(n, _)| n);
+            }
+            *end = to;
+        }
+    }
+    let part = *start..=*end;
+    let kept = kept.iter().filter(|n| part.contains(n));
+    let after = kept.clone().max().unwrap_or(start) + 1;
+    let ends = within(after, *end).find(|(_, t)| Some(*t) == last);
+    *end = ends.map_or(*end, |(n, _)| n);
+    let before = kept.min().unwrap_or(end) - 1;
+    let starts = within(*start, before).filter(|(_, t)| Some(*t) == first);
+    *start = starts.last().map_or(*start, |(n, _)| n);
 }
 
 impl Operation<'_> {
@@ -512,18 +563,23 @@ impl Operation<'_> {
             return Ok(None);
         }
         let mut payload = json!({"head":null,"base":null});
-        if let Some(snapshot) = snapshot {
-            for side in ["head", "base"] {
-                if let Some(manifest) = snapshot.payload[side].get("manifest") {
-                    payload[side] = json!({"manifest":manifest});
-                }
-            }
+        let paths = items.iter().map(|i| Target::parse(&i.target));
+        let paths = paths.map(|t| t.map(|t| t.path)).collect::<Result<_>>()?;
+        let shot = if let Some(snapshot) = snapshot {
+            payload["base"] = json!(
+                snapshot.payload["base"]
+                    .get("manifest")
+                    .map(|m| json!({"manifest":m}))
+            );
+            let mut head = self.snapshots(snapshot)?.0;
+            head.keep(&paths);
+            head
         } else {
-            let paths = items.iter().map(|i| Target::parse(&i.target));
-            let paths = paths.map(|t| t.map(|t| t.path)).collect::<Result<_>>()?;
-            let shot = self.some(&paths)?;
-            payload["head"] = json!({"manifest":self.save(&shot, "", None)?["manifest"]});
-        }
+            self.standalone(&paths)?
+        };
+        // Git can drop the commit that they are from.
+        let shot = self.preserve(shot)?;
+        payload["head"] = json!({"manifest":self.save(&shot, "", None)?["manifest"]});
         Ok(Some(payload))
     }
 
@@ -533,29 +589,32 @@ impl Operation<'_> {
             .filter(|i| i.origin.is_some())
             .filter_map(|i| i.target["path"].as_str().map(str::to_owned))
             .collect();
-        let (mut head, base) = self.subject(to, &paths)?;
-        // Only all files say where a file that was renamed went.
-        if to.is_none() && paths.iter().any(|p| !head.files.contains_key(p)) {
-            head = match repository_at(&self.reader.root)? {
-                Some(Repository::Bare) => self.head("HEAD")?.0,
-                _ => self.worktree()?,
-            };
-        }
+        let (head, base, unread) = match to {
+            Some(to) => {
+                let (head, base) = self.snapshots(to)?;
+                (head, base, BTreeSet::new())
+            }
+            None => {
+                let (head, unread) = self.now(paths)?;
+                (head, None, unread)
+            }
+        };
         let mut origins = BTreeMap::<String, Vec<&mut Item>>::new();
         for item in items {
-            if let Some(origin) = &item.origin {
+            let read = |path: &str| !unread.contains(path);
+            if let Some(origin) = &item.origin
+                && item.target["path"].as_str().is_some_and(read)
+            {
                 origins.entry(origin.to_string()).or_default().push(item);
             }
         }
-        for mut items in origins.into_values() {
+        for items in origins.into_values() {
             let from = Revision {
                 payload: items[0].origin.clone().unwrap_or_default(),
                 ..Default::default()
             };
-            let Some((mut old, mut old_base)) = history(self.snapshots(&from))? else {
-                items
-                    .iter_mut()
-                    .for_each(|i| i.target["missing"] = json!(true));
+            // What cannot be read is no proof that the code is gone, so the lines stay.
+            let Some((mut old, mut old_base)) = found(self.snapshots(&from))? else {
                 continue;
             };
             let (mut new, mut new_base) = (head.clone(), base.clone());
@@ -566,7 +625,7 @@ impl Operation<'_> {
             };
             let paths: BTreeSet<_> = items
                 .iter()
-                .filter_map(|i| i.target["path"].as_str())
+                .filter_map(|i| i.target["path"].as_str().map(str::to_owned))
                 .collect();
             // Only a file that has gone from its path is looked for among all others.
             if paths.iter().all(|p| new.files.contains_key(p)) {
@@ -579,53 +638,129 @@ impl Operation<'_> {
             }
             let from = Comparison::build(self, &old, old_base.as_ref())?;
             let at = Comparison::build(self, &new, new_base.as_ref())?;
-            let mut mapping = Mapping::new(self, &from, &at)?;
+            let Some(mut mapping) = found(Mapping::new(self, &from, &at))? else {
+                continue;
+            };
             mapping.edited = false;
             for item in items {
                 self.check()?;
-                let mut target = Target::parse(&item.target)?;
-                target.missing = false;
-                let mut moved = Target {
-                    path: target.path.clone(),
-                    ..Default::default()
-                };
-                mapping.map(self, &mut moved)?;
-                let path = moved.path;
-                // One range can be gone without the others.
-                let mut gone = vec![];
-                let heads = target.lines.len();
-                let bases = if same_base {
-                    0
-                } else {
-                    target.base_lines.len()
-                };
-                for index in 0..heads + bases {
-                    let mut one = Target {
-                        path: target.path.clone(),
-                        ..Default::default()
-                    };
-                    let (ranges, range) = if index < heads {
-                        (&mut one.lines, &mut target.lines[index])
-                    } else {
-                        (&mut one.base_lines, &mut target.base_lines[index - heads])
-                    };
-                    ranges.push(*range);
-                    let found = history(mapping.map(self, &mut one))?.is_some() && !one.missing;
-                    match one.lines.first().or(one.base_lines.first()) {
-                        Some(now) if found => *range = *now,
-                        _ => gone.push(index),
-                    }
+                let target = Target::parse(&item.target)?;
+                if let Some(target) = found(self.followed(&mapping, target, same_base))? {
+                    item.target = serde_json::to_value(target)?;
                 }
-                target.missing =
-                    heads + bases > 0 && gone.len() == target.lines.len() + target.base_lines.len();
-                if !target.missing {
-                    target.path = path;
-                    target.gone = gone;
-                }
-                item.target = serde_json::to_value(target)?;
             }
         }
         Ok(())
+    }
+
+    /// These files as they are, or all if one of them has gone from its path, because only
+    /// all say where it went. And those that cannot be read, such as one in a merge conflict.
+    fn now(&mut self, mut paths: BTreeSet<String>) -> Result<(Snapshot, BTreeSet<String>)> {
+        let mut unread = BTreeSet::new();
+        let shot = match found(self.standalone(&paths))? {
+            Some(shot) => shot,
+            None => {
+                self.unreadable(paths.iter().cloned().collect(), &mut unread)?;
+                paths.retain(|p| !unread.contains(p));
+                self.standalone(&paths)?
+            }
+        };
+        if paths.iter().all(|p| shot.files.contains_key(p)) {
+            return Ok((shot, unread));
+        }
+        if repository_at(&self.reader.root)? == Some(Repository::Bare) {
+            return Ok((self.head("HEAD")?.0, unread));
+        }
+        let all = match found(self.worktree())? {
+            None => found(self.merged())?,
+            all => all,
+        };
+        if let Some(all) = all {
+            return Ok((all, unread));
+        }
+        unread.extend(paths.into_iter().filter(|p| !shot.files.contains_key(p)));
+        Ok((shot, unread))
+    }
+
+    /// The working tree without the files that are in a merge conflict.
+    fn merged(&mut self) -> Result<Snapshot> {
+        let mut names = |which: &[&str]| -> Result<BTreeSet<String>> {
+            let names = self.git(&[&["ls-files", "-z"], which].concat(), &[], MAX_OUTPUT)?;
+            let names = String::from_utf8_lossy(&names);
+            let names = names.split_terminator('\0');
+            Ok(names.map(str::to_owned).collect())
+        };
+        let mut paths = names(&["--cached", "--others", "--exclude-standard"])?;
+        // Each has the mode, the object and the stage before its name.
+        for entry in names(&["--unmerged"])? {
+            paths.remove(entry.split_once('\t').map_or("", |(_, path)| path));
+        }
+        self.standalone(&paths)
+    }
+
+    fn unreadable(&mut self, mut paths: Vec<String>, unread: &mut BTreeSet<String>) -> Result<()> {
+        if found(self.standalone(&paths.iter().cloned().collect()))?.is_none() {
+            if paths.len() > 1 {
+                let rest = paths.split_off(paths.len() / 2);
+                self.unreadable(rest, unread)?;
+                return self.unreadable(paths, unread);
+            }
+            unread.extend(paths);
+        }
+        Ok(())
+    }
+
+    fn followed(
+        &mut self,
+        mapping: &Mapping<'_>,
+        mut target: Target,
+        same_base: bool,
+    ) -> Result<Target> {
+        let place = |path: &str| Target {
+            path: path.into(),
+            ..Default::default()
+        };
+        target.missing = false;
+        let mut moved = place(&target.path);
+        mapping.map(self, &mut moved)?;
+        // One range can be gone without the others.
+        let mut gone = vec![];
+        let heads = target.lines.len();
+        let bases = if same_base {
+            0
+        } else {
+            target.base_lines.len()
+        };
+        for index in 0..heads + bases {
+            let mut one = place(&target.path);
+            let (ranges, range) = if index < heads {
+                (&mut one.lines, &mut target.lines[index])
+            } else {
+                (&mut one.base_lines, &mut target.base_lines[index - heads])
+            };
+            ranges.push(*range);
+            mapping.map(self, &mut one)?;
+            match one.lines.first().or(one.base_lines.first()) {
+                Some(now) if !one.missing => *range = *now,
+                _ => gone.push(index),
+            }
+        }
+        target.missing =
+            heads + bases > 0 && gone.len() == target.lines.len() + target.base_lines.len();
+        if !target.missing {
+            target.path = moved.path;
+            target.gone = gone;
+        }
+        Ok(target)
+    }
+}
+
+// None if something could not be read, except when the whole operation stopped.
+fn found<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if command::stopped(&e).is_some() => Err(e),
+        Err(_) => Ok(None),
     }
 }
 
