@@ -9,9 +9,7 @@ const all = (text, pattern) =>
 
 // People's own stylesheets use these names, so a release cannot drop one.
 test("every name the guide promises to a person's stylesheet is in use", () => {
-  const guide = read("../../docs/using.md")
-    .split("### Your own CSS")[1]
-    .split("\n## ")[0];
+  const guide = read("../../docs/styling.md");
   const files = readdirSync(folder, { recursive: true });
   const styles = files.filter((name) => name.endsWith(".css")).map(read);
   const scripts = files.filter((name) => /\.tsx?$/.test(name)).map(read);

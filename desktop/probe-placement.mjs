@@ -1,7 +1,7 @@
 // A probe of where the pop-up list goes, outside the regular suite because
 // it takes a long time. `RVW_PLACEMENT_PROBE=1 make desktop-test` runs it in
 // the desktop shell and in Chrome, there also with the CPU slowed, and fails
-// with every placement that breaks the rule in docs/using.md:
+// with every placement that breaks this rule:
 // - the list covers neither its name nor where the reader last went;
 // - at 700 × 500 and larger it stays inside the code pane;
 // - it leaves the pane only where no band of the pane clear of the name and
