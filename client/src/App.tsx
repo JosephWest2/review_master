@@ -2684,35 +2684,53 @@ export function App() {
       if (here) remember(state(here));
       return;
     }
-    const target: Target = {
-      path: at.path,
-      lines: line ? [[line, line]] : undefined,
-    };
     const id = navigation;
+    const none = "This file is not in this version";
+    const find = async (path: string) => {
+      const target: Target = { path, lines: line ? [[line, line]] : undefined };
+      const page = await openRows(query(snapshot(), target, layout())).ready;
+      // A comparison also has files that are deleted, or have another name now.
+      if (doc.side === "head" && (!page.after || page.path !== path))
+        throw Error(none);
+      return target;
+    };
+    const missing = (e: Error): undefined => {
+      if (e.message !== none) throw e;
+    };
+    const name = at.path || "This repository";
+    let target: Target | undefined;
+    let why = `${name} is not in this version`;
     try {
-      await openRows(query(snapshot(), target, layout())).ready;
+      if (at.path) target = await find(at.path).catch(missing);
+      if (!target) {
+        const folder = at.path && `${at.path}/`;
+        target = await find(`${folder}README.md`).catch(missing);
+        if (!target) {
+          const inside = await request<{ files: FileInfo[] }>("file_tree", {
+            ...snapshot(),
+            include: `^${folder.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}`,
+            limit: 100,
+          });
+          if (inside.files.some((file) => file.status !== "Deleted"))
+            why = `${name} has no README.md`;
+        }
+      }
     } catch (e) {
-      const why = reason(e);
-      if (navigation === id)
-        toast(
-          why === "This file is not in this version"
-            ? `${at.path} is not in this version`
-            : `${at.path}: ${why}`,
-          "failed",
-        );
-      return;
+      why = `${name}: ${reason(e)}`;
     }
     if (navigation !== id) return;
+    if (!target) return toast(why, "failed");
+    const found = target;
     batch(() => {
-      const reads = markdown(at.path) && !line;
+      const reads = markdown(found.path) && !line;
       // Its lines can be outside the changes.
       move({
         ...snapshot(),
-        target,
+        target: found,
         heading,
         ...(!reads && { changes: false }),
       });
-      if (markdown(at.path)) setRendered(reads);
+      if (markdown(found.path)) setRendered(reads);
     });
   }
   let copyId = 0;
@@ -3836,6 +3854,7 @@ export function App() {
                   editorPath={setEditorPath}
                   openEditor={editorReason() ? undefined : openEditor}
                   openLink={openLink}
+                  say={(text) => toast(text, "failed")}
                   source={setSource}
                   viewer={(v) => {
                     // Leaving a file dismisses its comments. Arriving in the

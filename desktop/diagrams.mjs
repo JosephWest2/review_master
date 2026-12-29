@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { change } from "./installation.mjs";
 
@@ -468,12 +468,22 @@ const guide = [
 const next = `# Two\n\n${"Words.\n\n".repeat(80)}## The end\n\nBack to [the top](#).\n`;
 
 // Pages that link to each other are read from one end to the other.
-async function readsPages(page, repo, agent) {
-  const files = { "guide/one.md": guide, "guide/two.md": next, "lines.txt": "line\n".repeat(60) };
-  mkdirSync(join(repo, "guide"));
+async function readsPages(page, repo, agent, deleted) {
+  const more = `\n\n[A deleted page](../${deleted}), [a folder](more), [a bare one](bare).`;
+  const files = {
+    "guide/one.md": guide + more,
+    "guide/more/README.md": "# More",
+    "guide/bare/a": "a",
+    "guide/two.md": next,
+    "lines.txt": "line\n".repeat(60),
+  };
+  for (const name of ["more", "bare"]) mkdirSync(join(repo, "guide", name), { recursive: true });
   for (const [path, text] of Object.entries(files)) writeFileSync(join(repo, path), text);
   const items = [{ path: "guide/one.md" }];
-  const review = agent("submit", { repo, mode: "non_blocking", head: "WORKTREE", items });
+  renameSync(join(repo, deleted), join(repo, "..", "deleted"));
+  const code = { repo, head: "WORKTREE", base: "HEAD" };
+  const review = agent("submit", { ...code, mode: "non_blocking", items });
+  renameSync(join(repo, "..", "deleted"), join(repo, deleted));
   rmSync(join(repo, "guide"), { recursive: true });
   unlinkSync(join(repo, "lines.txt"));
   const elsewhere = [];
@@ -533,6 +543,16 @@ async function readsPages(page, repo, agent) {
   // What does not lead anywhere says so, and the page stays.
   await link("a lost page").click();
   await page.getByText("guide/lost.md is not in this version").waitFor();
+  // One that the change deleted is not there either.
+  await link("A deleted page").click();
+  await page.getByText(`${deleted} is not in this version`).waitFor();
+  await opens("The guide");
+  await link("a bare one").click();
+  await page.getByText("guide/bare has no README.md").waitFor();
+  await link("a folder").click();
+  await opens("More");
+  await page.goBack();
+  await opens("The guide");
   await link("a secret").click();
   await page.getByText("../../secret.md is outside this repository").waitFor();
   assert.equal(await link("the web").count(), 0);
@@ -733,7 +753,7 @@ export async function diagrams(page, root, { agent, path: plain }, window) {
     assert.equal(requests.filter((r) => r.pathname === "/diagram.html").length, 1);
     assert.ok(!requests.some((r) => r.hostname === "example.invalid"));
     if (window) await keepsPlace(page, review.items[2].url, window);
-    else await readsPages(page, repo, agent);
+    else await readsPages(page, repo, agent, plain);
   } finally {
     page.off("request", record);
     page.off("requestfinished", finished);

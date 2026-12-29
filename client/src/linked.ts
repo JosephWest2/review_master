@@ -14,7 +14,7 @@ const decoded = (text: string) => {
   }
 };
 
-// Undefined for one that leads out of the repository. A folder stands for its README.
+// Undefined for one that leads out of the repository.
 export function linked(from: string, destination: string): Linked | undefined {
   const [, file = "", hash = ""] =
     /^([^?#]*)(?:\?[^#]*)?(?:#(.*))?$/s.exec(destination) ?? [];
@@ -27,7 +27,6 @@ export function linked(from: string, destination: string): Linked | undefined {
     if (part === "..") {
       if (path.pop() === undefined) return;
     } else if (part && part !== ".") path.push(part);
-  if (!path.length || /(^|\/)\.{0,2}$/.test(file)) path.push("README.md");
   return { path: path.join("/"), ...place };
 }
 

@@ -12,8 +12,9 @@ test("a link in a document leads to a file of the repository or nowhere", async 
     ["../../src/main.rs#L12-L14", "src/main.rs", { line: 12 }],
     ["/README.md", "README.md"],
     ["#here", from, { heading: "here" }],
-    ["../", "docs/README.md"],
-    ["..", "docs/README.md"],
+    ["../", "docs"],
+    ["..", "docs"],
+    ["../../", ""],
     ["100%.md", "docs/guide/100%.md"],
   ])
     assert.deepEqual(

@@ -144,6 +144,8 @@ export function Code(props: {
   editorPath: (path?: string) => void;
   openEditor?: () => void;
   openLink: (to: string) => void;
+  // Says what a link did not find, until the next one.
+  say: (text: string) => void;
   source: (page?: Page) => void;
   report: (status: string, side?: Side, indexed?: boolean) => void;
   display: (display?: Display) => void;
@@ -497,7 +499,7 @@ export function Code(props: {
           if (props.takeFocus()) focusDocument();
           if (!at && !place.position && place.heading)
             if (!documentTo(place.heading))
-              props.fail(`${page.path} has no heading “${place.heading}”`);
+              props.say(`${page.path} has no heading “${place.heading}”`);
           setMessage("");
           props.report("Markdown");
           props.ready();
