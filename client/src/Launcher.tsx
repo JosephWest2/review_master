@@ -16,6 +16,19 @@ import { choice, desktop } from "./commands";
 import { Icon } from "./Icon";
 import { Keys } from "./Overlay";
 
+// Another year is named.
+function when(time: number) {
+  const date = new Date(time);
+  const now = new Date().getFullYear();
+  return date.toLocaleString(undefined, {
+    year: date.getFullYear() === now ? undefined : "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
 export function Launcher(props: {
   inbox: Inbox;
   loaded: boolean;
@@ -25,6 +38,7 @@ export function Launcher(props: {
   active?: string;
   explore: (repo: string) => void;
   close: () => void;
+  typed: () => void;
   open: (id: string) => void;
   resolve: (id: string) => void;
   undo: (entry: Entry) => void;
@@ -171,14 +185,7 @@ export function Launcher(props: {
                   )}{" "}
                   {r()?.response?.option.label}
                 </small>
-                <small>
-                  {new Date(r()?.updated ?? 0).toLocaleString(undefined, {
-                    month: "short",
-                    day: "numeric",
-                    hour: "numeric",
-                    minute: "2-digit",
-                  })}
-                </small>
+                <small>{when(r()?.updated ?? 0)}</small>
               </button>
               <Flag
                 compact
@@ -236,6 +243,7 @@ export function Launcher(props: {
           onInput={(e) => {
             setSearch(e.currentTarget.value);
             setPicked("");
+            props.typed();
           }}
           onKeyDown={(e) => {
             const id = choice(e, "open", "choose_previous", "choose_next");
@@ -253,6 +261,16 @@ export function Launcher(props: {
             Back to code
           </button>
         </Show>
+        <button
+          class="settingsButton"
+          type="button"
+          aria-label="Settings"
+          title="Settings"
+          aria-haspopup="dialog"
+          onClick={props.settings}
+        >
+          <Icon name="settings" />
+        </button>
       </header>
       <div class="launcherScroll" id={`${prefix}-rows`}>
         <div class="queue" aria-busy={!ready() && !props.failed}>
@@ -342,17 +360,6 @@ export function Launcher(props: {
         <div class="repos">
           <div class="flex">
             <h2>Repositories</h2>
-            <div class="spacer" />
-            <button
-              class="settingsButton"
-              type="button"
-              aria-label="Settings"
-              title="Settings"
-              aria-haspopup="dialog"
-              onClick={props.settings}
-            >
-              <Icon name="settings" />
-            </button>
           </div>
           <For each={repositories()}>
             {(path) => (

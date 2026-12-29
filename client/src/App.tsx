@@ -766,17 +766,19 @@ export function App() {
       const kind = mode === "blocking" ? "Blocking review" : "New review";
       return `${kind} · ${n > 1 ? `Revision ${n} · ` : ""}${title}`;
     };
-    setMessages((messages) => [
-      ...messages.filter((m) => m.review !== r.id),
-      {
-        review: r.id,
-        get text() {
-          return title();
+    // The launcher lists it already.
+    if (!launcher())
+      setMessages((messages) => [
+        ...messages.filter((m) => m.review !== r.id),
+        {
+          review: r.id,
+          get text() {
+            return title();
+          },
+          action: "Open",
+          run: () => open({ review_id: r.id }),
         },
-        action: "Open",
-        run: () => open({ review_id: r.id }),
-      },
-    ]);
+      ]);
     if (
       alerts &&
       "Notification" in window &&
@@ -1195,8 +1197,9 @@ export function App() {
     settle();
   }
   function failed(id: number, error: unknown) {
-    fail(error);
+    const takeBack = fail(error);
     if (loading?.id === id) landed();
+    return takeBack;
   }
   // Another place overtakes a load and the steps after it. The layout and the
   // comparison that were asked for still count there.
@@ -1804,13 +1807,16 @@ export function App() {
       }
     }
   }
+  // Takes back what was said about the folder before.
+  let forget = () => {};
   async function explore(repo: string) {
+    forget();
     const load = begin();
     try {
       const result = await capture({ repo });
       if (loading === load) await goOn(load, () => open(result));
     } catch (e) {
-      failed(load.id, e);
+      forget = failed(load.id, e);
     }
   }
   function changeSnapshot(
@@ -4148,6 +4154,7 @@ export function App() {
           active={review()?.id ?? shot()?.repo}
           explore={explore}
           close={closeLauncher}
+          typed={() => forget()}
           open={(review_id) => open({ review_id })}
           resolve={(review_id) => act("close_review", { review_id })}
           setFlag={(review_id, flagged) =>
@@ -4188,7 +4195,9 @@ export function App() {
         </Show>
         <For
           each={messages().filter(
-            (m) => m.text !== offline() && (!m.review || waits(m.review)),
+            (m) =>
+              m.text !== offline() &&
+              (!m.review || (!launcher() && waits(m.review))),
           )}
         >
           {(message) => {
