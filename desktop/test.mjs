@@ -1521,12 +1521,15 @@ async function installed(t, part, pages, phase) {
       globalThis.links.push(url);
     };
   });
-  await window.evaluate((w) => {
+  // A load that the window refuses can start as well. Those of other sites are not
+  // counted here: `links` has them.
+  await window.evaluate((w, origin) => {
     globalThis.went = [];
     w.webContents.on("did-start-navigation", ({ url, isMainFrame, isSameDocument }) => {
-      if (isMainFrame && !isSameDocument) globalThis.went.push(url);
+      if (isMainFrame && !isSameDocument && new URL(url).origin === origin)
+        globalThis.went.push(url);
     });
-  });
+  }, origin);
   const click = (href, target) =>
     page.evaluate(
       ({ href, target }) => {
