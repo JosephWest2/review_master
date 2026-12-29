@@ -375,6 +375,15 @@ export async function behaviourSettings(page, root, env, rvw) {
     });
     refreshed("again");
     await shows(notices, [["Blocking review · Notice 5", told[1]], told]);
+    // They can go by themselves, the ones on screen too, and an error never does.
+    await page.evaluate(() =>
+      document.dispatchEvent(new CustomEvent("rvw-stopped", { detail: "Pears stopped" })),
+    );
+    set({ "notify.seconds": 1 });
+    await shows(notices, [[], told]);
+    await page.waitForTimeout(1100);
+    assert.ok(await page.getByText("Pears stopped").isVisible());
+    set({ "notify.seconds": 0 });
     // Only a working tree is looked at again.
     assert.ok(!(await page.evaluate(() => window.timers.includes(1500))));
     await press("Shift+l");

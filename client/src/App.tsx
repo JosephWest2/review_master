@@ -167,6 +167,8 @@ interface Message {
   // The review it is about. It goes once that was opened or no longer waits.
   review?: string;
   dismissed?: () => void;
+  // It goes after `notify.seconds`. Errors and warnings stay.
+  passes?: boolean;
   action?: string;
   run?: () => void;
 }
@@ -554,7 +556,10 @@ export function App() {
     if (revision?.warnings.length) return "Review warnings";
   };
   function notify(text: string, action?: string, run?: () => void) {
-    setMessages((messages) => [...messages, { text, action, run }]);
+    setMessages((messages) => [
+      ...messages,
+      { text, action, run, passes: true },
+    ]);
   }
   // Another build of the app has taken the place of the daemon. Each page says so
   // once. The shell of the window stays the old one through a load, so there it is
@@ -568,7 +573,7 @@ export function App() {
       : "Review Master was updated. Reload this page to use the new version. Comment drafts are kept.";
     const dismissed = () =>
       desktop && sessionStorage.setItem("rvw.updated", "told");
-    setMessages((messages) => [...messages, { text, dismissed }]);
+    setMessages((messages) => [...messages, { text, dismissed, passes: true }]);
   }
   // Every read fails for the same reason in a browser that is not paired.
   const repeats = (text: string) => !!offline() && text.endsWith(offline());
@@ -655,15 +660,24 @@ export function App() {
     },
     () => follow.peeked(),
   );
-  // Goes by itself, unless nobody can see it or the pointer or the focus is on
-  // the notices. `rvw config undo` still takes the change back.
-  function passing(message: Message) {
-    const wait = () =>
-      setTimeout(() => {
+  // Calls `go` in a while, unless nobody can see the notices or the pointer or the
+  // focus is on them. What it returns stops that.
+  function later(ms: number, go: () => void) {
+    let timer: number;
+    const wait = () => {
+      timer = window.setTimeout(() => {
         if (document.hidden || notices.matches(":hover, :focus-within")) wait();
-        else setMessages((items) => items.filter((m) => m !== message));
-      }, behaviour("notify.setting_ms"));
+        else go();
+      }, ms);
+    };
     wait();
+    return () => clearTimeout(timer);
+  }
+  // `rvw config undo` still takes the change back.
+  function passing(message: Message) {
+    later(behaviour("notify.setting_ms"), () =>
+      setMessages((items) => items.filter((m) => m !== message)),
+    );
     return message;
   }
   function setting(event: Notice) {
@@ -687,9 +701,8 @@ export function App() {
       follow.settings().catch(fail);
     if (event.changes?.some((c) => behaves(c.key))) void loadBehaviour();
     if (event.name === "settings.warning") {
-      notify(
-        `Policy warning · ${event.repo ?? ""} ${JSON.stringify(event.warnings ?? event)}`,
-      );
+      const text = `Policy warning · ${event.repo ?? ""} ${JSON.stringify(event.warnings ?? event)}`;
+      setMessages((messages) => [...messages, { text }]);
       return;
     }
     const changes = event.changes;
@@ -770,6 +783,7 @@ export function App() {
       ...messages.filter((m) => m.review !== r.id),
       {
         review: r.id,
+        passes: true,
         get text() {
           return title();
         },
@@ -828,6 +842,7 @@ export function App() {
       {
         text: `Ready to open · ${title ?? (id || "Another page")}`,
         opens: id,
+        passes: true,
         action: "Open",
         offers: view,
         run: () =>
@@ -3616,7 +3631,7 @@ export function App() {
                   class="readerHead"
                   classList={{ noted: items().some((item) => item.note) }}
                 >
-                  <div class="toolbar bar">
+                  <div class="toolbar bar" data-area="toolbar">
                     <h1 class="cut" title={rev()?.title}>
                       {rev()?.title}
                     </h1>
@@ -3928,6 +3943,7 @@ export function App() {
                   <Box
                     title={`Note · ${basename(path() ?? "")}`}
                     label="Whole note"
+                    area="note"
                     close={() => setSummary(false)}
                     focus
                   >
@@ -3954,7 +3970,7 @@ export function App() {
                 />
               </Show>
             </div>
-            <footer class="bar" inert={launcher()}>
+            <footer class="bar" data-area="status-bar" inert={launcher()}>
               <button
                 type="button"
                 class="commandsButton"
@@ -4175,7 +4191,12 @@ export function App() {
           </look.Controls>
         </Overlay>
       </Show>
-      <section class="messages" aria-live="polite" ref={notices}>
+      <section
+        class="messages"
+        data-area="notices"
+        aria-live="polite"
+        ref={notices}
+      >
         <Show when={offline()}>
           <div class="bar" ref={fades}>
             <span>{offline()}</span>
@@ -4196,6 +4217,11 @@ export function App() {
               setMessages((items) => items.filter((m) => m !== message));
               message.dismissed?.();
             };
+            // A notice on screen follows the setting too.
+            createEffect(() => {
+              const seconds = message.passes && behaviour("notify.seconds");
+              if (seconds) onCleanup(later(seconds * 1000, dismiss));
+            });
             return (
               <div
                 class="bar"
