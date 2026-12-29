@@ -272,7 +272,7 @@ export function Respond(props: {
               <span>
                 <bdi>{option.label}</bdi>
                 <Show when={option.detail}>
-                  <Markdown text={option.detail ?? ""} />
+                  <Markdown plain text={option.detail ?? ""} />
                 </Show>
               </span>
             </button>

@@ -157,7 +157,10 @@ function restrict(contents, origin, connected, ready) {
   });
   contents.setWindowOpenHandler(({ url: raw }) => {
     const url = webURL(raw);
-    if (url?.origin === origin) contents.loadURL(url.href).catch(() => {});
+    // Text from a repository can link to any address of the daemon. One that is not a page
+    // of the app would leave the window without it.
+    const page = url?.origin === origin && /^\/(r\/.+)?$/.test(url.pathname);
+    if (page) contents.loadURL(url.href).catch(() => {});
     else external(url);
     return { action: "deny" };
   });

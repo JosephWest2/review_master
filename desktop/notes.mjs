@@ -10,7 +10,7 @@ export function noteReview({ agent }, repo) {
       {
         id: "long",
         path: "counts.ts",
-        note: `Check **counts** and [units](https://example.invalid/).\n\n${"- Compare totals.\n".repeat(24)}`,
+        note: `Check **counts** and [units](https://example.invalid/).\n\n${"- Compare totals.\n".repeat(24)}\n${"Words that go on beside the button of the note and past it, on to a second line. ".repeat(12)}\n\nSee [the manual](https://example.invalid/manual).`,
       },
       { id: "brief", path: "more.ts", note: "# Brief" },
       { id: "inline", path: "more.ts", note: "- Check `foo`" },
@@ -87,7 +87,65 @@ export async function fileNotes(page, review, window) {
     await page.mouse.up();
     assert.equal(await page.evaluate(() => getSelection().toString()), "counts");
     await folded();
-    await bar.locator(".md-link").click();
+    // A link opens outside the app, and the note stays as it is.
+    const link = bar.getByRole("link", { name: "units (https://example.invalid/)" });
+    const opened = window ? undefined : page.context().waitForEvent("page");
+    if (window) await window.evaluate(() => globalThis.links.splice(0));
+    else await page.context().route("https://example.invalid/", (route) => route.fulfill());
+    await link.click();
+    if (window) {
+      const links = () => window.evaluate(() => globalThis.links);
+      for (let n = 0; n < 50 && !(await links()).length; n++) await page.waitForTimeout(20);
+      assert.deepEqual(await links(), ["https://example.invalid/"]);
+    } else {
+      const tab = await opened;
+      await tab.waitForURL("https://example.invalid/");
+      await tab.close();
+      await page.bringToFront();
+      await page.context().unroute("https://example.invalid/");
+    }
+    await folded();
+    // The keyboard can reach one that is out of view. The note opens, and shows it.
+    const inView = async (name) => {
+      await expanded();
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+      const [focused, box, links] = await bar.evaluate((note) => {
+        const { top, bottom } = note.getBoundingClientRect();
+        const lines = [...document.activeElement.getClientRects()];
+        return [
+          document.activeElement.textContent,
+          [top, bottom],
+          lines.map((r) => [r.top, r.bottom]),
+        ];
+      });
+      assert.equal(focused, name);
+      for (const [top, bottom] of links)
+        assert.ok(top >= box[0] && bottom <= box[1], `${name} is at ${top}, the note at ${box}`);
+    };
+    await toggle.focus();
+    await page.keyboard.press("Shift+Tab");
+    await inView("the manual (https://example.invalid/manual)");
+    // From the other side, after the note was read to its end.
+    await toggle.press("End");
+    await page.waitForFunction(() => {
+      const note = document.querySelector(".note");
+      return note.scrollTop > 0 && note.scrollTop + note.clientHeight >= note.scrollHeight - 1;
+    });
+    await toggle.press("Enter");
+    await folded();
+    await bar.evaluate((note) => {
+      const controls = [...document.querySelectorAll("button, select, input, a[href]")];
+      controls
+        .filter((el) => note.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING)
+        .filter((el) => !el.disabled && el.checkVisibility())
+        .at(-1)
+        .focus();
+    });
+    await page.keyboard.press("Tab");
+    await inView("units (https://example.invalid/)");
+    await toggle.click();
     await folded();
     await text.click();
     await expanded();

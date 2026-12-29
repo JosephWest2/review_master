@@ -75,7 +75,9 @@ export function Note(props: {
         return;
       }
       // Measure with the whole bar available. The control must never be the
-      // reason that an otherwise complete note needs another line.
+      // reason that an otherwise complete note needs another line. The text can be
+      // shorter meanwhile, which would leave the note scrolled less far.
+      const { scrollTop } = bar;
       bar.classList.add("measuring");
       // Quotes and lists can wrap a heading or a code block. Follow
       // leading blocks only: a tight list item may start with bare text.
@@ -107,6 +109,7 @@ export function Note(props: {
         body.scrollHeight > Math.ceil(line) + 1 ||
         body.scrollWidth > body.clientWidth;
       bar.classList.remove("measuring");
+      bar.scrollTop = scrollTop;
       setMore(hidden);
       if (!hidden) {
         cancel();
@@ -146,7 +149,18 @@ export function Note(props: {
         }, 550);
       } else if (event.detail < 2) toggle();
     }
+    // Tab can reach a link in a part of the note that is not shown. The browser has
+    // scrolled to it by the folded height, so the open note does that again.
+    function focus({ target }: FocusEvent) {
+      const link = target as Element;
+      if (!more() || props.expanded || !link.matches("a:focus-visible")) return;
+      cancel();
+      props.expand(true);
+      const [at, box] = [link, bar].map((el) => el.getBoundingClientRect());
+      bar.scrollTop += (at.top + at.bottom - box.top - box.bottom) / 2;
+    }
     document.addEventListener("pointerdown", cancel, true);
+    bar.addEventListener("focusin", focus);
     bar.addEventListener("click", click);
     onCleanup(() => {
       cancel();
@@ -154,6 +168,7 @@ export function Note(props: {
       resize.disconnect();
       room.disconnect();
       content.disconnect();
+      bar.removeEventListener("focusin", focus);
       bar.removeEventListener("click", click);
     });
   });
