@@ -322,6 +322,11 @@ svg {
   display: block;
   flex: none;
 }
+/* They follow the interface size. A place can ask for another. */
+:where([data-icon], .windowButtons svg) {
+  width: 1.4rem;
+  height: 1.4rem;
+}
 .flex,
 header,
 .cap,
@@ -417,12 +422,6 @@ kbd {
   border-radius: 0;
   font-size: var(--bar-text);
   gap: 0.45rem;
-}
-.top svg,
-.toolbar svg,
-.windowButtons svg {
-  width: 1.4rem;
-  height: 1.4rem;
 }
 .btn.primary {
   --rest: var(--primary);
@@ -656,9 +655,7 @@ main {
   min-height: 6rem;
   /* The handle below lies over this. */
   padding-bottom: 8px;
-  --list: color-mix(in srgb, var(--paper) 55%, var(--panel));
   --row: transparent;
-  background: var(--list);
 }
 .reading:has(.items[hidden]) {
   height: auto;
@@ -794,13 +791,22 @@ main {
   font-variant-numeric: tabular-nums;
   background-image:
     linear-gradient(var(--fill) 0 0), linear-gradient(var(--row) 0 0),
-    linear-gradient(var(--list) 0 0), linear-gradient(var(--panel) 0 0),
-    linear-gradient(var(--paper) 0 0), linear-gradient(Canvas 0 0);
+    linear-gradient(var(--panel) 0 0), linear-gradient(var(--paper) 0 0),
+    linear-gradient(Canvas 0 0);
   &:hover {
     --fill: var(--over);
   }
   &:active {
     --fill: var(--down);
+  }
+}
+.items {
+  container-type: scroll-state;
+}
+/* Nothing is behind it, and a person's own background shows. */
+@container not scroll-state(scrollable: x) {
+  .fold {
+    background-image: linear-gradient(var(--fill) 0 0);
   }
 }
 .fold svg {
@@ -2370,8 +2376,14 @@ textarea {
 }
 @container window (max-width: 41.85rem) {
   /* Leaves the search field its room. */
+  .launcher header {
+    gap: 0.3rem;
+  }
   .launcher header button {
-    padding-inline: 0.5rem;
+    padding-inline: 0.3rem;
+  }
+  .launcher header kbd {
+    display: none;
   }
   /* Keep the answer above Undo on narrow screens. */
   .top .hold {
@@ -2450,9 +2462,6 @@ textarea {
   }
   .launcher header input {
     margin-block: 1rem;
-  }
-  .launcher header:not(:has(button)) {
-    padding-right: 1rem;
   }
   .queue,
   .repos {
