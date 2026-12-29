@@ -37,6 +37,8 @@ function index(destination) {
   // As scip-python writes a comment, after the signature and a line.
   const help =
     '```ts\nfind(): Item\n```\n\n---\n\n\nFinds the **current** item, e.g. "one". It looks in the cache first.';
+  // The second line is as an overloaded Python function has it.
+  const forms = "find(): Item\ndef find(n: int) -> Item:";
   return Buffer.from([
     ...field(1, field(2, field(1, "example"))),
     ...file("main.ts", occurrence(5, 6, 10, id), occurrence(7, 0, 6, remote)),
@@ -44,7 +46,7 @@ function index(destination) {
       destination,
       occurrence(0, 16, 20, id, true),
       occurrence(destination === "extra.ts" ? 2 : 1, 3, 7, id),
-      field(3, symbol(id, "find", "find(): Item", help)),
+      field(3, symbol(id, "find", forms, help)),
     ),
     ...field(
       3,
@@ -483,7 +485,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     // Refresh a stationary pointer. Attaching just the head leaves base alone.
     attach("HEAD", "more.ts");
     await card.filter({ hasText: "more.ts · 1" }).waitFor();
-    assert.match(await card.textContent(), /find\(\): Item/);
+    assert.match(await card.textContent(), /find\(\): Item\ndef find\(n: int\)/);
     assert.equal(await card.locator("strong").filter({ hasText: "current" }).count(), 1);
     await attached.waitFor();
     assert.equal(await card.locator(".provenance").textContent(), "Definition");
