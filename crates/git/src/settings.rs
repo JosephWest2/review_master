@@ -40,7 +40,7 @@ impl Default for Budgets {
             extra_bytes: 1 << 20,
             stats_files: 256,
             batch_bytes: 8 << 20,
-            rename_pairs: 1024,
+            rename_pairs: 1_000_000,
             similarity: 50,
         }
     }

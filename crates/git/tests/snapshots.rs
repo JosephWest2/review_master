@@ -140,6 +140,75 @@ fn plain_directory_is_immutable_and_comparison_is_optional() {
 }
 
 #[test]
+fn renames_of_a_large_folder_and_of_the_closest_files() {
+    let r = Repo::new();
+    let text = |id: &str, changed: usize| {
+        (0..10)
+            .map(|i| match i < changed {
+                true => format!("changed {i} in {id}\n"),
+                false => format!("line {i} of {id}\n"),
+            })
+            .collect::<String>()
+    };
+    let put = |path: String, text: &str| {
+        let path = r.path.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    // Both names of the files in a folder, and one name in many folders.
+    for i in 0..1100 {
+        put(format!("old/{i}.ts"), &text(&i.to_string(), 0));
+    }
+    for i in 0..40 {
+        put(format!("old/{i}/index.ts"), &text(&format!("index {i}"), 0));
+        put(format!("old/{i}/copy.ts"), "The same everywhere");
+    }
+    put("one".into(), &text("one", 0));
+    let base = r.commit();
+    fs::remove_dir_all(r.path.join("old")).unwrap();
+    for i in 0..1100 {
+        put(format!("new/{i}.ts"), &text(&i.to_string(), 1));
+    }
+    for i in 0..40 {
+        put(format!("new/{i}/index.ts"), &text(&format!("index {i}"), 1));
+        put(format!("new/{i}/copy.ts"), "The same everywhere");
+    }
+    // One file is not paired with two, and the closer one gets it.
+    fs::remove_file(r.path.join("one")).unwrap();
+    put("a".into(), &text("one", 3));
+    put("b".into(), &text("one", 2));
+    r.commit();
+    let (head, before) = (r.shot("main"), r.shot(&base));
+    let renames = |rename_pairs| {
+        let reader = r.reader.clone().with_budgets(Budgets {
+            rename_pairs,
+            ..Default::default()
+        });
+        let view = reader.compare(&head, Some(&before)).unwrap();
+        let paths = view.changed_paths().unwrap();
+        let renamed = paths
+            .iter()
+            .filter_map(|(path, change)| Some((path.clone(), change.previous.clone()?)))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        (renamed, paths["a"].status, view.notices.clone())
+    };
+    let (all, a, notices) = renames(Budgets::default().rename_pairs);
+    assert_eq!((a, &notices[..]), (Status::Added, &[][..]));
+    assert_eq!(all.len(), 1181);
+    for (path, from) in &all {
+        match path.strip_prefix("new/") {
+            Some(rest) => assert_eq!(*from, format!("old/{rest}")),
+            None => assert_eq!((path.as_str(), from.as_str()), ("b", "one")),
+        }
+    }
+    // Over the limit, copies and files that kept a name of their own are still found.
+    let (some, _, notices) = renames(100);
+    assert_eq!(notices, [Notice::RenameLimit]);
+    assert_eq!(some.len(), 1140);
+    assert!(some.iter().all(|pair| all.get(pair.0) == Some(pair.1)));
+}
+
+#[test]
 fn paths_without_line_diffs_and_unified_and_split_rows() {
     let r = Repo::new();
     r.file("old", "same\nmore\nend\n");

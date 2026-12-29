@@ -415,6 +415,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - Go to a line. *Back* returns from one that was out of view.
 - The explorer shows every file of the snapshot (a commit exactly, a working tree without ignored
   files), with status letters in a comparison and a dot on listed files, and reveals the open file.
+  Moved files are found the way `git diff -M` finds them. With very many left to compare, those
+  that are found stay, and the explorer says that there may be more.
 - A Git LFS file is shown as the pointer that Git stores. "Filtered files may have changed" means
   that another filter, such as git-crypt's, or a `working-tree-encoding` applies to a file, and
   only an edit that changes its size is certain to be listed. Its tooltip names the files.

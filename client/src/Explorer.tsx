@@ -523,7 +523,7 @@ export function Explorer(props: {
               page.maybe_changed.count ? "Filtered files may have changed" : "",
               ...page.notices.map((notice) =>
                 notice === "RenameLimit"
-                  ? "Too many files to look for renames"
+                  ? "There may be more renames"
                   : notice,
               ),
             ]

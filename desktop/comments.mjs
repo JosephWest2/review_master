@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { change } from "./installation.mjs";
 import { point as pointAtName } from "./navigation.mjs";
 import { routesApply } from "./responses.mjs";
 import { selectionFiles } from "./selections.mjs";
@@ -1122,6 +1123,12 @@ export async function awayDrafts(page, root, { agent }) {
   assert.ok(await page.locator(".blurbActions .primary").isDisabled());
   await field.fill("");
   await press("Escape");
+  // Beyond the limit the explorer says that a new file can be a renamed one.
+  const limit = (value) => change(page, "git.rename_pairs", value);
+  await limit(0);
+  await page.reload();
+  await page.locator(".hint").getByText("There may be more renames").waitFor();
+  await limit(1_000_000);
 }
 
 export async function feedbackList(page, root, { agent }) {
