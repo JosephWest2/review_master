@@ -156,7 +156,7 @@ async function controls(page, settled) {
     await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, theme);
     assert.deepEqual(await faint(page, cdp), [], theme);
   }
-  await changeAndRead(page, "viewer.color_scheme", "One Dark");
+  await changeAndRead(page, { "viewer.color_scheme": "One Dark" });
   // Its notice would go by itself while the controls are looked at.
   const notice = page.locator(".messages > div").filter({ hasText: "Color scheme" });
   await notice.getByLabel("Dismiss").click();

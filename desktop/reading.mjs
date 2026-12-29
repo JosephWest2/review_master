@@ -643,7 +643,7 @@ export async function readReview(page, root, env, rvw) {
 
   // A changed setting is named as in Settings. Its notice goes by itself, but not
   // from under the pointer.
-  await changeAndRead(page, "notify.setting_ms", 500);
+  await changeAndRead(page, { "notify.setting_ms": 500 });
   execFileSync(rvw, ["config", "set", "viewer.usage_rows=5"], options);
   const changed = notices.filter({ hasText: "Agent harvest changed Usage rows → 5" });
   await changed.hover();
