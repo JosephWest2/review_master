@@ -99,18 +99,20 @@ export async function readReview(page, root, env, rvw) {
   await notice.waitFor();
   await page.goto(review.items[0].url);
   await page.locator(".note").waitFor();
-  await page.goto(`${new URL(page.url()).origin}/`);
   execFileSync(rvw, ["open", "--browser"], options);
   const second = await page.context().browser().newPage();
   const launch = readFileSync(join(env.HOME, "launch"), "utf8");
   await second.goto(pathToFileURL(launch).href, { waitUntil: "commit" });
   await second.locator(".launcher .entry").first().waitFor();
+  await second.goto(review.items[0].url);
+  await second.locator(".note").waitFor();
   const other = submit("Another harvest");
   const about = { hasText: "Blocking review · Another harvest" };
   const told = notices.filter(about);
   await told.waitFor();
   const toldThere = second.locator(".messages > div").filter(about);
   await toldThere.waitFor();
+  await page.keyboard.press("Shift+l");
   await page.locator(".entry button").filter({ hasText: "Another harvest" }).first().click();
   // Without a list it opens at the first change, not at the first file.
   await page.locator('.code[aria-label="basket/count.txt"] .row.active').waitFor();
