@@ -18,6 +18,9 @@ pub(super) struct Filter {
     /// All files that open, by path and status only, for a window that finds one
     /// by its name.
     names: bool,
+    /// With more files than fit one page, and without a pattern, what is directly in
+    /// these folders. The root is "".
+    folders: Option<Vec<String>>,
 }
 
 pub(super) fn pattern(field: &str, s: &str) -> Result<Option<Regex>> {
@@ -42,6 +45,101 @@ struct File<'a> {
     before: Option<&'a Entry>,
     after: Option<&'a Entry>,
     items: Vec<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Row<'a> {
+    File(File<'a>),
+    /// With the number of changed files in it.
+    Folder {
+        folder: String,
+        count: usize,
+    },
+}
+
+/// The files of a comparison. The new ones, and those that are gone.
+struct Files<'a> {
+    view: &'a Comparison<'a>,
+    changes: Option<&'a BTreeMap<String, rvw_git::Change>>,
+    deleted: BTreeSet<&'a String>,
+    items: BTreeMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> Files<'a> {
+    fn file(&mut self, path: &'a str) -> File<'a> {
+        let change = self.changes.and_then(|c| c.get(path));
+        let (before, after) = self.view.entries(path);
+        File {
+            path,
+            previous: change.and_then(|c| c.previous.as_deref()),
+            status: change.map(|c| c.status),
+            before,
+            after,
+            items: self.items.remove(path).unwrap_or_default(),
+        }
+    }
+    fn gone(&self, folder: &str) -> impl Iterator<Item = &'a String> {
+        let prefix = if folder.is_empty() {
+            String::new()
+        } else {
+            format!("{folder}/")
+        };
+        let below = self.deleted.range::<String, _>(&prefix..).copied();
+        below.take_while(move |path| path.starts_with(&prefix))
+    }
+    /// What is directly in a folder, in the order of the paths in it. Folders have a
+    /// slash at the end.
+    fn inside(&self, folder: &str) -> BTreeMap<String, Option<&'a str>> {
+        let start = if folder.is_empty() {
+            0
+        } else {
+            folder.len() + 1
+        };
+        let present = self.view.at.files().children(folder);
+        let present = present.map(|child| match child.file {
+            Some(_) => (child.path.to_owned(), Some(child.path)),
+            None => (format!("{}/", child.path), None),
+        });
+        let gone = self.gone(folder).map(|path| match path[start..].find('/') {
+            Some(end) => (path[..=start + end].to_owned(), None),
+            None => (path.clone(), Some(path.as_str())),
+        });
+        present.chain(gone).collect()
+    }
+    /// The rows of these folders. A folder that has only one other is shown with it as one
+    /// row, so that one comes too.
+    fn folders(&mut self, mut asked: Vec<String>) -> BTreeMap<String, Vec<Row<'a>>> {
+        let mut all = BTreeMap::new();
+        let alone = |files: &Self, folder: &str| {
+            let below = files.view.at.files().children(folder).take(2);
+            let below: Vec<_> = below.map(|c| c.file.is_none()).collect();
+            below == [true] && files.gone(folder).next().is_none()
+        };
+        while let Some(folder) = asked.pop() {
+            if all.contains_key(&folder) {
+                continue;
+            }
+            let mut rows = vec![];
+            for (path, file) in self.inside(&folder) {
+                rows.push(match file {
+                    Some(path) => Row::File(self.file(path)),
+                    None => {
+                        let end = format!("{}0", path.trim_end_matches('/'));
+                        let changed = |c: &BTreeMap<String, _>| c.range(path.clone()..end).count();
+                        let count = self.changes.map_or(0, changed);
+                        let folder = path.trim_end_matches('/').to_owned();
+                        if alone(self, &folder) {
+                            asked.push(folder.clone());
+                        }
+                        Row::Folder { folder, count }
+                    }
+                });
+            }
+            all.insert(folder, rows);
+        }
+        all
+    }
 }
 
 /// What a window opens when nothing else says so: the first changed file. When none
@@ -132,11 +230,33 @@ pub(super) fn page(
         .filter(|(path, _)| changes.is_some_and(|c| c.contains_key(**path)))
         .flat_map(|(_, ids)| ids.iter().copied())
         .collect();
+    let gone = changes.into_iter().flatten();
+    let gone = gone.filter(|(_, change)| change.status == Status::Deleted);
+    let mut listed = Files {
+        view,
+        changes,
+        deleted: gone.map(|(path, _)| path).collect(),
+        items,
+    };
+    // Renames already appear at the new path. Count before path matching, including when
+    // the caller asked for changed paths only.
+    let unfiltered_total = view.at.files().len() + listed.deleted.len();
+    let every = !filter.changed_only || changes.is_none();
+    let plain = every && include.is_none() && exclude.is_none();
+    let folders = filter.folders.filter(|_| plain && unfiltered_total > limit);
     let mut paths = BTreeSet::new();
-    if !filter.changed_only || changes.is_none() {
+    if folders.is_some() {
+        // Enough to choose the first one from.
+        paths.extend(changes.into_iter().flatten().map(|(path, _)| path));
+        let top = view.at.files().children("").filter(|c| c.file.is_some());
+        let top = top.filter_map(|c| view.at.files().get_key_value(c.path));
+        paths.extend(top.map(|(path, _)| path));
+        let mut any = view.at.files().keys();
+        paths.extend(any.find(|path| opens(view, path)));
+    } else if every {
         paths.extend(view.at.files().keys());
-    }
-    if let Some(changes) = changes {
+        paths.extend(&listed.deleted);
+    } else if let Some(changes) = changes {
         paths.extend(changes.keys());
     }
     let (start, position) = filter
@@ -158,16 +278,9 @@ pub(super) fn page(
     let mut files = vec![];
     let mut first: Option<(u8, First)> = None;
     let mut total = 0;
-    // The unfiltered tree contains the head plus base-only deletions.
-    // Renames already appear at the new path. Count before path matching,
-    // including when the caller asked for changed paths only.
-    let mut unfiltered_total = view.at.files().len();
     let mut path_bytes = 0;
     for path in paths {
         let change = changes.and_then(|c| c.get(path));
-        if change.is_some_and(|c| c.status == Status::Deleted) {
-            unfiltered_total += 1;
-        }
         let previous = change.and_then(|c| c.previous.as_deref());
         let matches = |re: &Regex| re.is_match(path) || previous.is_some_and(|p| re.is_match(p));
         if include.as_ref().is_some_and(|re| !matches(re)) || exclude.as_ref().is_some_and(matches)
@@ -189,22 +302,18 @@ pub(super) fn page(
                 first = Some((rank, First { path, changed }));
             }
         }
-        if total >= start && files.len() < limit && path_bytes < 256 * 1024 {
+        if folders.is_none() && total >= start && files.len() < limit && path_bytes < 256 * 1024 {
             path_bytes += path.len() + previous.map_or(0, str::len);
-            let (before, after) = view.entries(path);
-            files.push(File {
-                path,
-                previous,
-                status: change.map(|c| c.status),
-                before,
-                after,
-                items: items.remove(path.as_str()).unwrap_or_default(),
-            });
+            files.push(listed.file(path));
         }
         total += 1;
     }
+    if folders.is_some() {
+        total = unfiltered_total;
+    }
     let offset = start.min(total);
     let next = offset + files.len();
+    let more = next < total && folders.is_none();
     #[derive(Serialize)]
     struct Page<'a> {
         comparison: bool,
@@ -215,6 +324,9 @@ pub(super) fn page(
         total: usize,
         unfiltered_total: usize,
         files: Vec<File<'a>>,
+        /// Instead of the files.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        folders: Option<BTreeMap<String, Vec<Row<'a>>>>,
         first: Option<First<'a>>,
         /// The reading list's entries for changed files.
         touched: Vec<&'a str>,
@@ -228,10 +340,11 @@ pub(super) fn page(
         comparison: changes.is_some(),
         offset,
         position,
-        next: (next < total).then_some(next),
+        next: more.then_some(next),
         total,
         unfiltered_total,
         files,
+        folders: folders.map(|asked| listed.folders(asked)),
         first: first.map(|(_, first)| first),
         touched,
         omitted: json!({"head":omitted(Some(view.at)),"base":omitted(view.base)}),

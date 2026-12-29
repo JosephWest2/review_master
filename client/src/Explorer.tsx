@@ -24,6 +24,11 @@ import type { FileInfo } from "./viewer/rows";
 interface File extends FileInfo {
   items: string[];
 }
+// A folder, with the number of changed files in it.
+interface Folder {
+  folder: string;
+  count: number;
+}
 export interface Page {
   total: number;
   unfiltered_total: number;
@@ -32,6 +37,9 @@ export interface Page {
   position: number | null;
   next: number | null;
   files: File[];
+  // Instead of the files, when they are more than one page: what is directly in the
+  // folders that were asked for.
+  folders?: Record<string, (File | Folder)[]>;
   // The one to open when nothing else says which.
   first: { path: string; changed: boolean } | null;
   touched: string[];
@@ -46,6 +54,8 @@ interface Branch {
   children: Map<string, Branch>;
   count: number;
   file?: File;
+  // A folder whose content was not read yet.
+  waits?: boolean;
 }
 function branch(path: string, depth: number): Branch {
   return { name: basename(path), path, depth, children: new Map(), count: 0 };
@@ -65,6 +75,30 @@ function append(root: Branch, file: File) {
     parent = node;
   }
   parent.file = file;
+}
+// The folders above a file, from the root on.
+function above(path: string) {
+  const names = path.split("/").slice(0, -1);
+  return ["", ...names.map((_, i) => names.slice(0, i + 1).join("/"))];
+}
+// Puts what was read into its folders. Those that are filled already stay.
+function fill(root: Branch, folders: NonNullable<Page["folders"]>) {
+  for (const path of Object.keys(folders).sort()) {
+    let node: Branch | undefined = root;
+    for (const name of path ? path.split("/") : [])
+      node = node?.children.get(`${name}/`);
+    if (!node?.waits) continue;
+    node.waits = false;
+    for (const row of folders[path]) {
+      const folder = "folder" in row;
+      const child = branch(folder ? row.folder : row.path, node.depth + 1);
+      if (folder) Object.assign(child, { count: row.count, waits: true });
+      else child.file = row;
+      node.children.set(folder ? `${child.name}/` : child.name, child);
+      if (node === root)
+        root.count += folder ? row.count : Number(!!row.status);
+    }
+  }
 }
 // Adds a file, unless the tree has it already. Gives the folder to sort then.
 function insert(root: Branch, file: File) {
@@ -126,6 +160,9 @@ for (const [icon, patterns] of Object.entries({
 })) {
   for (const pattern of patterns.split(" ")) icons.set(pattern, icon);
 }
+
+// Files in one page. A tree with more is read folder by folder.
+const limit = 4096;
 
 function treeIcon(node: Branch) {
   const name = node.name.toLowerCase();
@@ -197,8 +234,11 @@ export function Explorer(props: {
   const filtered = () => count() > 0;
   const opened = (node: Branch) =>
     toggles().get(node.path) ?? (node.depth === 0 || filtered());
+  // Open folders on screen whose content is to be read.
+  let empty: string[] = [];
   const flat = createMemo(() => {
     const result: Branch[] = [];
+    empty = [];
     const join = behaviour("explorer.join_folders");
     function visit(first: Branch, depth: number) {
       // Keep the repository root separate. A later page may add siblings,
@@ -214,6 +254,7 @@ export function Explorer(props: {
         const name = node.path.slice(first.path.length - first.name.length);
         result.push({ ...node, name, depth });
       }
+      if (node.waits && opened(node)) empty.push(node.path);
       if (!node.file && opened(node))
         for (const child of node.children.values()) visit(child, depth + 1);
     }
@@ -288,6 +329,34 @@ export function Explorer(props: {
       setCursor(now(chosen));
     }, now);
   }
+  const reads = new Set<string>();
+  async function load(paths: string[]) {
+    const asked = paths.filter((path) => !reads.has(path));
+    if (!asked.length) return;
+    for (const path of asked) reads.add(path);
+    const { snapshot } = props;
+    try {
+      const page = await request<Page>("file_tree", {
+        ...snapshot,
+        folders: asked,
+        limit,
+      });
+      // Another version reads its open folders itself.
+      if (!page.folders || snapshot !== props.snapshot) return;
+      fill(root(), page.folders);
+      setRoot(root());
+    } catch (e) {
+      if (snapshot === props.snapshot) setFailure(String(e));
+    } finally {
+      for (const path of asked) reads.delete(path);
+      // Folders of the version that came meanwhile may have waited for this.
+      if (snapshot !== props.snapshot) setRoot(root());
+    }
+  }
+  createEffect(() => {
+    flat();
+    if (empty.length) void load(empty);
+  });
   function reveal(path?: string) {
     if (!path) return;
     const toggled = new Map(toggles());
@@ -298,6 +367,12 @@ export function Explorer(props: {
       const next = parent.children.get(`${name}/`);
       if (!next) return;
       parent = next;
+      if (parent.waits) {
+        const all = above(path);
+        // An older version has folders that this one does not have.
+        void load(all).then(() => !parent.waits && reveal(path));
+        return;
+      }
     }
     if (!parent.children.has(names.at(-1) ?? "")) return;
     toggled.set(parent.path, true);
@@ -395,6 +470,13 @@ export function Explorer(props: {
     const stop = new AbortController();
     const { signal } = stop;
     let again = false;
+    // The ones that are open, or will be.
+    const folders = () => {
+      const left =
+        kept.scope === scope && filtered() ? kept.toggles : toggles();
+      const open = [...left].filter(([, open]) => open).map(([path]) => path);
+      return [...new Set([...open, ...above(untrack(() => props.path) ?? "")])];
+    };
     async function read() {
       again = question === asked;
       if (!again) asked = undefined;
@@ -483,7 +565,14 @@ export function Explorer(props: {
         try {
           page = await request<Page>(
             "file_tree",
-            { ...snapshot, ...filters, navigation, limit: 4096, offset },
+            {
+              ...snapshot,
+              ...filters,
+              navigation,
+              limit,
+              offset,
+              folders: contentFilters ? undefined : untrack(folders),
+            },
             signal,
           );
         } catch (error) {
@@ -542,6 +631,10 @@ export function Explorer(props: {
           }
         } else {
           for (const file of page.files) add(file);
+          if (page.folders) {
+            rootNode.waits = true;
+            fill(rootNode, page.folders);
+          }
           shown = page.total;
         }
         publish();
