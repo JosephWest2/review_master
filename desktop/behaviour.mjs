@@ -804,8 +804,9 @@ export async function behaviourSettings(page, root, env, rvw) {
     await code.evaluate((el) => {
       el.scrollTop = el.scrollHeight;
     });
-    await find(".code .source").filter({ hasText: "(190);" }).click();
-    await active("long.js", 190);
+    // High in the pane, where no notice covers it.
+    await find(".code .source").filter({ hasText: "(176);" }).click();
+    await active("long.js", 176);
     const before = await height();
     const turn = async (rows) => {
       await press("z");
@@ -814,7 +815,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     await turn(25);
     await active("long.js", 125);
     await turn(200);
-    await active("long.js", 190);
+    await active("long.js", 176);
     assert.ok(Math.abs((await height()) - before) <= 1, `${await height()}, not ${before}`);
     await turn(25);
     await press("ArrowUp");

@@ -284,18 +284,20 @@ export async function keepsThePlace(page, root, env, rvw) {
       }
     }, wanted);
   const number = (text) => Number(text.match(/Part (\d+)/)[1]);
-  const turn = async (pane) => {
-    await press("m");
+  const turn = async (pane, key = "m") => {
+    await press(key);
     await (pane === code ? shows("guide.md") : guide.locator("h2").first().waitFor());
     await frames(page);
   };
   // The source opens at the place that was in view, and back is where it began. After a
   // move the new place counts.
-  await turn(code);
-  const first = await headed(began[0]);
-  assert.ok(Math.abs(first[1] - began[1]) < 25, `${first}, not ${began}`);
-  await turn(guide);
-  assert.deepEqual(await heading(), began);
+  for (const key of ["m", "c"]) {
+    await turn(code, key);
+    const first = await headed(began[0]);
+    assert.ok(Math.abs(first[1] - began[1]) < 25, `${key}: ${first}, not ${began}`);
+    await turn(guide);
+    assert.deepEqual(await heading(), began);
+  }
   // A line that the reader went to stays in view, also without scrolling.
   await turn(code);
   const last = number(began[0]) + 5;
@@ -359,7 +361,45 @@ export async function keepsThePlace(page, root, env, rvw) {
       assert.ok(left < 2, `${name}: ${left} px above the end, wrapped: ${wrap}`);
     }
   }
+  // The row above the first one comes later when the source is new. That is no move.
+  await open("rule.md");
+  await guide
+    .locator("h2")
+    .nth(40)
+    .evaluate((el) => el.scrollIntoView());
+  await frames(page);
+  await scroll(guide, (await top(guide)) - 10);
+  const [part40, high] = await heading();
+  await press("m");
+  await code.locator(".source").filter({ hasText: part40 }).waitFor();
+  await code.locator('.row[aria-label*="line 160"]').waitFor();
+  await frames(page);
+  await press("m");
+  await guide.locator("h2").first().waitFor();
+  await frames(page);
+  const [again, height] = await heading();
+  assert.ok(again === part40 && Math.abs(height - high) < 2, `${again} at ${height}, not ${high}`);
+  // Code that is taller than the pane goes on at the line that was at its top.
+  await open("code.md");
+  await press("End");
+  await frames(page);
+  const step = await guide.evaluate((el) => {
+    const block = [...el.querySelectorAll("pre")].at(-1).getBoundingClientRect();
+    return ((el.getBoundingClientRect().top - block.top) / block.height) * 80;
+  });
+  await press("m");
+  await shows("code.md");
+  await frames(page);
+  const from = await code.evaluate((el) => {
+    const { left, top } = el.getBoundingClientRect();
+    const row = document.elementFromPoint(left + 300, top + 5).closest(".row");
+    return Number(row.textContent.match(/step\((\d+)\)/)?.[1]);
+  });
+  assert.ok(step > 9 && Math.abs(from - step) < 4, `step ${from}, not ${step}`);
   // Inside a long list it goes on at the entry.
+  await open("list.md");
+  await press("End");
+  await frames(page);
   await press("Control+f");
   await shows("list.md");
   await frames(page);
