@@ -84,7 +84,8 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
   and the sampled `index.memory_mb` bound cover the indexer's session, with every process it starts
   there. A child that leaves it, such as a compiler cache server starting a separate session, can keep running
   and its memory no longer counts toward the limit. The children of a Java or C# build stay covered, because
-  Gradle always starts a daemon that way. .NET build servers are turned off. They are found by their parent once a second, so only one
+  Gradle always starts a daemon that way. .NET build servers are turned off.
+  Children are found by their parent once a second, so only one
   whose parent exited within that second escapes. If memory cannot be measured, the build
   reports that only the time limit is enforced.
 - The installer identifies each part of a release by its version, URL and pinned checksums. It checks the

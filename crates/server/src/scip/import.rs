@@ -583,14 +583,15 @@ impl Import<'_> {
             conn.prepare_cached("INSERT OR IGNORE INTO sites VALUES(?1,?2,?3,?4,?5,?6,NULL,NULL)")?;
         let mut unnamed = conn.prepare_cached("INSERT OR IGNORE INTO unnamed VALUES(?1,?2)")?;
         if self.dotnet {
-            for name in text.split('<').filter_map(|before| {
-                let start = before.rfind(|c: char| !c.is_alphanumeric() && c != '_');
-                let name = &before[start.map_or(0, |i| {
-                    i + before[i..].chars().next().map_or(1, char::len_utf8)
-                })..];
-                name.starts_with(|c: char| c.is_alphabetic() || c == '_')
-                    .then_some(name)
-            }) {
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            let parts: Vec<_> = text.split('<').collect();
+            for part in parts.windows(2) {
+                let name = &part[0][part[0].trim_end_matches(word).len()..];
+                // Type arguments, and not a number that this is smaller than.
+                let end = part[1].trim_start_matches(|c| word(c) || " .,:?[]()".contains(c));
+                if name.is_empty() || !(end.is_empty() || end.starts_with('>')) {
+                    continue;
+                }
                 unnamed.execute(params![name, id])?;
             }
         }
