@@ -120,6 +120,9 @@ export interface Display {
     line: () => number | undefined;
     // Where the reader scrolled to.
     scrolled: () => Place["scrolled"];
+    // The line at the top of the pane, wherever the pointer is, and how far it is past
+    // that. It is negative for a block that starts further down.
+    seen: () => { line: number; offset: number } | undefined;
     focus: () => void;
     commands: () => Command[];
     // Goes to a heading or a footnote, or to the top. False without such a one.
@@ -336,7 +339,24 @@ export function Code(props: {
     };
     // Moving to the toolbar leaves the last visible block as the target.
     if (pointed && doc.contains(pointed) && visible(pointed))
-      return Number(pointed.dataset.lines?.split("-")[0]);
+      return linesOf(pointed)[0];
+    const target = topBlock(doc);
+    return target && linesOf(target)[0];
+  }
+  function documentSeen() {
+    const doc = documentPane();
+    const target = doc && topBlock(doc);
+    if (!target) return;
+    const [first, last] = linesOf(target);
+    const { top, height } = target.getBoundingClientRect();
+    const past = topOf(doc) - top;
+    if (past <= 0) return { line: first, offset: past };
+    // The line among those of a block that is taller than the pane.
+    const lines = Math.floor((past / height) * (last - first + 1));
+    return { line: Math.min(last, first + lines), offset: 0 };
+  }
+  function topBlock(doc: Element) {
+    const { top, bottom } = doc.getBoundingClientRect();
     // Skip whole offscreen subtrees. A list or table can span the
     // viewport even though its first visible row is far from its start.
     let first: HTMLElement | undefined;
@@ -363,8 +383,7 @@ export function Code(props: {
     const diagram =
       firstTop > (top + bottom) / 2 &&
       clipped?.closest<HTMLElement>(".md-diagram");
-    const target = diagram || (first ?? clipped);
-    if (target) return Number(target.dataset.lines?.split("-")[0]);
+    return diagram || (first ?? clipped);
   }
   const [message, setMessage] = createSignal("");
   const [notices, setNotices] = createSignal("");
@@ -503,6 +522,7 @@ export function Code(props: {
               first,
               line: documentLine,
               scrolled: documentScrolled,
+              seen: documentSeen,
               focus: focusDocument,
               commands: documentCommands,
               to: documentTo,

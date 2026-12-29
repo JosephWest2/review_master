@@ -1418,7 +1418,12 @@ export function App() {
       button,
       look: (now) => (button || now.on !== false ? next(now) : {}),
       run: () => {
-        if (button || compared()) preserve(() => show(next(layoutNow())));
+        if (!button && !compared()) return;
+        const now = layoutNow();
+        const then = next(now);
+        const change = () => show(then);
+        if (!then.changes === !now.changes) preserve(change);
+        else turn("changes", change);
       },
     });
   }
@@ -1628,6 +1633,59 @@ export function App() {
       drawn = !hasRows(next);
       setPlace(next);
     });
+  }
+  // The last switch between document and source, or whole file and changes, with the
+  // place before it and what was in view after it.
+  interface Turned {
+    kind: "document" | "changes";
+    to?: Place;
+    from: Pick<Place, "position" | "scrolled">;
+    landed?: Position;
+  }
+  let turned: Turned | undefined;
+  function inView(): Position | undefined {
+    const doc = display()?.document;
+    const seen = doc?.seen();
+    if (!doc) return viewer()?.position();
+    return seen && { ...seen, side: doc.side, passive: true };
+  }
+  // Without a move in between, the switch back ends exactly where the first began.
+  function stayed(kind: Turned["kind"], then: Position, now = inView()) {
+    if (!now) return false;
+    // Rows above the first one can have come since.
+    const row = now.seen?.find(
+      ([head, base]) => (then.side === "head" ? head : base) === then.line,
+    );
+    const offset = then.line === now.line ? now.offset : row?.[2];
+    if (Math.abs((offset ?? Infinity) - (then.offset ?? 0)) >= 2) return false;
+    const same = (of: "active" | "pressed") =>
+      then[of]?.line === now[of]?.line && then[of]?.side === now[of]?.side;
+    // The cursor follows the pointer, also on its way to a button. One that rests on
+    // another line of the code is there on purpose.
+    const points = now.passive && document.querySelector("#source:hover");
+    return (
+      kind === "document" || (same("pressed") && (!points || same("active")))
+    );
+  }
+  function turn(kind: Turned["kind"], change: () => void, focused?: boolean) {
+    const here = place();
+    if (!here) return;
+    const { position, scrolled } = state(here);
+    const last = turned?.kind === kind && turned.to === here && turned;
+    const back = last && (!last.landed || stayed(kind, last.landed));
+    const seen = kind === "document" && display()?.document && inView();
+    preserve(
+      change,
+      focused,
+      back ? last.from : seen ? { position: seen } : undefined,
+    );
+    const to = place();
+    if (to === here) return;
+    const mine: Turned = { kind, to, from: { position, scrolled } };
+    turned = mine;
+    afterLanding = () => {
+      mine.landed = inView();
+    };
   }
   // The file opens again, at the same place, only when this changes.
   const showing = () => JSON.stringify([input(), wrap(), rendered()]);
@@ -2991,12 +3049,12 @@ export function App() {
     localStorage.setItem("rvw.wrap", String(wrap()));
   }
   function toggleDocument() {
-    preserve(() => setRendered(!documentMode()));
+    turn("document", () => setRendered(!documentMode()));
   }
   function commentOnSource() {
     // The source takes the focus over from the document, also after a click.
     focusReader();
-    preserve(() => setRendered(false), true);
+    turn("document", () => setRendered(false), true);
     toast(
       tip("Comments are on the source. Press", "comment", " ", " at a line."),
     );
