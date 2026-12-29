@@ -75,7 +75,9 @@ export function Note(props: {
         return;
       }
       // Measure with the whole bar available. The control must never be the
-      // reason that an otherwise complete note needs another line.
+      // reason that an otherwise complete note needs another line. The text can be
+      // shorter meanwhile, which would leave the note scrolled less far.
+      const { scrollTop } = bar;
       bar.classList.add("measuring");
       // Quotes and lists can wrap a heading or a code block. Follow
       // leading blocks only: a tight list item may start with bare text.
@@ -107,6 +109,7 @@ export function Note(props: {
         body.scrollHeight > Math.ceil(line) + 1 ||
         body.scrollWidth > body.clientWidth;
       bar.classList.remove("measuring");
+      bar.scrollTop = scrollTop;
       setMore(hidden);
       if (!hidden) {
         cancel();

@@ -10,7 +10,7 @@ export function noteReview({ agent }, repo) {
       {
         id: "long",
         path: "counts.ts",
-        note: `Check **counts** and [units](https://example.invalid/).\n\n${"- Compare totals.\n".repeat(24)}\nSee [the manual](https://example.invalid/manual).`,
+        note: `Check **counts** and [units](https://example.invalid/).\n\n${"- Compare totals.\n".repeat(24)}\n${"Words that go on beside the button of the note and past it, on to a second line. ".repeat(12)}\n\nSee [the manual](https://example.invalid/manual).`,
       },
       { id: "brief", path: "more.ts", note: "# Brief" },
       { id: "inline", path: "more.ts", note: "- Check `foo`" },
