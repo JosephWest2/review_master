@@ -87,6 +87,9 @@ const ALL = "All groups";
 // without one.
 export const LIGHT = "Light colors";
 export const NO_SCHEME = "None";
+const MODIFIED = "Modified";
+// As `rvw config list --modified` has it.
+const modified = (s: Setting) => s.modified || !!s.rejected;
 // The groups whose settings show in the preview.
 export const previewed = ["Appearance", "Colors", LIGHT];
 
@@ -241,17 +244,32 @@ export function settingsWindow(
 
   const byKey = createMemo(() => new Map(all.map((s) => [s.key, s])));
   // Without a light scheme its colours do nothing, so they would only double
-  // the list. One that is set can still be found and reset.
+  // the list. One that is set can still be found and reset, and then stays until
+  // Settings closes.
+  const setLight = createMemo<Set<string>>((last) => {
+    const now = all.filter((s) => s.group === LIGHT && modified(s));
+    return new Set(all.length ? [...last, ...now.map((s) => s.key)] : []);
+  }, new Set());
   const idle = (s: Setting) =>
     s.group === LIGHT &&
-    !s.modified &&
-    !s.rejected &&
+    !setLight().has(s.key) &&
     byKey().get("viewer.light_scheme")?.value === NO_SCHEME;
   const shown = createMemo(() =>
     all.filter(
       (s) => !(s.gone || idle(s)) || edits()[s.key] || typingIn() === s.key,
     ),
   );
+  // The colours of a person's own on top of the scheme that a setting chooses.
+  const ownColors = ({ key, value }: Setting) => {
+    const group =
+      key === "viewer.color_scheme"
+        ? "Colors"
+        : key === "viewer.light_scheme" && value !== NO_SCHEME && LIGHT;
+    if (!group) return [];
+    return all.filter(
+      (s) => s.group === group && s.control === "color" && s.modified,
+    );
+  };
   // The keys of each command, with the changes still being saved. A change
   // without a value is a reset.
   const bound = createMemo(
@@ -625,6 +643,20 @@ export function settingsWindow(
                 </button>
               </div>
             </Show>
+            <Show when={ownColors(s).length}>
+              {(count) => (
+                <div>
+                  {count() === 1
+                    ? "1 color of your own is on top."
+                    : `${count()} colors of your own are on top.`}{" "}
+                  <Reset
+                    rows={ownColors(s)}
+                    label="Follow scheme"
+                    name={`Follow scheme for all ${ownColors(s)[0]?.group.toLowerCase()}`}
+                  />
+                </div>
+              )}
+            </Show>
             <Show when={s.control === "css" && withoutStylesheet}>
               <div>
                 This window was opened without your CSS. Open Review Master
@@ -919,7 +951,9 @@ export function settingsWindow(
     );
     const group = () => {
       if (searching()) return within();
-      return groups().includes(selected()) ? selected() : groups()[0];
+      return [MODIFIED, ...groups()].includes(selected())
+        ? selected()
+        : groups()[0];
     };
     createEffect(on([query, group], () => main.scrollTo(0, 0)));
     function choose(name: string) {
@@ -964,15 +998,26 @@ export function settingsWindow(
     const count = (name: string) =>
       name === ALL
         ? matches().length
-        : matches().filter((s) => s.group === name).length;
-    const choices = createMemo(() =>
-      searching() ? [ALL, ...groups()] : groups(),
-    );
-    const results = createMemo(() =>
-      group() === ALL
-        ? matches()
-        : matches().filter((s) => s.group === group()),
-    );
+        : matches().filter((s) =>
+            name === MODIFIED ? modified(s) : s.group === name,
+          ).length;
+    const choices = createMemo(() => [
+      ...(searching() ? [ALL] : []),
+      MODIFIED,
+      ...groups(),
+    ]);
+    const listed = createMemo<{ name: string; rows: Setting[] }>((last) => {
+      const name = group();
+      if (name === ALL) return { name, rows: matches() };
+      // One that is reset there stays until another group is chosen.
+      const stays = (s: Setting) =>
+        last?.name === name && last.rows.includes(s);
+      const rows = matches().filter((s) =>
+        name === MODIFIED ? modified(s) || stays(s) : s.group === name,
+      );
+      return { name, rows };
+    });
+    const results = () => listed().rows;
     const names = (rows: Setting[], key: "group" | "section") =>
       [...new Set(rows.map((s) => s[key]))].sort();
     return (
@@ -1073,54 +1118,63 @@ export function settingsWindow(
                 {results().length === 1 ? "setting" : "settings"}
               </Show>
             </div>
-            <For each={names(results(), "group")}>
-              {(name) => {
-                const rows = createMemo(() =>
-                  results().filter((s) => s.group === name),
-                );
-                return (
-                  <section aria-label={name}>
-                    <div class="settingsHead">
-                      <h2>{name}</h2>
-                      <Reset
-                        rows={all.filter((s) => s.group === name)}
-                        label={`Reset ${name.toLowerCase()}`}
-                      />
-                    </div>
-                    <Show when={name === "Shortcuts"}>
-                      <p>
-                        A shortcut applies in the reader unless it says
-                        otherwise.
-                      </p>
-                    </Show>
-                    <Show when={name === "Assistant"}>
-                      <p>
-                        The assistant is not built yet, so nothing uses these
-                        settings.
-                      </p>
-                    </Show>
-                    <Show when={name === group() && previewed.includes(name)}>
-                      <Preview />
-                    </Show>
-                    <For each={names(rows(), "section")}>
-                      {(section) => (
-                        <>
-                          <Show when={section}>
-                            <h3>{section}</h3>
-                          </Show>
-                          <For
-                            each={rows().filter((s) => s.section === section)}
-                          >
-                            {Field}
-                          </For>
-                        </>
-                      )}
-                    </For>
-                  </section>
-                );
-              }}
-            </For>
-            {props.children}
+            {/* The sample stays in sight as long as the settings do. */}
+            <div>
+              <Show when={results().some((s) => previewed.includes(s.group))}>
+                <Preview />
+              </Show>
+              <For each={names(results(), "group")}>
+                {(name) => {
+                  const rows = createMemo(() =>
+                    results().filter((s) => s.group === name),
+                  );
+                  return (
+                    <section aria-label={name}>
+                      <div class="settingsHead">
+                        <h2>{name}</h2>
+                        <Reset
+                          rows={all.filter((s) => s.group === name)}
+                          label={`Reset ${name.toLowerCase()}`}
+                        />
+                      </div>
+                      <Show when={name === "Shortcuts"}>
+                        <p>
+                          A shortcut applies in the reader unless it says
+                          otherwise.
+                        </p>
+                      </Show>
+                      <Show when={name === "Assistant"}>
+                        <p>
+                          The assistant is not built yet, so nothing uses these
+                          settings.
+                        </p>
+                      </Show>
+                      <For each={names(rows(), "section")}>
+                        {(section) => (
+                          <>
+                            <Show when={section}>
+                              <h3>{section}</h3>
+                            </Show>
+                            <For
+                              each={rows().filter((s) => s.section === section)}
+                            >
+                              {Field}
+                            </For>
+                          </>
+                        )}
+                      </For>
+                    </section>
+                  );
+                }}
+              </For>
+            </div>
+            <Show
+              when={search().every((word) =>
+                "rubric and policy".includes(word),
+              )}
+            >
+              {props.children}
+            </Show>
           </div>
         </div>
       </>

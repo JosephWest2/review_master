@@ -16,6 +16,19 @@ import { choice, desktop } from "./commands";
 import { Icon } from "./Icon";
 import { Keys } from "./Overlay";
 
+// Another year is named.
+function when(time: number) {
+  const date = new Date(time);
+  const now = new Date().getFullYear();
+  return date.toLocaleString(undefined, {
+    year: date.getFullYear() === now ? undefined : "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
 export function Launcher(props: {
   inbox: Inbox;
   loaded: boolean;
@@ -25,6 +38,10 @@ export function Launcher(props: {
   active?: string;
   explore: (repo: string) => void;
   close: () => void;
+  typed: () => void;
+  // New reviews that have not been on the screen here.
+  news: string[];
+  seen: (ids: string[]) => void;
   open: (id: string) => void;
   resolve: (id: string) => void;
   undo: (entry: Entry) => void;
@@ -108,6 +125,27 @@ export function Launcher(props: {
     setPicked(row);
     document.getElementById(rowId(row))?.scrollIntoView({ block: "nearest" });
   }
+  // One that a filter hides, or that is scrolled away, under a dialog or gone in
+  // a moment was not seen.
+  let before: string[] = [];
+  const looks = setInterval(() => {
+    const here = document.hasFocus() && !document.hidden;
+    const now = props.news.filter((id) => {
+      const row = here && document.getElementById(rowId(id));
+      if (!row) return false;
+      const { left, top, width, height } = row.getBoundingClientRect();
+      const x = left + width / 2;
+      return row.contains(document.elementFromPoint(x, top + height / 2));
+    });
+    const seen = now.filter((id) => before.includes(id));
+    before = now;
+    if (seen.length) props.seen(seen);
+  }, 500);
+  onCleanup(() => clearInterval(looks));
+  const filtered = () => {
+    const listed = pending().map((e) => e.review.id);
+    return props.news.filter((id) => !listed.includes(id)).length;
+  };
   let input!: HTMLInputElement;
   onMount(() => {
     input.focus();
@@ -171,14 +209,7 @@ export function Launcher(props: {
                   )}{" "}
                   {r()?.response?.option.label}
                 </small>
-                <small>
-                  {new Date(r()?.updated ?? 0).toLocaleString(undefined, {
-                    month: "short",
-                    day: "numeric",
-                    hour: "numeric",
-                    minute: "2-digit",
-                  })}
-                </small>
+                <small>{when(r()?.updated ?? 0)}</small>
               </button>
               <Flag
                 compact
@@ -236,6 +267,7 @@ export function Launcher(props: {
           onInput={(e) => {
             setSearch(e.currentTarget.value);
             setPicked("");
+            props.typed();
           }}
           onKeyDown={(e) => {
             const id = choice(e, "open", "choose_previous", "choose_next");
@@ -253,6 +285,16 @@ export function Launcher(props: {
             Back to code
           </button>
         </Show>
+        <button
+          class="settingsButton"
+          type="button"
+          aria-label="Settings"
+          title="Settings"
+          aria-haspopup="dialog"
+          onClick={props.settings}
+        >
+          <Icon name="settings" />
+        </button>
       </header>
       <div class="launcherScroll" id={`${prefix}-rows`}>
         <div class="queue" aria-busy={!ready() && !props.failed}>
@@ -293,6 +335,24 @@ export function Launcher(props: {
                   {basename(repo())} ×
                 </button>
               </Show>
+              <span role="status">
+                <Show when={filtered()}>
+                  <button
+                    type="button"
+                    class="link"
+                    title="Show them without a search or filter"
+                    onClick={() => {
+                      input.value = "";
+                      setSearch("");
+                      setMode("any");
+                      setFlaggedOnly(false);
+                      setRepo("");
+                    }}
+                  >
+                    {filtered()} new not shown
+                  </button>
+                </Show>
+              </span>
               <select
                 aria-label="Sort reviews"
                 value={sort()}
@@ -342,17 +402,6 @@ export function Launcher(props: {
         <div class="repos">
           <div class="flex">
             <h2>Repositories</h2>
-            <div class="spacer" />
-            <button
-              class="settingsButton"
-              type="button"
-              aria-label="Settings"
-              title="Settings"
-              aria-haspopup="dialog"
-              onClick={props.settings}
-            >
-              <Icon name="settings" />
-            </button>
           </div>
           <For each={repositories()}>
             {(path) => (
