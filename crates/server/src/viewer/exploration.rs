@@ -1,6 +1,6 @@
 use super::*;
 use crate::operations::Action;
-use rvw_core::{Anchor, Kind, Target, Thread};
+use rvw_core::{Anchor, Item, Kind, ReadingList, Target, Thread};
 use serde_json::{Map, json};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -704,7 +704,19 @@ impl Api {
         match self.store.list_view(shot.repo.clone()).await {
             Ok(list) => {
                 title = Some(list.list.title);
-                revision.items = list.list.items;
+                let payload = match &whole {
+                    Some(whole) => self.saved_exploration(whole).await?.payload,
+                    None => revision.payload.clone(),
+                };
+                let mut items = list.list.items;
+                // The first file alone does not say where the lines of the others are.
+                for item in &mut items {
+                    let path = item.target["path"].as_str();
+                    if path.is_none_or(|path| !has(&payload, path)) {
+                        item.origin = None;
+                    }
+                }
+                revision.items = self.mapped_items(&shot.repo, Some(&payload), items).await?;
                 checks = list.checks;
                 partial = list.partial;
             }
@@ -733,6 +745,65 @@ impl Api {
 }
 
 impl Api {
+    /// The entries of a repository's list with the lines that their code has in this
+    /// version, or in the repository as it is now.
+    pub(crate) async fn mapped_items(
+        &self,
+        repo: &str,
+        to: Option<&Value>,
+        mut items: Vec<Item>,
+    ) -> Result<Vec<Item>> {
+        if items.iter().all(|i| i.origin.is_none()) {
+            return Ok(items);
+        }
+        let (code, repo) = (self.code.clone(), repo.to_owned());
+        let to = to.map(|payload| Revision {
+            payload: payload.clone(),
+            ..Default::default()
+        });
+        let permit = self.viewer.capacity.clone().acquire_owned().await;
+        let permit = permit.expect("viewer remains open");
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            code.follow(&repo, to.as_ref(), &mut items)?;
+            for item in &mut items {
+                item.origin = None;
+            }
+            Ok(items)
+        })
+        .await
+        .map_err(|_| Error::Panic)?
+    }
+
+    pub(crate) async fn items_now(&self, mut list: ReadingList) -> Result<ReadingList> {
+        list.items = self.mapped_items(&list.scope, None, list.items).await?;
+        Ok(list)
+    }
+
+    /// What the store has for the target that a page shows, whose lines can have moved.
+    pub(crate) async fn stored_target(
+        &self,
+        repo: &str,
+        exploration: Option<String>,
+        id: &str,
+        shown: Value,
+    ) -> Result<Value> {
+        let items = self.store.reading_list(repo.to_owned()).await?.items;
+        let Some(item) = items.into_iter().find(|i| i.id == id) else {
+            return Ok(shown);
+        };
+        let stored = item.target.clone();
+        let to = match exploration {
+            Some(id) => Some(self.exploration(&id).await?.1.payload),
+            None => None,
+        };
+        let now = self.mapped_items(repo, to.as_ref(), vec![item]).await?;
+        if now[0].target != shown {
+            return Err(rvw_core::Conflict::StaleItem.into());
+        }
+        Ok(stored)
+    }
+
     pub(crate) async fn mapped_threads(
         &self,
         repo: &str,

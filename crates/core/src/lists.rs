@@ -174,12 +174,20 @@ impl Store {
         let mut items = blocking(move || {
             let existing = revision.as_ref().map_or(previous.as_slice(), |r| &r.items);
             check_addition(existing, &items)?;
-            kind.prepare_items(
-                &scope,
-                revision.as_ref().or(snapshot.as_ref()),
-                ItemSource::Addition(existing),
-                &mut items,
-            )?;
+            let kept = |items: &[_]| origin(kind.as_ref(), &scope, snapshot.as_ref(), items);
+            let read = revision.as_ref().or(snapshot.as_ref());
+            let mut origin = match read {
+                Some(_) => None,
+                None => kept(&items)?,
+            };
+            let source = ItemSource::Addition(existing);
+            kind.prepare_items(&scope, read.or(origin.as_ref()), source, &mut items)?;
+            if snapshot.is_some() {
+                origin = kept(&items)?;
+            }
+            for item in &mut items {
+                item.origin = origin.as_ref().map(|r| r.payload.clone());
+            }
             validate_items(&items)?;
             check_addition(existing, &items)?;
             Ok(items)
@@ -264,33 +272,42 @@ impl Store {
                 Ok(Continue((call, kind, list, version, previous)))
             })
             .await?;
-        let (call, kind, mut list, version, previous) = match plan {
+        let (call, kind, mut list, version, mut previous) = match plan {
             Break(result) => return Ok(result),
             Continue(plan) => plan,
         };
         let author = call.author();
         let (list, retained, moved) = blocking(move || {
+            let origin = origin(kind.as_ref(), &list.scope, None, &list.items)?;
+            // Agents read the lines as they are now, and send those back.
+            let stored = previous.clone();
+            kind.follow(&list.scope, None, &mut previous)?;
             let keep = reader_items(&previous);
+            // Sent without that mark, one whose lines were gone has new lines.
+            let renewed: BTreeSet<_> = list
+                .items
+                .iter()
+                .filter(|i| kind.has_location(&i.target))
+                .map(|i| &i.id)
+                .collect();
+            let stays = |old: &&Item| kind.has_location(&old.target) || !renewed.contains(&old.id);
+            let known: Vec<_> = previous.iter().filter(stays).cloned().collect();
+            let source = ItemSource::Amendment(&known);
             if keep.is_empty() {
-                let source = if previous.is_empty() {
-                    ItemSource::New
-                } else {
-                    ItemSource::Addition(&previous)
-                };
-                kind.prepare_items(&list.scope, None, source, &mut list.items)?;
+                kind.prepare_items(&list.scope, origin.as_ref(), source, &mut list.items)?;
             } else {
                 merge_reader_items(
                     kind.as_ref(),
                     &list.scope,
-                    None,
+                    origin.as_ref(),
                     &mut list.items,
                     &keep,
-                    ItemSource::Addition(&previous),
+                    source,
                 )?;
             }
             validate_items(&list.items)?;
-            // A standalone list has no pinned snapshot. Identity continues
-            // only for the same id and prepared target, regardless of title.
+            // Identity continues only for the same id and prepared target, regardless
+            // of title.
             let targets: BTreeMap<_, _> = list.items.iter().map(|i| (&i.id, &i.target)).collect();
             let retained: Vec<_> = previous
                 .into_iter()
@@ -298,7 +315,22 @@ impl Store {
                 .collect();
             attribute(&mut list.items, &retained, &author);
             let moved = json!(section_moves(&retained, &list.items));
+            // Lines that are gone, or that could not be looked for, keep their origin, so that
+            // they are found later.
+            let lost = |i: &&Item| i.origin.is_some() || !kind.has_location(&i.target);
+            let lost: BTreeSet<_> = retained.iter().filter(lost).map(|i| i.id.clone()).collect();
             let ids: BTreeSet<_> = retained.into_iter().map(|i| i.id).collect();
+            let stored = stored.into_iter().map(|i| (i.id.clone(), i));
+            let mut stored: BTreeMap<_, _> = stored.collect();
+            for item in &mut list.items {
+                let own = matches!(item.added_by, Some(Author::Human { .. }));
+                let stays = ids.contains(&item.id);
+                let old = stored.remove(&item.id);
+                match old.filter(|_| stays && (own || lost.contains(&item.id))) {
+                    Some(old) => (item.target, item.origin) = (old.target, old.origin),
+                    None => item.origin = origin.as_ref().map(|r| r.payload.clone()),
+                }
+            }
             Ok((list, ids, moved))
         })
         .await?;
@@ -500,6 +532,20 @@ impl Store {
         })
         .await
     }
+}
+
+fn origin(
+    kind: &dyn Kind,
+    scope: &str,
+    snapshot: Option<&Revision>,
+    items: &[Item],
+) -> Result<Option<Revision>> {
+    Ok(kind
+        .origin(scope, snapshot, items)?
+        .map(|payload| Revision {
+            payload,
+            ..Default::default()
+        }))
 }
 
 // An addition to an existing section goes after its last item. New

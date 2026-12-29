@@ -244,6 +244,10 @@ pub struct Item {
     pub section: Option<String>,
     pub note: String,
     pub target: Value,
+    /// The version that the lines of an entry in a repository's list are from. The kind
+    /// sets it, and finds the lines in another version with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Value>,
 }
 
 impl Item {

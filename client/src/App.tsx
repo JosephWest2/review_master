@@ -1589,6 +1589,7 @@ export function App() {
     };
   }
   function goRange(item: Item, range: ItemRange) {
+    if (range.gone) return go(item);
     batch(() => {
       const path = onScreen(item) ? item.target.path : undefined;
       go(item, true, atRange(displayed(item, range), path));
@@ -1824,7 +1825,8 @@ export function App() {
   // "shown" is another comparison of the revision on screen, which events keep
   // current.
   type Opening = "restore" | "startup" | "shown";
-  function open(route: Partial<Place>, mode?: Opening) {
+  // With `newer`, a place of an older version, whose entry can have moved.
+  function open(route: Partial<Place> & { newer?: boolean }, mode?: Opening) {
     drop(mode === "restore" || route.review_id !== review()?.id);
     // A person who goes to a place sees its line, whatever Find covers since.
     if (route.position)
@@ -1832,7 +1834,7 @@ export function App() {
     return load(route, mode);
   }
   async function load(
-    route: Partial<Place> & { seek?: boolean },
+    route: Partial<Place> & { seek?: boolean; newer?: boolean },
     mode?: Opening | "replace" | { show: number },
     late?: Promise<void>,
   ) {
@@ -1958,7 +1960,7 @@ export function App() {
         if (navigation !== id) return;
       }
       const revision = data.revision;
-      let change: Place["change"];
+      let change = route.position ? undefined : route.change;
       if (route.seek && route.target) {
         const { path } = route.target;
         const { files, first } = await changedAround(snapshot, path);
@@ -1982,9 +1984,40 @@ export function App() {
         target && !route.item
           ? itemRanges(target, data.checks, data.partial)
           : [];
-      const resume = parts.some((r) => r.read) && parts.find((r) => !r.read);
+      const resume =
+        parts.some((r) => r.read) && parts.find((r) => !(r.read || r.gone));
+      // In a repository the lines of the open entry can have moved with the version.
+      const entry = route.item ?? route.reading?.id;
+      const moved =
+        !route.review_id && entry && (route.newer || selectedId() === entry)
+          ? revision.items.find((i) => i.id === entry)?.target
+          : undefined;
+      const range = (at: Place["range"]) => {
+        const side = at?.side === "base" ? "base_lines" : "lines";
+        if (!at || !moved || !route.target?.[side]) return at;
+        const index = route.target[side].findIndex(
+          ([first, last]) => first === at.first && last === at.last,
+        );
+        const before = side === "lines" ? 0 : (moved.lines?.length ?? 0);
+        const lines = moved[side]?.[index];
+        // One that is gone stays the reader's, so that no other takes its place.
+        if (!lines || moved.gone?.includes(before + index)) return at;
+        return { ...at, first: lines[0], last: lines[1] };
+      };
+      const reading = moved
+        ? route.reading && { id: route.reading.id, target: moved }
+        : route.reading;
+      // The file stays open without lines that are gone.
+      const lost =
+        !!route.item &&
+        !!moved?.missing &&
+        !!route.target &&
+        !route.target.missing;
       const initial =
-        route.target ?? (!route.review_id ? exploration?.target : undefined);
+        (lost && { path: route.target?.path ?? "" }) ||
+        (route.item && !route.target?.checked && moved) ||
+        route.target ||
+        (!route.review_id ? exploration?.target : undefined);
       const next: Place =
         keepFile ??
         (initial
@@ -1992,12 +2025,13 @@ export function App() {
               ...snapshot,
               target: initial,
               change,
-              item: route.item,
+              item: lost ? undefined : route.item,
               itemJump: route.itemJump,
-              range: route.range,
-              kept: route.kept,
+              range: lost ? undefined : range(route.range),
+              kept: lost ? undefined : range(route.kept),
               position: route.position,
-              reading: route.reading,
+              reading:
+                lost && moved && entry ? { id: entry, target: moved } : reading,
               badge: route.badge,
               changes: route.changes,
               split: route.split,
@@ -3749,8 +3783,9 @@ export function App() {
       // Opening the version it had says whether that is there.
       if (loading !== load) return;
     }
-    if (exploration_id !== kept.exploration_id) match = unmarked(match);
-    open({ ...kept, exploration_id, match }, "startup");
+    const newer = exploration_id !== kept.exploration_id;
+    if (newer) match = unmarked(match);
+    open({ ...kept, exploration_id, match, newer }, "startup");
   }
   onMount(() => {
     void look.load();

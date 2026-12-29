@@ -100,6 +100,12 @@ impl Snapshot {
     pub fn checkout(&self) -> Option<&str> {
         self.checkout.as_deref()
     }
+    /// These files alone, to compare without the others.
+    fn keep(&mut self, paths: &BTreeSet<String>) {
+        let kept = paths.iter().filter_map(|p| self.files.get_key_value(p));
+        self.files = Files::new(kept.map(|(p, e)| (p.clone(), e.clone())).collect(), &[]);
+        self.manifest = None;
+    }
     fn content_id<'a>(&'a self, path: &str, entry: &'a Entry) -> Option<&'a str> {
         if entry.unavailable() {
             self.fingerprints.get(path).map(String::as_str)

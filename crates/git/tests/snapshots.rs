@@ -564,6 +564,7 @@ fn item(target: Value) -> core::Item {
         note: String::new(),
         target,
         added_by: None,
+        origin: None,
     }
 }
 fn next(id: core::Id, payload: Value) -> core::RevisionInput {
@@ -1898,6 +1899,17 @@ fn standalone_items_and_quotes_read_only_their_paths_and_write_nothing() {
             0
         );
     }
+}
+
+#[test]
+fn a_listed_item_keeps_its_lines_when_its_old_text_is_lost() {
+    let r = Repo::new();
+    r.file("file", "zero\none\n");
+    let target = json!({"path":"file","lines":[[1,1]]});
+    let mut items = [item(target.clone())];
+    items[0].origin = Some(json!({"head":{"manifest":"0".repeat(64)},"base":null}));
+    r.code().follow(r.scope(), None, &mut items).unwrap();
+    assert_eq!(items[0].target, target);
 }
 
 #[test]

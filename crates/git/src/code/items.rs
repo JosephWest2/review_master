@@ -28,10 +28,14 @@ struct Target {
     base_lines: Vec<Range>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     missing: bool,
+    // In a repository's list, the ranges whose lines are not in this version, head ranges
+    // first. They have their old numbers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gone: Vec<usize>,
 }
 impl Target {
     fn parse(value: &Value) -> Result<Self> {
-        let known = ["path", "lines", "base_lines", "missing"];
+        let known = ["path", "lines", "base_lines", "missing", "gone"];
         let mut names = value.as_object().into_iter().flat_map(|t| t.keys());
         if let Some(name) = names.find(|name| !known.contains(&name.as_str())) {
             anyhow::bail!(
@@ -50,8 +54,11 @@ impl Target {
                     "expected one-based inclusive ranges"
                 );
             }
-            ranges.sort_unstable();
-            ranges.dedup();
+            // Among moved ranges, the old numbers of those that are gone keep their place.
+            if t.gone.is_empty() {
+                ranges.sort_unstable();
+                ranges.dedup();
+            }
         }
         Ok(t)
     }
@@ -275,6 +282,9 @@ impl Comparison<'_> {
 struct Mapping<'a> {
     head: Comparison<'a>,
     base: Option<Comparison<'a>>,
+    // Whether a range can start or end at the line that replaced its own. A review says
+    // that such an item changed.
+    edited: bool,
 }
 impl<'a> Mapping<'a> {
     fn new<'r: 'a>(
@@ -289,13 +299,15 @@ impl<'a> Mapping<'a> {
                 .zip(new.base)
                 .map(|(a, b)| Comparison::build(op, b, Some(a)))
                 .transpose()?,
+            edited: true,
         })
     }
     fn map(&self, op: &mut Operation<'_>, target: &mut Target) -> Result<()> {
         let original = target.path.clone();
         target.path = self.head.canonical(&original).into();
         if !target.lines.is_empty() {
-            target.missing = !move_lines(op, &self.head, &original, &mut target.lines)?;
+            target.missing =
+                !move_lines(op, &self.head, &original, &mut target.lines, self.edited)?;
         }
         if !target.base_lines.is_empty() {
             let Some(base) = &self.base else {
@@ -305,7 +317,8 @@ impl<'a> Mapping<'a> {
             if target.lines.is_empty() {
                 target.path = base.canonical(&original).into();
             }
-            target.missing |= !move_lines(op, base, &original, &mut target.base_lines)?;
+            target.missing |=
+                !move_lines(op, base, &original, &mut target.base_lines, self.edited)?;
         }
         Ok(())
     }
@@ -315,6 +328,7 @@ fn move_lines(
     view: &Comparison<'_>,
     path: &str,
     ranges: &mut [Range],
+    edited: bool,
 ) -> Result<bool> {
     let (before, after) = view.entries(path);
     if before.is_none() || after.is_none() {
@@ -331,6 +345,7 @@ fn move_lines(
             row.left.and_then(|r| r.base),
             row.right.and_then(|r| r.head),
         ) && ends.contains(&old)
+            && (edited || row.left.is_some_and(|r| r.head.is_some()))
         {
             map.insert(old, new);
         }
@@ -339,10 +354,47 @@ fn move_lines(
         let (Some(start), Some(end)) = (map.get(a), map.get(b)) else {
             return Ok(false);
         };
-        *a = *start;
-        *b = *end;
+        let mut now = [*start, *end];
+        if !edited {
+            own_ends(&file.rows, [*a, *b], &mut now);
+        }
+        [*a, *b] = now;
     }
     Ok(true)
+}
+
+// The line that ends a function can be found again at the end of another one that was added
+// below it, and the same goes for its first line and for some between them. So the range
+// starts at the last line like its first one before what is left of it, and ends at the first
+// one like its last after that. A last line at the margin that is there once, as at the end
+// of a function, ends the range where it comes first, but not before another such line that is left.
+fn own_ends(rows: &[Row], [a, b]: Range, [start, end]: &mut Range) {
+    if a == b {
+        return;
+    }
+    let text = |n| rows.iter().find(|r| r.base == Some(n)).map(|r| &r.text);
+    let [first, last] = [text(a), text(b)];
+    let old = rows.iter().filter(|r| r.base > Some(a) && r.base < Some(b));
+    let margin = |t: &String| !t.is_empty() && !t.starts_with([' ', '\t']);
+    let whole = last.is_some_and(margin) && !old.clone().any(|r| Some(&r.text) == last);
+    let kept: Vec<_> = old.clone().filter_map(|r| r.head).collect();
+    let like = |text, from, to| {
+        let new = rows.iter().filter(move |r| Some(&r.text) == text);
+        new.filter_map(|r| r.head)
+            .filter(move |n| (from..to).contains(n))
+    };
+    let headers: BTreeSet<_> = old.map(|r| &r.text).filter(|t| margin(t)).collect();
+    let header = rows.iter().filter(|r| headers.contains(&r.text));
+    let header = header.filter_map(|r| r.head).filter(|n| n < end);
+    let header = header.max().unwrap_or(0);
+    let before = *kept.first().unwrap_or(end);
+    *start = like(first, *start, before).next_back().unwrap_or(*start);
+    let after = if whole && like(last, *start, header).next().is_none() {
+        start
+    } else {
+        kept.last().unwrap_or(start)
+    };
+    *end = like(last, after + 1, *end).next().unwrap_or(*end);
 }
 
 impl Operation<'_> {
@@ -433,7 +485,7 @@ impl Operation<'_> {
             let mapped_owner = (amendment || previous.is_some())
                 && prior.is_some_and(|p| matches!(p.added_by, Some(core::Author::Human { .. })));
             let echoed_missing = before.as_ref().filter(|old| {
-                old.missing
+                (old.missing || !old.gone.is_empty() && old.gone == t.gone)
                     && old.lines == t.lines
                     && old.base_lines == t.base_lines
                     && (old.path == t.path || amendment && old.path == view.canonical(&t.path))
@@ -445,6 +497,7 @@ impl Operation<'_> {
                     t.clone_from(old);
                 } else {
                     t.missing = false;
+                    t.gone.clear();
                 }
             }
             if inherited && !t.missing {
@@ -460,6 +513,7 @@ impl Operation<'_> {
                 }
             }
             if !t.missing
+                && t.gone.is_empty()
                 && let Some(refusal) = view.refusal(self, t)?
             {
                 ensure!(
@@ -504,6 +558,210 @@ impl Operation<'_> {
         }
         self.check()?;
         Ok(result)
+    }
+}
+
+// The entries of a repository's list. Each has the version that its lines are from.
+impl Operation<'_> {
+    pub(super) fn origin(
+        &mut self,
+        snapshot: Option<&Revision>,
+        items: &[Item],
+    ) -> Result<Option<Value>> {
+        if items.is_empty() {
+            return Ok(None);
+        }
+        let paths = items.iter().map(|i| Target::parse(&i.target));
+        let paths = paths.map(|t| t.map(|t| t.path)).collect::<Result<_>>()?;
+        let side = |manifest: Option<&Value>| manifest.map(|m| json!({"manifest":m}));
+        if let Some(Revision { payload, .. }) = snapshot {
+            // Git can drop the commit that they are from.
+            let mut shot = self.read(&payload["head"])?;
+            shot.keep(&paths);
+            self.preserve(shot)?;
+            let [head, base] = ["head", "base"].map(|s| side(payload[s].get("manifest")));
+            return Ok(Some(json!({"head":head,"base":base})));
+        }
+        // All names tell a renamed file from one that was there before. Without them, as
+        // during a merge conflict, a file that goes is missing.
+        let shot = match self.reader.operation().whole() {
+            Ok(shot) if shot.omitted_count == 0 => {
+                let mut listed = shot.clone();
+                listed.keep(&paths);
+                self.preserve(listed)?;
+                shot
+            }
+            _ => {
+                let shot = self.standalone(&paths)?;
+                let mut shot = self.preserve(shot)?;
+                shot.partial = true;
+                shot
+            }
+        };
+        let saved = self.save(&shot, "", None)?;
+        Ok(Some(
+            json!({"head":side(saved.get("manifest")),"base":null}),
+        ))
+    }
+
+    fn whole(&mut self) -> Result<Snapshot> {
+        match repository_at(&self.reader.root)? {
+            Some(Repository::Bare) => Ok(self.head("HEAD")?.0),
+            _ => self.worktree(),
+        }
+    }
+
+    /// While something that the list needs cannot be read, as during a merge conflict or in a
+    /// damaged store, its entries keep their lines. That is no proof that the code is gone.
+    pub(super) fn follow(&mut self, to: Option<&Revision>, items: &mut [Item]) -> Result<()> {
+        let (head, base) = if let Some(to) = to {
+            self.snapshots(to)?
+        } else {
+            let listed = items.iter().filter(|i| i.origin.is_some());
+            let paths = listed.filter_map(|i| i.target["path"].as_str().map(str::to_owned));
+            let paths = paths.collect();
+            let Ok(mut head) = found(self.standalone(&paths))? else {
+                return Ok(());
+            };
+            // Only all files say where one that has gone from its path is now.
+            if paths.iter().any(|p| !head.files.contains_key(p)) {
+                let Ok(all) = found(self.whole())? else {
+                    return Ok(());
+                };
+                if all.omitted_count == 0 {
+                    head = all;
+                }
+            }
+            (head, None)
+        };
+        let mut origins = BTreeMap::<String, Vec<&mut Item>>::new();
+        for item in items {
+            if let Some(origin) = &item.origin {
+                origins.entry(origin.to_string()).or_default().push(item);
+            }
+        }
+        let mut fault = None;
+        for items in origins.into_values() {
+            let from = Revision {
+                payload: items[0].origin.clone().unwrap_or_default(),
+                ..Default::default()
+            };
+            let (mut old, mut old_base) = match found(self.snapshots(&from))? {
+                Ok(shots) => shots,
+                Err(e) => {
+                    fault = Some(e);
+                    continue;
+                }
+            };
+            let (mut new, mut new_base) = (head.clone(), base.clone());
+            // Without a base the page says that old lines are not shown.
+            let same_base = match (&old_base, &new_base) {
+                (Some(a), Some(b)) => a.manifest.is_some() && a.manifest == b.manifest,
+                _ => true,
+            };
+            let paths: BTreeSet<_> = items
+                .iter()
+                .filter_map(|i| i.target["path"].as_str().map(str::to_owned))
+                .collect();
+            for path in &paths {
+                if let Some(entry) = old.files.get(path)
+                    && self.reader.store.has(&entry.id)
+                {
+                    old.stored.insert(entry.id.clone());
+                }
+            }
+            // Only a file that has gone from its path is looked for among those that are new.
+            if old.partial || paths.iter().all(|p| new.files.contains_key(p)) {
+                for shot in [&mut old, &mut new] {
+                    shot.keep(&paths);
+                }
+                for shot in [&mut old_base, &mut new_base].into_iter().flatten() {
+                    shot.keep(&paths);
+                }
+            }
+            let from = Comparison::build(self, &old, old_base.as_ref())?;
+            let at = Comparison::build(self, &new, new_base.as_ref())?;
+            let mut mapping = Mapping::new(self, &from, &at)?;
+            mapping.edited = false;
+            for item in items {
+                self.check()?;
+                let target = Target::parse(&item.target)?;
+                match found(self.followed(&mapping, target, same_base))? {
+                    Ok(target) => {
+                        item.target = serde_json::to_value(target)?;
+                        item.origin = None;
+                    }
+                    Err(e) => fault = Some(e),
+                }
+            }
+        }
+        if let Some(e) = fault {
+            let why =
+                "Entries of a reading list keep their old lines, because their text cannot be read";
+            command::unreadable(&e, why);
+        }
+        Ok(())
+    }
+
+    fn followed(
+        &mut self,
+        mapping: &Mapping<'_>,
+        mut target: Target,
+        same_base: bool,
+    ) -> Result<Target> {
+        let place = |path: &str| Target {
+            path: path.into(),
+            ..Default::default()
+        };
+        target.missing = false;
+        let mut moved = place(&target.path);
+        mapping.map(self, &mut moved)?;
+        // One range can be gone without the others.
+        let mut gone = vec![];
+        let heads = target.lines.len();
+        let bases = if same_base {
+            0
+        } else {
+            target.base_lines.len()
+        };
+        for index in 0..heads + bases {
+            let mut one = place(&target.path);
+            let (ranges, range) = if index < heads {
+                (&mut one.lines, &mut target.lines[index])
+            } else {
+                (&mut one.base_lines, &mut target.base_lines[index - heads])
+            };
+            ranges.push(*range);
+            mapping.map(self, &mut one)?;
+            match one.lines.first().or(one.base_lines.first()) {
+                Some(now) if !one.missing => *range = *now,
+                _ => gone.push(index),
+            }
+        }
+        target.missing =
+            heads + bases > 0 && gone.len() == target.lines.len() + target.base_lines.len();
+        if !target.missing {
+            target.path = moved.path;
+            target.gone = gone;
+        }
+        Ok(target)
+    }
+}
+
+// What could not be read, unless the whole operation stopped.
+fn found<T>(result: Result<T>) -> Result<Result<T>> {
+    let limits = [
+        "repository byte limit exceeded",
+        "blob read budget exceeded",
+    ];
+    match result {
+        Err(e)
+            if command::stopped(&e).is_some()
+                || limits.contains(&e.root_cause().to_string().as_str()) =>
+        {
+            Err(e)
+        }
+        other => Ok(other),
     }
 }
 
@@ -802,7 +1060,7 @@ impl Operation<'_> {
             };
             let mut loc = original.clone();
             if let Some(lines) = &mut loc.lines
-                && !move_lines(self, &timeline, &path, std::slice::from_mut(lines))?
+                && !move_lines(self, &timeline, &path, std::slice::from_mut(lines), true)?
             {
                 continue;
             }
@@ -857,4 +1115,16 @@ fn history_propagates_timeouts_and_corruption() {
             message
         );
     }
+}
+
+#[test]
+fn a_limit_or_a_timeout_stops_a_list_and_a_fault_does_not() {
+    for message in [
+        "git timed out",
+        "repository byte limit exceeded",
+        "blob read budget exceeded",
+    ] {
+        assert!(found::<()>(Err(anyhow::anyhow!(message))).is_err());
+    }
+    assert!(found::<()>(Err(anyhow::anyhow!("corrupt stored blob"))).is_ok());
 }

@@ -496,9 +496,27 @@ impl Kind for Code {
             .and_then(|reader| reader.operation().items(revision, source, items))
             .map_err(invalid)
     }
+    fn origin(
+        &self,
+        scope: &str,
+        snapshot: Option<&Revision>,
+        items: &[Item],
+    ) -> core::Result<Option<Value>> {
+        self.reader(scope)
+            .and_then(|reader| reader.operation().origin(snapshot, items))
+            .map_err(invalid)
+    }
+    fn follow(&self, scope: &str, to: Option<&Revision>, items: &mut [Item]) -> core::Result<()> {
+        if items.iter().all(|i| i.origin.is_none()) {
+            return Ok(());
+        }
+        self.reader(scope)
+            .and_then(|reader| reader.operation().follow(to, items))
+            .map_err(invalid)
+    }
     fn has_location(&self, target: &Value) -> bool {
         // Distinct ranges deleted in different revisions can share their last coordinates.
-        target["missing"] != true
+        target["missing"] != true && target["gone"].is_null()
     }
     fn anchor(
         &self,

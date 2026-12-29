@@ -18,6 +18,7 @@ import {
   type ItemRange,
   itemRanges,
   type ListDestination,
+  present,
   request,
   type Target,
   type Ticks,
@@ -368,6 +369,10 @@ export function Reading(props: {
             const record = () => list().get(id);
             const item = () => record()?.item;
             const target = () => item()?.target;
+            const here = () => {
+              const target = item()?.target;
+              return target && present(target);
+            };
             const read = () => Object.hasOwn(props.checks, id);
             const parts = createMemo(() => {
               const value = item();
@@ -381,7 +386,7 @@ export function Reading(props: {
               () =>
                 props.threads.filter((t) => {
                   const a = t.anchor.data,
-                    row = target();
+                    row = here();
                   if (
                     !a ||
                     !row ||
@@ -395,8 +400,8 @@ export function Reading(props: {
             );
             const range = () =>
               [
-                target()?.base_lines ? `−${ranges(target()?.base_lines)}` : "",
-                ranges(target()?.lines),
+                here()?.base_lines ? `−${ranges(here()?.base_lines)}` : "",
+                ranges(here()?.lines),
               ]
                 .filter(Boolean)
                 .join(" · ");
@@ -556,6 +561,9 @@ export function Reading(props: {
                               {lines()}
                               <Show when={part().side === "base"}>
                                 <small>Base</small>
+                              </Show>
+                              <Show when={part().gone}>
+                                <small class="warning">Missing</small>
                               </Show>
                             </button>
                           </div>
