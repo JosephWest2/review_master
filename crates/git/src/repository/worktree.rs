@@ -426,6 +426,42 @@ impl Indexed {
     }
 }
 
+impl Snapshot {
+    /// Takes the files of another version in place of its own.
+    fn keeps(&mut self, first: &Self, files: &mut BTreeMap<String, Entry>) {
+        for (path, entry) in &first.files {
+            if files.get(path) == Some(entry) {
+                continue;
+            }
+            // One can have become a folder, or a folder a file.
+            files.retain(|p, _| {
+                let inside =
+                    |a: &str, b: &str| a.strip_prefix(b).is_some_and(|r| r.starts_with('/'));
+                !inside(p, path) && !inside(path, p)
+            });
+            files.insert(path.clone(), entry.clone());
+            if first.stored.contains(&entry.id) {
+                self.stored.insert(entry.id.clone());
+            }
+            for (all, some) in [
+                (&mut self.raw_filters, &first.raw_filters),
+                (&mut self.uncertain, &first.uncertain),
+                (&mut self.changing, &first.changing),
+            ] {
+                all.remove(path);
+                all.extend(some.get(path).cloned());
+            }
+            self.fingerprints.remove(path);
+            if let Some(id) = first.fingerprints.get(path) {
+                self.fingerprints.insert(path.clone(), id.clone());
+            }
+            if first.untracked.contains(path) && !self.untracked.contains(path) {
+                self.untracked.push(path.clone());
+            }
+        }
+    }
+}
+
 /// The blobs of the checkout.
 #[derive(Default)]
 struct Protected<'a> {
@@ -525,6 +561,21 @@ impl Operation<'_> {
             return self.commit_paths(&id, Some(paths));
         }
         self.capture(Some(paths), self.reader.budgets.bytes)
+    }
+
+    /// These files as they are, saved like all of a working tree.
+    pub(crate) fn some(&mut self, paths: &BTreeSet<String>) -> Result<Snapshot> {
+        let mut shot = self.standalone(paths)?;
+        for (id, bytes) in &self.blobs {
+            self.reader.store.put(id, bytes)?;
+            shot.stored.insert(id.clone());
+        }
+        let files = shot.files.iter().map(|(p, e)| (p.clone(), e.clone()));
+        let mut files = files.collect();
+        let mut room = self.reader.budgets.bytes;
+        self.preserve_index(&mut shot, &mut files, &Protected::default(), &mut room)?;
+        shot.files = Files::new(files, &[]);
+        Ok(shot)
     }
 
     /// A look at each file takes much longer than its line, so several threads share them.
@@ -968,6 +1019,9 @@ impl Operation<'_> {
             self.preserve_index(&mut shot, &mut uncertain, &protected, &mut remaining)?;
         }
         files.extend(uncertain);
+        if let Some(first) = self.first.as_ref().filter(|_| only.is_none()) {
+            shot.keeps(first, &mut files);
+        }
         // The version before this one also has the parts with files that changed since the
         // commit.
         let before = kept::newest(only.is_none());
@@ -994,7 +1048,48 @@ impl IndexStamps {
     }
 }
 
+/// With more files than this, listing them takes longer than anybody should wait for the
+/// first one.
+const MANY: usize = 60_000;
+
 impl Reader {
+    /// Whether listing all files takes long.
+    pub fn lists_slowly(&self) -> bool {
+        let count = || -> Result<usize> {
+            let git = self.root.join(".git");
+            let index = if git.is_dir() {
+                git.join("index")
+            } else {
+                let args = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+                self.operation().path(&args)?
+            };
+            // It begins with a name, a version and the number of its entries.
+            let mut header = [0; 12];
+            fs::File::open(index)?.read_exact(&mut header)?;
+            Ok(u32::from_be_bytes(header[8..].try_into()?) as usize)
+        };
+        count().is_ok_and(|count| count > MANY && count <= self.budgets.files)
+    }
+
+    /// What this path can open with: the file, or some files of the folder. Of the root it
+    /// is those directly in it.
+    pub fn first_files(&self, path: &str) -> Option<BTreeSet<String>> {
+        let mut op = self.operation();
+        if !path.is_empty() && !self.root.join(path).is_dir() {
+            return Some(BTreeSet::from([path.into()]));
+        }
+        let folder = format!("{path}/");
+        let mut args = vec!["--literal-pathspecs", "ls-files", "-z"];
+        if !path.is_empty() {
+            args.extend(["--", &folder]);
+        }
+        let names = op.listing(|op, limit| op.git(&args, &[], limit)).ok()?;
+        let names = names.split(|b| *b == 0).filter(|name| !name.is_empty());
+        let names = names.filter(|name| !path.is_empty() || !name.contains(&b'/'));
+        let names = names.filter_map(|name| std::str::from_utf8(name).ok());
+        Some(names.take(100).map(str::to_owned).collect())
+    }
+
     /// A checkout and return can restore every byte that the indexer read.
     /// Use the same no-follow lookup as the snapshot, including for symlinks.
     pub fn index_stamps(root: &Path, saved: &Snapshot) -> Result<IndexStamps> {

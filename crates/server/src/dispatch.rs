@@ -596,7 +596,8 @@ impl Api {
                     ),
                     (None, None, Some(id)) => {
                         let id: String = decode(id.clone())?;
-                        let (target, revision) = self.exploration(&id).await?.thread_target(id);
+                        let (id, shot) = self.exploration(&id).await?;
+                        let (target, revision) = shot.thread_target(id);
                         (target, Some(revision))
                     }
                     _ => {
@@ -773,7 +774,8 @@ impl Api {
         }
         if let Some(id) = v.get("exploration_id") {
             let id: String = decode(id.clone())?;
-            subjects.push(("The exploration".into(), self.exploration(&id).await?.repo));
+            let shot = self.saved_exploration(&id).await?;
+            subjects.push(("The exploration".into(), shot.repo));
         }
         if subjects.is_empty() {
             return Ok(());
@@ -820,6 +822,25 @@ impl Api {
     }
 
     pub(super) async fn owner(
+        &self,
+        browser: core::Browser,
+        action: &str,
+        v: Value,
+    ) -> Result<Value> {
+        // What a person saves while all files are being listed waits for them. It is saved
+        // also when the page that sent it is gone by then.
+        let saves = matches!(action, "comment" | "add_items")
+            || action == "read_files" && !v["mark"].is_null();
+        if !saves {
+            return self.answer_owner(browser, action, v).await;
+        }
+        let (api, action) = (self.clone(), action.to_owned());
+        tokio::spawn(async move { api.answer_owner(browser, &action, v).await })
+            .await
+            .map_err(|_| Error::Panic)?
+    }
+
+    async fn answer_owner(
         &self,
         browser: core::Browser,
         action: &str,
@@ -987,7 +1008,7 @@ impl Api {
             if action == "add_items" {
                 unpack_items(&mut v)?;
                 if let Some(value) = v.get("exploration_id") {
-                    let shot = self.exploration(&decode::<String>(value.clone())?).await?;
+                    let (_, shot) = self.exploration(&decode::<String>(value.clone())?).await?;
                     if !matches!(&target, Target::Scope {scope,..} if *scope==shot.repo) {
                         return Err(invalid("Choose this repository's reading list"));
                     }
@@ -1090,7 +1111,7 @@ impl Api {
         if action == "get_review" {
             let mut view = self.store.view(id, decode(v["revision"].take())?).await?;
             if let Some(value) = v.get("exploration_id") {
-                let shot = self.exploration(&decode::<String>(value.clone())?).await?;
+                let (_, shot) = self.exploration(&decode::<String>(value.clone())?).await?;
                 if shot.repo != view.entry.review.scope {
                     return Err(invalid("Choose this review's repository"));
                 }

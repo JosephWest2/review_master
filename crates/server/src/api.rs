@@ -36,7 +36,7 @@ struct Grant {
     _file: Option<tempfile::TempPath>,
 }
 
-fn random_key() -> Result<String> {
+pub(crate) fn random_key() -> Result<String> {
     let mut random = [0; 32];
     getrandom::fill(&mut random)?;
     Ok(random.iter().map(|b| format!("{b:02x}")).collect())

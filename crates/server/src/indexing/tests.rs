@@ -4213,7 +4213,7 @@ async fn an_index_is_built_again_after_an_edit_but_never_in_a_loop() -> anyhow::
     assert!(api.gave_up(scope));
     let shot = api.explore(json!({"path":root})).await?;
     let id = shot["exploration_id"].as_str().unwrap();
-    let explored = api.exploration(id).await?;
+    let explored = api.saved_exploration(id).await?;
     let revision = rvw_core::Revision {
         payload: explored.payload,
         ..Default::default()
@@ -4283,7 +4283,7 @@ async fn the_panel_says_what_a_build_would_lack_before_it_runs() -> anyhow::Resu
     let shot = fake.api.explore(json!({"path":root})).await?;
     let id = shot["exploration_id"].as_str().unwrap();
     let revision = rvw_core::Revision {
-        payload: fake.api.exploration(id).await?.payload,
+        payload: fake.api.saved_exploration(id).await?.payload,
         ..Default::default()
     };
     let list = crate::operations::Action::ListIndexers;
@@ -4951,7 +4951,7 @@ async fn a_build_nobody_asked_for_has_what_the_index_was_built_with() -> anyhow:
     assert!(!text.contains("builds it by itself"), "{text}");
     let id = shot["exploration_id"].as_str().unwrap();
     let revision = rvw_core::Revision {
-        payload: fake.api.exploration(id).await?.payload,
+        payload: fake.api.saved_exploration(id).await?.payload,
         ..Default::default()
     };
     let list = crate::operations::Action::ListIndexers;

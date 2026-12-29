@@ -42,6 +42,8 @@ export function Blurb(props: {
   // Why nothing can be sent any more.
   ended?: string;
   pending: boolean;
+  // It is saved when all files of a very large repository are listed.
+  lists: boolean;
   close: () => void;
   change: (body: string) => void;
   send: (body: string) => void;
@@ -334,10 +336,17 @@ export function Blurb(props: {
           </div>
         </Show>
         <div class="blurbActions">
-          <span>
-            <Keys id="close" first />
-            Keep draft
-          </span>
+          <Show
+            when={props.pending && props.lists}
+            fallback={
+              <span>
+                <Keys id="close" first />
+                Keep draft
+              </span>
+            }
+          >
+            <span role="status">Saving when all files are listed…</span>
+          </Show>
           <div class="spacer" />
           <Show when={props.canPush}>
             <label title="Send this code immediately, even while holding other comments">

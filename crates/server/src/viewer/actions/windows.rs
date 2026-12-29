@@ -187,6 +187,10 @@ impl Windows {
         let window = Window::new("test".into(), json!({"exploration_id":id})).unwrap();
         self.entries().insert(window.id.clone(), window);
     }
+    #[cfg(test)]
+    pub fn forget(&self) {
+        self.entries().clear();
+    }
     pub(super) fn publish(
         &self,
         window: Window,
@@ -370,8 +374,12 @@ impl Api {
         let repo = match known {
             Some(repo) => repo,
             None => {
-                let (repo, revision) = self.subject(shot).await?;
-                self.shown(repo.clone(), revision);
+                // Agents find the window before all files are listed.
+                let mut fields = shot.as_object().cloned().unwrap_or_default();
+                let (repo, revision) = self.shown_subject(&mut fields, true).await?;
+                if !exploration::partial(&revision.payload) {
+                    self.shown(repo.clone(), revision);
+                }
                 repo
             }
         };

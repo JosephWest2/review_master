@@ -111,6 +111,8 @@ interface Snapshot {
   compare?: "direct" | "merge_base";
   requested_commit?: string;
   live?: boolean;
+  // The files that it has, while all are being listed.
+  partial?: string[];
   // The one that is checked out in the working tree, if any.
   branch?: string;
   requested: string;

@@ -315,15 +315,10 @@ generated, with 20,041 folders. The one with 49,981 is a part of it.
 
 | | Target | 49,981 files | Linux 6.18, 91,166 | Kibana, 143,314 | 400,001 files |
 | --- | --- | --- | --- | --- | --- |
-| `rvw <folder>` returns | 3 s | 0.27 s (0.9) | 1.6 s (2.3) | 2.9 s (5.8) | 3.4 s (10.3) |
-| First source after that | 500 ms | 0.25 s (0.4) | 0.24 s (0.9) | 0.25 s (0.8) | 0.26 s (1.4) |
-| Explorer complete | 500 ms | 0.27 s (2.5) | 0.25 s (6.0) | 0.26 s (25.7) | 0.28 s (97.8) |
-| Sent to the page by then | 2 MB | 0.9 MB (22) | 0.9 MB (35) | 0.9 MB (72) | 0.9 MB (166) |
+| Sent to the page with the explorer | 2 MB | 0.9 MB (22) | 0.9 MB (35) | 0.9 MB (72) | 0.9 MB (166) |
 | *Find a file*, first match | 500 ms | 0.09 s (0.16) | 0.14 s (0.26) | 0.37 s (0.65) | 0.46 s (0.79) |
 | Submit 300 changed files | 1 s | 0.16 s (0.8) | 0.25 s (1.5) | 1.0 s (5.3) | 0.9 s (5.5) |
 | `j`, median of ten | 150 ms | 58 ms (70) | 56 ms (93) | 86 ms (424) | 94 ms (745) |
-| An edit is noticed | 8 s | 1.7 s (2.6) | 1.7 s (3.1) | 3.2 s (7.6) | 5.5 s (13.9) |
-| Processor while a window watches | 40 % of a core | 10 % (37) | 16 % | 30 % (82) | 30 % (98) |
 | Daemon before the parser has its index | 500 MB | 65 MB (322) | 86 MB (508) | 157 MB (1,791) | 335 MB (3,044) |
 | Daemon 80 s after the window closed | 50 MB | — | 42 MB (46) | 41 MB (42) | 42 MB (42) |
 
@@ -333,6 +328,31 @@ generated, with 20,041 folders. The one with 49,981 is a part of it.
   `git status` alone takes 0.8.
 - A filter that matches 179,578 of 400,001 files is complete after 2.8 s. *Contains* takes as long as a
   search, 5.4 s there.
+
+The first source does not wait for the list of files. Medians of three runs, from the start of `rvw`
+with a daemon running, on a faster 4-core cloud Linux (2026-12-29, ab27a3e2 and later). In brackets
+`main` at 3b34fcde on the same machine:
+
+| | Target | 2,001 files | 50,001 | Linux 7.4, 98,444 | Kibana, 143,316 | 400,001 |
+| --- | --- | --- | --- | --- | --- | --- |
+| First source | 1 s | 0.32 s (0.32) | 0.53 s (0.52) | 0.38 s (0.84) | 0.47 s (1.43) | 0.55 s (2.20) |
+| Explorer | 3 s | 0.32 s (0.32) | 0.53 s (0.52) | 0.98 s (0.77) | 1.58 s (1.33) | 2.16 s (2.20) |
+| `rvw <folder>` returns | 3 s | 0.08 s (0.08) | 0.27 s (0.28) | 0.75 s (0.58) | 1.47 s (1.17) | 2.38 s (1.96) |
+
+Edits of a file that is not open, 14 at random moments with the window in front, and what a window
+that watches takes of a processor core:
+
+| | Target | Kibana | 400,001 files |
+| --- | --- | --- | --- |
+| Until the page has the edit, median | 8 s | 2.8 s (2.9) | 6.6 s (7.1) |
+| The slowest | 8 s | 7.0 s (4.3) | **9.8 s** (10.3) |
+| Back at the window half a second after an edit, median | 2 s | — | 1.5 s (7.2) |
+| Processor while a window watches | 40 % of a core | 25 % (25) | 35 % (34) |
+
+- With 400,001 files the slowest edit and the processor cannot both keep their target. A look takes
+  2.5 s of processor time, 0.9 of it for Git. With a rest of three times its length instead of four the
+  slowest edit took 7.9 s and the window 43 to 52 % of a core.
+- `rvw` returns up to 0.4 s later than before, because the page loads beside the listing.
 
 ## Not yet measured
 

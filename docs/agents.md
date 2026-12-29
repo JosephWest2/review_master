@@ -42,14 +42,17 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 A new operation goes into `crates/server/src/operations.rs` and into this table.
 
 Opening a path with `rvw .` prints how the window or browser opens, then navigation. It starts
-the browser after that, and nothing waits for pairing.
+the browser after that, or before it in a repository with more than 60,000 files, and nothing
+waits for pairing.
 While the person types in the window, a notice there offers the page instead of opening it. The
 command line says so, and `get_context`, `show` and `annotate` answer with `offered` while the
 notice is there. If the notice goes without being opened, the `view` ends with it.
 `get_context`, `show` and `annotate` return the same information in `navigation` on both
 interfaces. Each entry names a project with an indexer by language and directory, with the
 `state` of its index for the displayed snapshot. `guidance` says what that means and what to do.
-An entry has none if one before it says the same. The texts are settings:
+An entry has none if one before it says the same. A `show` that opens a window on a repository
+with more than 60,000 files leaves `navigation` out, because its files are still being listed.
+The next answer has it. The texts are settings:
 
 | `state` | Setting | An offer |
 | --- | --- | --- |

@@ -11,6 +11,7 @@ import {
 import {
   type Comparison,
   type Interval,
+  OwnerError,
   request,
   type Side,
   type View,
@@ -77,7 +78,12 @@ function key(d: Draft) {
     d.anchor,
   ]);
 }
-type Drafts = Record<string, Draft & { body: string }>;
+interface Saved extends Draft {
+  body: string;
+  // What was sent of it and has no answer yet. Sent again with the key, it is there once.
+  sent?: { key: string; body: string; push: boolean };
+}
+type Drafts = Record<string, Saved>;
 // The desktop app has one window, whose drafts outlast it. A tab has its own.
 export const storage = desktop ? localStorage : sessionStorage;
 // The page of an earlier build kept those of the window like those of a tab. They must
@@ -190,6 +196,14 @@ export function feedback(
     });
   });
   createEffect(on(snapshot, () => setBefore([])));
+  function store(next: Drafts) {
+    saved = next;
+    try {
+      keep(next);
+    } catch {
+      fail("Drafts will only last until reload.");
+    }
+  }
   function save(d: Draft, body: string, pushing = push()) {
     const next = { ...saved };
     if ((body && body !== d.held) || pushing)
@@ -200,14 +214,23 @@ export function feedback(
         push: pushing,
         held: d.held,
         body,
+        sent: saved[key(d)]?.sent,
       };
     else delete next[key(d)];
-    saved = next;
-    try {
-      keep(next);
-    } catch {
-      fail("Drafts will only last until reload.");
-    }
+    store(next);
+  }
+  function remember(d: Draft, sent: Saved["sent"]) {
+    const draft = saved[key(d)];
+    if (draft) store({ ...saved, [key(d)]: { ...draft, sent } });
+  }
+  // It was not saved. Without a clear answer it can be there.
+  function refused(d: Draft, e: unknown) {
+    if (
+      e instanceof OwnerError &&
+      e.status < 500 &&
+      ![401, 408].includes(e.status)
+    )
+      remember(d, undefined);
   }
   let prior: Element | null;
   // Whether the box that is open is about code in the second pane.
@@ -567,9 +590,24 @@ export function feedback(
     if (pending() || (!discard && !pushing && !body.trim())) return;
     setPending(true);
     try {
-      const { review_id } = d.destination;
+      const { review_id, exploration_id } = d.destination;
+      // Such a comment can wait until all files are listed.
+      if (!d.thread && !discard && exploration_id) {
+        const last = saved[key(d)]?.sent;
+        const again = last?.body === body && last.push === pushing;
+        const id = again ? last.key : crypto.randomUUID();
+        save(d, body, pushing);
+        remember(d, { key: id, body, push: pushing });
+      }
       const result = !d.thread
-        ? await post(d.destination, d.anchor, body, pushing, previousPane(d))
+        ? await post(
+            d.destination,
+            d.anchor,
+            body,
+            pushing,
+            previousPane(d),
+            saved[key(d)]?.sent?.key,
+          )
         : d.held !== undefined && heldAt(current(), d.held) >= 0
           ? await edit(review_id, d.thread, d.held, discard ? undefined : body)
           : await reply(d.thread, body);
@@ -577,7 +615,7 @@ export function feedback(
       if (sent) {
         save(d, "", false);
         setDrafts(saved);
-      }
+      } else remember(d, undefined);
       // The draft can have been opened again from Feedback meanwhile.
       const now = open();
       if (now && now !== d && sent && key(now) === key(d)) close();
@@ -605,10 +643,32 @@ export function feedback(
         });
       }
     } catch (e) {
+      refused(d, e);
       fail(e);
     } finally {
       setPending(false);
     }
+  }
+  // The page was closed or reloaded before the answer.
+  for (const d of Object.values(saved)) {
+    const { sent } = d;
+    if (!sent) continue;
+    post(d.destination, d.anchor, sent.body, sent.push, false, sent.key)
+      .then(() => {
+        const now = saved[key(d)];
+        if (now?.sent?.key !== sent.key) return;
+        // Whoever wrote on meanwhile keeps that.
+        if (now.body !== sent.body) return remember(d, undefined);
+        const at = open();
+        save(d, "", false);
+        setDrafts(saved);
+        if (at && key(at) === key(d)) close(false);
+      })
+      .then(refresh)
+      .catch((e) => {
+        refused(d, e);
+        fail(e);
+      });
   }
   const changeState = (resolved: boolean) => {
     const t = current();
@@ -1056,6 +1116,7 @@ export function feedback(
           thread={current()}
           original={d.gone ? () => openDraft(d) : openOriginal()}
           pending={pending()}
+          lists={!!view()?.revision.payload.head.partial}
           active={active()}
           ended={active() ? undefined : view()?.entry?.review.status}
           hold={hold()}

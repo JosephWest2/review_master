@@ -58,6 +58,7 @@ pub(super) struct Viewer {
     /// How often a mark on a changed file was set or taken back.
     marks: tokio::sync::watch::Sender<u64>,
     quotes: rows::Lru<(rows::FileKey, bool), String>,
+    whole: exploration::Whole,
 }
 
 impl Viewer {
@@ -107,6 +108,7 @@ impl Default for Viewer {
             indexes: tokio::sync::watch::channel((0, String::new())).0,
             marks: tokio::sync::watch::channel(0).0,
             quotes: Default::default(),
+            whole: Default::default(),
         }
     }
 }
@@ -389,19 +391,54 @@ impl Api {
         .map_err(|_| Error::Panic)?
     }
 
+    fn rows_index(
+        &self,
+        (scope, revision): (String, Revision),
+        shot: actions::Shot,
+    ) -> Result<Arc<navigation::Subject>> {
+        let reader = self.code.reader(&scope).map_err(read_error)?;
+        let (directory, owner) = (self.directory.clone(), Arc::downgrade(&self.viewer));
+        let ask = navigation::Ask::Rows;
+        let background = &self.viewer.background;
+        let job = background.schedule(scope, &reader, &revision, ask, directory, owner)?;
+        job.called_by(shot);
+        Ok(job)
+    }
+
     pub(super) async fn viewer_request(&self, name: &str, mut input: Value) -> Result<Response> {
         let shot = actions::shot(&input);
         let fields = input
             .as_object_mut()
             .ok_or_else(|| invalid("Expected a JSON object"))?;
         let document = name == "markdown";
+        let text = document && fields.contains_key("text");
+        // Reading the file that a page starts with does not wait for all others.
+        let mut subject = None;
+        let mut some = None;
+        if !text {
+            let all = fields.clone();
+            let path = all.get("path").and_then(Value::as_str).unwrap_or("");
+            let reads = matches!(
+                name,
+                "file_rows" | "markdown" | "editor_status" | "open_editor"
+            );
+            let shown = self.shown_subject(fields, true).await?;
+            subject = Some(if !exploration::partial(&shown.1.payload) {
+                shown
+            } else if reads && exploration::has(&shown.1.payload, path) {
+                some = Some(all);
+                shown
+            } else {
+                self.viewer_subject(&mut all.clone()).await?
+            });
+        }
+        let (scope, revision) = subject.unwrap_or_default();
         if name == "file_rows" && fields.remove("colour") == Some(Value::Bool(true)) {
             let path = decode(fields.get("path").cloned().unwrap_or_default())?;
-            let (scope, revision) = self.viewer_subject(&mut fields.clone()).await?;
-            self.colour(scope, revision, path).await?;
+            self.colour(scope.clone(), revision.clone(), path).await?;
         }
         // Keep the permit in the blocking task even on disconnect.
-        let permit = if document && fields.contains_key("text") {
+        let permit = if text {
             &self.viewer.text
         } else {
             &self.viewer.capacity
@@ -423,7 +460,6 @@ impl Api {
             .await
             .map_err(|_| invalid("Cannot render Markdown"))?;
         }
-        let (scope, revision) = self.viewer_subject(fields).await?;
         let directory = self.directory.clone();
         let editor = matches!(name, "editor_status" | "open_editor");
         let command = (name == "open_editor").then(|| self.settings.snapshot().editor());
@@ -434,6 +470,7 @@ impl Api {
             && decode::<bool>(fields.remove("navigation").unwrap_or(Value::Bool(false)))?;
         let code = self.code.clone();
         let viewer = self.viewer.clone();
+        let api = self.clone();
         tokio::task::spawn_blocking(move || {
             let reader = code.reader(&scope).map_err(read_error)?;
             if editor {
@@ -486,10 +523,17 @@ impl Api {
                 Some("links") => navigation::Ask::Links,
                 _ => navigation::Ask::Point,
             };
-            let job = viewer
-                .background
-                .schedule(scope, &reader, &revision, ask, directory, owner)?;
-            job.called_by(shot);
+            let job = if some.is_some() {
+                // No index is of the first file alone.
+                let (revision, known) = (revision.clone(), Arc::default());
+                navigation::Subject::new(owner, scope, directory, reader.clone(), revision, known)
+                    .into()
+            } else {
+                viewer
+                    .background
+                    .schedule(scope, &reader, &revision, ask, directory, owner)?
+            };
+            job.called_by(shot.clone());
             if lookup {
                 let _permit = permit;
                 job.request(from_page(input)?).map(reply)
@@ -506,12 +550,25 @@ impl Api {
                 bytes.push(b'\n');
                 let first = stream::once(async move { Ok::<_, std::io::Error>(bytes) });
                 let tail = stream::once(async move {
+                    let mut permit = Some(permit);
+                    let mut whole = None;
+                    if let Some(mut fields) = some {
+                        // What its names mean is known when all files are.
+                        permit = None;
+                        let subject = api.viewer_subject(&mut fields).await;
+                        whole = Some(subject.map_err(std::io::Error::other)?);
+                    }
                     tokio::task::spawn_blocking(move || {
                         let _permit = permit;
-                        job.both(&head, &base).map_err(std::io::Error::other)
+                        let job = match whole {
+                            Some(subject) => api.rows_index(subject, shot)?,
+                            None => job,
+                        };
+                        job.both(&head, &base)
                     })
                     .await
                     .map_err(std::io::Error::other)?
+                    .map_err(std::io::Error::other)
                 });
                 Ok(records(first.chain(tail)))
             }

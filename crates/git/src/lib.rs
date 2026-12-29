@@ -88,6 +88,9 @@ pub struct Snapshot {
     uncertain: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     changing: BTreeSet<String>,
+    /// It has only some of the files, which come first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    partial: bool,
 }
 
 impl Snapshot {
@@ -611,6 +614,7 @@ impl Reader {
             #[cfg(test)]
             on_read: None,
             blobs: BTreeMap::new(),
+            first: None,
         }
     }
 }
@@ -629,6 +633,8 @@ struct Operation<'a> {
     #[cfg(test)]
     on_read: Option<ReadHook<'a>>,
     blobs: BTreeMap<String, Arc<[u8]>>,
+    /// What a working tree has in some files, whatever is on disk by now.
+    first: Option<Snapshot>,
 }
 impl Operation<'_> {
     fn check(&self) -> Result<()> {

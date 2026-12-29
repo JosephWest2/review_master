@@ -47,6 +47,7 @@ import { diagrams } from "./diagrams.mjs";
 import {
   exploration,
   filteredFiles,
+  firstFile,
   indexAfterCommit,
   largeExplorer,
   lateColours,
@@ -2360,6 +2361,7 @@ async function reviewsInBrowser(
   phase("filtered files");
   await filteredFiles(tab, root, env, rvw, pairBrowser);
   await largeExplorer(tab, root, env, rvw, pairBrowser);
+  await firstFile(tab, root, env, rvw, pairBrowser);
   phase("index after a commit");
   await indexAfterCommit(tab, root, env, rvw, pairBrowser);
   phase("viewer comparison");

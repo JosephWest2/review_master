@@ -281,6 +281,8 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   const second = page.waitForRequest((r) => !!r.postDataJSON()?.offset);
   first.resolve();
   await second;
+  const all = readdirSync(join(dir, "many")).length;
+  assert.equal(await many.textContent(), `${all}`, "a page took the place of all files");
   await moved(() => put("text.js", ["5;"]));
   await moved(() => put("text.js", ["6;"]));
   assert.equal(asks, 1, "a read that hears was given up");
@@ -566,20 +568,31 @@ async function followsOnlyItsLines(page, { dir, put, some }) {
   // jumps during one, as on a busy machine, and the next ones come as before.
   const look = "**/owner/explore";
   let slowed = false;
+  let large;
   const slow = async (route) => {
-    if (!slowed) {
-      slowed = true;
+    const first = !slowed;
+    slowed = true;
+    if (first)
       await page.evaluate(() => {
         const now = performance.now.bind(performance);
         performance.now = () => now() + 20_000;
       });
-    }
-    await route.continue().catch(() => {});
+    if (!first || !large) return route.continue().catch(() => {});
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), large: true } });
+    large.resolve();
   };
   await page.route(look, slow);
   await routesApply(page);
   // One can be under way before the route. The third comes after the long one.
   for (let i = 0; i < 3; i++) await page.waitForRequest(look, { timeout: 12000 });
+  // In a very large one it would be a minute now. Who comes back to the window ends it.
+  large = Promise.withResolvers();
+  slowed = false;
+  await large.promise;
+  const again = page.waitForRequest(look).then(() => true);
+  while (!(await Promise.race([again, page.waitForTimeout(50)])))
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await page.unroute(look, slow);
   await page.evaluate(() => delete performance.now);
   // At other lines the page looks again soon, however long it was to wait.

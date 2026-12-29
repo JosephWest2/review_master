@@ -11,8 +11,21 @@ enum CommentAnchor {
 }
 
 enum Writer {
-    Reader { assistant_drafted: bool, push: bool },
+    Reader {
+        assistant_drafted: bool,
+        push: bool,
+        call: Option<Call>,
+    },
     Agent(Call),
+}
+
+impl Writer {
+    fn call(&self) -> Option<&Call> {
+        match self {
+            Self::Reader { call, .. } => call.as_ref(),
+            Self::Agent(call) => Some(call),
+        }
+    }
 }
 
 impl Store {
@@ -54,6 +67,7 @@ impl Store {
             Writer::Reader {
                 assistant_drafted,
                 push,
+                call: None,
             },
         )
         .await
@@ -108,14 +122,22 @@ impl Store {
         .await
     }
 
-    /// The viewer has already quoted the immutable bytes on the selected side.
+    /// The viewer has already quoted the immutable bytes on the selected side. A page that
+    /// was closed or reloaded before the answer repeats the key.
     pub async fn comment_on_snapshot(
         &self,
+        key: Option<String>,
         target: Target,
         anchor: Anchor,
         body: String,
         push: bool,
     ) -> Result<Id> {
+        let call = Call::with_caller(
+            Caller::Owner,
+            "comment",
+            key,
+            &(&target, &anchor, &body, push),
+        )?;
         self.add_thread(
             target,
             CommentAnchor::Quoted(anchor),
@@ -123,6 +145,7 @@ impl Store {
             Writer::Reader {
                 assistant_drafted: false,
                 push,
+                call: Some(call),
             },
         )
         .await
@@ -140,7 +163,7 @@ impl Store {
         }
         let plan = self
             .run(move |db| {
-                if let Writer::Agent(call) = &writer
+                if let Some(call) = writer.call()
                     && let Some(id) = call.replay(db)?
                 {
                     return Ok(Break(id));
@@ -204,7 +227,7 @@ impl Store {
         })
         .await?;
         self.run(move |db| {
-            if let Writer::Agent(call) = &writer
+            if let Some(call) = writer.call()
                 && let Some(id) = call.replay(db)?
             {
                 return Ok(id);
@@ -229,6 +252,7 @@ impl Store {
                 Writer::Reader {
                     assistant_drafted,
                     push,
+                    call,
                 } => {
                     db.add_comment(
                         thread,
@@ -237,7 +261,10 @@ impl Store {
                         !push && db.holding(id)?,
                         push,
                     )?;
-                    Ok(thread)
+                    match call {
+                        Some(call) => call.save(db, id, thread),
+                        None => Ok(thread),
+                    }
                 }
                 Writer::Agent(call) => {
                     db.add_comment(thread, call.author(), body, false, false)?;
