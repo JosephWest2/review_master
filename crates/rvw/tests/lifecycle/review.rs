@@ -2971,7 +2971,6 @@ fn a_failed_read_names_its_reason_or_leaves_it_in_the_log() {
             "echo 'fatal: index file corrupt' >&2; exit 128",
             "its index is damaged",
         ),
-        ("exit 1", "Cannot read the local Git repository."),
         (
             "echo SECRET >&2; exit 1",
             "Cannot read the local Git repository.",

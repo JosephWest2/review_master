@@ -52,7 +52,7 @@ pub(super) fn stopped(error: &anyhow::Error) -> Option<core::Error> {
         return Some(core::Error::Descriptors);
     }
     if let Some(refusal) = refusal(error) {
-        return Some(core::Error::Invalid(refusal.to_string()));
+        return Some(core::Error::Invalid(diagnostic(&refusal.to_string())));
     }
     let cause = error.root_cause().to_string();
     if error.chain().any(|e| e.to_string() == NOT_STARTED) {
