@@ -25,6 +25,7 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | List reviews and open threads, or the inbox across repositories | `list_reviews` | `rvw list` |
 | Start a published discussion | `start_thread` | `rvw thread start` |
 | Reply, claim, release, address, decline, resolve, reopen | `reply_to_thread` | `rvw reply` |
+| Change or discard a comment that the reader holds, given its text | none: done by a person | `rvw thread edit` |
 | Add to a review's or the repository's reading list | `add_items` | `rvw add-items` |
 | Write, read or remove the repository reading list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
 | Open a repository, read and steer the window | `get_context`, `show`, `annotate` | `rvw context`, `rvw show`, `rvw annotate` |
@@ -44,7 +45,7 @@ Opening a path with `rvw .` prints how the window or browser opens, then navigat
 the browser after that, and nothing waits for pairing.
 While the person types in the window, a notice there offers the page instead of opening it. The
 command line says so, and `get_context`, `show` and `annotate` answer with `offered` while the
-notice is there. If it goes without being opened, the `view` ends with it.
+notice is there. If the notice goes without being opened, the `view` ends with it.
 `get_context`, `show` and `annotate` return the same information in `navigation` on both
 interfaces. Each entry names a project with an indexer by language and directory, with the
 `state` of its index for the displayed snapshot. `guidance` says what that means and what to do.
@@ -67,7 +68,7 @@ request and under `parser` in `list_indexers`. So do files without precise answe
 a tenth of the project's, and a project that only one side of a comparison has an index for. What concerns several projects
 is said with the first and names the others.
 
-The indexer languages are `rust`, `typescript` (also `javascript`), `python` and `go`.
+The indexer languages are `rust`, `typescript` (also `javascript`), `python`, `go` and `java`.
 A build [finds the projects](using.md#precise-index-projects) in the repository and runs one
 after another, Rust first and then the largest first. One failure leaves the others running or
 queued. `builds` reports each project and `build` gives the first. A request builds up to
@@ -160,9 +161,11 @@ lists, open threads and repository waits also work in a plain directory. A call 
 or a thread can also give its repository. It is a check, and another repository is refused. The
 filesystem root, the home directory and missing directories are refused.
 
-**A `show` that did not arrive.** `get_context` has `not_shown` when the last `show` did not reach
-the screen, for example because the reader began a comment while it loaded. The next `show` that
-arrives clears it. Only the project that the `show` was for has it.
+**A `show` that did not arrive.** `get_context` has `not_shown` when the last `show` of the
+calling session did not reach the screen. Its next `show` that arrives clears it. Only the project
+that the `show` was for has it. A command without a session name hears of the last one of any agent.
+While the person writes in the window, `show` answers with `offered`, and `not_shown` has `offered`
+for as long as the notice there waits.
 
 **Quotes.** The daemon quotes the saved source, not the caller's text. `show` and `annotate` match
 a quote with CRLF and LF alike, may move its start to a unique match nearby, and report each place
@@ -170,7 +173,8 @@ as `found`, `corrected` or `unverified`. An unverified place cannot be opened, a
 says why. A place in `show` can leave the quote out, and is then found by its lines.
 
 **What stays with the reader.** Drafts, held comments and answers still in the undo window are
-private; agents see published comments and delivered answers. Check-offs are the reader's to set.
+private; agents see published comments and delivered answers. `rvw thread edit` takes the text of
+the held comment that it changes, so it tells nobody what is held. Check-offs are the reader's to set.
 An item with several ranges has `progress` in `get_review` and `get_reading_list`, which says
 what the reader has ticked ([D39](decisions/reviews.md#d39-agents-can-read-the-readers-ticks)).
 An agent may record the reader's decision, or resolve and reopen threads, at the reader's
@@ -279,5 +283,5 @@ Limits held in settings are named by key; `find_settings` with `keys` gives the 
 | Viewer windows waiting to open | 64 | The next launch fails |
 | Snapshot and comparison budgets | `git.*` | A working-tree capture warns `paths_omitted` (side, count, sample paths); a comparison's line `stats` are null |
 | A repository settings file | 256 KiB | The file is ignored with a warning |
-| The indexer and the processes it starts | `index.memory_mb`, `index.timeout_minutes`; one at a time | Exceeding a limit stops the build. A warning reports when memory cannot be measured. |
+| The indexer and the processes it starts, a Gradle daemon included | `index.memory_mb`, `index.timeout_minutes`; one at a time | Exceeding a limit stops the build. A warning reports when memory cannot be measured. |
 | Waiting on a build with `list_indexers` | 60 s | Returns the build as it is then; ask again |

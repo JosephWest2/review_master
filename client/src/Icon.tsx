@@ -4,6 +4,7 @@ const icons = {
   panel: "M3 4h18v16H3z M9 4v16",
   eye: "M2 12Q12 -2 22 12Q12 26 2 12z M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0",
   hidden: "M3 3l18 18M9 6Q16 4 22 12l-3 4M15 18Q8 20 2 12l3-4",
+  check: "m5 12 5 5 9-10",
   plus: "M12 5v14M5 12h14",
   close: "M6 6l12 12M6 18 18 6",
   settings:
@@ -21,6 +22,8 @@ const icons = {
 };
 export function Icon(props: {
   name: keyof typeof icons;
+  // Where nothing else says what it means.
+  label?: string;
   children?: JSX.Element;
 }) {
   return (
@@ -30,7 +33,9 @@ export function Icon(props: {
       viewBox="0 0 24 24"
       data-icon={props.name}
       fill="none"
-      aria-hidden="true"
+      role={props.label ? "img" : undefined}
+      aria-label={props.label}
+      aria-hidden={props.label ? undefined : "true"}
       stroke="currentColor"
       stroke-width="1.7"
       stroke-linejoin="round"

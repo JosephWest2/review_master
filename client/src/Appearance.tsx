@@ -1,10 +1,16 @@
 import { request } from "./api";
 import { type Colors, cssColor } from "./ColorField";
 import { readSizes } from "./Divider";
-import { applyLook, applyStylesheet, applyText } from "./look";
+import { applyLook, applyStylesheet, applyText, type Scheme } from "./look";
 import { applyMotion, holdMotion } from "./motion";
 import { Preview } from "./Preview";
-import { previewed, type Setting, settingsWindow } from "./Settings";
+import {
+  LIGHT,
+  NO_SCHEME,
+  previewed,
+  type Setting,
+  settingsWindow,
+} from "./Settings";
 
 const systemFonts = new Map([
   ["System", "system-ui"],
@@ -57,11 +63,15 @@ export function appearance(
           .map((s) => [s.key, s]),
       );
       const setting = (key: string) => current.get(key)?.value;
-      const theme = setting("viewer.color_scheme");
-      const colors: Record<string, string | undefined> = {};
-      for (const s of current.values())
-        if (s.control === "color")
-          colors[(s.accepted as Colors).property] = cssColor(s);
+      const scheme = (key: string, light: boolean): Scheme => ({
+        theme: String(setting(key)),
+        colors: Object.fromEntries(
+          [...current.values()]
+            .filter((s) => s.control === "color")
+            .filter((s) => (s.group === LIGHT) === light)
+            .map((s) => [(s.accepted as Colors).property, cssColor(s)]),
+        ),
+      });
       holdMotion();
       const restyled = applyStylesheet(
         setting("viewer.stylesheet_enabled") === true
@@ -75,8 +85,11 @@ export function appearance(
       });
       const changed = applyLook(
         {
-          theme: String(theme),
-          colors,
+          ...scheme("viewer.color_scheme", false),
+          light:
+            setting("viewer.light_scheme") === NO_SCHEME
+              ? undefined
+              : scheme("viewer.light_scheme", true),
           added: change("added"),
           deleted: change("deleted"),
         },
@@ -91,11 +104,18 @@ export function appearance(
         return systemFonts.get(name) ?? JSON.stringify(name);
       };
       const share = (key: string) => String(Number(setting(key)) / 100);
+      const columns = Number(setting("viewer.document_width"));
       const text = {
         css: {
           "interface-scale": share("viewer.interface_scale"),
           "code-scale": share("viewer.code_scale"),
           "line-spacing": share("viewer.line_spacing"),
+          "list-spacing": share("viewer.list_spacing"),
+          "prose-scale": share("viewer.prose_scale"),
+          "note-height": `${setting("viewer.note_height")}vh`,
+          // 0 is the whole width of the pane. Less than 40 reads as 40.
+          "document-width": columns ? `${Math.max(40, columns)}ch` : "100cqw",
+          "card-lines": String(setting("viewer.card_lines")),
           "tab-width": String(tab ?? setting("viewer.tab_width")),
           "interface-font": font("viewer.interface_font"),
           "code-font": font("viewer.code_font"),

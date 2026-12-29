@@ -28,8 +28,8 @@ import {
 import {
   drawnRows,
   focusList,
-  interfaceScale,
   rowsInView,
+  resultRow as size,
   steadyRows,
 } from "./look";
 import { Markdown } from "./Markdown";
@@ -319,7 +319,6 @@ function LocationPanel(props: PanelProps) {
       queueMicrotask(() => place(opening));
     }),
   );
-  const size = () => 28 * interfaceScale();
   const [offset, setOffset] = createSignal(0);
   const { scroll, place: putAt } = rowsInView(
     () => scroller,
@@ -382,7 +381,12 @@ function LocationPanel(props: PanelProps) {
           </div>
         )}
       </Show>
-      <div class="results" ref={scroller} onScroll={scroll}>
+      <div
+        class="results"
+        ref={scroller}
+        style={{ "--row-height": `${size()}px` }}
+        onScroll={scroll}
+      >
         <div
           style={{ height: `${rows().length * size()}px` }}
           ref={(list) =>
@@ -1168,7 +1172,11 @@ export function searchTools(
   };
   const Bar = () => (
     <Show when={mode()}>
-      <div class="findBar bar" ref={(bar) => onMount(() => steady(bar))}>
+      <div
+        class="findBar bar"
+        data-area="find-bar"
+        ref={(bar) => onMount(() => steady(bar))}
+      >
         <button
           type="button"
           aria-pressed={mode() === "file"}

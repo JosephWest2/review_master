@@ -33,6 +33,8 @@ pub(super) struct Request {
     layout: Layout,
     #[serde(default)]
     changes_only: bool,
+    // The unchanged lines that Changes only shows on each side of a change.
+    context: Option<usize>,
     #[serde(default)]
     lines: Vec<[usize; 2]>,
     #[serde(default)]
@@ -417,6 +419,10 @@ impl Cache {
         if !(1..=512).contains(&limit) || req.lines.len() + req.base_lines.len() > 256 {
             return Err(invalid("Use 1 to 512 rows and at most 256 ranges"));
         }
+        let context = req.context.unwrap_or(3);
+        if context > 100 {
+            return Err(invalid("Use 0 to 100 lines of context"));
+        }
         let file = self.file(reader, revision, &req.path, Some(index))?;
         let data = &file.data;
         let (base, head) = (&file.base, &file.head);
@@ -453,6 +459,7 @@ impl Cache {
         let is_open = |opened: &[[usize; 2]], [first, last]: [usize; 2]| {
             known && opened.iter().any(|&[a, b]| a <= last && first <= b)
         };
+        let new_only = matches!(req.layout, Layout::New) && file.comparison;
         let mut shown = Vec::new();
         // The unchanged lines left out between the pieces, by their old and
         // new numbers. Each has an empty row, which stays when they are shown.
@@ -461,7 +468,10 @@ impl Cache {
             let mut keep = vec![false; layout.len()];
             for (i, row) in layout.iter().enumerate() {
                 if changed(row) {
-                    keep[i.saturating_sub(3)..(i + 4).min(layout.len())].fill(true);
+                    // New only counts removed lines on a line beside them.
+                    let counts = new_only && row.right.is_none();
+                    let around = context.max(usize::from(counts));
+                    keep[i.saturating_sub(around)..(i + around + 1).min(layout.len())].fill(true);
                 }
             }
             let mut rows = Vec::new();
@@ -494,7 +504,6 @@ impl Cache {
         // Keep the split pairs for word marks. Count each run of unpaired
         // deletions on the row below it, before slicing out a page. A run
         // at the end of the file is counted on the last new line instead.
-        let new_only = matches!(req.layout, Layout::New) && file.comparison;
         let mut removed_before = HashMap::new();
         let mut removed_after = None;
         // The rows that count the removed lines left out.

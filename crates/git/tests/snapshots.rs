@@ -191,6 +191,9 @@ fn a_commit_of_more_than_a_hundred_thousand_files_opens() {
     let commit = r.git(&["commit-tree", "-m", "large", tree.trim()]);
     let shot = r.unhurried().snapshot(&commit).unwrap();
     assert_eq!(shot.files().len(), 100_001);
+    for (from, to, count) in [("05", "1", 50_000), ("", "0", 0), ("000007", "x", 99_994)] {
+        assert_eq!(shot.files().count(from, to), count);
+    }
     let small = r.reader.clone().with_budgets(Budgets {
         files: 100_000,
         ..Default::default()
@@ -3408,6 +3411,57 @@ fn an_index_entry_without_a_size_decides_nothing_about_a_filtered_file() {
     let paths: Vec<_> = view.changed_paths().unwrap().keys().collect();
     assert_eq!(paths, ["new"]);
     assert_eq!(view.rows("new").unwrap().rows.len(), 2);
+}
+
+#[test]
+fn a_change_is_known_by_both_of_its_sides() {
+    let r = Repo::new();
+    r.file("edited", "one\n");
+    r.file("gone", "gone\n");
+    r.file("old", "a text that moves to another name\n");
+    r.file("script", "exit\n");
+    r.file("image", b"\0one");
+    let base = r.shot(&r.commit());
+    r.file("edited", "two\n");
+    fs::remove_file(r.path.join("gone")).unwrap();
+    fs::rename(r.path.join("old"), r.path.join("new")).unwrap();
+    fs::set_permissions(r.path.join("script"), fs::Permissions::from_mode(0o755)).unwrap();
+    r.file("image", b"\0two");
+    let id = |head: &Snapshot, base: &Snapshot, path: &str| {
+        let view = r.reader.compare(head, Some(base)).unwrap();
+        view.change_id(path).unwrap()
+    };
+    let paths = ["edited", "gone", "new", "script", "image"];
+    let ids = |head: &Snapshot, base: &Snapshot| paths.map(|path| id(head, base, path));
+    let edits = r.shot("WORKTREE");
+    let read = ids(&edits, &base);
+    // The commit of the same, and one that leaves these files alone.
+    r.commit();
+    r.file("other", "more\n");
+    let after = r.shot(&r.commit());
+    assert_eq!(ids(&after, &base), read);
+    // Turned around, each is another change.
+    let back = ["edited", "gone", "old", "script", "image"].map(|path| id(&base, &after, path));
+    assert!(read.iter().all(|id| !back.contains(id)));
+    // So it is with another text or mode on either side, or without the rename.
+    r.file("edited", "three\n");
+    r.file("image", b"\0three");
+    r.file("script", "exit 1\n");
+    r.file("gone", "back\n");
+    r.file("old", "a text that moves to another name\n");
+    let last = r.shot("WORKTREE");
+    for (now, was) in ids(&last, &base).iter().zip(&read) {
+        assert_ne!(now, was);
+    }
+    assert_ne!(id(&last, &after, "edited"), id(&last, &base, "edited"));
+    // An edit that nobody would see must not keep a mark.
+    r.file(".gitattributes", "edited filter=external\n");
+    r.git(&["config", "filter.external.clean", "printf stored"]);
+    r.git(&["add", "edited"]);
+    let filtered = r.shot("WORKTREE");
+    let view = r.reader.compare(&filtered, Some(&base)).unwrap();
+    assert!(filtered.uncertain().contains("edited"));
+    assert_eq!(view.change_id("edited"), None);
 }
 
 #[tokio::test]

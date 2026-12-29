@@ -26,6 +26,8 @@ export interface Capture {
   large?: boolean;
   // Where the lines that were seen begin now, if those very lines are there.
   seen_at?: number;
+  // Why it opened without the comparison that the settings name.
+  notice?: string;
 }
 export function capture(input: {
   repo?: string;

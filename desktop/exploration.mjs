@@ -609,13 +609,13 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await press("Escape");
   await field.waitFor({ state: "detached" });
   await page.locator(".filter").click();
-  await page.getByLabel("Include", { exact: true }).fill("^nested/");
+  await page.getByLabel("Include", { exact: true }).fill("other, nested/");
   await page.getByLabel("Contains", { exact: true }).fill("second line");
   await page.getByLabel("Changed only", { exact: true }).click();
   await page.locator(".filter b").filter({ hasText: "3" }).waitFor();
   await row("nested/untracked.txt").waitFor();
   assert.equal(await row(path).count(), 0);
-  await page.getByLabel("Exclude", { exact: true }).fill("untracked");
+  await page.getByLabel("Exclude", { exact: true }).fill("un*.{md,txt}");
   await row("nested/untracked.txt").waitFor({ state: "hidden" });
   await button("Clear").click();
   await page.locator(".filter").click();
@@ -1197,17 +1197,19 @@ export async function largeExplorer(page, root, env, rvw, pair) {
   const repo = join(root, "large");
   const git = (...args) => execFileSync("git", args, { cwd: repo, env });
   const put = (path, text) => writeFileSync(join(repo, path), text);
-  for (const folder of ["fill", "alone/in/here", "other"])
+  for (const folder of ["fill", "alone/in/here", "other", "whole"])
     mkdirSync(join(repo, folder), { recursive: true });
   for (let i = 0; i < 4100; i++) put(`fill/${i}.txt`, "");
   for (const path of ["alone/in/here/deep.txt", "alone/in/here/next.txt", "other/gone.txt"])
     put(path, "first\n");
+  const whole = ["whole/a.txt", "whole/b.txt"];
+  for (const path of whole) put(path, "first\n");
   put("other/kept.txt", "needle\n");
   put("README.md", "# Large\n");
   git("init", "-q");
   git("add", ".");
   git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "one");
-  put("alone/in/here/deep.txt", "second\n");
+  for (const path of ["alone/in/here/deep.txt", ...whole]) put(path, "second\n");
   rmSync(join(repo, "other/gone.txt"));
   let names = 0;
   const lists = async (response) => {
@@ -1226,7 +1228,63 @@ export async function largeExplorer(page, root, env, rvw, pair) {
   const alone = row("alone/in/here");
   assert.match(await alone.textContent(), /^\s*alone\/in\/here\s*1\s*$/);
   assert.equal(await row("alone/in/here/deep.txt").count(), 0);
-  await alone.click();
+  // Files count as read in a folder that was never opened, also when j reached them.
+  const config = (setting) => execFileSync(rvw, ["config", "set", setting], { env });
+  const ticked = (path) => row(path).getByLabel("Read", { exact: true });
+  const counted = (n) =>
+    page.locator(".readFiles").getByLabel(`${n} read`, { exact: true }).waitFor();
+  const shown = (path) => page.locator(`.code[aria-label="${path}"]`).waitFor();
+  config("explorer.follow=false");
+  await counted("0 of 4");
+  await page.locator(".code").focus();
+  await page.keyboard.press("j");
+  await shown(whole[0]);
+  await page.keyboard.press("x");
+  await counted("1 of 4");
+  assert.equal(await ticked("whole").count(), 0, "one of two is not all");
+  await page.keyboard.press("j");
+  await shown(whole[1]);
+  await page.keyboard.press("x");
+  await ticked("whole").waitFor();
+  await counted("2 of 4");
+  // An edit there takes the mark back.
+  put(whole[0], "third\n");
+  await ticked("whole").waitFor({ state: "detached", timeout: 12000 });
+  await counted("1 of 4");
+  await page.keyboard.press("k");
+  await shown(whole[0]);
+  await page.keyboard.press("x");
+  await ticked("whole").waitFor();
+  for (const _ of "12") await page.keyboard.press("k");
+  await shown("alone/in/here/deep.txt");
+  await page.keyboard.press("x");
+  await ticked("alone/in/here").waitFor();
+  // Only a folder without other files is hidden.
+  await page.getByRole("button", { name: "Hide read files" }).click();
+  await row("whole").waitFor({ state: "detached" });
+  await counted("3 of 4");
+  assert.equal(await alone.getAttribute("aria-expanded"), "false");
+  await page.getByRole("button", { name: "Show read files" }).click();
+  assert.equal(await row("whole").getAttribute("aria-expanded"), "false");
+  await row("whole").click();
+  for (const path of ["whole", ...whole]) await ticked(path).waitFor();
+  // The other order holds for what is read by folder too.
+  const top = () =>
+    page
+      .locator('.tree .file[aria-level="2"]')
+      .evaluateAll((all) => all.map((f) => f.dataset.path));
+  const folders = ["alone/in/here", "fill", "other", "whole"];
+  assert.deepEqual(await top(), ["README.md", ...folders]);
+  config("explorer.order=folders_first");
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.tree .file[aria-level="2"]')].at(-1)?.dataset.path ===
+      "README.md",
+  );
+  assert.deepEqual(await top(), [...folders, "README.md"]);
+  for (const setting of ["explorer.order", "explorer.follow"])
+    execFileSync(rvw, ["config", "unset", setting], { env });
+  // It goes to the open file again.
   await row("alone/in/here/deep.txt").and(page.locator('[data-status="Modified"]')).waitFor();
   // It stays open when files come and go on disk.
   put("alone/in/here/new.txt", "");
@@ -1244,7 +1302,7 @@ export async function largeExplorer(page, root, env, rvw, pair) {
   await row("other/kept.txt").waitFor();
   await page
     .locator(".files .hint")
-    .filter({ hasText: /^\s*1\/4106 files\s*$/ })
+    .filter({ hasText: /^\s*1\/4108 files\s*$/ })
     .waitFor();
   assert.equal(await page.locator('.tree .file[data-path$=".txt"]').count(), 1);
   await page.locator(".filters").getByRole("button", { name: "Clear" }).click();

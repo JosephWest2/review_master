@@ -4,6 +4,7 @@ import {
   createMemo,
   createSignal,
   For,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -15,7 +16,8 @@ import { Count } from "./Count";
 import { closes, control } from "./commands";
 import { Heading } from "./Heading";
 import { Icon } from "./Icon";
-import { rowsInView } from "./look";
+import { listSpacing, rowsInView } from "./look";
+import type { Marks } from "./marks";
 import { nameTip } from "./nameTip";
 import { search } from "./searchStream";
 import { lineHeight, mostRows } from "./viewer/paint";
@@ -24,10 +26,11 @@ import type { FileInfo } from "./viewer/rows";
 interface File extends FileInfo {
   items: string[];
 }
-// A folder, with the number of changed files in it.
+// A folder, with the number of changed files in it, and of all.
 interface Folder {
   folder: string;
   count: number;
+  files: number;
 }
 export interface Page {
   total: number;
@@ -52,19 +55,23 @@ interface Branch {
   path: string;
   depth: number;
   children: Map<string, Branch>;
+  // The changed files in it, and all of them.
   count: number;
+  files: number;
   file?: File;
   // A folder whose content was not read yet.
   waits?: boolean;
 }
 function branch(path: string, depth: number): Branch {
-  return { name: basename(path), path, depth, children: new Map(), count: 0 };
+  const name = basename(path);
+  return { name, path, depth, children: new Map(), count: 0, files: 0 };
 }
 function append(root: Branch, file: File) {
   let parent = root;
   const names = file.path.split("/");
   for (const [i, name] of names.entries()) {
     if (file.status) parent.count++;
+    parent.files++;
     const leaf = i === names.length - 1;
     const key = leaf ? name : `${name}/`;
     let node = parent.children.get(key);
@@ -92,8 +99,10 @@ function fill(root: Branch, folders: NonNullable<Page["folders"]>) {
     for (const row of folders[path]) {
       const folder = "folder" in row;
       const child = branch(folder ? row.folder : row.path, node.depth + 1);
-      if (folder) Object.assign(child, { count: row.count, waits: true });
-      else child.file = row;
+      if (folder) {
+        const { count, files } = row;
+        Object.assign(child, { count, files, waits: true });
+      } else child.file = row;
       node.children.set(folder ? `${child.name}/` : child.name, child);
       if (node === root)
         root.count += folder ? row.count : Number(!!row.status);
@@ -164,13 +173,38 @@ function treeIcon(node: Branch) {
   );
 }
 
+// A regular expression, or file patterns.
+type Paths = string | string[];
 export interface Filters {
-  include?: string | null;
-  exclude?: string | null;
+  include?: Paths | null;
+  exclude?: Paths | null;
   contains?: string | null;
   lacks?: string | null;
   changed?: boolean | null;
 }
+// What one of the two path fields holds.
+function pathField() {
+  const [text, setText] = createSignal("");
+  const [regex, setRegex] = createSignal(false);
+  return {
+    text,
+    setText,
+    regex,
+    setRegex,
+    value(): Paths | undefined {
+      if (regex()) return text() || undefined;
+      // A comma in braces is part of its pattern.
+      const all = text().match(/(?:\{[^}]*\}|[^,])+/g) ?? [];
+      const patterns = all.map((p) => p.trim()).filter(Boolean);
+      return patterns.length ? patterns : undefined;
+    },
+    set(paths?: Paths | null) {
+      setRegex(!!paths && typeof paths === "string");
+      setText(typeof paths === "string" ? paths : (paths?.join(", ") ?? ""));
+    },
+  };
+}
+
 export interface ExplorerActions {
   filters: () => Filters;
   patch: (files: Filters | null) => void;
@@ -190,20 +224,24 @@ export function Explorer(props: {
   path?: string;
   comparison: boolean;
   membership: string;
+  // The changed files that the person has read, in a comparison.
+  marks?: Marks;
+  hidden: boolean;
+  toggle: () => void;
   open: (path: string) => void;
   bind: (actions: ExplorerActions) => void;
   first: (path: string, changed: boolean) => void;
   // The reading list's entries for the changed files of the snapshot.
-  touched: (ids: string[]) => void;
+  touched: (ids: string[], empty: boolean) => void;
 }) {
   let filterButton!: HTMLButtonElement;
   let tree!: HTMLDivElement, includeField!: HTMLInputElement;
   const [expanded, setExpanded] = starting("explorer.open");
   const [panel, setPanel] = createSignal(false);
-  const [include, setInclude] = createSignal("");
+  const include = pathField();
+  const exclude = pathField();
   const [contains, setContains] = createSignal("");
   const [lacks, setLacks] = createSignal("");
-  const [exclude, setExclude] = createSignal("");
   const [changed, setChanged] = starting("explorer.changed_only");
   const [errors, setErrors] = createSignal<Record<string, string>>({});
   const [failure, setFailure] = createSignal("");
@@ -225,10 +263,60 @@ export function Explorer(props: {
     toggles().get(node.path) ?? (node.depth === 0 || filtered());
   // Open folders on screen whose content is to be read.
   let empty: string[] = [];
+  const marks = createMemo(() => props.marks);
+  // Marks come and go with the row at the top and the chosen one in place.
+  const [read, setRead] = createSignal<Set<string>>(new Set());
+  const [hiding, setHiding] = createSignal(false);
+  createEffect(() => {
+    const next = marks()?.read ?? new Set<string>();
+    const hidden = props.hidden;
+    untrack(() => {
+      const old = read();
+      const same = next.size === old.size && [...next].every((p) => old.has(p));
+      if (same && hidden === hiding()) return;
+      rearrange(() => {
+        setRead(next);
+        setHiding(hidden);
+      });
+    });
+  });
+  // How many files of the tree are marked in each folder. One that was not read yet
+  // is as sure to have them, because marked files are among the changed ones.
+  const readIn = createMemo(() => {
+    const result = new Map<string, number>();
+    for (const path of read()) {
+      const folders: string[] = [];
+      let node: Branch | undefined = root();
+      for (const key of path.split(/(?<=\/)/)) {
+        folders.push(node.path);
+        if (node.waits) break;
+        node = node.children.get(key);
+        if (!node) break;
+      }
+      if (node?.file || node?.waits)
+        for (const folder of folders)
+          result.set(folder, (result.get(folder) ?? 0) + 1);
+    }
+    return result;
+  });
+  const isRead = (node: Branch) =>
+    node.file
+      ? read().has(node.path)
+      : node.count > 0 && readIn().get(node.path) === node.count;
+  // What is open stays, and so do files that have not changed.
+  const isHidden = (node: Branch) =>
+    hiding() &&
+    node.depth > 0 &&
+    isRead(node) &&
+    (node.file
+      ? node.path !== props.path && node.file.previous !== props.path
+      : node.count === node.files && !props.path?.startsWith(`${node.path}/`));
   const flat = createMemo(() => {
     const result: Branch[] = [];
     empty = [];
     const join = behaviour("explorer.join_folders");
+    // Another order comes with the next list, which keeps the row at the top.
+    const order = untrack(() => behaviour("explorer.order"));
     function visit(first: Branch, depth: number) {
       // Keep the repository root separate. A later page may add siblings,
       // so fold only the displayed rows, leaving the source tree intact.
@@ -244,8 +332,13 @@ export function Explorer(props: {
         result.push({ ...node, name, depth });
       }
       if (node.waits && opened(node)) empty.push(node.path);
-      if (!node.file && opened(node))
-        for (const child of node.children.values()) visit(child, depth + 1);
+      if (!node.file && opened(node)) {
+        const inside = [...node.children.values()];
+        if (order === "folders_first")
+          inside.sort((a, b) => Number(!!a.file) - Number(!!b.file));
+        for (const child of inside)
+          if (!isHidden(child)) visit(child, depth + 1);
+      }
     }
     visit(root(), 0);
     return result;
@@ -303,7 +396,8 @@ export function Explorer(props: {
   let asked: string | undefined;
   // Only the files changed. The folders, the row at the top and the chosen one
   // stay, or the nearest ones that are left.
-  function replace(next: Branch) {
+  const replace = (next: Branch) => rearrange(() => setRoot(next));
+  function rearrange(change: () => void) {
     const old = flat();
     const chosen = cursor();
     let rows = new Map<string, number>();
@@ -313,7 +407,7 @@ export function Explorer(props: {
       return rows.get(old[i]?.path) ?? 0;
     };
     renumbered(() => {
-      setRoot(next);
+      change();
       rows = new Map(flat().map((node, i) => [node.path, i]));
       setCursor(now(chosen));
     }, now);
@@ -378,8 +472,9 @@ export function Explorer(props: {
   createEffect(() => {
     const path = props.path;
     root();
+    const follow = behaviour("explorer.follow");
     untrack(() => {
-      if (revealed !== path) reveal(path);
+      if (follow && revealed !== path) reveal(path);
     });
   });
   const filtering = () => expanded() && panel();
@@ -396,17 +491,19 @@ export function Explorer(props: {
     });
     observer.observe(tree);
     onCleanup(() => observer.disconnect());
+    // Rows of another height can leave the size of the tree as it was.
+    createEffect(on(listSpacing, () => setSize(lineHeight(tree))));
     props.bind({
       filters: () => ({
-        include: include() || undefined,
-        exclude: exclude() || undefined,
+        include: include.value(),
+        exclude: exclude.value(),
         contains: contains() || undefined,
         lacks: lacks() || undefined,
         changed: changed() || undefined,
       }),
       patch: (f) => {
-        if (!f || "include" in f) setInclude(f?.include ?? "");
-        if (!f || "exclude" in f) setExclude(f?.exclude ?? "");
+        if (!f || "include" in f) include.set(f?.include);
+        if (!f || "exclude" in f) exclude.set(f?.exclude);
         if (!f || "contains" in f) setContains(f?.contains ?? "");
         if (!f || "lacks" in f) setLacks(f?.lacks ?? "");
         if (!f || "changed" in f) setChanged(f?.changed ?? false);
@@ -418,7 +515,9 @@ export function Explorer(props: {
           tree.focus();
         });
       },
-      show: reveal,
+      show: (path) => {
+        if (behaviour("explorer.follow")) reveal(path);
+      },
       filter: () => showFilter(true),
     });
   });
@@ -446,10 +545,12 @@ export function Explorer(props: {
       navigation = untrack(() => props.shown),
       scope = props.scope;
     const filters = {
-      include: include(),
-      exclude: exclude(),
+      include: include.value(),
+      exclude: exclude.value(),
       changed_only: props.comparison && changed(),
     };
+    // Another order moves the rows and asks for nothing else.
+    const folders_first = behaviour("explorer.order") === "folders_first";
     // Membership is independent of check-offs and notes.
     const membership = props.membership;
     const needle = contains();
@@ -552,6 +653,7 @@ export function Explorer(props: {
             {
               ...snapshot,
               ...filters,
+              folders_first,
               navigation,
               // The files of a search are asked for by their names.
               limit: contentFilters ? 1 : all() ? limit : many,
@@ -570,7 +672,7 @@ export function Explorer(props: {
           if (!field) throw error;
           invalid[field] =
             String(error).split("\n").at(-1) ?? "Invalid expression";
-          filters[field] = "";
+          filters[field] = undefined;
           continue;
         }
         if (signal.aborted) return;
@@ -618,7 +720,7 @@ export function Explorer(props: {
           shown = page.total;
         }
         publish();
-        if (!offset) props.touched(page.touched);
+        if (!offset) props.touched(page.touched, !page.unfiltered_total);
         if (!offset && page.first)
           props.first(page.first.path, page.first.changed);
         offset = paging ? page.next : null;
@@ -681,6 +783,39 @@ export function Explorer(props: {
       start() + Math.min(mostRows, Math.ceil(height() / size()) + 5),
     ),
   );
+  const PathField = (of: {
+    label: string;
+    field: ReturnType<typeof pathField>;
+    error?: string;
+    ref?: (el: HTMLInputElement) => void;
+  }) => (
+    <>
+      <div class="paths">
+        <label>
+          {of.label}
+          <input
+            ref={of.ref}
+            aria-invalid={!!of.error}
+            placeholder={of.field.regex() ? "\\.ya?ml$" : "*.yaml, docs/"}
+            value={of.field.text()}
+            onInput={(e) => of.field.setText(e.currentTarget.value)}
+          />
+        </label>
+        <button
+          type="button"
+          aria-label={`${of.label} by regular expression`}
+          title="Regular expression"
+          aria-pressed={of.field.regex()}
+          onClick={() => of.field.setRegex(!of.field.regex())}
+        >
+          .*
+        </button>
+      </div>
+      <Show when={of.error}>
+        <small role="alert">{of.error}</small>
+      </Show>
+    </>
+  );
   return (
     <section class="files" data-area="file-explorer">
       <div class="cap bar">
@@ -688,9 +823,31 @@ export function Explorer(props: {
           title="Files"
           expanded={expanded()}
           toggle={() => setExpanded(!expanded())}
-        />
+        >
+          <Show when={marks()?.total}>
+            {(total) => (
+              <span class="readFiles">
+                <Count
+                  n={marks()?.read.size ?? 0}
+                  total={total()}
+                  unit="read"
+                />
+              </span>
+            )}
+          </Show>
+        </Heading>
         <Show when={expanded() && behind() && !more()}>
           <small class="late">Loading…</small>
+        </Show>
+        <Show when={marks()?.total}>
+          <button
+            type="button"
+            aria-label={props.hidden ? "Show read files" : "Hide read files"}
+            title={props.hidden ? "Show read files" : "Hide read files"}
+            onClick={props.toggle}
+          >
+            <Icon name={props.hidden ? "hidden" : "eye"} />
+          </button>
         </Show>
         <button
           type="button"
@@ -717,29 +874,15 @@ export function Explorer(props: {
           }
         }}
       >
-        <label>
-          Include
-          <input
-            ref={includeField}
-            aria-invalid={!!errors().include}
-            value={include()}
-            onInput={(e) => setInclude(e.currentTarget.value)}
-          />
-        </label>
-        <Show when={errors().include}>
-          <small role="alert">{errors().include}</small>
-        </Show>
-        <label>
-          Exclude
-          <input
-            aria-invalid={!!errors().exclude}
-            value={exclude()}
-            onInput={(e) => setExclude(e.currentTarget.value)}
-          />
-        </label>
-        <Show when={errors().exclude}>
-          <small role="alert">{errors().exclude}</small>
-        </Show>
+        <PathField
+          label="Include"
+          field={include}
+          error={errors().include}
+          ref={(el) => {
+            includeField = el;
+          }}
+        />
+        <PathField label="Exclude" field={exclude} error={errors().exclude} />
         <label>
           Contains
           <input
@@ -773,8 +916,8 @@ export function Explorer(props: {
               batch(() => {
                 setContains("");
                 setLacks("");
-                setInclude("");
-                setExclude("");
+                include.set();
+                exclude.set();
                 setChanged(false);
               })
             }
@@ -836,6 +979,7 @@ export function Explorer(props: {
                   data-status={status}
                   classList={{
                     current: !!here(),
+                    read: isRead(node),
                     cursor: row() === cursor(),
                     unfolded,
                   }}
@@ -867,6 +1011,9 @@ export function Explorer(props: {
                   >
                     {node.name}
                   </span>
+                  <Show when={isRead(node)}>
+                    <Icon name="check" label="Read" />
+                  </Show>
                   <Show when={node.file?.items.length}>
                     <span role="img" class="dot" aria-label="On reading list" />
                   </Show>

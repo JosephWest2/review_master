@@ -5,6 +5,7 @@ mod colours;
 mod editor;
 mod exploration;
 mod markdown;
+mod marks;
 pub use colours::{COLOUR_HELPER, colour_helper};
 pub(crate) use markdown::note_events;
 mod navigation;
@@ -54,6 +55,8 @@ pub(super) struct Viewer {
     background: navigation::Background,
     pub(crate) importing: Arc<tokio::sync::Semaphore>,
     indexes: tokio::sync::watch::Sender<(u64, String)>,
+    /// How often a mark on a changed file was set or taken back.
+    marks: tokio::sync::watch::Sender<u64>,
     quotes: rows::Lru<(rows::FileKey, bool), String>,
 }
 
@@ -102,6 +105,7 @@ impl Default for Viewer {
             background: Default::default(),
             importing: Arc::new(tokio::sync::Semaphore::new(1)),
             indexes: tokio::sync::watch::channel((0, String::new())).0,
+            marks: tokio::sync::watch::channel(0).0,
             quotes: Default::default(),
         }
     }

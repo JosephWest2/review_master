@@ -157,6 +157,18 @@ impl Files {
                 part.files[skip..].iter().map(|(path, entry)| (path, entry))
             })
     }
+    /// How many paths there are from this one on, before the other.
+    pub fn count(&self, from: &str, to: &str) -> usize {
+        let before = |path: &str| {
+            let after = self.parts.partition_point(|p| p.files[0].0.as_str() < path);
+            let Some((last, all)) = self.parts[..after].split_last() else {
+                return 0;
+            };
+            all.iter().map(|p| p.files.len()).sum::<usize>()
+                + last.files.partition_point(|f| f.0.as_str() < path)
+        };
+        before(to).saturating_sub(before(from))
+    }
     /// It goes from one to the next without reading the folders in between.
     pub fn children<'a>(&'a self, folder: &str) -> impl Iterator<Item = Child<'a>> {
         let inside = match folder {

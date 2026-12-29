@@ -122,6 +122,34 @@ fn relevant(language: &str, name: &str) -> bool {
             ext,
             "go" | "mod" | "sum" | "work" | "c" | "h" | "s" | "syso"
         ),
+        // The project's own build writes to these, and an index build does
+        // not read them. A package below src can have any of the names.
+        "java" => {
+            let output = |d| matches!(d, "target" | "build" | "out" | "bin" | ".gradle");
+            let mut above = name.split('/').take_while(|d| *d != "src");
+            // Maven's own options and the wrapper scripts, whatever the extension.
+            let own = |d| matches!(d, ".mvn" | "mvnw" | "gradlew");
+            let ext = if name.split('/').any(own) { "xml" } else { ext };
+            matches!(
+                ext,
+                "java"
+                    | "kt"
+                    | "kts"
+                    | "groovy"
+                    | "gradle"
+                    | "xml"
+                    | "properties"
+                    | "toml"
+                    | "lockfile"
+                    | "jar"
+                    | "aar"
+                    | "proto"
+                    | "avsc"
+                    | "g4"
+                    | "xsd"
+                    | "wsdl"
+            ) && !above.any(|d| output(d) || d == "node_modules")
+        }
         _ => name.ends_with(".rs") || manifest(name),
     }
 }
@@ -337,6 +365,13 @@ impl Inputs {
         })
     }
 
+    /// Every input, with its Git mode if it is saved. Without other worktrees.
+    pub(crate) fn files(&self) -> impl Iterator<Item = (&String, Option<u32>)> {
+        let saved = self.saved.files().iter().map(|(p, e)| (p, Some(e.mode)));
+        let own = |p: &&String| !above(p).any(|dir| self.worktrees.contains(dir));
+        saved.chain(self.ignored.keys().filter(own).map(|p| (p, None)))
+    }
+
     pub(super) fn check_saved(&self, snapshot: &Snapshot) -> Result<()> {
         let source = |p: &String| manifest(p) || p.ends_with(".rs") || cargo_setting(p);
         let mut sources = self.saved.files().iter();
@@ -430,6 +465,14 @@ impl Inputs {
         let mut links = None;
         let mut sources = vec![];
         for name in docs {
+            if self.built.language == "java"
+                && !self.known(name)
+                && !above(name).any(|dir| self.known(dir))
+            {
+                // Generated in the private copy from the inputs checked here.
+                // The import left it out.
+                continue;
+            }
             sources.push(if self.known(name) {
                 name.clone()
             } else {

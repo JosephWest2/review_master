@@ -245,6 +245,24 @@ impl<'a> Comparison<'a> {
             self.at.files.get(path),
         )
     }
+    /// What a person has read of a changed file: its name, mode and content on both sides.
+    /// It is the same wherever the same change is shown. None where an edit could go unseen.
+    pub fn change_id(&self, path: &str) -> Option<String> {
+        let previous = self.base_path(path);
+        let side = |shot: &Snapshot, path: &str| {
+            let Some(entry) = shot.files.get(path) else {
+                return Some("-".to_owned());
+            };
+            if shot.uncertain.contains(path) {
+                return None;
+            }
+            let id = shot.content_id(path, entry)?;
+            Some(format!("{:o} {id}", entry.mode))
+        };
+        // A path has no NUL.
+        let (before, after) = (side(self.base?, previous)?, side(self.at, path)?);
+        Some(format!("{previous}\0{path}\0{before}\0{after}"))
+    }
     pub fn rows(&self, path: &str) -> Result<FileRows> {
         self.render(&mut self.reader.operation(), path)
     }

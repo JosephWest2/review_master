@@ -37,6 +37,8 @@ pub(super) struct Window {
     browser: Option<i64>,
     launching: bool,
     offered: bool,
+    /// The person has a field open, so a show waits in a notice there.
+    pub writing: bool,
     held: bool,
     used: Instant,
     seen: Instant,
@@ -58,6 +60,7 @@ impl Window {
             browser: None,
             launching: true,
             offered: false,
+            writing: false,
             held: false,
             used: Instant::now(),
             seen: Instant::now(),
@@ -414,6 +417,7 @@ impl Api {
                 w.queue.clear();
             }
             w.visit = visit;
+            w.writing = input["writing"] == true;
             if w.queue.is_empty() {
                 w.context = context;
                 w.repo = repo;
@@ -442,13 +446,15 @@ impl Api {
         let windows = &self.viewer.actions;
         let mut wake = windows.wake.subscribe();
         let mut indexes = self.viewer.indexes.subscribe();
+        let mut marks = self.viewer.marks.subscribe();
         let mut listeners = self.store.listening_changes();
         let ready = windows.pending(id, browser).is_some()
             || v["unseen"] == true
             || v.get("listening")
                 .is_some_and(|l| *l != json!(self.store.listening()))
             || v["annotations"] != *wake.borrow()
-            || v.get("indexes").is_some_and(|n| n != indexes.borrow().0);
+            || v.get("indexes").is_some_and(|n| n != indexes.borrow().0)
+            || v.get("marks").is_some_and(|n| *n != *marks.borrow());
         let mut data = if ready {
             self.store
                 .owner_events(version, after, Duration::ZERO)
@@ -459,6 +465,7 @@ impl Api {
                 _=wake.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
                 _=listeners.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
                 _=indexes.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
+                _=marks.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
             }
         };
         // The notices call a setting what Settings calls it.
@@ -489,6 +496,7 @@ impl Api {
         if v["indexes"].as_u64().and_then(|n| n.checked_add(1)) == Some(current.0) {
             data["index_repo"] = json!(current.1);
         }
+        data["marks"] = json!(*marks.borrow());
         data["show"] = json!(windows.pending(id, browser));
         data["listening"] = json!(self.store.listening());
         Ok(data)
@@ -739,6 +747,21 @@ mod tests {
         assert!(windows.pending(&id, 1).is_none());
         assert_eq!(windows.pending(&id, 2).unwrap()["seq"], 1);
         assert_eq!(recent(), id);
+    }
+
+    #[test]
+    fn filters_are_expressions_or_lists_of_patterns() {
+        let filters = super::super::filters;
+        let old = json!({"include":"\\.rs$"});
+        let next = |patch| filters(&old, Some(&patch));
+        let exclude = json!({"exclude":["docs/","*.{md"]});
+        assert_eq!(
+            next(exclude).unwrap(),
+            json!({"include":"\\.rs$","exclude":["docs/","*.{md"]})
+        );
+        assert_eq!(next(json!({"include":[]})).unwrap(), json!({}));
+        assert!(next(json!({"include":"*.rs"})).is_err());
+        assert!(next(json!({"include":[1]})).is_err());
     }
 
     #[test]

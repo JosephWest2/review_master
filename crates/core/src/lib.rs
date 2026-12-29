@@ -13,6 +13,7 @@ mod legacy;
 mod listeners;
 pub use listeners::*;
 mod lists;
+mod marks;
 mod model;
 mod owner;
 mod reviews;
@@ -112,6 +113,8 @@ pub enum Missing {
     Thread,
     #[error("thread in this review")]
     ReviewThread,
+    #[error("held comment with this text")]
+    HeldComment,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -139,6 +142,12 @@ pub enum Conflict {
     Ended,
     #[error("That revision already has an answer. Use submit_revision to send a new revision.")]
     Answered,
+    #[error("This comment is already published. A reply can correct it.")]
+    Published,
+    #[error(
+        "Several held comments have this text. Name the thread too, or change them in the window."
+    )]
+    SameText,
     #[error("Another reply already answered this push")]
     PushAnswered,
     #[error("Thread {0} is not open")]
@@ -518,6 +527,8 @@ fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
          CREATE TABLE IF NOT EXISTS browsers(
            id INTEGER PRIMARY KEY AUTOINCREMENT, digest BLOB NOT NULL,
            paired INTEGER NOT NULL, last_used INTEGER NOT NULL, expires INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS read_changes(
+           change BLOB PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS browser_expiry ON browsers(expires);
          CREATE INDEX IF NOT EXISTS thread_claimants ON threads(claimed_by);
          CREATE INDEX IF NOT EXISTS removed_sessions ON removed(session);",

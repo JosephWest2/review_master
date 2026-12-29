@@ -110,6 +110,8 @@ export interface Page extends FileInfo {
 export interface Layout {
   layout: "unified" | "split" | "new";
   changes_only: boolean;
+  // The unchanged lines that Changes only shows on each side of a change.
+  context?: number;
 }
 export type Query = Comparison &
   Layout &

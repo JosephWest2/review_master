@@ -374,6 +374,26 @@ fn changes_only_counts_the_lines_it_leaves_out() {
         );
         assert_eq!(located["base"], json!([counted]));
     }
+    // A person sets how many lines stay around a change.
+    for (layout, rows) in [("unified", [2, 5, 8]), ("split", [2, 4, 6])] {
+        let close = page(layout, json!([]), json!({"context":0}));
+        assert_eq!(
+            left_out(&close),
+            [
+                json!([0, 1, 9]),
+                json!([rows[0], 10, 29]),
+                json!([rows[1], 31, 37]),
+                json!([rows[2], 39, 60])
+            ]
+        );
+        let wide = page(layout, json!([]), json!({"context":100}));
+        assert!(left_out(&wide).is_empty());
+    }
+    let mut request = json!({
+        "review_id":receipt["review_id"],"revision":1,"path":"pieces","context":101
+    });
+    let refused = h.owner_status("file_rows", request.take(), 400);
+    assert!(refused.to_string().contains("0 to 100"));
 }
 
 #[test]
@@ -484,6 +504,22 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
         json!([39, "kept 40", null, [45, 45], [47, 48]]),
     ];
     assert_eq!(removed(&folded), marks);
+    // Without lines around changes, one stays on each side to count them on.
+    let close = page("runs", &[], json!({"changes_only":true,"context":0}));
+    assert_eq!(close["total"], 7);
+    let counts = |row: usize, mark: &Value| {
+        let mut mark = mark.clone();
+        mark[0] = json!(row);
+        mark
+    };
+    assert_eq!(
+        removed(&close),
+        [
+            counts(0, &marks[0]),
+            counts(3, &marks[1]),
+            counts(6, &marks[2])
+        ]
+    );
     // Only the row that counts a run is marked in the overview.
     for (path, row) in [("first", 0), ("last", 1)] {
         let page = page(path, &[], json!({}));
@@ -756,6 +792,54 @@ fn first_screen() {
 }
 
 #[test]
+fn a_person_opens_a_repository_with_their_usual_comparison() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    h.git(&["branch", "steady"]);
+    h.rvw(&["list"]);
+    let set = |value: &str, more: &[&str]| {
+        let value = format!("viewer.explore_compare={value}");
+        h.rvw(&[&["config", "set", &value][..], more].concat());
+    };
+    let base = |shot: &Value| {
+        let id = json!({"exploration_id":shot["exploration_id"]});
+        h.owner("get_exploration", id)["revision"]["payload"]["base"]["requested"].clone()
+    };
+    let person = || h.owner("explore", json!({"repo":repo}));
+    assert_eq!(base(&person()), Value::Null);
+    set("HEAD", &[]);
+    assert_eq!(base(&person()), "HEAD");
+    set("steady", &["--repo", "."]);
+    let opened = person();
+    assert_eq!(base(&opened), "refs/heads/steady");
+    assert!(opened.get("notice").is_none());
+    // Not for an agent, a named version, or a comparison that was turned off.
+    for input in [
+        json!({"repo":repo,"agent":true}),
+        json!({"repo":repo,"at":"HEAD"}),
+        json!({"repo":repo,"compare":null}),
+        json!({"from":{"exploration_id":opened["exploration_id"]},"compare":null}),
+    ] {
+        assert_eq!(
+            base(&h.owner("explore", input.clone())),
+            Value::Null,
+            "{input}"
+        );
+    }
+    let output = || {
+        let out = h.agent().arg(".").output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let notice = "Opened without the comparison with gone: missing local commit gone";
+    assert!(!output().contains("Opened without the comparison"));
+    set("gone", &["--repo", "."]);
+    let opened = person();
+    assert_eq!(base(&opened), Value::Null);
+    assert_eq!(opened["notice"], notice);
+    assert!(output().contains(notice));
+}
+
+#[test]
 fn exploration_reads_are_immutable_and_comments_follow_their_quotes() {
     let h = Home::repo();
     let root = h.root.path().join("repo");
@@ -854,6 +938,61 @@ fn exploration_reads_are_immutable_and_comments_follow_their_quotes() {
     );
     h.owner_status("file_tree", json!({"repo":root,"at":"WORKTREE"}), 400);
     h.owner_status("get_exploration", json!({"exploration_id":"missing"}), 400);
+}
+
+#[test]
+fn a_file_stays_marked_as_read_while_its_change_is_the_same() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let commit = |name: &str| {
+        h.git(&["add", "-A"]);
+        h.git(&["commit", "-qm", name]);
+        h.git(&["branch", name]);
+    };
+    fs::write(repo.join("old"), "a text that moves to another name\n").unwrap();
+    commit("start");
+    fs::write(repo.join("a"), "one").unwrap();
+    fs::rename(repo.join("old"), repo.join("new")).unwrap();
+    commit("first");
+    fs::write(repo.join("b"), "one").unwrap();
+    commit("second");
+    fs::write(repo.join("a"), "two").unwrap();
+    commit("third");
+    let submitted = h.rvw(&["submit", "--head", "first", "--base", "start"]);
+    let review = json!({"review_id":submitted["review_id"],"revision":1});
+    let shot = |head: &str, base: &str| {
+        let shot = h.owner("explore", json!({"repo":repo,"at":head,"compare":base}));
+        json!({"exploration_id":shot["exploration_id"]})
+    };
+    let read = |at: &Value| {
+        let mut read = h.owner("read_files", at.clone());
+        (read["total"].take(), read["files"].take())
+    };
+    let mark = |at: &Value, path: &str, read: bool| {
+        let mut input = at.clone();
+        input["mark"] = json!({"path":path,"read":read});
+        input
+    };
+    assert_eq!(read(&review), (json!(2), json!([])));
+    h.owner("read_files", mark(&review, "a", true));
+    // The name before a rename is as good.
+    let marked = h.owner("read_files", mark(&review, "old", true));
+    assert_eq!(marked["files"], json!(["a", "new"]));
+    // The same change is read in the repository too, after a commit beside it and after
+    // a restart. With another text before or after, it is not.
+    h.stop();
+    h.rvw(&["list"]);
+    let same = shot("second", "start");
+    assert_eq!(read(&same), (json!(3), json!(["a", "new"])));
+    assert_eq!(read(&shot("third", "start")).1, json!(["new"]));
+    assert_eq!(read(&shot("third", "second")).1, json!([]));
+    assert_eq!(read(&shot("start", "first")).1, json!([]));
+    h.owner("read_files", mark(&same, "a", false));
+    assert_eq!(read(&review).1, json!(["new"]));
+    h.owner_status("read_files", mark(&review, "f", true), 400);
+    // An agent hears nothing of it.
+    let status = h.rvw(&["status", submitted["review_id"].as_str().unwrap()]);
+    assert_eq!(status["review"]["items"]["read"], 0);
 }
 
 #[test]
