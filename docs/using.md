@@ -516,9 +516,10 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   until you close it. The side panel also returns to its setting when the window turns narrow or
   wide, and the reading list after you explore a repository without one.
 - *Appearance* sets the fonts, sizes and colour scheme in every open window, and shows or hides
-  each part of the code view, such as line numbers or the `+` signs. *Colors* changes single
-  colours of the scheme, of the code and of the window around it. The sample at the top shows them
-  as you change them.
+  each part of the code view, such as line numbers or the `+` signs. The fonts in its lists come
+  with the app, except the system's own, and any other font has to be installed. *Colors*
+  changes single colours of the scheme, of the code and of the window around it. The sample at
+  the top shows them as you change them.
 - *Motion* there sets how much moves when things open and close. It follows the operating system's
   setting for reduced motion until you choose otherwise.
 - *Interface size* scales everything except code and *Code size* only code. Zooming the window

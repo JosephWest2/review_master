@@ -6,6 +6,19 @@
 @import "@fontsource/source-code-pro/latin-400.css";
 @import "@fontsource/ibm-plex-mono/latin-400.css";
 
+/* web/InterVariable.woff2 of Inter 4.1 (github.com/rsms/inter) with all its
+   letters, at the weights and size of an interface. It leaves out `calt`, which
+   draws `->` as an arrow and the x of 16x16 as another sign. Made by fontTools:
+   fonttools varLib.instancer InterVariable.woff2 opsz=14 wght=400:750 -o cut.ttf
+   pyftsubset cut.ttf --unicodes='*' --flavor=woff2 --output-file=inter.woff2
+     --layout-features=kern,mark,mkmk,ccmp,locl,tnum */
+@font-face {
+  font-family: Inter;
+  font-weight: 400 750;
+  font-display: block;
+  src: url("./fonts/inter.woff2") format("woff2");
+}
+
 /* One Dark is also the first paint before the saved settings arrive.
    --stock-added, -deleted and -current fill those lines. Every syntax colour of
    the scheme is readable on them. style.css uses them only while the other
