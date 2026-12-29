@@ -383,9 +383,10 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   // The edge of the side panel lies over the first pixels of the code. Chrome
   // may round the colours there differently when it draws them again.
   const edge = await page.locator(".panelEdge").boundingBox();
-  const { x, y, width, height } = await page.locator(".canvas").boundingBox();
+  const { x, y, width } = await page.locator(".canvas").boundingBox();
   const left = edge.x + edge.width;
-  const clip = { x: left, y, width: x + width - left, height };
+  // The status bar too, with its keys.
+  const clip = { x: left, y, width: x + width - left, height: page.viewportSize().height - y };
   const picture = () => page.screenshot({ clip });
   const whole = await picture();
   for (const part of parts) {
@@ -400,6 +401,17 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   // Without anything beside the code, keys and the mouse still choose lines
   // to comment on, and the marks of the comments stay clear of the code.
   await wear(looks.bare);
+  // Without the status bar its commands are in the list, with their keys, and
+  // the Feedback menu still opens.
+  const buttons = page.locator("footer > button:visible, button:not([role=option]) kbd:visible");
+  assert.equal(await buttons.count(), 0);
+  assert.equal(await page.locator("footer").evaluate((el) => el.clientHeight), 0);
+  await press("t");
+  await page.locator(".feedbackRows:focus").waitFor();
+  await press("Escape");
+  await press("?");
+  await page.getByRole("option", { name: "Check off" }).locator("kbd").first().waitFor();
+  await press("Escape");
   const at = await name("keep55 ", "keep55");
   const to = await name("keep57 ", "keep57");
   for (const [body, lines, choose] of [

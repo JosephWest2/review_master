@@ -635,16 +635,15 @@ async fn run() -> Result<ExitCode> {
         };
         ensure!(!path.is_empty(), "Choose a directory or file");
         let path = env::current_dir()?.join(path);
-        let value = client::request(
-            "explore",
-            json!({
-                "path":path.to_str().context("Expected a UTF-8 path")?, "line":line,
-                "at":matches.get_one::<String>("at"),"compare":matches.get_one::<String>("compare")
-            }),
-            None,
-            Some("1"),
-        )
-        .await?;
+        let mut input = json!({
+            "path":path.to_str().context("Expected a UTF-8 path")?, "line":line,
+            "at":matches.get_one::<String>("at")
+        });
+        // Without it the person's setting says what to compare with.
+        if let Some(compare) = matches.get_one::<String>("compare") {
+            input["compare"] = json!(compare);
+        }
+        let value = client::request("explore", input, None, Some("1")).await?;
         let id = value["exploration_id"].as_str().context(
             value["error"]["message"]
                 .as_str()
@@ -662,6 +661,9 @@ async fn run() -> Result<ExitCode> {
             ),
             Ok(install::Page::Window(shown)) => say!("{}", install::in_window(*shown)),
             Err(_) => {}
+        }
+        if let Some(notice) = value["notice"].as_str() {
+            say!("{notice}");
         }
         for entry in value["navigation"].as_array().into_iter().flatten() {
             let language = entry["language"].as_str().unwrap_or_default();

@@ -1,11 +1,13 @@
 import { request } from "./api";
 import { type Colors, cssColor } from "./ColorField";
 import { readSizes } from "./Divider";
-import { applyLook, applyStylesheet, applyText } from "./look";
+import { applyLook, applyStylesheet, applyText, type Scheme } from "./look";
 import { applyMotion, holdMotion } from "./motion";
 import { Preview } from "./Preview";
 import {
   type FileState,
+  LIGHT,
+  NO_SCHEME,
   previewed,
   type Setting,
   settingsWindow,
@@ -63,11 +65,15 @@ export function appearance(
           .map((s) => [s.key, s]),
       );
       const setting = (key: string) => current.get(key)?.value;
-      const theme = setting("viewer.color_scheme");
-      const colors: Record<string, string | undefined> = {};
-      for (const s of current.values())
-        if (s.control === "color")
-          colors[(s.accepted as Colors).property] = cssColor(s);
+      const scheme = (key: string, light: boolean): Scheme => ({
+        theme: String(setting(key)),
+        colors: Object.fromEntries(
+          [...current.values()]
+            .filter((s) => s.control === "color")
+            .filter((s) => (s.group === LIGHT) === light)
+            .map((s) => [(s.accepted as Colors).property, cssColor(s)]),
+        ),
+      });
       holdMotion();
       const restyled = applyStylesheet(
         setting("viewer.stylesheet_enabled") === true
@@ -81,8 +87,11 @@ export function appearance(
       });
       const changed = applyLook(
         {
-          theme: String(theme),
-          colors,
+          ...scheme("viewer.color_scheme", false),
+          light:
+            setting("viewer.light_scheme") === NO_SCHEME
+              ? undefined
+              : scheme("viewer.light_scheme", true),
           added: change("added"),
           deleted: change("deleted"),
         },

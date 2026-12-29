@@ -6,8 +6,8 @@ mod shortcuts;
 use crate::operations::{self, Action, Operation};
 pub(crate) use layers::agent_rules;
 use layers::{Project, User, View};
-pub(crate) use registry::declaration;
 use registry::*;
+pub(crate) use registry::{COMPARE, declaration};
 use rvw_core::{Error, Result, Settings, Store};
 use rvw_git::{Budgets, Code, Configuration, Policy, ProjectRevision, Reader};
 use serde_json::{Value, json};
@@ -72,6 +72,11 @@ impl Snapshot {
     }
     pub(crate) fn value(&self, key: &str) -> Value {
         self.view().value(key)
+    }
+    /// The value in one repository, whose own files can set it.
+    pub(crate) fn value_in(&self, reader: &Reader, key: &str) -> Result<Value> {
+        let project = Project::load(reader, &self.0)?;
+        Ok(View::project(&self.0, &project).resolve(key).0)
     }
     pub fn instructions(&self) -> String {
         let guidance = self.text("guidance.instructions");
