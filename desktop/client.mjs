@@ -170,7 +170,8 @@ async function generatedSettings(page) {
     assert.equal(await dialog.locator("h3 ~ .setting legend").textContent(), "Example 0");
     // The groups are one Tab stop, and the arrows choose.
     await page.keyboard.press("Tab");
-    for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowUp");
+    // Nothing is modified yet, so that group is passed over. A refused value is not one.
+    for (let i = 0; i < 2; i++) await page.keyboard.press("ArrowUp");
     assert.ok(await group("More 299").isChecked());
     // Only the settings scroll. The dialog has nothing below its frame.
     assert.ok(await dialog.evaluate((el) => el.scrollHeight <= el.clientHeight));
