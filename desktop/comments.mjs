@@ -57,7 +57,7 @@ export function fixture(root, env, rvw) {
   const paths = commit("head", "new value");
   const agent = (op, body, session = "author") =>
     JSON.parse(
-      execFileSync(rvw, [op, "--json", "--input", "-"], {
+      execFileSync(rvw, [...op.split(" "), "--json", "--input", "-"], {
         ...cwd,
         env: { ...env, RVW_SESSION: session },
         input: JSON.stringify(body),
@@ -1290,6 +1290,11 @@ export async function feedbackList(page, root, { agent }) {
     await postOn("review", "Whole change");
     await choose("Whole change", "Whole review");
     await source("function delay").waitFor();
+    // Nothing in the box after its empty field takes the focus, so Tab leaves the box.
+    await press("Tab");
+    await page.evaluate(() => new Promise((done) => setTimeout(done, 50)));
+    assert.equal(await field.evaluate(focused), false);
+    await field.focus();
     await press("Escape");
     // Opened again from Feedback while its post is under way, it closes with that.
     const posted = Promise.withResolvers();
@@ -1460,6 +1465,13 @@ export async function feedbackList(page, root, { agent }) {
     await button("Open original").click();
     await topic.filter({ hasText: "head line 4" }).waitFor();
     await press("Escape");
+    // An agent can leave out the side.
+    agent("thread start", {
+      review_id,
+      revision: 2,
+      anchor: { path, lines: [5, 5] },
+      body: `Is this right?${"\n\nA long explanation.".repeat(40)}`,
+    });
     writeFileSync(file, "// Replaced\n");
     agent("revise", { review_id, head: "WORKTREE", notes: "Remove old implementation" });
     await page.locator(".top .link").filter({ hasText: "newer revision 3" }).click();
@@ -1473,6 +1485,13 @@ export async function feedbackList(page, root, { agent }) {
     await rows.filter({ hasText: "How long" }).filter({ hasText: "Outdated" }).click();
     await page.locator(".threadLog pre").filter({ hasText: "Math.min" }).waitFor();
     assert.ok(await source("Replaced").isVisible());
+    await press("Escape");
+    await choose("Is this right?", /head line 5$/);
+    // The conversation makes room for what is written.
+    await field.fill("Long\n".repeat(80));
+    const height = await field.evaluate((n) => n.offsetHeight / innerHeight);
+    assert.ok(height > 0.3, `${height} of the window`);
+    await field.fill("");
     await press("Escape");
   } finally {
     agent("withdraw", { review_id });

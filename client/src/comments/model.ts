@@ -6,7 +6,8 @@ import { selectedRange, selectionBounds, type Viewer } from "../viewer/target";
 export type Anchor = {
   path: string;
   exploration_id?: string;
-  side: Side;
+  // Head, if an agent leaves it out.
+  side?: Side;
   lines?: Interval;
   columns?: Interval;
 } | null;

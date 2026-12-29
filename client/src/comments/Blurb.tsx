@@ -99,18 +99,19 @@ export function Blurb(props: {
     });
     const focus = () => (input ?? box).focus({ preventScroll: true });
     // A control with the focus can go away, for example when an agent resolves the
-    // thread. This waits because the key hints also change while Tab moves the focus,
-    // which is on nothing at that moment.
-    const controls = new MutationObserver(() =>
-      setTimeout(() => {
-        const now = document.activeElement;
-        if (
-          now === document.body ||
-          (box.contains(now) && now?.matches(":disabled"))
-        )
-          focus();
-      }),
-    );
+    // thread. The field takes the focus then, and not when Tab has left the box.
+    let last: Element = box;
+    box.addEventListener("focusin", (e) => {
+      last = e.target as Element;
+    });
+    const controls = new MutationObserver(() => {
+      const now = document.activeElement;
+      if (
+        (now === document.body || now === last) &&
+        (!last.isConnected || last.matches(":disabled"))
+      )
+        focus();
+    });
     controls.observe(box, {
       childList: true,
       subtree: true,

@@ -218,7 +218,7 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   Peek to move the selection. While the name is out of view, keys use the pointer again.
   Scroll back to resume using the name. Click outside a name in the code or press Esc to clear the
   selection. Esc closes open cards and then panels first, and a notice that something failed. So does
-  `q`, except while you type in a text field or have a comment open.
+  `q`, except while you type in a text field or in the box of a comment.
   Drag to select text or double-click a word. Ctrl or Cmd + C copies what was marked last, in
   the code or beside it.
 - Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
@@ -457,8 +457,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   this push, or whose last wait ended in the past 15 seconds. If none is, the next listener gets it.
 - Threads show as markers beside their lines; clicking opens one over the code, and agent replies
   arrive live. **Resolve** and **Reopen** work on a published discussion, for you and for agents.
-  While a comment or reply is open, letters go into its field and run no shortcut, also from a
-  button of its box.
+  While a comment or reply is open and the focus is in its box or on nothing, letters go into its
+  field and run no shortcut. A control outside the box keeps its keys.
 - **Feedback** (`t`) lists your drafts and then the discussions in this review or repository. Those
   that need you come first: **Answered** by an agent, **Addressed** or **Declined**. Those
   **Waiting** for an agent follow, and **Resolved** ones are folded. A discussion keeps its place

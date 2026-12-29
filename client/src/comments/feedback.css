@@ -205,6 +205,8 @@
 .threadLog {
   overflow: auto;
   min-height: 3rem;
+  /* It gives room to the field, and scrolls. */
+  flex-shrink: 1000;
   overflow-wrap: anywhere;
 }
 .reply {

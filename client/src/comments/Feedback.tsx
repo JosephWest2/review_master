@@ -505,7 +505,8 @@ export function feedback(
     ).ready.then(
       (page) => {
         if (!still()) return;
-        const side = page[a.side].lines ? a.side : page.after ? "head" : "base";
+        const own = a.side ?? "head";
+        const side = page[own].lines ? own : page.after ? "head" : "base";
         const last = page[side].lines;
         const line = a.lines && last && Math.min(a.lines[0], last);
         const lines: Interval | undefined = line ? [line, line] : undefined;
@@ -646,7 +647,7 @@ export function feedback(
       if (!a?.lines || !onPage(a)) continue;
       if (a.side === "base" && !page.comparison) continue;
       result.push({
-        side: a.side,
+        side: a.side ?? "head",
         line: a.lines[0],
         columns: columnsOf(a),
         kind: "draft",
