@@ -10,7 +10,8 @@ use rvw_git::Snapshot;
 use serde_json::json;
 use std::{
     cmp::Reverse,
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
@@ -197,7 +198,7 @@ impl Api {
                     });
                 }
                 with_view(&reader, &revision, |view| {
-                    scan(&reader, view, query, pattern, lacks, &tx)
+                    scan(&reader, view, query, pattern, lacks, &viewer.large, &tx)
                 })
             };
             if let Err(error) = run() {
@@ -220,10 +221,12 @@ impl Api {
     }
 }
 
-/// The part of a line that a list shows, with the byte `at`.
-fn preview(text: &str, at: usize) -> String {
+/// The part of a line that a list shows, with the byte `at`, and how many
+/// characters come before that byte.
+fn preview(text: &str, at: usize) -> (String, usize) {
     let start = text.floor_char_boundary(at.saturating_sub(64));
-    text[start..].chars().take(180).collect()
+    let shown = text[start..].chars().take(180).collect();
+    (shown, text[start..at].chars().count())
 }
 
 #[derive(Deserialize)]
@@ -274,7 +277,7 @@ pub(super) fn source_lines(reader: &Reader, revision: &Revision, req: Lines) -> 
                 .and_then(|source| source.lines().nth(at.line.checked_sub(1)?));
             *text = line.and_then(|line| {
                 let (start, _) = line.char_indices().nth(at.column.checked_sub(1)?)?;
-                Some(preview(line, start).trim().to_owned())
+                Some(preview(line, start).0.trim().to_owned())
             });
         }
     }
@@ -356,6 +359,10 @@ const RESULTS: usize = 10_000;
 /// How many batches are read at once at most.
 const LANES: usize = 8;
 
+/// Whether each file that is too large for a search is text, by blob. Its bytes
+/// say so, and are read once.
+pub(super) type Large = Mutex<HashMap<String, bool>>;
+
 struct Scan<'a> {
     reader: &'a Reader,
     snapshot: &'a Snapshot,
@@ -374,22 +381,19 @@ impl Scan<'_> {
         Ok(())
     }
 
-    /// The matches in these files, and how many files hold no text.
-    fn read(&self, paths: &[&str]) -> Result<(Vec<Value>, usize)> {
-        let (mut hits, mut skipped) = (vec![], 0);
+    /// The matches in these files, and the files that are too large to read here.
+    fn read<'p>(&self, paths: &[&'p str]) -> Result<(Vec<Value>, Vec<&'p str>)> {
+        let (mut hits, mut large) = (vec![], vec![]);
         self.check()?;
         let batch = self.reader.text_batch(self.snapshot, paths);
         let batch = batch.map_err(read_error)?;
         for path in paths {
             self.check()?;
-            let Some(text) = batch
-                .get(path)
-                .filter(|data| !data.contains(&0))
-                .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            else {
-                skipped += 1;
+            let Some(bytes) = batch.get(path) else {
+                large.push(*path);
                 continue;
             };
+            let Some(text) = text(bytes) else { continue };
             if self.q.files_only {
                 let lacks = self.lacks.as_ref();
                 if self.pattern.is_match(text) && !lacks.is_some_and(|re| re.is_match(text)) {
@@ -402,18 +406,42 @@ impl Scan<'_> {
                     }
                     if let Some(m) = self.pattern.find(line) {
                         let start = line[..m.start()].chars().count();
+                        let (preview, offset) = preview(line, m.start());
                         hits.push(json!({"path":path,"side":"head","line":index + 1,
                             "start":start,"end":start+m.as_str().chars().count(),
-                            "preview":preview(line, m.start())}));
+                            "preview":preview,"offset":offset}));
                     }
                     if hits.len() == RESULTS {
-                        return Ok((hits, skipped));
+                        return Ok((hits, large));
                     }
                 }
             }
         }
-        Ok((hits, skipped))
+        Ok((hits, large))
     }
+
+    /// How many of these files are text, or cannot be read to know. The page has
+    /// all matches before this.
+    fn texts(&self, reader: &Reader, paths: &[&str], known: &Large) -> usize {
+        let is_text = |path: &&&str| {
+            let id = &self.snapshot.files().get(path)?.id;
+            if let Some(known) = known.lock().unwrap().get(id) {
+                return Some(*known);
+            }
+            self.check().ok()?;
+            let batch = reader.text_batch(self.snapshot, &[path]).ok()?;
+            let is_text = text(batch.get(**path)?).is_some();
+            known.lock().unwrap().insert(id.clone(), is_text);
+            Some(is_text)
+        };
+        let texts = paths.iter().filter(|path| is_text(path).unwrap_or(true));
+        texts.count()
+    }
+}
+
+fn text(bytes: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    (!bytes.contains(&0)).then_some(text)
 }
 
 fn scan(
@@ -422,8 +450,10 @@ fn scan(
     q: Query,
     pattern: Pattern,
     lacks: Option<Regex>,
+    known: &Large,
     tx: &Sender,
 ) -> Result<()> {
+    let whole = reader;
     let reader = &reader.of_many();
     let dir = q.directory.trim_matches('/');
     let mut files: Vec<_> = view
@@ -466,7 +496,7 @@ fn scan(
     std::thread::scope(|threads| {
         let mut reading = VecDeque::new();
         let (mut next, mut read, mut percent) = (0, 0, 0);
-        let (mut remaining, mut skipped) = (RESULTS, 0);
+        let (mut remaining, mut large) = (RESULTS, vec![]);
         while remaining > 0 {
             while next < files.len() && reading.len() < cores.min(LANES) {
                 let limit = if next == 0 { 64 } else { 512 };
@@ -485,10 +515,10 @@ fn scan(
                 break;
             };
             let (count, found) = batch.join().map_err(|_| invalid("Search failed"))?;
-            let (mut hits, missed) = found?;
+            let (mut hits, unread) = found?;
             hits.truncate(remaining);
             remaining -= hits.len();
-            skipped += missed;
+            large.extend(unread);
             read += count;
             let done = read * 100 / files.len();
             if !hits.is_empty() || done > percent {
@@ -496,6 +526,7 @@ fn scan(
                 send(tx, json!({"hits":hits,"percent":percent}))?;
             }
         }
+        let skipped = scan.texts(whole, &large, known);
         send(
             tx,
             json!({"done":true,"limited":remaining==0,"skipped":skipped}),
@@ -620,12 +651,15 @@ mod tests {
         // The page shows a file of this size, but a search does not read it.
         let large = "filler\n".repeat(300_000) + "pear\n";
         fs::write(root.path().join("large"), large).unwrap();
+        // Nobody misses a match in these.
+        fs::write(root.path().join("picture"), vec![0; 3 << 20]).unwrap();
+        fs::write(root.path().join("icon"), [0; 9]).unwrap();
         let head = reader.snapshot("WORKTREE").unwrap();
         let view = reader.compare(&head, None).unwrap();
         let q: Query = decode(json!({"text":"pear"})).unwrap();
         let (re, lacks) = q.patterns().unwrap();
         let (tx, mut rx) = mpsc::channel(32);
-        scan(&reader, &view, q, re, lacks, &tx).unwrap();
+        scan(&reader, &view, q, re, lacks, &Large::default(), &tx).unwrap();
         drop(tx);
         let (mut paths, mut percents) = (vec![], vec![]);
         while let Ok(chunk) = rx.try_recv() {
@@ -677,14 +711,13 @@ mod tests {
             if let Some(path) = &q.path {
                 file_matches(&view.rows(path).unwrap().rows, path, re, &tx).unwrap();
             } else {
-                scan(&reader, &view, q, re, lacks, &tx).unwrap();
+                scan(&reader, &view, q, re, lacks, &Large::default(), &tx).unwrap();
             }
             let mut hits = vec![];
             loop {
                 for batch in records(&rx.try_recv().unwrap()) {
                     if batch["done"] == true {
-                        // The binary and the invalid file at most, not the link.
-                        assert!(batch["skipped"].as_u64() <= Some(2), "{batch}");
+                        assert_eq!(batch["skipped"], 0);
                         return hits;
                     }
                     hits.extend(batch["hits"].as_array().unwrap().iter().cloned());
@@ -699,6 +732,10 @@ mod tests {
             run(json!({"text":"^pear$","regex":true,"case_sensitive":true,"directory":"lib/"}));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0]["line"], 2);
+        // A list says where the match is in the part of the line that it shows.
+        let found = run(json!({"text":"PEARS","directory":"lib"}));
+        assert_eq!(found[0]["preview"], "🦀 pear PEAR pears");
+        assert_eq!(found[0]["offset"], 12);
         assert_eq!(
             run(json!({"text":"pear","changed_only":true,"files_only":true})),
             vec![json!("lib/f")]
@@ -733,7 +770,7 @@ mod tests {
         let (re, lacks) = q.patterns().unwrap();
         let (tx, rx) = mpsc::channel(8);
         drop(rx);
-        assert!(scan(&reader, &view, q, re, lacks, &tx).is_err());
+        assert!(scan(&reader, &view, q, re, lacks, &Large::default(), &tx).is_err());
         assert!(
             run(json!({"text":"pear","lacks":"pears","files_only":true,"changed_only":true}))
                 .is_empty()

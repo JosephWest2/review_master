@@ -304,6 +304,52 @@ farAway();
   await found.locator(".results button").nth(20).waitFor();
   await scrollOn(found.locator(".results button"));
   await tabsOn();
+  // The arrow keys choose a result and open nothing. Enter opens it, and then the
+  // next one. A screen reader follows the choice from the field.
+  await all.fill("handler(");
+  const row = (at) => page.locator(`.results [role=option][aria-selected=true]:nth-child(${at})`);
+  const current = (text) =>
+    page.waitForFunction(
+      (text) => String([...(CSS.highlights.get("current-match") ?? [])]) === text,
+      text,
+    );
+  await page
+    .locator(".results button mark")
+    .getByText("handler(", { exact: true })
+    .nth(3)
+    .waitFor();
+  const before = await page.locator(".code").getAttribute("aria-label");
+  await press("ArrowDown");
+  await row(1).waitFor();
+  await press("ArrowDown");
+  await press("ArrowDown");
+  await press("ArrowUp");
+  await row(2).waitFor();
+  assert.equal(await all.getAttribute("aria-activedescendant"), await row(2).getAttribute("id"));
+  assert.equal(await page.locator(".code").getAttribute("aria-label"), before);
+  const paths = await page
+    .locator(".results button")
+    .evaluateAll((rows) => rows.map((row) => row.title.split(" · ")[0]));
+  for (const at of [2, 3]) {
+    await press("Enter");
+    await row(at).waitFor();
+    await page.locator(`.code[aria-label="${paths[at - 1]}"]`).waitFor();
+    await current("handler(");
+  }
+  // A long line is cut so that its match shows. Another place takes the mark away.
+  await all.fill("THE.END");
+  await bar.getByLabel("Regular expression").click();
+  const late = page.locator(".results button mark").getByText("the end", { exact: true });
+  await late.waitFor();
+  const whole = await late.evaluate((mark) => {
+    const [ink, cell] = [mark, mark.closest("code")].map((el) => el.getBoundingClientRect());
+    return ink.left >= cell.left && ink.right <= cell.right + 1;
+  });
+  assert.ok(whole, "the match is cut off");
+  await press("Enter");
+  await bar.getByLabel("Regular expression").click();
+  await page.locator(".items").getByText("run.sh").first().click();
+  await current("");
   // Other results are there at once, also where the last ones were scrolled down.
   await all.fill("handler");
   const others = page.locator(".locations").filter({ hasText: "Search · handler" });
