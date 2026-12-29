@@ -634,12 +634,18 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   as many seconds as you choose in `notify.seconds`. Errors, warnings and
   what asks you to do something always stay.
 - Your settings are in `review-master/config.toml` in the platform's config directory, and hand
-  edits apply at once. Review Master changes only the settings you ask it to change. One unknown
-  key, wrong value or line that is not valid TOML refuses the whole file. The last valid settings
-  then stay in effect, and nothing can be saved until you correct it. Settings, `rvw config` and
-  the daemon's log name the file and the key or line, and Settings shows the refused value. If the
-  file changes during a save, check your edits and retry. The directory and file can be symlinks. A file link must
-  point to an existing regular file. Review Master saves the target and keeps the link.
+  edits apply at once. Review Master changes only the settings you ask it to change. If the
+  file changes during a save, check your edits and retry. The directory and file can be symlinks. A
+  file link must point to an existing regular file. Review Master saves the target and keeps the link.
+- A line in `config.toml` with an unknown key, or with a value the setting cannot have, has no
+  effect: the setting keeps its default and the rest of the file counts. The gear turns amber, and
+  Settings, `rvw config` and agents get the key, the line and the nearest known key. The line stays
+  in the file until you correct it. Of a key set in two ways, one counts and the other is
+  warned about. While the file has such a line and no `assistant.address`, a saved provider key and
+  its address stay. Set the address again, in Settings too, to write it to the file. Another key
+  can be saved once the file has the address, or together with it.
+- A file that is not valid TOML, or cannot be read, is refused whole. The last valid settings stay
+  in effect, and nothing can be saved until you correct it.
 - Give each setting its own line under a table header or use a dotted or quoted key at the
   top level. Inline tables work on one line, with newlines in values escaped. For a nested
   setting, the inner table must already exist inside the braces. Edit a table by hand if its

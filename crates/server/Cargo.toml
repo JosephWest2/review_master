@@ -23,6 +23,7 @@ rvw-intelligence = { path = "../intelligence" }
 libc = "0.2"
 rustix = { version = "1", features = ["fs", "time"] }
 regex = "1"
+strsim = "0.11"
 regex-syntax = "0.8"
 pulldown-cmark = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }

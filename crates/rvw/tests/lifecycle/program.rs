@@ -128,7 +128,7 @@ fn a_program_that_cannot_start_leaves_the_daemon_running() {
 /// A person can paste a key where a name belongs. The answer to their command
 /// shows it, and the log does not keep it.
 #[test]
-fn the_log_has_no_name_from_a_refused_settings_file() {
+fn the_log_has_no_name_from_a_settings_file() {
     let h = Home::repo();
     fs::create_dir_all(h.config_file().parent().unwrap()).unwrap();
     let mut server = Home::foreground_with(h.agent());
@@ -141,8 +141,8 @@ fn the_log_has_no_name_from_a_refused_settings_file() {
     ] {
         h.replace_config(text);
         let found = h.rvw(&["config", "search", "port"]);
-        let error = found["file_error"].as_str().unwrap();
-        assert!(error.contains("sk-pasted"), "{error}");
+        let warnings = found["warnings"].to_string();
+        assert!(warnings.contains("sk-pasted"), "{warnings}");
     }
     h.stop();
     let mut log = String::new();
@@ -155,9 +155,11 @@ fn the_log_has_no_name_from_a_refused_settings_file() {
     server.wait().unwrap();
     assert!(!log.contains("sk-pasted"), "{log}");
     for part in [
-        "config.toml: an option set.",
-        ": shortcuts.settings.",
-        ": guidance.guidelines.",
+        "config.toml: line 1 (not a setting).",
+        "line 1 (a repository).",
+        "line 1 (an option set).",
+        "line 1 (shortcuts.settings).",
+        "line 1 (guidance.guidelines).",
     ] {
         assert!(log.contains(part), "{log}");
     }

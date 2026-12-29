@@ -64,6 +64,8 @@ export interface Setting {
     value?: unknown;
     reason: string;
   }[];
+  // In use, although config.toml does not say it. Submitting it again writes it.
+  kept?: boolean;
   // How many repositories have a value of their own.
   overrides?: number;
   // Removed elsewhere, and kept while it holds unsaved text.
@@ -83,13 +85,16 @@ type Edit = {
   conflict?: boolean;
 };
 const ALL = "All groups";
+// What the daemon says about config.toml beside the settings it answers with.
+export type FileState = {
+  file_error?: string;
+  warnings?: { message: string }[];
+};
 // The group of the colours that go with `viewer.light_scheme`, and its value
 // without one.
 export const LIGHT = "Light colors";
 export const NO_SCHEME = "None";
 const MODIFIED = "Modified";
-// As `rvw config list --modified` has it.
-const modified = (s: Setting) => s.modified || !!s.rejected;
 // The groups whose settings show in the preview.
 export const previewed = ["Appearance", "Colors", LIGHT];
 
@@ -185,6 +190,17 @@ export function settingsWindow(
   const [all, setAll] = createStore<Setting[]>([]);
   const [edits, setEdits] = createSignal<Record<string, Edit>>({});
   const [error, setError] = createSignal("");
+  // The lines of config.toml that have no effect, also while this is closed.
+  const [ignored, setIgnored] = createSignal<string[]>([]);
+  const [refusedFile, setRefusedFile] = createSignal(false);
+  function heard(state: FileState) {
+    setIgnored((state.warnings ?? []).map((w) => w.message));
+    setRefusedFile(!!state.file_error);
+  }
+  const fileWarning = () => {
+    if (refusedFile()) return "config.toml cannot be used";
+    if (ignored().length) return "Part of config.toml has no effect";
+  };
   const [query, setQuery] = createSignal("");
   // The setting being typed in. Its text is not an edit until it is submitted.
   const [typingIn, setTypingIn] = createSignal("");
@@ -203,10 +219,7 @@ export function settingsWindow(
   // Whether the list is current. A load that a newer one overtook waits for it.
   async function load(id: number): Promise<boolean> {
     const find = (input = {}) =>
-      request<{ settings: Setting[]; file_error?: string }>(
-        "find_settings",
-        input,
-      );
+      request<{ settings: Setting[] } & FileState>("find_settings", input);
     try {
       const data = await find();
       // One without a field is listed while the file has a value to correct.
@@ -234,6 +247,7 @@ export function settingsWindow(
         (keys) => keys.length === 1 || !keys.some((key) => changed.has(key)),
       );
       setError(data.file_error ?? "");
+      heard(data);
       return true;
     } catch (e) {
       if (id !== version) return open && latest;
@@ -245,9 +259,11 @@ export function settingsWindow(
   const byKey = createMemo(() => new Map(all.map((s) => [s.key, s])));
   // Without a light scheme its colours do nothing, so they would only double
   // the list. One that is set can still be found and reset, and then stays until
-  // Settings closes.
+  // Settings closes. So can one whose value in config.toml is refused.
   const setLight = createMemo<Set<string>>((last) => {
-    const now = all.filter((s) => s.group === LIGHT && modified(s));
+    const now = all.filter(
+      (s) => s.group === LIGHT && (s.modified || s.rejected),
+    );
     return new Set(all.length ? [...last, ...now.map((s) => s.key)] : []);
   }, new Set());
   const idle = (s: Setting) =>
@@ -594,7 +610,12 @@ export function settingsWindow(
             !s.suggestions &&
             ["prose", "css", "json", "list"].includes(s.control ?? ""),
         }}
-        onFocusOut={submitted}
+        onFocusOut={(e) => {
+          // The browser reports no change of a text that is typed again.
+          if (s.kept && typing() && e.target instanceof HTMLTextAreaElement)
+            commit(e.target);
+          submitted();
+        }}
       >
         <legend>{s.label}</legend>
         <div class="about">
@@ -1000,7 +1021,7 @@ export function settingsWindow(
       name === ALL
         ? matches().length
         : matches().filter((s) =>
-            name === MODIFIED ? modified(s) : s.group === name,
+            name === MODIFIED ? s.modified : s.group === name,
           ).length;
     const choices = createMemo(() => [
       ...(searching() ? [ALL] : []),
@@ -1014,7 +1035,7 @@ export function settingsWindow(
       const stays = (s: Setting) =>
         last?.name === name && last.rows.includes(s);
       const rows = matches().filter((s) =>
-        name === MODIFIED ? modified(s) || stays(s) : s.group === name,
+        name === MODIFIED ? s.modified || stays(s) : s.group === name,
       );
       return { name, rows };
     });
@@ -1072,6 +1093,16 @@ export function settingsWindow(
             <Show when={error()}>
               <div class="warning" role="alert">
                 {error()}{" "}
+                <Show when={error() !== notReset()}>
+                  <button type="button" class="link" onClick={refresh}>
+                    Retry
+                  </button>
+                </Show>
+              </div>
+            </Show>
+            <Show when={ignored().length}>
+              <div class="warning" role="status">
+                <For each={ignored()}>{(line) => <div>{line}</div>}</For>
                 <For each={all.filter((s) => s.rejected)}>
                   {(s) => (
                     <button
@@ -1083,11 +1114,6 @@ export function settingsWindow(
                     </button>
                   )}
                 </For>
-                <Show when={error() !== notReset()}>
-                  <button type="button" class="link" onClick={refresh}>
-                    Retry
-                  </button>
-                </Show>
               </div>
             </Show>
             <div role="status">
@@ -1184,6 +1210,8 @@ export function settingsWindow(
   return {
     Controls,
     refresh,
+    heard,
+    fileWarning,
     fail,
     find: setQuery,
     choose: setSelected,
