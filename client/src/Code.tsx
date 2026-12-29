@@ -128,7 +128,7 @@ export interface Display {
   };
 }
 
-// What the footer says of a pane, about one line of it.
+// What the footer says of a pane: a line of it, and the side that is pointed at.
 export interface Status {
   text: string;
   side?: Side;
@@ -695,7 +695,7 @@ export function Code(props: {
               ? `The end of this file does not show, because the browser cannot draw a page this tall. Smaller text ${page.comparison && input.layout !== "new" ? "or New only " : ""}shows more of it, and your editor shows all`
               : "",
           ),
-        report: (line, side) => {
+        report: (line, side, pointed) => {
           const { links } = file;
           const attached = links.attached(side);
           const limit = !attached && links.leftOut(side);
@@ -708,8 +708,8 @@ export function Code(props: {
           ];
           props.report({
             text: parts.filter(Boolean).join(" · "),
-            side,
-            indexed: attached,
+            side: pointed,
+            indexed: links.attached(pointed),
           });
         },
       });

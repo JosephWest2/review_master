@@ -312,7 +312,7 @@ export function App() {
     openMarkdown === "automatic"
       ? undefined
       : openMarkdown === "rendered" && !target?.base_lines?.length;
-  const [mainStatus, setMainStatus] = createSignal<Status>({ text: "" });
+  const [status, setStatus] = createSignal<Status>({ text: "" });
   const [indexes, setIndexes] = createSignal<Side>();
   const [indexChange, setIndexChange] = createSignal(0);
   // When each of these last opened. The place that a load brings closes what was
@@ -767,9 +767,9 @@ export function App() {
     visit,
     fail,
   );
-  // What the footer says is about the line that the Comment button takes.
-  const status = createMemo(() => {
-    const [here, beside] = [mainStatus(), second.status()];
+  // The footer names the line that the Comment button takes.
+  const named = createMemo(() => {
+    const [here, beside] = [status().text, second.status().text];
     const v = second.reading(true);
     return v && v === second.viewer() ? beside : here;
   });
@@ -4216,7 +4216,7 @@ export function App() {
                       v.focus();
                     }
                   }}
-                  report={setMainStatus}
+                  report={setStatus}
                   display={setDisplay}
                   expand={expandRemoved}
                   takeFocus={takeFocus}
@@ -4331,7 +4331,7 @@ export function App() {
               <span class="cut">
                 {/* In here it takes no room from the buttons, which could wrap. */}
                 <output>{building()}</output>
-                {status().text} {review() ? ` · Revision ${num()}` : ""}
+                {named()} {review() ? ` · Revision ${num()}` : ""}
               </span>
               <Show when={git()}>
                 <button

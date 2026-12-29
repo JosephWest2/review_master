@@ -106,7 +106,7 @@ interface Options {
   fail: (e: unknown) => void;
   // The end of the rows is past what the browser draws, or shows again.
   cut: (cut: boolean) => void;
-  report: (line: number, side: Side) => void;
+  report: (line: number, side: Side, pointed: Side) => void;
   // Open these runs of lines, or fold them if all are open, at the place found
   // in the new rows. `show` never folds them.
   expand: (
@@ -699,18 +699,16 @@ export function renderCode(
         selection: hover && selection?.clicked ? undefined : selected(),
       };
   }
-  // What is said of the place is about the line that the Comment button takes.
-  function tell() {
+  // The line in the footer is the one that the Comment button takes. What answers
+  // for names is said of the side that is pointed at.
+  function tell(line: number, pointed: Side) {
     const text = !!selection && !selection.clicked && marked();
     const range = text && selectionContext(rows, page, text);
-    if (range && !(range instanceof Promise)) {
-      options.report(range.start.line, range.side);
-      return;
-    }
+    if (range && !(range instanceof Promise))
+      return options.report(range.start.line, range.side, pointed);
     const at = target(false, true);
-    if (!at) return;
-    named = { row: at.row, side: at.side, column: at.column };
-    options.report(at.cell.line, at.side);
+    named = at && { row: at.row, side: at.side, column: at.column };
+    options.report(at?.cell.line ?? line, at?.side ?? pointed, pointed);
   }
   function markName() {
     if (drag && !selection) return;
@@ -812,7 +810,7 @@ export function renderCode(
       if (pinned) goneTo();
       if (pinned && pinned !== "opening")
         pressed = { row: active, side: spoken, column };
-      tell();
+      tell(cell.line, spoken);
       if (uncover && pinned) {
         uncover = false;
         revealAcross();
@@ -1974,7 +1972,8 @@ export function renderCode(
         : page,
     () => {
       markName();
-      tell();
+      const cell = rows.data.get(active)?.[side];
+      if (cell) tell(cell.line, side);
     },
     signal,
     options.fail,
