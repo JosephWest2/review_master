@@ -91,7 +91,7 @@ milliseconds unless a row says otherwise.
   took 30.0 / 31.8 ms (median / p95 of 60) after switching files and 22.7 / 24.7 on repeat, 23 and
   17 per 5,000 lines (2026-12-29, 2e411170, a 4-core machine where the 20 ms are 29).
 - With a C# index, median / p95 of 60 after switching files (2026-12-29, the same machine). Jellyfin
-  `EncodingHelper.cs` (7,509 lines, 11,413 links) took 31.1 / 36.6 ms, 21 per 5,000 lines.
+  `EncodingHelper.cs` (7,509 lines, 11,413 links) took 35.1 / 48.9 ms, 23 per 5,000 lines.
   Newtonsoft.Json `JsonSerializerTest.cs` (8,217 lines, 12,800 links) took 55.1 / 60.1 ms, 34 per 5,000,
   **5 over there**. The parser alone takes 44 of them. On repeat it is 41.0 / 44.8 ms, 25 per 5,000.
 - Links of a Go file whose 5,000 calls all have their definition in another module (2026-12-28, a
