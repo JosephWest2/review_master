@@ -105,9 +105,15 @@ export function secondPane(
     const pane = paneAt(target);
     if (pane) usePane(pane);
   }
+  // A touchpad goes on after the fingers left it. Only the start of a turn chooses
+  // the pane, so that a jump meanwhile keeps the keys.
+  let turned: { pane?: Pane; at: number } = { at: Number.NEGATIVE_INFINITY };
   function wheel(e: WheelEvent) {
     // With Ctrl it zooms.
-    if (!e.ctrlKey) use(e);
+    if (e.ctrlKey) return;
+    const last = turned;
+    turned = { pane: paneAt(e.target), at: e.timeStamp };
+    if (turned.pane !== last.pane || turned.at - last.at > 200) use(e);
   }
   function tab({ key }: KeyboardEvent) {
     if (key === "Tab" && document.activeElement?.matches(".code"))

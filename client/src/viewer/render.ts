@@ -37,6 +37,7 @@ import { copy, shade, sourceRange, word, wordAt } from "./selection";
 import { sideways } from "./sideways";
 import {
   type CommandTarget,
+  firstMarked,
   type Pane,
   type Point,
   type Selection,
@@ -217,6 +218,8 @@ export function renderCode(
   let handed: Position["pressed"];
   // The line that the footer names.
   let named: Point | undefined;
+  // Marked text whose first line is being read for that.
+  let seeking: Selection | undefined;
   const { pressed: click, headId, baseId } = options.position ?? {};
   if (
     click &&
@@ -701,14 +704,26 @@ export function renderCode(
   }
   // The line in the footer is the one that the Comment button takes. What answers
   // for names is said of the side that is pointed at.
-  function tell(line: number, pointed: Side) {
-    const text = !!selection && !selection.clicked && marked();
-    const range = text && selectionContext(rows, page, text);
-    if (range && !(range instanceof Promise))
-      return options.report(range.start.line, range.side, pointed);
+  function tell(line?: number, pointed = side) {
+    const text = selection?.clicked ? undefined : marked();
+    const first = text && firstMarked(rows, text);
+    if (first instanceof Promise) {
+      if (seeking === text) return;
+      seeking = text;
+      first
+        .catch(() => {}) // A later report can ask again.
+        .then((found) => {
+          if (seeking === text) seeking = undefined;
+          if (found && !signal.aborted) tell();
+        });
+      return;
+    }
+    if (first)
+      return options.report(first.cell.line, text.anchor.side, pointed);
     const at = target(false, true);
     named = at && { row: at.row, side: at.side, column: at.column };
-    options.report(at?.cell.line ?? line, at?.side ?? pointed, pointed);
+    const shown = at?.cell.line ?? line;
+    if (shown) options.report(shown, at?.side ?? pointed, pointed);
   }
   function markName() {
     if (drag && !selection) return;
@@ -1355,6 +1370,8 @@ export function renderCode(
     )
       revealDestination();
     mark(selection);
+    // What is marked counts once it shows.
+    if (selection) tell();
   }
   // Where the pane starts for a jump to these rows. The removed lines right above
   // them are what they replaced, so it starts at the first of those, if all fit
@@ -1863,6 +1880,7 @@ export function renderCode(
         run: () => {
           selectLines({ row: 0, side, column: 1 }, total - 1);
           mark(selection);
+          tell();
         },
       },
       {

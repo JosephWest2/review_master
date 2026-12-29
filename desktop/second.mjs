@@ -368,7 +368,7 @@ async function paneInUse(page, url) {
     const [line] = (await footer.textContent()).match(/(head|base) line \d+/);
     await page.mouse.down();
     await page.mouse.up();
-    await box(new RegExp(`${file} · ${line}\\b`));
+    await box(new RegExp(`${file} · ${line.replace("line", "lines?")}\\b`));
   };
   const read = ["return add199(count)", "add199", "head", code];
   const there = `second pane · typescript · head line ${line(200) + 1}`;
@@ -380,6 +380,17 @@ async function paneInUse(page, url) {
   await comments("use.ts", /^(?!.*second pane).* line \d/);
   await page.mouse.click(...(await moveToName(page, "// new", "new", "head")));
   await comments("use.ts", "typescript · head line 2 ");
+  // Marked with the keys, it is the first line of what is marked. A click beside the
+  // text marks no name before that.
+  const [x, y] = await moveToName(page, "// new", "new", "head");
+  await page.mouse.click(x + 200, y);
+  await press("Shift+ArrowDown");
+  assert.match(await footer.textContent(), /head line 2 /);
+  await comments("use.ts", "typescript · head line 2 ");
+  await page.mouse.move(x + 200, y);
+  await press("Control+a");
+  assert.match(await footer.textContent(), /head line 1 /);
+  await comments("use.ts", "typescript · head line 1 ");
 
   // The pointer rests over the second pane, and after a jump the keys are for the main one.
   await point(page, ...read);
@@ -393,6 +404,29 @@ async function paneInUse(page, url) {
   await box(/^use\.ts/);
   await page.mouse.wheel(0, 5);
   await footer.getByText("second pane").waitFor();
+  await press("c");
+  await box(/^counts\.ts/);
+  // A flick over it that is still running after a jump does not take the keys back.
+  const start = await page.evaluate(() => performance.now() + 1000);
+  const turn = (...times) =>
+    code.evaluate(
+      (el, times) => {
+        for (const value of times) {
+          const event = new WheelEvent("wheel", { deltaY: 5, bubbles: true });
+          el.dispatchEvent(Object.defineProperty(event, "timeStamp", { value }));
+        }
+      },
+      times.map((ms) => start + ms),
+    );
+  await turn(0, 16);
+  await press("Control+g");
+  await page.getByLabel("Line number").fill("2");
+  await press("Enter");
+  await footer.getByText("typescript · head line 2 ").waitFor();
+  await turn(150, 300, 450);
+  await press("c");
+  await box(/^use\.ts/);
+  await turn(1000);
   await press("c");
   await box(/^counts\.ts/);
   await press("q");
