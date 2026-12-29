@@ -672,7 +672,6 @@ impl crate::Api {
                 let (api, repo) = (api.clone(), repo.clone());
                 tokio::task::spawn_blocking(move || {
                     let reader = api.code.reader(&repo).ok()?;
-                    api.watches.belongs(&repo, &owner(&reader)?);
                     let snapshot = reader.unsaved().snapshot("WORKTREE").ok()?;
                     Some(snapshot.tree().to_owned())
                 })

@@ -4851,10 +4851,22 @@ async fn a_build_nobody_asked_for_has_what_the_index_was_built_with() -> anyhow:
         .filter(|p| p.extension().is_some_and(|e| e == "sqlite"))
     {
         let forget = "UPDATE inputs SET build=json_remove(build,'$.owner','$.given')";
-        rusqlite::Connection::open(path)?.execute(forget, [])?;
+        let old = "UPDATE inputs SET build=json_set(build,'$.format',0)";
+        for change in [forget, old] {
+            rusqlite::Connection::open(path)?.execute(change, [])?;
+        }
     }
     let fake = fake.restarted().await?;
     let window = Shown(&fake, &root);
+    window.looks();
+    window.keeps().await;
+    assert!(
+        !fake
+            .api
+            .watches
+            .held(&fake.scope, &json!({"language":"python","project":"."}))
+    );
+    assert_eq!(last(&fake)[0].id, third.id, "it is current");
     std::fs::write(root.join("a.py"), "fn add() {}\n###\n")?;
     window.looks();
     window.keeps().await;
@@ -4997,6 +5009,8 @@ async fn another_repository_in_the_place_of_a_worktree_is_asked_for_itself() -> 
     assert_eq!(window.projects().len(), 2);
     let count = || crate::scip::builds(fake.data.path(), window.scope()).len();
     let before = count();
+    let shell = [("GOPRIVATE".into(), "corp.example".into())];
+    fake.api.watches.asked(window.scope(), &shell);
     std::fs::remove_dir_all(&place)?;
     std::fs::create_dir_all(place.join("one"))?;
     git(&place, &["init", "-q"]);
@@ -5008,6 +5022,7 @@ async fn another_repository_in_the_place_of_a_worktree_is_asked_for_itself() -> 
     window.keeps().await;
     assert_eq!(count(), before);
     assert!(window.looks(), "it has an offer of its own");
+    assert!(fake.api.watches.environment(window.scope()).is_empty());
     window.keeps().await;
     assert_eq!(count(), before);
     fake.api.shutdown().await;
