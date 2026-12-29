@@ -1809,6 +1809,98 @@ async fn a_persons_reply_opens_a_closed_discussion_for_agents() {
 }
 
 #[tokio::test]
+async fn a_held_reply_leaves_a_discussion_closed_that_the_person_resolved_after_it() {
+    use State::{Addressed, Declined, Open, Resolved};
+    // What happens after a first word: an agent sets a state, the person replies, resolves
+    // or reopens. Then the held replies go out.
+    enum Step {
+        Agent(State),
+        Reply,
+        Resolve(bool),
+    }
+    use Step::{Agent, Reply as Write, Resolve};
+    for (steps, state) in [
+        (vec![Agent(Declined), Write, Resolve(true)], Resolved),
+        (vec![Write, Resolve(true)], Resolved),
+        (vec![Resolve(true), Write], Open),
+        (vec![Write, Resolve(true), Write], Open),
+        (vec![Write, Resolve(true), Resolve(false)], Open),
+        (vec![Agent(Declined), Write], Open),
+        (vec![Agent(Addressed), Write], Open),
+        (vec![Write, Agent(Declined)], Open),
+        (vec![Write, Agent(Addressed)], Open),
+        (vec![Write, Agent(Resolved)], Open),
+        (
+            vec![Write, Resolve(true), Resolve(false), Agent(Declined)],
+            Open,
+        ),
+    ] {
+        for answers in [false, true] {
+            let clock = Clock::default();
+            let db = clock.memory().await;
+            let id = submit(&db, "first").await;
+            let thread = comment(&db, id).await;
+            db.hold_comments(id, true).await.unwrap();
+            for step in &steps {
+                clock.advance(1);
+                match *step {
+                    Agent(state) => {
+                        let input = Reply {
+                            thread,
+                            state: Some(state),
+                            ..Default::default()
+                        };
+                        db.reply("a".into(), None, input).await.map(drop)
+                    }
+                    Write => db.human_reply(thread, "OK".into(), false).await,
+                    Resolve(resolved) => db.resolve(thread, resolved).await,
+                }
+                .unwrap();
+            }
+            clock.advance(1);
+            if answers {
+                approve(&db, id, 1).await;
+                clock.advance(15000);
+            } else {
+                db.publish(id).await.unwrap();
+            }
+            let threads = db.threads(id).await.unwrap();
+            assert!(threads[0].comments.iter().all(|c| !c.draft));
+            assert_eq!(threads[0].state, state, "answers: {answers}");
+        }
+    }
+    // Sent at once, a reply opens it also when the clock went back.
+    let clock = Clock::default();
+    let db = clock.memory().await;
+    let id = submit(&db, "first").await;
+    let thread = comment(&db, id).await;
+    db.resolve(thread, true).await.unwrap();
+    clock.advance(-10);
+    db.human_reply(thread, "Wait".into(), false).await.unwrap();
+    assert_eq!(db.threads(id).await.unwrap()[0].state, Open);
+}
+
+#[tokio::test]
+async fn an_agents_reply_without_a_state_leaves_a_closed_discussion_closed() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "first").await;
+    let thread = comment(&db, id).await;
+    for state in [State::Declined, State::Addressed, State::Resolved] {
+        for state in [Some(state), None] {
+            let input = Reply {
+                thread,
+                state,
+                body: Some("A last word".into()),
+                ..Default::default()
+            };
+            db.reply("a".into(), None, input).await.unwrap();
+        }
+        assert_eq!(db.threads(id).await.unwrap()[0].state, state);
+        db.resolve(thread, false).await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn agent_release_returns_open_work_to_waiters_without_replaying_changes() {
     let clock = Clock::default();
     let db = clock.memory().await;
