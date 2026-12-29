@@ -282,7 +282,16 @@ impl Store {
             let stored = previous.clone();
             kind.follow(&list.scope, None, &mut previous)?;
             let keep = reader_items(&previous);
-            let source = ItemSource::Amendment(&previous);
+            // Sent without that mark, one whose lines were gone has new lines.
+            let renewed: BTreeSet<_> = list
+                .items
+                .iter()
+                .filter(|i| kind.has_location(&i.target))
+                .map(|i| &i.id)
+                .collect();
+            let stays = |old: &&Item| kind.has_location(&old.target) || !renewed.contains(&old.id);
+            let known: Vec<_> = previous.iter().filter(stays).cloned().collect();
+            let source = ItemSource::Amendment(&known);
             if keep.is_empty() {
                 kind.prepare_items(&list.scope, origin.as_ref(), source, &mut list.items)?;
             } else {
@@ -309,7 +318,8 @@ impl Store {
             // One that stays keeps its origin, so its lines are found again if they come back.
             let mut stored: BTreeMap<_, _> = stored
                 .into_iter()
-                .filter(|i| ids.contains(&i.id) && i.origin.is_some())
+                .filter(|i| ids.contains(&i.id))
+                .filter(|i| i.origin.is_some() || matches!(i.added_by, Some(Author::Human { .. })))
                 .map(|i| (i.id, (i.target, i.origin)))
                 .collect();
             for item in &mut list.items {

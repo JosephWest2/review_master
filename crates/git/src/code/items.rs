@@ -427,7 +427,7 @@ impl Operation<'_> {
             let mapped_owner = (amendment || previous.is_some())
                 && prior.is_some_and(|p| matches!(p.added_by, Some(core::Author::Human { .. })));
             let echoed_missing = before.as_ref().filter(|old| {
-                (old.missing || !old.gone.is_empty())
+                (old.missing || !old.gone.is_empty() && old.gone == t.gone)
                     && old.lines == t.lines
                     && old.base_lines == t.base_lines
                     && (old.path == t.path || amendment && old.path == view.canonical(&t.path))

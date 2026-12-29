@@ -1722,7 +1722,8 @@ export function App() {
   // "shown" is another comparison of the revision on screen, which events keep
   // current.
   type Opening = "restore" | "startup" | "shown";
-  function open(route: Partial<Place>, mode?: Opening) {
+  // With `newer`, a place of an older version, whose entry can have moved.
+  function open(route: Partial<Place> & { newer?: boolean }, mode?: Opening) {
     drop(mode === "restore" || route.review_id !== review()?.id);
     // A person who goes to a place sees its line, whatever Find covers since.
     if (route.position)
@@ -1730,7 +1731,7 @@ export function App() {
     return load(route, mode);
   }
   async function load(
-    route: Partial<Place> & { seek?: boolean },
+    route: Partial<Place> & { seek?: boolean; newer?: boolean },
     mode?: Opening | "replace" | { show: number },
     late?: Promise<void>,
   ) {
@@ -1885,7 +1886,7 @@ export function App() {
       // In a repository the lines of the open entry can have moved with the version.
       const entry = route.item ?? route.reading?.id;
       const moved =
-        !route.review_id && entry && selectedId() === entry
+        !route.review_id && entry && (route.newer || selectedId() === entry)
           ? revision.items.find((i) => i.id === entry)?.target
           : undefined;
       const range = (at: Place["range"]) => {
@@ -1904,7 +1905,10 @@ export function App() {
         : route.reading;
       // The file stays open without lines that are gone.
       const lost =
-        !!route.item && route.target?.missing === false && !!moved?.missing;
+        !!route.item &&
+        !!moved?.missing &&
+        !!route.target &&
+        !route.target.missing;
       const initial =
         (lost && { path: route.target?.path ?? "" }) ||
         (route.item && !route.target?.checked && moved) ||
@@ -3587,7 +3591,8 @@ export function App() {
       // Opening the version it had says whether that is there.
       if (loading !== load) return;
     }
-    open({ ...kept, exploration_id }, "startup");
+    const newer = exploration_id !== kept.exploration_id;
+    open({ ...kept, exploration_id, newer }, "startup");
   }
   onMount(() => {
     void look.load();

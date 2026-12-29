@@ -388,6 +388,21 @@ fn entries_of_a_repository_list_follow_their_code() {
     assert_eq!(shown(&page())["target"]["missing"], true);
     set(sent(&lost));
     assert_eq!(read(), lost);
+    // The same numbers without the mark are new lines.
+    write("new\nmore\nand\nmore\nagain\n");
+    assert_eq!(read()["missing"], true);
+    let list = home.rvw(&["reading-list", "get", "--repo", repo.to_str().unwrap()]);
+    let mut again = sent(&list["items"][0]);
+    again[0].as_object_mut().unwrap().remove("missing");
+    assert_eq!(set(again)["lines"], lines);
+    assert!(read().get("missing").is_none());
+    write(FILE);
+    set(json!([{"id":"many","path":"f","lines":lines}]));
+    home.owner(
+        "check_range",
+        json!({"repo":repo,"item":"many","read":true,
+        "range":{"side":"head","index":0},"target":{"path":"f","lines":lines}}),
+    );
     write(FILE);
     assert_eq!(read()["lines"], lines);
     assert!(read().get("missing").is_none());
