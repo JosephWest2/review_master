@@ -42,6 +42,7 @@ function fixture(root, env, rvw) {
       if (name === "gone") rmSync(file);
       else writeFileSync(file, more + source(name === "next" ? "new" : name));
       writeFileSync(join(repo, "use.ts"), use);
+      writeFileSync(join(repo, "guide.md"), "A paragraph.\n\n".repeat(200));
       git("add", ".");
       const who = ["-c", "user.name=Example", "-c", "user.email=test@example.invalid"];
       git(...who, "commit", "-qm", name);
@@ -345,6 +346,45 @@ async function keysForLines(page, url) {
   await page.unroute(editor);
 }
 
+// Beside a rendered document the keys are for the pane under the pointer as well,
+// whichever has the focus.
+async function documentKeys(page, url) {
+  const press = (key) => page.keyboard.press(key);
+  const pane = second(page);
+  const code = pane.locator(".code");
+  await open(page, url);
+  await press("Control+p");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("guide.md");
+  await press("Enter");
+  const doc = page.locator(".document");
+  await page.locator('#source[aria-label="guide.md"] .source').first().waitFor();
+  await press("m");
+  await doc.locator("p").first().waitFor();
+  await code.locator(".currentRange").filter({ hasText: "function add200" }).waitFor();
+  const tops = async () => {
+    await frames(page);
+    // Over code a key can move only the line.
+    const line = (el) => `${el.querySelector(".row.active")?.id} at ${el.scrollTop}`;
+    return [await top(doc), await code.evaluate(line)];
+  };
+  await code.click();
+  for (const over of ["document", "second pane"]) {
+    const [moves, stays] = over === "document" ? [0, 1] : [1, 0];
+    // A button of the pane, which has the focus once it was clicked.
+    if (moves) await pane.getByRole("button", { name: "Close" }).focus();
+    await (moves ? code : doc).hover();
+    for (const key of ["End", "Home", "PageDown", "ArrowDown"]) {
+      const before = await tops();
+      await press(key);
+      const after = await tops();
+      assert.notEqual(after[moves], before[moves], `${key} over the ${over}`);
+      assert.equal(after[stays], before[stays], `${key} over the ${over} moved the other one`);
+    }
+  }
+  await press("q");
+  await gone(pane);
+}
+
 // It reads the version that the main pane reads, finds its line again there, and
 // says what became of the file.
 async function versions(page, url, revise, show) {
@@ -377,7 +417,7 @@ async function versions(page, url, revise, show) {
 }
 
 // To the right where both fit at a readable width, and at the bottom elsewhere.
-async function place(page, url) {
+async function place(page, url, noted) {
   const size = page.viewportSize();
   for (const [width, at] of [
     [1920, "right"],
@@ -387,8 +427,40 @@ async function place(page, url) {
     await open(page, url);
     await page.locator(`.panes[data-place=${at}]`).waitFor();
   }
-  await page.setViewportSize(size);
   await page.keyboard.press("q");
+  // In a low window with a note there is room for some lines of the definition,
+  // and the line that is read is where it was after closing.
+  for (const [width, height, least] of [
+    [800, 500, 6],
+    [620, 480, 5],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.goto(noted);
+    const text = "return add249(count) + 250";
+    await page.locator("#source .source").first().waitFor();
+    await page.keyboard.press("Control+g");
+    await page.getByLabel("Line number").fill(String(line(250) + 1));
+    await page.keyboard.press("Enter");
+    await point(page, text, "add249");
+    const before = await y(main(page), text);
+    await page.keyboard.press("v");
+    const code = second(page).locator(".code");
+    await code.locator(".currentRange").first().waitFor();
+    await frames(page);
+    const { height: row } = await rowAt(code, "function").boundingBox();
+    const room = async (code) => Math.floor((await code.boundingBox()).height / row);
+    const lines = [await room(code), await room(main(page))];
+    assert.ok(lines[0] >= least && lines[1] >= 3, `${lines} lines fit at ${width}×${height}`);
+    const box = await main(page).boundingBox();
+    const now = await y(main(page), text);
+    assert.ok(now >= box.y - 1 && now < box.y + box.height - 10, "the line went out of view");
+    await page.keyboard.press("q");
+    await gone(second(page));
+    await frames(page);
+    const after = await y(main(page), text);
+    assert.ok(Math.abs(after - before) <= 1.5, `Closing moved the line from ${before} to ${after}`);
+  }
+  await page.setViewportSize(size);
 }
 
 export async function secondPane(page, root, env, rvw, browser) {
@@ -399,15 +471,21 @@ export async function secondPane(page, root, env, rvw, browser) {
     base: "old",
     title: "Two places",
     mode: "non_blocking",
-    items: [{ path: "use.ts" }],
+    items: [
+      { path: "use.ts" },
+      { path: "counts.ts", note: "- One of the points about this file.\n".repeat(9) },
+    ],
   });
   const { review_id } = review;
-  const [{ url }] = review.items;
+  const [{ url }, noted] = review.items;
   await oneSide(page, url);
   await twoPlaces(page, url);
   await keysForLines(page, url);
   await sameHeight(page, url);
-  if (browser) await place(page, url);
+  if (browser) {
+    await documentKeys(page, url);
+    await place(page, url, noted.url);
+  }
   await versions(
     page,
     url,

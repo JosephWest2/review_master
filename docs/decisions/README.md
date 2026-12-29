@@ -50,4 +50,4 @@ consideration* are not yet agreed. Only the owner moves a decision to *Accepted*
 | D37 | [Navigation reads `Cargo.toml`](reading.md#d37-navigation-reads-cargotoml) | Accepted 2026-12-20; built | reading |
 | D38 | [Indexers are fetched, builds run in the daemon](reading.md#d38-indexers-are-fetched-builds-run-in-the-daemon) | Proposed; built for Rust | reading |
 | D39 | [Agents can read the reader's ticks](reviews.md#d39-agents-can-read-the-readers-ticks) | Accepted 2026-12-22; built | reviews |
-| D40 | [A second pane instead of Peek](reading.md#d40-a-second-pane-instead-of-peek) | From the owner 2026-12-28; built | reading |
+| D41 | [A second pane instead of Peek](reading.md#d41-a-second-pane-instead-of-peek) | From the owner 2026-12-28; built | reading |

@@ -2001,7 +2001,10 @@ export function renderCode(
         : inView(active)
           ? active
           : heights.row(drawnTop);
-    const up = lifted.to === drawnTop ? lifted.by : 0;
+    // A note above can have made room for the pane.
+    const before = edge;
+    edge = host.getBoundingClientRect().top;
+    const up = (lifted.to === drawnTop ? lifted.by : 0) + before - edge;
     const y = heights.top(row) - drawnTop + up;
     const pane = host.clientHeight;
     if (height !== pane) hint.clear();
@@ -2028,7 +2031,8 @@ export function renderCode(
       host.scrollTop = heights.top(row) - at;
     }
     draw();
-    lifted = { by: y - at, to: host.scrollTop };
+    const to = host.scrollTop;
+    lifted = { by: y - heights.top(row) + to, to };
   }
   function layout(fontChanged = false) {
     if (

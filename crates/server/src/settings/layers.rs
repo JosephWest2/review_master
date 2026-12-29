@@ -193,6 +193,9 @@ fn flatten(
             format!("{prefix}.{name}")
         };
         if RETIRED.contains(&key.as_str()) {
+            if key == PEEK && scope.is_empty() {
+                values.insert(key.clone(), v);
+            }
             retired.insert(key);
             return Ok(());
         }
@@ -305,6 +308,13 @@ impl User {
             rejected,
             &mut retired,
         );
+        let global = user.0.entry(String::new()).or_default();
+        if let Some(keys) = global.remove(PEEK)
+            && !global.contains_key(SECOND_PANE)
+            && let Ok(keys) = accept(&declaration(SECOND_PANE)?, dir, keys)
+        {
+            global.insert(SECOND_PANE.into(), keys);
+        }
         if let Some(repos) = repos {
             let mut tables = |v| {
                 serde_json::from_value(v).unwrap_or_else(|_| {

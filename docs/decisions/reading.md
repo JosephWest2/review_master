@@ -307,7 +307,7 @@ be absent, and adding it changes the person's toolchain. Building at a commit in
 checkout: a second full build of every dependency for each commit. Several builds at once: each
 can take gigabytes.
 
-## D40: A second pane instead of Peek
+## D41: A second pane instead of Peek
 
 **Decision.** The code view is there twice, as a main pane and a second one. `v` opens in the second
 and `g` in the main one, wherever the name is. The second pane stays until the person closes it, has a

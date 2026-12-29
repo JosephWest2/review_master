@@ -3762,7 +3762,117 @@ async function freshLists(page, file) {
 }
 
 // The parser's uses, opened from the keyboard with no card to inherit.
+// A list belongs to the place it was opened from, whatever the reader shows since.
+export async function listsFromElsewhere(page, review) {
+  const press = (key) => page.keyboard.press(key);
+  const panels = page.locator(".navigationResults");
+  const list = panels.last();
+  const row = list.locator(".results button").first();
+  const open = async (path) => {
+    await page.goto(review.items[0].url);
+    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    if (path !== "main.ts") {
+      await press("Control+p");
+      await page.getByRole("combobox", { name: "Find a file" }).fill(path);
+      await page.locator(".finder .option").filter({ hasText: path }).first().click();
+      await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
+    }
+    if (!(await page.locator(".code.split").count())) await press("s");
+    await page.locator(".code.split").waitFor();
+  };
+  const read = async (ref) => {
+    const at = page.getByRole("button", { name: "At", exact: true });
+    await at.click();
+    const search = page.getByLabel("Search branches, tags or commits");
+    await search.fill(ref);
+    await search.press("Enter");
+    await at.filter({ hasText: ref }).waitFor();
+  };
+  const uses = async (line, name) => {
+    await moveToName(page, line, name, "head");
+    await frames(page);
+    await press("w");
+    await row.waitFor();
+  };
+  // Leaves the list, reads the earlier version, and takes the list back there.
+  const recalled = async (name, line, other) => {
+    await page.mouse.move(8, 8);
+    await press("Escape");
+    await read("earlier");
+    await uses(line, other);
+    const select = list.getByLabel("Earlier lists");
+    const option = select.locator("option").filter({ hasText: name }).first();
+    await select.selectOption(await option.getAttribute("value"));
+    await row.waitFor();
+    await frames(page);
+  };
+  // What w asks for with the pointer over the heading of the list.
+  const asks = async () => {
+    await list.locator(".locationHeader strong, .candidateHeading").first().hover();
+    const asked = page.waitForRequest(
+      (r) => r.url().endsWith("/owner/navigation") && r.postDataJSON().action === "references",
+    );
+    await press("w");
+    const { path, line, revision, exploration_id } = (await asked).postDataJSON();
+    await row.waitFor();
+    return { path, line, revision, exploration_id };
+  };
+
+  // The same line and column have another name in the other comparison.
+  await open("contrast.ts");
+  await uses("const sum", "unitPrice");
+  await recalled("unitPrice", "const sum", "itemPrice");
+  assert.deepEqual(await asks(), {
+    path: "contrast.ts",
+    line: 2,
+    revision: 1,
+    exploration_id: undefined,
+  });
+
+  // Its rows have the text of their own version, also from the first page.
+  await open("main.ts");
+  await uses("local + 2", "compute");
+  await recalled("compute", "local + 1", "compute");
+  await asks();
+  await list.locator(".results button").filter({ hasText: "local + 2" }).first().waitFor();
+  assert.equal(await list.getByText("local + 1").count(), 0);
+
+  // The name of a list of definitions, with another file open and then another version.
+  for (const other of ["file", "version"]) {
+    await open("main.ts");
+    const explored = page.waitForResponse("**/owner/explore");
+    await read("main");
+    const { exploration_id } = await (await explored).json();
+    await point(page, "obj.find", "find");
+    await press("g");
+    await row.waitFor();
+    if (other === "file") {
+      await row.click();
+      await page.locator('.code[aria-label="extra.ts"] .source').first().waitFor();
+      await frames(page);
+    } else await recalled("Definitions · find", "math.compute", "compute");
+    const { path, line, exploration_id: at } = await asks();
+    assert.deepEqual([path, line, at], ["main.ts", 6, exploration_id], `another ${other}`);
+    await list.getByText(/Where used · find/).waitFor();
+  }
+
+  // A sideways swipe over the results leaves the code where it is.
+  await open("receipt.ts");
+  await uses("subtotal(order.net)", "subtotal");
+  const across = () =>
+    page.locator(".code .row .ink").evaluateAll((all) => all.some((el) => el.style.transform));
+  await row.hover();
+  await page.mouse.wheel(75, 2);
+  await frames(page);
+  assert.equal(await across(), false);
+  await moveToName(page, "function subtotal", "function", "head");
+  await page.mouse.wheel(75, 2);
+  await frames(page);
+  assert.ok(await across());
+}
+
 export async function listsAtTheName(page, review, window) {
+  if (!window) await listsFromElsewhere(page, review);
   const original = window ? await window.evaluate((w) => w.getContentSize()) : page.viewportSize();
   const resize = (width, height) =>
     window

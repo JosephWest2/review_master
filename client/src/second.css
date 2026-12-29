@@ -30,7 +30,13 @@
 }
 .panes[data-place="bottom"] > .secondPane {
   height: var(--second-height);
+  /* In a low window its bar and about six lines, while the code keeps a third. */
+  min-height: min(12.8rem, 67%);
   border-top: 1px solid var(--edge);
+}
+/* There a note gives way too. In a higher window it keeps its height. */
+main:has(.panes[data-place="bottom"]) .note {
+  max-height: min(40vh, max(5rem, 100vh - 28rem));
 }
 /* A list at one of its names makes room for itself in a low window. */
 .panes[data-place="bottom"] > .secondPane:has(.navigationResults) {

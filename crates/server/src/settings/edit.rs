@@ -373,6 +373,9 @@ impl Staged {
             for c in &changes {
                 let scope = c["scope"].as_str().unwrap();
                 let key = c["key"].as_str().unwrap();
+                if key == SECOND_PANE {
+                    edit(&mut text, scope, PEEK, &Value::Null, &Value::Null)?;
+                }
                 let old = edit(&mut text, scope, key, &c["new"], &restore[scope][key])?;
                 if !restore.is_null()
                     && !restore[scope][key]["value"]

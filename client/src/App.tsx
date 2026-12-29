@@ -3179,7 +3179,7 @@ export function App() {
     // is open.
     const elsewhere =
       e.target instanceof Element &&
-      !e.target.matches("body,.document,.document *");
+      !e.target.matches("body,.code,.secondHead *,.document,.document *");
     const own = elsewhere ? (display()?.document?.commands() ?? []) : [];
     dispatch(
       commands().filter((c) => !own.some(({ id }) => id === c.id)),

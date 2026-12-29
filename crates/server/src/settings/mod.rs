@@ -1187,9 +1187,14 @@ impl Manager {
             let warnings = result["warnings"].as_array_mut();
             let mut list = warnings.map(std::mem::take).unwrap_or_default();
             list.extend(retired.into_iter().map(|key| {
-                json!({"code":"user_settings","message":format!(
-                    "{key}: no longer a setting, so config.toml's value is ignored."
-                )})
+                let message = if key == PEEK {
+                    format!(
+                        "{key}: now {SECOND_PANE}, which uses these keys unless it has its own."
+                    )
+                } else {
+                    format!("{key}: no longer a setting, so config.toml's value is ignored.")
+                };
+                json!({"code":"user_settings","message":message})
             }));
             result["warnings"] = json!(list);
         }
