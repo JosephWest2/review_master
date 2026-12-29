@@ -99,7 +99,7 @@ import { fileMarks } from "./marks";
 import { searchTools } from "./Search";
 import { secondPane } from "./Second";
 import { Selectors } from "./Selectors";
-import { shorten } from "./Settings";
+import { shorten, words } from "./Settings";
 import "./explore.css";
 import { Icon } from "./Icon";
 import { Indexes } from "./Indexes";
@@ -179,11 +179,21 @@ interface Message {
   offered?: string;
 }
 // Who changed a setting, as a person says it.
-const changer = (by: string) =>
-  by
-    .replace(/^command_line$/, "The command line")
-    .replace(/^browser:/, "Reader ")
-    .replace(/^agent:/, "Agent ");
+const changer = ({ by, mine }: Notice) =>
+  mine
+    ? "You"
+    : by
+        .replace(/^command_line$/, "The command line")
+        .replace(/^browser:.*/, "Another window")
+        .replace(/^agent:/, "Agent ");
+// A value as Settings shows it.
+function valueOf({ key, choice, after }: NonNullable<Notice["changes"]>[0]) {
+  if (shortcutOf(key))
+    return (after as string[]).map(shown).join(" ") || "no key";
+  if (typeof after === "boolean") return after ? "on" : "off";
+  if (typeof after !== "string") return shorten(JSON.stringify(after));
+  return choice ? words(after) : shorten(after);
+}
 // A whole set of colours can change at once. `rvw config log` has them all.
 function some(texts: string[], most = 5) {
   const rest = texts.length - most;
@@ -850,6 +860,15 @@ export function App() {
       return;
     }
     const changes = event.changes;
+    const text = `${changer(event)} changed ${some(
+      (changes ?? []).map((c) => {
+        const id = shortcutOf(c.key);
+        // The provider's address can hold a private path.
+        const value =
+          c.key === "assistant.address" ? "" : ` → ${valueOf(c)}`;
+        return `${id ? label(id) : (c.label ?? c.key)}${value}${c.scope ? ` · ${c.scope}` : ""}`;
+      }),
+    )}`;
     if (
       changes?.length &&
       changes.every((c) => look.includes(c.key) || shortcutOf(c.key)) &&
@@ -858,20 +877,12 @@ export function App() {
       // Trying several fonts or keys in succession replaces the previous choice.
       // Its Undo would conflict with the new value, so keep the current one.
       const keys = changes.map((c) => c.key);
-      const text = some(
-        changes.map((c) => {
-          const id = shortcutOf(c.key);
-          return id
-            ? `${label(id)} · ${(c.after as string[]).map(shown).join(" ") || "no key"}`
-            : `${look.label(c.key)} · ${shorten(String(c.after))}`;
-        }),
-      );
       setMessages((messages) => [
         ...messages.filter(
           (m) => !m.appearance?.some((key) => keys.includes(key)),
         ),
         passing({
-          text: `Reader ${event.by.slice(8)} · ${text}`,
+          text,
           appearance: keys,
           action: "Undo",
           run: () => act("undo_settings", { id: event.id }),
@@ -879,23 +890,13 @@ export function App() {
       ]);
       return;
     }
-    const text = some(
-      (changes ?? []).map((c) => {
-        // The provider's address can hold a private path.
-        const value =
-          c.key === "assistant.address"
-            ? ""
-            : ` → ${shorten(typeof c.after === "string" ? c.after : JSON.stringify(c.after))}`;
-        return `${c.label ?? c.key}${value}${c.scope ? ` · ${c.scope}` : ""}`;
-      }),
-    );
     // Only the last of several steps can be undone, so that one is offered.
     const repeats = JSON.stringify([
       event.by,
       ...(changes ?? []).map((c) => [c.scope, c.key]),
     ]);
     const notice = passing({
-      text: `${changer(event.by)} changed ${text}`,
+      text,
       repeats,
       action: "Undo",
       run: () => act("undo_settings", { id: event.id }),
