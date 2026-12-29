@@ -460,6 +460,24 @@ const guide = [
   "  A[Ready]:::bright -->|goes| B[Done]",
   "  classDef bright fill:yellow",
   "~~~",
+  // Nothing here is as dark as a label that fits what is under it.
+  "~~~mermaid",
+  "flowchart LR",
+  "  accTitle: Unfilled",
+  '  subgraph S [" "]',
+  "    A[Without a fill]",
+  "  end",
+  "  style S fill:#fff3c4",
+  "  style A fill:none",
+  "~~~",
+  "~~~mermaid",
+  "sequenceDiagram",
+  "  accTitle: Region",
+  "  participant A",
+  "  rect rgb(255, 250, 205)",
+  "    A->>A: Over a light region",
+  "  end",
+  "~~~",
   "",
   `|Name|Path|Text|\n|---|---|---|\n|One<br>two|\`${"a_long_name/".repeat(8)}\`|${"Words. ".repeat(30)}|`,
   "",
@@ -505,10 +523,10 @@ async function readsPages(page, repo, agent, deleted) {
     });
   await opens("The guide");
   // A label can be read on a colour of the source, and all of it in a light scheme.
-  const image = doc.getByRole("img", { name: "Bright" });
-  await image.waitFor({ timeout: 11_000 });
-  const pixels = (test) =>
-    image.evaluate((image, test) => {
+  const pixels = async (test, name = "Bright") => {
+    const image = doc.getByRole("img", { name });
+    await image.waitFor({ timeout: 11_000 });
+    return image.evaluate((image, test) => {
       const c = new OffscreenCanvas(image.width, image.height);
       const ctx = c.getContext("2d");
       ctx.drawImage(image, 0, 0);
@@ -523,7 +541,9 @@ async function readsPages(page, repo, agent, deleted) {
       }
       return found / opaque;
     }, test);
-  assert.ok((await pixels("black")) > 0.002, "the label on yellow is not dark");
+  };
+  for (const name of ["Bright", "Unfilled", "Region"])
+    assert.ok((await pixels("black", name)) > 0.002, `${name}: the label is not dark`);
   await change(page, "viewer.color_scheme", "GitHub Light");
   const until = Date.now() + 5000;
   while ((await pixels("light")) < 0.7 && Date.now() < until) await page.waitForTimeout(50);
@@ -564,6 +584,15 @@ async function readsPages(page, repo, agent, deleted) {
   assert.ok(await inView(doc.getByRole("heading", { name: "The end" })));
   await page.goBack();
   await opens("The guide");
+  // A drag over a link selects its text, and a click on that text follows it.
+  const { x, y, width: long, height } = await link("the next page").boundingBox();
+  await page.mouse.move(x + 2, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + long - 2, y + height / 2, { steps: 4 });
+  await page.mouse.up();
+  assert.match(await page.evaluate(() => getSelection().toString()), /next pag/);
+  await page.waitForTimeout(200);
+  await opens("The guide");
   await link("the next page").click();
   await opens("Two");
   assert.equal(await top(), 0);
@@ -573,10 +602,31 @@ async function readsPages(page, repo, agent, deleted) {
   await page.locator('.code[aria-label="lines.txt"] .row').nth(29).waitFor();
   await page.goBack();
   await opens("The guide");
-  // Comments are on the source, and `c` leads there.
+  // Comments are on the source, and `c` and the button lead there.
+  const source = page.locator('.code[aria-label="guide/one.md"]');
+  const comment = page.locator("footer").getByRole("button", { name: "Comment", exact: true });
+  const hint = page.getByText("Comments are on the source");
+  const leads = async () => {
+    await hint.waitFor();
+    await source.locator(".row").first().waitFor();
+    await page.waitForFunction(() => document.activeElement.matches(".code"));
+  };
   await page.keyboard.press("c");
-  await page.getByText("Comments are on the source").waitFor();
-  await page.locator('.code[aria-label="guide/one.md"] .row').first().waitFor();
+  await leads();
+  await page.keyboard.press("m");
+  await opens("The guide");
+  await hint.waitFor({ state: "detached" });
+  await comment.click();
+  await leads();
+  // A footnote that was gone to in the source is in view, though it is at the end here.
+  await page.keyboard.press("Control+g");
+  const line = guide.split("\n").findIndex((text) => text.startsWith("[^why]: ")) + 1;
+  await page.getByRole("dialog", { name: "Go to line" }).locator("input").fill(`${line}`);
+  await page.keyboard.press("Enter");
+  await source.locator(".row.active").filter({ hasText: "The reason." }).waitFor();
+  await page.keyboard.press("m");
+  await opens("The guide");
+  assert.ok(await inView(note), "the footnote that was marked is not in view");
   assert.deepEqual(elsewhere, []);
   page.off("request", record);
   agent("withdraw", { review_id: review.review_id });
