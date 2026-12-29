@@ -1127,6 +1127,7 @@ export async function awayDrafts(page, root, { agent }) {
   const limit = (value) => change(page, "git.rename_pairs", value);
   await limit(0);
   await page.reload();
+  await revision(1);
   await page.locator(".hint").getByText("There may be more renames").waitFor();
   await limit(1_000_000);
 }
