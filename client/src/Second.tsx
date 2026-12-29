@@ -12,7 +12,7 @@ import {
 } from "solid-js";
 import { type Comparison, request, type Side } from "./api";
 import { behaviour } from "./behaviour";
-import { Code, openRows } from "./Code";
+import { Code, openRows, type Status } from "./Code";
 import { type Command, tip } from "./commands";
 import { Divider, secondHeight, secondWidth } from "./Divider";
 import { type Location, sameSnapshot } from "./locations";
@@ -77,15 +77,17 @@ export function secondPane(
   const [shown, setShown] = createSignal<{ at: Comparison; entry: Entry }>();
   const [viewer, setViewer] = createSignal<Viewer>();
   const [page, setPage] = createSignal<Page>();
+  const [status, setStatus] = createSignal<Status>({ text: "" });
   const [entries, setEntries] = createSignal<Entry[]>([]);
   const [index, setIndex] = createSignal(0);
 
   // The pane that the keys act in: the one the pointer last moved in, until the
-  // main one goes somewhere. What moves under a pointer at rest is not pointed
-  // at. A button acts where the last press or jump was, because the pointer
-  // crosses other code on its way there.
+  // main one goes somewhere. Turning the wheel counts as moving it. What moves
+  // under a pointer at rest is not pointed at. The Comment button, and the line
+  // in the footer, go by the last pane that was pressed, scrolled or used by key,
+  // because the pointer crosses other code on its way to a button.
   let pointed: Pane = "main";
-  let pressed: Pane = "main";
+  const [used, setUsed] = createSignal<Pane>("main");
   const paneAt = (target: EventTarget | null) => {
     const surface =
       target instanceof Element && target.closest(".readingSurface");
@@ -95,28 +97,45 @@ export function secondPane(
   function point({ target }: PointerEvent) {
     pointed = paneAt(target) ?? pointed;
   }
-  function press(e: PointerEvent) {
-    point(e);
-    pressed = paneAt(e.target) ?? pressed;
+  function usePane(pane: Pane) {
+    pointed = pane;
+    setUsed(pane);
+  }
+  function use({ target }: Event) {
+    const pane = paneAt(target);
+    if (pane) usePane(pane);
+  }
+  function wheel(e: WheelEvent) {
+    // With Ctrl it zooms.
+    if (!e.ctrlKey) use(e);
   }
   function tab({ key }: KeyboardEvent) {
     if (key === "Tab" && document.activeElement?.matches(".code"))
-      pointed = pressed = paneAt(document.activeElement) ?? "main";
+      usePane(paneAt(document.activeElement) ?? "main");
   }
   document.addEventListener("pointermove", point, true);
-  document.addEventListener("pointerdown", press, true);
+  document.addEventListener("pointerdown", use, true);
+  document.addEventListener("wheel", wheel, { capture: true, passive: true });
   document.addEventListener("keyup", tab, true);
-  function toMain() {
-    pointed = pressed = "main";
-  }
+  const toMain = () => usePane("main");
   const active = (button = false): Pane =>
-    shown() && (button ? pressed : pointed) === "second" ? "second" : "main";
+    shown() && (button ? used() : pointed) === "second" ? "second" : "main";
   const aimed = (button = false) =>
     active(button) === "second" ? viewer() : main();
   // Text that is marked counts wherever the pointer is, for what acts on lines.
   // A press marks in one pane only.
   const reading = (button = false) =>
     [main(), viewer()].find((v) => v?.marks() && v.marked()) ?? aimed(button);
+
+  // The keys that move in the code of a pane.
+  const keysOf = (reader?: Pick<Viewer, "commands">): Command[] =>
+    (reader?.commands() ?? []).map((command) => ({
+      ...command,
+      run: () => {
+        setUsed(active());
+        command.run();
+      },
+    }));
 
   // Only the newest of several openings counts.
   let turn = 0;
@@ -447,7 +466,9 @@ export function secondPane(
         openLink={idle}
         say={idle}
         source={setPage}
-        report={idle}
+        report={(now) =>
+          setStatus({ ...now, text: now.text && `second pane · ${now.text}` })
+        }
         display={idle}
         expand={idle}
         takeFocus={() => false}
@@ -515,7 +536,8 @@ export function secondPane(
   };
   onCleanup(() => {
     document.removeEventListener("pointermove", point, true);
-    document.removeEventListener("pointerdown", press, true);
+    document.removeEventListener("pointerdown", use, true);
+    document.removeEventListener("wheel", wheel, true);
     document.removeEventListener("keyup", tab, true);
     window.removeEventListener("pagehide", save);
   });
@@ -528,6 +550,8 @@ export function secondPane(
     active,
     aimed,
     reading,
+    keysOf,
+    status,
     toMain,
     open,
     close,

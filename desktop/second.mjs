@@ -346,6 +346,59 @@ async function keysForLines(page, url) {
   await page.unroute(editor);
 }
 
+// The Comment button takes the line that the footer names, in the pane that was last
+// clicked, scrolled or read with the keys. Its keys go by the wheel as well.
+async function paneInUse(page, url) {
+  const press = (key) => page.keyboard.press(key);
+  const code = second(page).locator(".code");
+  const footer = page.locator("footer");
+  const title = page.locator(".blurbTitle b");
+  const button = footer.getByRole("button", { name: "Comment", exact: true });
+  const box = async (named) => {
+    await title.getByText(named).waitFor();
+    await press("Escape");
+    await gone(page.locator(".blurb"));
+  };
+  await open(page, url);
+  // The pointer crosses other code on its way to the button.
+  const comments = async (file, named) => {
+    await footer.getByText(named).waitFor();
+    const { x, y, width, height } = await button.boundingBox();
+    await page.mouse.move(x + width / 2, y + height / 2, { steps: 15 });
+    const [line] = (await footer.textContent()).match(/(head|base) line \d+/);
+    await page.mouse.down();
+    await page.mouse.up();
+    await box(new RegExp(`${file} · ${line}\\b`));
+  };
+  const read = ["return add199(count)", "add199", "head", code];
+  const there = `second pane · typescript · head line ${line(200) + 1}`;
+  await page.mouse.click(...(await point(page, ...read)));
+  await comments("counts.ts", there);
+  // Reading on in the main pane, where nothing scrolls.
+  await point(page, "add200(1)", "add200");
+  await press("ArrowDown");
+  await comments("use.ts", /^(?!.*second pane).* line \d/);
+  await page.mouse.click(...(await moveToName(page, "// new", "new", "head")));
+  await comments("use.ts", "typescript · head line 2 ");
+
+  // The pointer rests over the second pane, and after a jump the keys are for the main one.
+  await point(page, ...read);
+  await press("Control+g");
+  await page.getByLabel("Line number").fill("3");
+  await press("Enter");
+  await footer.getByText("typescript · head line 3 ").waitFor();
+  await code.evaluate((el) => el.scrollBy(0, 5));
+  await frames(page);
+  await press("c");
+  await box(/^use\.ts/);
+  await page.mouse.wheel(0, 5);
+  await footer.getByText("second pane").waitFor();
+  await press("c");
+  await box(/^counts\.ts/);
+  await press("q");
+  await gone(second(page));
+}
+
 // Beside a rendered document the keys are for the pane under the pointer as well,
 // whichever has the focus.
 async function documentKeys(page, url) {
@@ -558,6 +611,7 @@ export async function secondPane(page, root, env, rvw, browser) {
   await oneSide(page, url);
   await twoPlaces(page, url);
   await keysForLines(page, url);
+  await paneInUse(page, url);
   await sameHeight(page, url);
   if (browser) {
     await documentKeys(page, url);

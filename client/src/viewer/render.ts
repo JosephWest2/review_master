@@ -694,6 +694,17 @@ export function renderCode(
         selection: hover && selection?.clicked ? undefined : selected(),
       };
   }
+  // What is said of the place is about the line that the Comment button takes.
+  function tell() {
+    const text = !!selection && !selection.clicked && marked();
+    const range = text && selectionContext(rows, page, text);
+    if (range && !(range instanceof Promise)) {
+      options.report(range.start.line, range.side);
+      return;
+    }
+    const at = target(false, true);
+    if (at) options.report(at.cell.line, at.side);
+  }
   function markName() {
     if (drag && !selection) return;
     const current =
@@ -791,10 +802,10 @@ export function renderCode(
         host.setAttribute("aria-activedescendant", node.id);
       }
       if (node.dataset.active !== side) node.dataset.active = side;
-      options.report(cell.line, spoken);
       if (pinned) goneTo();
       if (pinned && pinned !== "opening")
         pressed = { row: active, side: spoken, column };
+      tell();
       if (uncover && pinned) {
         uncover = false;
         revealAcross();
@@ -1956,8 +1967,7 @@ export function renderCode(
         : page,
     () => {
       markName();
-      const cell = rows.data.get(active)?.[side];
-      if (cell) options.report(cell.line, side);
+      tell();
     },
     signal,
     options.fail,

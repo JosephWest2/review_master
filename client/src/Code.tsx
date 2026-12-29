@@ -128,6 +128,13 @@ export interface Display {
   };
 }
 
+// What the footer says of a pane, about one line of it.
+export interface Status {
+  text: string;
+  side?: Side;
+  indexed?: boolean;
+}
+
 export function Code(props: {
   pane: Pane;
   // What goes around it, such as the place for the other pane.
@@ -156,7 +163,7 @@ export function Code(props: {
   // Says what a link did not find, until the next one.
   say: (text: string) => void;
   source: (page?: Page) => void;
-  report: (status: string, side?: Side, indexed?: boolean) => void;
+  report: (status: Status) => void;
   display: (display?: Display) => void;
   expand: (
     kind: Kind,
@@ -409,7 +416,7 @@ export function Code(props: {
     setVisible(false);
     setNotices("");
     setCut("");
-    props.report("");
+    props.report({ text: "" });
     if (!input || place.target?.missing) {
       setMessage(
         place.target?.missing
@@ -531,7 +538,7 @@ export function Code(props: {
             if (!documentTo(place.heading))
               props.say(`${page.path} has no heading “${place.heading}”`);
           setMessage("");
-          props.report("Markdown");
+          props.report({ text: "Markdown" });
           props.ready();
           return;
         } catch (error) {
@@ -694,17 +701,16 @@ export function Code(props: {
           const limit = !attached && links.leftOut(side);
           const text = `${language} · ${side} line ${line}`;
           const cut = file.page?.[side].syntax?.limit;
-          props.report(
-            [
-              text,
-              limit && `Index incomplete: ${limit}`,
-              cut && `Colors incomplete: ${cut}`,
-            ]
-              .filter(Boolean)
-              .join(" · "),
+          const parts = [
+            text,
+            limit && `Index incomplete: ${limit}`,
+            cut && `Colors incomplete: ${cut}`,
+          ];
+          props.report({
+            text: parts.filter(Boolean).join(" · "),
             side,
-            attached,
-          );
+            indexed: attached,
+          });
         },
       });
       props.viewer(viewer);
