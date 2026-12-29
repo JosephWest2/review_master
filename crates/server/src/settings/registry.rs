@@ -537,7 +537,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         b.batch_bytes,
         0,
         b.batch_bytes,
-        "Byte budget for line counts or rename matching.",
+        "Byte budget for line counts.",
         false,
         Named("Batch size")
     );
@@ -546,7 +546,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         b.rename_pairs,
         0,
         b.rename_pairs,
-        "Maximum candidate pairs for similarity matching.",
+        "Maximum pairs of files to compare for renames, besides those with the same name.",
         false,
         Named("Rename candidates")
     );

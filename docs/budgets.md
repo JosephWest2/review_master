@@ -130,6 +130,19 @@ milliseconds unless a row says otherwise.
 
   Untracked files keep their limit of 1 MB, because the page looks every 2.5 s and each look at a
   changed file keeps a copy: a growing log of 3.6 MB wrote 38 MB in 30 s.
+- Finding moved files (2026-12-29, #1116, a 4-core machine 1.5 times slower than that of the budget,
+  release build, median of nine). A comparison is built for each file that is opened, so the daemon
+  keeps the last 16 answers. The limits are a million pairs and 64 MB of files.
+
+  | Comparison | Files shown, before | Now | The first time | Again (before) |
+  | --- | --- | --- | --- | --- |
+  | 40 moved files | 80 | 40 | 5 ms | 0.0 ms (0.0) |
+  | vite 5.4.0 to 6.0.0 | 665 | 655 | 14 ms | 0.9 ms (0.6) |
+  | webpack 4.47.0 to 5.99.9 | 6,765 | 6,726 | 125 ms | 4.6 ms (4.1) |
+  | 10,000 moved files, 58 MB | 20,000 | 10,000 | 0.72 s | 14 ms (11) |
+  | 1,000 files with one name, 31 MB | 2,000 | 1,000 | 0.33 s | 1.0 ms (0.8) |
+
+  The first time takes up to 18, 23 and 44 MB more at its peak for the last three.
 - Scroll: the budget counts main-thread work, the part the harness can attribute to the
   application. No row was blank in 720 samples per tree.
 - Very large repositories (2026-12-28, 2452e1ab, a 4-core machine slower than the one above, median
