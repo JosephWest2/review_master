@@ -82,7 +82,7 @@ setting does stands beside it in Settings. What is decided but not built is in [
   outside the repository.
 - `Alt-←` and `Alt-→` go back and forward. `Esc` or `q` closes what is open.
 - The second pane stays while you go on in the main one. The keys for a name or a line act in the pane
-  you last pointed at. `Shift-v` moves it to the side or below, and `q` closes it.
+  you last pointed at, except `f`. `Shift-v` moves it to the side or below, and `q` closes it.
 - Where there are several places, a list opens at the name, and lists of up to three names stay open.
   `F8` and `Shift-F8` step through a list.
 - The status line says who answers: the built-in *Parser*, or *SCIP*, an exact index that knows types.
@@ -110,7 +110,7 @@ setting does stands beside it in Settings. What is decided but not built is in [
 - `Esc` keeps what you wrote as a draft, and the mark beside the line opens it again. An answer does not
   send drafts. **Closing a browser tab loses its drafts**; the app keeps them.
 - `t` opens **Feedback**: drafts and discussions, those that need you first. **Outdated** means that the
-  lines are gone, and shows the text they had.
+  lines are gone, and shows the text they had. You and agents can resolve a discussion and reopen it.
 - With no review open, a comment belongs to the repository and reaches the next agent working there.
 
 ## Agents in your window
@@ -131,7 +131,8 @@ setting does stands beside it in Settings. What is decided but not built is in [
 - The file is `review-master/config.toml` in the platform's config directory. Edits there apply at once.
   A line with a mistake has no effect, and the gear turns amber. If the file as a whole cannot be read,
   the last valid settings stay, and nothing can be saved until you correct it.
-- A repository can set review defaults in `.review-master/` on its default branch. `--repo` keeps a
+- A repository can set review defaults in `.review-master/` on its default branch, such as
+  `review.require_read`: no answer before every item is checked off. `--repo` keeps a
   setting for one repository in your own file.
 
 ### Shortcuts

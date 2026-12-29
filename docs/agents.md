@@ -44,9 +44,9 @@ connection gets one. On the command line `RVW_SESSION` or `--session` gives it, 
 claims and retry keys across commands and connections. `rvw submit` without one makes up a name and
 returns it as `session`.
 
-**Retries.** Calls that create or change something take an optional `key`, so that a repeat is no second
-change. A failed call leaves its key free. After a review is removed, a retry says so and does not create
-it again.
+**Retries.** Calls that write to a review, a discussion or a reading list take an optional `key`, so that a
+repeat is no second change. A failed call leaves its key free. After a review is removed, a retry says
+so and does not create it again.
 
 **State.** State is the truth and events are notifications: `get_review` always returns the current
 state. A failed call changes nothing. A call that names a `revision` needs the latest one. An older
@@ -97,7 +97,7 @@ gives the call that waits.
 
 **Indexes.** Opening a project says in `navigation` what state its index is in and what to do about it.
 The window makes the offer to build one, and an agent builds if the person has asked for an index.
-`language` and `project` build, attach or detach a part. Wait with `list_indexers`. With `repo`, its
+`language` and `project` build or detach a part. Wait with `list_indexers`. With `repo`, its
 `parser` names the projects without a current index, and `partly_covered` and `unanswered` say what an
 index leaves out. What a project needs is in [indexes.md](indexes.md).
 
@@ -129,7 +129,7 @@ a success even if its reply could not be written, so that a retry does not make 
 | Limit | Value or setting | What happens |
 | --- | --- | --- |
 | A line to `rvw mcp`, a command's `--input` | 2 MiB | Refused |
-| A call | 90 s | It fails. A write that timed out has an unknown outcome, so retry it with its key |
+| A call | 90 s, `install_indexer` 10 minutes more | It fails. A write that timed out has an unknown outcome, so retry it with its key |
 | A held wait | `server.wait_ms` | Returns `timed_out: true` with the same cursor |
 | Events per wait | 100 | `more: true`; wait again at once |
 | A thread claim | `review.claim_ms` | Lapses without activity; the session's activity, a wait included, renews it |

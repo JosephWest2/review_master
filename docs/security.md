@@ -25,7 +25,8 @@ behind the shared loopback checks, and a GET never changes state.
 An agent with a shell can read and change the store and act as you through the control socket, even
 approve its own review. The separation only prevents mistakes, as the blocking hooks do
 ([D4](decisions/reviews.md#d4-enforcing-a-blocking-review)). Enforcement would need a boundary outside
-the machine. Instead, what an agent does is recorded under its session: `rvw sessions --history`.
+the machine. Instead, an answer keeps the session of the agent that gave it. `rvw sessions --history`
+lists only the answers given in a browser.
 
 ## Repository content is untrusted
 
@@ -74,8 +75,8 @@ the machine. Instead, what an agent does is recorded under its session: `rvw ses
 
 - Repository strings are drawn as text, never as HTML. Text from agents and rendered Markdown have no
   HTML and no remote images, and opening a document requests nothing.
-- A link opens only when you click it or press `Enter` on it, in a new tab of your browser that cannot
-  reach the app's nor knows where you came from. The address shown is the one that opens, with letters
+- A link opens only when you click it or press `Enter` on it, a web link in a new tab of your browser that
+  cannot reach the app's nor knows where you came from. The address shown is the one that opens, with letters
   outside ASCII encoded. A link with a user name, or to anything but the snapshot, `http` or `https`, is
   text.
 - The client runs under a content security policy that allows no remote resources, also for your own CSS,

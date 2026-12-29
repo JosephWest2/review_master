@@ -13,8 +13,8 @@ types, and gives exact definitions and uses: for Rust, TypeScript, JavaScript, P
 - **A build runs the project's own build scripts and macros**, as building it would. The first one also
   downloads the indexer. It takes seconds to minutes, and for a large project several GB of memory.
 - You can read and commit meanwhile. If a file changes, the build is discarded and says so.
-- An index answers only for the code it was built from. Elsewhere, and in files it leaves out, the parser
-  answers.
+- An index answers only for the code it was built from, and those of older commits are removed
+  (`index.max_commits`). Elsewhere, and in files it leaves out, the parser answers.
 - A window has none of your shell's variables. If a build needs them, run `rvw index build` in the shell
   once. Later builds use the paths and flags it had, but no options that could hold a password.
 - To attach an index that you made elsewhere: `rvw index attach <rev> <file.scip>`.
@@ -41,7 +41,8 @@ passed over: name such a directory with `--project` to build it. One build takes
   `target/` and `build/` stay as they are.
 - A build that reads files outside the repository by a relative path does not find them, and one that
   names an absolute path writes there.
-- A module that needs the packaged file of another one finds it only after `mvn install`.
+- A module that needs the packaged file of another one finds it only after `mvn install`. That writes
+  `target/` directories into your checkout and the modules into `~/.m2`.
 
 ### C#
 

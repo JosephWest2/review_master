@@ -44,9 +44,9 @@ there.
 
 ## Very large repositories
 
-Targets for up to 400,000 files, measured¹ on 2026-12-29 (#1127). The first three rows are from a faster
-cloud machine (ab27a3e2). Linux has 91,166 files, 98,444 in those rows, and Kibana 143,314. The largest
-tree is generated.
+Targets for up to 400,000 files, measured¹ on 2026-12-29 (#1127). The first three rows and the last
+four are from a faster cloud machine (ab27a3e2). Linux has 91,166 files, 98,444 in those rows, and
+Kibana 143,314. The largest tree is generated.
 
 | Budget | Target | Linux | Kibana | 400,001 files |
 | --- | --- | --- | --- | --- |
