@@ -123,6 +123,7 @@ export interface Display {
     // The line at the top of the pane, wherever the pointer is, and how far it is past
     // that. It is negative for a block that starts further down.
     seen: () => { line: number; offset: number } | undefined;
+    shows: (line: number) => boolean;
     focus: () => void;
     commands: () => Command[];
     // Goes to a heading or a footnote, or to the top. False without such a one.
@@ -208,15 +209,27 @@ export function Code(props: {
   // it is higher here, or it is a footnote. A diagram there gets its height later.
   function keepMarked(line: number) {
     const doc = documentPane();
-    const block = doc && blockAt(doc, line);
-    if (!block) return;
-    const { top, bottom } = doc.getBoundingClientRect();
-    const at = topOf(block) + intoBlock(block, line);
+    const at = doc ? topOfLine(doc, line) : undefined;
+    if (!doc || at === undefined) return;
+    const { top } = doc.getBoundingClientRect();
     const later = [...doc.querySelectorAll(".md-diagram")].some((node) => {
       const box = node.getBoundingClientRect();
       return box.bottom > top && box.bottom <= at;
     });
-    if (later || at < top || at > bottom - 40) openDocument(line);
+    if (later || !shows(line)) openDocument(line);
+  }
+  function topOfLine(doc: Element, line: number) {
+    const block = blockAt(doc, line);
+    return block && topOf(block) + intoBlock(block, line);
+  }
+  // Whether the document has this line in the pane. One it opened at can be a
+  // fraction of a pixel above.
+  function shows(line: number) {
+    const doc = documentPane();
+    const at = doc ? topOfLine(doc, line) : undefined;
+    if (!doc || at === undefined) return false;
+    const { top, bottom } = doc.getBoundingClientRect();
+    return at > top - 1 && at <= bottom - 40;
   }
   function documentTo(name?: string) {
     const doc = documentPane();
@@ -523,6 +536,7 @@ export function Code(props: {
               line: documentLine,
               scrolled: documentScrolled,
               seen: documentSeen,
+              shows,
               focus: focusDocument,
               commands: documentCommands,
               to: documentTo,

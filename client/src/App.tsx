@@ -1662,10 +1662,8 @@ export function App() {
       then[of]?.line === now[of]?.line && then[of]?.side === now[of]?.side;
     // The document keeps a line in view that the keys went to.
     if (kind === "document") return now.passive || same("active");
-    // The cursor follows the pointer, also on its way to a button. One that rests on
-    // another line of the code is there on purpose.
-    const points = now.passive && document.querySelector("#source:hover");
-    return same("pressed") && (!points || same("active"));
+    // The cursor follows the pointer, also on its way to a button.
+    return same("pressed");
   }
   function turn(kind: Turned["kind"], change: () => void, focused?: boolean) {
     const here = place();
@@ -1673,7 +1671,10 @@ export function App() {
     const { position, scrolled } = state(here);
     const last = turned?.kind === kind && turned.to === here && turned;
     const back = last && (!last.landed || stayed(kind, last.landed));
-    const seen = kind === "document" && display()?.document && inView();
+    const doc = kind === "document" ? display()?.document : undefined;
+    // An item stays at its own lines until the reader has moved away from them.
+    const own = !position && doc?.first && doc.shows(doc.first);
+    const seen = doc && !own && inView();
     preserve(
       change,
       focused,

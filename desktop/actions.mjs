@@ -3206,6 +3206,27 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
       items: [{ ...guide, ...change }],
     });
   await page.goto(written.url);
+  // Not scrolled, the source is at the lines of the item, also for a comment by key.
+  const blurb = page.locator(".blurbTitle").filter({ hasText: "guide.md · head line 201" });
+  for (const key of ["m", "c"]) {
+    await page.locator(".document p").first().waitFor();
+    await page.keyboard.press(key);
+    const line = page.locator('.code[aria-label="guide.md"] .row.active');
+    await line.waitFor();
+    await page.keyboard.press("c");
+    await blurb.waitFor();
+    assert.ok(
+      await line.evaluate((row) => {
+        const { top, bottom } = row.closest(".code").getBoundingClientRect();
+        const box = row.getBoundingClientRect();
+        return box.top >= top && box.bottom <= bottom;
+      }),
+    );
+    await page.keyboard.press("Escape");
+    await blurb.waitFor({ state: "detached" });
+    await page.keyboard.press("m");
+  }
+  await page.locator(".document p").first().waitFor();
   const place = await page.locator(".document").evaluateHandle(async (document) => {
     document.scrollTop = 1000;
     // The browser moves it while it draws the blocks there.
