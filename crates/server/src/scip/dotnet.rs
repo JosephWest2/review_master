@@ -83,30 +83,51 @@ pub(super) fn argument(lines: &[&str], row: usize, end: usize) -> bool {
     rest.starts_with(':') && !rest.starts_with("::")
 }
 
-/// Where two projects that both compile a file mean different things in it, and the
-/// methods whose overloads they count differently.
-pub(super) fn differ(one: &Bytes, other: &Bytes) -> Result<(HashSet<[usize; 4]>, HashSet<String>)> {
-    let read = |record: &Bytes| -> Result<HashMap<[usize; 4], String>> {
-        let sites = wire::Document::decode(record.clone())?.occurrences;
-        let sites = sites.into_iter().map(|site| {
-            let site = wire::Occurrence::decode(site)?;
-            Ok((site.bounds()?, site.symbol))
-        });
-        sites.collect()
-    };
-    let other = read(other)?;
-    let (mut places, mut methods) = (HashSet::new(), HashSet::new());
-    for (at, a) in read(one)? {
+/// Where two projects that both compile a file mean different things in it, and what
+/// the first document cannot answer for: symbols that the other one declares in
+/// another branch of an #if, and methods whose overloads they count differently.
+pub(super) fn differ(one: &Bytes, other: &Bytes) -> Result<(HashSet<Place>, HashSet<String>)> {
+    let (one, declared) = read(one)?;
+    let (other, elsewhere) = read(other)?;
+    let (mut places, mut unsure) = (HashSet::new(), HashSet::new());
+    let local = |symbol: &str| symbol.starts_with("local ");
+    for (at, a) in one {
+        let Some(b) = other.get(&at) else {
+            continue;
+        };
         // Each counts its local names from zero.
-        let local = |symbol: &str| symbol.starts_with("local ");
-        if let Some(b) = other.get(&at)
-            && *b != a
-            && !(local(&a) && local(b))
-        {
+        let same = match local(&a) && local(b) {
+            true => declared.get(&a) == elsewhere.get(b),
+            false => a == *b,
+        };
+        if !same {
             places.insert(at);
             let both = [a.as_str(), b].into_iter().filter_map(overload);
-            methods.extend(both.map(|(start, _)| start.to_owned()));
+            unsure.extend(both.map(|(start, _)| start.to_owned()));
         }
     }
-    Ok((places, methods))
+    for (symbol, at) in elsewhere {
+        let known = declared.get(&symbol).is_some_and(|d| at.is_subset(d));
+        if !known && !local(&symbol) {
+            unsure.insert(symbol);
+        }
+    }
+    Ok((places, unsure))
+}
+
+type Place = [usize; 4];
+
+/// The symbol at each place of a document, and the places that declare each.
+#[allow(clippy::type_complexity)]
+fn read(record: &Bytes) -> Result<(HashMap<Place, String>, HashMap<String, HashSet<Place>>)> {
+    let (mut sites, mut declared) = (HashMap::new(), HashMap::<_, HashSet<_>>::new());
+    for site in wire::Document::decode(record.clone())?.occurrences {
+        let site = wire::Occurrence::decode(site)?;
+        let at = site.bounds()?;
+        if site.roles & 1 != 0 {
+            declared.entry(site.symbol.clone()).or_default().insert(at);
+        }
+        sites.insert(at, site.symbol);
+    }
+    Ok((sites, declared))
 }

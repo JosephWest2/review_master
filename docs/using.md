@@ -861,10 +861,12 @@ and package cache. Source that does not compile yet is indexed as far as it goes
 - scip-dotnet does not record constructor calls, names with type arguments, as `Box<int>`, `nameof` of a
   method, indexers and operators. If a name in the source or in a `.razor` or `.cshtml` file has no
   answer from the index, *Where used* of anything called so adds what the parser finds there, and says
-  that its list can be incomplete. That is so for every constructor.
+  that its list can be incomplete. That is so for every constructor, and for the members of an
+  `extension` block that another file uses.
 - It numbers overloads, and the number is not always right: for generic and extension methods, and for
   a file that two projects compile differently. Calls of these and their named arguments are left to
-  the parser. Where a project uses another one's build for a framework that is not the indexed one, and
+  the parser. So is a name that two projects declare in different branches of one file, as in `#if` and
+  `#else`. Where a project uses another one's build for a framework that is not the indexed one, and
   that build has other overloads, a jump can still go to the wrong overload.
 - It gives `Box` and `Box<T>` one name, and also two classes named `Program` in one solution. What
   shares a name like that, members included, is left to the parser too.

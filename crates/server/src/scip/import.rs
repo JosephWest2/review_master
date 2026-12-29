@@ -339,8 +339,9 @@ struct Import<'a> {
     clang: bool,
     java: bool,
     dotnet: bool,
-    /// Methods whose overloads two projects count differently.
-    miscounted: HashSet<String>,
+    /// Symbols that two projects declare at different places of one file, and the
+    /// start of methods whose overloads they count differently.
+    unsure: HashSet<String>,
     /// Where two projects that compile a file mean different things in it.
     differing: HashMap<String, HashSet<[usize; 4]>>,
     /// The columns of documents that do not state how they count.
@@ -532,7 +533,7 @@ impl Import<'_> {
             let several = methods().count() > 1;
             let any = |of: fn(&Symbol) -> bool| methods().any(|m| of(&self.symbols[m.2]));
             let halves = several && any(|s| s.part);
-            let miscounted = halves || self.miscounted.contains(start);
+            let miscounted = halves || self.unsure.contains(start);
             let loose = several && any(|s| s.loose);
             let wrongs = all.iter().filter(|m| miscounted || loose && m.0.is_empty());
             wrong.extend(wrongs.map(|m| (m.2, m.1, halves)));
@@ -941,7 +942,7 @@ pub(super) fn compile(
     );
     let dotnet = index.tool == "scip-dotnet";
     let mut input = Documents::new();
-    let (mut miscounted, mut differing) = (HashSet::new(), HashMap::<_, HashSet<_>>::new());
+    let (mut unsure, mut differing) = (HashSet::new(), HashMap::<_, HashSet<_>>::new());
     let mut skipped = Vec::new();
     let mut paths = Vec::new();
     for (path, data) in index.documents {
@@ -962,8 +963,8 @@ pub(super) fn compile(
             continue;
         }
         if dotnet && let Some((_, first)) = input.get(&path) {
-            let (places, methods) = dotnet::differ(first, &data)?;
-            miscounted.extend(methods);
+            let (places, symbols) = dotnet::differ(first, &data)?;
+            unsure.extend(symbols);
             differing.entry(path).or_default().extend(places);
             continue;
         }
@@ -1020,7 +1021,7 @@ pub(super) fn compile(
         dotnet,
         // Clang counts bytes. scip-python is JavaScript and counts as that does,
         // which is also how Java and .NET do.
-        miscounted,
+        unsure,
         differing,
         encoding: match index.tool.as_str() {
             "scip-clang" => 1,
@@ -1133,7 +1134,9 @@ pub(super) fn compile(
             .collect::<rusqlite::Result<_>>()?;
         let mut leave =
             transaction.prepare("DELETE FROM sites WHERE sym=?1 AND def<=?2 AND line>0")?;
-        for sym in shared.into_iter().filter(|&id| import.symbols[id].alone) {
+        let shared = shared.into_iter().filter(|&id| import.symbols[id].alone);
+        let branches = import.unsure.iter().filter_map(|s| import.globals.get(s));
+        for sym in shared.chain(branches.copied()) {
             leave.execute(params![sym, true])?;
         }
         // Only a named argument chooses an overload. In the method it is right.
@@ -1287,14 +1290,18 @@ pub(super) fn compile(
                 WHERE symbol GLOB 'scip-dotnet nuget . . *[#]set_*.(value)');",
         )?;
         // A name without an answer can be a use of anything that is called so. A
-        // parameter has uses in another file only as the name of an argument.
+        // parameter has uses in another file only as the name of an argument. Members
+        // of an extension block have a symbol of their file, but are used elsewhere.
         transaction.execute(
-            "INSERT OR IGNORE INTO sites SELECT d.file,0,1,1,d.sym,0,NULL,NULL
+            "WITH members AS (SELECT id FROM symbols WHERE help GLOB '*.extension[(<]*')
+            INSERT OR IGNORE INTO sites SELECT d.file,0,1,1,d.sym,0,NULL,NULL
             FROM sites d JOIN symbols s ON s.id=d.sym LEFT JOIN globals g ON g.id=d.sym
             WHERE d.def=1 AND d.line>0 AND (
                 EXISTS (SELECT 1 FROM unnamed WHERE name=s.name AND file=d.file)
-                OR EXISTS (SELECT 1 FROM unnamed
-                    WHERE name=s.name||iif(g.symbol LIKE '%)',':','') AND g.id IS NOT NULL))",
+                OR (g.id IS NOT NULL OR d.file IN (
+                    SELECT file FROM sites WHERE def=1 AND sym IN members))
+                AND EXISTS (SELECT 1 FROM unnamed WHERE name=s.name||iif(
+                    ifnull(g.symbol,')') LIKE '%)' AND s.id NOT IN members,':','')))",
             [],
         )?;
     }

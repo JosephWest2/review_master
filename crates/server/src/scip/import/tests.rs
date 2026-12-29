@@ -19,7 +19,7 @@ fn import_limits_account_for_symbol_strings_even_from_the_snapshot() -> Result<(
         clang: false,
         java: false,
         dotnet: false,
-        miscounted: Default::default(),
+        unsure: Default::default(),
         differing: Default::default(),
         encoding: 0,
         globals: Default::default(),
