@@ -91,7 +91,8 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   write("new");
   const lines = Array.from({ length: 60 }, (_, i) => `${i} ${"word ".repeat(80)}`);
   writeFileSync(join(dir, "guide.md"), `${lines.join("\n\n")}\n`);
-  const help = lines.map((line) => `// ${line}`).join("\n");
+  // In capitals, the start that a card gets fills nine lines in a narrow font too.
+  const help = lines.map((line) => `// ${line.toUpperCase()}`).join("\n");
   writeFileSync(join(dir, "card.ts"), `helped();\n${help}\nfunction helped() {}\n`);
   const review = agent("submit", {
     repo: dir,
@@ -175,6 +176,25 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
       document.adoptedStyleSheets.push(sheet);
     });
 
+  // The notice of a change lies over the lower right corner for a while. In a wide font it
+  // is high enough to cover a name, so it is dismissed before one is pointed at.
+  async function dismissNotices() {
+    await page.evaluate(() => {
+      for (const button of document.querySelectorAll('.messages [aria-label="Dismiss"]'))
+        button.click();
+    });
+    await page.locator(".messages > div").first().waitFor({ state: "detached" });
+  }
+  // What a name that cannot be pointed at has over it.
+  const over = ({ x, top, bottom }) =>
+    page.evaluate(
+      ([x, y]) => {
+        const el = document.elementFromPoint(x, y);
+        return `${el?.parentElement?.className} > ${el?.className}: ${el?.textContent.slice(0, 80)}`;
+      },
+      [x, (top + bottom) / 2],
+    );
+
   const problems = [];
   const check = (ok, ...what) => {
     if (!ok) problems.push(JSON.stringify(what));
@@ -240,11 +260,14 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
       await panel.waitFor({ state: "detached" });
       // Pointing finds the name in plain letters and after a tab, and a drag
       // takes what it was drawn over.
+      await dismissNotices();
       for (const [line, number] of [
         ["iiiiii", "61"],
         ["été", "60"],
       ]) {
-        await point(page, line, "tally").catch(() => check(false, ...at, "point", line));
+        await point(page, line, "tally").catch(async () =>
+          check(false, ...at, "point", line, await over(await name(line, "tally"))),
+        );
         const [from, to] = [await name(line, "tally"), await name(line, number)];
         await page.mouse.move(from.left + 0.5, (from.top + from.bottom) / 2);
         await page.mouse.down();
@@ -405,9 +428,10 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   // The edge of the side panel lies over the first pixels of the code. Chrome
   // may round the colours there differently when it draws them again.
   const edge = await page.locator(".panelEdge").boundingBox();
-  const { x, y, width, height } = await page.locator(".canvas").boundingBox();
+  const { x, y, width } = await page.locator(".canvas").boundingBox();
   const left = edge.x + edge.width;
-  const clip = { x: left, y, width: x + width - left, height };
+  // The status bar too, with its keys.
+  const clip = { x: left, y, width: x + width - left, height: page.viewportSize().height - y };
   const picture = () => page.screenshot({ clip });
   const whole = await picture();
   for (const part of parts) {
@@ -422,6 +446,17 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   // Without anything beside the code, keys and the mouse still choose lines
   // to comment on, and the marks of the comments stay clear of the code.
   await wear(looks.bare);
+  // Without the status bar its commands are in the list, with their keys, and
+  // the Feedback menu still opens.
+  const buttons = page.locator("footer > button:visible, button:not([role=option]) kbd:visible");
+  assert.equal(await buttons.count(), 0);
+  assert.equal(await page.locator("footer").evaluate((el) => el.clientHeight), 0);
+  await press("t");
+  await page.locator(".feedbackRows:focus").waitFor();
+  await press("Escape");
+  await press("?");
+  await page.getByRole("option", { name: "Check off" }).locator("kbd").first().waitFor();
+  await press("Escape");
   const at = await name("keep55 ", "keep55");
   const to = await name("keep57 ", "keep57");
   for (const [body, lines, choose] of [

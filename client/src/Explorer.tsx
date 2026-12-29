@@ -397,8 +397,9 @@ export function Explorer(props: {
   createEffect(() => {
     const path = props.path;
     root();
+    const follow = behaviour("explorer.follow");
     untrack(() => {
-      if (revealed !== path) reveal(path);
+      if (follow && revealed !== path) reveal(path);
     });
   });
   const filtering = () => expanded() && panel();
@@ -439,7 +440,9 @@ export function Explorer(props: {
           tree.focus();
         });
       },
-      show: reveal,
+      show: (path) => {
+        if (behaviour("explorer.follow")) reveal(path);
+      },
       filter: () => showFilter(true),
     });
   });
@@ -471,6 +474,8 @@ export function Explorer(props: {
       exclude: exclude.value(),
       changed_only: props.comparison && changed(),
     };
+    // Another order moves the rows and asks for nothing else.
+    const folders_first = behaviour("explorer.order") === "folders_first";
     // Membership is independent of check-offs and notes.
     const membership = props.membership;
     const needle = contains();
@@ -508,7 +513,7 @@ export function Explorer(props: {
           // New files come at once. What changed or went follows with the rest.
           if (added) {
             for (const folder of touched)
-              folder.children = inOrder(folder.children);
+              folder.children = inOrder(folder.children, folders_first);
             touched.clear();
             setLoaded(loaded() + added);
             replace(root());
@@ -568,7 +573,14 @@ export function Explorer(props: {
         try {
           page = await request<Page>(
             "file_tree",
-            { ...snapshot, ...filters, navigation, limit: 4096, offset },
+            {
+              ...snapshot,
+              ...filters,
+              folders_first,
+              navigation,
+              limit: 4096,
+              offset,
+            },
             signal,
           );
         } catch (error) {

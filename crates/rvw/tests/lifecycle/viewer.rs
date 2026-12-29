@@ -756,6 +756,54 @@ fn first_screen() {
 }
 
 #[test]
+fn a_person_opens_a_repository_with_their_usual_comparison() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    h.git(&["branch", "steady"]);
+    h.rvw(&["list"]);
+    let set = |value: &str, more: &[&str]| {
+        let value = format!("viewer.explore_compare={value}");
+        h.rvw(&[&["config", "set", &value][..], more].concat());
+    };
+    let base = |shot: &Value| {
+        let id = json!({"exploration_id":shot["exploration_id"]});
+        h.owner("get_exploration", id)["revision"]["payload"]["base"]["requested"].clone()
+    };
+    let person = || h.owner("explore", json!({"repo":repo}));
+    assert_eq!(base(&person()), Value::Null);
+    set("HEAD", &[]);
+    assert_eq!(base(&person()), "HEAD");
+    set("steady", &["--repo", "."]);
+    let opened = person();
+    assert_eq!(base(&opened), "refs/heads/steady");
+    assert!(opened.get("notice").is_none());
+    // Not for an agent, a named version, or a comparison that was turned off.
+    for input in [
+        json!({"repo":repo,"agent":true}),
+        json!({"repo":repo,"at":"HEAD"}),
+        json!({"repo":repo,"compare":null}),
+        json!({"from":{"exploration_id":opened["exploration_id"]},"compare":null}),
+    ] {
+        assert_eq!(
+            base(&h.owner("explore", input.clone())),
+            Value::Null,
+            "{input}"
+        );
+    }
+    let output = || {
+        let out = h.agent().arg(".").output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let notice = "Opened without the comparison with gone: missing local commit gone";
+    assert!(!output().contains("Opened without the comparison"));
+    set("gone", &["--repo", "."]);
+    let opened = person();
+    assert_eq!(base(&opened), Value::Null);
+    assert_eq!(opened["notice"], notice);
+    assert!(output().contains(notice));
+}
+
+#[test]
 fn exploration_reads_are_immutable_and_comments_follow_their_quotes() {
     let h = Home::repo();
     let root = h.root.path().join("repo");

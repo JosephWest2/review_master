@@ -26,10 +26,12 @@ test("every name the guide promises to a person's stylesheet is in use", () => {
   const areas = [
     ...scripts
       .join("\n")
-      .matchAll(/(?:\barea=|data-area=|\.area = |area \?\? )"([\w-]+)"/g),
+      .matchAll(
+        /(?:\barea=|data-area=(?:\{props\.document \? )?|\.area = |area \?\? )"([\w-]+)"/g,
+      ),
   ].map((match) => match[1]);
   // Several places share a name, so one that loses it shows in the count.
-  assert.equal(areas.length, 14);
+  assert.equal(areas.length, 23);
   assert.deepEqual(
     [...new Set(areas)].sort(),
     all(guide, /`\[data-area="([\w-]+)"\]`/g),

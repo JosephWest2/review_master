@@ -354,7 +354,7 @@ impl crate::Api {
         let mut errors = ended.iter().filter_map(|b| b.error.as_deref());
         let round = Round {
             attached: is("attached"),
-            failed: is("failed"),
+            failed: ended.iter().any(|b| b.state == "failed" && !b.unfinished()),
             cancelled: is("cancelled"),
             changed: errors.any(|e| e.starts_with(crate::scip::CHANGED)),
         };
