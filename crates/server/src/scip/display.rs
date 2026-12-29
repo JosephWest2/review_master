@@ -69,16 +69,16 @@ pub(super) fn identity(mut symbol: &str) -> Option<(&str, &str)> {
 
 /// scip-python writes the whole signature, one parameter to a line, before the
 /// documentation. The card shows it as the declaration, and not once more below.
-/// Decorators stay where they are.
-pub(super) fn python_signature(info: &mut wire::Symbol) {
+/// Decorators stay where they are, except `@overload`: the answer is whether it is there.
+pub(super) fn python_signature(info: &mut wire::Symbol) -> bool {
     let Some(first) = info.documentation.first_mut() else {
-        return;
+        return false;
     };
     let Some((block, tail)) = first
         .strip_prefix("```python\n")
         .and_then(|text| text.split_once("\n```"))
     else {
-        return;
+        return false;
     };
     let starts = |line: &str| {
         ["def ", "async def ", "class "]
@@ -86,15 +86,18 @@ pub(super) fn python_signature(info: &mut wire::Symbol) {
             .any(|k| line.starts_with(k))
     };
     let mut lines = block.lines();
-    let decorators: Vec<_> = lines.by_ref().take_while(|line| !starts(line)).collect();
+    let mut decorators: Vec<_> = lines.by_ref().take_while(|line| !starts(line)).collect();
     let Some(line) = block.lines().nth(decorators.len()) else {
-        return;
+        return false;
     };
     let text = lines.map(str::trim).fold(line.to_owned(), |text, line| {
         let tight = text.ends_with('(') || line.starts_with(')');
         text + if tight { "" } else { " " } + line
     });
     info.signature = Some(wire::Signature { text });
+    let all = decorators.len();
+    decorators.retain(|line| *line != "@overload" && !line.ends_with(".overload"));
+    let overload = decorators.len() < all;
     *first = match decorators.is_empty() {
         true => tail.trim_start().to_owned(),
         false => format!("```python\n{}\n```{tail}", decorators.join("\n")),
@@ -102,6 +105,7 @@ pub(super) fn python_signature(info: &mut wire::Symbol) {
     if first.is_empty() {
         info.documentation.remove(0);
     }
+    overload
 }
 
 /// The same name with another version of its package.

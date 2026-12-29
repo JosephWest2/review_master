@@ -75,9 +75,20 @@ function link(to: string, follow: (to: string) => void) {
   node.role = "link";
   node.tabIndex = 0;
   node.title = to;
+  // A drag that selects text in it does not follow it. A click on selected text does.
+  const chosen = () => getSelection()?.toString();
+  let before: string | undefined;
+  node.addEventListener("mousedown", () => {
+    before = chosen();
+    // Chrome selects no text from inside an element that a press gives the focus.
+    node.removeAttribute("tabindex");
+    setTimeout(() => {
+      node.tabIndex = 0;
+    });
+  });
   node.addEventListener("click", (e) => {
-    // Text can be selected in it.
-    if (!e.defaultPrevented && !getSelection()?.toString()) follow(to);
+    const now = chosen();
+    if (!e.defaultPrevented && (!now || now === before)) follow(to);
   });
   node.addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
