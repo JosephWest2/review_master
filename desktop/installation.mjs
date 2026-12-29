@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 
 export const mac = process.platform === "darwin";
 export const flags = ["--password-store=basic", "--use-mock-keychain"];
@@ -70,3 +71,16 @@ export const changes = (page, values) =>
     await reply.text();
     if (!reply.ok) throw Error(`A setting was not changed: ${reply.status}`);
   }, values);
+
+// Changes a setting and waits until the page has read the new value. `act` can also be a
+// command from outside the page. The settings window's own list says nothing of that.
+export async function changeAndRead(page, key, value, act = () => change(page, key, value)) {
+  const read = page.waitForResponse(async (r) => {
+    if (!r.url().endsWith("/owner/find_settings") || r.request().postData() === "{}") return false;
+    // A read that a newer one overtakes has no text.
+    const { settings = [] } = await r.json().catch(() => ({}));
+    return settings.some((s) => s.key === key && isDeepStrictEqual(s.value, value));
+  });
+  await Promise.all([read, act()]);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+}

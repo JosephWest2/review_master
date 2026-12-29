@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reviewComparison } from "./comparison.mjs";
+import { changeAndRead } from "./installation.mjs";
 import { comparison, routesApply } from "./responses.mjs";
 import { exampleIndex } from "./scip.mjs";
 
@@ -220,6 +221,7 @@ export async function testEditor(page, root, env, run, repo, path) {
     await failed("exit status: 13").waitFor();
     // A new message shows even when the notices are scrolled away from it.
     shell("exit 4");
+    await page.locator(".messages > div").filter({ hasText: "exit 4" }).waitFor();
     await page.locator(".messages").evaluate((el) => {
       el.scrollTop = el.scrollHeight;
       if (!el.scrollTop) throw Error("The notices do not scroll");
@@ -1234,11 +1236,26 @@ export async function largeExplorer(page, root, env, rvw, pair) {
   const counted = (n) =>
     page.locator(".readFiles").getByLabel(`${n} read`, { exact: true }).waitFor();
   const shown = (path) => page.locator(`.code[aria-label="${path}"]`).waitFor();
-  config("explorer.follow=false");
   await counted("0 of 4");
+  // Turned off while a folder on the way is still being read, that opens nothing.
+  const list = Promise.withResolvers();
+  const inside = (request) =>
+    request.url().endsWith("/owner/file_tree") && !!request.postDataJSON().folders;
+  const hold = (route) =>
+    inside(route.request()) ? list.promise.then(() => route.continue()) : route.fallback();
+  await page.route("**/owner/file_tree", hold);
+  await routesApply(page);
+  const asked = page.waitForRequest(inside);
   await page.locator(".code").focus();
   await page.keyboard.press("j");
+  await asked;
   await shown(whole[0]);
+  await changeAndRead(page, "explorer.follow", false, () => config("explorer.follow=false"));
+  list.resolve();
+  await (await (await asked).response()).finished();
+  await page.unroute("**/owner/file_tree", hold);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await row("whole").getAttribute("aria-expanded"), "false");
   await page.keyboard.press("x");
   await counted("1 of 4");
   assert.equal(await ticked("whole").count(), 0, "one of two is not all");
