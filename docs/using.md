@@ -317,7 +317,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   The parser keeps answering while they run. [Choose one language](agents.md#which-operations-are-where)
   to build or detach with `--language`, or one directory with `--project`. `rvw index detach <rev>` clears them all.
 - The project supplies Cargo or Go. Like `go build`, a build downloads missing Go modules with your
-  own Go settings. The Go indexer has no Intel Mac release.
+  own Go settings, and a newer Go if the project needs one and they allow it. The Go indexer has no Intel Mac release.
   Go workspace checksum writes go to a private copy. For missing module checksums, run
   `go mod download all` in the module to populate `go.sum`, then build again.
   Install the project's JavaScript packages, and put its Python

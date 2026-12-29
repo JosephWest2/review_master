@@ -313,7 +313,7 @@ export function App() {
     builds.set(now.repo, now);
     const failed = "An index build failed.";
     const unasked =
-      "No index could be built without being asked. The parser answers meanwhile.";
+      "The automatic index build failed. The parser answers meanwhile.";
     const cut = "The index build ended when Review Master restarted.";
     const old = "The index stays out of date for now.";
     // None of them outlasts what it says.

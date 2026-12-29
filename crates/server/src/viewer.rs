@@ -224,12 +224,14 @@ impl Api {
                     indexes[i] = row.take();
                 }
             }
+            let can_keep = api.settings().number("index.rebuild_seconds") > 0
+                && reader.is_worktree_root().unwrap_or(false);
             Ok(serde_json::json!({
                 "indexers":api.indexers(), "indexes":indexes, "builds":builds,
                 "reused":api.reused(&reader, &scope)?,
                 "languages":crate::indexing::sources(&snapshot), "elsewhere":elsewhere,
                 "commit":snapshot.commit(), "tree":snapshot.tree(), "repo":scope,
-                "keeps":reader.is_worktree_root().unwrap_or(false).then(|| api.keeps(&reader, &scope)[0]),
+            "keeps":can_keep.then(|| api.keeps(&reader, &scope)[0]),
                 "stored":crate::scip::size(&api.directory, &scope)
             }))
         })
