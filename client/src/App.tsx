@@ -187,7 +187,7 @@ const changer = ({ by, mine }: Notice) =>
         .replace(/^browser:.*/, "Another window")
         .replace(/^agent:/, "Agent ");
 // A value as Settings shows it.
-function valueOf({ key, choice, after }: NonNullable<Notice["changes"]>[0]) {
+function inWords({ key, choice, after }: NonNullable<Notice["changes"]>[0]) {
   if (shortcutOf(key))
     return (after as string[]).map(shown).join(" ") || "no key";
   if (typeof after === "boolean") return after ? "on" : "off";
@@ -864,8 +864,7 @@ export function App() {
       (changes ?? []).map((c) => {
         const id = shortcutOf(c.key);
         // The provider's address can hold a private path.
-        const value =
-          c.key === "assistant.address" ? "" : ` → ${valueOf(c)}`;
+        const value = c.key === "assistant.address" ? "" : ` → ${inWords(c)}`;
         return `${id ? label(id) : (c.label ?? c.key)}${value}${c.scope ? ` · ${c.scope}` : ""}`;
       }),
     )}`;
