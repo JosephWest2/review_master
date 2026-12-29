@@ -40,7 +40,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 
 - A review appears when a coding agent submits one; ask the agent for a review of its work.
 - **rvw** counts new reviews since you last viewed the launcher in this window. Open the
-  launcher to clear the count. New revisions of existing reviews don’t add to it.
+  launcher to clear the count. One that arrives there counts until it was on the screen. New
+  revisions of existing reviews don’t add to it.
   The count starts at zero the first time this window reads the launcher list from a store.
 - Type the path of a folder in the launcher to open it, `~` included, or click *Open a folder…* in
   the desktop window.
@@ -63,7 +64,9 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - A new blocking review or revision shows a notice with **Open**, and a desktop notification if the
   browser already has permission. The desktop window has none. The notice shows the title, mode and
   revision the review has now, and goes once you open it in any window or it is answered or
-  withdrawn.
+  withdrawn. The launcher lists the reviews itself, so no notice shows there. A review that was on
+  the screen in its list for a moment has none later. For the others it comes when you leave, and
+  *N new not shown* above the list shows those that a filter hides.
   `notify.blocking`, `notify.non_blocking` and `notify.desktop_alerts` choose what you hear about,
   also per repository.
 
@@ -525,7 +528,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   that, an agent leaves an index to [the window's offer](#pointing-and-navigating) or your request. Also:
   `rvw config set guidance.custom_instructions="…"`.
 - The gear opens Settings. Choose a group from the list, or search all of them by name,
-  description or alias. **Modified** marks values that differ from their defaults. Reset one
+  description or alias. **Modified** marks values that differ from their defaults, and the group
+  of that name lists them all. One that you reset there stays until you choose another group. Reset one
   setting, a whole group or all settings in the window. Search leaves the scope of each reset
   unchanged.
   Saved pane sizes, provider keys and repository overrides stay separate.
@@ -538,7 +542,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - *Appearance* sets the fonts, sizes and colour scheme in every open window, and shows or hides
   each part of the code view, such as line numbers or the `+` signs. *Colors* changes single
   colours of the scheme, of the code and of the window around it. The sample at the top shows them
-  as you change them.
+  as you change them, also in a search that finds one of these settings.
 - *Motion* there sets how much moves when things open and close. It follows the operating system's
   setting for reduced motion until you choose otherwise.
 - *Interface size* scales everything except code and *Code size* only code. Zooming the window
@@ -546,7 +550,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   past their end.
 - Use the picker or type a CSS colour such as `#329acb`, `coral` or `rgb(10 80 90)`.
   `color-mix()`, `var()` and colours made `from` another are refused. Your
-  colours stay when you switch scheme, and *Follow scheme* gives one back to it. Some colours
+  colours stay when you switch scheme, and *Follow scheme* gives one back to it. *Color scheme* says
+  how many are on top and gives all of them back. Some colours
   start from another: search matches from *Warning*, added lines from *Success*, the current
   line from *Accent*. Changing the first changes both until the second has its own.
 - Added and deleted lines, highlights and underlines can also name `Green`, `Red`, `Blue` or

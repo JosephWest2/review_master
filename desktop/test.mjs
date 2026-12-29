@@ -2175,7 +2175,7 @@ async function installed(t, part, pages, phase) {
     }),
   );
   await titleBar(".launcher header");
-  await page.locator(".launcher header button").click();
+  await page.locator(".launcher header button").first().click();
   await search.waitFor({ state: "hidden" });
   await window.evaluate((w) => w.webContents.setZoomFactor(1));
   submission.agent("withdraw", { review_id: queued.review_id });
