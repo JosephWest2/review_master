@@ -179,6 +179,37 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   const check = (ok, ...what) => {
     if (!ok) problems.push(JSON.stringify(what));
   };
+  // What is at a name that could not be pointed at, and where everything is.
+  const around = ({ x, top, bottom }) =>
+    page.evaluate(
+      ([x, y]) => {
+        const box = (el) => {
+          const { left, top, right, bottom } = el.getBoundingClientRect();
+          return [left, top, right, bottom].map(Math.round).join(" ");
+        };
+        const all = (selector) =>
+          [...document.querySelectorAll(selector)].map((el) => `${box(el)} ${el.textContent}`);
+        const at = document.elementsFromPoint(x, y).slice(0, 4);
+        return {
+          pointer: [x, y],
+          at: at.map((el) => `${el.tagName}.${el.className}`),
+          name: String(CSS.highlights.get("follow")?.values().next().value ?? ""),
+          notices: all(".messages, .messages > div"),
+          bars: all(".top, .readerHead, .toolbar, .note, footer").map((s) => s.slice(0, 60)),
+          code: all(".code").map((s) => s.slice(0, 20)),
+          cards: all(".signature, .locations").map((s) => s.slice(0, 60)),
+          active: document.activeElement?.className,
+          rows: all(".code .row")
+            .filter((s) => /iiiiii|été/.test(s))
+            .map((s) => s.slice(0, 60)),
+          scrolled: document.querySelector(".code")?.scrollTop,
+          line: getComputedStyle(document.querySelector(".code")).lineHeight,
+          fonts: [...document.fonts].map((f) => `${f.family} ${f.status}`),
+          browser: navigator.userAgent,
+        };
+      },
+      [x, (top + bottom) / 2],
+    );
   for (const [split, wrap] of [
     [false, false],
     [true, false],
@@ -244,14 +275,23 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
         ["iiiiii", "61"],
         ["été", "60"],
       ]) {
-        await point(page, line, "tally").catch(() => check(false, ...at, "point", line));
+        await point(page, line, "tally").catch(async () =>
+          check(false, ...at, "point", line, await around(await name(line, "tally"))),
+        );
         const [from, to] = [await name(line, "tally"), await name(line, number)];
         await page.mouse.move(from.left + 0.5, (from.top + from.bottom) / 2);
         await page.mouse.down();
         await page.mouse.move(to.right - 0.5, (to.top + to.bottom) / 2, { steps: 3 });
         await page.mouse.up();
         await copied(`tally(${number}`).catch(async () =>
-          check(false, ...at, "copy", await page.evaluate(() => window.copied)),
+          check(
+            false,
+            ...at,
+            "copy",
+            await page.evaluate(() => [window.copied, getSelection().toString()]),
+            [from, to],
+            await around(from),
+          ),
         );
         await press("Escape");
       }
