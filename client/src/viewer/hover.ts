@@ -37,11 +37,14 @@ function place(hint: HTMLElement, range: Range) {
       roof: inLow ? low?.getBoundingClientRect().top : undefined,
       fit: candidate
         ? (room) => {
-            for (let n = 5; n > 1; n--) {
+            // Its whole height, and not the one it is cut to. It is rounded.
+            const { maxHeight } = hint.style;
+            hint.style.maxHeight = "none";
+            for (let n = 5; n; n--) {
               showChoices(hint, n);
-              if (hint.offsetHeight <= room) return;
+              if (hint.offsetHeight + 0.5 <= room) break;
             }
-            showChoices(hint, 1);
+            hint.style.maxHeight = maxHeight;
           }
         : undefined,
     });

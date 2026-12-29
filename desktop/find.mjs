@@ -48,8 +48,8 @@ farAway();
     await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
   };
   const rows = page.locator(".usagePanel button[data-index]");
-  const peek = page.locator(".secondPane");
-  const peeks = (line) => peek.locator(".secondHead").filter({ hasText: line }).waitFor();
+  const second = page.locator(".secondPane");
+  const shows = (line) => second.locator(".secondHead").filter({ hasText: line }).waitFor();
   // The list draws only the rows near its view, and those around the focus. None
   // of them may be moved in the page, which would take the focus away.
   const scrollOn = async (rows) => {
@@ -115,12 +115,12 @@ farAway();
   await uses();
   await rows.nth(2).hover();
   await press("v");
-  await peeks("line 4");
+  await shows("line 4");
   await rows.nth(4).hover();
   await press("g");
   const active = (text) => page.locator("#source .row.active").filter({ hasText: text }).waitFor();
   await active("chain(5)");
-  await peeks("line 4");
+  await shows("line 4");
   await closeSecond(page);
   // After Back the list goes on from the row the reader is at.
   await page.mouse.move(0, 0);
@@ -136,11 +136,11 @@ farAway();
   await rows.nth(2).focus();
   await page.mouse.move(0, 0);
   await press("v");
-  await peeks("line 4");
+  await shows("line 4");
   await uses();
   await scrollOn(rows);
   await press("v");
-  await peeks("line 1");
+  await shows("line 1");
   await uses();
   await scrollOn(rows);
   await tabsOn();
@@ -180,9 +180,9 @@ farAway();
   await open(items[0]);
   await point(page, "chain(9)", "chain");
   await press("v");
-  await peek.locator(".currentRange").waitFor();
+  await second.locator(".currentRange").waitFor();
   await page.mouse.dblclick(...(await moveToName(page, "chain(3)", "chain", "head")));
-  const heading = await peek.locator(".secondHead").boundingBox();
+  const heading = await second.locator(".secondHead").boundingBox();
   const toHeading = () =>
     page.mouse.move(heading.x + heading.width / 2, heading.y + 4, { steps: 9 });
   await toHeading();

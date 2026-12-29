@@ -518,10 +518,10 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   // The names, their lists and the definition.
   await point(page, "weigh(2)", "weigh");
   await press("Alt+v");
-  const peek = page.locator(".secondPane");
-  await peek.waitFor();
+  const second = page.locator(".secondPane");
+  await second.waitFor();
   await press("F4");
-  await gone(peek);
+  await gone(second);
   await press("w");
   const list = page.locator(".locations");
   const place = (text) => list.locator(".locationCount").getByText(text, { exact: true }).waitFor();

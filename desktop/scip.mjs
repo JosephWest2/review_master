@@ -37,6 +37,8 @@ function index(destination) {
   // As scip-python writes a comment, after the signature and a line.
   const help =
     '```ts\nfind(): Item\n```\n\n---\n\n\nFinds the **current** item, e.g. "one". It looks in the cache first.';
+  // The second line is as an overloaded Python function has it.
+  const forms = "find(): Item\ndef find(n: int) -> Item:";
   return Buffer.from([
     ...field(1, field(2, field(1, "example"))),
     ...file("main.ts", occurrence(5, 6, 10, id), occurrence(7, 0, 6, remote)),
@@ -44,7 +46,7 @@ function index(destination) {
       destination,
       occurrence(0, 16, 20, id, true),
       occurrence(destination === "extra.ts" ? 2 : 1, 3, 7, id),
-      field(3, symbol(id, "find", "find(): Item", help)),
+      field(3, symbol(id, "find", forms, help)),
     ),
     ...field(
       3,
@@ -487,7 +489,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     // Refresh a stationary pointer. Attaching just the head leaves base alone.
     attach("HEAD", "more.ts");
     await card.filter({ hasText: "more.ts · 1" }).waitFor();
-    assert.match(await card.textContent(), /find\(\): Item/);
+    assert.match(await card.textContent(), /find\(\): Item\ndef find\(n: int\)/);
     assert.equal(await card.locator("strong").filter({ hasText: "current" }).count(), 1);
     await attached.waitFor();
     assert.equal(await card.locator(".provenance").textContent(), "Definition");
@@ -724,17 +726,17 @@ async function otherIndexes(page, review, run, attach) {
   await recall();
   await panels.locator(".results button").last().hover();
   await press("v");
-  const peek = page.locator(".secondPane");
-  await peek.filter({ hasText: "more.ts" }).waitFor();
+  const second = page.locator(".secondPane");
+  await second.filter({ hasText: "more.ts" }).waitFor();
   attach("earlier", "extra.ts");
   await attached.waitFor();
   await paint(page);
   assert.equal(await panels.count(), 1);
-  assert.equal(await peek.count(), 1);
+  assert.equal(await second.count(), 1);
   run("detach", "HEAD");
   await changed.waitFor();
   assert.equal(await panels.count(), 0);
-  assert.equal(await peek.count(), 1);
+  assert.equal(await second.count(), 1);
   await closeSecond(page);
   // Called back from history, its rows are still those of the old index.
   await press("Escape");
@@ -804,7 +806,7 @@ async function parserFiles(page, { read, uses, recall, panels, changed }) {
 // still shows one, with and without an attached index.
 async function keptRows(page, { read, uses, panels, detach }) {
   const navigation = "**/owner/navigation";
-  const peek = page.locator(".secondPane");
+  const second = page.locator(".secondPane");
   const row = panels.locator(".results button").first();
   let left;
   const answer = async (route) => {
@@ -856,9 +858,9 @@ async function keptRows(page, { read, uses, panels, detach }) {
       assert.equal(await panels.count(), 1, which);
       await row.hover();
       await page.keyboard.press("v");
-      await peek.waitFor().catch(() => assert.fail(`v did nothing: ${which}`));
+      await second.waitFor().catch(() => assert.fail(`v did nothing: ${which}`));
       await change("without-0e3f");
-      assert.equal(await peek.count(), 1, `the pane closed: ${which}`);
+      assert.equal(await second.count(), 1, `the pane closed: ${which}`);
       await row.click();
       await panels
         .locator('.results button[aria-current="true"]')

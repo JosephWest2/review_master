@@ -804,9 +804,9 @@ export async function followNames(page) {
     // Beside the same file, the name under the pointer is current too.
     await point(page, "twice(local)", "twice");
     await press("v");
-    const peeked = page.locator(".secondPane .source").filter({ hasText: "function twice" });
-    await peeked.waitFor();
-    await hover(await textBox(peeked, "twice"));
+    const beside = page.locator(".secondPane .source").filter({ hasText: "function twice" });
+    await beside.waitFor();
+    await hover(await textBox(beside, "twice"));
     await press("f");
     await page.waitForFunction(() => {
       const match = CSS.highlights.get("current-match")?.values().next().value;
@@ -1082,7 +1082,7 @@ export async function followNames(page) {
       const files = await choices.locator(".candidatePath bdi").allTextContents();
       assert.deepEqual(files.slice(0, paths.length), paths);
       // The stream holds the card's five rows. A longer list is fetched whole.
-      assert.equal(requests.includes("definition"), n > 5, "Go and Peek reuse short hover lists");
+      assert.equal(requests.includes("definition"), n > 5, "g and v reuse short hover lists");
       assert.equal(await page.locator(".code").getAttribute("aria-label"), "main.ts");
       await checkOverlay(before);
       if (name === "pick") {
@@ -1252,7 +1252,7 @@ export async function followExploration(page, { repo, review }) {
     const landed = name === "At" ? picker : comparison(page);
     await landed.filter({ hasText: ref }).waitFor();
   };
-  const peek = async (side, n) => {
+  const second = async (side, n) => {
     await point(page, "math.compute", "compute", side);
     await press("v");
     await page
@@ -1264,8 +1264,8 @@ export async function followExploration(page, { repo, review }) {
   await at("At", "earlier");
   await at("Compare with", "main");
   await page.locator(".code.split").waitFor();
-  await peek("base", 2);
-  await peek("head", 1);
+  await second("base", 2);
+  await second("head", 1);
   assert.equal(new URL(page.url()).pathname.split("/")[2], review.review_id);
 
   const id = await page.evaluate(
@@ -1279,10 +1279,10 @@ export async function followExploration(page, { repo, review }) {
   assert.match(id, /^[a-f0-9]{64}$/);
   await page.goto(`${new URL(page.url()).origin}/#explore=${id}`);
   await comparison(page).filter({ hasText: "None" }).waitFor();
-  await peek("head", 2);
+  await second("head", 2);
   await at("Compare with", "earlier");
   await page.locator(".code .base").first().waitFor();
-  await peek("base", 1);
+  await second("base", 1);
   await press("z");
   await page.getByRole("button", { name: "Changes only", pressed: true }).waitFor();
   await point(page, "math.compute", "compute", "base");
@@ -1306,7 +1306,7 @@ export async function followExploration(page, { repo, review }) {
   await page.waitForURL((url) => url.hash.startsWith("#explore=") && url.href !== previous, {
     timeout: 10000,
   });
-  await peek("head", 3);
+  await second("head", 3);
   // Without an index, a use in a file that is not open shows its line too.
   await press("Escape");
   await point(page, "math.compute", "compute");
@@ -2374,25 +2374,31 @@ export async function visibleDestinations(page, review, phase, window) {
 
     // The hover can fit only part of the list here. Keep each declaration
     // and its path together, and leave the pointed name unobstructed.
-    await previewPick(500, 380);
-    const shown = await preview.evaluate((el) => {
-      const box = el.getBoundingClientRect();
-      const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
-      const frame = el.querySelector(".candidateRows").getBoundingClientRect();
-      const rows = Array.from(el.querySelectorAll(".candidateRow")).filter(
-        (row) => row.offsetHeight,
-      );
-      return {
-        count: rows.length,
-        fits:
-          box.top >= 0 &&
-          box.bottom <= innerHeight &&
-          (box.bottom <= name.top || box.top >= name.bottom || box.left > name.right) &&
-          rows.every((row) => row.getBoundingClientRect().bottom <= frame.bottom),
-      };
-    });
-    assert.ok(shown.count > 0 && shown.count < 5 && shown.fits, JSON.stringify(shown));
-    assert.ok((await preview.textContent()).includes(`Showing ${shown.count} of 7`));
+    // It opens beside the name in the wide window, and over it in the other.
+    for (const [width, height] of [
+      [1000, 340],
+      [500, 380],
+    ]) {
+      await previewPick(width, height);
+      const shown = await preview.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
+        const frame = el.querySelector(".candidateRows").getBoundingClientRect();
+        const rows = Array.from(el.querySelectorAll(".candidateRow")).filter(
+          (row) => row.offsetHeight,
+        );
+        return {
+          count: rows.length,
+          fits:
+            box.top >= 0 &&
+            box.bottom <= innerHeight &&
+            (box.bottom <= name.top || box.top >= name.bottom || box.left > name.right) &&
+            rows.every((row) => row.getBoundingClientRect().bottom <= frame.bottom),
+        };
+      });
+      assert.ok(shown.count > 0 && shown.count < 5 && shown.fits, JSON.stringify(shown));
+      assert.ok((await preview.textContent()).includes(`Showing ${shown.count} of 7`));
+    }
     const compactCard = await preview.elementHandle();
     await press("g");
     await choices.first().waitFor();
@@ -3168,7 +3174,7 @@ async function scrollBars(page) {
   assert.equal(await file.evaluate((el) => el.scrollTop), end);
 }
 
-// The offset and range of a pane, for keys, comments, Peek and changing widths.
+// The offset and range of a pane, for keys, comments, the second pane and changing widths.
 export async function wideLines(page) {
   const file = page.locator(".code");
   const press = (key) => page.keyboard.press(key);
@@ -3578,15 +3584,15 @@ export async function autoscroll(page) {
   await point(page, "tally(2)", "tally");
   await page.keyboard.press("v");
   const code = await place(file);
-  const peek = page.locator(".secondPane");
-  await start(peek.locator(".code"), 100, 0);
-  await moving(peek.locator(".code"), "x");
+  const second = page.locator(".secondPane");
+  await start(second.locator(".code"), 100, 0);
+  await moving(second.locator(".code"), "x");
   await page.keyboard.press("Escape");
-  await ended(peek.locator(".code"), "Escape");
-  assert.ok(await peek.isVisible(), "Escape closed the pane as well");
+  await ended(second.locator(".code"), "Escape");
+  assert.ok(await second.isVisible(), "Escape closed the pane as well");
   // A list pinned in the code does not carry the code sideways with it.
   await page.keyboard.press("q");
-  await peek.waitFor({ state: "detached" });
+  await second.waitFor({ state: "detached" });
   await point(page, "tally(2)", "tally");
   await page.keyboard.press("w");
   const uses = page.locator(".code .navigationResults .results");
@@ -4633,7 +4639,7 @@ export async function closingLetter(page, review, window) {
     await what.waitFor({ state: "hidden" });
   };
   const list = page.locator(".navigationResults");
-  const peek = page.locator(".secondPane");
+  const second = page.locator(".secondPane");
   const comment = page.locator(".blurb");
   const text = comment.locator("textarea");
   const palette = page.getByRole("dialog", { name: "Commands and keys" });
@@ -4645,21 +4651,21 @@ export async function closingLetter(page, review, window) {
   await list.waitFor();
   await code.focus();
   await press("v");
-  await peek.waitFor();
+  await second.waitFor();
   await press("Shift+q");
   await press("Control+Alt+q");
-  assert.equal(await peek.count(), 1);
+  assert.equal(await second.count(), 1);
   assert.equal(await list.count(), 1);
   // Holding the letter closes one of them. Escape never closes the pane.
   for (let i = 0; i < 3; i++) await page.keyboard.down("q");
   await page.keyboard.up("q");
   await list.waitFor({ state: "hidden" });
-  assert.equal(await peek.count(), 1);
+  assert.equal(await second.count(), 1);
   await press("Escape");
-  assert.equal(await peek.count(), 1);
+  assert.equal(await second.count(), 1);
   await page.mouse.click(...(await point(page, "twice(local)", "twice")));
   await page.mouse.move(8, 8);
-  await closed(peek);
+  await closed(second);
   assert.equal(await selected(), "twice");
   await press("q");
   assert.equal(await selected(), "twice");

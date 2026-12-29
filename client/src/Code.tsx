@@ -197,6 +197,20 @@ export function Code(props: {
     openAt(doc, block, at?.into ?? 0);
     if (!at) openAt(doc, block, intoBlock(block, line));
   }
+  // The place that was marked in the source stays in view, also when what is above
+  // it is higher here, or it is a footnote. A diagram there gets its height later.
+  function keepMarked(line: number) {
+    const doc = documentPane();
+    const block = doc && blockAt(doc, line);
+    if (!block) return;
+    const { top, bottom } = doc.getBoundingClientRect();
+    const at = topOf(block) + intoBlock(block, line);
+    const later = [...doc.querySelectorAll(".md-diagram")].some((node) => {
+      const box = node.getBoundingClientRect();
+      return box.bottom > top && box.bottom <= at;
+    });
+    if (later || at < top || at > bottom - 40) openDocument(line);
+  }
   function documentTo(name?: string) {
     const doc = documentPane();
     if (!doc) return false;
@@ -504,6 +518,8 @@ export function Code(props: {
           const at = place.scrolled;
           if (at) openDocument(at.line, at);
           else if (line) openDocument(line);
+          const { active, passive } = place.position ?? {};
+          if (!at && active?.side === side && !passive) keepMarked(active.line);
           if (props.takeFocus()) focusDocument();
           if (!at && !place.position && place.heading)
             if (!documentTo(place.heading))
