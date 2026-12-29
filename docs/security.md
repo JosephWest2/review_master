@@ -60,9 +60,13 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
 - An index build runs the repository's build scripts and macros, as building it would. It runs
   only when an agent or the person asks for it, or by itself in a repository where the person
   has said yes (`index.build`). That is a setting of the person, and one in the repository's own
-  file is refused with a warning. A yes covers whatever is checked out there later, such as
-  another person's branch. The indexer runs as you, in the repository, with
-  the daemon's environment plus the caller's `PATH`, toolchain and proxy variables; it can reach
+  file is refused with a warning. A yes is for a path, as in editors that ask
+  whether to trust a folder: it covers whatever is there later, such as another person's branch or
+  another repository in the same place. The indexer runs as you, in the repository, with
+  the daemon's environment plus the caller's `PATH`, toolchain and proxy variables. Its index
+  keeps those that are a path, a version or a flag, for later builds, and never a proxy or module server
+  address, which can hold a password. Without a caller's variables Go asks no server, because a
+  request could name a private module. The indexer can reach
   the network, for dependencies, and any file you can. The repository's files decide only which
   of its own directories are built, never a command or a path outside it. A Python project's
   `.venv` can come with the repository, so it is only read, within a limit. Its Python runs only if

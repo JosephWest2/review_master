@@ -1021,7 +1021,7 @@ async function indexOffer(page, near, cli, agent) {
   other.setDefaultTimeout(5000);
   try {
     cli("config", "unset", "index.build");
-    const [yes, no] = [project("offered"), project("refused")];
+    const [yes, no, left] = ["offered", "refused", "left"].map(project);
     await open(page, yes);
     await open(other, yes);
     await offer(page).getByText("runs the project's build scripts").waitFor();
@@ -1049,6 +1049,21 @@ async function indexOffer(page, near, cli, agent) {
     await keep.uncheck();
     await assertSoon(() => wish(yes).settings[0].value === "never");
     await page.keyboard.press("Escape");
+
+    // The offer goes with its repository, also before the daemon knows of it. An answer
+    // to it does nothing in another one.
+    await open(page, left);
+    await offer(page).waitFor();
+    await page.route(events, () => {});
+    await open(page, yes);
+    await offer(page).waitFor({ state: "detached" });
+    const refused = await page.evaluate(async (repo) => {
+      const { owner } = await import("/session.js");
+      const exploration_id = /explore=(\w+)/.exec(location.hash)[1];
+      return (await owner("build_index", { exploration_id, repo })).text();
+    }, left);
+    assert.match(refused, /another repository/);
+    await page.unroute(events);
 
     // A review does not follow the working tree, but shows the same code here.
     const items = [{ path: "order.py" }];

@@ -205,6 +205,11 @@ person, `index.build`, which a repository's own file cannot give. The window mak
 agents do not, so that there is one. Not chosen: a dialog, because the parser answers meanwhile,
 and offering again later, because an unanswered offer is an answer too.
 
+A build without a caller has less than one from a shell, so it never replaces a current index, and it
+uses what the last index was built with. In Go it stays offline, because the person's settings that keep
+the names of private modules from a public server can be missing. That was decided in the review of
+[#1140](https://github.com/JosephWest2/review_master/pull/1140) and the owner may overrule it.
+
 The path command and viewer tools report navigation for the displayed snapshot when a
 project opens. The caller checks for the toolchain in the same places a build would.
 Opening a window needs no build or paired browser to report this. The default guidance says

@@ -4892,7 +4892,7 @@ async fn go_asks_no_server_without_the_settings_of_a_shell() -> anyhow::Result<(
     let fake = Fake::new(&root).await?;
     fake.set("index.rebuild_seconds", 1).await;
     let go = fake.data.path().join("go");
-    let says = "#!/bin/sh\necho \"$GOPROXY $GONOPROXY $GOTOOLCHAIN $GOSUMDB $GOFLAGS\" >> asked";
+    let says = "#!/bin/sh\necho \"$GOPROXY $GONOPROXY $GOTOOLCHAIN $GOSUMDB $GOFLAGS\" >> asked\nif test \"$2\" = -e; then echo own.example/x; exit; fi";
     let script = std::fs::read_to_string(&go)?.replace("#!/bin/sh", says);
     let script = script.replace("echo '{}'", "echo \"{\\\"GOFLAGS\\\":\\\"$GOFLAGS\\\"}\"");
     std::fs::write(&go, script)?;
@@ -4939,6 +4939,8 @@ async fn go_asks_no_server_without_the_settings_of_a_shell() -> anyhow::Result<(
             .contains("Run rvw index build in a terminal"),
         "{failed}"
     );
+    let error = failed["error"].as_str().unwrap();
+    assert!(error.contains("Not loaded: own.example/x"), "{failed}");
     fake.api.shutdown().await;
     Ok(())
 }

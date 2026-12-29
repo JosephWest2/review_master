@@ -324,8 +324,10 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   indexer and a private Node runtime where needed. Builds can run project code and take minutes.
   The parser keeps answering while they run. [Choose one language](agents.md#which-operations-are-where)
   to build or detach with `--language`, or one directory with `--project`. `rvw index detach <rev>` clears them all.
-- The project supplies Cargo or Go. Like `go build`, a build downloads missing Go modules with your
-  own Go settings, and a newer Go if the project needs one and they allow it. The Go indexer has no Intel Mac release.
+- The project supplies Cargo or Go. Like `go build`, `rvw index build` downloads missing Go modules
+  with your own Go settings, and a newer Go if the project needs one and they allow it. A build that the
+  window starts has no settings of your shell, unless a build from there came before it since Review
+  Master started. Without them it asks no Go server for anything, and names what is missing. The Go indexer has no Intel Mac release.
   Go workspace checksum writes go to a private copy. For missing module checksums, run
   `go mod download all` in the module to populate `go.sum`, then build again.
   Install the project's JavaScript packages, and put its Python
@@ -359,6 +361,11 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   - After a yes, up to `index.max_projects` projects are built. Each is built again once the code has been
     unchanged for `index.rebuild_seconds` (30), by an edit or a commit, or when packages were
     installed, while a window shows the repository.
+  - Such a build leaves an index that is current alone. An index keeps the paths and flags it was built
+    with, such as the Python environment and `GOFLAGS`, and later builds without your shell use them.
+    An older index did not keep them. If it could lose something, it stays out of date, and the panel
+    says to run `rvw index build`.
+  - *Undo* on the notice of a yes is a no for that repository. What was built stays.
   - *Build all projects* and an agent's `rvw index build` are a yes too. A build of one language or
     project keeps only that up to date, as does an index built before this setting existed. A file
     attached by hand is no answer, and nothing is offered beside it. After a no, an agent's build is

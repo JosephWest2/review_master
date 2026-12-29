@@ -932,9 +932,10 @@ impl Builds {
                         resolution.record(file.into())?;
                     }
                 }
-                let mut check = tokio::process::Command::new("go");
-                configure(&mut check);
-                configure(&mut command);
+                let [mut check, mut names] = [(); 2].map(|()| tokio::process::Command::new("go"));
+                for cmd in [&mut check, &mut names, &mut command] {
+                    configure(cmd);
+                }
                 // Even readonly go list writes go.work.sum beside the workspace.
                 let file = info["GOWORK"].as_str().unwrap_or_default();
                 let mut spec = Value::Null;
@@ -972,15 +973,16 @@ impl Builds {
                         args.push(dest);
                         go(&args).await?;
                     }
-                    command.env("GOWORK", dest);
-                    check.env("GOWORK", dest);
+                    for cmd in [&mut check, &mut names, &mut command] {
+                        cmd.env("GOWORK", dest);
+                    }
                 } else {
                     resolution.settings["GOWORK"] = json!("off");
                     let flags = info["GOFLAGS"]
                         .as_str()
                         .unwrap_or_default()
                         .replace("-mod=mod", "-mod=readonly");
-                    for cmd in [&mut check, &mut command] {
+                    for cmd in [&mut check, &mut names, &mut command] {
                         cmd.env("GOWORK", "off").env("GOFLAGS", &flags);
                     }
                 }
@@ -995,7 +997,31 @@ impl Builds {
                     if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
                         let offline = super::languages::GO_OFFLINE;
                         let offline = offline.iter().find(|c| !fetch && c.text == cause.text);
-                        return Err(Outcome::Lacks(offline.unwrap_or(cause), line));
+                        let Some(cause) = offline else {
+                            return Err(Outcome::Lacks(cause, line));
+                        };
+                        // Go says where they are imported, and not always what they are.
+                        let missing = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
+                        let errors = "{{if .Error}}{{.ImportPath}}{{end}}";
+                        names
+                            .args(["list", "-e", "-deps", "-test", "-f", errors, "./..."])
+                            .stdout(missing.reopen()?);
+                        self.run_command(id, cancel, recipe, place, names, memory, remaining())
+                            .await?;
+                        let missing = std::fs::read_to_string(missing.path())?;
+                        let missing: Vec<_> = missing.lines().filter(|l| !l.is_empty()).collect();
+                        let more = missing.len().saturating_sub(5);
+                        let mut line = line;
+                        if !missing.is_empty() {
+                            line.push_str(&format!(
+                                " · Not loaded: {}",
+                                missing[..missing.len() - more].join(", ")
+                            ));
+                        }
+                        if more > 0 {
+                            line.push_str(&format!(" and {more} more"));
+                        }
+                        return Err(Outcome::Lacks(cause, line));
                     }
                     return Err(Outcome::Failed(format!(
                         "Go cannot load the packages of this module:\n{}\nCorrect that, check go list -deps -test ./... and build again.",
