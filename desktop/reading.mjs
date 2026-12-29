@@ -331,21 +331,27 @@ export async function readReview(page, root, env, rvw) {
     return !fits;
   });
   assert.ok(!cut, "a long folder makes the reading list wider than its panel");
-  // The bar over the code has as many rows for a file with a longer name.
+  // The bar over the code stays as it is for a file with a longer name, up to one
+  // that has to be cut.
   for (const width of [1024, 1366, 1920]) {
     await page.setViewportSize({ width, height: 720 });
     const rows = await page.locator(".toolbar").evaluate((bar) => {
       const [title, name] = ["h1", ".path .name"].map((part) => bar.querySelector(part));
       const texts = [title.textContent, name.textContent];
       title.textContent = "Weigh the harvest of each basket again";
-      const heights = ["a.ts", "server-action-reducer.ts"].map((text) => {
-        name.textContent = text;
-        return bar.offsetHeight;
-      });
+      const heights = ["a.ts", "server-action-reducer.ts", "a_long_name_".repeat(20)].map(
+        (text) => {
+          name.textContent = text;
+          const { x, y } = bar.querySelector(".tools").getBoundingClientRect();
+          return [bar.offsetHeight, x, y, name.scrollWidth > name.clientWidth];
+        },
+      );
       [title.textContent, name.textContent] = texts;
       return heights;
     });
-    assert.equal(rows[0], rows[1], `at ${width} px`);
+    const [short, ordinary, long] = rows;
+    assert.deepEqual(ordinary, short, `at ${width} px`);
+    assert.deepEqual(long, [...short.slice(0, 3), true], `a long name at ${width} px`);
     // An entry without a note leaves the pickers, the path and the buttons in place.
     const places = await page.locator(".readerHead").evaluate((head) => {
       const parts = () =>
