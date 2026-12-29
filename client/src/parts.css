@@ -17,6 +17,19 @@
     display: none;
   }
 }
+/* In Unified a line has both numbers, the old one first. The new one takes its
+   place, which keeps room for the marks. A removed line has only the old one. */
+:root[data-hide~="old_line_numbers"] {
+  & :where([data-side="head"]) .number:has(+ .number) {
+    color: transparent;
+  }
+  & :where([data-side="head"]) .number + .number {
+    margin-left: calc((var(--digits) + 1.5) * -1ch);
+  }
+  & :where([data-side="base"]) .number + .number {
+    display: none;
+  }
+}
 :root[data-hide~="line_number_tint"] :is(.head, .base) .number {
   background: var(--gutter);
 }

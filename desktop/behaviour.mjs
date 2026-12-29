@@ -723,6 +723,124 @@ export async function behaviourSettings(page, root, env, rvw) {
     }
     agent("withdraw", { review_id: waits.review_id });
 
+    // What Changes only shows, where a jump lands and what comes after the last change.
+    const long = (...edited) =>
+      Array.from({ length: 200 }, (_, i) =>
+        edited.includes(i + 1) ? `edited(${i + 1});\n` : `line(${i + 1});\n`,
+      ).join("");
+    put("long.js", long());
+    put("other.js", long());
+    const many = (word) =>
+      Array.from({ length: 2000 }, (_, i) => `${(i + 1) % 20 ? "line" : word}(${i + 1});\n`);
+    put("z.js", many("line").join(""));
+    const older = commit();
+    put("long.js", long(60, 120));
+    put("other.js", long(90));
+    put("z.js", many("edited").join(""));
+    const changes = { base: older, head: commit(), mode: "non_blocking" };
+    const open = async (layout, input) => {
+      set({ "viewer.default_layout": layout });
+      const review = submit("Changes", { ...changes, ...input });
+      await page.goto(review.url);
+      return review.review_id;
+    };
+    const sized = (kind, rows) => find(`.code${kind} .row[aria-setsize="${rows}"]`).first();
+    const active = (path, line) =>
+      find(`.code[aria-label="${path}"] .row.active`)
+        .filter({ hasText: `(${line});` })
+        .waitFor();
+    set({ "viewer.context_lines": 0 });
+    const alone = await open("split_changes_only");
+    await sized(".split", 5).waitFor();
+    await live({ "viewer.context_lines": 5 });
+    await sized(".split", 25).waitFor();
+    await active("long.js", 60);
+    await live({ "viewer.after_last_change": "first" });
+    await press("Alt+ArrowDown");
+    await active("long.js", 120);
+    await press("Alt+ArrowDown");
+    await active("long.js", 60);
+    await live({ "viewer.after_last_change": "stop" });
+    await press("Alt+ArrowUp");
+    await find(".messages").getByText("No earlier change in this file").waitFor();
+    await active("long.js", 60);
+    // Another review, with a reading list.
+    const listed = await open("new_changes_only", { items: [{ id: "long", path: "long.js" }] });
+    await sized(":not(.split)", 25).waitFor();
+    await press("z");
+    await sized(":not(.split)", 200).waitFor();
+    // With a list the keys go round in the file.
+    await live({ "viewer.after_last_change": "usual" });
+    for (const [place, least, most] of [
+      ["top", -0.01, 0.05],
+      ["center", 0.4, 0.55],
+    ]) {
+      await live({ "viewer.jump_position": place });
+      await press("Home");
+      await active("long.js", 1);
+      await press("Alt+ArrowUp");
+      await active("long.js", 120);
+      const at = await find(".code").evaluate((el) => {
+        const row = el.querySelector(".row.active").getBoundingClientRect();
+        return (row.top - el.getBoundingClientRect().top) / el.clientHeight;
+      });
+      assert.ok(at > least && at < most, `${place} puts the line at ${at} of the pane`);
+    }
+    await press("Alt+ArrowDown");
+    await active("long.js", 60);
+    await press("Alt+ArrowUp");
+    await active("long.js", 120);
+    await live({ "viewer.after_last_change": "next_file" });
+    await press("Alt+ArrowDown");
+    await active("other.js", 90);
+    await press("Alt+ArrowDown");
+    await active("z.js", 20);
+    // Where a line stands in the pane. Without one, all that are whole in it.
+    const stands = (line) =>
+      find(".code").evaluate((el, line) => {
+        const pane = el.getBoundingClientRect();
+        const rows = [...el.querySelectorAll(".row")]
+          .map((row) => [row.textContent.match(/\((\d+)\);/)?.[1], row.getBoundingClientRect()])
+          .filter(([n, box]) => n && box.top >= pane.top - 1 && box.bottom <= pane.bottom + 1)
+          .map(([n, box]) => [Number(n), box.top - pane.top]);
+        return line ? rows.find(([n]) => n === line)?.[1] : rows;
+      }, line);
+    const near = async (line, was) => {
+      const now = await stands(line);
+      assert.ok(Math.abs(now - was) < 2, `line ${line} went from ${was} to ${now}`);
+    };
+    // The cursor on a line that goes moves to the nearest one that stays, in its place.
+    await press("z");
+    await find(".code .leftOut").first().waitFor();
+    await press("End");
+    for (let i = 0; i < 10; i++) await press("Alt+ArrowUp");
+    for (let i = 0; i < 3; i++) await press("ArrowDown");
+    await active("z.js", 1803);
+    let was = await stands(1801);
+    await live({ "viewer.context_lines": 1 });
+    await active("z.js", 1801);
+    await near(1801, was);
+    // Without one on screen, the first line that stays does not move.
+    await find(".code").evaluate((el) => {
+      el.scrollTop -= 3 * el.clientHeight;
+    });
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
+    const [kept, at] = (await stands()).find(([line]) => line % 20 === 0);
+    await live({ "viewer.context_lines": 0 });
+    await sized(":not(.split)", 200).waitFor();
+    await near(kept, at);
+    // So it is from the whole file, far from a change.
+    await press("z");
+    await sized(":not(.split)", 2000).waitFor();
+    await press("End");
+    for (let i = 0; i < 9; i++) await press("ArrowUp");
+    await active("z.js", 1991);
+    was = await stands(2000);
+    await press("z");
+    await active("z.js", 2000);
+    await near(2000, was);
+    for (const review_id of [alone, listed]) agent("withdraw", { review_id });
+
     // A page that starts in the launcher offers reviews once it has its settings,
     // also when a change during the first read has started another.
     await live({ "launcher.sort": "title", "launcher.flagged_only": false });
