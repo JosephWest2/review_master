@@ -126,7 +126,7 @@ function unreadable(css: string) {
 }
 
 // "changes_only" reads "Changes only".
-function words(value: string) {
+export function words(value: string) {
   const text = value.replaceAll("_", " ");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }

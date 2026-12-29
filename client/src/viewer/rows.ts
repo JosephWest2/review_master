@@ -33,6 +33,8 @@ export interface Row {
 }
 export interface Marks {
   changes: Interval[];
+  // The row that a step goes to in each: its first new line, if it has any.
+  steps: number[];
   head: Interval[];
   base: Interval[];
   // The widest line of each side in columns, for each tab width from 1.

@@ -697,6 +697,26 @@ async fn push_skips_held_comments_and_only_the_claimant_answers() {
     assert_eq!(published[0].data["thread"]["id"], thread_id::format(first));
     assert_eq!(published[1].data["comment"]["body"], "Second");
     assert_eq!(published[2].data["thread"]["id"], thread_id::format(third));
+    // Reopened by the person, one agent can answer again.
+    for _ in 0..2 {
+        db.resolve(thread, true).await.unwrap();
+        db.resolve(thread, false).await.unwrap();
+        db.reply("b".into(), None, answer(true)).await.unwrap();
+        assert!(matches!(
+            db.reply("a".into(), None, answer(true)).await,
+            Err(Error::Claimed(_))
+        ));
+        let release = Reply {
+            thread,
+            release: true,
+            ..Default::default()
+        };
+        db.reply("b".into(), None, release).await.unwrap();
+        assert!(matches!(
+            db.reply("a".into(), None, answer(true)).await,
+            Err(Error::Conflict(Conflict::PushAnswered))
+        ));
+    }
     // Follow-ups can be discussed, without re-queuing the original push.
     db.human_reply(thread, "And this?".into(), false)
         .await
@@ -1703,6 +1723,186 @@ async fn agent_thread_state_survives_restart_and_marks_answered_reviews() {
 }
 
 #[tokio::test]
+async fn a_person_sees_whether_they_acted_last_on_a_discussion() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "first").await;
+    let thread = comment(&db, id).await;
+    let last = async || db.view(id, None).await.unwrap().threads[0].person_last;
+    let agent = async |body: Option<&str>, state| {
+        let input = Reply {
+            thread,
+            body: body.map(Into::into),
+            state,
+            ..Default::default()
+        };
+        db.reply("s".into(), None, input).await.unwrap();
+    };
+    agent(Some("Because."), None).await;
+    db.resolve(thread, true).await.unwrap();
+    db.resolve(thread, false).await.unwrap();
+    assert!(last().await);
+    // Written before the agent acts and published after it.
+    db.hold_comments(id, true).await.unwrap();
+    db.human_reply(thread, "Still wrong".into(), false)
+        .await
+        .unwrap();
+    agent(None, Some(State::Addressed)).await;
+    assert!(!last().await);
+    db.publish(id).await.unwrap();
+    assert!(last().await);
+    agent(Some("Fixed."), None).await;
+    assert!(!last().await);
+}
+
+#[tokio::test]
+async fn a_persons_reply_opens_a_closed_discussion_for_agents() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "first").await;
+    let thread = comment(&db, id).await;
+    let reply = |state| Reply {
+        thread,
+        state,
+        body: Some("Answer".into()),
+        ..Default::default()
+    };
+    let open = async || {
+        let (_, threads) = db.list_open("example".into(), "b".into()).await.unwrap();
+        assert_eq!(db.get(id).await.unwrap().open_threads, threads.len());
+        threads.len()
+    };
+    for held in [false, true] {
+        for state in [State::Declined, State::Addressed, State::Resolved] {
+            db.hold_comments(id, held).await.unwrap();
+            db.reply("a".into(), None, reply(Some(state)))
+                .await
+                .unwrap();
+            let cursor = poll(&db, id, Until::Any).await.cursor;
+            for _ in 0..2 {
+                db.human_reply(thread, "Then say so".into(), false)
+                    .await
+                    .unwrap();
+            }
+            if held {
+                assert_eq!(open().await, 0);
+                db.publish(id).await.unwrap();
+            }
+            assert_eq!(open().await, 1);
+            let watch = Watch::Reviews(vec![id]);
+            let until = Until::Actionable;
+            let page = db.wait("a".into(), watch, cursor, until, Duration::ZERO);
+            let page = page.await.unwrap();
+            // The answers, and once that it is open.
+            let told = ["comment.added", "thread.state_changed", "comment.added"];
+            assert_eq!(names(&page), told);
+            assert_eq!(page.events[1].data["state"], "open");
+            let claim = Reply {
+                claim: true,
+                ..reply(None)
+            };
+            db.reply("b".into(), None, claim).await.unwrap();
+            let release = Reply {
+                thread,
+                release: true,
+                ..Default::default()
+            };
+            db.reply("b".into(), None, release).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_held_reply_leaves_a_discussion_closed_that_the_person_resolved_after_it() {
+    use State::{Addressed, Declined, Open, Resolved};
+    // What happens after a first word: an agent sets a state, the person replies, resolves
+    // or reopens. Then the held replies go out.
+    enum Step {
+        Agent(State),
+        Reply,
+        Resolve(bool),
+    }
+    use Step::{Agent, Reply as Write, Resolve};
+    for (steps, state) in [
+        (vec![Agent(Declined), Write, Resolve(true)], Resolved),
+        (vec![Write, Resolve(true)], Resolved),
+        (vec![Resolve(true), Write], Open),
+        (vec![Write, Resolve(true), Write], Open),
+        (vec![Write, Resolve(true), Resolve(false)], Open),
+        (vec![Agent(Declined), Write], Open),
+        (vec![Agent(Addressed), Write], Open),
+        (vec![Write, Agent(Declined)], Open),
+        (vec![Write, Agent(Addressed)], Open),
+        (vec![Write, Agent(Resolved)], Open),
+        (
+            vec![Write, Resolve(true), Resolve(false), Agent(Declined)],
+            Open,
+        ),
+    ] {
+        for answers in [false, true] {
+            let clock = Clock::default();
+            let db = clock.memory().await;
+            let id = submit(&db, "first").await;
+            let thread = comment(&db, id).await;
+            db.hold_comments(id, true).await.unwrap();
+            for step in &steps {
+                clock.advance(1);
+                match *step {
+                    Agent(state) => {
+                        let input = Reply {
+                            thread,
+                            state: Some(state),
+                            ..Default::default()
+                        };
+                        db.reply("a".into(), None, input).await.map(drop)
+                    }
+                    Write => db.human_reply(thread, "OK".into(), false).await,
+                    Resolve(resolved) => db.resolve(thread, resolved).await,
+                }
+                .unwrap();
+            }
+            clock.advance(1);
+            if answers {
+                approve(&db, id, 1).await;
+                clock.advance(15000);
+            } else {
+                db.publish(id).await.unwrap();
+            }
+            let threads = db.threads(id).await.unwrap();
+            assert!(threads[0].comments.iter().all(|c| !c.draft));
+            assert_eq!(threads[0].state, state, "answers: {answers}");
+        }
+    }
+    // Sent at once, a reply opens it also when the clock went back.
+    let clock = Clock::default();
+    let db = clock.memory().await;
+    let id = submit(&db, "first").await;
+    let thread = comment(&db, id).await;
+    db.resolve(thread, true).await.unwrap();
+    clock.advance(-10);
+    db.human_reply(thread, "Wait".into(), false).await.unwrap();
+    assert_eq!(db.threads(id).await.unwrap()[0].state, Open);
+}
+
+#[tokio::test]
+async fn an_agents_reply_without_a_state_leaves_a_closed_discussion_closed() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "first").await;
+    let thread = comment(&db, id).await;
+    for state in [State::Declined, State::Addressed, State::Resolved] {
+        for state in [Some(state), None] {
+            let input = Reply {
+                thread,
+                state,
+                body: Some("A last word".into()),
+                ..Default::default()
+            };
+            db.reply("a".into(), None, input).await.unwrap();
+        }
+        assert_eq!(db.threads(id).await.unwrap()[0].state, state);
+        db.resolve(thread, false).await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn agent_release_returns_open_work_to_waiters_without_replaying_changes() {
     let clock = Clock::default();
     let db = clock.memory().await;
@@ -2143,10 +2343,9 @@ async fn explicit_publish_human_replies_and_agent_actions_use_distinct_filters()
         )
         .await
         .unwrap();
-    assert_eq!(names(&page), ["comment.added"]);
+    assert_eq!(names(&page), ["comment.added", "thread.state_changed"]);
     assert_eq!(page.events[0].data["comment"]["body"], "Draft");
     assert!(poll(&db, id, Until::Response).await.timed_out);
-    db.resolve(thread, false).await.unwrap();
     assert_eq!(db.threads(id).await.unwrap()[0].state, State::Open);
 }
 

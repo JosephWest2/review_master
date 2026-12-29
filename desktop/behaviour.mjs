@@ -795,6 +795,36 @@ export async function behaviourSettings(page, root, env, rvw) {
       });
       assert.ok(at > least && at < most, `${place} puts the line at ${at} of the pane`);
     }
+    // Changes only leaves this line out. Back is where it was, unless one moved.
+    const code = find(".code");
+    const height = () =>
+      find(".code .row.active").evaluate(
+        (row) => row.getBoundingClientRect().top - row.closest(".code").getBoundingClientRect().top,
+      );
+    await code.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    // High in the pane, where no notice covers it.
+    await find(".code .source").filter({ hasText: "(176);" }).click();
+    await active("long.js", 176);
+    const before = await height();
+    const turn = async (rows) => {
+      await press("z");
+      await sized(":not(.split)", rows).waitFor();
+    };
+    await turn(25);
+    await active("long.js", 125);
+    await turn(200);
+    await active("long.js", 176);
+    assert.ok(Math.abs((await height()) - before) <= 1, `${await height()}, not ${before}`);
+    await turn(25);
+    await press("ArrowUp");
+    await active("long.js", 124);
+    await turn(200);
+    await active("long.js", 124);
+    await press("Home");
+    await press("Alt+ArrowUp");
+    await active("long.js", 120);
     await press("Alt+ArrowDown");
     await active("long.js", 60);
     await press("Alt+ArrowUp");

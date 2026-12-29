@@ -632,6 +632,9 @@ pub struct Thread {
     /// Present when an agent set the current state, independently of later replies or claims.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_session: Option<String>,
+    /// Set in what a person sees, when their reply or their change of the state is the latest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person_last: bool,
     pub addressed_in: Option<u32>,
     pub claimed_by: Option<String>,
     pub original: Anchor,

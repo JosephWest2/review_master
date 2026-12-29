@@ -1003,7 +1003,7 @@ impl Store {
                 response: db.answer(id, n)?,
                 answered,
                 since,
-                threads: db.review_threads(id, n, true)?,
+                threads: db.with_turns(db.review_threads(id, n, true)?)?,
             };
             Ok((view, legacy))
         })

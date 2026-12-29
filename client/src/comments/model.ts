@@ -1,4 +1,10 @@
-import { type Comparison, type Interval, request, type Side } from "../api";
+import {
+  type Comparison,
+  type Interval,
+  request,
+  type Side,
+  type Target,
+} from "../api";
 import { selectedRange, selectionBounds, type Viewer } from "../viewer/target";
 
 export type Anchor = {
@@ -9,6 +15,16 @@ export type Anchor = {
   lines?: Interval;
   columns?: Interval;
 } | null;
+// Whether a comment is about an entry of the reading list.
+export function within(
+  { path, side, lines }: NonNullable<Anchor>,
+  entry: Target,
+) {
+  if (path !== entry.path) return false;
+  if (!lines || !(entry.lines?.length || entry.base_lines?.length)) return true;
+  const ranges = side === "base" ? entry.base_lines : entry.lines;
+  return !!ranges?.some(([a, b]) => lines[0] <= b && lines[1] >= a);
+}
 export interface Comment {
   by: "agent" | "human";
   session?: string;
@@ -28,6 +44,8 @@ export interface Thread {
   revision: number | null;
   state: "open" | "resolved" | "addressed" | "declined";
   state_session?: string;
+  // The person's reply or change of the state is the latest.
+  person_last?: boolean;
   claimed_by: string | null;
   addressed_in: number | null;
   outdated: boolean;
@@ -42,21 +60,19 @@ export function answer(t: Thread) {
 }
 
 // What a list says of a thread, and whether it is the person's turn (0), an
-// agent's (1) or nobody's (2). A state counts more than who spoke last, because an
-// agent can mark a thread without a word.
+// agent's (1) or nobody's (2). Either can also set the state without a word.
 export function standing(t: Thread) {
   const said = t.comments.filter((c) => !c.draft);
-  const mine = said.at(-1)?.by === "human";
+  const replied = said.at(-1)?.by === "human";
   if (!said.length) return { text: "Held", rank: 1 };
-  if (t.state !== "open") {
-    const [first, ...rest] = t.state;
-    const last = mine && answer(t) >= 0 ? " · You replied" : "";
-    return {
-      text: first.toUpperCase() + rest.join("") + last,
-      rank: t.state === "resolved" ? 2 : 0,
-    };
+  if (t.state === "resolved") {
+    const last = replied && answer(t) >= 0 ? " · You replied" : "";
+    return { text: `Resolved${last}`, rank: 2 };
   }
-  if (mine) return { text: "Waiting", rank: 1 };
+  if (t.person_last || (replied && t.state === "open"))
+    return { text: "Waiting", rank: 1 };
+  if (t.state === "addressed") return { text: "Addressed", rank: 0 };
+  if (t.state === "declined") return { text: "Declined", rank: 0 };
   return { text: answer(t) < 0 ? "No answer" : "Answered", rank: 0 };
 }
 

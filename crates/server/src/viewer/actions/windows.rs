@@ -482,11 +482,13 @@ impl Api {
         };
         // The notices call a setting what Settings calls it.
         for notice in data["events"].as_array_mut().into_iter().flatten() {
+            notice["mine"] = json!(notice["by"] == format!("browser:{browser}"));
             for change in notice["changes"].as_array_mut().into_iter().flatten() {
                 if let Ok(d) =
                     crate::settings::declaration(change["key"].as_str().unwrap_or_default())
                 {
                     change["label"] = json!(d.label);
+                    change["choice"] = json!(d.control == Some("choice"));
                 }
             }
         }

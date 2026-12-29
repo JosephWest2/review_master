@@ -18,6 +18,76 @@ const long = [
   "The last line of the note.",
 ].join("\n\n");
 
+// No step passes over a removed line that was not on screen, also when lines wrap.
+async function stepsOverRemoved(page, { git, commit, repo }) {
+  const words = (name, lines, count) =>
+    Array.from({ length: lines }, (_, i) => `${name} ${i + 1} ${"word ".repeat(count)}`);
+  const blocks = [
+    [words("old", 12, 90), words("new", 3, 90)],
+    [words("old", 26, 1), words("new", 1, 1500)],
+  ];
+  const save = (side) => {
+    for (const [i, block] of blocks.entries()) {
+      const lines = [words("top", 60, 1), block[side], words("end", 60, 1)].flat();
+      writeFileSync(join(repo, `wide${i}.txt`), `${lines.join("\n")}\n`);
+    }
+    commit();
+  };
+  git("switch", "-qc", "narrow", "main");
+  save(0);
+  git("switch", "-qc", "wide");
+  save(1);
+  const id = await page.evaluate(async (repo) => {
+    const { owner } = await import("/session.js");
+    const reply = await owner("explore", { repo, at: "wide", compare: "narrow" });
+    return (await reply.json()).exploration_id;
+  }, repo);
+  await page.goto(new URL(`/#explore=${id}`, page.url()).href);
+  await page.reload();
+  const code = page.locator(".code");
+  await code.locator(".source").first().waitFor();
+  await page.keyboard.press("y");
+  await page.locator(".code.wrap .source").first().waitFor();
+  for (const [i, [old]] of blocks.entries()) {
+    await page.locator(`.file[data-path="wide${i}.txt"]`).click();
+    await page.locator(`.code[aria-label="wide${i}.txt"] .source`).first().waitFor();
+    await code.focus();
+    // From the top again, the heights of the wrapped lines are known.
+    for (const visit of ["first", "second"]) {
+      await page.keyboard.press("Home");
+      await code.locator(".row.active").getByText("top 1 ").waitFor();
+      let seen = 0;
+      for (let at = "top"; at !== "new"; ) {
+        const row = await code.getAttribute("aria-activedescendant");
+        await page.keyboard.press("Alt+ArrowDown");
+        await page.waitForFunction((row) => {
+          const now = document.querySelector(".code").getAttribute("aria-activedescendant");
+          return now && now !== row;
+        }, row);
+        const shown = await code.evaluate((el) => {
+          const { top, bottom } = el.getBoundingClientRect();
+          const rows = [...el.querySelectorAll(".row")].filter((row) => {
+            const box = row.getBoundingClientRect();
+            return box.top >= top - 2 && box.bottom <= bottom + 2;
+          });
+          const text = (row) => row.querySelector(".source").textContent;
+          return {
+            at: text(el.querySelector(".row.active")).split(" ")[0],
+            old: rows.map((row) => Number(/^old (\d+)/.exec(text(row))?.[1])).filter(Boolean),
+          };
+        });
+        assert.ok(shown.old.length && shown.old[0] <= seen + 1, `${shown.old} after ${seen}`);
+        seen = Math.max(seen, shown.old.at(-1));
+        at = shown.at;
+      }
+      assert.equal(seen, old.length, `wide${i}.txt, ${visit} visit`);
+    }
+  }
+  await page.keyboard.press("y");
+  await page.locator(".code:not(.wrap) .source").first().waitFor();
+  git("switch", "-q", "change");
+}
+
 // What a person does with a review from an agent: read its notes beside the code,
 // answer it, and see what the next revision changed.
 export async function readReview(page, root, env, rvw) {
@@ -114,11 +184,12 @@ export async function readReview(page, root, env, rvw) {
   await toldThere.waitFor();
   await page.keyboard.press("Shift+l");
   await page.locator(".entry button").filter({ hasText: "Another harvest" }).first().click();
-  // Without a list it opens at the first change, not at the first file.
-  await page.locator('.code[aria-label="basket/count.txt"] .row.active').waitFor();
-  assert.match(await page.locator(".code .row.active").textContent(), /90.*line 90/);
   await told.waitFor({ state: "detached" });
   await toldThere.waitFor({ state: "detached" });
+  // Without a list it opens at the first change, not at the first file. The review
+  // before showed the same file and line, and is gone now.
+  await page.locator('.code[aria-label="basket/count.txt"] .row.active').waitFor();
+  assert.match(await page.locator(".code .row.active").textContent(), /90.*measured/);
   // It also goes through the changed files, and from change to change.
   const at = (path, line) =>
     page
@@ -136,7 +207,7 @@ export async function readReview(page, root, env, rvw) {
     ["j", "store"],
   ]) {
     await page.keyboard.press(key);
-    await at(`${path}/count.txt`, "line 90");
+    await at(`${path}/count.txt`, "measured");
   }
   // The daemon compares the whole tree for each of these. The steps need one.
   page.off("request", ask);
@@ -149,14 +220,29 @@ export async function readReview(page, root, env, rvw) {
   await page.keyboard.press("x");
   await counted("1 of 3");
   await notices.filter({ hasText: "Marked as read · 1 of 3" }).waitFor();
-  await at("store/count.txt", "line 90");
+  await at("store/count.txt", "measured");
   for (const path of ["store", "store/count.txt"])
     await inTree(path).getByLabel("Read", { exact: true }).waitFor();
   await button("Mark as unread").waitFor();
   await page.keyboard.press("x");
   await counted("0 of 3");
-  // Another window hears of it, and so does one that opens later.
+  // A step that comes before the explorer tells which file is first starts there too.
+  const files = Promise.withResolvers();
+  const holdFiles = async (route) => {
+    await files.promise;
+    await route.continue();
+  };
+  await second.route("**/owner/file_tree", holdFiles);
+  const listing = second.waitForRequest("**/owner/file_tree");
   await second.goto(page.url());
+  await listing;
+  await second.keyboard.press("j");
+  files.resolve();
+  await second.locator('.code[aria-label="store/count.txt"] .row.active').waitFor();
+  await second.goBack();
+  await second.locator('.code[aria-label="basket/count.txt"] .row.active').waitFor();
+  await second.unroute("**/owner/file_tree", holdFiles);
+  // Another window hears of it, and so does one that opens later.
   await counted("0 of 3", second);
   await page.keyboard.press("x");
   await counted("1 of 3", second);
@@ -167,17 +253,17 @@ export async function readReview(page, root, env, rvw) {
   await button("Hide read files").click();
   await inTree("store/count.txt").waitFor();
   await page.keyboard.press("k");
-  await at("basket/count.txt", "line 90");
+  await at("basket/count.txt", "measured");
   await inTree("store").waitFor({ state: "detached" });
   await inTree("count.txt").waitFor();
   await page.keyboard.press("j");
   await page.locator(".empty").filter({ hasText: "This is a symbolic link" }).waitFor();
   await page.keyboard.press("k");
-  await at("basket/count.txt", "line 90");
+  await at("basket/count.txt", "measured");
   await button("Show read files").click();
   await inTree("store").waitFor();
   await page.keyboard.press("j");
-  await at("store/count.txt", "line 90");
+  await at("store/count.txt", "measured");
   // A second key while the code for the first one is not there keeps the focus.
   await page.locator(".code:focus").waitFor();
   const rows = Promise.withResolvers();
@@ -197,12 +283,22 @@ export async function readReview(page, root, env, rvw) {
   await page.locator(".launcher").waitFor();
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.activeElement.matches(".empty"));
-  await page.keyboard.press("Alt+ArrowDown");
-  await notices.filter({ hasText: "This is the last changed file" }).waitFor();
+  // The end says what is left. A held key stays there. The next step goes on, and x is
+  // still for the file.
+  await page.keyboard.down("j");
+  await notices.filter({ hasText: "This is the last changed file · 2 not read" }).waitFor();
+  await page.keyboard.down("j");
+  await page.keyboard.up("j");
+  await frames(page);
+  assert.equal(await notices.filter({ hasText: "from the top" }).count(), 0);
+  await instead.waitFor();
+  await page.keyboard.press("j");
+  await at("basket/count.txt", "measured");
+  await notices.filter({ hasText: "2 not read, from the top" }).waitFor();
   // A step whose request gets no answer is not the end of all steps. A press after
   // ten seconds asks again.
-  await page.keyboard.press("k");
-  await at("store/count.txt", "line 90");
+  await page.keyboard.press("j");
+  await at("store/count.txt", "measured");
   const lost = Promise.withResolvers();
   let waits = false;
   await page.route("**/owner/file_tree", (route) => {
@@ -211,7 +307,7 @@ export async function readReview(page, root, env, rvw) {
     lost.resolve();
   });
   await page.reload();
-  await at("store/count.txt", "line 90");
+  await at("store/count.txt", "measured");
   await lost.promise;
   await page.keyboard.press("k");
   await page.evaluate(() => {
@@ -219,7 +315,7 @@ export async function readReview(page, root, env, rvw) {
     performance.now = () => now() + 10_000;
   });
   await page.keyboard.press("k");
-  await at("basket/count.txt", "line 90");
+  await at("basket/count.txt", "measured");
   await page.unrouteAll({ behavior: "ignoreErrors" });
   const revised = agent("revise", {
     review_id: other.review_id,
@@ -234,7 +330,7 @@ export async function readReview(page, root, env, rvw) {
   // The revision before leads to what changed since, and the list marks it. An
   // entry without lines opens at the first change of its file.
   await page.goto(revised.items[0].url);
-  await at("basket/count.txt", "line 90");
+  await at("basket/count.txt", "measured");
   // The bar wraps before it cuts a short title.
   const title = page.locator(".toolbar h1");
   for (const width of [580, 600, 620, 640, 900, 920, 940, 960]) {
@@ -250,7 +346,7 @@ export async function readReview(page, root, env, rvw) {
   }
   await page.setViewportSize({ width: 1280, height: 720 });
   await button("Previous revision").click();
-  await at(".cargo/audit.txt", "line 20");
+  await at(".cargo/audit.txt", "fresh 20");
   const marked = page.locator(".item").filter({ hasText: "Changed" });
   await marked.first().waitFor();
   assert.equal(await marked.filter({ hasText: "audit.txt" }).count(), 2);
@@ -258,7 +354,7 @@ export async function readReview(page, root, env, rvw) {
   // A jump to a new block starts at the lines that it replaced.
   await button("Submitted").click();
   await page.keyboard.press("k");
-  await at("basket/count.txt", "line 90");
+  await at("basket/count.txt", "measured");
   await page.keyboard.press("j");
   await at(".cargo/audit.txt", "fresh 60");
   await frames(page);
@@ -295,19 +391,19 @@ export async function readReview(page, root, env, rvw) {
   });
   await page.keyboard.press("x");
   await notices.filter({ hasText: "2 left, from the top" }).waitFor();
-  await at("basket/count.txt", "line 90");
+  await at("basket/count.txt", "measured");
   await page.keyboard.press("x");
   await button("Check off and next").click();
   await page.keyboard.press("j");
   await at(".cargo/audit.txt", "fresh 60");
   await page.keyboard.press("k");
-  await at("basket/count.txt", "line 90");
+  await at("basket/count.txt", "measured");
   await page.keyboard.down("x");
   await at(".cargo/audit.txt", "fresh 60");
   for (let i = 0; i < 3; i++) await page.keyboard.down("x");
   await page.keyboard.up("x");
   await page.keyboard.press("k");
-  await at("basket/count.txt", "line 90");
+  await at("basket/count.txt", "measured");
   await page.locator(".progress").filter({ hasText: "2/3" }).waitFor();
   // Only the mark from the revision before counts, on a file that did not change since.
   await counted("1 of 4");
@@ -388,6 +484,8 @@ export async function readReview(page, root, env, rvw) {
   await page.locator('.code[aria-label="attic/weigh.txt"]').waitFor();
   await entry(0);
   assert.ok(await button("Check off and next").isDisabled());
+  await page.keyboard.press("x");
+  await notices.filter({ hasText: "This is not the marked entry" }).waitFor();
   // Checking off all entries of a file does not mark it, because they can leave out
   // lines of its change. A step still stops there, and passes over the marked one.
   await page.locator(".item input").nth(2).click();
@@ -402,17 +500,19 @@ export async function readReview(page, root, env, rvw) {
   }, repo);
   await page.goto(new URL(`/#explore=${exploration}`, page.url()).href);
   await page.reload();
-  await at(".cargo/audit.txt", "line 20");
+  await at(".cargo/audit.txt", "fresh 20");
   await counted("1 of 4");
   await button("Hide read files").click();
   await page.keyboard.press("j");
-  await at("basket/count.txt", "line 90");
+  await at("basket/count.txt", "measured");
   await page.keyboard.press("k");
-  await at(".cargo/audit.txt", "line 20");
+  await at(".cargo/audit.txt", "fresh 20");
   await page.keyboard.press("j");
-  await at("basket/count.txt", "line 90");
+  await at("basket/count.txt", "measured");
   await page.keyboard.press("j");
   await instead.waitFor();
+  await button("Show read files").click();
+  await stepsOverRemoved(page, { git, commit, repo });
   agent("withdraw", { review_id: other.review_id });
   // A step from a file under its old name goes on from the new one, also when the
   // part of the list that is there has neither.
@@ -429,7 +529,7 @@ export async function readReview(page, root, env, rvw) {
     (r) => r.url().endsWith("/owner/file_tree") && r.request().postDataJSON().changed_only,
   );
   await page.goto(moved.url);
-  await at("basket/count.txt", "line 90");
+  await at("basket/count.txt", "measured");
   await (await near).finished();
   await button("Summary").click();
   await page
@@ -444,7 +544,7 @@ export async function readReview(page, root, env, rvw) {
   await page.locator(".code .row.active").filter({ hasText: "Weigh each basket" }).waitFor();
   await page.locator(".code").focus();
   await page.keyboard.press("k");
-  await at("store/count.txt", "line 90");
+  await at("store/count.txt", "measured");
   await page.unrouteAll({ behavior: "wait" });
   agent("withdraw", { review_id: moved.review_id });
 

@@ -37,6 +37,7 @@ import { copy, shade, sourceRange, word, wordAt } from "./selection";
 import { sideways } from "./sideways";
 import {
   type CommandTarget,
+  firstMarked,
   type Pane,
   type Point,
   type Selection,
@@ -106,7 +107,7 @@ interface Options {
   fail: (e: unknown) => void;
   // The end of the rows is past what the browser draws, or shows again.
   cut: (cut: boolean) => void;
-  report: (line: number, side: Side) => void;
+  report: (line: number, side: Side, pointed: Side) => void;
   // Open these runs of lines, or fold them if all are open, at the place found
   // in the new rows. `show` never folds them.
   expand: (
@@ -210,11 +211,16 @@ export function renderCode(
   let uncover =
     restored !== undefined && options.position?.offset === undefined;
   let ending = false;
+  // The first new line of the change that a step went to, until it is known
+  // whether that is on screen with what it replaced.
+  let ahead: number | undefined;
   let origin: typeof pointer;
   // The line that was last clicked or gone to. Another layout of the same text
   // keeps it, and one that does not show it hands it on.
   let pressed: Point | undefined;
   let handed: Position["pressed"];
+  // The line that the footer names.
+  let named: Point | undefined;
   const { pressed: click, headId, baseId } = options.position ?? {};
   if (
     click &&
@@ -623,6 +629,13 @@ export function renderCode(
     const middle = (top + bottom) / 2;
     if (box.top + above < middle && middle < box.bottom) return row;
   }
+  // Whether the keys went to a name. A place that a list led to is none of its own.
+  function onName() {
+    if (!pinned || pinned === "opening" || !visible(active)) return false;
+    if (destination?.lastColumn !== undefined) return false;
+    const at = target(true);
+    return !!at && !!rows.links.occurrence(at);
+  }
   function commandTarget(rows = false): CommandTarget {
     if (rows) {
       const row =
@@ -636,7 +649,10 @@ export function renderCode(
       if (ink instanceof Range && onScreen(host, ink))
         return { selection, clicked: true };
     }
-    return { selection: selection?.clicked ? undefined : selection };
+    return {
+      selection: selection?.clicked ? undefined : selection,
+      named: onName(),
+    };
   }
   // A press in the code clears what the browser marks, so its text is newer. A
   // double click beside any text marks only blanks, which nobody sees.
@@ -682,7 +698,10 @@ export function renderCode(
   function target(hover = false, button = false) {
     const chosen =
       !hover &&
-      (clicked() || (button && pressed && visible(pressed.row) && pressed));
+      (clicked() ||
+        (button && pressed && visible(pressed.row) && pressed) ||
+        // It crosses blank space below a short file as well.
+        (button && blank && named && visible(named.row) && named));
     if (selection?.pendingSide || (!chosen && !pinned && blank)) return;
     const at = chosen || { row: active, side, column };
     const cell = lines.has(at.row) && rows.data.get(at.row)?.[at.side];
@@ -693,6 +712,23 @@ export function renderCode(
         path: at.side === "base" ? (page.previous ?? page.path) : page.path,
         selection: hover && selection?.clicked ? undefined : selected(),
       };
+  }
+  // The line in the footer is the one that the Comment button takes. What answers
+  // for names is said of the side that is pointed at.
+  function tell(line?: number, pointed = side) {
+    const text = selection?.clicked ? undefined : marked();
+    const first = text && firstMarked(rows, text);
+    if (first instanceof Promise) {
+      // It is read now. A later report can ask again.
+      first.then(() => signal.aborted || tell()).catch(() => {});
+      return;
+    }
+    if (first)
+      return options.report(first.cell.line, text.anchor.side, pointed);
+    const at = target(false, true);
+    named = at && { row: at.row, side: at.side, column: at.column };
+    const shown = at?.cell.line ?? line;
+    if (shown) options.report(shown, at?.side ?? pointed, pointed);
   }
   function markName() {
     if (drag && !selection) return;
@@ -791,10 +827,10 @@ export function renderCode(
         host.setAttribute("aria-activedescendant", node.id);
       }
       if (node.dataset.active !== side) node.dataset.active = side;
-      options.report(cell.line, spoken);
       if (pinned) goneTo();
       if (pinned && pinned !== "opening")
         pressed = { row: active, side: spoken, column };
+      tell(cell.line, spoken);
       if (uncover && pinned) {
         uncover = false;
         revealAcross();
@@ -1134,6 +1170,7 @@ export function renderCode(
     }
     if (pointer && !pinned && !fontDialog) point(pointer.x, pointer.y);
     else announce();
+    goAhead();
     if (fetching || signal.aborted) return;
     if (missing >= 0) {
       load(Math.max(0, missing - (missing < top ? 128 : 0)), end);
@@ -1289,8 +1326,10 @@ export function renderCode(
     col = 1,
     mode?: "marker" | "extend" | "line" | "step" | "open",
     lastColumn?: number,
+    // A row below that should be in view with it.
+    until?: number,
   ) {
-    openingScroll = undefined;
+    openingScroll = ahead = undefined;
     if (!near) fromClick = false;
     afterJump = options.beginJump();
     // Moving line by line keeps the columns being read.
@@ -1320,13 +1359,17 @@ export function renderCode(
     };
     nameTarget = false;
     const start = heights.top(active);
-    const under = near ? heights.top(active + 1) : start + heights.line;
+    const under = near
+      ? heights.top(active + 1)
+      : heights.top(until ?? active) + heights.line;
     const pane = host.clientHeight;
     // The sums and the browser round. Less than a pixel hides no line.
     const above = start < host.scrollTop - 1;
     if (above || under > host.scrollTop + pane + 1) {
-      const edge = above ? start : Math.min(start, under - pane);
-      host.scrollTop = near ? edge : standing(active);
+      const least = under - pane;
+      const edge = above ? start : Math.min(start, least);
+      const top = standing(active);
+      host.scrollTop = near ? edge : least > start ? top : Math.max(top, least);
     }
     // A file that opens takes the focus only if it had it before.
     if (mode !== "open") focus();
@@ -1339,6 +1382,8 @@ export function renderCode(
     )
       revealDestination();
     mark(selection);
+    // What is marked counts once it shows.
+    if (selection) tell();
   }
   // Where the pane starts for a jump to these rows. The removed lines right above
   // them are what they replaced, so it starts at the first of those, if all fit
@@ -1405,16 +1450,52 @@ export function renderCode(
     draw();
   }
   function change(direction: number, round = true, opening = false) {
-    const places = page.marks?.changes.map((r) => r[0]) ?? [];
+    const { changes = [], steps = [] } = page.marks ?? {};
+    const places = changes.map(([from], i) => ({ from, step: steps[i] }));
+    // From a removed line, a step down goes through those that are not on screen yet.
+    let rest = Math.max(active, heights.row(host.scrollTop)) + 1;
+    while (begins(rest + 1)) rest++;
+    const on =
+      !opening && direction > 0
+        ? places.find(({ from, step }) => from <= active && rest < step)
+        : undefined;
+    if (on) on.from = rest;
     if (direction < 0) places.reverse();
     // A file that opens can be at its first change already.
     const next = opening
       ? places[0]
-      : places.find((n) => (n - active) * direction > 0);
-    const to = next ?? (round ? places[0] : undefined);
-    if (to === undefined) return false;
-    jump(to, undefined, 1, opening ? "open" : "line");
+      : places.find(({ from, step }) =>
+          direction > 0 ? from > active : from < active && step !== active,
+        );
+    const place = on ?? next ?? (round ? places[0] : undefined);
+    if (!place) return false;
+    const { from, step } = place;
+    jump(from, undefined, 1, opening ? "open" : "line", undefined, step);
+    if (step > from) ahead = step;
+    goAhead();
     return true;
+  }
+  // Whether the first line of a row, which can wrap, is on screen, and with it all
+  // of the row above.
+  function begins(row: number) {
+    const bottom = heights.top(row) + heights.line;
+    return visible(row) && bottom <= host.scrollTop + host.clientHeight + 1;
+  }
+  // A step shows what a change removed. It is at the first new line if that is on
+  // screen too, which only the rows themselves tell when lines wrap.
+  function goAhead() {
+    const to = ahead;
+    if (to === undefined) return;
+    let row = active;
+    while (row < to && lines.has(row) && begins(row + 1)) row++;
+    // The rest of the screen is still to come.
+    if (pinned && begins(row) && !lines.has(row)) return;
+    ahead = undefined;
+    if (!pinned || row < to) return;
+    active = row;
+    pinned = "change";
+    if (destination) destination.row = row;
+    announce();
   }
   function autoscroll() {
     if (!drag || !pointer) return;
@@ -1847,6 +1928,7 @@ export function renderCode(
         run: () => {
           selectLines({ row: 0, side, column: 1 }, total - 1);
           mark(selection);
+          tell();
         },
       },
       {
@@ -1957,7 +2039,7 @@ export function renderCode(
     () => {
       markName();
       const cell = rows.data.get(active)?.[side];
-      if (cell) options.report(cell.line, side);
+      if (cell) tell(cell.line, side);
     },
     signal,
     options.fail,

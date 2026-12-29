@@ -46,6 +46,8 @@ export interface CommandTarget {
   row?: HTMLElement;
   selection?: Selection;
   clicked?: boolean;
+  // The keys went to a name, which is in view.
+  named?: boolean;
 }
 export interface Viewer {
   commandTarget(rows?: boolean): CommandTarget;
@@ -188,6 +190,12 @@ function sourceEdge(
     const cell = data[side];
     if (cell) return { row, cell };
   }
+}
+
+// The first line that a selection covers, which can still have to be read.
+export function firstMarked(rows: Rows, selection: Selection) {
+  const { first, end } = selectionBounds(selection);
+  return sourceEdge(rows, selection.anchor.side, first.row, end, 1);
 }
 
 // The first and last cells of a selection, for the reader and for agents.

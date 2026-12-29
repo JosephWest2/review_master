@@ -137,7 +137,7 @@ Run `make client` before using Cargo or rust-analyzer directly, including after 
 | --- | --- |
 | `make build` | Builds the release workspace. `target/release/rvw` includes the browser client. |
 | `make test` | Runs the client and Rust workspace tests, including a CLI smoke test with a temporary home and empty PATH. |
-| `make lint` | Checks Rust formatting, Clippy, client formatting, Biome lints, TypeScript types and the statuses on the parser support pages. Warnings fail the checks. |
+| `make lint` | Checks Rust formatting, Clippy, client formatting, Biome lints, TypeScript types, parser support statuses and document length. Warnings fail the checks. |
 | `make parser-counts` | Prints how many parser support entries have each status, per page and in total. |
 | `make notices` | Generates `THIRD-PARTY-NOTICES.txt` with Rust, native library, grammar, query, JavaScript and runtime notices. |
 | `make desktop-install` | Installs the packaged Electron app and a relative command link under `PREFIX`. Use a temporary prefix during development. |
@@ -178,26 +178,24 @@ starts Vite after the first build.
 
 ## Writing the documents
 
-The documents grew to nearly 10,000 lines that people could not read, mostly through six habits.
-Avoid them:
+The documents twice grew until people could not read them, mostly through these habits:
 
 - a paragraph added for each fix round;
 - an edge case from review recorded as prose instead of as a test or navigation fixture;
 - mechanism, constants and algorithm steps restated from the code;
-- one language's behaviour written into a general page (it belongs on that language's support
-  page, as a row);
+- one language's behaviour on a general page (it is a row on that language's support page);
 - the same fact stated in several documents;
 - history and superseded text left in place. Git keeps it.
 
-Before adding a sentence, ask whether a reader could get it from the code or a test. If so, leave
-it out. When unsure whether something is needed, leave it out. Most pull requests should change
-no document at all. A pull request changes a document when it adds or changes something a person
-can do, a requirement, a decision, a budget or its latest measurement.
+Leave a sentence out if a reader could get it from the code or a test, or when unsure. Most pull
+requests change no document, and a fix round changes no guide. A new feature gets a line or two that a
+person would look for. How it behaves in a particular case belongs in the setting's description, the
+app's own text or a test. A requirement, decision, budget or measurement is updated where it stands.
 
 A decision records what was decided, its status, the reason, what would change it, and the
 alternatives considered, each with a short reason where there is one. A measurement records the
-budget, the latest number, its date and commit. A page stays under about 250 lines and a paragraph
-under 6. A page that outgrows that is usually holding something the code already says.
+budget, the latest number, its date and commit. `make lint` runs `scripts/check-docs.mjs`: a page has
+at most 250 lines and 20,000 bytes. Make room by removing text, not by a new page.
 
 ## The design
 

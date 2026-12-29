@@ -1317,6 +1317,8 @@ export async function feedbackList(page, root, { agent }) {
     await field.fill("Is that per client?");
     await field.press("Control+Enter");
     await field.waitFor({ state: "detached" });
+    // The reader is still at the entry that the comment is on.
+    assert.ok(await button("Check off and next").isEnabled());
     await press("t");
     assert.equal(await rows.count(), 2);
     await button("Resolved (1)").click();
@@ -1331,8 +1333,26 @@ export async function feedbackList(page, root, { agent }) {
     await button("Publish held comments (2)").waitFor();
     await press("Enter");
     await button("Reopen").click();
-    // The list sorts the discussions as it opens, and not again while it is open.
     await button("Resolve").waitFor();
+    await press("Escape");
+    // It is an agent's turn then. What the agent does to it leaves the row in its place.
+    await press("t");
+    await rows.nth(2).getByText("Waiting · 1 held", { exact: true }).waitFor();
+    agent("reply", { thread_id, state: "addressed" });
+    await rows.nth(2).getByText("Addressed · 1 held", { exact: true }).waitFor();
+    agent("reply", { thread_id, state: "resolved" });
+    await rows.nth(2).getByText("Resolved · 1 held", { exact: true }).waitFor();
+    await press("Escape");
+    // One that was folded away shows at once, and the choice stays on its row.
+    await press("t");
+    await button("Resolved (1)").waitFor();
+    const chosen = await current.textContent();
+    await button("Resolved (1)").focus();
+    agent("reply", { thread_id, state: "open" });
+    await rows.first().getByText("Answered · 1 held", { exact: true }).waitFor();
+    assert.equal(await current.textContent(), chosen);
+    assert.equal(await button("Resolved (1)").count(), 0);
+    assert.ok(await list.evaluate(focused));
     await press("Escape");
     for (const layout of ["Split", "New only", "Unified"]) {
       await button(layout).click();
