@@ -206,18 +206,19 @@ async function pointerPreviews(page, review, point, resize) {
     });
   }
   await page.keyboard.press("v");
-  await page.locator(".peek").waitFor();
+  await page.locator(".secondPane .row").first().waitFor();
   await point(page, "obj.find", "find");
   assert.equal(await card.locator(".candidateRow:visible").count(), 2);
   assert.ok(
-    await card.evaluate(
-      (el) =>
-        el.getBoundingClientRect().bottom <=
-        document.querySelector(".peek").getBoundingClientRect().top,
-    ),
-    "hover covered the open excerpt",
+    await card.evaluate((el) => {
+      const [card, pane] = [el, document.querySelector(".secondPane")].map((el) =>
+        el.getBoundingClientRect(),
+      );
+      return card.bottom <= pane.top || card.right <= pane.left;
+    }),
+    "hover covered the second pane",
   );
-  await page.keyboard.press("Escape");
+  await page.keyboard.press("q");
   await point(page, "obj.pick", "pick");
   await page.keyboard.down(modifier);
   try {

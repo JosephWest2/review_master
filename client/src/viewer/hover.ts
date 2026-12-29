@@ -14,14 +14,15 @@ import type { CodeTarget, Preview } from "./target";
 // full signature. Show as many as fit, at least one.
 function place(hint: HTMLElement, range: Range) {
   const name = range.startContainer.parentElement;
-  const host = name?.closest<HTMLElement>(".code, .excerpt");
+  const host = name?.closest<HTMLElement>(".code");
   const side = name?.closest<HTMLElement>(".cell")?.dataset.side ?? "head";
   if (!host) return;
-  const inPeek = host.matches(".excerpt");
+  const low = document.querySelector('.panes[data-place="bottom"] .secondPane');
+  const inLow = !!low?.contains(host);
   const pane = () => {
     const pane = paneOf(host, side);
-    // Peek is low. A card for a name in it can reach over the code above.
-    return inPeek ? { ...pane, top: Math.min(6, pane.top) } : pane;
+    // A card for a name in a low pane can reach over the code above.
+    return inLow ? { ...pane, top: Math.min(6, pane.top) } : pane;
   };
   const candidate = hint.classList.contains("candidateCard");
   // Choices are narrower than a signature's minimum width.
@@ -30,11 +31,10 @@ function place(hint: HTMLElement, range: Range) {
   const at = () =>
     placeCard(hint, visibleInk(host, range), pane(), inkEdge(host, side), {
       width: candidate ? 260 : 320,
-      // Peek occupies the area below this reader. A card can still use
-      // the code pane without covering the excerpt or its controls.
-      float: inPeek || !document.querySelector(".peek"),
-      // Leave the heading of Peek and the definition in view.
-      roof: host.closest(".peek")?.getBoundingClientRect().top,
+      // A card for a name above the low pane leaves that in view.
+      float: inLow || !low,
+      // One for a name in it leaves the whole pane in view.
+      roof: inLow ? low?.getBoundingClientRect().top : undefined,
       fit: candidate
         ? (room) => {
             // Its whole height, and not the one it is cut to. It is rounded.

@@ -282,7 +282,7 @@ export function sameSource(
   return (
     a &&
     b &&
-    a.excerpt === b.excerpt &&
+    a.pane === b.pane &&
     a.path === b.path &&
     a.side === b.side &&
     a.line === b.line &&

@@ -85,13 +85,13 @@ async function load(path: string) {
 export async function openReference(
   source: Source,
   card: { form: string; help: string },
-  peek: boolean,
+  quick: boolean,
   signal: AbortSignal,
 ) {
   const rows = await load(source.path);
   if (signal.aborted) return;
   const modal = document.createElement("dialog");
-  modal.className = peek ? "reference quick" : "reference";
+  modal.className = quick ? "reference quick" : "reference";
   // Clicking the text keeps the keys in the dialog.
   modal.tabIndex = -1;
   modal.setAttribute("aria-label", `CPython reference · ${source.symbol}`);
@@ -170,7 +170,7 @@ export async function openReference(
     if (active)
       pre.scrollTop = active.offsetTop - 3 * (active.clientHeight || 21);
   }
-  if (peek) {
+  if (quick) {
     const open = button("Open source", () => {
       modal.classList.remove("quick");
       open.remove();
@@ -234,7 +234,7 @@ export async function openReference(
       { once: true },
     );
   });
-  fill(!peek);
+  fill(!quick);
   document.body.append(modal);
   modal.showModal();
   pre.focus({ preventScroll: true });

@@ -108,7 +108,6 @@ export function rowHit(
     const box = split ? line.children[Number(side === "head")] : line;
     const source = box?.querySelector("code");
     if (!cell || !source) return;
-    // Peek has no box around the text.
     const ink = source.querySelector(".ink") ?? source;
     let measure: ReturnType<typeof geometry> | undefined;
     let end: number | undefined;

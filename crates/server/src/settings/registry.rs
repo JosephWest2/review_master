@@ -53,8 +53,10 @@ pub const RUBRIC: &str = "review.rubric";
 // Settings an earlier build declared. Its `rvw config set` wrote them to the user
 // file, so a saved one is skipped with a warning. A key never declared is refused.
 pub const RETIRED: &[&str] = &[
+    "shortcuts.peek",
     "viewer.diff_signs",
     "viewer.fold_unchanged",
+    "viewer.peek_lines",
     "viewer.split.sync_scroll",
 ];
 const BOTH: &str = "global or repository";
@@ -332,6 +334,24 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         20,
         80,
         "Percentage of split view width for the left side.",
+        false,
+        Hidden("Appearance")
+    );
+    number!(
+        "viewer.second_width",
+        50,
+        20,
+        80,
+        "Percentage of the width that the second pane takes to the right of the code.",
+        false,
+        Hidden("Appearance")
+    );
+    number!(
+        "viewer.second_height",
+        40,
+        20,
+        80,
+        "Percentage of the height that the second pane takes below the code.",
         false,
         Hidden("Appearance")
     );
@@ -691,8 +711,9 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ("viewer.hover_cards", POINTING, "Cards under the pointer", json!(true), switch(),
             "Show the signature and documentation when the pointer rests on a name. Names can be followed either way.",
             "hover tooltip popup docs"),
-        ("viewer.peek_lines", POINTING, "Lines in Peek", json!(18), range(3, 200),
-            "How many lines of the file Peek shows at once, fewer in a low window. It scrolls through the rest.", "definition preview excerpt height"),
+        ("viewer.second_pane", POINTING, "Second pane", json!("auto"), json!(["auto", "right", "bottom"]),
+            "Where v opens a definition. Auto puts it to the right of the code when both fit at a readable width, and at the bottom otherwise.",
+            "beside below place right bottom"),
         ("viewer.earlier_lists", POINTING, "Earlier lists", json!(8), range(1, 50),
             "How many closed lists of definitions, uses and matches you can go back to.", "history recent results"),
         ("viewer.refresh_ms", "Reading", "Working tree check", json!(2500), range(500, 600_000),
@@ -711,7 +732,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Speed of scrolling after a click with the middle button, compared with the usual one. Choose 0 to turn it off.",
             "wheel mouse auto scroll"),
         ("viewer.changed_file", "Reading", "When the open file changes", json!("ask"), json!(["ask", "reload"]),
-            "Whether a change on disk to the lines you see waits for Reload. With reload it shows by itself, except while a comment, a list, Peek or marked text is open.",
+            "Whether a change on disk to the lines you see waits for Reload. With reload it shows by itself, except while a comment, a list or marked text is open.",
             "live update refresh working tree disk"),
         (COMPARE, "Reading", "Compare an opened repository with", json!("none"),
             json!("none, HEAD or the name of a branch, tag or commit"),
@@ -873,7 +894,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Code size",
             100,
             [50, 300],
-            "Size of source code in the reader, its cards and Peek. It does not follow the interface size.",
+            "Size of source code in both panes and their cards. It does not follow the interface size.",
             "scale zoom text font size larger smaller",
             "global",
         ),
@@ -909,7 +930,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Height of an unfolded note",
             40,
             [10, 80],
-            "Share of the window that the note above the code may take before it scrolls. It takes less while Peek is open, or in a low window.",
+            "Share of the window that the note above the code may take before it scrolls. It takes less in a low window, above all with the second pane at the bottom.",
             "agent reading expand",
             "global",
         ),

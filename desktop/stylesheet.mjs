@@ -197,7 +197,7 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     await point(page, "pear7 ", "weigh");
     await page.keyboard.press("v");
     await named("second-pane");
-    await page.keyboard.press("Escape");
+    await page.keyboard.press("q");
     await page.keyboard.press("Control+f");
     await named("find-bar");
     await page.keyboard.press("Escape");

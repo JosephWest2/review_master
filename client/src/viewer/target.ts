@@ -31,9 +31,12 @@ export interface Preview {
   element: HTMLElement;
   box: DOMRect;
 }
+// The code is there twice while the second pane is open.
+export type Pane = "main" | "second";
 // A name a list was opened from, in the file it was opened in.
 export interface Source {
-  excerpt?: true;
+  // The main one, if it says nothing.
+  pane?: "second";
   path: string;
   side: Side;
   line: number;
@@ -42,13 +45,12 @@ export interface Source {
 export interface CommandTarget {
   row?: HTMLElement;
   selection?: Selection;
-  peek?: Range;
   clicked?: boolean;
-  hiddenPeek?: boolean;
 }
 export interface Viewer {
   commandTarget(rows?: boolean): CommandTarget;
-  selectPeek(range: Range): void;
+  // Lets go of what is marked.
+  clearMark(): void;
   rows: Rows;
   restoreName(side: Side, line: number, column: number): boolean;
   takePreview(column: number): Preview | undefined;
@@ -83,7 +85,6 @@ export interface Viewer {
   referenceSelection(): {
     selection: Selection;
     highlighted: boolean;
-    peek?: Range;
   };
   position(): Position | undefined;
   // The first and last line of the new file on screen.
