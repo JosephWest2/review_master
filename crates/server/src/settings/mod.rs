@@ -1137,7 +1137,7 @@ impl Manager {
                         continue;
                     }
                     let modified = current != d.default;
-                    if input["modified"] == true && !modified && !rejected.contains_key(key) {
+                    if input["modified"] == true && !modified {
                         continue;
                     }
                     if overview {

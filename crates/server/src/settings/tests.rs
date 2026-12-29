@@ -2813,14 +2813,17 @@ async fn an_agent_gets_short_settings_until_it_names_one() {
             "value_start":"é".repeat(80),"layer":"user"}])
     );
 
-    // A refused value is named even where the setting keeps its default, and
-    // says when it is only for one repository.
+    // A refused value says when it is only for one repository. It has no effect,
+    // so the setting is not a modified one.
     std::fs::write(
         dir.path().join("config.toml"),
         "viewer.usage_rows = 99\n[repo.\"/one\"]\nviewer.tab_width = 99\n",
     )
     .unwrap();
-    let refused = ask("agent:a", json!({"modified":true})).await.unwrap();
+    let changed = ask("agent:a", json!({"modified":true})).await.unwrap();
+    assert_eq!(changed["settings"], json!([]));
+    assert_eq!(changed["warnings"].as_array().unwrap().len(), 2);
+    let refused = ask("agent:a", json!({"query":"viewer."})).await.unwrap();
     let reason = |key: &str| {
         let rows = refused["settings"].as_array().unwrap();
         let row = rows.iter().find(|s| s["key"] == key).unwrap();
