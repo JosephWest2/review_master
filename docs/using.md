@@ -534,7 +534,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   how strong the tints and highlights are is shared. The sample and the pickers show the scheme in
   use now.
 - *Status bar* and *Keys on buttons* there can be hidden. The keys still work, and the command list
-  has every command with its key. The line, the language and *SCIP* or *Parser* go with the bar.
+  has every command with its key. The bar takes along the line, the language, *SCIP* or *Parser*,
+  *Unverified notes*, "Index incomplete", "Colors incomplete" and the progress of an index build.
 - *Motion* there sets how much moves when things open and close. It follows the operating system's
   setting for reduced motion until you choose otherwise.
 - *Interface size* scales everything except code and *Code size* only code. Zooming the window
@@ -557,7 +558,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - You can also ask a coding agent or use `rvw config` (`search`, `get`, `set`,
   `unset`, `log`, `undo`). Open windows show who changed what, with **Undo**, for 15 seconds
   (`notify.setting_ms`). Other notices, such as one of a new review, stay until you close them, or for
-  as many seconds as you choose in `notify.seconds`. Errors and warnings always stay.
+  as many seconds as you choose in `notify.seconds`. Errors, warnings and
+  what asks you to do something always stay.
 - Your settings are in `review-master/config.toml` in the platform's config directory, and hand
   edits apply at once. Review Master changes only the settings you ask it to change. One unknown
   key, wrong value or line that is not valid TOML refuses the whole file. The last valid settings

@@ -723,7 +723,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ("notify.setting_ms", NOTICES, "Changed settings", json!(15_000), range(500, 3_600_000),
             "How long the notice of a changed setting stays, in milliseconds. It also waits for a page that is out of sight.", "duration undo agent"),
         ("notify.seconds", NOTICES, "Other notices", json!(0), range(0, 600),
-            "How many seconds other notices stay, such as one of a new review, or 0 to keep them until you close them. Errors and warnings always stay.", "duration timeout dismiss close hide"),
+            "How many seconds other notices stay, such as one of a new review, or 0 to keep them until you close them. Errors, warnings and what asks you to do something always stay.", "duration timeout dismiss close hide"),
         ("notify.blocking", NOTICES, "Blocking reviews", json!(true), switch(),
             "Show a notice when a blocking review or a new revision of one arrives.", "alert waiting agent"),
         ("notify.non_blocking", NOTICES, "Non-blocking reviews", json!(false), switch(),

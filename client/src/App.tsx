@@ -167,7 +167,8 @@ interface Message {
   // The review it is about. It goes once that was opened or no longer waits.
   review?: string;
   dismissed?: () => void;
-  // It goes after `notify.seconds`. Errors and warnings stay.
+  // It goes after `notify.seconds`. Errors, warnings and what asks the person to
+  // do something stay.
   passes?: boolean;
   action?: string;
   run?: () => void;
@@ -569,11 +570,8 @@ export function App() {
     if (revision?.payload.policy_notice) return "Policy files changed";
     if (revision?.warnings.length) return "Review warnings";
   };
-  function notify(text: string, action?: string, run?: () => void) {
-    setMessages((messages) => [
-      ...messages,
-      { text, action, run, passes: true },
-    ]);
+  function notify(text: string, passes = true) {
+    setMessages((messages) => [...messages, { text, passes }]);
   }
   // Another build of the app has taken the place of the daemon. Each page says so
   // once. The shell of the window stays the old one through a load, so there it is
@@ -587,7 +585,7 @@ export function App() {
       : "Review Master was updated. Reload this page to use the new version. Comment drafts are kept.";
     const dismissed = () =>
       desktop && sessionStorage.setItem("rvw.updated", "told");
-    setMessages((messages) => [...messages, { text, dismissed, passes: true }]);
+    setMessages((messages) => [...messages, { text, dismissed }]);
   }
   // Every read fails for the same reason in a browser that is not paired.
   const repeats = (text: string) => !!offline() && text.endsWith(offline());
@@ -1039,7 +1037,7 @@ export function App() {
       target?.path !== old.target.path ||
       !lines?.some(([a, b]) => a === range.first && b === range.last)
     ) {
-      notify("The list changed. Select an item again to check it off.");
+      notify("The list changed. Select an item again to check it off.", false);
       return;
     }
     const next = {
