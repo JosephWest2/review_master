@@ -117,7 +117,6 @@ export async function readReview(page, root, env, rvw) {
   assert.match(await page.locator(".code .row.active").textContent(), /90.*line 90/);
   await told.waitFor({ state: "detached" });
   await toldThere.waitFor({ state: "detached" });
-  await second.close();
   // It also goes through the changed files, and from change to change.
   const at = (path, line) =>
     page
@@ -155,14 +154,13 @@ export async function readReview(page, root, env, rvw) {
   await page.keyboard.press("x");
   await counted("0 of 3");
   // Another window hears of it, and so does one that opens later.
-  const beside = await page.context().newPage();
-  await beside.goto(page.url());
-  await counted("0 of 3", beside);
+  await second.goto(page.url());
+  await counted("0 of 3", second);
   await page.keyboard.press("x");
-  await counted("1 of 3", beside);
-  await beside.reload();
-  await counted("1 of 3", beside);
-  await beside.close();
+  await counted("1 of 3", second);
+  await second.reload();
+  await counted("1 of 3", second);
+  await second.close();
   // Hidden ones leave the tree with their folder, and the steps pass over them.
   await button("Hide read files").click();
   await inTree("store/count.txt").waitFor();

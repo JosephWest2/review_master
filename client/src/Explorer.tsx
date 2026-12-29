@@ -206,11 +206,12 @@ export function Explorer(props: {
   const filtered = () => count() > 0;
   const opened = (node: Branch) =>
     toggles().get(node.path) ?? (node.depth === 0 || filtered());
+  const marks = createMemo(() => props.marks);
   // Marks come and go with the row at the top and the chosen one in place.
   const [read, setRead] = createSignal<Set<string>>(new Set());
   const [hiding, setHiding] = createSignal(false);
   createEffect(() => {
-    const next = props.marks?.read ?? new Set<string>();
+    const next = marks()?.read ?? new Set<string>();
     const hidden = props.hidden;
     untrack(() => {
       const old = read();
@@ -671,11 +672,11 @@ export function Explorer(props: {
           expanded={expanded()}
           toggle={() => setExpanded(!expanded())}
         >
-          <Show when={props.marks?.total}>
+          <Show when={marks()?.total}>
             {(total) => (
               <span class="readFiles">
                 <Count
-                  n={props.marks?.read.size ?? 0}
+                  n={marks()?.read.size ?? 0}
                   total={total()}
                   unit="read"
                 />
@@ -686,7 +687,7 @@ export function Explorer(props: {
         <Show when={expanded() && behind() && !more()}>
           <small class="late">Loading…</small>
         </Show>
-        <Show when={props.marks?.total}>
+        <Show when={marks()?.total}>
           <button
             type="button"
             aria-label={props.hidden ? "Show read files" : "Hide read files"}

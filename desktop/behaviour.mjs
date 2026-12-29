@@ -33,8 +33,7 @@ function opening() {
     "viewer.hide_read": !document.querySelector('[data-item="read"]'),
     "explorer.open": open(".tree"),
     "explorer.changed_only": !paths.includes("keep.md"),
-    // The first file is on the list with its one entry checked off.
-    "explorer.hide_read": !paths.includes("main/java/one.js"),
+    "explorer.hide_read": !!document.querySelector('[aria-label="Show read files"]'),
     "explorer.join_folders": !paths.includes("main"),
     "search.match_case": pressed("Match case"),
     "search.whole_word": pressed("Whole word"),

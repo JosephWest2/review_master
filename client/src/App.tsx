@@ -2483,7 +2483,8 @@ export function App() {
       ...at,
       changed_only: true,
       around: here,
-      limit: 1024,
+      // Many files to pass over can lie between two that are not hidden.
+      limit: hideMarked() ? 4096 : 1024,
     });
     const mine = { at, here, page };
     asking = mine;
