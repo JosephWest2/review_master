@@ -384,7 +384,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   as long as the lines on screen stay as they are. When they do not, or in a rendered document, a file
   opened at chosen lines, or while a card, marked text or a comment is open, *Changed on disk*
   waits for you to *Reload*. Lines that are in the file more than once can also wait. The page then looks for the lines
-  less and less often, up to once a minute, and soon after you scroll to others. For other files it stays on its version while
+  less and less often, up to once a minute, and soon after you scroll to others. In a repository
+  where a look takes long, the page rests for four times as long after it. For other files it stays on its version while
   Peek, a list or a jump that waits is open, and up to a minute for a hover card or marked text.
   *Other files changed on disk* over the code, or *Older version* in a narrow window, then says that a
   newer one is there. *Reload*, also a command, goes on at once and closes them. With no comparison, a
@@ -420,6 +421,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - Go to a line. *Back* returns from one that was out of view.
 - The explorer shows every file of the snapshot (a commit exactly, a working tree without ignored
   files), with status letters in a comparison and a dot on listed files, and reveals the open file.
+  With more than 4,096 files it reads a folder when you open it.
   Moved files are found the way `git diff -M` finds them. With very many left to compare, those
   that are found stay, and the explorer says that there may be more.
 - A Git LFS file is shown as the pointer that Git stores. "Filtered files may have changed" means
@@ -643,9 +645,10 @@ that Git does not track shows up to 1 MB, and up to 16 MB after `git add`. For a
 page says what it is or which limit it passes, and has a button for your editor. A browser cannot draw
 a page of any height, so with large text or on a sharp screen the end of a very long file can be out of
 reach. A line above the code says so. `rvw config search
-git` lists the reader limits you can change. These you cannot:
+git` lists the reader limits you can change. One is `git.files`: a repository, or a commit you compare
+with, can have up to 1,000,000 files and folders together, and up to 10,000,000 if you raise it. These
+you cannot change:
 
-- A repository, or a commit you compare with, can have up to 100,000 files and folders together.
 - Search in all files leaves out files over 2 MB and says how many it skipped. Find in the open file
   has no such limit.
 - Search takes a query up to 4,096 bytes, stops at 100,000 matches in a file or 10,000 matching
