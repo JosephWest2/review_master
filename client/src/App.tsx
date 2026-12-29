@@ -1660,12 +1660,12 @@ export function App() {
     if (Math.abs((offset ?? Infinity) - (then.offset ?? 0)) >= 2) return false;
     const same = (of: "active" | "pressed") =>
       then[of]?.line === now[of]?.line && then[of]?.side === now[of]?.side;
+    // The document keeps a line in view that the keys went to.
+    if (kind === "document") return now.passive || same("active");
     // The cursor follows the pointer, also on its way to a button. One that rests on
     // another line of the code is there on purpose.
     const points = now.passive && document.querySelector("#source:hover");
-    return (
-      kind === "document" || (same("pressed") && (!points || same("active")))
-    );
+    return same("pressed") && (!points || same("active"));
   }
   function turn(kind: Turned["kind"], change: () => void, focused?: boolean) {
     const here = place();

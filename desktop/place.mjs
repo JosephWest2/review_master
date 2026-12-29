@@ -296,12 +296,19 @@ export async function keepsThePlace(page, root, env, rvw) {
   assert.ok(Math.abs(first[1] - began[1]) < 25, `${first}, not ${began}`);
   await turn(guide);
   assert.deepEqual(await heading(), began);
+  // A line that the reader went to stays in view, also without scrolling.
+  await turn(code);
+  const last = number(began[0]) + 5;
+  await goTo(4 * last + 1);
+  await turn(guide);
+  const [next] = await heading();
+  assert.ok([last, last + 1].includes(number(next)), `${next}, not Part ${last}`);
   await turn(code);
   await scroll(code, (await top(code)) + 1200);
   const [further] = await headed();
   await turn(guide);
   const [reads] = await heading();
-  assert.ok(number(reads) > number(began[0]) + 5, reads);
+  assert.ok(number(reads) > last + 1, reads);
   assert.ok(Math.abs(number(reads) - number(further)) < 3, `${reads}, not ${further}`);
   const was = await heading();
   await press("Control+f");
