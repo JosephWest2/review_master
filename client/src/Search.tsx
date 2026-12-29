@@ -559,9 +559,10 @@ export function searchTools(
   function arrive(at?: Place["match"]) {
     moved = true;
     rendered = undefined;
-    seen = at;
+    const found = at?.end !== undefined;
+    seen = found ? undefined : at;
     setMatch();
-    setOpened(at?.end === undefined ? undefined : at);
+    setOpened(found ? at : undefined);
   }
   // That match, unless the reader has gone elsewhere since. Scrolling it out of
   // view leaves it the target, but the reader is at another row.
@@ -805,16 +806,10 @@ export function searchTools(
     if (results.locations.length) locations.choose(delta);
     else pendingChoice = Math.max(0, pendingChoice + delta);
   }
-  function go(delta: number) {
-    if (delta > 0 && locations.chosen()) locations.select(locations.cursor());
-    else locations.step(delta);
-  }
   async function step(delta: number) {
     if (mode() === "all") {
       resume();
-      if (!results || results !== locations.list()) return;
-      if (results.locations.length) go(delta);
-      else pendingStep = delta;
+      if (results && results === locations.list()) stepLocation(delta);
       return;
     }
     const v = viewer();
@@ -942,7 +937,7 @@ export function searchTools(
           pendingChoice = 0;
           const delta = pendingStep;
           pendingStep = 0;
-          if (delta) go(delta);
+          if (delta) locations.step(delta);
         };
         try {
           const message = await search<Hit>(

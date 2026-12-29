@@ -2054,7 +2054,7 @@ export function App() {
     if (match && kept) {
       const line = kept.line(match.side as Side, match.line);
       match = line ? { ...match, line } : undefined;
-    } else if (match) match = { ...match, end: undefined };
+    } else if (match?.end !== undefined) match = undefined;
     const { checked, lines, base_lines } = here.target ?? {};
     // Only the rows say which new line an old one leads to, and where a Reload
     // finds the line again. Without them it is the one of its number.

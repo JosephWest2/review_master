@@ -330,8 +330,12 @@ farAway();
   const paths = await page
     .locator(".results button")
     .evaluateAll((rows) => rows.map((row) => row.title.split(" · ")[0]));
-  for (const at of [2, 3]) {
-    await press("Enter");
+  for (const [keys, at] of [
+    [["Enter"], 2],
+    [["Enter"], 3],
+    [["ArrowUp", "F8"], 2],
+  ]) {
+    for (const key of keys) await press(key);
     await row(at).waitFor();
     await page.locator(`.code[aria-label="${paths[at - 1]}"]`).waitFor();
     await current("handler(");

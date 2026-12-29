@@ -64,7 +64,7 @@ function single(
   const [list, update] = createSignal<LocationList>();
   // A row that is chosen again comes into view again.
   const [cursor, put] = createSignal(-1, { equals: false });
-  // The row at the cursor is only chosen, and Enter opens it.
+  // The row at the cursor is only chosen, and the next step opens it.
   const [chosen, setChosen] = createSignal(false);
   function setCursor(i: number, only = false) {
     batch(() => {
@@ -113,6 +113,7 @@ function single(
     visit(current.snapshot, current.locations[i], current.origin?.());
   }
   function step(delta: number) {
+    if (delta > 0 && chosen()) return select(cursor());
     const entries = list()?.locations ?? [];
     let i = cursor() < 0 && delta < 0 ? 0 : cursor();
     for (let n = 0; n < entries.length; n++) {
