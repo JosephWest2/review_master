@@ -1227,6 +1227,37 @@ async function schemeColors(page, config) {
   await settled("One Dark", false);
   assert.equal(await background(), original);
   assert.equal(await drawn(), "dark");
+  // With a scheme for light, each has colours of its own and the system picks one.
+  const wears = (...look) =>
+    page.waitForFunction((look) => {
+      const { theme } = document.documentElement.dataset;
+      const painted = getComputedStyle(document.documentElement);
+      const [paper, comment] = ["--paper", "--comment"].map((n) => painted.getPropertyValue(n));
+      return JSON.stringify([theme, paper, comment, painted.colorScheme]) === JSON.stringify(look);
+    }, look);
+  const byLight = ["GitHub Light", "#fff", "#204060ff", "light"];
+  const byDark = ["Nord", "#102030ff", "#97a6be", "dark"];
+  await page.emulateMedia({ colorScheme: "light" });
+  config("set", "viewer.color_scheme=Nord", "viewer.colors.background=#102030");
+  await wears(...byDark);
+  config("set", "viewer.light_scheme=GitHub Light", "viewer.light_colors.comment=#204060");
+  await wears(...byLight);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await wears(...byDark);
+  // Both are there before any setting has arrived.
+  await page.route("**/owner/find_settings", (route) => route.abort());
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.reload({ waitUntil: "commit" });
+  await wears(...byLight);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await wears(...byDark);
+  await page.unroute("**/owner/find_settings");
+  await page.reload();
+  const lightKeys = ["color_scheme", "colors.background", "light_scheme", "light_colors.comment"];
+  const unset = lightKeys.map((key) => ({ key: `viewer.${key}` }));
+  config("set", "--changes", JSON.stringify(unset));
+  await settled("One Dark", false);
+  await page.emulateMedia({ colorScheme: null });
   // On a see-through page, equal colours have equal pickers, whichever was
   // painted before them.
   config(
@@ -1250,6 +1281,42 @@ async function schemeColors(page, config) {
   await search.fill("comparisons");
   const [first, ...others] = await pickers();
   assert.deepEqual(others, [first, first]);
+  // The colours of the light scheme are listed once there is one.
+  await search.fill("color for added");
+  const lightLine = dialog.getByLabel("Added lines (light)", { exact: true });
+  await dialog.getByLabel("Added lines", { exact: true }).waitFor();
+  assert.equal(await lightLine.count(), 0);
+  config("set", "viewer.light_scheme=GitHub Light");
+  await lightLine.waitFor();
+  config("unset", "viewer.light_scheme");
+  await lightLine.waitFor({ state: "detached" });
+  // Each scheme counts and resets only the colours on top of it.
+  await search.fill("color scheme");
+  const three = dialog.getByText("3 colors of your own are on top.");
+  await three.waitFor();
+  config("set", "viewer.light_scheme=GitHub Light", "viewer.light_colors.comment=red");
+  const one = dialog.getByText("1 color of your own is on top.");
+  await one.waitFor();
+  await dialog.getByRole("button", { name: "Follow scheme for all light colors" }).click();
+  await one.waitFor({ state: "detached" });
+  await three.waitFor();
+  // One that is set counts as changed without a light scheme too, and stays when
+  // it is reset there. The others do not come with it.
+  config("unset", "viewer.light_scheme");
+  config("set", "viewer.light_colors.string=red");
+  await search.fill("");
+  const changedOnes = dialog.getByRole("radio", { name: /^Modified/ });
+  await changedOnes.check();
+  const lightString = dialog.getByRole("group", { name: "Strings (light)", exact: true });
+  await lightString.getByText("Modified").waitFor();
+  const amount = async () =>
+    Number((await changedOnes.locator("xpath=..").textContent()).match(/\d+/)[0]);
+  const modifiedOnes = await amount();
+  assert.equal(await dialog.locator(".setting .modified").count(), modifiedOnes);
+  await lightString.getByRole("button", { name: /^Follow scheme/ }).click();
+  await lightString.getByText("Modified").waitFor({ state: "detached" });
+  assert.equal(await lightString.count(), 1);
+  assert.equal(await amount(), modifiedOnes - 1);
   await search.fill("viewer.colors.current_line");
   await search.fill("comparisons");
   assert.deepEqual(await pickers(), [first, first, first]);
@@ -2284,7 +2351,7 @@ Count all three.`,
   await find(".progress").filter({ hasText: "3/3" }).waitFor();
   await savedChecks(3);
   await press("Shift+e");
-  const include = page.getByLabel("Include");
+  const include = page.getByLabel("Include", { exact: true });
   const lacks = page.getByLabel("Lacks", { exact: true });
   const contains = page.getByLabel("Contains", { exact: true });
   const changedFiles = find(".filters").getByLabel("Changed only");
@@ -2297,6 +2364,7 @@ Count all three.`,
   await include.press("l");
   assert.equal(await include.inputValue(), "l");
   await include.fill("^(extra|keep)$");
+  await button("Include by regular expression").click();
   await contains.fill("E");
   await lacks.fill("aFtEr");
   await find(".filter b").filter({ hasText: "3" }).waitFor();
@@ -2316,6 +2384,11 @@ Count all three.`,
   await countLabel.filter({ hasText: "1/10 files" }).waitFor();
   await clearFiles.click();
   assert.equal(await lacks.inputValue(), "");
+  // An expression ends with it, whoever set it.
+  await include.fill("*p");
+  await find('.file[data-path="extra"]').waitFor({ state: "detached" });
+  await find('.file[data-path="keep"]').waitFor();
+  await clearFiles.click();
   await find(".filter b").waitFor({ state: "detached" });
   await changedFiles.check();
   await find(".filter b").filter({ hasText: "1" }).waitFor();
@@ -2341,10 +2414,12 @@ Count all three.`,
   await toggleDiff();
   await changedFiles.waitFor();
   assert.equal(await changedFiles.isChecked(), false);
+  await button("Include by regular expression").click();
   await include.fill("[");
   await find(".filters [role=alert]").waitFor();
   await include.fill("extra|keep");
-  await page.getByLabel("Exclude").fill("keep");
+  // The other field has file patterns still.
+  await page.getByLabel("Exclude", { exact: true }).fill("*.nothing, k*p");
   await changedFiles.check();
   await find(".files .hint").filter({ hasText: "1/" }).waitFor();
   await find('.file[data-path="extra"]').click();
@@ -2543,6 +2618,10 @@ Count all three.`,
   await find(".progress").filter({ hasText: "/3" }).waitFor();
   await button("Previous revision").click();
   await find('.file[data-path="extra"][data-status=Deleted]').waitFor();
+  // Find a file has it too.
+  await press("Control+p");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("extra");
+  await find(".finder .option").filter({ hasText: "extraDeleted" }).click();
   // It went to that file, which is gone without the comparison.
   await find('.code[aria-label="extra"] .row.active').waitFor();
   await find('[data-item="pick"] .itemLink').click();

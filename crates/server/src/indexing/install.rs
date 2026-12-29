@@ -65,7 +65,7 @@ fn fingerprint(program: &Path) -> Result<String> {
 
 // Serialize directory creation and sweeping, but allow concurrent downloads.
 // The OS releases an install's directory lock even if the daemon is killed.
-fn staging(home: &Path) -> Result<(tempfile::TempDir, fs::File)> {
+pub(super) fn staging(home: &Path) -> Result<(tempfile::TempDir, fs::File)> {
     fs::create_dir_all(home)?;
     let guard = fs::File::open(home)?;
     guard.lock()?;
@@ -180,6 +180,7 @@ pub(crate) fn install(
     match recipe.format {
         Format::Gzip => fetch(release, platform, &unpacked, Part::Gzip(recipe.program))?,
         Format::TarGz => fetch(release, platform, &unpacked, Part::Tar)?,
+        Format::File => fetch(release, platform, &unpacked, Part::File(recipe.program))?,
         Format::Node(script) => {
             ensure!(
                 super::valid_release(recipe.language, release),
@@ -326,12 +327,17 @@ fn download(
 
 enum Part {
     Gzip(&'static str),
+    File(&'static str),
     Tar,
     Node,
     Package,
 }
 
 fn unpack(archive: &Path, into: &Path, part: Part, remaining: &mut u64) -> Result<()> {
+    if let Part::File(name) = part {
+        fs::rename(archive, into.join(name))?;
+        return Ok(());
+    }
     // Count the entire expanded stream (including tar headers and ignored
     // members) before extracting anything. Share one budget across packages.
     let gzip = || Ok::<_, std::io::Error>(flate2::read::GzDecoder::new(fs::File::open(archive)?));

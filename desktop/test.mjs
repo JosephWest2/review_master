@@ -2340,6 +2340,12 @@ async function reviewsInBrowser(
     await tab.locator(".source").filter({ hasText: "Plain directory" }).waitFor();
   });
   assert.doesNotMatch(await tab.locator(".messages").textContent(), /needs a Git working tree/);
+  const nothing = join(root, "nothing");
+  mkdirSync(nothing);
+  await tab.keyboard.press("Shift+l");
+  await tab.locator(".launcher input").fill(nothing);
+  await tab.keyboard.press("Enter");
+  await tab.getByText("This folder has no files to show.", { exact: true }).waitFor();
   phase("exploration");
   await exploration(tab, root, env, rvw, pairBrowser, submission, phase);
   phase("late colours");

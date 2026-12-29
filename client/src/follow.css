@@ -159,7 +159,7 @@
   contain: inline-size;
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 9;
+  -webkit-line-clamp: var(--card-lines, 9);
   overflow: hidden;
 }
 .symbolCard .documentation {
@@ -236,7 +236,8 @@
   grid-template-rows: minmax(0, max-content) minmax(0, auto) auto;
 }
 .signature.aboveSource .documentation {
-  -webkit-line-clamp: 5;
+  /* There the lines cost more of the code: 5 for 9. */
+  -webkit-line-clamp: max(1, round(var(--card-lines, 9) * 5 / 9));
 }
 .symbolCard .declaration,
 .excerpt {

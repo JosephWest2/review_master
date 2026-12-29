@@ -300,6 +300,7 @@ export function Markdown(props: {
     <>
       <div
         classList={{ document: props.document }}
+        data-area={props.document ? "document" : undefined}
         ref={host}
         tabindex={props.document ? 0 : undefined}
       />

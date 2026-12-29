@@ -865,6 +865,7 @@ export function followCode(
           return (
             <section
               class="peek"
+              data-area="second-pane"
               aria-label="Peek definition"
               data-path={location.target.path}
               data-side={side}
