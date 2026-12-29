@@ -865,8 +865,7 @@ export function searchTools(
     if (mode() === "file") return v?.matches(hits(), hits()[index()]);
     const at = opened();
     const file = path();
-    // The viewer can still have the file before.
-    if (!at || !file || v?.rows.page?.path !== file) return v?.matches([]);
+    if (!at || !file) return v?.matches([]);
     const { line, column, end = column } = at;
     const hit: Hit = {
       path: file,
@@ -875,7 +874,7 @@ export function searchTools(
       start: column - 1,
       end,
     };
-    v.matches([hit], hit);
+    v?.matches([hit], hit);
   });
   createEffect(() => {
     const kind = mode(),

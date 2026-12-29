@@ -52,14 +52,18 @@ function preview(text: string, name: string) {
   return emphasized(before, name, after);
 }
 
-// A row that is too long loses its start, and never the name or match.
+// A row that is too long loses its start, and never the name or match. For that it
+// goes from right to left, and would put the parts beside a tab in that order, and
+// a blank at the end first. The mark after the name keeps that one in its place.
 export function emphasized(before: string, name: string, after: string) {
+  const spaced = (text: string) => text.replaceAll("\t", " ");
   return (
     <>
       <bdi class="usagePrefix cut" dir="rtl">
         <bdi dir="ltr">
-          {before}
-          <mark>{name}</mark>
+          {spaced(before)}
+          <mark>{spaced(name)}</mark>
+          {"\u200e"}
         </bdi>
       </bdi>
       <bdi class="cut" dir="ltr">

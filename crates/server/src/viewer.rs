@@ -58,7 +58,6 @@ pub(super) struct Viewer {
     /// How often a mark on a changed file was set or taken back.
     marks: tokio::sync::watch::Sender<u64>,
     quotes: rows::Lru<(rows::FileKey, bool), String>,
-    large: search::Large,
     whole: exploration::Whole,
 }
 
@@ -84,7 +83,6 @@ impl Viewer {
     fn rest(&self) {
         self.cache.clear();
         self.quotes.clear();
-        self.large.lock().unwrap().clear();
     }
 
     #[cfg(test)]
@@ -110,7 +108,6 @@ impl Default for Viewer {
             indexes: tokio::sync::watch::channel((0, String::new())).0,
             marks: tokio::sync::watch::channel(0).0,
             quotes: Default::default(),
-            large: Default::default(),
             whole: Default::default(),
         }
     }

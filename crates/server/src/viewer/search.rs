@@ -10,8 +10,7 @@ use rvw_git::Snapshot;
 use serde_json::json;
 use std::{
     cmp::Reverse,
-    collections::{HashMap, VecDeque},
-    sync::Mutex,
+    collections::VecDeque,
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
@@ -198,7 +197,7 @@ impl Api {
                     });
                 }
                 with_view(&reader, &revision, |view| {
-                    scan(&reader, view, query, pattern, lacks, &viewer.large, &tx)
+                    scan(&reader, view, query, pattern, lacks, &tx)
                 })
             };
             if let Err(error) = run() {
@@ -356,12 +355,14 @@ fn file_matches(rows: &[rvw_git::Row], path: &str, pattern: Pattern, tx: &Sender
 
 /// The most results of a search over all files.
 const RESULTS: usize = 10_000;
-/// How many batches are read at once at most.
-const LANES: usize = 8;
+/// How many batches are read at once.
+fn lanes() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+}
 
-/// Whether each file that is too large for a search is text, by blob. Its bytes
-/// say so, and are read once.
-pub(super) type Large = Mutex<HashMap<String, bool>>;
+/// How much of a file that is too large for a search says whether it is text.
+/// Git goes by as much.
+const START: usize = 8000;
 
 struct Scan<'a> {
     reader: &'a Reader,
@@ -420,22 +421,25 @@ impl Scan<'_> {
         Ok((hits, large))
     }
 
-    /// How many of these files are text, or cannot be read to know. The page has
-    /// all matches before this.
-    fn texts(&self, reader: &Reader, paths: &[&str], known: &Large) -> usize {
+    /// How many of these files are text by their first bytes, or cannot be read to
+    /// know. The page has all matches before this.
+    fn texts(&self, paths: &[&str]) -> usize {
         let is_text = |path: &&&str| {
-            let id = &self.snapshot.files().get(path)?.id;
-            if let Some(known) = known.lock().unwrap().get(id) {
-                return Some(*known);
-            }
             self.check().ok()?;
-            let batch = reader.text_batch(self.snapshot, &[path]).ok()?;
-            let is_text = text(batch.get(**path)?).is_some();
-            known.lock().unwrap().insert(id.clone(), is_text);
-            Some(is_text)
+            let start = self.reader.start(self.snapshot, path, START).ok()?;
+            // The last character can be cut.
+            let whole = std::str::from_utf8(&start).map_err(|e| e.error_len());
+            Some(!start.contains(&0) && !matches!(whole, Err(Some(_))))
         };
-        let texts = paths.iter().filter(|path| is_text(path).unwrap_or(true));
-        texts.count()
+        let count = |part: &[&str]| {
+            let texts = part.iter().filter(|path| is_text(path).unwrap_or(true));
+            texts.count()
+        };
+        std::thread::scope(|threads| {
+            let parts = paths.chunks(paths.len().div_ceil(lanes()).max(1));
+            let parts: Vec<_> = parts.map(|part| threads.spawn(|| count(part))).collect();
+            parts.into_iter().map(|part| part.join().unwrap_or(0)).sum()
+        })
     }
 }
 
@@ -450,10 +454,8 @@ fn scan(
     q: Query,
     pattern: Pattern,
     lacks: Option<Regex>,
-    known: &Large,
     tx: &Sender,
 ) -> Result<()> {
-    let whole = reader;
     let reader = &reader.of_many();
     let dir = q.directory.trim_matches('/');
     let mut files: Vec<_> = view
@@ -492,13 +494,13 @@ fn scan(
     let budgets = reader.budgets();
     // Most of the time goes to Git and to checking what it read, so several
     // batches are read at once. Their matches are sent in the order of the files.
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let lanes = lanes();
     std::thread::scope(|threads| {
         let mut reading = VecDeque::new();
         let (mut next, mut read, mut percent) = (0, 0, 0);
         let (mut remaining, mut large) = (RESULTS, vec![]);
         while remaining > 0 {
-            while next < files.len() && reading.len() < cores.min(LANES) {
+            while next < files.len() && reading.len() < lanes {
                 let limit = if next == 0 { 64 } else { 512 };
                 let mut bytes = 0;
                 let batch = files[next..].iter().take(limit).take_while(|(_, size)| {
@@ -526,7 +528,7 @@ fn scan(
                 send(tx, json!({"hits":hits,"percent":percent}))?;
             }
         }
-        let skipped = scan.texts(whole, &large, known);
+        let skipped = scan.texts(&large);
         send(
             tx,
             json!({"done":true,"limited":remaining==0,"skipped":skipped}),
@@ -648,8 +650,9 @@ mod tests {
             let text = "filler\n".repeat(lines) + "pear\n";
             fs::write(root.path().join(format!("f{i:02}")), text).unwrap();
         }
-        // The page shows a file of this size, but a search does not read it.
-        let large = "filler\n".repeat(300_000) + "pear\n";
+        // The page shows a file of this size, but a search does not read it. Its first
+        // bytes end within a character.
+        let large = "fi\u{e9}rement\n".repeat(300_000) + "pear\n";
         fs::write(root.path().join("large"), large).unwrap();
         // Nobody misses a match in these.
         fs::write(root.path().join("picture"), vec![0; 3 << 20]).unwrap();
@@ -659,7 +662,7 @@ mod tests {
         let q: Query = decode(json!({"text":"pear"})).unwrap();
         let (re, lacks) = q.patterns().unwrap();
         let (tx, mut rx) = mpsc::channel(32);
-        scan(&reader, &view, q, re, lacks, &Large::default(), &tx).unwrap();
+        scan(&reader, &view, q, re, lacks, &tx).unwrap();
         drop(tx);
         let (mut paths, mut percents) = (vec![], vec![]);
         while let Ok(chunk) = rx.try_recv() {
@@ -711,7 +714,7 @@ mod tests {
             if let Some(path) = &q.path {
                 file_matches(&view.rows(path).unwrap().rows, path, re, &tx).unwrap();
             } else {
-                scan(&reader, &view, q, re, lacks, &Large::default(), &tx).unwrap();
+                scan(&reader, &view, q, re, lacks, &tx).unwrap();
             }
             let mut hits = vec![];
             loop {
@@ -770,7 +773,7 @@ mod tests {
         let (re, lacks) = q.patterns().unwrap();
         let (tx, rx) = mpsc::channel(8);
         drop(rx);
-        assert!(scan(&reader, &view, q, re, lacks, &Large::default(), &tx).is_err());
+        assert!(scan(&reader, &view, q, re, lacks, &tx).is_err());
         assert!(
             run(json!({"text":"pear","lacks":"pears","files_only":true,"changed_only":true}))
                 .is_empty()

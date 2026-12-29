@@ -387,6 +387,35 @@ export async function keepsThePlace(page, root, env, rvw) {
   await guide.getByText("Read this first").waitFor();
   await page.locator(".messages").getByText("other.ts is gone").waitFor();
 
+  // A result of a search is marked in the version of the file that it was found in,
+  // and not after a Reload or in a window that opens again.
+  await open("use.ts");
+  await press("Control+Shift+F");
+  await page.getByLabel("Search in all files", { exact: true }).fill("work79();");
+  await press("Enter");
+  const marked = (text) =>
+    page.waitForFunction(
+      (text) => String([...(CSS.highlights.get("current-match") ?? [])]) === text,
+      text,
+    );
+  await marked("work79();");
+  await press("Escape");
+  await press("Escape");
+  const [result, place] = await page.evaluate(() => [location.href, JSON.stringify(history.state)]);
+  assert.match(place, /"match"/);
+  const lines = readFileSync(join(repo, "use.ts"), "utf8").trimEnd().split("\n");
+  put("use.ts", ["// One.", "// Two.", ...lines]);
+  const moved = code.locator('.row[data-row="4"]').filter({ hasText: "work79();" });
+  await page.getByRole("button", { name: "Reload", exact: true }).click({ timeout: 15_000 });
+  await moved.waitFor();
+  await frames(page);
+  await marked("");
+  await page.goto("about:blank");
+  await page.goto(`${result}&place=${encodeURIComponent(place)}`);
+  await moved.waitFor();
+  await frames(page);
+  await marked("");
+
   // Back to an entry whose place another version of the app has saved.
   await page.evaluate(() => {
     const { entry: _, ...place } = history.state;

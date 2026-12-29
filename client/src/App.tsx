@@ -2037,6 +2037,9 @@ export function App() {
       forget = failed(load.id, e);
     }
   }
+  // In another version its line can hold other text.
+  const unmarked = (match: Place["match"]) =>
+    match?.end === undefined ? match : undefined;
   function changeSnapshot(
     next: Comparison & { seek?: boolean },
     mode?: "replace" | { show: number },
@@ -2054,7 +2057,7 @@ export function App() {
     if (match && kept) {
       const line = kept.line(match.side as Side, match.line);
       match = line ? { ...match, line } : undefined;
-    } else if (match?.end !== undefined) match = undefined;
+    } else match = unmarked(match);
     const { checked, lines, base_lines } = here.target ?? {};
     // Only the rows say which new line an old one leads to, and where a Reload
     // finds the line again. Without them it is the one of its number.
@@ -3535,7 +3538,7 @@ export function App() {
   async function reopened(kept: Place) {
     const { target, review_id, revision, base_revision } = kept;
     if (!kept.exploration_id) return open(kept, "startup");
-    let { exploration_id } = kept;
+    let { exploration_id, match } = kept;
     const load = begin();
     try {
       const from = { review_id, revision, base_revision, exploration_id };
@@ -3561,7 +3564,8 @@ export function App() {
       // Opening the version it had says whether that is there.
       if (loading !== load) return;
     }
-    open({ ...kept, exploration_id }, "startup");
+    if (exploration_id !== kept.exploration_id) match = unmarked(match);
+    open({ ...kept, exploration_id, match }, "startup");
   }
   onMount(() => {
     void look.load();
