@@ -143,6 +143,10 @@ export async function openWhileTyping(page, cli, { agent, path }, repo, folder, 
   // Also with nothing written yet.
   assert.match(cli("open"), /typing/);
   await dismiss();
+  // A project is named.
+  cli(folder);
+  const project = page.locator(".messages .bar").filter({ hasText: `open · ${basename(folder)}` });
+  await project.getByLabel("Dismiss").click();
   await page.keyboard.type("Half a ");
   assert.equal(await field.inputValue(), "Half a ");
   // The offer of a review leaves its own notice alone, and goes when the review does.

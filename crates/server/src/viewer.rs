@@ -209,6 +209,20 @@ impl Api {
                         entry["warnings"] = serde_json::json!([crate::indexing::GAVE_UP]);
                     }
                 }
+                // What a build by the button would lack. It has the daemon's environment.
+                let without = |e: &Value| e["state"] == "parser";
+                let at: Vec<_> = (0..indexes.len())
+                    .filter(|i| without(&indexes[*i]))
+                    .collect();
+                let mut rows: Value = at.iter().map(|i| indexes[*i].take()).collect();
+                let environment = |name: &str| std::env::var_os(name);
+                crate::indexing::navigation_requirements(&mut rows, &scope, None, environment);
+                for (i, row) in at
+                    .into_iter()
+                    .zip(rows.as_array_mut().into_iter().flatten())
+                {
+                    indexes[i] = row.take();
+                }
             }
             Ok(serde_json::json!({
                 "indexers":api.indexers(), "indexes":indexes, "builds":builds,

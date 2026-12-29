@@ -2,14 +2,12 @@ import {
   batch,
   createEffect,
   createSignal,
-  createUniqueId,
-  For,
   onCleanup,
   Show,
   untrack,
 } from "solid-js";
 import { type Comparison, request } from "./api";
-import { choice } from "./commands";
+import { Choices } from "./Choices";
 import { candidate, type File, find } from "./fuzzy";
 import { sameSnapshot } from "./locations";
 import { Overlay } from "./Overlay";
@@ -25,22 +23,9 @@ export function Finder(props: {
 }) {
   let files: File[] = [];
   const [matches, setMatches] = createSignal<ReturnType<typeof find>>([]);
-  // A closed window fades out beside one just opened, so ids differ in each.
-  const listId = createUniqueId();
-  // Named by file, not by position, so that another file taking the selected
-  // position is announced. An id cannot hold a space.
-  const optionId = (path: string) => `${listId}-${encodeURIComponent(path)}`;
   let query = "",
     // Enter came before the files of this version, and opens a file with them.
     waiting = false;
-  let list!: HTMLDivElement;
-  createEffect(() => {
-    matches();
-    index();
-    queueMicrotask(() =>
-      list.querySelector(".chosen")?.scrollIntoView({ block: "nearest" }),
-    );
-  });
   const [message, setMessage] = createSignal("Loading…");
   const [index, setIndex] = createSignal(0);
   // The list is that of the version before.
@@ -88,10 +73,6 @@ export function Finder(props: {
       })
       .catch((e) => stop.signal.aborted || setMessage(e.message));
   });
-  const chosen = () => {
-    const match = matches()[index()];
-    return match && optionId(match.file.path);
-  };
   function choose(i: number) {
     const match = matches()[i];
     if (!match) return;
@@ -100,75 +81,39 @@ export function Finder(props: {
   }
   return (
     <Overlay class="lookup" title="Find a file" close={props.close}>
-      <input
-        data-first
-        role="combobox"
-        aria-label="Find a file"
-        aria-autocomplete="list"
-        aria-controls={listId}
-        aria-expanded={matches().length > 0}
-        aria-activedescendant={chosen()}
+      <Choices
+        label="Find a file"
+        list="Matching files"
         placeholder="Type part of a file name or path"
-        onInput={(e) => {
-          query = e.currentTarget.value;
+        matches={matches()}
+        none={message()}
+        index={index}
+        setIndex={setIndex}
+        name={({ file }) => [file.path, file.status].join(" ").trim()}
+        title={({ file }) => file.path}
+        type={(text) => {
+          query = text;
           waiting = false;
           setMatches(find(files, query));
-          setIndex(0);
         }}
-        onKeyDown={(e) => {
-          const id = choice(e, "open", "choose_previous", "choose_next");
-          if (!id) return;
-          e.preventDefault();
-          if (id === "open") {
-            waiting = message() === "Loading…";
-            if (!waiting) choose(index());
-          } else {
-            waiting = false;
-            setIndex((i) =>
-              Math.max(
-                0,
-                Math.min(
-                  i + (id === "choose_previous" ? -1 : 1),
-                  matches().length - 1,
-                ),
-              ),
-            );
-          }
+        key={() => {
+          waiting = false;
         }}
-      />
-      <div
-        class="finder"
-        id={listId}
-        role="listbox"
-        // Otherwise a list that scrolls is a Tab stop of its own.
-        tabindex="-1"
-        aria-label="Matching files"
-        ref={list}
-        // Typing and the arrow keys go on in the field after a press here.
-        onMouseDown={(e) => e.preventDefault()}
+        choose={choose}
+        enter={(i) => {
+          waiting = message() === "Loading…";
+          if (!waiting) choose(i);
+        }}
       >
-        <For each={matches()} fallback={<div class="hint">{message()}</div>}>
-          {(match, i) => (
-            <button
-              type="button"
-              role="option"
-              tabindex="-1"
-              id={optionId(match.file.path)}
-              aria-selected={index() === i()}
-              class="option"
-              aria-label={[match.file.path, match.file.status].join(" ").trim()}
-              title={match.file.path}
-              classList={{ chosen: index() === i() }}
-              onClick={() => choose(i())}
-            >
-              <span class="cut" dir="rtl">
-                <bdi dir="ltr">{marked(match.file.path, match.marks)}</bdi>
-              </span>
-              <small>{match.file.status}</small>
-            </button>
-          )}
-        </For>
-      </div>
+        {(match) => (
+          <>
+            <span class="cut" dir="rtl">
+              <bdi dir="ltr">{marked(match.file.path, match.marks)}</bdi>
+            </span>
+            <small>{match.file.status}</small>
+          </>
+        )}
+      </Choices>
       <Show when={old() && matches().length}>
         <div class="hint" role="status">
           An older version · {message()}

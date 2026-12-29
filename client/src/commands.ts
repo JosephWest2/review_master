@@ -27,6 +27,15 @@ export interface Command {
   enabled?: boolean;
 }
 export const nameOf = (c: Command) => c.name ?? (c.id ? label(c.id) : "");
+// Whether each word is in a name, or in that of a command and its search words.
+export function finds(where: string | Command, text: string) {
+  const all =
+    typeof where === "string"
+      ? where
+      : [nameOf(where), where.id && about(where.id)[3]].join(" ");
+  const words = text.toLowerCase().split(/\s+/);
+  return words.every((word) => all.toLowerCase().includes(word));
+}
 
 // The one way the daemon writes a key. Ctrl is also Cmd. Shift counts for a
 // letter or a named key. For any other character it only helps to type it.

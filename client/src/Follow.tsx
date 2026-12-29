@@ -810,7 +810,11 @@ export function followCode(
       id: "close",
       name: "Close definition",
       enabled: !!peek() || !!message() || !!task,
-      run: close,
+      run: () => {
+        const inside = document.activeElement?.closest(".peek");
+        close();
+        if (inside) viewer()?.focus();
+      },
     },
   ];
   const [cut, setCut] = createSignal(false);

@@ -1,7 +1,8 @@
 # Using Review Master
 
-Press `?` or `Ctrl-Shift-P` to list every command and its key. The ones named here get you
-started, and you can [change any of them](#shortcuts). Work that is decided but not built is in [planned.md](planned.md).
+Press `?` or `Ctrl-Shift-P` to list every command and its key. Type part of a name or a related word,
+choose with `↑` and `↓`, and run it with `Enter`. The ones named here get you started, and you can
+[change any of them](#shortcuts). Work that is decided but not built is in [planned.md](planned.md).
 
 ## Getting started
 
@@ -82,7 +83,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   without line ranges opens at the first change of its file. A review
   without a reading list opens at the first change of the first changed file.
 - The current item's note opens at the top right, below the controls in a narrow window, and takes
-  up to 40% of the window's height, less while Peek is open. A note with a diagram takes all of
+  up to 40% of the window's height, less while Peek is open. Its place stays free for an item
+  without a note, so the controls do not move. A note with a diagram takes all of
   that from the start, except for a flowchart from left to right, which can move the code when it
   is drawn. *Show all* (`Shift-n`) opens a longer one whole over the code, until you
   close it or go to another item. You can also scroll inside it, or use *Collapse* to give the code
@@ -481,8 +483,8 @@ started, and you can [change any of them](#shortcuts). Work that is decided but 
   a reason each, or a tour with narration.
 - It can set the pickers and explorer filters, and it sees what you are looking at (file, visible
   lines, selection, target, filters), so "explain this" means the code under your pointer.
-- Agents leave annotations on code in named sets, which you can show or hide. Annotations that no
-  longer match are listed in the footer.
+- Agents leave annotations on code in named sets. *Annotations* in the footer counts them and lists the
+  sets with their agent, to step through, show or hide. Those that no longer match are listed beside it.
 - While exploring, ask an agent for a reading list ("show me how sessions expire"), or add the
   first item yourself.
 - Everything an agent shows or writes names its agent and session.

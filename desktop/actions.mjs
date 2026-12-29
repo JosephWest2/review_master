@@ -737,6 +737,28 @@ export async function viewerActions(
     ["found", "found"],
   );
   await marks.nth(1).waitFor();
+  // The button counts them, and leads to the sets and who left them.
+  // Names and notes are there before the daemon has read them as Markdown.
+  const showsAtOnce = async (button, words) => {
+    const answer = Promise.withResolvers();
+    const hold = (route) => answer.promise.then(() => route.continue());
+    await page.route("**/owner/markdown", hold);
+    await button.click();
+    await page.locator(".annotationBox section").filter({ hasText: words }).waitFor();
+    answer.resolve();
+    await page.waitForFunction(() => !document.querySelector(".annotationBox .md-source"));
+    await page.unroute("**/owner/markdown", hold);
+  };
+  const counted = page.getByRole("button", { name: "Annotations · 2", exact: true });
+  await showsAtOnce(counted, /Guide.*Overview.*2 notes/s);
+  const sets = page.locator(".annotationBox section").filter({ hasText: "2 notes" });
+  await sets.getByRole("button", { name: "Hide", exact: true }).click();
+  await marks.first().waitFor({ state: "detached" });
+  await sets.getByRole("button", { name: "Show", exact: true }).click();
+  await marks.nth(1).waitFor();
+  await sets.getByRole("button", { name: "Step through set" }).click();
+  await panel.filter({ hasText: "Overview" }).getByText("Updated value").waitFor();
+  await panel.getByRole("button", { name: "Close locations" }).click();
   // Two nearby notes share a slot on this 5,000-line file. Both
   // descriptions must be reachable, with no control covering the other.
   const shared = page.locator('.threadMarks .annotation[aria-label*="Updated value"]');
@@ -744,7 +766,7 @@ export async function viewerActions(
   assert.match(await shared.getAttribute("aria-label"), /Read/);
   await scrollStrip(page, code, shared);
   for (const body of ["Read together", "Updated value"]) {
-    await shared.click();
+    await showsAtOnce(shared, /Overview.*(Read|Updated)/s);
     await page.locator(".annotationBox").filter({ hasText: body }).waitFor();
     await press("Escape");
   }
@@ -800,6 +822,24 @@ export async function viewerActions(
     writeFileSync(file, saved);
   }
   const clear = { ...target, set: notes.set, clear: true };
+  // The mark stays on its command when another one comes before it.
+  const added = { ...notes, set: "Added" };
+  await press("Control+Shift+p");
+  await page.getByLabel("Find a command").fill("Hide annotations ·");
+  const hides = page.locator("dialog .option");
+  const marked = (set) => page.locator("dialog .chosen").filter({ hasText: set }).waitFor();
+  await marked("Overview");
+  agent("annotate", added);
+  await hides.nth(1).waitFor();
+  assert.match(await hides.first().textContent(), /Added/);
+  await marked("Overview");
+  // When its command goes, another one is marked.
+  agent("annotate", clear);
+  await marked("Added");
+  await press("Escape");
+  agent("annotate", { ...clear, set: added.set });
+  agent("annotate", notes);
+  await marks.first().waitFor();
   assert.deepEqual(mcp("annotate", clear).notes, []);
   await marks.first().waitFor({ state: "detached" });
   await strip.first().waitFor({ state: "detached" });

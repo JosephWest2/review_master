@@ -1075,7 +1075,19 @@ export async function repositoryIndexes(page, fixture) {
         .textContent(),
       "Shift-i",
     );
+    // The arrow keys choose, and the words that Settings knows for a command find it.
+    const option = page.locator("dialog .option");
+    await page.keyboard.type("callers");
+    await option.filter({ hasText: "Where used" }).waitFor();
+    assert.equal(await option.count(), 1);
+    await page.getByLabel("Find a command").fill("comment on");
+    await option.nth(1).waitFor();
+    await press("ArrowDown");
+    assert.match(await page.locator("dialog .chosen").textContent(), /^Comment on file/);
+    await press("Enter");
+    await page.locator(".blurb textarea").waitFor();
     await press("Escape");
+    await page.locator(".blurb textarea").waitFor({ state: "detached" });
     // A failed read can be retried without reopening the reader. A late notice
     // of a changed file reads again too, so none is answered before the retry.
     const reads = "**/owner/list_indexers";
