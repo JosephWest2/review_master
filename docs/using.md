@@ -519,6 +519,13 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   each part of the code view, such as line numbers or the `+` signs. *Colors* changes single
   colours of the scheme, of the code and of the window around it. The sample at the top shows them
   as you change them.
+- *Light color scheme* follows the operating system's light and dark mode: that scheme is on while the
+  system is light, and *Color scheme* while it is dark. *Light colors* then holds your own colours
+  for the light one, apart from *Colors*. Colours you chose before stay with *Color scheme*, and
+  how strong the tints and highlights are is shared. The sample and the pickers show the scheme in
+  use now.
+- *Status bar* and *Keys on buttons* there can be hidden. The keys still work, and the command list
+  has every command with its key. The line, the language and *SCIP* or *Parser* go with the bar.
 - *Motion* there sets how much moves when things open and close. It follows the operating system's
   setting for reduced motion until you choose otherwise.
 - *Interface size* scales everything except code and *Code size* only code. Zooming the window
@@ -539,7 +546,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   revision. The gear turns amber for a policy change or a review warning.
 - You can also ask a coding agent or use `rvw config` (`search`, `get`, `set`,
   `unset`, `log`, `undo`). Open windows show who changed what, with **Undo**, for 15 seconds
-  (`notify.setting_ms`).
+  (`notify.setting_ms`). Other notices, such as one of a new review, stay until you close them, or for
+  as many seconds as you choose in `notify.seconds`. Errors and warnings always stay.
 - Your settings are in `review-master/config.toml` in the platform's config directory, and hand
   edits apply at once. Review Master changes only the settings you ask it to change. One unknown
   key, wrong value or line that is not valid TOML refuses the whole file. The last valid settings
@@ -615,8 +623,14 @@ is in. These names stay the same from one version to the next. Other class names
 | --- | --- |
 | Top bar | `[data-area="top-bar"]` |
 | Side panel, and its two lists | `[data-area="side-panel"]`, `[data-area="file-explorer"]`, `[data-area="reading-list"]` |
-| Code view | `[data-area="code-view"]` |
+| Buttons above the code, and Find under them | `[data-area="toolbar"]`, `[data-area="find-bar"]` |
+| Code view, and a rendered Markdown file | `[data-area="code-view"]`, `[data-area="document"]` |
+| Peek | `[data-area="second-pane"]` |
+| Summary | `[data-area="summary"]` |
+| Note of a reading-list item, above the code or in full | `[data-area="note"]` |
 | Comments | `[data-area="comments"]` |
+| Status bar | `[data-area="status-bar"]` |
+| Notices | `[data-area="notices"]` |
 | Pop-ups: dialogs, lists and cards | `[data-area="pop-up"]` |
 | Settings | `[data-area="settings"]` |
 | Launcher | `[data-area="launcher"]` |
