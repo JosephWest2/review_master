@@ -91,11 +91,18 @@ export function appearance(
         return systemFonts.get(name) ?? JSON.stringify(name);
       };
       const share = (key: string) => String(Number(setting(key)) / 100);
+      const columns = Number(setting("viewer.document_width"));
       const text = {
         css: {
           "interface-scale": share("viewer.interface_scale"),
           "code-scale": share("viewer.code_scale"),
           "line-spacing": share("viewer.line_spacing"),
+          "list-spacing": share("viewer.list_spacing"),
+          "prose-scale": share("viewer.prose_scale"),
+          "note-height": `${setting("viewer.note_height")}vh`,
+          // 0 is the whole width of the pane. Less than 40 reads as 40.
+          "document-width": columns ? `${Math.max(40, columns)}ch` : "100cqw",
+          "card-lines": String(setting("viewer.card_lines")),
           "tab-width": String(tab ?? setting("viewer.tab_width")),
           "interface-font": font("viewer.interface_font"),
           "code-font": font("viewer.code_font"),

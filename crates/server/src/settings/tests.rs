@@ -508,6 +508,11 @@ async fn reader_appearance_uses_global_defaults_and_undo() {
         ("viewer.deleted_color", json!("Red")),
         ("viewer.interface_scale", json!(100)),
         ("viewer.code_scale", json!(100)),
+        ("viewer.list_spacing", json!(100)),
+        ("viewer.prose_scale", json!(100)),
+        ("viewer.note_height", json!(40)),
+        ("viewer.document_width", json!(75)),
+        ("viewer.card_lines", json!(9)),
         ("viewer.show.added_sign", json!(true)),
     ] {
         let d = &REGISTRY[key];
@@ -515,6 +520,23 @@ async fn reader_appearance_uses_global_defaults_and_undo() {
         assert_eq!(d.scope, "global");
         assert!(!d.repository_file && !d.restart);
         assert!(d.check(&json!("unknown")).is_err());
+    }
+    for (key, low, high) in [
+        ("viewer.list_spacing", 75, 200),
+        ("viewer.prose_scale", 75, 200),
+        ("viewer.note_height", 10, 80),
+        ("viewer.document_width", 0, 200),
+        ("viewer.card_lines", 1, 40),
+    ] {
+        let d = &REGISTRY[key];
+        assert!(d.check(&json!(low)).is_ok() && d.check(&json!(high)).is_ok());
+        for refused in [json!(low - 1), json!(high + 1)] {
+            let error = d.check(&refused).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("{key} accepts {low}–{high}")),
+                "{error}"
+            );
+        }
     }
     // Any installed font by name, and nothing that a style sheet could misread.
     for font in ["viewer.code_font", "viewer.interface_font"] {
