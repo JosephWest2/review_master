@@ -2373,8 +2373,14 @@ textarea {
 }
 @container window (max-width: 41.85rem) {
   /* Leaves the search field its room. */
+  .launcher header {
+    gap: 0.3rem;
+  }
   .launcher header button {
-    padding-inline: 0.5rem;
+    padding-inline: 0.3rem;
+  }
+  .launcher header kbd {
+    display: none;
   }
   /* Keep the answer above Undo on narrow screens. */
   .top .hold {

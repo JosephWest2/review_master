@@ -2644,6 +2644,16 @@ Count all three.`,
       return wide;
     });
   assert.ok(!wide, "a long title makes the start page wider than its window");
+  // The search field keeps its room in a narrow window with large text.
+  await page.setViewportSize({ width: 400, height: 720 });
+  const room = await search.evaluate((el) => {
+    const { style } = document.documentElement;
+    style.setProperty("--interface-scale", "1.5");
+    const { clientWidth } = el;
+    style.removeProperty("--interface-scale");
+    return clientWidth;
+  });
+  assert.ok(room > 100, `the search field takes ${room} px`);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByLabel("Sort reviews").selectOption("Title");
   await button("Show only reviews of fruit").click();

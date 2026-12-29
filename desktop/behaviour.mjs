@@ -397,10 +397,25 @@ export async function behaviourSettings(page, root, env, rvw) {
         return Response.json(inbox);
       };
     });
-    const heard = page.waitForResponse((r) => r.url().endsWith("/owner/find_settings"));
+    // The place that new reviews are counted from moves on once this one was seen.
+    const from = () => page.evaluate(() => sessionStorage["rvw.launcher"]);
+    const seen = (old) =>
+      page.waitForFunction((old) => sessionStorage["rvw.launcher"] !== old, old);
+    let counted = await from();
     announce("Notice 7", "blocking");
     await entry("Notice 7").getByText(/2001/).waitFor();
-    await (await heard).finished();
+    await seen(counted);
+    counted = await from();
+    // One that a filter hides is told of here, and has its notice afterwards.
+    await page.getByLabel("Blocking filter").selectOption("non_blocking");
+    const hidden = button("1 new not shown");
+    announce("Notice 8", "blocking");
+    await hidden.waitFor();
+    announce("Notice 9", "blocking");
+    await button("2 new not shown").waitFor();
+    agent("withdraw", { review_id: announced.pop() });
+    await hidden.waitFor();
+    assert.equal(await entry("Notice 8").count(), 0);
     // It fills its bar.
     const [gear, bar] = [button("Settings").last(), find(".launcher header")];
     assert.equal((await gear.boundingBox()).height, (await bar.boundingBox()).height);
@@ -415,7 +430,22 @@ export async function behaviourSettings(page, root, env, rvw) {
     await input.fill("");
     await button("Explore choices").click();
     await page.waitForFunction(() => window.timers.includes(1500));
-    await shows(notices, [["Blocking review · Notice 5", told[1]], told]);
+    await shows(notices, [["Blocking review · Notice 8"], told]);
+    assert.equal(await find(".top .arrivals").textContent(), "1");
+    // It is no news once it was seen, nor is one that the button brought out.
+    await press("Shift+l");
+    await entry("Notice 8").waitFor();
+    await seen(counted);
+    counted = await from();
+    await page.getByLabel("Blocking filter").selectOption("non_blocking");
+    announce("Notice 0", "blocking");
+    await hidden.click();
+    await entry("Notice 0").waitFor();
+    await seen(counted);
+    await button("Explore choices").click();
+    await find(".launcher").waitFor({ state: "detached" });
+    await shows(notices, [[], told]);
+    assert.equal(await find(".top .arrivals").count(), 0);
     for (const id of announced) if (id !== announced[1]) agent("withdraw", { review_id: id });
 
     // Files, notes and the summary as the next review opens.

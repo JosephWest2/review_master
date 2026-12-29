@@ -223,8 +223,13 @@ export function App() {
   let seen = sessionStorage.getItem("rvw.launcher") ?? "0";
   let cursor = "";
   const [arrivals, setArrivals] = createSignal(0);
+  // What arrived while the launcher was open and has not been on the screen there.
+  // The count starts before the first of them, less those that have been.
+  const [unseen, setUnseen] = createSignal<string[]>([]);
+  let met = 0;
   function rememberSeen(position: string) {
     seen = position;
+    met = 0;
     try {
       sessionStorage.setItem("rvw.launcher", position);
     } catch {
@@ -234,8 +239,17 @@ export function App() {
   function seenLauncher() {
     if (!launcher() || !document.hasFocus() || document.hidden || !cursor)
       return;
+    if (unseen().length) return;
     rememberSeen(cursor);
     setArrivals(0);
+  }
+  function lookedAt(ids: string[]) {
+    const left = unseen().filter((id) => !ids.includes(id));
+    const n = unseen().length - left.length;
+    if (!n) return;
+    met += n;
+    setArrivals((count) => count - n);
+    setUnseen(left);
   }
   createEffect(seenLauncher);
   // Its repositories can have changed without an event.
@@ -741,6 +755,12 @@ export function App() {
   }
   const waits = (id: string) =>
     inbox().queue.find((e) => e.review.id === id && !e.opened);
+  // The launcher tells of them, until each was on the screen there.
+  const news = createMemo(() => [
+    ...new Set(
+      [...unseen(), ...messages().map((m) => m.review ?? "")].filter(waits),
+    ),
+  ]);
   async function announce({ review: r }: Entry) {
     const blocking = r.mode === "blocking";
     const keys = [
@@ -766,19 +786,17 @@ export function App() {
       const kind = mode === "blocking" ? "Blocking review" : "New review";
       return `${kind} · ${n > 1 ? `Revision ${n} · ` : ""}${title}`;
     };
-    // The launcher lists it already.
-    if (!launcher())
-      setMessages((messages) => [
-        ...messages.filter((m) => m.review !== r.id),
-        {
-          review: r.id,
-          get text() {
-            return title();
-          },
-          action: "Open",
-          run: () => open({ review_id: r.id }),
+    setMessages((messages) => [
+      ...messages.filter((m) => m.review !== r.id),
+      {
+        review: r.id,
+        get text() {
+          return title();
         },
-      ]);
+        action: "Open",
+        run: () => open({ review_id: r.id }),
+      },
+    ]);
     if (
       alerts &&
       "Notification" in window &&
@@ -929,7 +947,14 @@ export function App() {
     if (after !== seen) return refresh();
     cursor = next.cursor;
     if (!next.arrivals && cursor !== seen) rememberSeen(cursor);
-    setArrivals(next.arrivals);
+    setArrivals(next.arrivals - met);
+    if (initialized() && launcher()) {
+      const known = [...inbox().queue, ...inbox().history];
+      const ids = next.queue
+        .map((e) => e.review.id)
+        .filter((id) => !known.some((e) => e.review.id === id));
+      setUnseen((all) => [...all, ...ids]);
+    }
     if (initialized())
       for (const item of next.queue) {
         const r = item.review;
@@ -948,6 +973,8 @@ export function App() {
           void announce(item);
       }
     setInbox(next);
+    // One that was answered, withdrawn or opened is no news.
+    lookedAt(unseen().filter((id) => !waits(id)));
     setMessages((messages) =>
       messages.filter((m) => {
         const about = m.review || m.opens;
@@ -4155,6 +4182,13 @@ export function App() {
           explore={explore}
           close={closeLauncher}
           typed={() => forget()}
+          news={news()}
+          seen={(ids) => {
+            lookedAt(ids);
+            setMessages((messages) =>
+              messages.filter((m) => !ids.includes(m.review ?? "")),
+            );
+          }}
           open={(review_id) => open({ review_id })}
           resolve={(review_id) => act("close_review", { review_id })}
           setFlag={(review_id, flagged) =>

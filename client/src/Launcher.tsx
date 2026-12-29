@@ -39,6 +39,9 @@ export function Launcher(props: {
   explore: (repo: string) => void;
   close: () => void;
   typed: () => void;
+  // New reviews that have not been on the screen here.
+  news: string[];
+  seen: (ids: string[]) => void;
   open: (id: string) => void;
   resolve: (id: string) => void;
   undo: (entry: Entry) => void;
@@ -122,6 +125,27 @@ export function Launcher(props: {
     setPicked(row);
     document.getElementById(rowId(row))?.scrollIntoView({ block: "nearest" });
   }
+  // One that a filter hides, or that is scrolled away, under a dialog or gone in
+  // a moment was not seen.
+  let before: string[] = [];
+  const looks = setInterval(() => {
+    const here = document.hasFocus() && !document.hidden;
+    const now = props.news.filter((id) => {
+      const row = here && document.getElementById(rowId(id));
+      if (!row) return false;
+      const { left, top, width, height } = row.getBoundingClientRect();
+      const x = left + width / 2;
+      return row.contains(document.elementFromPoint(x, top + height / 2));
+    });
+    const seen = now.filter((id) => before.includes(id));
+    before = now;
+    if (seen.length) props.seen(seen);
+  }, 500);
+  onCleanup(() => clearInterval(looks));
+  const filtered = () => {
+    const listed = pending().map((e) => e.review.id);
+    return props.news.filter((id) => !listed.includes(id)).length;
+  };
   let input!: HTMLInputElement;
   onMount(() => {
     input.focus();
@@ -311,6 +335,24 @@ export function Launcher(props: {
                   {basename(repo())} ×
                 </button>
               </Show>
+              <span role="status">
+                <Show when={filtered()}>
+                  <button
+                    type="button"
+                    class="link"
+                    title="Show them without a search or filter"
+                    onClick={() => {
+                      input.value = "";
+                      setSearch("");
+                      setMode("any");
+                      setFlaggedOnly(false);
+                      setRepo("");
+                    }}
+                  >
+                    {filtered()} new not shown
+                  </button>
+                </Show>
+              </span>
               <select
                 aria-label="Sort reviews"
                 value={sort()}

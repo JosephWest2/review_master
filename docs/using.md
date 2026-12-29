@@ -40,7 +40,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 
 - A review appears when a coding agent submits one; ask the agent for a review of its work.
 - **rvw** counts new reviews since you last viewed the launcher in this window. Open the
-  launcher to clear the count. New revisions of existing reviews don’t add to it.
+  launcher to clear the count. One that arrives there counts until it was on the screen. New
+  revisions of existing reviews don’t add to it.
   The count starts at zero the first time this window reads the launcher list from a store.
 - Type the path of a folder in the launcher to open it, `~` included, or click *Open a folder…* in
   the desktop window.
@@ -63,8 +64,9 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - A new blocking review or revision shows a notice with **Open**, and a desktop notification if the
   browser already has permission. The desktop window has none. The notice shows the title, mode and
   revision the review has now, and goes once you open it in any window or it is answered or
-  withdrawn. The launcher lists the reviews itself, so no notice shows there, and one that arrives
-  meanwhile raises none in this window later either.
+  withdrawn. The launcher lists the reviews itself, so no notice shows there. A review that was on
+  the screen in its list for a moment has none later. For the others it comes when you leave, and
+  *N new not shown* above the list shows those that a filter hides.
   `notify.blocking`, `notify.non_blocking` and `notify.desktop_alerts` choose what you hear about,
   also per repository.
 
