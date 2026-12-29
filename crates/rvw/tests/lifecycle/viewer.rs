@@ -738,7 +738,7 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     let columns = [9; 16];
     assert_eq!(
         first["marks"],
-        json!({"changes":[[17769,17771]],"head":[[17770,17772]],"base":[[17769,17769]],"columns":{"base":columns,"head":columns},"sign":0})
+        json!({"changes":[[17769,17771]],"steps":[17770],"head":[[17770,17772]],"base":[[17769,17769]],"columns":{"base":columns,"head":columns},"sign":0})
     );
     request.as_object_mut().unwrap().remove("offset");
     for (layout, head_offset, total) in [("unified", 17770, 11), ("split", 17769, 10)] {
