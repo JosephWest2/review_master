@@ -1662,8 +1662,10 @@ export function App() {
       then[of]?.line === now[of]?.line && then[of]?.side === now[of]?.side;
     // The document keeps a line in view that the keys went to.
     if (kind === "document") return now.passive || same("active");
-    // The cursor follows the pointer, also on its way to a button.
-    return same("pressed");
+    // The cursor follows the pointer, also on its way to a button. One that rests on
+    // another line of the code is there on purpose.
+    const points = now.passive && document.querySelector("#source:hover");
+    return same("pressed") && (!points || same("active"));
   }
   function turn(kind: Turned["kind"], change: () => void, focused?: boolean) {
     const here = place();
