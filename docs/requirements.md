@@ -42,7 +42,7 @@ A feature that cannot work without setup is justified on this page, and its setu
   notice, and you switch when you choose.
 - A live update leaves a response you are typing, the code focus and the scroll position alone.
 - A changing working tree does not close what a person opened. The window goes on to the next
-  version once Peek and the lists are closed; a hover card or marked text holds it for up to a
+  version, with the second pane, once the lists are closed; a hover card or marked text holds it for up to a
   minute, because a pointer can rest on a name for hours. While it stays it says so, without moving
   the code, and who looks for a file or a text finds what is there now. When the open file itself
   changed, it goes on only if no line on screen changes or moves.

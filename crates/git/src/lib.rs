@@ -2,6 +2,8 @@
 mod code;
 mod command;
 mod diff;
+mod files;
+mod kept;
 mod repository;
 mod settings;
 pub use command::{exhausted, limit_children};
@@ -10,6 +12,8 @@ pub use settings::{Budgets, Configuration, Policy, ProjectFiles, ProjectRevision
 
 pub use code::Code;
 pub use diff::{Change, Comparison, FileRows, Notice, Row, SplitRow, Status};
+pub use files::{Child, Files};
+pub use kept::forget;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -24,14 +28,18 @@ use std::{
 };
 
 const MAX_OUTPUT: usize = 32 << 20;
-// A cache holds the manifest's paths plus a stamp and two ids per file.
-// It is never used as a Git output buffer or a snapshot object.
-const MAX_VERIFICATION: usize = MAX_OUTPUT + MAX_FILES * 640;
+// The paths of files that Git's index does not vouch for, with a stamp and two ids each.
+const MAX_VERIFICATION: usize = 256 << 20;
+/// Of those files.
+const MAX_VERIFIED: usize = 500_000;
 
 const MAX_BYTES: usize = 128 << 20;
 const MAX_FILE: usize = 16 << 20;
 
-const MAX_FILES: usize = 100_000;
+/// Each takes about 200 bytes of memory while a snapshot is in use.
+const MAX_FILES: usize = 1_000_000;
+/// Items and ranges in one reading list.
+const MAX_ITEMS: usize = 100_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Entry {
@@ -56,7 +64,17 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     fingerprints: BTreeMap<String, String>,
     tree: String,
-    files: BTreeMap<String, Entry>,
+    #[serde(default, deserialize_with = "files::whole", skip_serializing)]
+    files: Files,
+    /// The parts of these files in the store, in a saved snapshot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<String>,
+    /// The folders of a commit and their trees.
+    #[serde(skip)]
+    folders: Arc<BTreeMap<String, String>>,
+    /// The name of its manifest, once it is saved.
+    #[serde(skip)]
+    manifest: Option<String>,
     untracked: Vec<String>,
     omitted: Vec<String>,
     omitted_count: usize,
@@ -89,7 +107,7 @@ impl Snapshot {
     pub fn tree(&self) -> &str {
         &self.tree
     }
-    pub fn files(&self) -> &BTreeMap<String, Entry> {
+    pub fn files(&self) -> &Files {
         &self.files
     }
     pub fn untracked(&self) -> &[String] {
@@ -143,6 +161,10 @@ pub trait SnapshotStore: Send + Sync {
     /// Fast path for an object previously saved by this store.
     fn contains(&self, _id: &str) -> bool {
         false
+    }
+    /// Whether an object that this process has saved or read is still there.
+    fn has(&self, id: &str) -> bool {
+        self.contains(id)
     }
     /// Optional, replaceable verification cache. Never used as a source of blobs.
     fn verification(&self, _root: &Path) -> Option<Vec<u8>> {
@@ -210,6 +232,9 @@ impl DirectoryStore {
 impl SnapshotStore for DirectoryStore {
     fn contains(&self, id: &str) -> bool {
         self.get(id, MAX_OUTPUT).is_ok()
+    }
+    fn has(&self, id: &str) -> bool {
+        self.path(id).is_ok_and(|path| path.exists())
     }
     fn verification(&self, root: &Path) -> Option<Vec<u8>> {
         let mut file = fs::File::open(self.cache_path(root).ok()?).ok()?;
@@ -546,7 +571,7 @@ impl Reader {
         accept: impl Fn(u32) -> bool,
     ) -> Result<Vec<Option<Arc<[u8]>>>> {
         let mut op = self.operation();
-        let entry = |path: &&str| snapshot.files.get(*path).filter(|e| accept(e.mode));
+        let entry = |path: &&str| snapshot.files.get(path).filter(|e| accept(e.mode));
         op.load(snapshot, paths.iter().filter_map(entry))?;
         Ok(paths
             .iter()
@@ -580,6 +605,7 @@ impl Reader {
             reader: self,
             deadline: Instant::now() + self.timeout,
             bytes: 0,
+            room: self.budgets.bytes,
             #[cfg(test)]
             file_bytes: 0,
             #[cfg(test)]
@@ -596,6 +622,8 @@ struct Operation<'a> {
     reader: &'a Reader,
     deadline: Instant,
     bytes: usize,
+    /// How many of them there may be.
+    room: usize,
     #[cfg(test)]
     file_bytes: usize,
     #[cfg(test)]
@@ -613,10 +641,7 @@ impl Operation<'_> {
     fn charge(&mut self, count: usize) -> Result<()> {
         self.check()?;
         self.bytes += count;
-        ensure!(
-            self.bytes <= self.reader.budgets.bytes,
-            "repository byte limit exceeded"
-        );
+        ensure!(self.bytes <= self.room, "repository byte limit exceeded");
         Ok(())
     }
 }
@@ -672,7 +697,7 @@ impl Reader {
         let files: Vec<_> = paths
             .iter()
             .filter_map(|path| {
-                let entry = snapshot.files.get(*path)?;
+                let entry = snapshot.files.get(path)?;
                 matches!(entry.mode, 0o100644 | 0o100755).then_some((*path, entry))
             })
             .collect();

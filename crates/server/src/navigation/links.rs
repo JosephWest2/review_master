@@ -20,7 +20,7 @@ pub(crate) fn link_texts<'a>(
 
 fn saved_directory(snapshot: &Snapshot, path: &str) -> bool {
     let prefix = format!("{path}/");
-    let mut below = snapshot.files().range(prefix.clone()..);
+    let mut below = snapshot.files().from(&prefix);
     below.next().is_some_and(|(p, _)| p.starts_with(&prefix))
 }
 

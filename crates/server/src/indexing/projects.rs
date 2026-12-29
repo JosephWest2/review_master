@@ -208,7 +208,7 @@ pub(crate) fn answered(
     };
     let held = snapshot
         .files()
-        .range(prefix.clone()..)
+        .from(&prefix)
         .map(|(path, _)| path)
         .take_while(|path| path.starts_with(&prefix))
         .filter(|path| is_source(language, path))

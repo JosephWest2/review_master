@@ -59,6 +59,8 @@ export function findLayer(
     }
   }
   function clear() {
+    // They can be those of the other pane.
+    if (!byLine.size) return;
     CSS.highlights.delete("found");
     CSS.highlights.delete("current-match");
   }

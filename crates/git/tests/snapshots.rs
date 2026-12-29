@@ -140,6 +140,100 @@ fn plain_directory_is_immutable_and_comparison_is_optional() {
 }
 
 #[test]
+fn a_snapshot_with_one_list_of_all_files_still_opens() {
+    let r = Repo::new();
+    r.file("a", "1");
+    r.file("b", "2");
+    r.commit();
+    let mut side = r.reader.capture("HEAD").unwrap();
+    let store = DirectoryStore::new(r._tmp.path().join("cache")).unwrap();
+    // As earlier versions saved it.
+    let id = side["manifest"].as_str().unwrap();
+    let mut saved: Value = serde_json::from_slice(&store.get(id, 1 << 20).unwrap()).unwrap();
+    saved.as_object_mut().unwrap().remove("parts").unwrap();
+    let shot = r.shot("HEAD");
+    saved["files"] = shot
+        .files()
+        .iter()
+        .map(|(p, e)| (p.clone(), json!(e)))
+        .collect();
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    let key = gix_object::compute_hash(gix_hash::Kind::Sha256, gix_object::Kind::Blob, &bytes);
+    let key = key.unwrap().to_string();
+    store.put(&key, &bytes).unwrap();
+    side["manifest"] = json!(key);
+    let payload = json!({"head":side,"base":null});
+    let revision = core::Revision {
+        payload,
+        ..Default::default()
+    };
+    let (saved, _) = r.reader.saved(&revision).unwrap();
+    assert!(saved.files() == shot.files() && saved.files().len() == 2);
+}
+
+#[test]
+fn a_commit_of_more_than_a_hundred_thousand_files_opens() {
+    let r = Repo::new();
+    r.file("empty", "");
+    let blob = r.git(&["hash-object", "-w", "empty"]);
+    let list: String = (0..100_001)
+        .map(|i| format!("100644 blob {blob}\t{i:06}\n"))
+        .collect();
+    r.file("list", list);
+    let list = fs::File::open(r.path.join("list")).unwrap();
+    let tree = Command::new("git")
+        .arg("-C")
+        .arg(&r.path)
+        .arg("mktree")
+        .stdin(list)
+        .output();
+    let tree = String::from_utf8(tree.unwrap().stdout).unwrap();
+    let commit = r.git(&["commit-tree", "-m", "large", tree.trim()]);
+    let shot = r.unhurried().snapshot(&commit).unwrap();
+    assert_eq!(shot.files().len(), 100_001);
+    for (from, to, count) in [("05", "1", 50_000), ("", "0", 0), ("000007", "x", 99_994)] {
+        assert_eq!(shot.files().count(from, to), count);
+    }
+    let small = r.reader.clone().with_budgets(Budgets {
+        files: 100_000,
+        ..Default::default()
+    });
+    // The person can raise the limit.
+    let error = small.snapshot(&commit).unwrap_err().to_string();
+    assert!(error.contains("more than 100,000 files") && error.contains("git.files"));
+}
+
+/// An edit saves what it changed, and leaves the parts of all other files as they are.
+#[test]
+fn versions_share_the_parts_that_are_the_same() {
+    let r = Repo::new();
+    fs::create_dir(r.path.join("d")).unwrap();
+    for i in 0..6000 {
+        r.file(&format!("d/{i}"), "");
+    }
+    r.commit();
+    let cache = r._tmp.path().join("cache");
+    r.reader.capture("HEAD").unwrap();
+    let before = objects(&cache);
+    assert!(before > 4, "{before}");
+    r.file("d/17", "edited");
+    fs::remove_file(r.path.join("d/3000")).unwrap();
+    r.file("d/new", "");
+    r.reader.capture("WORKTREE").unwrap();
+    // The manifest, the text of a file and at most one part for each of the three.
+    let new = objects(&cache) - before;
+    assert!((3..=5).contains(&new), "{new}");
+    let view = (r.shot("WORKTREE"), r.shot("HEAD"));
+    let view = r.reader.compare(&view.0, Some(&view.1)).unwrap();
+    let paths: Vec<_> = view.changed_paths().unwrap().keys().collect();
+    assert_eq!(paths, ["d/17", "d/new"]);
+    // The tree is the one that Git makes of the same files.
+    r.git(&["add", "-A"]);
+    let tree = r.git(&["write-tree"]);
+    assert_eq!(r.shot("WORKTREE").tree(), tree);
+}
+
+#[test]
 fn renames_of_a_large_folder_and_of_the_closest_files() {
     let r = Repo::new();
     let text = |id: &str, changed: usize| {
@@ -905,6 +999,8 @@ fn missing_objects_shallow_unrelated_and_empty_diffs() {
             .join(format!(".git/objects/{}/{}", &blob[..2], &blob[2..])),
     )
     .unwrap();
+    // The commit was read before, and its list is kept for a while.
+    forget(Duration::ZERO);
     assert!(
         r.reader
             .snapshot("HEAD")
@@ -2497,7 +2593,8 @@ fn only_a_dirty_file_is_read_and_identical_repetition_writes_nothing() {
         read,
         std::collections::BTreeSet::from(["file17".to_owned()])
     );
-    assert_eq!(objects(&cache), 2); // blob and manifest
+    // The blob, the manifest and the list of files in two parts.
+    assert_eq!(objects(&cache), 4);
     let writes = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
     inotify::add_watch(
         &writes,

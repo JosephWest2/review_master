@@ -3,6 +3,7 @@
 use super::*;
 use rustix::fs::{AtFlags, FileType, Stat, openat, readlinkat, statat};
 use std::{
+    collections::HashSet,
     io::{self, BufRead},
     os::unix::fs::MetadataExt,
 };
@@ -98,8 +99,41 @@ fn locate<'a>(root: &fs::File, path: &'a str) -> io::Result<Option<(fs::File, &'
             Err(e) => return Err(e.into()),
         }
     }
-    match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) if disk_mode(&stat).is_some() => Ok(Some((dir, name, stat))),
+    Ok(stat_file(&dir, name)?.map(|stat| (dir, name, stat)))
+}
+
+/// Looks at one file after another, and opens a folder once for all files in it. The
+/// result is that of `locate` at some time since the first look into that folder.
+struct Places<'a> {
+    root: &'a fs::File,
+    open: Vec<(&'a str, fs::File)>,
+}
+
+impl<'a> Places<'a> {
+    fn stat(&mut self, path: &'a str) -> io::Result<Option<Stat>> {
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let parts = || folder.split('/').filter(|part| !part.is_empty());
+        let same = parts().zip(&self.open).take_while(|(a, (b, _))| a == b);
+        let same = same.count();
+        self.open.truncate(same);
+        for part in parts().skip(same) {
+            let dir = self.open.last().map_or(self.root, |(_, dir)| dir);
+            match openat(dir, part, FLAGS | OFlags::DIRECTORY, Mode::empty()) {
+                Ok(fd) => self.open.push((part, fd.into())),
+                Err(
+                    rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP,
+                ) => return Ok(None),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let dir = self.open.last().map_or(self.root, |(_, dir)| dir);
+        stat_file(dir, name)
+    }
+}
+
+fn stat_file(dir: &fs::File, name: &str) -> io::Result<Option<Stat>> {
+    match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if disk_mode(&stat).is_some() => Ok(Some(stat)),
         Ok(_) | Err(rustix::io::Errno::NOENT) => Ok(None),
         Err(e) => Err(e.into()),
     }
@@ -195,7 +229,7 @@ impl FileRead<'_> {
 
 // With -t Git emits "? path\0" records before the index. Consume
 // whole records so a path can never be mistaken for a stage or stat.
-fn untracked(input: &mut impl BufRead, limit: usize) -> Result<(Vec<u8>, usize)> {
+fn untracked(input: &mut impl BufRead, limit: usize, room: usize) -> Result<(Vec<u8>, usize)> {
     let mut bytes = Vec::new();
     let mut eligible = 0;
     let mut omitted = 0;
@@ -227,14 +261,13 @@ fn untracked(input: &mut impl BufRead, limit: usize) -> Result<(Vec<u8>, usize)>
             bytes.truncate(start);
             extra += 1;
         }
-        ensure!(bytes.len() <= MAX_OUTPUT, "git output limit exceeded");
+        ensure!(bytes.len() <= room, "git output limit exceeded");
     }
     Ok((bytes, extra))
 }
 
-fn tracked(input: impl io::Read, budget: usize, budgets: &Budgets) -> Result<Vec<u8>> {
+fn tracked(input: impl io::Read, limit: usize, budgets: &Budgets) -> Result<Vec<u8>> {
     let mut raw = Vec::new();
-    let limit = MAX_OUTPUT.min(budget);
     input.take(limit as u64 + 1).read_to_end(&mut raw)?;
     if raw.len() > limit && raw.iter().filter(|b| **b == 0).count() > budgets.files {
         return Err(budgets.too_many_files());
@@ -245,13 +278,16 @@ fn tracked(input: impl io::Read, budget: usize, budgets: &Budgets) -> Result<Vec
 
 #[test]
 fn a_listing_past_the_buffer_says_that_there_are_too_many_files() {
-    let budgets = Budgets::default();
+    let budgets = Budgets {
+        files: 20_000,
+        ..Default::default()
+    };
     let message = |record: &str| {
-        let input = record.repeat(MAX_OUTPUT / record.len() + 2);
-        let error = tracked(input.as_bytes(), usize::MAX, &budgets).unwrap_err();
+        let input = record.repeat((8 << 20) / record.len() + 2);
+        let error = tracked(input.as_bytes(), 8 << 20, &budgets).unwrap_err();
         error.to_string()
     };
-    assert!(message(&format!("{}\0", "a".repeat(200))).contains("more than 100,000 files"));
+    assert!(message(&format!("{}\0", "a".repeat(200))).contains("more than 20,000 files"));
     assert!(message(&format!("{}\0", "a".repeat(2000))).contains("output limit"));
 }
 
@@ -271,6 +307,138 @@ fn index_stamp(path: &Path) -> Result<Option<IndexStamp>> {
         }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
+    }
+}
+
+/// Splits Git's list between its records, into parts of about this size. Git ends a path
+/// with a NUL and writes five lines after it.
+fn records(mut raw: &[u8], size: usize) -> Vec<&[u8]> {
+    let mut parts = vec![];
+    while raw.len() > size {
+        let end = raw[size..].iter().position(|b| *b == 0).and_then(|nul| {
+            let lines = raw[size + nul..].iter().enumerate();
+            let ends = lines.filter(|(_, b)| **b == b'\n');
+            Some(size + nul + ends.map(|(i, _)| i).nth(4)? + 1)
+        });
+        let Some(end) = end else { break };
+        let (part, rest) = raw.split_at(end);
+        parts.push(part);
+        raw = rest;
+    }
+    parts.push(raw);
+    parts
+}
+
+/// A part of the index, in its order.
+#[derive(Default)]
+struct Indexed {
+    files: Vec<(String, Entry)>,
+    candidates: Vec<Candidate>,
+    omitted: Snapshot,
+    first: String,
+    last: String,
+}
+
+impl Indexed {
+    fn read<'b>(
+        mut input: &'b [u8],
+        dir: &'b fs::File,
+        [index_time, before]: [(i64, i64); 2],
+        only: Option<&BTreeSet<String>>,
+        deadline: Instant,
+        budgets: &Budgets,
+    ) -> Result<Self> {
+        let mut found = Self::default();
+        let mut places = Places {
+            root: dir,
+            open: vec![],
+        };
+        let wanted = |path: &str| only.is_none_or(|paths| paths.contains(path));
+        let mut last = "";
+        while !input.is_empty() {
+            ensure!(Instant::now() < deadline, "repository operation timed out");
+            let n = input
+                .iter()
+                .position(|b| *b == 0)
+                .context("missing index path")?;
+            let record = &input[..n];
+            input = &input[n + 1..];
+            let (cached, placeholder) = cached_stat(&mut input)?;
+            let tab = record
+                .iter()
+                .position(|b| *b == b'\t')
+                .context("invalid index record")?;
+            let Some(path) = safe_name(&mut found.omitted, &record[tab + 1..]) else {
+                continue;
+            };
+            if !wanted(path) {
+                continue;
+            }
+            let meta = std::str::from_utf8(&record[..tab])?;
+            let mut fields = meta.split(' ');
+            let skip = fields.next() == Some("S");
+            let mode = u32::from_str_radix(fields.next().context("missing mode")?, 8)?;
+            let id = fields.next().context("missing index id")?;
+            ensure!(
+                fields.next() == Some("0"),
+                "unmerged index entry {}",
+                diagnostic(path)
+            );
+            check_id(id)?;
+            // Git keeps its index in this order.
+            ensure!(last < path, "duplicate index entry");
+            if last.is_empty() {
+                found.first = path.into();
+            }
+            last = path;
+            if found.files.len() + found.candidates.len() >= budgets.files {
+                return Err(budgets.too_many_files());
+            }
+            let entry = Entry {
+                id: id.into(),
+                mode,
+                size: 0,
+            };
+            if !skip && mode != 0o160000 {
+                let Some(stat) = places
+                    .stat(path)
+                    .with_context(|| format!("Cannot read {}", diagnostic(path)))?
+                else {
+                    continue;
+                };
+                if placeholder
+                    || !verify::older(&stat, before)
+                    || !clean(&stat, cached, mode, index_time)
+                {
+                    found.candidates.push(Candidate {
+                        path: path.into(),
+                        index: Some(entry),
+                        size: (placeholder || cached[2] != 0).then_some(cached[8]),
+                        extra: false,
+                    });
+                    continue;
+                }
+            }
+            found.files.push((path.into(), entry));
+        }
+        found.last = last.into();
+        Ok(found)
+    }
+}
+
+/// The blobs of the checkout.
+#[derive(Default)]
+struct Protected<'a> {
+    files: Option<&'a Files>,
+    ids: std::cell::OnceCell<HashSet<&'a str>>,
+}
+
+impl Protected<'_> {
+    fn contains(&self, id: &str) -> bool {
+        let files = || self.files.into_iter().flatten();
+        let blobs = || files().filter(|(_, e)| e.mode != 0o160000);
+        let ids = || blobs().map(|(_, e)| e.id.as_str()).collect();
+        self.ids.get_or_init(ids).contains(id)
     }
 }
 
@@ -359,79 +527,56 @@ impl Operation<'_> {
         self.capture(Some(paths), self.reader.budgets.bytes)
     }
 
+    /// A look at each file takes much longer than its line, so several threads share them.
     fn index_files(
         &self,
-        mut input: &[u8],
+        raw: &[u8],
         dir: &fs::File,
-        index_time: (i64, i64),
-        before: (i64, i64),
+        times: [(i64, i64); 2],
         only: Option<&BTreeSet<String>>,
         shot: &mut Snapshot,
-    ) -> Result<Vec<Candidate>> {
-        let mut candidates = Vec::new();
-        let wanted = |path: &str| only.is_none_or(|paths| paths.contains(path));
-        let mut seen = BTreeSet::new();
-        while !input.is_empty() {
-            self.check()?;
-            let n = input
-                .iter()
-                .position(|b| *b == 0)
-                .context("missing index path")?;
-            let record = &input[..n];
-            input = &input[n + 1..];
-            let (cached, placeholder) = cached_stat(&mut input)?;
-            let tab = record
-                .iter()
-                .position(|b| *b == b'\t')
-                .context("invalid index record")?;
-            let Some(path) = safe_name(shot, &record[tab + 1..]) else {
-                continue;
-            };
-            if !wanted(path) {
-                continue;
-            }
-            let meta = std::str::from_utf8(&record[..tab])?;
-            let mut fields = meta.split(' ');
-            let skip = fields.next() == Some("S");
-            let mode = u32::from_str_radix(fields.next().context("missing mode")?, 8)?;
-            let id = fields.next().context("missing index id")?;
+    ) -> Result<(BTreeMap<String, Entry>, Vec<Candidate>)> {
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4));
+        let (deadline, budgets) = (self.deadline, &self.reader.budgets);
+        let read = |part| Indexed::read(part, dir, times, only, deadline, budgets);
+        let read = &read;
+        let parts: Vec<Result<Indexed>> = std::thread::scope(|scope| {
+            let mut parts = records(raw, raw.len().div_ceil(workers).max(1 << 20));
+            // This thread reads the last one, often all of it.
+            let last = parts.pop().unwrap_or_default();
+            let others: Vec<_> = parts
+                .into_iter()
+                .map(|part| scope.spawn(move || read(part)))
+                .collect();
+            let last = read(last);
+            let others = others.into_iter().map(|run| {
+                run.join()
+                    .unwrap_or_else(|_| bail!("cannot read the index"))
+            });
+            others.chain([last]).collect()
+        });
+        let (mut files, mut candidates) = (Vec::new(), Vec::new());
+        let mut end = String::new();
+        for part in parts {
+            let part = part?;
+            // Git keeps its index in this order.
             ensure!(
-                fields.next() == Some("0"),
-                "unmerged index entry {}",
-                diagnostic(path)
+                end < part.first || part.first.is_empty(),
+                "duplicate index entry"
             );
-            check_id(id)?;
-            ensure!(seen.insert(path), "duplicate index entry");
-            if seen.len() > self.reader.budgets.files {
-                return Err(self.reader.budgets.too_many_files());
+            if !part.last.is_empty() {
+                end = part.last;
             }
-            let entry = Entry {
-                id: id.into(),
-                mode,
-                size: 0,
-            };
-            if !skip && mode != 0o160000 {
-                let Some((_, _, stat)) = locate(dir, path)
-                    .with_context(|| format!("Cannot read {}", diagnostic(path)))?
-                else {
-                    continue;
-                };
-                if placeholder
-                    || !verify::older(&stat, before)
-                    || !clean(&stat, cached, mode, index_time)
-                {
-                    candidates.push(Candidate {
-                        path: path.into(),
-                        index: Some(entry),
-                        size: (placeholder || cached[2] != 0).then_some(cached[8]),
-                        extra: false,
-                    });
-                    continue;
-                }
-            }
-            shot.files.insert(path.into(), entry);
+            shot.omitted_count += part.omitted.omitted_count;
+            shot.omitted.extend(part.omitted.omitted);
+            shot.omitted.truncate(32);
+            files.extend(part.files);
+            candidates.extend(part.candidates);
         }
-        Ok(candidates)
+        if files.len() + candidates.len() > budgets.files {
+            return Err(budgets.too_many_files());
+        }
+        Ok((files.into_iter().collect(), candidates))
     }
 
     fn listings(
@@ -440,7 +585,7 @@ impl Operation<'_> {
         plain: bool,
         only: Option<&BTreeSet<String>>,
         before: (i64, i64),
-    ) -> Result<(Snapshot, Vec<Candidate>)> {
+    ) -> Result<(Snapshot, BTreeMap<String, Entry>, Vec<Candidate>)> {
         let root = &self.reader.root;
         let wanted = |path: &str| only.is_none_or(|paths| paths.contains(path));
         // An empty index applies ignore rules to a plain directory without
@@ -489,12 +634,19 @@ impl Operation<'_> {
             usize::MAX
         };
         let stamp = index.as_deref().map(index_stamp).transpose()?.flatten();
+        if let Some(index) = &index {
+            // The index has about 100 bytes for a file.
+            let size = fs::metadata(index).map_or(0, |file| file.len());
+            self.allow(size as usize / 100);
+        }
         let budgets = self.reader.budgets.clone();
-        let (raw, others, extra) = self.run_with(cmd, &[], move |out, budget| {
-            let mut input = io::BufReader::new(out);
-            let (others, extra) = untracked(&mut input, limit)?;
-            let raw = tracked(input, budget, &budgets)?;
-            Ok((raw.len() + others.len(), (raw, others, extra)))
+        let (raw, others, extra) = self.listing(|op, _| {
+            op.run_with(cmd, &[], move |out, room| {
+                let mut input = io::BufReader::new(out);
+                let (others, extra) = untracked(&mut input, limit, room)?;
+                let raw = tracked(input, room, &budgets)?;
+                Ok((raw.len() + others.len(), (raw, others, extra)))
+            })
         })?;
         let time = match (index, stamp) {
             (Some(path), Some(stamp)) if index_stamp(&path)? == Some(stamp) => (stamp.2, stamp.3),
@@ -504,7 +656,9 @@ impl Operation<'_> {
             omitted_count: extra,
             ..Default::default()
         };
-        let mut candidates = self.index_files(&raw, dir, time, before, only, &mut shot)?;
+        let (files, mut candidates) =
+            self.index_files(&raw, dir, [time, before], only, &mut shot)?;
+        drop(raw);
         let mut extras = 0;
         for bytes in others.split(|b| *b == 0).filter(|p| !p.is_empty()) {
             self.check()?;
@@ -518,7 +672,7 @@ impl Operation<'_> {
                 shot.omit(path);
                 continue;
             }
-            if shot.files.len() + candidates.len() >= self.reader.budgets.files {
+            if files.len() + candidates.len() >= self.reader.budgets.files {
                 return Err(self.reader.budgets.too_many_files());
             }
             extras += 1;
@@ -529,9 +683,7 @@ impl Operation<'_> {
                 extra: !plain,
             });
         }
-
-        self.sizes(&mut shot.files)?;
-        Ok((shot, candidates))
+        Ok((shot, files, candidates))
     }
 
     // Only a blob reachable from the captured checkout is protected by
@@ -539,13 +691,20 @@ impl Operation<'_> {
     fn preserve_index(
         &mut self,
         shot: &mut Snapshot,
-        protected: &BTreeSet<String>,
+        files: &mut BTreeMap<String, Entry>,
+        protected: &Protected<'_>,
         remaining: &mut usize,
     ) -> Result<()> {
         let mut ids = Vec::new();
         let mut size = 0;
-        for (path, e) in &mut shot.files {
-            if e.mode == 0o160000 || protected.contains(&e.id) || shot.stored.contains(&e.id) {
+        let mut head = protected.files.map(Files::walk);
+        for (path, e) in files {
+            let kept = head.as_mut().and_then(|head| head.get(path));
+            if e.mode == 0o160000
+                || kept.is_some_and(|kept| kept.id == e.id)
+                || protected.contains(&e.id)
+                || shot.stored.contains(&e.id)
+            {
                 continue;
             }
             if e.size > (*remaining).min(self.reader.budgets.file_bytes) as u64 {
@@ -628,29 +787,46 @@ impl Operation<'_> {
         if !plain && self.text(&["rev-parse", "--show-object-format"])? == "sha256" {
             kind = Kind::Sha256;
         }
-        let (mut shot, candidates) = self.listings(&dir, plain, only, before)?;
-        let mut protected = BTreeSet::new();
-        let mut removed_from_index = BTreeSet::new();
+        let mut id = String::new();
         if !plain && only.is_none() {
             // --revs-only returns no revision for an unborn branch.
-            let id = self.text(&["rev-parse", "--revs-only", "HEAD"])?;
-            if !id.is_empty() {
-                check_id(&id)?;
-                let head = self.commit(&id)?;
-                for c in &candidates {
-                    if c.extra && head.files.contains_key(&c.path) {
-                        removed_from_index.insert(c.path.as_str());
-                    }
-                }
-                protected.extend(
-                    head.files
-                        .into_values()
-                        .filter(|e| e.mode != 0o160000)
-                        .map(|e| e.id),
-                );
-                shot.checkout = Some(id);
+            id = self.text(&["rev-parse", "--revs-only", "HEAD"])?;
+        }
+        // Git lists both at the same time.
+        let mut other = self.reader.operation();
+        other.deadline = self.deadline;
+        let (listed, head) = std::thread::scope(|scope| {
+            let commit = (!id.is_empty()).then(|| {
+                scope.spawn(|| {
+                    check_id(&id)?;
+                    other.commit(&id)
+                })
+            });
+            let listed = self.listings(&dir, plain, only, before);
+            let head = commit.map(|commit| {
+                commit
+                    .join()
+                    .unwrap_or_else(|_| bail!("cannot read the commit"))
+            });
+            (listed, head)
+        });
+        let head = head.transpose()?;
+        let (mut shot, mut files, candidates) = listed?;
+        let head = head.as_ref();
+        self.sizes(&mut files, head)?;
+        shot.checkout = head.and_then(|head| head.commit.clone());
+        let protected = Protected {
+            files: head.map(|head| &head.files),
+            ..Default::default()
+        };
+        let mut removed_from_index = BTreeSet::new();
+        for c in candidates.iter().filter(|c| c.extra) {
+            if head.is_some_and(|head| head.files.contains_key(&c.path)) {
+                removed_from_index.insert(c.path.as_str());
             }
-            self.preserve_index(&mut shot, &protected, &mut remaining)?;
+        }
+        if !plain && only.is_none() {
+            self.preserve_index(&mut shot, &mut files, &protected, &mut remaining)?;
         }
         // Like Git, take the executable bit from the index where the disk's
         // means nothing. A clean checkout is then the tree of its commit.
@@ -667,7 +843,7 @@ impl Operation<'_> {
         if only.is_none() && candidates.iter().any(|c| c.index.is_some()) {
             *cache = Cache::open(store.as_ref(), root);
         }
-        let mut uncertain = Snapshot::default();
+        let mut uncertain = BTreeMap::new();
         for batch in candidates.chunks(4096) {
             let attrs = if plain {
                 Vec::new()
@@ -777,26 +953,28 @@ impl Operation<'_> {
                             mode,
                             ..index.clone()
                         };
-                        uncertain.files.insert(path.clone(), index);
+                        uncertain.insert(path.clone(), index);
                         continue;
                     }
                 }
                 if c.extra {
                     shot.untracked.push(path.clone());
                 }
-                shot.files.insert(path.clone(), entry);
+                files.insert(path.clone(), entry);
             }
         }
-        self.sizes(&mut uncertain.files)?;
+        self.sizes(&mut uncertain, None)?;
         if only.is_none() {
-            uncertain.stored = std::mem::take(&mut shot.stored);
-            self.preserve_index(&mut uncertain, &protected, &mut remaining)?;
-            shot.stored = uncertain.stored;
-            shot.fingerprints.extend(uncertain.fingerprints);
+            self.preserve_index(&mut shot, &mut uncertain, &protected, &mut remaining)?;
         }
-        shot.files.extend(uncertain.files);
+        files.extend(uncertain);
+        // The version before this one also has the parts with files that changed since the
+        // commit.
+        let before = kept::newest(only.is_none());
+        let like: Vec<_> = head.into_iter().chain(&before).map(|s| &s.files).collect();
+        shot.files = Files::new(files, &like);
         if only.is_none() {
-            shot.tree = self.tree_id(&shot.files, kind)?;
+            shot.tree = self.tree_id(&shot.files, head, kind)?;
         }
         self.check()?;
         Ok(shot)

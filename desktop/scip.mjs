@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { stallFileLinks } from "./documentation.mjs";
-import { atTheName, moveToName, point, rowKeys } from "./navigation.mjs";
+import { atTheName, closeSecond, moveToName, point, rowKeys } from "./navigation.mjs";
 import { liveBody, routesApply, settles } from "./responses.mjs";
 
 // Small wire fixture independent of the reader's decoder. The two identically
@@ -140,7 +140,9 @@ async function explained(page, key, steps) {
       name: CSS.highlights.get("follow")?.values().next().value?.toString(),
       focus: [document.hasFocus(), document.activeElement?.className],
       open: Array.from(
-        document.querySelectorAll(".signature, .usagePanel, .peek, .banner, dialog[open], footer"),
+        document.querySelectorAll(
+          ".signature, .usagePanel, .secondPane, .banner, dialog[open], footer",
+        ),
         (node) => `${node.className || node.localName}: ${node.textContent.slice(0, 160)}`,
       ),
     }));
@@ -152,7 +154,7 @@ async function explained(page, key, steps) {
 
 async function changeDuringLookup(page, attach) {
   // Deliver the old lookup only after the reader has received the new
-  // attachment. Where used should retry, and Peek must drop its old rows.
+  // attachment. Where used should retry, and the second pane must not open old rows.
   for (const [key, current, next] of [
     ["w", "more.ts", "extra.ts"],
     ["v", "extra.ts", "more.ts"],
@@ -184,7 +186,7 @@ async function changeDuringLookup(page, attach) {
       if (key === "w") {
         await page.locator(".usageFile").filter({ hasText: next }).waitFor();
         await page.keyboard.press("Escape");
-      } else assert.equal(await page.locator(".peek").count(), 0);
+      } else assert.equal(await page.locator(".secondPane").count(), 0);
     });
   }
 }
@@ -210,12 +212,14 @@ async function earlyUses(page, review, run) {
     assert.equal(await panel.locator(".locationCount").textContent(), "64+");
     await panel.locator(".results button").first().hover();
     await page.keyboard.press("v");
-    const peek = page.locator(".peek");
-    await peek.waitFor();
+    const second = page.locator(".secondPane");
+    await second.waitFor();
     run("detach", "HEAD");
     release.resolve();
     await panel.waitFor({ state: "hidden" });
-    await peek.waitFor({ state: "hidden" });
+    // The code in it is still that code.
+    assert.equal(await second.count(), 1);
+    await page.keyboard.press("q");
   } finally {
     release.resolve();
     await page.unroute(pattern, hold);
@@ -431,8 +435,8 @@ async function earlyGo(page, attach) {
     // Exact targets in the same batch are already usable.
     await point(page, "obj.find", "find", "base");
     await page.keyboard.press("v");
-    await page.locator(".peek").filter({ hasText: "extra.ts" }).waitFor();
-    await page.keyboard.press("Escape");
+    await page.locator(".secondPane").filter({ hasText: "extra.ts" }).waitFor();
+    await page.keyboard.press("q");
     await point(page, "math.compute", "compute", "base");
     await card.waitFor();
     await page.keyboard.press("g");
@@ -500,13 +504,13 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await attached.waitFor();
     await press("v");
     await page
-      .locator(".peek")
+      .locator(".secondPane")
       .filter({ hasText: "base · line 1" })
       .filter({ hasText: "extra.ts" })
       .waitFor();
-    assert.doesNotMatch(await page.locator(".peek").textContent(), /\bSCIP\b/);
-    await press("Escape");
-    await page.locator(".peek").waitFor({ state: "hidden" });
+    assert.doesNotMatch(await page.locator(".secondPane").textContent(), /\bSCIP\b/);
+    await press("q");
+    await page.locator(".secondPane").waitFor({ state: "hidden" });
     const beforeHover = requests.length;
     await point(page, "remote()", "remote");
     await card.filter({ hasText: "Sends work to another process." }).waitFor();
@@ -580,7 +584,7 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
       await panel.waitFor({ state: "hidden" });
       await page.unroute("**/owner/navigation", never);
       assert.equal(await page.locator('.code[aria-label="main.ts"]').count(), 1);
-      assert.equal(await page.locator(".peek").count(), 0);
+      assert.equal(await page.locator(".secondPane").count(), 0);
       await point(page, "obj.find", "find");
       await card.filter({ hasText: "more.ts · 1" }).waitFor();
       await press("w");
@@ -709,7 +713,8 @@ async function otherIndexes(page, review, run, attach) {
   await page.unroute("**/owner/navigation", never);
   assert.equal(await page.locator('.code[aria-label="main.ts"]').count(), 1);
 
-  // A recalled list and its Peek follow the index of their own comparison.
+  // A recalled list follows the index of its own comparison, and the second pane
+  // that it filled stays.
   attach("HEAD", "more.ts");
   await attached.waitFor();
   await page.getByRole("button", { name: "Close locations" }).first().click();
@@ -721,16 +726,18 @@ async function otherIndexes(page, review, run, attach) {
   await recall();
   await panels.locator(".results button").last().hover();
   await press("v");
-  const peek = page.locator(".peek");
-  await peek.filter({ hasText: "more.ts" }).waitFor();
+  const second = page.locator(".secondPane");
+  await second.filter({ hasText: "more.ts" }).waitFor();
   attach("earlier", "extra.ts");
   await attached.waitFor();
   await paint(page);
   assert.equal(await panels.count(), 1);
-  assert.equal(await peek.count(), 1);
+  assert.equal(await second.count(), 1);
   run("detach", "HEAD");
   await changed.waitFor();
   assert.equal(await panels.count(), 0);
+  assert.equal(await second.count(), 1);
+  await closeSecond(page);
   // Called back from history, its rows are still those of the old index.
   await press("Escape");
   await changed.waitFor({ state: "detached" });
@@ -795,11 +802,11 @@ async function parserFiles(page, { read, uses, recall, panels, changed }) {
   }
 }
 
-// The rows of a list that such a change leaves open still open, as does the Peek
-// of one, with and without an attached index.
+// The rows of a list that such a change leaves open still open, and v
+// still shows one, with and without an attached index.
 async function keptRows(page, { read, uses, panels, detach }) {
   const navigation = "**/owner/navigation";
-  const peek = page.locator(".peek");
+  const second = page.locator(".secondPane");
   const row = panels.locator(".results button").first();
   let left;
   const answer = async (route) => {
@@ -851,18 +858,19 @@ async function keptRows(page, { read, uses, panels, detach }) {
       assert.equal(await panels.count(), 1, which);
       await row.hover();
       await page.keyboard.press("v");
-      await peek.waitFor().catch(() => assert.fail(`v did nothing: ${which}`));
+      await second.waitFor().catch(() => assert.fail(`v did nothing: ${which}`));
       await change("without-0e3f");
-      assert.equal(await peek.count(), 1, `Peek closed: ${which}`);
+      assert.equal(await second.count(), 1, `the pane closed: ${which}`);
       await row.click();
       await panels
         .locator('.results button[aria-current="true"]')
         .waitFor()
         .catch(() => assert.fail(`the row did not open: ${which}`));
+      await closeSecond(page);
       await page.keyboard.press("Escape");
       // The row was in this file too. Its lines are there before Back has loaded, which
       // builds them again and closes the list that the next round has open by then.
-      const pane = await page.locator(".code .block").elementHandle();
+      const pane = await page.locator("#source .block").elementHandle();
       await page.goBack();
       await pane.waitForElementState("hidden");
       await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
@@ -882,7 +890,7 @@ async function staleActions(page, review, run, attach) {
       url === "/owner/events" ? new Promise(() => {}) : fetch(url, init);
   });
   try {
-    for (const action of ["g", "w", "row", "peek"]) {
+    for (const action of ["g", "w", "row"]) {
       attach("HEAD", "more.ts");
       if (page.url() === review.items[0].url) await page.reload();
       else await page.goto(review.items[0].url);
@@ -890,17 +898,9 @@ async function staleActions(page, review, run, attach) {
       const card = page.locator(".signature");
       await card.filter({ hasText: "more.ts · 1" }).waitFor();
       const row = page.locator(".usagePanel button[data-index]").first();
-      const open = page.getByRole("button", {
-        name: "Open definition",
-        exact: true,
-      });
       if (action === "row") {
         await page.keyboard.press("w");
         await row.waitFor();
-      }
-      if (action === "peek") {
-        await page.keyboard.press("v");
-        await open.waitFor();
       }
       run("detach", "HEAD");
       const refreshed = page.waitForResponse(
@@ -910,7 +910,6 @@ async function staleActions(page, review, run, attach) {
           res.request().postDataJSON().side === "head",
       );
       if (action === "row") await row.click();
-      else if (action === "peek") await open.click();
       else await page.keyboard.press(action);
       if (action === "w" || action === "row")
         await page.locator(".usagePanel .provenance").getByText("Possible uses").waitFor();
@@ -1286,21 +1285,21 @@ export async function repositoryIndexes(page, fixture) {
     await press("Escape");
     await point(page, "fn total", "add");
     await press("v");
-    await show(page.locator(".peek"), "head · line 1");
-    await press("Escape");
+    await show(page.locator(".secondPane"), "line 1");
+    await press("q");
     await point(page, "fn main", "tall");
     await press("v");
-    await show(page.locator(".peek"), "head · too large to display");
-    await press("Escape");
+    await show(page.locator(".secondPane"), "that this view shows");
+    await press("q");
     await point(page, "fn main", "raw");
     await press("v");
-    await show(page.locator(".peek"), "head · cannot display binary content");
-    await press("Escape");
+    await show(page.locator(".secondPane"), "binary file");
+    await press("q");
     await point(page, "fn main", "big");
     await show(page.locator(".signature"), "too large to index");
     await press("v");
-    await show(page.locator(".peek"), "too large to index");
-    await press("Escape");
+    await show(page.locator(".secondPane"), "too large to index");
+    await press("q");
     await point(page, "fn main", "pick");
     await press("g");
     await page
@@ -1308,18 +1307,16 @@ export async function repositoryIndexes(page, fixture) {
       .filter({ hasText: "generated.rs" })
       .hover();
     await press("v");
-    await show(page.locator(".peek"), "too large to index");
-    await page.mouse.move(8, 8);
-    await press("Escape");
+    await show(page.locator(".secondPane"), "too large to index");
     await page
       .locator(".definitionPanel button.candidateRow")
       .filter({ hasText: "other.rs" })
       .hover();
     await press("v");
-    await show(page.locator(".peek"), "head · too large to display");
+    await show(page.locator(".secondPane"), "that this view shows");
     await page.mouse.move(8, 8);
-    await press("Escape");
-    await press("Escape");
+    await press("q");
+    await press("q");
     await source("SCIP").click();
     const focus = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
     put("Cargo.lock", "after");

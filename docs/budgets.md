@@ -172,18 +172,18 @@ milliseconds unless a row says otherwise.
   | First result of a rare name | 2.0 s (5.9) | 0.6 s (1.8) |
   | Daemon after a search | 27 MB (24) | 28 MB (24) |
   | Page after *Find a file* | 57 MB (45) | — |
-- Peek scrolls the whole file (2026-12-26, 87e8fa3a, a 4-core Xeon at 2.30 GHz, slower than the machine
-  above, headless Chrome). It keeps the budgets for opening and scrolling the reader. Generated
-  TypeScript, median / p95 / max in ms: 21 repeated opens from the key to the next frame, and 237
-  frames of 120 pixels each.
+- Both panes open (2026-12-28, #133, a 4-core machine 1.5 times slower than that of the budget, headless
+  Chrome at 1920×900, generated TypeScript). They keep the budgets for opening and scrolling. Median /
+  p95 / max in ms: 21 repeated `v` from the key to the frame after its rows are there, which is one or two frames later than
+  the paint, and the main-thread work of 237 frames of 120 pixels each. Peek is what the second pane
+  replaced, measured in the same way.
 
-  | File | Open, before | Open | Scroll Peek | Scroll the reader |
-  | --- | --- | --- | --- | --- |
-  | 5,000 lines | 19.2 / 20.1 / 21.3 | 20.9 / 25.6 / 27.6 | 4.06 / 4.79 / 6.94 | 4.23 / 5.13 / 9.85 |
-  | 30,000 lines | 19.3 / 21.3 / 22.4 | 20.6 / 22.0 / 24.0 | 3.88 / 4.71 / 13.03 | 4.38 / 5.59 / 7.43 |
+  | File | Open, Peek | Open | Scroll Peek | Scroll the second pane | Scroll the main one, alone | With both open |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | 5,000 lines | 60.8 / 65.5 / 65.5 | 43.7 / 45.5 / 71.7 | 8.0 / 8.7 / 9.2 | 1.8 / 2.9 / 3.6 | 1.3 / 1.5 / 1.8 | 2.1 / 2.3 / 2.9 |
+  | 30,000 lines | 56.0 / 60.9 / 63.4 | 48.5 / 78.3 / 84.3 | 7.9 / 9.1 / 10.5 | 1.6 / 1.8 / 2.3 | 1.5 / 2.3 / 2.7 | 2.4 / 3.5 / 4.5 |
 
-  The first open of the longer file took 243 ms before and 234 ms now, because the daemon reads it then.
-  No frame was blank.
+  The first open took 79 and 85 ms, before 59 and 52. No frame was blank.
 - The location list is the viewer's share of the assistant's budget, run over MCP `show` with no
   model. The provider's time before the tool call is outside the budget.
 - Idle memory is the daemon alone after 75 s without activity, during which the in-memory index
@@ -279,7 +279,7 @@ to build.
 
 | Budget | Target | Latest | Measured |
 | --- | --- | --- | --- |
-| Client JavaScript at startup, compressed | Under 200 KB | 133,997 bytes at gzip level 9 | 2026-12-26, 87e8fa3a |
+| Client JavaScript at startup, compressed | Under 200 KB | 155,562 bytes at gzip level 9 | 2026-12-29, 26c6dfbf |
 | Setup from install to first review | One command, `rvw install`, no configuration | Passes in every `make acceptance` run | — |
 
 The JavaScript figure counts the startup bundle. It leaves out Electron, CSS, separately loaded
@@ -305,6 +305,34 @@ median / p95 / max).
 
 *Where used* on a version that has just come waits for its index. In Go `g` opens a choice instead of
 jumping while 3,000 untracked files leave the index incomplete: the 6 others, and some before.
+
+## Very large repositories
+
+Targets for up to 400,000 files on the machine of the budgets, and one run each on a 4-core cloud Linux
+that is 1.5 times slower (2026-12-29, #1127, release build, headless Chrome at 1280×800, files in the
+disk cache). In brackets `main` at 3e2a78a2 with its limit of 100,000 raised. The one with 400,001 files is
+generated, with 20,041 folders. The one with 49,981 is a part of it.
+
+| | Target | 49,981 files | Linux 6.18, 91,166 | Kibana, 143,314 | 400,001 files |
+| --- | --- | --- | --- | --- | --- |
+| `rvw <folder>` returns | 3 s | 0.27 s (0.9) | 1.6 s (2.3) | 2.9 s (5.8) | 3.4 s (10.3) |
+| First source after that | 500 ms | 0.25 s (0.4) | 0.24 s (0.9) | 0.25 s (0.8) | 0.26 s (1.4) |
+| Explorer complete | 500 ms | 0.27 s (2.5) | 0.25 s (6.0) | 0.26 s (25.7) | 0.28 s (97.8) |
+| Sent to the page by then | 2 MB | 0.9 MB (22) | 0.9 MB (35) | 0.9 MB (72) | 0.9 MB (166) |
+| *Find a file*, first match | 500 ms | 0.09 s (0.16) | 0.14 s (0.26) | 0.37 s (0.65) | 0.46 s (0.79) |
+| Submit 300 changed files | 1 s | 0.16 s (0.8) | 0.25 s (1.5) | 1.0 s (5.3) | 0.9 s (5.5) |
+| `j`, median of ten | 150 ms | 58 ms (70) | 56 ms (93) | 86 ms (424) | 94 ms (745) |
+| An edit is noticed | 8 s | 1.7 s (2.6) | 1.7 s (3.1) | 3.2 s (7.6) | 5.5 s (13.9) |
+| Processor while a window watches | 40 % of a core | 10 % (37) | 16 % | 30 % (82) | 30 % (98) |
+| Daemon before the parser has its index | 500 MB | 65 MB (322) | 86 MB (508) | 157 MB (1,791) | 335 MB (3,044) |
+| Daemon 80 s after the window closed | 50 MB | — | 42 MB (46) | 41 MB (42) | 42 MB (42) |
+
+- The parser index then takes up to 2.8 GB, as before. It has a limit of its own.
+- An edit of one file saves 0.05 to 0.2 MB, before 54 MB with 400,000 files.
+- A look at the working tree takes 0.3 s for Linux, 0.75 for Kibana and 1.15 for 400,000 files, where
+  `git status` alone takes 0.8.
+- A filter that matches 179,578 of 400,001 files is complete after 2.8 s. *Contains* takes as long as a
+  search, 5.4 s there.
 
 ## Not yet measured
 

@@ -3860,7 +3860,7 @@ async fn files_with_a_typescript_configuration_of_their_own_need_an_index_built_
     let call = nav.point("head", "definition", 1, 1).await?;
     assert_eq!(call["answer"]["badge"], "scip", "{call}");
     assert_eq!(call["answer"]["target"]["path"], "nested/a.ts");
-    // Peek calls a skipped file too large to index.
+    // The second pane calls a skipped file too large to index.
     assert!(call["answer"]["target"]["skipped"].is_null(), "{call}");
     let uses = nav.point("head", "references", 1, 1).await?;
     let targets = uses["answer"]["targets"].as_array().unwrap();

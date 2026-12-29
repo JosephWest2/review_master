@@ -44,7 +44,13 @@ import {
   zoomComments,
 } from "./comments.mjs";
 import { diagrams } from "./diagrams.mjs";
-import { exploration, filteredFiles, indexAfterCommit, lateColours } from "./exploration.mjs";
+import {
+  exploration,
+  filteredFiles,
+  indexAfterCommit,
+  largeExplorer,
+  lateColours,
+} from "./exploration.mjs";
 import { flags, installation, mac, motion } from "./installation.mjs";
 import { controlsAndMotion } from "./motion.mjs";
 import {
@@ -58,7 +64,6 @@ import {
   lateAnswers,
   listsAtTheName,
   mouseNames,
-  peekNames,
   pinnedLists,
   point,
   skippedNames,
@@ -68,12 +73,12 @@ import {
 import { fileNotes, noteFromAnotherComparison, noteReview } from "./notes.mjs";
 import { resizePanes } from "./panes.mjs";
 import { parts } from "./parts.mjs";
-import { wholeFileInPeek } from "./peek.mjs";
 import { keepsThePlace } from "./place.mjs";
 import { placementProbe } from "./probe-placement.mjs";
 import { readReview } from "./reading.mjs";
 import { attachedNavigation } from "./scip.mjs";
 import { readingContext } from "./scroll.mjs";
+import { secondPane } from "./second.mjs";
 import { browserSelections } from "./selections.mjs";
 import { shortcuts } from "./shortcuts.mjs";
 import { ownStylesheet } from "./stylesheet.mjs";
@@ -1657,9 +1662,8 @@ async function installed(t, part, pages, phase) {
   await visibleDestinations(page, code.review, phase, window);
   phase("desktop lists at the name");
   await listsAtTheName(page, code.review, window);
-  phase("desktop Peek names");
-  await peekNames(page, code.review);
-  await wholeFileInPeek(page, root, env, rvw);
+  phase("desktop second pane");
+  await secondPane(page, root, env, rvw);
   phase("desktop closing letter");
   await closingLetter(page, code.review, window);
   phase("desktop pinned lists");
@@ -2250,9 +2254,8 @@ async function installed(t, part, pages, phase) {
   await visibleDestinations(tab, code.review, phase);
   phase("browser lists at the name");
   await listsAtTheName(tab, code.review);
-  phase("browser Peek names");
-  await peekNames(tab, code.review);
-  await wholeFileInPeek(tab, root, env, rvw);
+  phase("browser second pane");
+  await secondPane(tab, root, env, rvw, true);
   phase("browser pinned lists");
   await pinnedLists(tab, code.review);
   phase("browser late answers");
@@ -2356,6 +2359,7 @@ async function reviewsInBrowser(
   await keepsThePlace(tab, root, env, rvw);
   phase("filtered files");
   await filteredFiles(tab, root, env, rvw, pairBrowser);
+  await largeExplorer(tab, root, env, rvw, pairBrowser);
   phase("index after a commit");
   await indexAfterCommit(tab, root, env, rvw, pairBrowser);
   phase("viewer comparison");

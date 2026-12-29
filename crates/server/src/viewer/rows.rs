@@ -16,6 +16,9 @@ enum Layout {
     Unified,
     Split,
     New,
+    // One side of the file and nothing of the other, for the second pane.
+    Head,
+    Base,
 }
 
 #[derive(Deserialize)]
@@ -440,6 +443,8 @@ impl Cache {
         let after = selection(head.lines, req.lines)?;
         let mut layout = match req.layout {
             Layout::Split | Layout::New if file.comparison => data.split(),
+            Layout::Head => one_side(&data.rows, |r| r.head.is_some(), |r| [None, Some(r)]),
+            Layout::Base => one_side(&data.rows, |r| r.base.is_some(), |r| [Some(r), None]),
             _ => data
                 .rows
                 .iter()
@@ -702,7 +707,7 @@ impl Cache {
         if file.comparison && base.lines > 0 && head.lines > 0 && rows.iter().any(|r| r.changed) {
             match req.layout {
                 Layout::Split | Layout::New => mark_words(&mut rows, &layout[offset..next]),
-                Layout::Unified => mark_words(&mut rows, &data.split()),
+                _ => mark_words(&mut rows, &data.split()),
             }
         }
         let bytes = json(Page {
@@ -731,6 +736,19 @@ impl Cache {
             file.previous.clone().unwrap_or_else(|| file.path.clone()),
         ))
     }
+}
+
+fn one_side(
+    rows: &[Row],
+    has: fn(&Row) -> bool,
+    place: fn(&Row) -> [Option<&Row>; 2],
+) -> Vec<SplitRow<'_>> {
+    let rows = rows.iter().filter(|r| has(r));
+    rows.map(|r| {
+        let [left, right] = place(r);
+        SplitRow { left, right }
+    })
+    .collect()
 }
 
 fn source<'a>(rows: impl Iterator<Item = &'a Row>) -> String {

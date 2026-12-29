@@ -29,7 +29,7 @@ data to maintain, and an attached precise index answers these.
 
 **Decision.** The mouse pointer names the target, and there is no text cursor. A selection
 overrides the pointer, and single keys act on the target. Clicking a name selects its text,
-including in Peek. Hovering elsewhere shows documentation without changing that choice.
+in either pane. Hovering elsewhere shows documentation without changing that choice.
 Click away or press Esc to return to pointing. After a jump, the arrow keys move the
 target, so the viewer can be used without a mouse.
 
@@ -331,3 +331,22 @@ measurements showing reviews need indexes of commits other than the one checked 
 be absent, and adding it changes the person's toolchain. Building at a commit in a temporary
 checkout: a second full build of every dependency for each commit. Several builds at once: each
 can take gigabytes.
+
+## D41: A second pane instead of Peek
+
+**Decision.** The code view is there twice, as a main pane and a second one. `v` opens in the second
+and `g` in the main one, wherever the name is. The second pane stays until the person closes it, has a
+history of its own, and shows one side of a file in the version of the main pane. The keys act in the
+pane that the pointer last moved in.
+
+**Status.** From the owner 2026-12-28 ([#133](https://github.com/JosephWest2/review_master/issues/133)). Built.
+
+**Reason.** Who explores code keeps one place as a reference while the other moves. A card that
+closed with the next jump could not be that. Both panes use one renderer, because Peek's own had to be
+given wrapping, cards, lists, selection and comments one by one, and each differed a little.
+
+**What would change it.** Wish for a third place, or for tabs in one.
+
+**Alternatives.** Keeping Peek and letting it stay: a second renderer to keep equal. A selected name
+that keeps the keys across panes, as with Peek: after a click in the code, `v` on a name in the second
+pane would open the clicked one again. Layouts in the second pane: a definition has one side.
