@@ -171,6 +171,35 @@ fn a_snapshot_with_one_list_of_all_files_still_opens() {
     assert!(saved.files() == shot.files() && saved.files().len() == 2);
 }
 
+#[test]
+fn a_commit_of_more_than_a_hundred_thousand_files_opens() {
+    let r = Repo::new();
+    r.file("empty", "");
+    let blob = r.git(&["hash-object", "-w", "empty"]);
+    let list: String = (0..100_001)
+        .map(|i| format!("100644 blob {blob}\t{i:06}\n"))
+        .collect();
+    r.file("list", list);
+    let list = fs::File::open(r.path.join("list")).unwrap();
+    let tree = Command::new("git")
+        .arg("-C")
+        .arg(&r.path)
+        .arg("mktree")
+        .stdin(list)
+        .output();
+    let tree = String::from_utf8(tree.unwrap().stdout).unwrap();
+    let commit = r.git(&["commit-tree", "-m", "large", tree.trim()]);
+    let shot = r.unhurried().snapshot(&commit).unwrap();
+    assert_eq!(shot.files().len(), 100_001);
+    let small = r.reader.clone().with_budgets(Budgets {
+        files: 100_000,
+        ..Default::default()
+    });
+    // The person can raise the limit.
+    let error = small.snapshot(&commit).unwrap_err().to_string();
+    assert!(error.contains("more than 100,000 files") && error.contains("git.files"));
+}
+
 /// An edit saves what it changed, and leaves the parts of all other files as they are.
 #[test]
 fn versions_share_the_parts_that_are_the_same() {
