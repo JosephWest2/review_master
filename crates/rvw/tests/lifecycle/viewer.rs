@@ -498,6 +498,15 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
             .iter()
             .all(|row| row[3].is_null() && row[4].is_null())
     );
+    // Each side alone has all of its lines, one in each row, and none of the other.
+    for (side, other, total) in [("base", "head", 48), ("head", "base", 40)] {
+        let one = page("runs", &[23], json!({"layout":side}));
+        assert_eq!(one["total"], total);
+        for (i, row) in one["rows"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(row[side]["line"], i + 1);
+            assert!(row[other].is_null());
+        }
+    }
     // A run that is not there changes nothing.
     assert_eq!(removed(&page("runs", &[7, 26], json!({}))), marks);
     // Nor do unchanged lines that were opened, and are removed now.

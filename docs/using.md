@@ -83,7 +83,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   without line ranges opens at the first change of its file. A review
   without a reading list opens at the first change of the first changed file.
 - The current item's note opens at the top right, below the controls in a narrow window, and takes
-  up to 40% of the window's height, less while Peek is open. Its place stays free for an item
+  up to 40% of the window's height. Its place stays free for an item
   without a note, so the controls do not move. A note with a diagram takes all of
   that from the start, except for a flowchart from left to right, which can move the code when it
   is drawn. *Show all* (`Shift-n`) opens a longer one whole over the code, until you
@@ -152,8 +152,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - Click the path above the code to copy the absolute path. A toast shows what was
   copied. Press `l` to copy a reference such as
   `/project/src/main.rs:12-15 @ <full commit hash>` for the selection or the current line.
-  A drag out of Peek copies only the source lines selected inside it. Stopping at the start
-  of the next line leaves it out. Rendered Markdown uses the selected blocks' source lines
+  Stopping a selection at the start of the next line leaves that line out. Rendered Markdown uses the selected blocks' source lines
   or the pointed or first visible block. The old side uses its own path, commit and line
   numbers. A snapshot without a commit says `WORKTREE`.
   To include the complete lines, use `rvw config set viewer.reference_format=with_text`.
@@ -222,25 +221,38 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 ## Pointing and navigating
 
 - Point at a name or click it to select it. The selected name stays marked while you hover
-  over other names to read their documentation. Click another name in the viewer or
-  Peek to move the selection. While the name is out of view, keys use the pointer again.
+  over other names to read their documentation. Click another name in either pane
+  to move the selection. While the name is out of view, keys use the pointer again.
   Scroll back to resume using the name. Click outside a name in the code or press Esc to clear the
   selection. Esc closes open cards and then panels first, and a notice that something failed. So does
   `q`, except while you type in a text field or in the box of a comment.
   Drag to select text or double-click a word. Ctrl or Cmd + C copies what was marked last, in
   the code or beside it.
-- Press `g` to go to the definition, `v` to peek, `w` for *Where used* (changed files first)
+- Press `g` to go to the definition, `v` to open it in the second pane, `w` for *Where used* (changed files first)
   or `f` to search the open file. A right click keeps its browser action.
 - A jump to a definition, a use, a range, a comment or an agent's place shows some lines above it, or
   all the removed lines that it replaced if they take at most half of the pane. When the place is
   in view already, the code does not move.
-- Peek opens at the bottom, on the marked definition with a few lines above it, and scrolls
-  through the whole file by itself. Names in it have the same cards and can be selected the same
-  way, and their lists open in it. `v` on one of them shows that definition instead. In a
-  comparison it shows only the side of the name. `viewer.peek_lines` sets how many lines it shows.
-  The code moves up only as far as the line you opened it from needs, and back when Peek closes,
-  unless you scrolled. It does not move for a row of a list.
-- Shift-click extends a selection. Ctrl-click (Cmd-click on macOS) follows a name directly, in Peek too.
+- `v` opens a definition, a use or a row of a list in the **second pane**, and `g` opens it in the
+  main one, wherever the name is: in either pane, in a list or under its card. The second pane stays,
+  at its place in the file, while you go on in the main one, search or go back there. The next `v`
+  takes its place. `q` or its button closes it, and Escape does not. It is there after a reload of
+  the page, and closes when you open another repository.
+- It is to the right of the code when both have room for about 70 columns, and at the bottom
+  otherwise. `Shift-v` moves it, and `viewer.second_pane` keeps the choice (`auto`, `right` or
+  `bottom`). Drag the border between them. Each of the two places keeps its size. The line that you
+  read stays at its height meanwhile, or comes up as far as it needs to stay in view.
+- Names there have the same colours, cards, lists and marks. In a comparison it shows only the side of
+  the name, and the definition stays marked in blue. A rendered document, *Find*, *Go to line* and the
+  layouts are for the main pane, and `y` wraps the lines of both.
+- Keys act in the pane that you last moved the pointer in, or that Tab brought the focus to. After a
+  jump in the main pane they act there, until the pointer moves. So `Alt-Left` and `Alt-Right` with the pointer over the
+  second pane go through what `v` opened, and leave the history of the main one alone. `f` over it finds
+  the name in the file of the main pane, and `F8`, `j`, `k`, `x` and the changes are always for the main one.
+- It shows the same version as the main pane, also after a reload or a new revision. It finds the line
+  again there, and says when the file has changed since you opened it or is gone. An old side keeps
+  its line number. What an agent shows opens in the main pane.
+- Shift-click extends a selection. Ctrl-click (Cmd-click on macOS) goes to a definition as `g` does, in either pane.
   Alt+Left goes back. A pointer resting on a list stays inactive until it moves, even when a
   zoom uncovers code under it.
 - Pointing at a resolved name shows its signature, how it was found, owner, path and comment
@@ -268,7 +280,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - `F8` and `Shift-F8` step through the list under the pointer, or the newest list elsewhere,
   even one out of view.
   `Esc` closes one list in the same order and returns focus to the code. Over a list, ↑ and ↓
-  step through it. Over a row, `g` opens that row and `v` shows it in Peek, even with a name
+  step through it. Over a row, `g` opens that row and `v` shows it in the second pane, even with a name
   selected. With no visible clicked name, `f` finds the list’s name and `w` shows its uses.
 - Offline cards cover Python built-ins, Go predeclared identifiers, Rust primitives and JavaScript
   standard globals. For some Python functions the definition opens bundled source, read-only.
@@ -380,7 +392,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   opened at chosen lines, or while a card, marked text or a comment is open, *Changed on disk*
   waits for you to *Reload*. Lines that are in the file more than once can also wait. The page then looks for the lines
   less and less often, up to once a minute, and soon after you scroll to others. For other files it stays on its version while
-  Peek, a list or a jump that waits is open, and up to a minute for a hover card or marked text.
+  a list or a jump that waits is open, and up to a minute for a hover card or marked text.
   *Other files changed on disk* over the code, or *Older version* in a narrow window, then says that a
   newer one is there. *Reload*, also a command, goes on at once and closes them. With no comparison, a
   file that was renamed meanwhile offers its new name. *Find a file*, *Search in all files* and the explorer show the newest
@@ -396,7 +408,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - A new version that the window goes on to by itself closes nothing that you opened.
 - What you open while a review, a revision or a comparison loads, such as *Find a file* or the
   summary, stays open when it comes, with what you typed. An answer, a comment or a new entry of
-  the reading list is for the revision on screen, and opening one stops the load and says so. Peek, a list of
+  the reading list is for the revision on screen, and opening one stops the load and says so. A list of
   uses and a whole note go with their code.
 - You can read while indexing runs; a request that needs the index shows progress, and an
   incomplete index is marked.
@@ -433,17 +445,15 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 
 ## Commenting
 
-- Point at a line, in the reader or in Peek, or select text and press `c` to comment. You can also
+- Point at a line, in either pane, or select text and press `c` to comment. You can also
   comment on a file or the review. Marked text counts wherever the pointer is, for `c`, `p` and `l`,
   while some of it can be read. Without it, the *Comment* button means the line you clicked or went
   to last, while that is in view, also after a change to a layout that shows it.
 - After a click on a line, the arrow keys go on from it until the mouse moves. With a clicked name or
   marked text they scroll, and it stays selected.
-- In Peek, start and end the selection inside the code. Stopping at the start of the next line
-  leaves it out. Both `c` and `p` use the excerpt's file, side, lines and snapshot.
-  When Peek opens under a resting pointer, these keys stay with the reader's line until the
-  pointer moves. Code that is marked in the reader comes before a line in Peek. Check the location
-  at the top of the editor before sending.
+- When the second pane opens under a resting pointer, these keys stay with the line of the main pane
+  until the pointer moves. Code that is marked in either pane comes before the line under the pointer.
+  Check the location at the top of the editor before sending.
 - In a review or while exploring, `p` opens the same box with **Push** checked. A new comment with
   `c` starts unchecked. You can change the toggle in the box. In a review's custom comparison,
   the selected text must map back to the submission. If it doesn't, the question stays in the editor.

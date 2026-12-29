@@ -821,7 +821,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Code size",
             100,
             [50, 300],
-            "Size of source code in the reader, its cards and Peek. It does not follow the interface size.",
+            "Size of source code in both panes and their cards. It does not follow the interface size.",
             "scale zoom text font size larger smaller",
             "global",
         ),

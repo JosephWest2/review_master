@@ -157,6 +157,14 @@ async function twoPlaces(page, url) {
   await press("Alt+ArrowLeft");
   await page.locator('#source[aria-label="counts.ts"] .source').first().waitFor();
   await stays("Back");
+  for (const wraps of [1, 0]) {
+    await press("y");
+    await second(page)
+      .locator(`.code${wraps ? ".wrap" : ":not(.wrap)"} .row`)
+      .first()
+      .waitFor();
+    await stays("Wrapping the lines");
+  }
 
   // It has a history of its own, for the same keys with the pointer over it.
   const address = page.url();
@@ -348,7 +356,9 @@ async function versions(page, url, revise, show) {
     await page.locator("#source .row.active").filter({ hasText: "import" }).waitFor();
     await second(page).locator(".currentRange").filter({ hasText: "function add200" }).waitFor();
   }
-  const height = await y(code, "function add200");
+  // The toolbar above can take another line for a second revision.
+  const height = async () => (await y(code, "function add200")) - (await code.boundingBox()).y;
+  const before = await height();
   const newer = (n) => page.getByText(`Open newer revision ${n}`).click();
   revise("next");
   await newer(2);
@@ -356,8 +366,7 @@ async function versions(page, url, revise, show) {
   const moved = rowAt(code, "function add200");
   await moved.waitFor();
   assert.equal(await moved.locator(".number").textContent(), String(line(200) + 10));
-  // The note that it changed takes a line above it.
-  assert.ok(Math.abs((await y(code, "function add200")) - height) < 40);
+  assert.ok(Math.abs((await height()) - before) < 2);
   revise("gone");
   await newer(3);
   await second(page).getByText("This file is not in this version").waitFor();

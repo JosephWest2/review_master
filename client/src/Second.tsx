@@ -37,7 +37,7 @@ interface Entry {
   marked: boolean;
 }
 
-const none = "This file is not in this version";
+const outside = "Range is outside the file";
 const idle = () => {};
 const contentOf = (page: Page, side: Side) =>
   (side === "base" ? page.before : page.after)?.id;
@@ -187,8 +187,8 @@ export function secondPane(
     const read = (entry: Entry) =>
       openRows(inputOf(at, entry)).ready.then(
         (page) => contentOf(page, entry.side) === entry.id,
-        // The pane says itself what is wrong with a file that is not there.
-        (e) => e.message === none,
+        // The pane says itself what else is wrong, such as a file that is gone.
+        (e) => e.message !== outside,
       );
     let next = entry;
     if (entry.marked && !(await read(entry))) {
@@ -209,8 +209,23 @@ export function secondPane(
     on(
       snapshot,
       () => {
-        const now = untrack(shown);
-        if (now) void bring(now.entry);
+        const entry = untrack(shown) && untrack(entries)[untrack(index)];
+        if (entry) void bring(entry);
+      },
+      { defer: true },
+    ),
+  );
+  // The lines wrap at the place where the reader is.
+  const [wraps, setWraps] = createSignal(untrack(wrap));
+  createEffect(
+    on(
+      wrap,
+      (on) => {
+        keep();
+        batch(() => {
+          setWraps(on);
+          setShown((now) => now && { ...now });
+        });
       },
       { defer: true },
     ),
@@ -422,7 +437,7 @@ export function secondPane(
         offline={offline()}
         renamed={async () => undefined}
         onward={() => ""}
-        wrap={wrap()}
+        wrap={wraps()}
         rendered={false}
         viewer={setViewer}
         editorPath={idle}
