@@ -47,13 +47,24 @@ impl Default for Budgets {
 }
 
 impl Budgets {
+    /// How much Git may say about so many files. A path with its ids and times takes about
+    /// 300 bytes in the longest list.
+    pub(super) fn listing(&self) -> usize {
+        MAX_OUTPUT.max(self.files.saturating_mul(1024))
+    }
     pub(super) fn too_many_files(&self) -> anyhow::Error {
         Refusal(format!(
-            "This repository has more than {},{:03} files and folders, which is more than Review Master opens.",
-            self.files / 1000,
-            self.files % 1000
+            "This repository has more than {} files and folders. The setting git.files is the limit. A million take about 200 MB of memory.",
+            grouped(self.files)
         ))
         .into()
+    }
+}
+
+fn grouped(n: usize) -> String {
+    match n {
+        0..1000 => n.to_string(),
+        _ => format!("{},{:03}", grouped(n / 1000), n % 1000),
     }
 }
 

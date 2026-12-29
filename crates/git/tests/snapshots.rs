@@ -905,6 +905,8 @@ fn missing_objects_shallow_unrelated_and_empty_diffs() {
             .join(format!(".git/objects/{}/{}", &blob[..2], &blob[2..])),
     )
     .unwrap();
+    // The commit was read before, and its list is kept for a while.
+    forget(Duration::ZERO);
     assert!(
         r.reader
             .snapshot("HEAD")
@@ -2497,7 +2499,8 @@ fn only_a_dirty_file_is_read_and_identical_repetition_writes_nothing() {
         read,
         std::collections::BTreeSet::from(["file17".to_owned()])
     );
-    assert_eq!(objects(&cache), 2); // blob and manifest
+    // The blob, the manifest and the list of files in two parts.
+    assert_eq!(objects(&cache), 4);
     let writes = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
     inotify::add_watch(
         &writes,

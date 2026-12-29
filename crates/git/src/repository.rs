@@ -214,7 +214,18 @@ impl Operation<'_> {
     }
 
     pub(super) fn commit(&mut self, id: &str) -> Result<Snapshot> {
-        self.commit_paths(id, None)
+        let key = format!("commit {id}");
+        if let Some(shot) = kept::snapshot(&key).filter(|s| self.fits(s)) {
+            // It is still in this repository.
+            self.batch(&[id.to_owned()], "commit", MAX_FILE + 128)?;
+            return Ok(shot);
+        }
+        let shot = self.commit_paths(id, None)?;
+        kept::keep(&key, &shot);
+        Ok(shot)
+    }
+    fn fits(&self, shot: &Snapshot) -> bool {
+        shot.files.len() + shot.folders.len() <= self.reader.budgets.files + 1
     }
 
     fn commit_paths(&mut self, id: &str, only: Option<&BTreeSet<String>>) -> Result<Snapshot> {
@@ -229,17 +240,17 @@ impl Operation<'_> {
             tree: tree.clone(),
             ..Default::default()
         };
-        let mut seen = BTreeSet::new();
+        let mut files = BTreeMap::new();
+        let mut folders = BTreeMap::from([(String::new(), tree)]);
         while !pending.is_empty() {
             self.check()?;
             let ids: Vec<_> = pending.iter().map(|(_, id)| id.clone()).collect();
-            let trees = self.batch(&ids, "tree", MAX_OUTPUT)?;
+            let trees = self.listing(|op, limit| op.batch(&ids, "tree", limit))?;
             for ((prefix, _), data) in std::mem::take(&mut pending).into_iter().zip(trees) {
                 for entry in gix_object::TreeRefIter::from_bytes(&data, hash_kind(id)) {
                     let entry = entry.map_err(|e| anyhow!("{}", diagnostic(&e.to_string())))?;
                     let name = String::from_utf8_lossy(entry.filename);
                     let path = format!("{prefix}{name}");
-                    self.charge(path.len())?;
                     if matches!(name, std::borrow::Cow::Owned(_))
                         || name.contains('/')
                         || path_ok(&path).is_err()
@@ -247,12 +258,17 @@ impl Operation<'_> {
                         shot.omit(&path);
                         continue;
                     }
-                    ensure!(seen.insert(path.clone()), "duplicate tree entry");
-                    if seen.len() > self.reader.budgets.files {
+                    ensure!(
+                        !files.contains_key(&path) && !folders.contains_key(&path),
+                        "duplicate tree entry"
+                    );
+                    // The first folder is the root.
+                    if files.len() + folders.len() > self.reader.budgets.files {
                         return Err(self.reader.budgets.too_many_files());
                     }
                     let oid = entry.oid.to_string();
                     if entry.mode.is_tree() {
+                        folders.insert(path.clone(), oid.clone());
                         let directory = format!("{path}/");
                         if only.is_none_or(|paths| {
                             paths
@@ -263,7 +279,7 @@ impl Operation<'_> {
                             pending.push((directory, oid));
                         }
                     } else if only.is_none_or(|paths| paths.contains(&path)) {
-                        shot.files.insert(
+                        files.insert(
                             path,
                             Entry {
                                 id: oid,
@@ -275,32 +291,61 @@ impl Operation<'_> {
                 }
             }
         }
-        self.sizes(&mut shot.files)?;
+        self.allow(files.len());
+        // Another version often has most of these files.
+        let like = kept::newest(only.is_none());
+        self.sizes(&mut files, like.as_ref())?;
+        shot.files = Files::new(files, &like.iter().map(|s| &s.files).collect::<Vec<_>>());
+        shot.folders = Arc::new(folders);
         Ok(shot)
     }
 
     // Query metadata only, including for unchanged index entries whose
     // checkout size can differ from the canonical blob size.
-    fn sizes(&mut self, files: &mut BTreeMap<String, Entry>) -> Result<()> {
-        let ids: Vec<_> = files
-            .values()
-            .filter(|e| e.mode != 0o160000)
-            .map(|e| e.id.clone())
-            .collect();
-        if !ids.is_empty() {
-            let sizes = String::from_utf8(self.git(
-                &["cat-file", "--batch-check"],
-                &lines(&ids)?,
-                MAX_OUTPUT,
-            )?)?;
+    fn sizes(
+        &mut self,
+        files: &mut BTreeMap<String, Entry>,
+        like: Option<&Snapshot>,
+    ) -> Result<()> {
+        let mut asked = Vec::new();
+        let mut like = like.map(|like| like.files.walk());
+        for (path, entry) in files.iter_mut().filter(|(_, e)| e.mode != 0o160000) {
+            match like.as_mut().and_then(|like| like.get(path)) {
+                Some(known) if known.id == entry.id => entry.size = known.size,
+                _ => asked.push(entry),
+            }
+        }
+        if !asked.is_empty() {
+            let ids: Vec<_> = asked.iter().map(|e| e.id.clone()).collect();
+            let ids = lines(&ids)?;
+            let sizes = self.listing(|op, limit| {
+                op.git(&["cat-file", "--batch-check", "--buffer"], &ids, limit)
+            })?;
+            let sizes = String::from_utf8(sizes)?;
             let mut sizes = sizes.lines();
-            for entry in files.values_mut().filter(|e| e.mode != 0o160000) {
+            for entry in asked {
                 entry.size =
                     header(sizes.next().context("missing blob")?, &entry.id, "blob")? as u64;
             }
         }
         self.check()?;
         Ok(())
+    }
+
+    /// The time for one operation is enough for a repository of a usual size.
+    fn allow(&mut self, files: usize) {
+        self.deadline += Duration::from_micros(20 * files as u64);
+    }
+
+    /// Names, ids and sizes of files have a limit that goes with the number of files, and
+    /// leave the one for the content of files alone.
+    fn listing<T>(&mut self, read: impl FnOnce(&mut Self, usize) -> Result<T>) -> Result<T> {
+        let limit = self.reader.budgets.listing();
+        let (bytes, room) = (self.bytes, self.room);
+        (self.bytes, self.room) = (0, limit);
+        let result = read(self, limit);
+        (self.bytes, self.room) = (bytes, room);
+        result
     }
 
     pub(super) fn load<'b>(
@@ -332,10 +377,7 @@ impl Operation<'_> {
                 self.blobs.insert(entry.id.clone(), data.into());
             } else if pending.insert(entry.id.clone()) {
                 total += entry.size as usize + 100;
-                ensure!(
-                    total <= self.reader.budgets.bytes - self.bytes,
-                    "blob read budget exceeded"
-                );
+                ensure!(total <= self.room - self.bytes, "blob read budget exceeded");
             }
         }
         let ids: Vec<_> = pending.into_iter().collect();
@@ -349,62 +391,79 @@ impl Operation<'_> {
     // Encode each directory bottom-up, including Git's special ordering
     // for tree names. This describes the capture. A later commit may use
     // different filters, attributes or a different selection of files.
-    fn tree_id(&self, files: &BTreeMap<String, Entry>, kind: Kind) -> Result<String> {
+    // A folder without a change has the tree that it has in the commit.
+    fn tree_id(&self, files: &Files, head: Option<&Snapshot>, kind: Kind) -> Result<String> {
         use gix_object::{Tree, WriteTo, tree};
-        // Counted as the trees of a commit list them.
-        let mut folders = BTreeSet::new();
-        for mut path in files.keys().map(String::as_str) {
+        let oid = |id: &str| {
+            gix_hash::ObjectId::from_hex(id.as_bytes())
+                .map_err(|e| anyhow!("{}", diagnostic(&e.to_string())))
+        };
+        // Its trees also name what is not in its files.
+        let head = head.filter(|head| head.omitted_count == 0);
+        let nothing = Files::default();
+        let before = head.map_or(&nothing, |head| &head.files);
+        let mut changed = BTreeSet::from([""]);
+        for (mut path, ..) in files.differences(before) {
             while let Some((folder, _)) = path.rsplit_once('/')
-                && folders.insert(folder)
+                && changed.insert(folder)
             {
                 path = folder;
             }
         }
-        if files.len() + folders.len() > self.reader.budgets.files {
-            return Err(self.reader.budgets.too_many_files());
-        }
-        if files.values().any(Entry::unavailable) {
-            return Ok(String::new());
-        }
-        let mut dirs = BTreeMap::from([("", Tree::empty())]);
-        for (path, entry) in files {
+        let mut trees = BTreeMap::<&str, gix_hash::ObjectId>::new();
+        let folders = head.map_or(0, |head| head.folders.len() - 1);
+        let mut count = files.len() + folders;
+        // The folders in one come after it.
+        for &folder in changed.iter().rev() {
             self.check()?;
-            let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-            dirs.entry(dir)
-                .or_insert_with(Tree::empty)
-                .entries
-                .push(tree::Entry {
+            let mut tree = Tree::empty();
+            for child in files.children(folder) {
+                let name = child.path.rsplit('/').next().unwrap_or(child.path);
+                let (id, mode) = match child.file {
+                    Some(entry) if entry.unavailable() => return Ok(String::new()),
+                    Some(entry) => (
+                        oid(&entry.id)?,
+                        entry
+                            .mode
+                            .try_into()
+                            .map_err(|_| anyhow!("invalid file mode"))?,
+                    ),
+                    None => {
+                        let known = || head?.folders.get(child.path);
+                        let id = match trees.get(child.path) {
+                            Some(id) => *id,
+                            None => oid(known().context("missing tree")?)?,
+                        };
+                        (id, tree::EntryKind::Tree.into())
+                    }
+                };
+                tree.entries.push(tree::Entry {
                     filename: name.into(),
-                    oid: gix_hash::ObjectId::from_hex(entry.id.as_bytes())
-                        .map_err(|e| anyhow!("{}", diagnostic(&e.to_string())))?,
-                    mode: entry
-                        .mode
-                        .try_into()
-                        .map_err(|_| anyhow!("invalid file mode"))?,
+                    oid: id,
+                    mode,
                 });
-        }
-        while let Some((path, mut tree)) = dirs.pop_last() {
-            self.check()?;
+            }
+            if !folder.is_empty() {
+                let before = head.is_some_and(|head| head.folders.contains_key(folder));
+                count -= usize::from(before);
+                if tree.entries.is_empty() {
+                    continue;
+                }
+                count += 1;
+            }
             tree.entries.sort_unstable();
             ensure!(tree.size() <= MAX_FILE as u64, "tree object too large");
             let mut data = Vec::new();
             tree.write_to(&mut data)?;
-            let oid = gix_object::compute_hash(kind, gix_object::Kind::Tree, &data)
+            let id = gix_object::compute_hash(kind, gix_object::Kind::Tree, &data)
                 .map_err(|e| anyhow!("{}", diagnostic(&e.to_string())))?;
-            if path.is_empty() {
-                return Ok(oid.to_string());
-            }
-            let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-            dirs.entry(dir)
-                .or_insert_with(Tree::empty)
-                .entries
-                .push(tree::Entry {
-                    filename: name.into(),
-                    oid,
-                    mode: tree::EntryKind::Tree.into(),
-                });
+            trees.insert(folder, id);
         }
-        bail!("missing root tree")
+        // Counted as the trees of a commit list them.
+        if count > self.reader.budgets.files {
+            return Err(self.reader.budgets.too_many_files());
+        }
+        Ok(trees[""].to_string())
     }
 }
 
@@ -488,7 +547,7 @@ impl Operation<'_> {
             )?)?;
             for (i, name) in existing.lines().enumerate() {
                 self.check()?;
-                ensure!(i < MAX_FILES, "pin count limit exceeded");
+                ensure!(i < MAX_ITEMS, "pin count limit exceeded");
                 let Some((n, role)) = name
                     .strip_prefix(&namespace)
                     .and_then(|s| s.split_once('-'))

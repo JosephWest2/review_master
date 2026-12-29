@@ -22,10 +22,10 @@ static KNOWN: Mutex<VecDeque<Known>> = Mutex::new(VecDeque::new());
 /// The old and new path of each rename, and whether there may be more.
 pub(super) fn find<'a>(
     op: &Operation<'_>,
-    old: &'a Snapshot,
-    new: &'a Snapshot,
+    (old, new): (&'a Snapshot, &'a Snapshot),
+    from: Vec<File<'a>>,
+    to: Vec<File<'a>>,
 ) -> Result<(Vec<Pair<'a>>, bool)> {
-    let (from, to) = (missing(old, new), missing(new, old));
     if from.is_empty() || to.is_empty() {
         return Ok((vec![], false));
     }
@@ -198,13 +198,6 @@ fn search<'a>(
         }
     }
     Ok(limited)
-}
-
-fn missing<'a>(a: &'a Snapshot, b: &Snapshot) -> Vec<File<'a>> {
-    (a.files.iter())
-        .filter(|(path, _)| !b.files.contains_key(*path))
-        .map(|(path, entry)| (path.as_str(), entry))
-        .collect()
 }
 
 fn name(path: &str) -> &str {

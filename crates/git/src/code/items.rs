@@ -342,7 +342,7 @@ impl Operation<'_> {
         source: ItemSource<'_>,
         items: &mut [Item],
     ) -> Result<ItemChanges> {
-        ensure!(items.len() <= MAX_FILES, "too many reading list items");
+        ensure!(items.len() <= MAX_ITEMS, "too many reading list items");
         let mut targets = vec![];
         let mut range_count = 0;
         // Read only named files. Batch pack access across the list.
@@ -350,7 +350,7 @@ impl Operation<'_> {
             self.check()?;
             let target = Target::parse(&item.target)?;
             range_count += target.lines.len() + target.base_lines.len();
-            ensure!(range_count <= MAX_FILES, "too many reading list ranges");
+            ensure!(range_count <= MAX_ITEMS, "too many reading list ranges");
             targets.push((item.id.clone(), target));
         }
         let names = targets.iter().map(|(_, t)| t.path.clone()).collect();

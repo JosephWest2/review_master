@@ -98,7 +98,7 @@ impl Cache {
         if let Some(index) = &c.index
             && older(stat, before)
         {
-            if self.entries.len() >= MAX_FILES && !self.entries.contains_key(&c.path) {
+            if self.entries.len() >= MAX_VERIFIED && !self.entries.contains_key(&c.path) {
                 self.entries.pop_first();
             }
             self.changed = true;

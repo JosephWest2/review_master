@@ -206,8 +206,12 @@ fn untracked_limit_keeps_eligible_paths_and_counts_the_tail() {
         data.extend_from_slice(b"? bad/\0");
     }
     data.extend_from_slice(b"? second\0? third\0? fourth\0H ");
-    let (prefix, extra) =
-        untracked(&mut io::BufReader::with_capacity(3, data.as_slice()), 2).unwrap();
+    let (prefix, extra) = untracked(
+        &mut io::BufReader::with_capacity(3, data.as_slice()),
+        2,
+        1000,
+    )
+    .unwrap();
     assert!(prefix.ends_with(b"second\0"));
     assert_eq!(extra, 11);
 }
@@ -425,19 +429,17 @@ fn staged_over_budget_content_keeps_its_fingerprint() {
     .unwrap();
     let mut shot = Snapshot::default();
     let id = hash(b"staged", Kind::Sha1).unwrap();
-    shot.files.insert(
-        "f".into(),
-        Entry {
-            mode: 0o100644,
-            size: 6,
-            id: id.clone(),
-        },
-    );
+    let entry = Entry {
+        mode: 0o100644,
+        size: 6,
+        id: id.clone(),
+    };
+    let mut files = BTreeMap::from([("f".into(), entry)]);
     reader
         .operation()
-        .preserve_index(&mut shot, &BTreeSet::new(), &mut 0)
+        .preserve_index(&mut shot, &mut files, &Protected::default(), &mut 0)
         .unwrap();
-    assert!(shot.files["f"].unavailable());
+    assert!(files["f"].unavailable());
     assert_eq!(shot.fingerprints["f"], id);
 }
 

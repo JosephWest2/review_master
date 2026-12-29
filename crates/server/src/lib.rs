@@ -155,6 +155,17 @@ pub async fn serve(
     let (stop, drain) = watch::channel(());
     let polls = drain.clone();
     let builds = api.builds.clone();
+    let idle = tokio::spawn(async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            let _ = tokio::task::spawn_blocking(|| {
+                if rvw_git::forget(Duration::from_secs(45)) {
+                    viewer::trim();
+                }
+            })
+            .await;
+        }
+    });
     let app = api::routes(api)
         .route("/health", get(async || "ok\n"))
         .fallback(get(asset))
@@ -284,6 +295,7 @@ pub async fn serve(
             }
         }
     }
+    idle.abort();
     builds.stop();
     drop(listener);
     drop(stop);

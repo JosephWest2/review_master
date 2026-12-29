@@ -491,8 +491,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         "git.files",
         b.files,
         1,
-        b.files,
-        "Maximum entries in a snapshot.",
+        10_000_000,
+        "Maximum files and folders in a snapshot. A million take about 200 MB of memory.",
         false,
         Named("Files in a snapshot")
     );

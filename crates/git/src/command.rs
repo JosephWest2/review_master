@@ -271,8 +271,9 @@ impl Operation<'_> {
         read: impl FnOnce(std::process::ChildStdout, usize) -> Result<(usize, T)> + Send + 'static,
     ) -> Result<T> {
         self.check()?;
-        ensure!(input.len() <= MAX_OUTPUT, "git input too large");
-        let budget = self.reader.budgets.bytes - self.bytes;
+        let limit = self.reader.budgets.listing();
+        ensure!(input.len() <= limit, "git input too large");
+        let budget = self.room - self.bytes;
         let _permit = Permit::acquire(self.deadline)?;
         if input.is_empty() {
             cmd.stdin(Stdio::null());

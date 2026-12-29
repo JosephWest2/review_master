@@ -22,6 +22,9 @@ impl SnapshotStore for Unsaved {
     fn contains(&self, _: &str) -> bool {
         true
     }
+    fn has(&self, id: &str) -> bool {
+        self.0.has(id)
+    }
     fn verification(&self, root: &Path) -> Option<Vec<u8>> {
         self.0.verification(root)
     }
@@ -137,11 +140,15 @@ impl Operation<'_> {
         requested: &str,
         reference: Option<String>,
     ) -> Result<Value> {
-        let bytes = serde_json::to_vec(snapshot)?;
+        let mut snapshot = snapshot.clone();
+        snapshot.parts = snapshot.files.save(self.reader.store.as_ref())?;
+        let bytes = serde_json::to_vec(&snapshot)?;
         self.charge(bytes.len())?;
         let key = hash(&bytes, gix_hash::Kind::Sha256)?;
         self.reader.store.put(&key, &bytes)?;
         self.check()?;
+        snapshot.manifest = Some(key.clone());
+        kept::keep(&key, &snapshot);
         let mut value = json!({"requested":requested,"commit":snapshot.commit,"tree":(!snapshot.tree.is_empty()).then_some(&snapshot.tree),"manifest":key});
         if let Some(reference) = reference {
             value["requested_ref"] = Value::String(reference);
@@ -157,15 +164,24 @@ impl Operation<'_> {
             .as_str()
             .context("missing snapshot manifest")?;
         check_id(key)?;
-        let bytes = self.reader.store.get(key, MAX_OUTPUT)?;
+        let store = &self.reader.store;
+        if let Some(snapshot) = kept::snapshot(key).filter(|_| store.has(key)) {
+            return Ok(snapshot);
+        }
+        let bytes = store.get(key, MAX_OUTPUT)?;
         self.charge(bytes.len())?;
         ensure!(
             hash(&bytes, gix_hash::Kind::Sha256)? == key,
             "corrupt snapshot manifest"
         );
-        let result = serde_json::from_slice(&bytes)?;
+        let mut snapshot: Snapshot = serde_json::from_slice(&bytes)?;
+        if !snapshot.parts.is_empty() {
+            snapshot.files = Files::read(&snapshot.parts, |id| store.get(id, MAX_OUTPUT))?;
+        }
+        snapshot.manifest = Some(key.into());
         self.check()?;
-        Ok(result)
+        kept::keep(key, &snapshot);
+        Ok(snapshot)
     }
     pub(super) fn snapshots(
         &mut self,
