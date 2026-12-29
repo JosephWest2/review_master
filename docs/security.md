@@ -90,9 +90,12 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
   cards use only text that arrived with the links or ships with the reader.
 - Text from agents (titles, notes, replies, answers, annotations) and rendered repository
   Markdown are restricted: no HTML, no remote images (an image shows its description), and
-  opening a document requests nothing. A link in repository Markdown can only open a path of the same
-  snapshot, when you follow it. It has no address for the browser. Web links, and all links in text from
-  agents, show their destination as inert text.
+  opening a document requests nothing, not even the address of a linked site from a name server.
+- A link opens only when you click it or press `Enter` on it. In repository Markdown it can open a path of
+  the same snapshot. An `http` or `https` link there or in text from agents opens in your browser, in a new
+  tab that cannot reach the app's and is not told where you came from. The address beside the link and at the
+  pointer is the one that opens, with letters outside ASCII encoded, so that a look-alike name shows.
+  Every other link is text, and so is one with a user name, which can pass for another site.
 - Mermaid diagrams are drawn in one sandboxed frame with no network access, and diagram links
   are inert.
 - The client runs under a content security policy that allows no remote resources. It also covers

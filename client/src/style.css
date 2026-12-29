@@ -1996,6 +1996,7 @@ pre {
 .markdown .md-link {
   color: var(--blue);
 }
+.markdown a.md-link,
 .markdown .md-link[role="link"] {
   cursor: pointer;
   text-decoration: underline;

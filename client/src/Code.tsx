@@ -231,7 +231,7 @@ export function Code(props: {
   // block inside, or among the lines of code.
   function intoBlock(block: Element, line: number) {
     const node =
-      [...block.querySelectorAll("[data-lines]:not(em, strong, s, span)")]
+      [...block.querySelectorAll("[data-lines]:not(em, strong, s, span, a)")]
         .filter((inner) => {
           const [first, last] = linesOf(inner);
           const passed = block.matches(".md-footnotes") && last < line;
