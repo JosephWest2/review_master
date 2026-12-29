@@ -39,6 +39,10 @@ impl Exploration {
 /// current working tree at once.
 const SHOWN: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// With more files than this a look at the working tree is work for seconds, and the page
+/// takes longer until the next one.
+const LARGE: usize = 100_000;
+
 /// Its time says when it was last read, to the hour.
 fn read(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut file = std::fs::File::open(path)?;
@@ -306,8 +310,17 @@ impl Api {
                     watcher.looked(&scope, tree);
                 }
             }
+            let large = open.refresh && {
+                let payload = payload.clone();
+                let rev = Revision {
+                    payload,
+                    ..Default::default()
+                };
+                let shot = reader.saved(&rev);
+                shot.is_ok_and(|(head, _)| head.files().len() > LARGE)
+            };
             if open.refresh && previous.as_ref().is_some_and(|r| r.payload == payload) {
-                return Ok(json!({"unchanged":true}));
+                return Ok(json!({"unchanged":true,"large":large}));
             }
             if open.line.is_some() && path.as_deref().is_none_or(str::is_empty) {
                 return Err(invalid("Choose a file for a line number"));
@@ -366,6 +379,9 @@ impl Api {
             let navigation =
                 report.map(|api| api.navigation_status(&reader, &repo, &payload, fresh));
             let mut result = json!({"changed":changed});
+            if large {
+                result["large"] = json!(true);
+            }
             if let Some(line) = kept {
                 result["seen_at"] = json!(line);
             }

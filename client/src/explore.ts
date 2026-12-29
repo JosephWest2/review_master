@@ -22,6 +22,8 @@ export interface Capture {
   exploration_id: string;
   changed?: boolean;
   unchanged?: boolean;
+  // The repository is so large that each look costs seconds of work.
+  large?: boolean;
   // Where the lines that were seen begin now, if those very lines are there.
   seen_at?: number;
 }

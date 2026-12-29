@@ -550,6 +550,26 @@ async function followsOnlyItsLines(page, { dir, put, some }) {
     const by = (await top(line)) - y;
     assert.ok(Math.abs(by) < 0.1, `${name} moved by ${by} px as it went on`);
   }
+  // Only a very large repository gets a pause after a long look. Here the clock of the page
+  // jumps during one, as on a busy machine, and the next ones come as before.
+  const look = "**/owner/explore";
+  let slowed = false;
+  const slow = async (route) => {
+    if (!slowed) {
+      slowed = true;
+      await page.evaluate(() => {
+        const now = performance.now.bind(performance);
+        performance.now = () => now() + 20_000;
+      });
+    }
+    await route.continue().catch(() => {});
+  };
+  await page.route(look, slow);
+  await routesApply(page);
+  // One can be under way before the route. The third comes after the long one.
+  for (let i = 0; i < 3; i++) await page.waitForRequest(look, { timeout: 12000 });
+  await page.unroute(look, slow);
+  await page.evaluate(() => delete performance.now);
   // At other lines the page looks again soon, however long it was to wait.
   await page.locator('.file[data-path="twice.js"]').click();
   const rows = page.locator('.code[aria-label="twice.js"] .row');

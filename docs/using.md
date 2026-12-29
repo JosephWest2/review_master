@@ -387,8 +387,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   as long as the lines on screen stay as they are. When they do not, or in a rendered document, a file
   opened at chosen lines, or while a card, marked text or a comment is open, *Changed on disk*
   waits for you to *Reload*. Lines that are in the file more than once can also wait. The page then looks for the lines
-  less and less often, up to once a minute, and soon after you scroll to others. In a repository
-  where a look takes long, the page rests for four times as long after it. For other files it stays on its version while
+  less and less often, up to once a minute, and soon after you scroll to others. With more
+  than 100,000 files the page rests after each look for four times as long as it took. For other files it stays on its version while
   Peek, a list or a jump that waits is open, and up to a minute for a hover card or marked text.
   *Other files changed on disk* over the code, or *Older version* in a narrow window, then says that a
   newer one is there. *Reload*, also a command, goes on at once and closes them. With no comparison, a

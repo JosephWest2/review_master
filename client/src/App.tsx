@@ -1990,7 +1990,10 @@ export function App() {
     const every = behaviour("viewer.refresh_ms");
     let pause = every;
     let again = 0;
-    // In a very large repository a look takes seconds, so it rests for four times as long.
+    // Each look at a very large repository keeps a processor busy for a while, so the page
+    // rests for four times as long. In any other one it never does, however slow the
+    // machine is at the moment.
+    let large = false;
     let rested = 0;
     let held = false;
     // The lines on screen at the last look, and a moment ago.
@@ -2042,15 +2045,12 @@ export function App() {
         return;
       looked = lines;
       running = true;
+      const start = performance.now();
       try {
         const id = navigation;
         const seen = viewer()?.seen();
-        const start = performance.now();
-        const look = capture({ from, refresh: true, watching, seen });
-        const result = await look.finally(() => {
-          const end = performance.now();
-          rested = end + Math.min(4 * (end - start), 60_000);
-        });
+        const result = await capture({ from, refresh: true, watching, seen });
+        large = !!result.large;
         if (stopped || id !== navigation || busy()) return;
         if (result.unchanged) {
           setWatchError("");
@@ -2104,6 +2104,8 @@ export function App() {
       } catch (e) {
         if (!stopped) setWatchError(String(e));
       } finally {
+        const end = performance.now();
+        if (large) rested = end + Math.min(4 * (end - start), 60_000);
         running = false;
       }
     }, every);
