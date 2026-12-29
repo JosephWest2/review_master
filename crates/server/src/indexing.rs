@@ -17,7 +17,7 @@ pub(crate) use resolution::{Resolution, Seen};
 mod tests;
 
 pub(crate) use build::{Builds, once};
-pub(crate) use current::{GAVE_UP, Watches};
+pub(crate) use current::{BUILD, GAVE_UP, HELD, Watches};
 pub(crate) use install::{Transfer, install, installed, remove};
 use projects::{Project, answered, projects};
 use reads::Reads;
@@ -71,6 +71,27 @@ pub const ENVIRONMENT: &[&str] = &[
     "no_proxy",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
+];
+
+/// Those that an index keeps on disk, so that a build without the caller has them
+/// too. Only paths, versions and flags: the others can hold a password.
+pub(crate) const KEPT: &[&str] = &[
+    "PATH",
+    "RUSTUP_HOME",
+    "CARGO_HOME",
+    "GOARCH",
+    "GOOS",
+    "GOFLAGS",
+    "GOTOOLCHAIN",
+    "GOWORK",
+    "GOENV",
+    "CGO_ENABLED",
+    "GOPATH",
+    "GOMODCACHE",
+    "GOROOT",
+    "GOCACHE",
+    "VIRTUAL_ENV",
+    "RUSTUP_TOOLCHAIN",
 ];
 
 pub(crate) enum Format {
@@ -571,10 +592,33 @@ struct Request {
     scope: String,
     named: Option<&'static Recipe>,
     project: Option<String>,
+    /// From the caller, or else from the last one in this run.
     environment: Vec<(String, String)>,
+    /// If it has no caller, the last builds here, for what they were given.
+    last: Option<Vec<crate::scip::Built>>,
+    owner: String,
     /// Nobody asks now. Only these are built again.
     again: Option<current::Again>,
     settings: crate::settings::Snapshot,
+}
+
+impl Request {
+    /// The build before this one, if nobody gives an environment now.
+    fn before(&self, key: &Key) -> Option<&crate::scip::Built> {
+        let mut last = self.last.iter().flatten();
+        last.find(|b| b.language == key.0 && b.project == key.1)
+    }
+    /// What the project is built with: what its index was built with, and from this
+    /// run what no index keeps.
+    fn environment(&self, key: &Key) -> Vec<(String, String)> {
+        let own = self.before(key).filter(|b| !b.owner.is_empty());
+        let Some(own) = own else {
+            return self.environment.clone();
+        };
+        let rest = self.environment.iter();
+        let rest = rest.filter(|(k, _)| !KEPT.contains(&k.as_str()));
+        own.given.iter().chain(rest).cloned().collect()
+    }
 }
 
 /// What to build now, and what the limit leaves for another request.
@@ -825,7 +869,9 @@ impl crate::Api {
                 false => state,
             };
             let kept = all && state == "not_built" || keeps && state == "stale";
-            let kept = kept && !self.watches.detached(&self.directory, repo, row);
+            let kept = kept
+                && !self.watches.detached(&self.directory, repo, row)
+                && !self.watches.held(repo, row);
             let mut entry = json!({"language":row["language"],"project":row["project"],"tree":head.tree(),"attached":state == "attached","state":state,"settings":row["settings"]});
             let key = match state {
                 _ if kept => "guidance.index.kept".into(),
@@ -1014,15 +1060,25 @@ impl crate::Api {
             },
             BuildIndex => {
                 let project = v["project"].as_str().map(spelled).transpose()?;
+                let owner = self.settings_owner(&scope).await.unwrap_or_default();
+                self.watches.asked(&scope, &environment);
+                let (last, environment) = match environment.is_empty() {
+                    true => (
+                        Some(self.built(&scope, &owner)),
+                        self.watches.environment(&scope),
+                    ),
+                    false => (None, environment),
+                };
                 let request = Request {
                     scope: scope.clone(),
                     named,
                     project,
                     environment,
+                    last,
+                    owner,
                     again: None,
                     settings,
                 };
-                self.watches.asked(&scope, &request.environment);
                 let (builds, left_out, inside, _) = self.build(request).await?;
                 let mut builds: Vec<_> = builds.iter().map(|b| json!(b)).collect();
                 say_once(builds.iter_mut().collect());
@@ -1306,8 +1362,20 @@ impl crate::Api {
             b.code.clone_from(&codes[b.language]);
             b.unasked = request.again.is_some();
             let root = Path::new(scope).join(&p.directory);
-            let given = &request.environment;
-            let env = python::chosen(&mut reads, p.recipe, given, &root, Path::new(scope));
+            let given = request.environment(&p.key());
+            let env = python::chosen(&mut reads, p.recipe, &given, &root, Path::new(scope));
+            if request.again.is_some() {
+                // It answers for this code, whatever it was built with.
+                if db.is_some() {
+                    continue;
+                }
+                if request.before(&p.key()).is_some_and(|b| lost(b, &env)) {
+                    self.watches.hold(scope, p.key());
+                    continue;
+                }
+            }
+            b.given = given;
+            b.given.retain(|(k, _)| KEPT.contains(&k.as_str()));
             b.lacks = lacking(&mut reads, b.language, &root, Path::new(scope), &env);
             if request.again.as_ref().is_some_and(|a| a.vain(&b)) {
                 continue;
@@ -1315,7 +1383,8 @@ impl crate::Api {
             b.warnings.extend(b.lacks.clone());
             b.warnings
                 .extend(lacking_inside(&mut reads, scope, p, &within));
-            let reuse = db.and_then(|db| reusable(db, scope, &snapshot, &env, selected.is_some()));
+            let reuse =
+                db.and_then(|db| reusable(db, scope, &snapshot, &env, selected.is_some(), false));
             if let Some(built) = reuse.filter(|_| !defer) {
                 b.id = built.id;
                 b.reuses = Some(built.id);
@@ -1422,6 +1491,10 @@ impl crate::Api {
                     data: api.directory.clone(),
                     root: request.scope.clone().into(),
                     environment: b.environment.clone(),
+                    given: b.given.clone(),
+                    owner: request.owner.clone(),
+                    unasked,
+                    fetch: !request.environment.is_empty(),
                     memory: (settings.number("index.memory_mb") as u64) << 20,
                     time: Duration::from_secs(settings.number("index.timeout_minutes") as u64 * 60),
                 };
@@ -1431,7 +1504,9 @@ impl crate::Api {
                         .map_err(|e| e.to_string())
                 };
                 api.builds.turn(b.id, &cancel).await;
-                if request.again.as_ref().is_some_and(|a| !api.wanted(&b, a)) {
+                if let Some(again) = &request.again
+                    && !(api.wanted(&b, again) && api.owned(&request).await)
+                {
                     cancel.cancel();
                 }
                 let Some(done) = api.builds.attempt(b.id, &cancel, plan, attach).await else {
@@ -1493,11 +1568,31 @@ fn reusable<'a>(
     snapshot: &rvw_git::Snapshot,
     env: &[(String, String)],
     named: bool,
+    unasked: bool,
 ) -> Option<&'a crate::scip::Built> {
+    if unasked {
+        let current = db.changed(scope, &mut Seen::default()).is_none();
+        return db.built.as_ref().filter(|_| current);
+    }
     // One asked for by name answers for all its files, not for a rest.
     let built = db.built.as_ref().filter(|b| !named || !b.automatic)?;
     let language = db.language.as_str();
     ((language == "rust" || built.resolution.environment == resolution::identity(language, env))
         && db.reusable(scope, snapshot))
     .then_some(built)
+}
+
+/// Whether a build with these variables could have less than this one had. An index
+/// that keeps what it was given is built with that.
+fn lost(before: &crate::scip::Built, env: &[(String, String)]) -> bool {
+    if !before.owner.is_empty() {
+        return false;
+    }
+    let language = before.language.as_str();
+    let had = match language {
+        "go" => true,
+        "python" => before.resolution.settings["VIRTUAL_ENV"].is_string(),
+        _ => false,
+    };
+    had && before.resolution.environment != resolution::identity(language, env)
 }

@@ -20,6 +20,8 @@ struct Watch {
     time: Duration,
     /// The projects whose last build failed.
     failed: HashMap<Key, Failure>,
+    /// The projects whose index is old and was built with what nobody gives now.
+    held: HashSet<Key>,
     /// Somebody cancelled a build and has not asked for another.
     cancelled: bool,
     /// Builds in a row during which files changed, and the tree after the last one.
@@ -133,6 +135,7 @@ impl Watches {
     pub(super) fn asked(&self, repo: &str, environment: &[(String, String)]) {
         self.with(repo, |w| {
             w.failed.clear();
+            w.held.clear();
             (w.cancelled, w.changed) = (false, 0);
             // A window has none to give.
             if !environment.is_empty() {
@@ -234,7 +237,7 @@ impl Watches {
     }
     /// The test waits itself, so a look starts nothing.
     #[cfg(test)]
-    pub(super) fn held(&self, repo: &str) {
+    pub(super) fn waiting(&self, repo: &str) {
         self.with(repo, |w| w.waits = true);
     }
     /// Begins a whole wait.
@@ -254,10 +257,37 @@ impl Watches {
         self.with(repo, |w| w.gave_up())
     }
 
-    /// Notes what the setting says. Another answer than before counts like an edit.
-    fn wishes(&self, repo: &str, owner: &str, wish: &str) {
+    /// Notes whose settings hold here. When another repository has taken the place of
+    /// this one, nothing that was known of the old one counts.
+    fn belongs(&self, repo: &str, owner: &str) {
         self.with(repo, |w| {
+            if w.owner != owner && !w.owner.is_empty() {
+                *w = Watch {
+                    waits: w.waits,
+                    time: w.time,
+                    ..Watch::default()
+                };
+            }
             w.owner = owner.into();
+        });
+    }
+    /// What the last caller gave, in this run.
+    pub(super) fn environment(&self, repo: &str) -> Vec<(String, String)> {
+        self.with(repo, |w| w.environment.clone())
+    }
+    pub(super) fn hold(&self, repo: &str, key: Key) {
+        self.with(repo, |w| w.held.insert(key));
+    }
+    /// Whether the project of this entry waits for a build from a shell.
+    pub(crate) fn held(&self, repo: &str, entry: &Value) -> bool {
+        self.with(repo, |w| {
+            let mut held = w.held.iter();
+            held.any(|(l, p)| entry["language"] == *l && entry["project"] == **p)
+        })
+    }
+    /// Notes what the setting says. Another answer than before counts like an edit.
+    fn wishes(&self, repo: &str, wish: &str) {
+        self.with(repo, |w| {
             if w.wish != wish {
                 w.wish = wish.into();
                 w.tree.clear();
@@ -390,6 +420,7 @@ impl Watches {
 }
 
 pub(crate) const GAVE_UP: &str = "Files changed during each of the last three builds, so it is not built again by itself before the next edit. The build itself may write them. Rebuild builds it now.";
+pub(crate) const HELD: &str = "This index was built with the settings of a shell, which Review Master no longer has. So it is not built again by itself. Run rvw index build in the shell that you build this project in.";
 /// What somebody detached. It is not built again by itself until somebody asks for
 /// it. An older index of it can still be there.
 const DETACHED: &str = "detached-indexes.json";
@@ -398,7 +429,7 @@ const FAILED: &str = "failed-indexes.json";
 /// What an index was offered for.
 const OFFERED: &str = "offered-indexes.json";
 /// Whether to build without being asked: offer, always or never.
-const BUILD: &str = "index.build";
+pub(crate) const BUILD: &str = "index.build";
 
 /// The checkout whose settings hold for this one.
 fn owner(reader: &rvw_git::Reader) -> Option<String> {
@@ -441,15 +472,29 @@ impl crate::Api {
     pub(crate) fn declined(&self, reader: &rvw_git::Reader) -> bool {
         owner(reader).is_some_and(|owner| self.wish(&owner).0 == "never")
     }
-    /// What was built here once, or in the main checkout of this worktree.
-    fn built(&self, repo: &str, owner: &str) -> HashSet<Key> {
-        let mut all = crate::scip::built(&self.directory, repo);
+    /// What was built here once, or in the main checkout of this worktree. Not for
+    /// another repository that was at this path.
+    pub(super) fn built(&self, repo: &str, owner: &str) -> Vec<crate::scip::Built> {
+        let mut all = crate::scip::builds(&self.directory, repo);
         if owner != repo {
-            all.extend(crate::scip::built(&self.directory, owner));
+            all.extend(crate::scip::builds(&self.directory, owner));
         }
-        let all = all.into_iter();
-        all.filter_map(|(l, p)| Some((recipe(&l)?.language, p)))
-            .collect()
+        all.retain(|b| b.owner.is_empty() || b.owner == owner);
+        all
+    }
+    /// The checkout whose settings hold for this one now.
+    pub(super) async fn settings_owner(&self, repo: &str) -> Option<String> {
+        let (api, repo) = (self.clone(), repo.to_owned());
+        let found = tokio::task::spawn_blocking(move || {
+            let owner = owner(&api.code.reader(&repo).ok()?)?;
+            api.watches.belongs(&repo, &owner);
+            Some(owner)
+        });
+        found.await.ok().flatten()
+    }
+    /// Whether the repository of this request is still the one at its path.
+    pub(super) async fn owned(&self, request: &Request) -> bool {
+        self.settings_owner(&request.scope).await.as_ref() == Some(&request.owner)
     }
 
     /// Whether a window shows the offer of an index.
@@ -464,11 +509,13 @@ impl crate::Api {
     fn offer(&self, repo: &str, owner: &str, reader: &rvw_git::Reader, code: &rvw_git::Snapshot) {
         let data = &self.directory;
         let known = |name| Watches::read(data, name).contains_key(owner);
-        let has = |repo| crate::scip::size(data, repo).0 > 0;
+        // One that somebody attached by hand.
+        let has = |repo| crate::scip::size(data, repo).0 > crate::scip::builds(data, repo).len();
         if known(OFFERED)
             || known(DETACHED)
             || has(repo)
             || has(owner)
+            || !self.built(repo, owner).is_empty()
             || !reader.is_worktree_root().unwrap_or(false)
         {
             return;
@@ -503,6 +550,7 @@ impl crate::Api {
             let reader = api.code.reader(&scope).ok()?;
             let owner = owner(&reader)?;
             let root = (".".to_owned(), ".".to_owned());
+            api.watches.belongs(&scope, &owner);
             api.watches.with(&scope, |w| w.offers = false);
             api.watches.change(&api.directory, OFFERED, &owner, |all| {
                 if all.is_empty() {
@@ -574,15 +622,13 @@ impl crate::Api {
         code: impl FnOnce() -> Option<rvw_git::Snapshot>,
     ) {
         let mut time = self.settings().number("index.rebuild_seconds") as u64;
-        let known = self.watches.with(repo, |w| w.owner.clone());
-        let Some(owner) = Some(known)
-            .filter(|o| !o.is_empty())
-            .or_else(|| owner(reader))
-        else {
+        // Another repository can have come to this path since the last look.
+        let Some(owner) = owner(reader) else {
             return;
         };
+        self.watches.belongs(repo, &owner);
         let (wish, _) = self.wish(&owner);
-        self.watches.wishes(repo, &owner, &wish);
+        self.watches.wishes(repo, &wish);
         if wish == "never" {
             time = 0;
             self.builds.withdraw(repo, None, None);
@@ -626,6 +672,7 @@ impl crate::Api {
                 let (api, repo) = (api.clone(), repo.clone());
                 tokio::task::spawn_blocking(move || {
                     let reader = api.code.reader(&repo).ok()?;
+                    api.watches.belongs(&repo, &owner(&reader)?);
                     let snapshot = reader.unsaved().snapshot("WORKTREE").ok()?;
                     Some(snapshot.tree().to_owned())
                 })
@@ -642,7 +689,10 @@ impl crate::Api {
             .watches
             .with(repo, |w| (w.environment.clone(), w.owner.clone()));
         let settings = self.settings();
-        let built = self.built(repo, &owner);
+        let last = self.built(repo, &owner);
+        let built = last.iter();
+        let built = built.filter_map(|b| Some((recipe(&b.language)?.language, b.project.clone())));
+        let built: HashSet<Key> = built.collect();
         let more = match &*self.wish(&owner).0 {
             "always" => settings
                 .number("index.max_projects")
@@ -666,6 +716,8 @@ impl crate::Api {
             named: None,
             project: None,
             environment,
+            last: Some(last),
+            owner,
             again: Some(Again {
                 built,
                 more,
@@ -676,8 +728,13 @@ impl crate::Api {
             }),
             settings,
         };
+        let before = self.watches.with(repo, |w| std::mem::take(&mut w.held));
         // It fails while somebody else's build runs here.
-        let (.., ended) = self.build(request).await.ok()?;
+        let request = self.build(request).await;
+        if self.watches.with(repo, |w| w.held != before) {
+            self.viewer.index_changed(repo);
+        }
+        let (.., ended) = request.ok()?;
         let ended = ended.await.ok()?;
         let is = |state| ended.iter().any(|b| b.state == state);
         let mut errors = ended.iter().filter_map(|b| b.error.as_deref());

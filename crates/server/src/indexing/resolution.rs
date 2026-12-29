@@ -107,7 +107,8 @@ pub(super) fn identity(language: &str, env: &Env) -> String {
     let mut vars: Vec<_> = env
         .iter()
         .filter(|(k, _)| match language {
-            "go" => k.starts_with("GO") || k == "CGO_ENABLED",
+            // Where modules come from does not change what they are.
+            "go" => KEPT.contains(&k.as_str()) && (k.starts_with("GO") || k == "CGO_ENABLED"),
             "python" => k == "VIRTUAL_ENV",
             _ => false,
         })

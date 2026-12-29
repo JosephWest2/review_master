@@ -72,6 +72,12 @@ pub(crate) struct Built {
     /// Nobody asked for it by name, and a project around it covers it.
     #[serde(default)]
     pub automatic: bool,
+    /// The checkout whose settings held then, and the caller's variables in
+    /// [`crate::indexing::KEPT`]. Empty in indexes from before they were kept.
+    #[serde(default)]
+    pub owner: String,
+    #[serde(default)]
+    pub given: Vec<(String, String)>,
     /// What an index of this build holds. Zero in those from before a count.
     #[serde(default)]
     pub format: u32,

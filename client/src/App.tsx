@@ -345,6 +345,7 @@ export function App() {
       setMessages((all) => all.filter((m) => !passed(m)));
     if (
       now.offer &&
+      now.repo === scope() &&
       answered !== now.repo &&
       !messages().some((m) => m.offered)
     )
@@ -384,12 +385,21 @@ export function App() {
       });
     const text =
       "Build a precise index of this project and keep it up to date? Definitions and uses become exact. It runs the project's build scripts, as building it does.";
-    const run = () => answer("build_index", { ...snapshot() });
+    const run = () => answer("build_index", { ...snapshot(), repo: offered });
     setMessages((all) => [
       ...all,
       { text, offered, action: "Build", run, refuse },
     ]);
   }
+  // The daemon says only a moment later that the window shows another one.
+  createEffect(() => {
+    const here = scope();
+    setMessages((all) =>
+      all.some((m) => m.offered && m.offered !== here)
+        ? all.filter((m) => !m.offered || m.offered === here)
+        : all,
+    );
+  });
   let statusSide: Side = "head";
   function toggleIndexes() {
     setSummary(false);

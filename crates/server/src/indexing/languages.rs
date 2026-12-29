@@ -186,6 +186,20 @@ pub(super) const GO: Recipe = Recipe {
     ],
 };
 
+/// What to say instead when the build asked no server.
+pub(super) const GO_OFFLINE: &[Cause] = &[
+    Cause {
+        text: "module lookup disabled by goproxy=off",
+        missing: "Go packages that are not downloaded",
+        supply: "This build had no settings of your shell, so it asked no server for them. Run rvw index build in a terminal in the repository, which downloads them.",
+    },
+    Cause {
+        text: "requires go",
+        missing: "the Go version required by go.mod",
+        supply: "This build had no settings of your shell, so it asked no server for it. Put that Go on PATH, or run rvw index build in a terminal in the repository, where Go can fetch it.",
+    },
+];
+
 const NO_MODULE: Cause = Cause {
     text: "does not contain main module",
     missing: "a Go module in this directory",

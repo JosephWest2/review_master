@@ -209,6 +209,11 @@ impl Api {
                         entry["warnings"] = serde_json::json!([crate::indexing::GAVE_UP]);
                     }
                 }
+                for entry in &mut indexes {
+                    if entry["state"] != "attached" && api.watches.held(&scope, entry) {
+                        entry["warnings"] = serde_json::json!([crate::indexing::HELD]);
+                    }
+                }
                 // What a build by the button would lack. It has the daemon's environment.
                 let without = |e: &Value| e["state"] == "parser";
                 let at: Vec<_> = (0..indexes.len())

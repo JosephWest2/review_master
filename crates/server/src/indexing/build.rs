@@ -67,6 +67,9 @@ pub(crate) struct Build {
     /// The caller's values for the names in ENVIRONMENT, for this project.
     #[serde(skip)]
     pub environment: Vec<(String, String)>,
+    /// Those that its index keeps for later builds.
+    #[serde(skip)]
+    pub given: Vec<(String, String)>,
 }
 
 fn settings<S: serde::Serializer>(r: &super::Resolution, serializer: S) -> Result<S::Ok, S::Error> {
@@ -100,6 +103,7 @@ impl Build {
             again: false,
             unasked: false,
             environment: vec![],
+            given: vec![],
         }
     }
     pub(super) fn key(&self) -> super::Key {
@@ -258,9 +262,25 @@ pub(crate) struct Plan {
     pub root: PathBuf,
     pub reader: rvw_git::Reader,
     pub environment: Vec<(String, String)>,
+    pub given: Vec<(String, String)>,
+    /// The checkout whose settings hold.
+    pub owner: String,
+    /// Nobody asks for this build now.
+    pub unasked: bool,
+    /// The environment is that of a shell, so Go may download what it says.
+    pub fetch: bool,
     pub memory: u64,
     pub time: Duration,
 }
+
+/// Go's settings for asking no server: for modules, for a newer Go and for
+/// checksums, which it takes from their server even with GOPROXY=off.
+const OFFLINE: [(&str, &str); 4] = [
+    ("GOPROXY", "off"),
+    ("GONOPROXY", "none"),
+    ("GOTOOLCHAIN", "local"),
+    ("GOSUMDB", "off"),
+];
 
 /// Where an indexer runs.
 struct Place {
@@ -620,6 +640,10 @@ impl Builds {
             data,
             root,
             environment,
+            given,
+            owner,
+            unasked,
+            fetch,
             memory,
             time,
         } = plan;
@@ -649,8 +673,8 @@ impl Builds {
                     let mut own = all
                         .iter()
                         .filter(|db| db.language == recipe.language && db.project() == project);
-                    if let Some(built) =
-                        own.find_map(|db| super::reusable(db, scope, &snapshot, &env, named))
+                    if let Some(built) = own
+                        .find_map(|db| super::reusable(db, scope, &snapshot, &env, named, unasked))
                     {
                         return Ok(Err(("reused", Some(built.id))));
                     }
@@ -676,6 +700,7 @@ impl Builds {
                 inputs.built.project = project;
                 inputs.built.automatic = automatic;
                 inputs.built.id = id;
+                (inputs.built.owner, inputs.built.given) = (owner, given);
                 inputs.built.version = release["version"].as_str().unwrap_or_default().into();
                 inputs
                     .built
@@ -746,6 +771,7 @@ impl Builds {
                 &place,
                 &output,
                 &environment,
+                fetch,
                 memory,
                 time,
             )
@@ -816,6 +842,7 @@ impl Builds {
         place: &Place,
         output: &Path,
         environment: &[(String, String)],
+        fetch: bool,
         memory: u64,
         time: Duration,
     ) -> Result<Vec<String>, Outcome> {
@@ -870,9 +897,16 @@ impl Builds {
         match recipe.language {
             "go" => {
                 // scip-go can exit successfully with unresolved packages.
-                // Check the same package set. This downloads missing modules
-                // with the person's own settings, as go build does.
+                // Check the same package set. With the settings of a shell this
+                // downloads missing modules, as go build does. Without them it
+                // asks no server, which could learn the names of private modules.
                 let remaining = || time.saturating_sub(start.elapsed());
+                let configure = |cmd: &mut tokio::process::Command| {
+                    configure(cmd);
+                    if !fetch {
+                        cmd.envs(OFFLINE);
+                    }
+                };
                 let go = async |args: &[&str]| -> Result<Value, Outcome> {
                     let out = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
                     let mut cmd = tokio::process::Command::new("go");
@@ -900,6 +934,7 @@ impl Builds {
                 }
                 let mut check = tokio::process::Command::new("go");
                 configure(&mut check);
+                configure(&mut command);
                 // Even readonly go list writes go.work.sum beside the workspace.
                 let file = info["GOWORK"].as_str().unwrap_or_default();
                 let mut spec = Value::Null;
@@ -958,7 +993,9 @@ impl Builds {
                     .await?;
                 if !ok {
                     if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
-                        return Err(Outcome::Lacks(cause, line));
+                        let offline = super::languages::GO_OFFLINE;
+                        let offline = offline.iter().find(|c| !fetch && c.text == cause.text);
+                        return Err(Outcome::Lacks(offline.unwrap_or(cause), line));
                     }
                     return Err(Outcome::Failed(format!(
                         "Go cannot load the packages of this module:\n{}\nCorrect that, check go list -deps -test ./... and build again.",

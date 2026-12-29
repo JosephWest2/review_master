@@ -846,6 +846,10 @@ impl Api {
 
             // Derive the working tree from the viewer. The window supplies no shell environment.
             let mut args = json!({});
+            // The answer to an offer is for the repository that it named.
+            if fields.remove("repo").is_some_and(|named| named != repo) {
+                return Err(invalid("The window shows another repository now"));
+            }
             if matches!(op.action, BuildIndex | CancelBuild) {
                 if self.scope(&repo, op.action).await? != repo {
                     return Err(invalid("Reopen the repository before indexing"));
