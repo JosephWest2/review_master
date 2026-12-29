@@ -463,8 +463,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   waits for you to *Reload*. With `viewer.changed_file` at `reload`, changed lines and rendered
   documents show by themselves, and only what you have open, marked or chosen still waits. Lines that are in the file more than once can also wait. The page then looks for the lines
   less and less often, up to once a minute, and soon after you scroll to others. With more
-  than 100,000 files the page rests after each look for four times as long as it took, or until you come back to it. For other
-  files it stays on its version while a list or a jump that waits is open, and up to a minute for a
+  than 100,000 files the page rests after each look for four times as long as it took, or until you
+  come back to the window. For other files it stays on its version while a list or a jump that waits is open, and up to a minute for a
   hover card or marked text.
   *Other files changed on disk* over the code, or *Older version* in a narrow window, then says that a
   newer one is there. *Reload*, also a command, goes on at once and closes them. With no comparison, a
