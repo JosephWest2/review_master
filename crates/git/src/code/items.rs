@@ -356,14 +356,16 @@ fn own_ends(rows: &[Row], [a, b]: Range, [start, end]: &mut Range) {
     let old = rows.iter().filter(|r| r.base > Some(a) && r.base < Some(b));
     let margin = |t: &String| !t.is_empty() && !t.starts_with([' ', '\t']);
     let whole = last.is_some_and(margin) && !old.clone().any(|r| Some(&r.text) == last);
-    let header = old.clone().filter(|r| margin(&r.text));
-    let header = header.filter_map(|r| r.head).max().unwrap_or(0);
-    let kept: Vec<_> = old.filter_map(|r| r.head).collect();
+    let kept: Vec<_> = old.clone().filter_map(|r| r.head).collect();
     let like = |text, from, to| {
         let new = rows.iter().filter(move |r| Some(&r.text) == text);
         new.filter_map(|r| r.head)
             .filter(move |n| (from..to).contains(n))
     };
+    let headers: BTreeSet<_> = old.map(|r| &r.text).filter(|t| margin(t)).collect();
+    let header = rows.iter().filter(|r| headers.contains(&r.text));
+    let header = header.filter_map(|r| r.head).filter(|n| n < end);
+    let header = header.max().unwrap_or(0);
     let before = *kept.first().unwrap_or(end);
     *start = like(first, *start, before).last().unwrap_or(*start);
     let after = if whole && like(last, *start, header).next().is_none() {
