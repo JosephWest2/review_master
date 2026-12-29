@@ -52,31 +52,36 @@ async function stepsOverRemoved(page, { git, commit, repo }) {
     await page.locator(`.file[data-path="wide${i}.txt"]`).click();
     await page.locator(`.code[aria-label="wide${i}.txt"] .source`).first().waitFor();
     await code.focus();
-    let seen = 0;
-    for (let at = "top"; at !== "new"; ) {
-      const row = await code.getAttribute("aria-activedescendant");
-      await page.keyboard.press("Alt+ArrowDown");
-      await page.waitForFunction((row) => {
-        const now = document.querySelector(".code").getAttribute("aria-activedescendant");
-        return now && now !== row;
-      }, row);
-      const shown = await code.evaluate((el) => {
-        const { top, bottom } = el.getBoundingClientRect();
-        const rows = [...el.querySelectorAll(".row")].filter((row) => {
-          const box = row.getBoundingClientRect();
-          return box.top >= top - 2 && box.bottom <= bottom + 2;
+    // From the top again, the heights of the wrapped lines are known.
+    for (const visit of ["first", "second"]) {
+      await page.keyboard.press("Home");
+      await code.locator(".row.active").getByText("top 1 ").waitFor();
+      let seen = 0;
+      for (let at = "top"; at !== "new"; ) {
+        const row = await code.getAttribute("aria-activedescendant");
+        await page.keyboard.press("Alt+ArrowDown");
+        await page.waitForFunction((row) => {
+          const now = document.querySelector(".code").getAttribute("aria-activedescendant");
+          return now && now !== row;
+        }, row);
+        const shown = await code.evaluate((el) => {
+          const { top, bottom } = el.getBoundingClientRect();
+          const rows = [...el.querySelectorAll(".row")].filter((row) => {
+            const box = row.getBoundingClientRect();
+            return box.top >= top - 2 && box.bottom <= bottom + 2;
+          });
+          const text = (row) => row.querySelector(".source").textContent;
+          return {
+            at: text(el.querySelector(".row.active")).split(" ")[0],
+            old: rows.map((row) => Number(/^old (\d+)/.exec(text(row))?.[1])).filter(Boolean),
+          };
         });
-        const text = (row) => row.querySelector(".source").textContent;
-        return {
-          at: text(el.querySelector(".row.active")).split(" ")[0],
-          old: rows.map((row) => Number(/^old (\d+)/.exec(text(row))?.[1])).filter(Boolean),
-        };
-      });
-      assert.ok(shown.old.length && shown.old[0] <= seen + 1, `${shown.old} after ${seen}`);
-      seen = Math.max(seen, shown.old.at(-1));
-      at = shown.at;
+        assert.ok(shown.old.length && shown.old[0] <= seen + 1, `${shown.old} after ${seen}`);
+        seen = Math.max(seen, shown.old.at(-1));
+        at = shown.at;
+      }
+      assert.equal(seen, old.length, `wide${i}.txt, ${visit} visit`);
     }
-    assert.equal(seen, old.length, `wide${i}.txt`);
   }
   await page.keyboard.press("y");
   await page.locator(".code:not(.wrap) .source").first().waitFor();
