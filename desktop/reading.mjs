@@ -303,25 +303,41 @@ export async function readReview(page, root, env, rvw) {
   await entry(0);
   // The lines of an entry are those of the review. With another commit on screen the
   // name opens only the file, and a click on the entry brings the review's own.
-  const another = () => agent("show", { review_id: other.review_id, at: "main" });
+  const another = async () => {
+    agent("show", { review_id: other.review_id, at: "main" });
+    await page.locator('.selector[aria-label="At"]').filter({ hasText: "main" }).waitFor();
+  };
   const byName = async (name) => {
     await page.keyboard.press("Control+p");
     await page.getByRole("combobox", { name: "Find a file" }).fill(name);
     await page.keyboard.press("Enter");
   };
-  another();
+  await another();
   await byName("audit.txt");
   await page.locator('.code[aria-label=".cargo/audit.txt"]').waitFor();
   assert.ok(await button("Check off and next").isDisabled());
   await page.locator(".itemLink").nth(2).click();
   await at(".cargo/audit.txt", "fresh 20");
   // Nor does a check record an entry that is open with other lines.
-  another();
+  await another();
   await at(".cargo/audit.txt", "line 20");
-  await page.keyboard.press("x");
+  // More presses and clicks while its lines are on the way do not load them again.
+  const loads = [];
+  const own = Promise.withResolvers();
+  await page.route("**/owner/get_review", async (route) => {
+    loads.push(route.request().postDataJSON());
+    await own.promise;
+    await route.continue();
+  });
+  for (let i = 0; i < 2; i++) await page.keyboard.press("x");
+  for (let i = 0; i < 2; i++) await page.locator(".itemLink").nth(2).click();
+  await frames(page);
+  assert.equal(loads.length, 1, JSON.stringify(loads));
+  own.resolve();
   await notices.filter({ hasText: "Showing the lines of this entry" }).waitFor();
   await at(".cargo/audit.txt", "fresh 20");
   await page.locator(".progress").filter({ hasText: "2/3" }).waitFor();
+  await page.unroute("**/owner/get_review");
   await page.locator(".itemLink").first().click();
   await entry(0);
   // One that is on no list leaves the place there.

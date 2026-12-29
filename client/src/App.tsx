@@ -1320,6 +1320,8 @@ export function App() {
     if (side === "head" || !target.base_lines?.length) return true;
     return snapshot().base_revision === undefined && same("base");
   }
+  // The load that brings the comparison of an entry, and the place it goes to.
+  let bringing: { load: typeof loading; to: string } | undefined;
   function go(item: Item, itemJump = true, at: Partial<Place> = {}) {
     round = Number.NEGATIVE_INFINITY;
     const { review_id, revision } = snapshot();
@@ -1327,9 +1329,14 @@ export function App() {
     // An entry brings the comparison that its lines are from.
     if (review_id && (!here || item.target.base_lines?.length)) drop();
     if (!here) {
-      const next = itemPlace({ review_id, revision }, item);
+      const own = itemPlace({ review_id, revision }, item);
+      const next = { ...own, itemJump, ...at };
+      const to = JSON.stringify([own, at.range]);
+      // A second press or click does not start it again.
+      if (loading && loading === bringing?.load && bringing.to === to) return;
       // An exploration gives the threads other places.
-      void open({ ...next, itemJump, ...at }, shot() ? undefined : "shown");
+      void open(next, shot() ? undefined : "shown");
+      bringing = { load: loading, to };
       return;
     }
     move({ ...itemPlace(snapshot(), item), itemJump, ...at });
@@ -2588,6 +2595,8 @@ export function App() {
     const old = range ? range.side === "base" : item.target.base_lines?.length;
     // The open entry can be there with the lines of another comparison.
     const other = open && !onScreen(item, range?.side);
+    // Its lines, or another place, are on their way.
+    if (advance && other && loading && !loading.looks) return;
     if (
       read &&
       !item.target.missing &&
