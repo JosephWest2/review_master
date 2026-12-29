@@ -15,7 +15,6 @@ import { insert } from "solid-js/web";
 import { basename, type Comparison, type Interval } from "./api";
 import { starting } from "./behaviour";
 import { type Command, choice, closes, is } from "./commands";
-import { rangeAnchor } from "./comments/model";
 import { DefinitionResults } from "./DefinitionResults";
 import type { followCode } from "./Follow";
 import {
@@ -40,8 +39,8 @@ import { UsageResults } from "./UsageResults";
 import { choicesTitle } from "./viewer/candidate";
 import { shorten } from "./viewer/documentation";
 import type { Rows } from "./viewer/rows";
-import { codeRange, wordAt } from "./viewer/selection";
-import { ordered, type Point, type Source, type Viewer } from "./viewer/target";
+import { wordAt } from "./viewer/selection";
+import { ordered, type Point, type Viewer } from "./viewer/target";
 import { placeNavigation } from "./viewer/usage";
 
 interface PanelProps {
@@ -485,7 +484,12 @@ export function searchTools(
   compared: () => boolean,
   newOnly: () => boolean,
   locations: Lists,
-  { anchor }: Pick<ReturnType<typeof followCode>, "anchor">,
+  {
+    anchor,
+    viewerOf,
+  }: Pick<ReturnType<typeof followCode>, "anchor" | "viewerOf">,
+  // The code that a key is for, which can be in the second pane.
+  aimed: () => Viewer | undefined,
   // Shows the source, and returns the way back if it was a rendered document.
   // Ask for that while the bar is open, because closing it moves the code.
   source: () => (() => (() => void) | undefined) | undefined,
@@ -555,104 +559,6 @@ export function searchTools(
     const hit = match();
     return hit && { side: hit.side, line: hit.line, column: hit.start + 1 };
   }
-  let pointer: [number, number] | undefined;
-  const track = (e: PointerEvent) => {
-    pointer = [e.clientX, e.clientY];
-  };
-  addEventListener("pointermove", track, { passive: true });
-  onCleanup(() => removeEventListener("pointermove", track));
-  // A triple click marks a whole line, and so can a drag.
-  let presses = 0;
-  const count = (e: MouseEvent) => {
-    presses = e.detail;
-  };
-  addEventListener("mousedown", count);
-  onCleanup(() => removeEventListener("mousedown", count));
-  // Peek is not a viewer. Read the name under the pointer there, and
-  // its place when Peek shows the open file.
-  function peekWord(target = viewer()?.commandTarget()) {
-    if (target?.row || target?.selection?.clicked) return;
-    const from = target?.peek?.startContainer.parentElement?.closest(
-      ".peek .excerpt [data-line] > code",
-    );
-    // A triple click marks a whole line. The name under the pointer counts.
-    const whole =
-      presses > 2 &&
-      from?.matches(":hover") &&
-      `${target?.peek}` === from.textContent;
-    const picked = from && !whole && target?.peek;
-    const caret = picked
-      ? { offsetNode: picked.startContainer, offset: picked.startOffset }
-      : pointer &&
-        document.querySelector(".peek .excerpt [data-line] > code:hover") &&
-        document.caretPositionFromPoint(...pointer);
-    const code = caret?.offsetNode.parentElement?.closest("code");
-    if (!caret || !code) return;
-    const range = document.createRange();
-    range.setStart(code, 0);
-    range.setEnd(caret.offsetNode, caret.offset);
-    const before = range.toString().length;
-    const found = wordAt(code.textContent ?? "", before, true);
-    if (!found) return;
-    const peek = code.closest<HTMLElement>(".peek");
-    const row = code.closest<HTMLElement>("[data-line]")?.dataset;
-    const line = Number(row?.line);
-    const head = Number(row?.head);
-    const column =
-      [...(code.textContent ?? "").slice(0, found.index)].length + 1;
-    // Peek shows the open file when it shows that side's path, which for
-    // the base of a renamed file is its old path. Search reports an
-    // unchanged line once, on the head side.
-    const side = peek?.dataset.side;
-    const pathName = peek?.dataset.path;
-    if (!pathName || (side !== "base" && side !== "head") || !line || !pointer)
-      return;
-    const end = column + [...found.word].length;
-    const rangeOfName = codeRange(code, code.textContent ?? "", column, end);
-    if (!picked) {
-      const ink = rangeOfName.getBoundingClientRect();
-      if (pointer[0] < ink.left || pointer[0] > ink.right) return;
-    }
-    const source: Source = {
-      path: pathName,
-      side,
-      line,
-      columns: [column, end - 1],
-      excerpt: true,
-    };
-    const open =
-      side === "base" ? (viewer()?.rows.page?.previous ?? path()) : path();
-    const at =
-      pathName !== open
-        ? undefined
-        : head
-          ? { side: "head", line: head, column }
-          : { side, line, column };
-    const selected =
-      picked && !target?.clicked && code.contains(picked.endContainer)
-        ? picked.toString()
-        : undefined;
-    return { word: found.word, selected, at, source, rangeOfName };
-  }
-  function selectName(e: MouseEvent) {
-    if (
-      e.detail !== 1 ||
-      e.shiftKey ||
-      e.ctrlKey ||
-      e.metaKey ||
-      e.altKey ||
-      !(e.target instanceof Element) ||
-      !e.target.closest(".peek .excerpt [data-line] > code")
-    )
-      return;
-    const text = getSelection();
-    if (!text?.isCollapsed) return;
-    pointer = [e.clientX, e.clientY];
-    const hit = peekWord({});
-    if (hit) viewer()?.selectPeek(hit.rangeOfName);
-  }
-  document.addEventListener("click", selectName);
-  onCleanup(() => document.removeEventListener("click", selectName));
   function pick() {
     const at = current;
     current = undefined;
@@ -706,37 +612,27 @@ export function searchTools(
       restore();
     });
   }
-  function wholeLine(range?: Range) {
-    const [first, last] = rangeAnchor(range)?.lines ?? [];
-    return first === last;
-  }
   // Like `*` in Vim: the name under the pointer, a focused name or a
   // one-line selection, as a whole word with its case.
   function findName() {
     // A button of the bar has the focus, and nothing else is pointed at.
     if (
       document.activeElement?.closest(".findBar") &&
-      !document.querySelector(":is(.code, .peek, .navigationResults):hover")
+      !document.querySelector(":is(.code, .navigationResults):hover")
     )
       return;
-    const aim = viewer()?.commandTarget();
-    const peeked = peekWord(aim);
-    const marked = aim?.peek?.startContainer.parentElement;
-    if (marked?.closest(".peek [data-line]") && !aim?.clicked)
-      if (!peeked?.selected && !(peeked && wholeLine(aim?.peek)))
-        return fail(
-          "To find what is marked, mark a name or text of one line that starts with one.",
-        );
+    // The name can be in the second pane. The bar searches the main one.
+    const v = aimed();
+    const aim = v?.commandTarget();
     const pin = aim?.clicked ? undefined : locations.command()?.list();
-    let name =
-      peeked?.selected ?? peeked?.word ?? pin?.usage ?? pin?.definition;
-    let at: typeof current = peeked?.at;
-    let picked = !!name && !peeked?.selected;
-    const target = name ? undefined : viewer()?.target();
+    let name = pin?.usage ?? pin?.definition;
+    let at: typeof current;
+    let picked = !!name;
+    const target = name ? undefined : v?.target();
     if (target) {
       const { cell, selection } = target;
       // Search reports an unchanged line once, on the head side.
-      const row = viewer()?.rows.data.get(target.row);
+      const row = viewer()?.rows.at(target.side, cell.line);
       const [side, line]: [string, number] =
         target.side === "base" && row?.head && !row.changed
           ? ["head", row.head.line]
@@ -760,10 +656,10 @@ export function searchTools(
           cell.text,
           chars.slice(0, target.column - 1).join("").length,
           false,
-          viewer()?.rows.page?.[target.side].language,
+          v?.rows.page?.[target.side].language,
         );
         // Only the index can tell the `#` of a private name from one in text.
-        const span = viewer()?.rows.links.occurrence(target)?.columns;
+        const span = v?.rows.links.occurrence(target)?.columns;
         const link = span && chars.slice(span[0] - 1, span[1]).join("");
         name = found && link === `#${found.word}` ? link : found?.word;
         picked = !!found;
@@ -771,7 +667,10 @@ export function searchTools(
       }
     }
     if (!name || !path()) return;
-    current = at;
+    // A match is current only in the file that the bar searches.
+    const page = viewer()?.rows.page;
+    const open = target?.side === "base" ? page?.previous : undefined;
+    current = !target || target.path === (open ?? path()) ? at : undefined;
     const same =
       mode() === "file" &&
       text() === name &&
@@ -846,8 +745,9 @@ export function searchTools(
     back?.();
   }
   function dismissPin(pin: Locations) {
+    const from = viewerOf(pin.list()?.source);
     locations.close(pin);
-    viewer()?.focus();
+    from?.focus();
   }
   function dismiss() {
     const floating = locations.list()?.origin;
@@ -1048,11 +948,7 @@ export function searchTools(
       return true;
     }
     if (closes(e) && e.target !== field) {
-      const pin =
-        locations.pointed() ??
-        [...locations.pins()]
-          .reverse()
-          .find((p) => p.list()?.source?.excerpt && anchor(p.list()));
+      const pin = locations.pointed();
       if (pin) {
         e.preventDefault();
         dismissPin(pin);
@@ -1318,7 +1214,7 @@ export function searchTools(
           <NavigationPanel
             locations={pin}
             anchor={anchor}
-            viewer={viewer}
+            viewer={() => viewerOf(pin.list()?.source)}
             close={() => dismissPin(pin)}
           />
         )}
@@ -1327,7 +1223,6 @@ export function searchTools(
   );
   return {
     commands,
-    peekWord,
     start,
     all,
     Bar,

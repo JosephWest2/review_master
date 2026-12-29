@@ -1,5 +1,5 @@
 ::highlight(follow),
-::highlight(follow-peek) {
+::highlight(second-follow) {
   text-decoration: underline;
   text-decoration-color: var(--jump);
 }
@@ -239,8 +239,7 @@
   /* There the lines cost more of the code: 5 for 9. */
   -webkit-line-clamp: max(1, round(var(--card-lines, 9) * 5 / 9));
 }
-.symbolCard .declaration,
-.excerpt {
+.symbolCard .declaration {
   font: var(--code-size) / calc(1.6 * var(--line-spacing, 1)) var(--mono);
 }
 .provenance {
@@ -256,76 +255,4 @@
   bottom: 3.6rem;
   align-self: center;
   overflow-wrap: anywhere;
-}
-.peek {
-  background: var(--panel);
-  border-top: 1px solid var(--edge);
-  max-height: 34vh;
-  display: flex;
-  flex-direction: column;
-}
-.excerpt {
-  position: relative;
-  overflow: auto;
-  white-space: pre;
-  tab-size: var(--tab-width, 4);
-  padding-block: 0.5rem;
-  max-height: calc(var(--shown) * 1lh + 1rem);
-  overflow-anchor: none;
-  --gutter: calc((var(--digits) + 1.5) * var(--code-unit));
-}
-/* Keep the bar in sight where the system would hide it. */
-@supports selector(::-webkit-scrollbar) {
-  .excerpt {
-    scrollbar-width: auto;
-    scrollbar-color: auto;
-  }
-  .excerpt::-webkit-scrollbar {
-    width: 9px;
-    height: 9px;
-  }
-  .excerpt::-webkit-scrollbar-thumb {
-    background: var(--thumb);
-    border-radius: 5px;
-  }
-  .excerpt::-webkit-scrollbar-corner {
-    background: transparent;
-  }
-}
-/* A short excerpt makes room for a list open at one of its names. */
-.peek:has(.locations) {
-  max-height: max(34vh, 16rem);
-}
-.excerpt:has(.locations) {
-  min-height: 13rem;
-}
-/* Only the lines in view are in the page. They leave room for the widest. */
-.excerptLines {
-  display: flow-root;
-  width: max-content;
-  min-width: max(100%, calc(var(--widest) + var(--gutter)));
-}
-.excerptLines > [data-line] {
-  height: 1lh;
-  width: max-content;
-  min-width: 100%;
-  background: var(--panel);
-}
-.excerptLines > .definition {
-  background: var(--highlight);
-}
-/* A number is no text, so a double click on a brace beside it does not mark it. */
-.excerptLines > [data-line] > span::before {
-  content: attr(data-number);
-}
-/* Long lines move under their numbers. */
-.excerptLines > [data-line] > span {
-  position: sticky;
-  left: 0;
-  background: inherit;
-  display: inline-block;
-  text-align: right;
-  min-width: var(--gutter);
-  padding-right: calc(1.5 * var(--code-unit));
-  color: var(--muted);
 }

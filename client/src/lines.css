@@ -12,9 +12,13 @@
   .app,
   .workspace,
   main,
+  .panes,
+  .mainPane,
+  .secondPane,
   .readingSurface,
   .canvas,
   #source,
+  #second-source,
   .block,
   .block > .row
 ) {
@@ -28,7 +32,8 @@
   transition: none !important;
   pointer-events: auto !important;
 }
-#source {
+#source,
+#second-source {
   display: block !important;
   position: relative !important;
   overflow: hidden auto !important;
@@ -64,8 +69,8 @@
   transition: none !important;
 }
 /* Decoration over a line does not hide its text from the pointer. */
-:where(#source, .block, .block *)::before,
-:where(#source, .block, .block *)::after {
+:where(#source, #second-source, .block, .block *)::before,
+:where(#source, #second-source, .block, .block *)::after {
   pointer-events: none !important;
 }
 .block .removed.before::before,

@@ -69,9 +69,9 @@ export function Palette(props: {
         )}
       </Choices>
       <p class="hint">
-        Click a name to select it, including in Peek. Hover for documentation.
-        Click away to clear. Drag to select text or double-click a word.
-        Ctrl-click (Cmd-click on macOS) follows a name.{" "}
+        Click a name to select it. Hover for documentation. Click away to clear.
+        Drag to select text or double-click a word. Ctrl-click (Cmd-click on
+        macOS) follows a name.{" "}
         <button type="button" class="link" onClick={props.change}>
           Change shortcuts
         </button>

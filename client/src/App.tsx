@@ -97,6 +97,7 @@ import { type Location, locationLists, sameSnapshot } from "./locations";
 import { compactWindow, interfaceScale } from "./look";
 import { fileMarks } from "./marks";
 import { searchTools } from "./Search";
+import { secondPane } from "./Second";
 import { Selectors } from "./Selectors";
 import { shorten } from "./Settings";
 import "./explore.css";
@@ -137,12 +138,7 @@ import {
   query,
   Rows,
 } from "./viewer/rows";
-import {
-  fullPath,
-  peekLine,
-  reference,
-  writeClipboard,
-} from "./viewer/selection";
+import { fullPath, reference, writeClipboard } from "./viewer/selection";
 import type { Viewer } from "./viewer/target";
 
 type Panel =
@@ -751,6 +747,18 @@ export function App() {
   createEffect(on(scope, () => void look.load(), { defer: true }));
   createEffect(on(interfaceScale, resize, { defer: true }));
   createEffect(tellZoomKeys);
+  const second = secondPane(
+    snapshot,
+    scope,
+    viewer,
+    () => focusReader(),
+    wrap,
+    () => !!offline(),
+    () => void follow.follow("definition"),
+    () => follow.moved("second"),
+    visit,
+    fail,
+  );
   createEffect(
     on(
       () => behaviour("viewer.context_lines"),
@@ -784,7 +792,7 @@ export function App() {
       });
       discussion = { id: navigation, show };
     },
-    () => follow.peeked(),
+    second,
   );
   // Calls `go` in a while, unless nobody can see the notices or the pointer or the
   // focus is on them. What it returns stops that.
@@ -816,9 +824,13 @@ export function App() {
       event.changes?.some((c) => c.key === pane.key),
     );
     if (panes.length) void loadSizes().catch(fail);
+    const place = "viewer.second_pane";
+    if (event.changes?.some((c) => c.key === place)) void loadBehaviour();
     if (
-      panes.length &&
-      panes.length === event.changes?.length &&
+      event.changes?.length &&
+      event.changes.every(
+        ({ key }) => key === place || panes.some((pane) => pane.key === key),
+      ) &&
       event.by.startsWith("browser:")
     )
       return;
@@ -1182,6 +1194,7 @@ export function App() {
   }
   // The code, the document or what is said in their place.
   function focusReader() {
+    second.toMain();
     const reader =
       viewer() ??
       display()?.document ??
@@ -1234,9 +1247,9 @@ export function App() {
     };
   }
   // A selection can supply a different name than the pointer. Capture it
-  // before a peek or a list takes the pointer away. Later steps in a list
-  // start from the last visit, not the original lookup.
-  function originFor(column: number) {
+  // before a list takes the pointer away. Later steps in a list start from the
+  // last visit, not the original lookup.
+  function originFor(column?: number) {
     const id = navigation;
     const here = place();
     const from = here && state(here, column);
@@ -1592,7 +1605,7 @@ export function App() {
   }
   // Also while the code is drawn again and is about to take it.
   const focusInCode = () =>
-    document.activeElement?.classList.contains("code") ||
+    document.activeElement?.id === "source" ||
     (focusNext && document.activeElement === document.body);
   function preserve(
     action: () => void,
@@ -2181,19 +2194,18 @@ export function App() {
       pause = Math.min(2 * pause, Math.max(60_000, every));
       again = performance.now() + pause;
     }
-    // Peek, a list, a jump that waits for the index, a card and marked text would
+    // A list, a jump that waits for the index, a card and marked text would
     // go with the next version, which can come every few seconds. A pointer can
     // rest on a name for hours, and text can stay marked, so those two hold it up
     // for a minute. When the open file changed they wait for Reload, as marked ranges
     // do, which have the line numbers of this version.
     function reads(changed: boolean) {
-      if (follow.waits() || follow.peeked() || locations.pins().length)
-        return true;
+      if (follow.waits() || locations.pins().length) return true;
       const { lines, base_lines } = input() ?? {};
       if (changed && (lines?.length || base_lines?.length || viewer()?.marks()))
         return true;
       if (!changed && Date.now() - (newer()?.since ?? 0) > 60_000) return false;
-      const marked = viewer()?.marked();
+      const marked = viewer()?.marked() ?? second.viewer()?.marked();
       return (
         !!document.querySelector(".signature") ||
         // Not the text that is selected in a field.
@@ -2382,6 +2394,7 @@ export function App() {
     ),
   );
   function visit(at: Comparison, location: Location, from?: Place) {
+    second.toMain();
     const { target, column = 1, lastColumn, badge } = location;
     const side = target.base_lines ? "base" : "head";
     const line = (target.base_lines ?? target.lines)?.[0]?.[0] ?? 1;
@@ -2440,6 +2453,7 @@ export function App() {
     snapshot,
     viewer,
     locations,
+    second,
     originFor,
     visit,
     (side) => payload()?.[side]?.omitted ?? [],
@@ -2462,6 +2476,7 @@ export function App() {
     showingNew,
     locations,
     follow,
+    second.aimed,
     // Find reads the source, and all of it.
     () => {
       const doc = display()?.document;
@@ -2574,6 +2589,7 @@ export function App() {
   );
   const marks = () => [...comments.marks(), ...session.marks()];
   createEffect(() => viewer()?.markers(marks()));
+  createEffect(() => second.viewer()?.markers(comments.secondMarks()));
   const oldComments = () => {
     const old = marks().filter((mark) => mark.side === "base");
     return old.length ? howMany(old) : "";
@@ -3034,19 +3050,12 @@ export function App() {
     const id = ++copyId;
     let text: Promise<string>;
     if (withReference) {
-      const v = viewer();
+      const v = second.reading();
       const data = payload();
-      const doc = display()?.document;
+      const doc = v ? undefined : display()?.document;
       const rows = v?.rows ?? doc?.rows;
       if (!rows || !data) return;
-      text = reference(
-        scope(),
-        data,
-        rows,
-        v?.referenceSelection(),
-        doc?.line,
-        follow.peeked(),
-      );
+      text = reference(scope(), data, rows, v?.referenceSelection(), doc?.line);
     } else text = Promise.resolve(fullPath(scope(), file));
     writeClipboard(text)
       .then(() => text)
@@ -3089,28 +3098,20 @@ export function App() {
     });
   });
   const watching: AbortController[] = [];
-  async function openEditor() {
-    const v = viewer();
+  async function openEditor(button = false) {
+    // The button is beside the path of the main pane.
+    const v = button ? viewer() : second.aimed();
+    const target = v?.target();
     const position = v?.position();
-    const aim = v?.commandTarget();
-    const excerpt =
-      aim?.clicked && aim.peek ? search.peekWord(aim)?.source : undefined;
-    const shown = follow.peeked();
-    const pointed = excerpt
-      ? undefined
-      : peekLine(v?.referenceSelection(), shown);
     const line =
-      excerpt?.line ??
-      pointed?.lines[0] ??
-      v?.target()?.cell.line ??
+      target?.cell.line ??
       position?.active?.line ??
       position?.line ??
       display()?.document?.line();
-    const peeked = excerpt ?? pointed;
-    const path = peeked?.path ?? editorPath();
+    const other = v && v === second.viewer() ? second.shown()?.path : undefined;
+    const path = other ?? editorPath();
     const file = basename(path ?? "");
-    const at = peeked && shown?.snapshot;
-    const input = { ...(at ?? snapshot()), path, line };
+    const input = { ...snapshot(), path, line };
     const control = new AbortController();
     let started = false;
     toast(`Opening ${file}…`);
@@ -3189,21 +3190,24 @@ export function App() {
   function commands(): Command[] {
     // A load or a key can bring the comparison that a layout is chosen for.
     const compareOn = compared() || busy();
+    const inSecond = second.active() === "second";
     return [
       ...comments.commands(),
-      ...follow.commands(search.peekWord),
+      ...follow.commands(),
       ...session.commands(),
       ...search.commands(),
+      ...second.commands(),
+      ...(inSecond ? second.steps() : []),
       { id: "find_file", run: () => modal("finder") },
-      ...(reader()?.commands() ?? []),
+      ...((inSecond ? second.viewer() : reader())?.commands() ?? []),
       {
         id: "comment",
-        enabled: documentMode() && editable(),
+        enabled: documentMode() && editable() && !inSecond,
         run: commentOnSource,
       },
       {
         id: "copy_reference",
-        enabled: !!viewer() || documentMode(),
+        enabled: !!second.reading() || documentMode(),
         run: () => copyLocation(true),
       },
       {
@@ -3283,8 +3287,8 @@ export function App() {
       },
       {
         id: "open_editor",
-        run: openEditor,
-        enabled: !editorReason(),
+        run: () => void openEditor(),
+        enabled: !editorReason() || second.active() === "second",
       },
       {
         id: "reload",
@@ -3355,7 +3359,7 @@ export function App() {
         run: () => modal("line"),
         enabled: !!viewer(),
       },
-      { id: "focus_code", run: () => reader()?.focus() },
+      { id: "focus_code", run: focusReader },
       { id: "back", run: () => travel("back") },
       { id: "forward", run: () => travel("forward") },
       { id: "commands", run: () => modal("commands") },
@@ -3408,15 +3412,7 @@ export function App() {
       if (leaves(e) && document.activeElement?.matches("input,select,textarea"))
         focusReader();
     }
-    // The browser scrolls a focused Peek with these keys, whichever commands
-    // have them.
-    if (
-      /^(Arrow.+|Page(Up|Down)|Home|End)$/.test(e.key) &&
-      e.target instanceof Element &&
-      e.target.matches(".excerpt")
-    )
-      return;
-    // It also scrolls a long note, and a box over the code, while the focus is on
+    // The browser scrolls a long note, and a box over the code, while the focus is on
     // something inside. A few
     // pixels are only rounding.
     const note =
@@ -3435,7 +3431,7 @@ export function App() {
     // is open.
     const elsewhere =
       e.target instanceof Element &&
-      !e.target.matches("body,.document,.document *");
+      !e.target.matches("body,.code,.secondHead *,.document,.document *");
     const own = elsewhere ? (display()?.document?.commands() ?? []) : [];
     dispatch(
       commands().filter((c) => !own.some(({ id }) => id === c.id)),
@@ -3571,9 +3567,8 @@ export function App() {
       () => {
         setIndexChange((n) => n + 1);
         // A stale index can become current again while the parser is answering.
-        viewer()
-          ?.rows.links.check()
-          .catch(() => {});
+        for (const v of [viewer(), second.viewer()])
+          v?.rows.links.check().catch(() => {});
       },
       { signal: controller.signal },
     );
@@ -3599,7 +3594,7 @@ export function App() {
       session,
       (repo) => {
         const affected = !repo || repo === scope();
-        refreshIndexes(viewer(), affected);
+        refreshIndexes([viewer(), second.viewer()], affected);
         follow.check();
         if (affected) setIndexChange((n) => n + 1);
       },
@@ -4076,7 +4071,7 @@ export function App() {
                           }
                           class="editorTip"
                           disabled={!!editorReason()}
-                          onClick={openEditor}
+                          onClick={() => void openEditor(true)}
                         >
                           <Icon name="editor" />
                         </button>
@@ -4133,6 +4128,8 @@ export function App() {
                   </Show>
                 </div>
                 <Code
+                  pane="main"
+                  frame={second.Panes}
                   place={openedAt() as Place}
                   empty={touched()?.at === listed() && !!touched()?.empty}
                   badge={[
@@ -4160,7 +4157,9 @@ export function App() {
                   wrap={wrap()}
                   rendered={rendered()}
                   editorPath={setEditorPath}
-                  openEditor={editorReason() ? undefined : openEditor}
+                  openEditor={
+                    editorReason() ? undefined : () => void openEditor(true)
+                  }
                   openLink={openLink}
                   say={(text) => toast(text, "failed")}
                   source={setSource}
@@ -4169,7 +4168,10 @@ export function App() {
                     // same file must leave an already open Feedback menu alone.
                     if (!v) comments.close(false);
                     setViewer(v);
-                    if (v && takeFocus()) v.focus();
+                    if (v && takeFocus()) {
+                      second.toMain();
+                      v.focus();
+                    }
                   }}
                   report={(text, side, attached) => {
                     setStatus(text);
@@ -4184,9 +4186,14 @@ export function App() {
                     setReady(true);
                     setPainted(snapshot());
                   }}
-                  follow={() => follow.follow("definition", search.peekWord)}
-                  moved={follow.moved}
-                  beginJump={locations.beginJump}
+                  follow={() => void follow.follow("definition")}
+                  moved={() => follow.moved("main")}
+                  pressed={() => second.viewer()?.clearMark()}
+                  beginJump={() => {
+                    // After a jump there the keys are for the main pane.
+                    second.toMain();
+                    return locations.beginJump();
+                  }}
                   landed={() => {
                     drawn = true;
                     rereads = false;
@@ -4199,7 +4206,7 @@ export function App() {
                 >
                   <search.Panel />
                 </Code>
-                <follow.Panel />
+                <follow.Status />
               </main>
               {/* A new version stays in the same panel, which keeps the focus. */}
               <Show when={indexes()}>

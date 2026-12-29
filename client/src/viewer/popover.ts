@@ -61,7 +61,7 @@ export function paneOf(code: HTMLElement, side: string): Pane {
 }
 
 // Clip both the hover and the pinned list to the same horizontal viewport.
-// Unwrapped lines move under the line numbers, in a pane or in Peek.
+// Unwrapped lines move under the line numbers, in either pane.
 export function visibleInk(
   host: HTMLElement,
   range: Range,
@@ -86,7 +86,7 @@ export function visibleInk(
 export function inkEdge(code: HTMLElement, side: string) {
   const selector = code.classList.contains("split")
     ? `.row [data-side=${side}] .source`
-    : ".row .source, [data-line] > code";
+    : ".row .source";
   let rows: [number, number, number][] | undefined;
   const measure = () => {
     const range = document.createRange();

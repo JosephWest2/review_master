@@ -51,3 +51,4 @@ consideration* are not yet agreed. Only the owner moves a decision to *Accepted*
 | D38 | [Indexers are fetched, builds run in the daemon](reading.md#d38-indexers-are-fetched-builds-run-in-the-daemon) | Proposed; built for Rust, TypeScript, JavaScript, Python and Go; builds after one yes accepted 2026-12-28 | reading |
 | D39 | [Agents can read the reader's ticks](reviews.md#d39-agents-can-read-the-readers-ticks) | Accepted 2026-12-22; built | reviews |
 | D40 | [Any changed file can be marked as read](reviews.md#d40-any-changed-file-can-be-marked-as-read) | From the owner 2026-12-28; built | reviews |
+| D41 | [A second pane instead of Peek](reading.md#d41-a-second-pane-instead-of-peek) | From the owner 2026-12-28; built | reading |
