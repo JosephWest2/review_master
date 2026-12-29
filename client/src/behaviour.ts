@@ -15,6 +15,14 @@ const initial = {
   "viewer.usage_rows": 8,
   "viewer.earlier_lists": 8,
   "viewer.refresh_ms": 2500,
+  "viewer.context_lines": 3,
+  "viewer.jump_position": "usual" as "usual" | "top" | "center",
+  "viewer.after_last_change": "usual" as
+    | "usual"
+    | "first"
+    | "stop"
+    | "next_file",
+  "viewer.autoscroll": 100,
   "review.after_check": "next_with_x" as "next_with_x" | "always_next" | "stay",
   "review.after_answer": "launcher" as "launcher" | "next_review" | "stay",
   "explorer.open": true,

@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createRoot, on } from "solid-js";
 import type { Interval, Side } from "../api";
+import { behaviour } from "../behaviour";
 import { type Command, choice, closesCard, tip } from "../commands";
 import { ownRules } from "../look";
 import type { Place, Position } from "../navigation";
@@ -77,10 +78,14 @@ function pin(node: HTMLElement, name: string, px: number) {
   node.style.setProperty(name, `${px}px`, "important");
 }
 // The one place for what a jump goes to: its middle is a third of the way down,
-// so that the lines above it show, and a tall target starts at the top. This is
-// the room above it. The scroller clamps at either edge of the file.
-const roomAbove = (pane: number, target: number) =>
-  Math.max(0, pane / 3 - target / 2);
+// so that the lines above it show, or where the setting puts it. A tall target
+// starts at the top. This is the room above it. The scroller clamps at either
+// edge of the file.
+function roomAbove(pane: number, target: number) {
+  const place = behaviour("viewer.jump_position");
+  if (place === "top") return 0;
+  return Math.max(0, pane / (place === "center" ? 2 : 3) - target / 2);
+}
 const findBar = () =>
   document.querySelector<HTMLElement>(".findBar")?.offsetHeight ?? 0;
 interface Options {
