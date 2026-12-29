@@ -16,4 +16,10 @@ lastLook();
 lastText();
 startMotion();
 const root = document.getElementById("root");
-if (root) render(App, root);
+// The page asked for the font before this script, so it is here or about to be.
+// Text drawn before it would change its width.
+const { fontFamily } = getComputedStyle(document.documentElement);
+document.fonts
+  .load(`13px ${fontFamily}`)
+  .catch(() => {})
+  .then(() => root && render(App, root));

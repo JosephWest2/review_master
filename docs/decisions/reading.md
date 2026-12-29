@@ -195,8 +195,20 @@ An index that a build made by itself for an inner project knows less of the repo
 beside the project external. So the outer index answers first. Which one does is decided for each read
 and not stored, because either can be detached or built again.
 Builds do not run side by side: one indexer can take several gigabytes. Those of other
-repositories wait for their turn. A build that nobody asked for (`index.rebuild_seconds`) is
-cancelled for one that somebody did. It is off by default, because it runs the project's scripts.
+repositories wait for their turn. A build that nobody asked for is cancelled for one that somebody
+did.
+
+A window may start builds by itself after one yes per repository, accepted by the owner on
+2026-12-28. A build runs the project's scripts, which opening a repository to read it must not, so
+the offer names them, as an editor asks whether to trust a project. The answer is a setting of the
+person, `index.build`, which a repository's own file cannot give. The window makes the offer and
+agents do not, so that there is one. Not chosen: a dialog, because the parser answers meanwhile,
+and offering again later, because an unanswered offer is an answer too.
+
+A build without a caller has less than one from a shell, so it never replaces a current index, and it
+uses what the last index was built with. In Go it stays offline, because the person's settings that keep
+the names of private modules from a public server can be missing. That was decided in the review of
+[#1140](https://github.com/JosephWest2/review_master/pull/1140) and the owner may overrule it.
 
 A Java index comes from the project's own Maven or Gradle build. That build writes into the
 checkout, and scip-java needs it to start from nothing, which would delete the person's compiled
@@ -209,7 +221,7 @@ The path command and viewer tools report navigation for the displayed snapshot w
 project opens. The caller checks for the toolchain in the same places a build would.
 Opening a window needs no build or paired browser to report this. The default guidance says
 navigation is approximate and how to build an index, and leaves the choice to the person, who
-can make it once in their [standing instructions](../agents.md#rules-across-tools). In blind runs,
+answers the window's offer or can make it once in their [standing instructions](../agents.md#rules-across-tools). In blind runs,
 agents told only to open a project did not build even when the guidance asked them to.
 
 Before starting the indexer, capture the working tree, and hash ignored sources and configuration

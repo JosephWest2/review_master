@@ -114,6 +114,12 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   The line above the code also says when the layout hides the range you are at, and how many
   ranges a shortened file no longer has. A reload keeps the range, the layout and the scroll
   position.
+- In any comparison `x` marks an open changed file that is not on the reading list as read, and takes
+  the mark back. Checking off an entry of the list does not mark its file. The explorer shows the
+  marks, says `120/665 read` and ticks a folder whose changed files are all marked. Its eye hides them,
+  and `j` and `k` then pass over them (`explorer.hide_read` starts with that). A mark goes when the file
+  has another change, before or after, and comes back with the same one. It lasts a year. Agents do not
+  see it, and an answer does not need it.
 - An item with several ranges lists them below its name once you open it; `1/3` folds and unfolds
   them and marks the one you are at. Tick each range as you read it: `Shift-x` ticks the marked
   one, and a box ticks or clears its own. The last one checks the item off, and the item's own box ticks or clears them
@@ -228,7 +234,10 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - A link in a rendered file opens the file it names at the same snapshot, at its heading or at a line
   (`#L12`), and Back returns. A link to a folder opens its `README.md`. One whose file or heading is not
   there, or that leads out of the repository, says so. Links to HTML anchors (`<a id>`) are not followed.
-  Web links show their address, as links in a summary, note or comment do.
+- Web links (`http` and `https`) in a rendered file, summary, note or comment open in your browser, from
+  a browser window in a new tab. A click or `Enter` opens one, and its address stands beside it. One to
+  a page of the app opens in the desktop window, and one to another address of the app does nothing
+  there. In an answer's button and in location lists they are text.
 - Comments are on the source: in a rendered file `c` and *Comment* show it at the same place. `m`
   switches between the two, and keeps the line you went to in the source in view. A drag over a
   link selects its text, and does not follow it.
@@ -356,10 +365,13 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   indexer and a private Node runtime where needed. Builds can run project code and take minutes.
   The parser keeps answering while they run. [Choose one language](agents.md#which-operations-are-where)
   to build or detach with `--language`, or one directory with `--project`. `rvw index detach <rev>` clears them all.
-- The project supplies Cargo or Go and its modules. The Go indexer has no Intel Mac release.
+- The project supplies Cargo or Go. Like `go build`, `rvw index build` downloads missing Go modules
+  with your own Go settings, and a newer Go if the project needs one and they allow it. A build that the
+  window starts has no settings of your shell, unless a build from there came before it since Review
+  Master started. Without them it asks no Go server for anything, and names what is missing. The Go indexer has no Intel Mac release.
   Go workspace checksum writes go to a private copy. For missing module checksums, run
   `go mod download all` in the module to populate `go.sum`, then build again.
-  Install the project's JavaScript packages, download its Go modules, and put its Python
+  Install the project's JavaScript packages, and put its Python
   packages in an environment that is active or in a `.venv` of the project, for names from
   dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the
   build request say so before the build runs. With no TypeScript
@@ -383,14 +395,39 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   navigation or build status, and refreshes indexed links on window focus. A jump or selection
   from an indexed list checks the source again before opening the destination. Hover uses cached
   links. An edit while a file stays open takes effect at the next check. An out-of-date index
-  gives way to the parser. Rebuild with `rvw index build`, or set
-  `index.rebuild_seconds` to have what was built once built again when its code has been unchanged for
-  that long. This happens only while a window shows the repository. After three builds in a row
-  during which files changed it waits for the next edit, because the build itself can be what writes
-  them, and after three that failed it waits until you ask. The panel says so. Java source that does
-  not compile yet is no such failure: the next edit starts another build.
-  A file that something writes after each build, such as a log, keeps it building unless Git ignores
-  the file. A project whose index you detach is not built again by itself, until you ask for it.
+  gives way to the parser until it is built again.
+- **An index without asking for each build.** A window on a repository that has code an indexer reads
+  and no index offers one, once: *Build* or *No*. The parser answers meanwhile. An offer that you leave
+  unanswered does not come back. The answer is the setting `index.build` of that repository, shared
+  by its worktrees; a clone in another directory is asked for itself. The panel shows and changes it.
+  - After a yes, up to `index.max_projects` projects are built. Each is built again once the code has been
+    unchanged for `index.rebuild_seconds` (30), by an edit or a commit, or when packages were
+    installed, while a window shows the repository.
+  - Such a build leaves an index that is current alone. An index keeps the paths and flags it was built
+    with, such as the Python environment, `GOFLAGS` and `JAVA_HOME`, and later builds without your shell use
+    them. It does not keep `MAVEN_ARGS`, `MAVEN_OPTS`, `GRADLE_OPTS` and the options for Java, which can
+    hold a password, and an older index kept nothing. If a build could lose something, the index stays
+    out of date, and the panel says to run `rvw index build`.
+  - What is gone since then, such as a deleted environment or an old Go directory, does not stop such a
+    build. It uses what the project or Review Master has now. If nothing took the place of an environment
+    or a toolchain, the panel says what the index was built without.
+  - *Undo* on the notice of a yes is a no for that repository. What was built stays.
+  - *Build all projects* and an agent's `rvw index build` are a yes too. A build of one language or
+    project keeps only that up to date, as does an index built before this setting existed. A file
+    attached by hand is no answer, and nothing is offered beside it. After a no, an agent's build is
+    built once.
+  - For everything at once: `rvw config set index.build=always`, or `never`. A repository's own
+    settings file cannot say yes.
+  - Nothing is offered where no project can be built, because the toolchain is not there. Missing
+    packages do not stop the offer, and the panel names them.
+  - Such a build runs at a lower priority, and on Linux stops when less than an eighth of the
+    memory, or 1 GB on a larger machine, is left. What fails is said once. It is tried again after an
+    edit or an install, up to three times until you ask or Review Master restarts. Java source that does
+    not compile yet is said only after the third time, and then tried again after ten minutes at the
+    earliest. After three builds in a row during which files changed it waits for the next edit, because
+    the build itself can be what writes them.
+  - A file that something writes after each build, such as a log, keeps it building unless Git ignores
+    the file. A project whose index you detach is not built again by itself, until you ask for it.
 - The status line says *Building index…* during a build, or that it waits for one of another
   repository, and a notice says how it ended.
 - A Rust method that a macro makes has no place in an index. Its type is listed instead where
@@ -555,8 +592,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - *Your standing instructions* under *Agent guidance* tells every agent what you always want, such
   as "Always use a SCIP indexer. Install it as needed." Agents get it as your instruction when
   they connect, open a project or submit a review. Without
-  that, an agent may offer an index when you are going to read code that has none or an old one, and builds it
-  once you agree. Also:
+  that, an agent leaves an index to [the window's offer](#pointing-and-navigating) or your request. Also:
   `rvw config set guidance.custom_instructions="…"`.
 - The gear opens Settings. Choose a group from the list, or search all of them by name,
   description or alias. **Modified** marks values that differ from their defaults, and the group
@@ -572,8 +608,10 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   wide, and the reading list after you explore a repository without one.
 - *Appearance* sets the fonts, sizes and colour scheme in every open window, and shows or hides
   each part of the code view, such as line numbers, only the old ones in Unified, or the `+` signs.
-  *Colors* changes single colours of the scheme, of the code and of the window around it. The sample
-  at the top shows them as you change them, also in a search that finds one of these settings.
+  The fonts in its lists come with the app, except the system's own, and any other font has to be
+  installed. *Colors* changes single colours of the scheme, of the code and of the window around it.
+  The sample at the top shows them as you change them, also in a search that finds one of these
+  settings.
 - *Light color scheme* follows the operating system's light and dark mode: that scheme is on while the
   system is light, and *Color scheme* while it is dark. *Light colors* then holds your own colours
   for the light one, apart from *Colors*. Colours you chose before stay with *Color scheme*, and
@@ -610,12 +648,18 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   as many seconds as you choose in `notify.seconds`. Errors, warnings and
   what asks you to do something always stay.
 - Your settings are in `review-master/config.toml` in the platform's config directory, and hand
-  edits apply at once. Review Master changes only the settings you ask it to change. One unknown
-  key, wrong value or line that is not valid TOML refuses the whole file. The last valid settings
-  then stay in effect, and nothing can be saved until you correct it. Settings, `rvw config` and
-  the daemon's log name the file and the key or line, and Settings shows the refused value. If the
-  file changes during a save, check your edits and retry. The directory and file can be symlinks. A file link must
-  point to an existing regular file. Review Master saves the target and keeps the link.
+  edits apply at once. Review Master changes only the settings you ask it to change. If the
+  file changes during a save, check your edits and retry. The directory and file can be symlinks. A
+  file link must point to an existing regular file. Review Master saves the target and keeps the link.
+- A line in `config.toml` with an unknown key, or with a value the setting cannot have, has no
+  effect: the setting keeps its default and the rest of the file counts. The gear turns amber, and
+  Settings, `rvw config` and agents get the key, the line and the nearest known key. The line stays
+  in the file until you correct it. Of a key set in two ways, one counts and the other is
+  warned about. While the file has such a line and no `assistant.address`, a saved provider key and
+  its address stay. Set the address again, in Settings too, to write it to the file. Another key
+  can be saved once the file has the address, or together with it.
+- A file that is not valid TOML, or cannot be read, is refused whole. The last valid settings stay
+  in effect, and nothing can be saved until you correct it.
 - Give each setting its own line under a table header or use a dotted or quoted key at the
   top level. Inline tables work on one line, with newlines in values escaped. For a nested
   setting, the inner table must already exist inside the braces. Edit a table by hand if its

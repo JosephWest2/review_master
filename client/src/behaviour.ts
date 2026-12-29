@@ -29,6 +29,7 @@ const initial = {
   "review.after_answer": "launcher" as "launcher" | "next_review" | "stay",
   "explorer.open": true,
   "explorer.changed_only": false,
+  "explorer.hide_read": false,
   "explorer.join_folders": true,
   "explorer.order": "path" as "path" | "folders_first",
   "explorer.follow": true,

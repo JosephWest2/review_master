@@ -463,7 +463,13 @@ impl Api {
                 .await?
             }
             BuildIndex | ListIndexers | CancelBuild | InstallIndexer | RemoveIndexer => {
-                self.indexing(op.action, scope, v).await?
+                let whole = v.get("language").is_none() && v.get("project").is_none();
+                let result = self.indexing(op.action, scope.clone(), v).await?;
+                if op.action == BuildIndex {
+                    self.agreed(&scope, format!("agent:{session}"), whole, false)
+                        .await;
+                }
+                result
             }
             Guidelines | Find | Change | GetSetting | SettingsList | Unset | Log | Undo
             | Schema | Guidance | Context | Show | Annotate => unreachable!(),
@@ -856,6 +862,10 @@ impl Api {
 
             // Derive the working tree from the viewer. The window supplies no shell environment.
             let mut args = json!({});
+            // The answer to an offer is for the repository that it named.
+            if fields.remove("repo").is_some_and(|named| named != repo) {
+                return Err(invalid("The window shows another repository now"));
+            }
             if matches!(op.action, BuildIndex | CancelBuild) {
                 if self.scope(&repo, op.action).await? != repo {
                     return Err(invalid("Reopen the repository before indexing"));
@@ -868,7 +878,13 @@ impl Api {
                 }
             }
             validate(op, &args)?;
-            return self.indexing(op.action, repo, args).await;
+            let whole = args.get("language").is_none() && args.get("project").is_none();
+            let result = self.indexing(op.action, repo.clone(), args).await?;
+            if op.action == BuildIndex {
+                let by = format!("browser:{}", browser.id());
+                self.agreed(&repo, by, whole, true).await;
+            }
+            return Ok(result);
         }
         if let Some(op) = operation.filter(|o| o.settings() || o.action == Action::Amend) {
             validate(op, &v)?;
@@ -948,6 +964,9 @@ impl Api {
         }
         if action == "events" {
             return self.viewer_events(browser.id(), v).await;
+        }
+        if action == "read_files" {
+            return self.read_files(v).await;
         }
         if matches!(
             action,

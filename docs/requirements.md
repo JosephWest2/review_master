@@ -23,6 +23,10 @@ A feature that cannot work without setup is justified on this page, and its setu
 - Range ticks survive a new note, section or order. They go when the item's target changes. A new
   revision keeps them when the target and the text of each range are unchanged; they are not
   matched to ranges that moved.
+- A mark on a changed file is for the file's name, mode and content on both sides, so a new commit
+  that leaves the file alone keeps it, in every window, review and repository. Where an edit could go
+  unseen, a file cannot be marked. Agents are not told of marks, and required reading asks for the
+  list alone.
 - A snapshot that left anything out, or holds a file that may differ from what Git would commit
   because a filter other than Git LFS applies to it, cannot satisfy a blocking gate. An approval
   must cover every byte that will ship.

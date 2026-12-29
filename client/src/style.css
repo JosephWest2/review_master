@@ -725,7 +725,8 @@ main {
   width: 0.8rem;
   height: 0.8rem;
 }
-.progress {
+.progress,
+.readFiles {
   flex: 1 1 min-content;
   white-space: normal;
   text-align: right;
@@ -939,6 +940,9 @@ main {
 .file.current {
   color: var(--strong);
 }
+.file.read:not(.current) {
+  color: var(--muted);
+}
 .fileSymbols {
   position: absolute;
 }
@@ -947,6 +951,10 @@ main {
   width: 0.8rem;
   height: 0.8rem;
   margin-right: -0.35rem;
+}
+.file > [data-icon="check"] {
+  margin: 0;
+  color: var(--green);
 }
 .file .treeIcon {
   width: 1.23rem;
@@ -1984,6 +1992,7 @@ pre {
 .markdown .md-link {
   color: var(--blue);
 }
+.markdown a.md-link,
 .markdown .md-link[role="link"] {
   cursor: pointer;
   text-decoration: underline;
@@ -2088,6 +2097,10 @@ pre {
   width: 100cqw;
   margin: 0.8em calc((100% - 100cqw) / 2);
   overflow: auto;
+}
+.markdown table,
+.launcher small {
+  font-variant-numeric: tabular-nums;
 }
 .markdown .tableView > table {
   grid-column: 2;

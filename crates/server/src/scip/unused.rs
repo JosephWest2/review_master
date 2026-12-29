@@ -53,23 +53,29 @@ pub(crate) fn repositories(directory: &Path) -> BTreeSet<String> {
         .collect()
 }
 
-/// The language and project of each index built here, for any state of the code.
-pub(crate) fn built(directory: &Path, repo: &str) -> Vec<(String, String)> {
+/// The builds whose indexes are here, for any state of the code, the last first.
+pub(crate) fn builds(directory: &Path, repo: &str) -> Vec<Built> {
     let read = |path: PathBuf| {
         let sql = "SELECT build FROM inputs WHERE repo=?";
         let built: String = open(&path)
             .ok()?
             .query_row(sql, [repo], |r| r.get(0))
             .ok()?;
-        let built: Built = serde_json::from_str(&built).ok()?;
-        let project = if built.project.is_empty() {
-            ".".into()
-        } else {
-            built.project
-        };
-        Some((built.language, project))
+        let mut built: Built = serde_json::from_str(&built).ok()?;
+        if built.project.is_empty() {
+            built.project = ".".into();
+        }
+        Some(built)
     };
-    files(directory).filter_map(read).collect()
+    let mut all: Vec<_> = files(directory).filter_map(read).collect();
+    all.sort_by_key(|b| std::cmp::Reverse(b.id));
+    all
+}
+
+/// Their languages and projects.
+pub(crate) fn built(directory: &Path, repo: &str) -> Vec<(String, String)> {
+    let all = builds(directory, repo).into_iter();
+    all.map(|b| (b.language, b.project)).collect()
 }
 
 /// Removes the indexes of trees that are not in `shown`: those built for changes

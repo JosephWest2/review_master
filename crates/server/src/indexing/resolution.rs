@@ -103,18 +103,31 @@ fn read_input(path: &Path) -> Result<String> {
 pub(crate) type Seen = BTreeMap<PathBuf, Option<String>>;
 
 type Env = [(String, String)];
+/// Whether an index of this language depends on this variable.
+fn matters(language: &str, name: &str) -> bool {
+    match language {
+        // Where modules come from does not change what they are.
+        "go" => kept::is(name) && (name.starts_with("GO") || name == "CGO_ENABLED"),
+        "python" => name == "VIRTUAL_ENV",
+        "java" => ["JAVA", "JDK", "MAVEN", "GRADLE", "ANDROID"]
+            .iter()
+            .any(|p| name.starts_with(p)),
+        _ => false,
+    }
+}
+
+/// Those that it depends on and does not keep.
+pub(super) fn unkept(language: &str, env: &Env) -> Vec<String> {
+    let given = env.iter().filter(|(_, v)| !v.is_empty());
+    let names = given.map(|(k, _)| k);
+    names
+        .filter(|k| matters(language, k) && !kept::is(k))
+        .cloned()
+        .collect()
+}
+
 pub(super) fn identity(language: &str, env: &Env) -> String {
-    let mut vars: Vec<_> = env
-        .iter()
-        .filter(|(k, _)| match language {
-            "go" => k.starts_with("GO") || k == "CGO_ENABLED",
-            "python" => k == "VIRTUAL_ENV",
-            "java" => ["JAVA", "JDK", "MAVEN", "GRADLE", "ANDROID"]
-                .iter()
-                .any(|p| k.starts_with(p)),
-            _ => false,
-        })
-        .collect();
+    let mut vars: Vec<_> = env.iter().filter(|(k, _)| matters(language, k)).collect();
     vars.sort();
     let tool = match language {
         "go" => Some(tool(env)),

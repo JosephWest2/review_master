@@ -4585,11 +4585,9 @@ fn import_limits_defaults_ceilings_and_remedies() {
             ceiling + 1,
         ] {
             fs::write(dir.path().join("config.toml"), format!("{key} = {n}\n")).unwrap();
-            let setting = crate::settings::Snapshot::read(dir.path());
-            assert_eq!(setting.is_ok(), n <= ceiling, "{key}={n}");
-            if let Ok(s) = setting {
-                assert_eq!(s.number(key), n);
-            }
+            let setting = crate::settings::Snapshot::read(dir.path()).unwrap();
+            let used = if n <= ceiling { n } else { default };
+            assert_eq!(setting.number(key), used, "{key}={n}");
             limit.reached.set(0);
             let result = limit.count(n as u64);
             assert_eq!(result.is_ok(), n <= ceiling);

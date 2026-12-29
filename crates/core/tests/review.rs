@@ -5701,3 +5701,29 @@ async fn a_wait_that_ended_well_is_listening_for_a_while() {
     tokio::time::advance(instant).await;
     assert_eq!(db.listening(), Listening::new());
 }
+
+#[tokio::test]
+async fn marks_on_changes_last_a_year_and_wake_no_window() {
+    let file = DbFile::new().unwrap();
+    let clock = Clock::default();
+    let db = clock.open(file.path()).await;
+    let changes = [1, 2, 3].map(|n| [n; 32]);
+    let marked = async |db: &Store| db.read_changes(changes.map(Some).into()).await.unwrap();
+    let events = async |db: &Store| db.owner_events(None, None, Duration::ZERO).await.unwrap();
+    let before = events(&db).await["version"].clone();
+    db.mark_change(changes[0], true).await.unwrap();
+    db.mark_change(changes[1], true).await.unwrap();
+    db.mark_change(changes[1], false).await.unwrap();
+    assert_eq!(events(&db).await["version"], before);
+    assert_eq!(db.read_changes(vec![None]).await.unwrap(), [false]);
+    db.shutdown().await;
+    let db = clock.open(file.path()).await;
+    assert_eq!(marked(&db).await, [true, false, false]);
+    let day = 86_400_000;
+    clock.advance(364 * day);
+    db.mark_change(changes[2], true).await.unwrap();
+    assert_eq!(marked(&db).await, [true, false, true]);
+    clock.advance(2 * day);
+    db.mark_change(changes[1], true).await.unwrap();
+    assert_eq!(marked(&db).await, [false, true, true]);
+}

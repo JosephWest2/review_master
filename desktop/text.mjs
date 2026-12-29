@@ -788,6 +788,53 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
     }
     await press("Escape");
   }
+  // A file marked as read has a row like the one after it, at the least and the most room.
+  const mark = (read) =>
+    page.evaluate(
+      async ([review_id, read]) => {
+        const { owner } = await import("/session.js");
+        const mark = { path: "card.ts", read };
+        const answer = await owner("read_files", { review_id, revision: 1, mark });
+        if (!answer.ok) throw Error(await answer.text());
+      },
+      [review_id, read],
+    );
+  await mark(true);
+  const heights = [];
+  for (const look of [
+    { interface_scale: 75, list_spacing: 75 },
+    { interface_scale: 150, list_spacing: 200 },
+  ]) {
+    await wear(look);
+    await tree.focus();
+    await press("End");
+    await frames();
+    await tree.locator('[data-path="card.ts"]').getByLabel("Read", { exact: true }).waitFor();
+    const [marked, plain, icon] = await tree.evaluate((tree) => {
+      const row = (path) => tree.querySelector(`[data-path="${path}"]`);
+      const shape = (path) => {
+        const { top, height } = row(path).getBoundingClientRect();
+        const name = row(path).querySelector(".cut");
+        const text = name.getBoundingClientRect();
+        const { fontSize } = getComputedStyle(name);
+        return { height, fontSize, text: text.top - top, tall: text.height };
+      };
+      const { height } = row("card.ts")
+        .querySelector('[aria-label="Read"]')
+        .getBoundingClientRect();
+      return [shape("card.ts"), shape("count.py"), height];
+    });
+    assert.deepEqual(
+      Object.values(marked).map((n) => Math.round(parseFloat(n))),
+      Object.values(plain).map((n) => Math.round(parseFloat(n))),
+    );
+    assert.ok(icon > 0 && icon < marked.height, `a mark of ${icon} px in ${marked.height} px`);
+    assert.ok(await rowsMeet(tree.locator('[data-path="card.ts"], [data-path="count.py"]')));
+    heights.push(marked.height);
+  }
+  assert.ok(Math.abs(heights[1] - (heights[0] * 2 * 200) / 75) < 1, `${heights}`);
+  await mark(false);
+  await wear({});
   await reading.click();
   // Feedback opened again starts at its top, and a change leaves it there.
   await press("t");
@@ -1069,4 +1116,49 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
     await wear({});
   }
   await page.setViewportSize({ width: 1440, height: 900 });
+  await interfaceFont(page, code);
+}
+
+// The app brings Inter, also where another version is installed, and draws nothing before
+// the font has arrived. Without it the app still opens.
+async function interfaceFont(page, code) {
+  const file = "**/assets/inter-*.woff2";
+  let lose;
+  const lost = new Promise((done) => {
+    lose = done;
+  });
+  await page.route(file, async (route) => {
+    await lost;
+    await route.abort();
+  });
+  await page.reload({ waitUntil: "commit" });
+  await page.waitForFunction(() => document.fonts.status === "loading");
+  assert.equal(await page.locator("#root > *").count(), 0);
+  lose();
+  await code.locator(".source").first().waitFor();
+  await page.unroute(file);
+  await page.reload();
+  await code.locator(".source").first().waitFor();
+  const font = await page.evaluate(() => {
+    const width = (text, style) => {
+      const el = document.createElement("span");
+      el.textContent = text;
+      el.style.cssText = `position: absolute; white-space: pre; ${style}`;
+      document.body.append(el);
+      const { width } = el.getBoundingClientRect();
+      el.remove();
+      return width;
+    };
+    const digits = "font-variant-numeric: tabular-nums";
+    return {
+      arrived: [...document.fonts].some((f) => f.family === "Inter" && f.status === "loaded"),
+      weights: new Set(
+        [400, 500, 550, 600, 700, 750].map((w) => width("Wide", `font-weight: ${w}`)),
+      ).size,
+      columns: Math.abs(width("1111", digits) - width("8888", digits)) < 0.1,
+      // Names and code in a note keep their letters.
+      asWritten: width("->16x16", "") === width("->16x16", "font-feature-settings: 'calt' 0"),
+    };
+  });
+  assert.deepEqual(font, { arrived: true, weights: 6, columns: true, asWritten: true });
 }

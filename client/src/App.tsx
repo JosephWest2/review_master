@@ -95,6 +95,7 @@ import { followCode } from "./Follow";
 import { linked } from "./linked";
 import { type Location, locationLists, sameSnapshot } from "./locations";
 import { compactWindow, interfaceScale } from "./look";
+import { fileMarks } from "./marks";
 import { searchTools } from "./Search";
 import { secondPane } from "./Second";
 import { Selectors } from "./Selectors";
@@ -170,6 +171,10 @@ interface Message {
   passes?: boolean;
   action?: string;
   run?: () => void;
+  // The other answer. Such a message goes with an answer only.
+  refuse?: () => void;
+  // The repository that this offers an index for.
+  offered?: string;
 }
 // Who changed a setting, as a person says it.
 const changer = (by: string) =>
@@ -326,12 +331,28 @@ export function App() {
     const last = builds.get(now.repo);
     builds.set(now.repo, now);
     const failed = "An index build failed.";
+    const unasked =
+      "The automatic index build failed. The parser answers meanwhile.";
     const cut = "The index build ended when Review Master restarted.";
     const old = "The index stays out of date for now.";
     // None of them outlasts what it says.
-    const over = [...(going(now) ? [failed, cut] : []), now.gave_up ? "" : old];
+    const over = [
+      ...(going(now) ? [failed, unasked, cut] : []),
+      now.gave_up ? "" : old,
+    ];
     if (messages().some((m) => over.includes(m.text)))
       setMessages((items) => items.filter((m) => !over.includes(m.text)));
+    const passed = (m: Message) =>
+      m.offered && !(now.offer && m.offered === now.repo);
+    if (messages().some(passed))
+      setMessages((all) => all.filter((m) => !passed(m)));
+    if (
+      now.offer &&
+      now.repo === scope() &&
+      answered !== now.repo &&
+      !messages().some((m) => m.offered)
+    )
+      offerIndex(now.repo);
     // The panel shows how each one ended.
     if (!last || indexes()) return;
     const { ended } = now;
@@ -344,10 +365,44 @@ export function App() {
       if (going(last) && !going(now)) warn(cut);
     } else if (now.gave_up && !last.gave_up) warn(old);
     else if (ended && ended.id !== last.ended?.id) {
-      if (ended.failed) warn(failed);
+      if (ended.failed) warn(ended.unasked ? unasked : failed);
       else toast("The index is ready.");
     }
   }
+  // Another window can answer it too. Then the daemon says that it is over.
+  // What it said before it had this answer can still arrive.
+  let answered = "";
+  function offerIndex(offered: string) {
+    const answer = async (action: string, data: object) => {
+      answered = offered;
+      let saved = false;
+      await act(action, data, () => {
+        saved = true;
+      });
+      if (!saved) answered = "";
+    };
+    const refuse = () =>
+      answer("change_settings", {
+        repo: offered,
+        changes: [{ key: "index.build", value: "never" }],
+      });
+    const text =
+      "Build a precise index of this project and keep it up to date? Definitions and uses become exact. It runs the project's build scripts, such as those of Cargo, Maven or Gradle, as building it does.";
+    const run = () => answer("build_index", { ...snapshot(), repo: offered });
+    setMessages((all) => [
+      ...all,
+      { text, offered, action: "Build", run, refuse },
+    ]);
+  }
+  // The daemon says only a moment later that the window shows another one.
+  createEffect(() => {
+    const here = scope();
+    setMessages((all) =>
+      all.some((m) => m.offered && m.offered !== here)
+        ? all.filter((m) => !m.offered || m.offered === here)
+        : all,
+    );
+  });
   let statusSide: Side = "head";
   function toggleIndexes() {
     setSummary(false);
@@ -479,6 +534,49 @@ export function App() {
       !place()?.target?.missing &&
       painted() !== snapshot(),
   );
+  const chosen = createMemo(() =>
+    JSON.stringify([
+      snapshot().review_id,
+      snapshot().revision,
+      payload()?.head.requested,
+      base(),
+    ]),
+  );
+  const [hideMarked, setHideMarked] = starting("explorer.hide_read");
+  const {
+    marks: readFiles,
+    mark: markFile,
+    changed: marked,
+  } = fileMarks(
+    createMemo(() => {
+      if (!compared() || deferTree()) return [];
+      const [here, there] = [snapshot(), listed()];
+      return sameSnapshot(here, there) ? [here] : [here, there];
+    }),
+    () => scope() + chosen(),
+  );
+  // The changed file on screen, unless the reading list has it, whose entries are
+  // checked off instead.
+  const markable = () => {
+    if (!compared()) return;
+    const page = source();
+    const at = page ? page.status && page.path : path();
+    const own = (i: Item) => i.target.path === at || i.target.path === path();
+    return at && !items().some(own) ? at : undefined;
+  };
+  const isMarked = (path: string) => readFiles(snapshot()).read.has(path);
+  async function toggleMark(path: string) {
+    const read = !isMarked(path);
+    const save = markFile(snapshot(), path, read);
+    const { read: all, total } = readFiles(snapshot());
+    const count = total ? ` · ${all.size} of ${total}` : "";
+    toast(`${read ? "Marked as read" : "No longer marked as read"}${count}`);
+    try {
+      await save;
+    } catch (e) {
+      toast(reason(e), "failed");
+    }
+  }
   // A base destination overrides New only for this visit, not the next file.
   const [baseVisit, setBaseVisit] = createSignal(false);
   const showingNew = () => newOnly() && !baseVisit();
@@ -718,6 +816,7 @@ export function App() {
   }
   function setting(event: Notice) {
     if (event.file_diagnostics) {
+      void look.load();
       void look.refresh();
       return;
     }
@@ -2593,7 +2692,8 @@ export function App() {
       changed_only: true,
       folders_first: behaviour("explorer.order") === "folders_first",
       around: here,
-      limit: 1024,
+      // Many files to pass over can lie between two that are not hidden.
+      limit: hideMarked() ? 4096 : 1024,
     });
     const mine = { at, here, page };
     asking = mine;
@@ -2639,13 +2739,20 @@ export function App() {
     if (files[to] || known) return { path: files[to]?.path };
   }
   // Without a list, the changed files are what there is to go through.
+  // It passes over those that are hidden because they are marked as read.
   async function nextFile(direction: number) {
-    const [at, here] = [snapshot(), path() ?? ""];
-    const kept = part && sameSnapshot(part.at, at) ? part : undefined;
-    const found =
-      (kept && besides(kept.page, here, direction, kept.here === here)) ??
-      besides(await changedAround(at, here), here, direction, true);
-    return found?.path;
+    const at = snapshot();
+    const passed = hideMarked() ? readFiles(at).read : new Set();
+    let here = path() ?? "";
+    while (true) {
+      const kept = part && sameSnapshot(part.at, at) ? part : undefined;
+      const found =
+        (kept && besides(kept.page, here, direction, kept.here === here)) ??
+        besides(await changedAround(at, here), here, direction, true);
+      if (!found?.path) return;
+      here = found.path;
+      if (!passed.has(here)) return here;
+    }
   }
   async function stepFile(
     direction: number,
@@ -2660,8 +2767,12 @@ export function App() {
         goOn(load, () =>
           move({ ...snapshot(), target: { path: next }, change }),
         );
-      else
-        toast(`This is the ${direction > 0 ? "last" : "first"} changed file`);
+      else {
+        const end = direction > 0 ? "last" : "first";
+        toast(
+          `This is the ${end} changed file${hideMarked() ? " not marked as read" : ""}`,
+        );
+      }
       landed();
     } catch (e) {
       failed(load.id, e);
@@ -2700,6 +2811,8 @@ export function App() {
   const rested = () => performance.now() - round > 1000;
   function tick() {
     const item = current();
+    const file = !item && markable();
+    if (file) void toggleMark(file);
     if (item && rested()) check(item, true, true);
   }
   async function check(
@@ -3057,10 +3170,13 @@ export function App() {
       },
     });
   }
-  const checkOff = () =>
-    behaviour("review.after_check") === "stay"
+  const checkOff = () => {
+    const file = !current() && markable();
+    if (file) return isMarked(file) ? "Mark as unread" : "Mark as read";
+    return behaviour("review.after_check") === "stay"
       ? "Check off"
       : "Check off and next";
+  };
   function commands(): Command[] {
     // A load or a key can bring the comparison that a layout is chosen for.
     const compareOn = compared() || busy();
@@ -3157,7 +3273,7 @@ export function App() {
         id: "check_off",
         name: checkOff(),
         run: tick,
-        enabled: !!current(),
+        enabled: !!(current() || markable()),
       },
       {
         id: "open_editor",
@@ -3473,6 +3589,7 @@ export function App() {
         if (affected) setIndexChange((n) => n + 1);
       },
       build,
+      marked,
     );
     // A link to the same address opens the place it names. The browser can give
     // it the state of the entry it replaces.
@@ -3568,11 +3685,13 @@ export function App() {
               <button
                 type="button"
                 class="settingsButton"
-                classList={{ warning: !!policyWarning() }}
+                classList={{
+                  warning: !!(policyWarning() ?? look.fileWarning()),
+                }}
                 aria-label="Settings"
                 aria-haspopup="dialog"
-                aria-description={policyWarning()}
-                title="Settings"
+                aria-description={policyWarning() ?? look.fileWarning()}
+                title={look.fileWarning() ?? "Settings"}
                 onClick={() => modal("settings")}
               >
                 <Icon name="settings" />
@@ -3734,12 +3853,10 @@ export function App() {
                 <Explorer
                   snapshot={listed()}
                   shown={sameSnapshot(listed(), snapshot())}
-                  chosen={JSON.stringify([
-                    snapshot().review_id,
-                    snapshot().revision,
-                    payload()?.head.requested,
-                    base(),
-                  ])}
+                  chosen={chosen()}
+                  marks={compared() ? readFiles(listed(), true) : undefined}
+                  hidden={hideMarked()}
+                  toggle={() => setHideMarked(!hideMarked())}
                   comparison={compared()}
                   scope={scope()}
                   defer={deferTree()}
@@ -4151,7 +4268,7 @@ export function App() {
               </button>
               <button
                 type="button"
-                disabled={!current()}
+                disabled={!current() && !markable()}
                 onKeyDown={(e) => e.repeat && e.preventDefault()}
                 onClick={tick}
               >
@@ -4315,6 +4432,7 @@ export function App() {
       <Show when={launcher()}>
         <Launcher
           settings={() => modal("settings")}
+          fileWarning={look.fileWarning()}
           inbox={inbox()}
           loaded={initialized()}
           failed={!initialized() && !!offline()}
@@ -4412,7 +4530,19 @@ export function App() {
                     {message.action}
                   </button>
                 </Show>
-                <Show when={message.toast !== "brief"}>
+                <Show when={message.refuse}>
+                  <button
+                    type="button"
+                    class="link"
+                    onClick={() => {
+                      message.refuse?.();
+                      dismiss();
+                    }}
+                  >
+                    No
+                  </button>
+                </Show>
+                <Show when={message.toast !== "brief" && !message.refuse}>
                   <button
                     type="button"
                     aria-label="Dismiss"

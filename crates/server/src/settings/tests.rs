@@ -428,7 +428,11 @@ fn each_color_of_the_client_has_one_setting() {
                 folders.push(path);
             } else if name == "themes.css" {
                 themes = std::fs::read_to_string(path).unwrap();
-            } else if name != "Preview.tsx" && name.contains('.') && !name.ends_with(".svg") {
+            } else if name != "Preview.tsx"
+                && [".css", ".ts", ".tsx"]
+                    .iter()
+                    .any(|end| name.ends_with(end))
+            {
                 source += &std::fs::read_to_string(path).unwrap();
             }
         }
@@ -826,13 +830,17 @@ async fn an_upgrade_keeps_working_with_saved_values_for_retired_keys() {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|w| w["message"].as_str()?.split(':').next())
+            .filter_map(|w| w["message"].as_str()?.split(' ').nth(3))
             .map(str::to_owned)
             .collect::<Vec<_>>()
     };
     assert_eq!(
         named(&listed),
-        ["viewer.fold_unchanged", "viewer.split.sync_scroll"]
+        [
+            "viewer.fold_unchanged",
+            "viewer.split.sync_scroll",
+            "[repo.\"/absent/repo\"]"
+        ]
     );
 
     // Retired entries are still the user’s to remove.
@@ -843,7 +851,7 @@ async fn an_upgrade_keeps_working_with_saved_values_for_retired_keys() {
     .await
     .unwrap();
     assert_eq!(changed["changes"].as_array().unwrap().len(), 1);
-    assert_eq!(named(&changed).len(), 2);
+    assert_eq!(named(&changed).len(), 3);
     assert_eq!(manager.snapshot().number("review.undo_ms"), 88);
     let text = std::fs::read_to_string(&config).unwrap();
     assert!(text.contains("fold_unchanged") && text.contains("sync_scroll"));
@@ -859,30 +867,6 @@ async fn an_upgrade_keeps_working_with_saved_values_for_retired_keys() {
     assert!(at(&user, "", "notify.non_blocking").is_null());
     assert_eq!(at(&user, "", "review.undo_ms"), 88);
     assert!(std::fs::read_to_string(&config).unwrap().contains("viewer"));
-}
-
-#[test]
-fn a_user_file_skips_retired_keys_and_still_refuses_unknown_ones() {
-    let dir = tempfile::tempdir().unwrap();
-    let read = |text: &str| {
-        std::fs::write(dir.path().join("config.toml"), text).unwrap();
-        User::read_noting_retired(dir.path())
-    };
-    assert!(read("[review]\nundo_ms = 77\n[viewer]\nnot_a_setting = true\n").is_err());
-    assert!(read("[review]\nundo_ms = 77\n[viewer]\nfold_unchanged = 1\nsplit = 1\n").is_err());
-    let (user, retired) = read(
-        "shortcuts.peek = ['F9']\n[review]\nundo_ms = 77\n[viewer]\npeek_lines = 30\n[viewer.split]\nsync_scroll = false\n",
-    )
-    .unwrap();
-    assert_eq!(at(&user, "", "review.undo_ms"), 77);
-    assert_eq!(
-        retired.into_iter().collect::<Vec<_>>(),
-        [
-            "shortcuts.peek",
-            "viewer.peek_lines",
-            "viewer.split.sync_scroll"
-        ]
-    );
 }
 
 #[test]
@@ -1751,7 +1735,9 @@ fn settings_undo_never_infers_a_missing_form_from_a_surviving_inline_table() {
         Some(source),
         vec![json!({"scope":"","key":"review.undo_ms","new":23})],
         &saved,
-        User::parse(dir.path(), &format!("{rest}{line}")).unwrap().0,
+        User::parse(dir.path(), &format!("{rest}{line}"))
+            .unwrap()
+            .user,
     );
     assert!(
         matches!(result,Err(Error::SettingsConflict(msg)) if msg.contains("layout") && msg.contains(line))
@@ -1869,7 +1855,7 @@ fn settings_undo_cannot_expand_inline_tables_from_an_older_record() {
     let saved = json!({"":{key:{"value":"\"\"\"\nmulti\nline\"\"\""}}});
     let expected = User::parse(dir.path(), "guidance.instructions='''multi\nline'''")
         .unwrap()
-        .0;
+        .user;
     let result = edit::Staged::new(
         dir.path(),
         Some("guidance={instructions='short'}".into()),
@@ -2125,10 +2111,10 @@ async fn window_edits_and_file_rejections_share_the_registry() {
     let custom = &rows["settings"][0];
     assert_eq!(custom["rejected"][0]["value"], json!({"bad":42}));
     assert_ne!(custom["label"], REGISTRY["options.sets.seen"].label);
-    assert!(rows["file_error"].is_string());
+    assert!(rows["file_error"].is_null());
     std::fs::write(&file, "assistant.api_key = 'hidden-value'").unwrap();
     let rows = call(Action::Find, json!({})).await.unwrap();
-    assert!(rows["file_error"].is_string());
+    assert!(rows["warnings"].to_string().contains("not allowed"));
     assert!(!rows.to_string().contains("hidden-value"));
     assert!(
         rows["settings"]
@@ -2192,106 +2178,361 @@ async fn every_rejected_file_value_names_its_setting_and_reason() {
         assert!(rejected[0]["reason"].as_str().unwrap().contains(reason));
     }
     // By itself, and with a good path.
-    std::fs::write(dir.path().join("config.toml"), "repo.\"/one\" = false").unwrap();
-    let rows = m.execute(Action::Find, "browser:1".into(), None, json!({}));
-    assert!(rows.await.unwrap()["file_error"].is_string());
+    for text in ["repo = false", "repo.\"/one\" = false"] {
+        std::fs::write(dir.path().join("config.toml"), text).unwrap();
+        let rows = m.execute(Action::Find, "browser:1".into(), None, json!({}));
+        let rows = rows.await.unwrap();
+        assert!(rows["warnings"].to_string().contains("needs a table"));
+    }
 }
 
-// The line names no value, but for a shortcut's key. Only the row of a setting
+// The warning names no value, but for a shortcut's key. Only the row of a setting
 // that is declared and not secret has the value that was refused.
 #[tokio::test]
-async fn a_refused_settings_file_names_itself_and_each_problem() {
+async fn a_line_without_effect_is_named_and_the_rest_of_the_file_counts() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("config.toml");
     let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
     let ask = |action, input| m.execute(action, "cli".into(), None, input);
-    std::fs::write(&file, "review.undo_ms = 77").unwrap();
-    for (text, problems) in [
-        ("review.undo_mss = 'hidden'", vec!["review.undo_mss is not"]),
+    for (n, (text, problems)) in [
         (
-            "aa = 'hidden'\n[repo.\"/one\"]\nviewer.zz = 'hidden'\nreview.undo_ms = 'hidden'",
-            vec![
-                "aa is not a setting",
-                "[repo.\"/one\"] viewer.zz is not a setting",
-                "[repo.\"/one\"] review.undo_ms",
+            "review.undo_mss = 'hidden'",
+            &["line 1: review.undo_mss is not a setting. The line has no effect. Did you mean review.undo_ms?"][..],
+        ),
+        (
+            "review.requird_read = true",
+            &["The line has no effect. Did you mean review.require_read?"],
+        ),
+        (
+            "aa = 'hidden'\n[repo.\"/one\"]\nviewer.zz = 'hidden'\nreview.require_read = 'hidden'",
+            &[
+                "line 1: aa is not a setting. The line has no effect. Look for it",
+                "line 3: [repo.\"/one\"] viewer.zz is not a setting",
+                "line 4: [repo.\"/one\"] review.require_read accepts true, false. The line has no effect.",
             ],
         ),
-        ("\"a\\nb\" = 1", vec!["a\\nb is not a setting"]),
+        // A repository's section cannot have a global setting, whatever its spelling.
         (
-            "review.undo_ms = 'hidden'",
-            vec!["review.undo_ms accepts 0"],
+            "[repo.\"/one\"]\nviewer.usage_row = 5",
+            &["The line has no effect. Look for it"],
         ),
+        ("\"a\\nb\" = 1", &["a\\nb is not a setting"]),
+        ("aa = 1979-05-27", &["aa is not a setting"]),
+        ("viewer = 'hidden'", &["viewer is not a setting"]),
+        ("[review.require_read]\non = 'hidden'", &["line 1: review.require_read accepts"]),
         (
-            "a.b = 1\na.c = 2\na.d = 3\na.e = 4\na.f = 5\na.g = 6\na.h = 7",
-            vec!["a.f is", "and 2 more"],
-        ),
-        (
-            "\nreview.undo_ms = hidden",
-            vec!["line 2 is not valid TOML"],
-        ),
-        (
-            "review.undo_ms = 1\n\nreview.undo_ms = 2",
-            vec!["line 3 sets a key"],
-        ),
-        (
-            "review.undo_ms = 1\n'review.undo_ms' = 2",
-            vec!["review.undo_ms is set twice"],
+            "review.require_read = true\n'review.require_read' = false",
+            &["line 2: review.require_read is set twice"],
         ),
         (
             "assistant.api_key = 'hidden'",
-            vec!["assistant.api_key is not allowed"],
+            &["assistant.api_key is not allowed"],
         ),
+        ("viewer.diff_signs = true", &["no longer a setting"]),
         (
             "shortcuts.settings = ['g', 'wrong-x']",
-            vec!["shortcuts.settings: \"wrong-x\" is not a key"],
-        ),
-        (
-            "options.default.blocking = 'hidden'",
-            vec!["options.default.blocking needs"],
+            &["shortcuts.settings: \"wrong-x\" is not a key"],
         ),
         (
             "guidance.instructions = { markdown = 'no.md' }",
-            vec![
-                "guidance.instructions: Cannot read",
-                "no.md: it does not exist",
+            &["no.md: it does not exist"],
+        ),
+        (
+            "options.default.blocking = 'hidden'\n[repo.\"/one\"]\noptions.default.non_blocking = 'hidden'",
+            &[
+                "line 1: options.default.blocking needs an available option set",
+                "line 3: [repo.\"/one\"] options.default.non_blocking needs an available option set",
             ],
         ),
         (
-            "options.default.blocking = 'hidden'\n[repo.\"/one\"]\noptions.default.non_blocking = 'hidden'\n[repo.\"/two\"]\noptions.default = { blocking = 'hidden', non_blocking = 'hidden' }",
-            vec![
-                // All of them, and no section for the first.
-                ": options.default.blocking needs an available option set; \
-                 [repo.\"/one\"] options.default.non_blocking needs an available option set; \
-                 [repo.\"/two\"] options.default.blocking needs an available option set; \
-                 [repo.\"/two\"] options.default.non_blocking needs an available option set. Correct",
-            ],
+            "\n[repo.\"one\"]\nreview.require_read = true",
+            &["line 2: [repo.\"one\"] needs the absolute path"],
         ),
-        ("aa = 1979-05-27", vec!["aa is not a setting"]),
-        ("repo = 'hidden'", vec!["repo needs a table"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // The settings before and after the line have their effect.
+        let text = format!("review.undo_ms = {n}\n{text}\n[repo.\"/two\"]\nreview.require_read = true");
+        std::fs::write(&file, &text).unwrap();
+        let read = ask(Action::Find, json!({"keys":["review.undo_ms"]}));
+        let read = read.await.unwrap();
+        assert_eq!(read["settings"][0]["value"], n, "{read}");
+        assert_eq!(at(&m.snapshot().0, "/two", "review.require_read"), true);
+        assert!(read["file_error"].is_null(), "{read}");
+        let shown = read["warnings"].as_array().unwrap();
+        assert_eq!(shown.len(), problems.len(), "{read}");
+        for (warning, part) in shown.iter().zip(problems) {
+            // One line comes before the text above.
+            let mut part = (*part).to_owned();
+            for line in (1..5).rev() {
+                part = part.replace(&format!("line {line}:"), &format!("line {}:", line + 1));
+            }
+            let message = warning["message"].as_str().unwrap();
+            assert!(message.contains(&part), "{part}: {message}");
+        }
+        assert!(!read.to_string().contains("hidden"), "{read}");
+        // Another setting can still change, and nothing else in the file does.
+        let change = json!({"changes":[{"key":"review.claim_ms","value":99}]});
+        let changed = ask(Action::Change, change).await.unwrap();
+        assert_eq!(changed["changes"].as_array().unwrap().len(), 1);
+        assert_eq!(changed["warnings"].as_array().unwrap().len(), shown.len());
+        let now = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(now.replacen("review.claim_ms = 99\n", "", 1), text);
+        let undone = ask(Action::Undo, json!({})).await.unwrap();
+        assert_eq!(undone["warnings"], read["warnings"]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    }
+    let log = m.store.settings_changes().await.unwrap();
+    for change in log.iter().flat_map(|e| e["changes"].as_array().unwrap()) {
+        assert!(declaration(change["key"].as_str().unwrap()).is_ok());
+    }
+    // A file for something else does not fill the answer.
+    let many: String = (0..30).map(|i| format!("other.x{i} = 1\n")).collect();
+    std::fs::write(&file, many).unwrap();
+    let read = ask(Action::Find, json!({})).await.unwrap();
+    let shown = read["warnings"].as_array().unwrap();
+    assert_eq!(shown.len(), 21);
+    assert!(shown[20]["message"].as_str().unwrap().contains("10 more"));
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_toml_is_refused_with_its_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    std::fs::write(&file, "review.undo_ms = 77").unwrap();
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let ask = |action, input| m.execute(action, "cli".into(), None, input);
+    for (text, problem) in [
+        ("\nreview.undo_ms = hidden", "line 2 is not valid TOML"),
+        (
+            "review.undo_ms = 1\n\nreview.undo_ms = 2",
+            "line 3 sets a key",
+        ),
     ] {
         std::fs::write(&file, text).unwrap();
-        let read = ask(
-            Action::Find,
-            json!({"keys":["review.undo_ms", "shortcuts.settings"]}),
-        );
+        let read = ask(Action::Find, json!({"keys":["review.undo_ms"]}));
         let read = read.await.unwrap();
+        assert_eq!(read["settings"][0]["value"], 77);
         let shown = read["file_error"].as_str().unwrap();
+        for part in [file.to_str().unwrap(), "Correct the file", problem] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
         assert!(!shown.contains("hidden"), "{shown}");
-        assert_eq!(
-            read.to_string().contains("hidden"),
-            text.contains("review.undo_ms = 'hidden'"),
-            "{read}"
-        );
         let change = json!({"changes":[{"key":"review.claim_ms","value":99}]});
         let refused = ask(Action::Change, change).await.unwrap_err().to_string();
         assert_eq!(shown, refused);
-        for part in [file.to_str().unwrap(), "Correct the file"]
-            .iter()
-            .chain(&problems)
-        {
-            assert!(shown.contains(part), "{part}: {shown}");
-        }
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    }
+}
+
+#[tokio::test]
+async fn a_value_without_effect_can_be_corrected_and_undo_puts_its_text_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let m = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
+    let ask = |action, input| m.execute(action, "cli".into(), None, input);
+    let set = |key, value| {
+        ask(
+            Action::Change,
+            json!({"changes":[{"key":key,"value":value}]}),
+        )
+    };
+    for (text, after) in [
+        (
+            "[review]\nundo_ms = 'soon' # mine\nundo_mss = 1\n",
+            "[review]\nundo_ms = 5 # mine\nundo_mss = 1\n",
+        ),
+        (
+            "[review.undo_ms]\nx = 1\n[review]\nzz = 1\n",
+            "[review]\nundo_ms = 5\nzz = 1\n",
+        ),
+    ] {
+        replace_config(&file, text);
+        assert_eq!(
+            set("review.undo_ms", json!(5)).await.unwrap()["changes"][0]["new"],
+            5
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+        let undone = ask(Action::Undo, json!({})).await.unwrap();
+        assert_eq!(undone["warnings"].as_array().unwrap().len(), 2, "{undone}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        assert!(at(&m.snapshot().0, "", "review.undo_ms").is_null());
+    }
+    // A default whose option set is not there has its effect once the set is.
+    replace_config(&file, "options.default.blocking = 'mine'\n");
+    m.reload().await.unwrap();
+    let options = REGISTRY["options.sets.seen"].default.clone();
+    let added = set("options.sets.mine", options).await.unwrap();
+    assert!(added["warnings"].is_null(), "{added}");
+    assert_eq!(m.snapshot().text("options.default.blocking"), "mine");
+}
+
+// A newer version's file, read by this one and then by the newer one again.
+#[tokio::test]
+async fn a_setting_of_a_newer_version_stays_in_the_file_and_the_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(MemoryVault::default());
+    let file = dir.path().join("config.toml");
+    let text = "[viewer]\nnewer = 'x' # mine\nusage_rows = 12\n";
+    std::fs::write(&file, text).unwrap();
+    let m = manager_with_vault(dir.path(), vault.clone()).await;
+    let change = |key, new| json!({"scope":"","key":key,"old":null,"new":new,"restart":false});
+    let data = json!({"changes":[change("viewer.newer", "x")],"restart":false,"undo_of":null});
+    m.store
+        .apply_settings(m.snapshot().runtime(), Some(("browser:1".into(), data)))
+        .await
+        .unwrap();
+    close(m).await;
+    let m = manager_with_vault(dir.path(), vault).await;
+    let input = json!({"setting":"viewer.usage_rows"});
+    m.execute(Action::Unset, "cli".into(), None, input)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "[viewer]\nnewer = 'x' # mine\n"
+    );
+    let log = m.store.settings_changes().await.unwrap();
+    let newer = |e: &&Value| e["changes"].to_string().contains("viewer.newer");
+    assert_eq!(log.iter().filter(newer).count(), 1);
+}
+
+const ONE: &str = "https://one.invalid";
+
+// A manager with an address and a key, and what is then in the file.
+async fn with_saved_key(dir: &Path, vault: Arc<MemoryVault>) -> (Arc<Manager>, String) {
+    let m = manager_with_vault(dir, vault).await;
+    let input = json!({"changes":[{"key":ADDRESS,"value":ONE},{"key":SECRET,"value":"k"}]});
+    m.execute(Action::Change, "cli".into(), None, input)
+        .await
+        .unwrap();
+    let text = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+    assert_eq!(text, format!("assistant.address = \"{ONE}\"\n"));
+    (m, text)
+}
+
+#[tokio::test]
+async fn no_mistake_in_the_file_deletes_the_saved_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(MemoryVault::default());
+    let (mut m, good) = with_saved_key(dir.path(), vault.clone()).await;
+    let file = dir.path().join("config.toml");
+    let one = |text: &str| text.replace("ONE", &format!("'{ONE}'"));
+    let detached = |m: &Manager| {
+        assert_eq!(
+            at(&m.snapshot().0, "", SECRET).is_null(),
+            vault.credential.lock().unwrap().is_none()
+        );
+        at(&m.snapshot().0, "", SECRET).is_null()
+    };
+    for bad in [
+        format!("[review]\n{good}"),
+        format!("[viewer]\n{good}"),
+        format!("[repo.\"/x\"]\n{good}"),
+        one("assistant = ONE"),
+        one("[[assistant]]\naddress = ONE"),
+        one("assistant.url = ONE"),
+        one("[ai]\naddress = ONE"),
+        one("address = ONE"),
+        one("assistant.adress = ONE"),
+        one("[asistant]\naddress = ONE"),
+        one("assistant.address = [ONE]"),
+        one("assistant.address.url = ONE"),
+        // The line is gone, and another one has a mistake.
+        "review.undo_mss = 1\n".into(),
+        // Not TOML.
+        format!("assistant.address = {ONE}\n"),
+        format!("[review\n{good}"),
+    ] {
+        replace_config(&file, &bad);
+        let _ = m.reload().await;
+        for _ in 0..2 {
+            assert!(!detached(&m), "{bad}");
+            assert_eq!(m.snapshot().text(ADDRESS), ONE, "{bad}");
+            close(m).await;
+            m = manager_with_vault(dir.path(), vault.clone()).await;
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
+    }
+    // Another setting can still change beside a mistake.
+    replace_config(&file, &format!("[review]\n{good}"));
+    let input = json!({"changes":[{"key":"review.undo_ms","value":5}]});
+    m.execute(Action::Change, "cli".into(), None, input)
+        .await
+        .unwrap();
+    assert!(!detached(&m));
+    // A file without a mistake says that the address was removed.
+    replace_config(&file, "[review]\nundo_ms = 5\n");
+    m.reload().await.unwrap();
+    m.cleanup_detached_key(m.writer.lock().await).await.unwrap();
+    assert!(detached(&m));
+    assert_eq!(m.snapshot().text(ADDRESS), "");
+}
+
+#[tokio::test]
+async fn a_key_is_not_saved_for_an_address_that_the_file_does_not_say() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(MemoryVault::default());
+    let (m, good) = with_saved_key(dir.path(), vault.clone()).await;
+    let file = dir.path().join("config.toml");
+    let set = |changes| {
+        let input = json!({ "changes": changes });
+        m.execute(Action::Change, "cli".into(), None, input)
+    };
+    let bad = "\nassistant.adress = 'https://two.invalid'\n";
+    replace_config(&file, bad);
+    let key = json!({"key":SECRET,"value":"new"});
+    let refused = set(json!([key])).await.unwrap_err().to_string();
+    assert!(
+        refused.contains("Correct line 2 (assistant.adress)"),
+        "{refused}"
+    );
+    let saved = || vault.credential.lock().unwrap().clone().unwrap();
+    assert_eq!(saved(), (ONE.into(), "k".into()));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
+    // With the address it says both, also when that is the one in use.
+    set(json!([key, {"key":ADDRESS,"value":ONE}]))
+        .await
+        .unwrap();
+    assert_eq!(saved(), (ONE.into(), "new".into()));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{good}{bad}")
+    );
+}
+
+#[tokio::test]
+async fn setting_the_kept_address_writes_it_and_keeps_the_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(MemoryVault::default());
+    let (m, good) = with_saved_key(dir.path(), vault.clone()).await;
+    let file = dir.path().join("config.toml");
+    let ask = |action, input| m.execute(action, "browser:1".into(), None, input);
+    let input = json!({"changes":[{"key":ADDRESS,"value":ONE}]});
+    let row = || async {
+        let found = ask(Action::Find, json!({"keys":[ADDRESS]})).await.unwrap();
+        found["settings"][0].clone()
+    };
+    let captured = format!("[review]\n{good}");
+    for (bad, after) in [
+        ("assistant.address = 1\n", good.clone()),
+        (&captured, format!("{good}{captured}")),
+    ] {
+        replace_config(&file, bad);
+        assert_eq!(row().await["kept"], true);
+        let saved = ask(Action::Change, input.clone()).await.unwrap();
+        assert_eq!(saved["changes"].as_array().unwrap().len(), 1, "{saved}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+        assert!(row().await["kept"].is_null());
+        // Once it is there, the same address is no change.
+        let again = ask(Action::Change, input.clone()).await.unwrap();
+        assert_eq!(again["id"], 0);
+        // Undo would take the address away, and the key with it.
+        assert!(ask(Action::Undo, json!({})).await.is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+        assert_eq!(at(&m.snapshot().0, "", SECRET), true);
+        assert!(vault.credential.lock().unwrap().is_some());
     }
 }
 
@@ -2304,7 +2545,7 @@ async fn correcting_one_of_two_unknown_settings_is_announced() {
     let mut seen = 0;
     for text in ["aa = 1\nbb = 2", "bb = 2"] {
         std::fs::write(&file, text).unwrap();
-        assert!(m.reload().await.is_err());
+        m.reload().await.unwrap();
         let events = m.store.settings_events(seen, Duration::ZERO).await.unwrap();
         seen = events.last().expect(text)["id"].as_i64().unwrap();
     }
@@ -2463,9 +2704,11 @@ async fn shortcuts_are_written_one_way_and_a_wrong_key_says_why() {
     m.reload().await.unwrap();
     assert_eq!(m.snapshot().value(name), json!(["Ctrl-n"]));
     std::fs::write(&file, "shortcuts.next_item = ['Tab']\n").unwrap();
-    let error = m.reload().await.unwrap_err().to_string();
+    m.reload().await.unwrap();
+    let rows = m.diagnostics.lock().unwrap().rejected();
+    let error = rows[name][0]["reason"].as_str().unwrap();
     assert!(error.contains("Tab moves"), "{error}");
-    assert_eq!(m.snapshot().value(name), json!(["Ctrl-n"]));
+    assert_eq!(m.snapshot().value(name), REGISTRY[name].default);
 }
 
 #[tokio::test]
@@ -2539,7 +2782,8 @@ async fn the_stylesheet_is_a_file_of_its_own() {
     assert_eq!(fs::read_to_string(&target).unwrap(), "f{}");
     assert!(!fs::read_to_string(&config).unwrap().contains("f{}"));
 
-    assert!(User::parse(dir.path(), "viewer.stylesheet = 'a{}'").is_err());
+    let parsed = User::parse(dir.path(), "viewer.stylesheet = 'a{}'").unwrap();
+    assert!(parsed.user == User::default() && parsed.problems.len() == 1);
     let files = rvw_git::ProjectFiles {
         contents: BTreeMap::from([(
             ".review-master/config.toml",
@@ -2695,7 +2939,7 @@ async fn an_agent_gets_short_settings_until_it_names_one() {
     let all = ask("agent:a", json!({})).await.unwrap();
     assert!(all["groups"]["Shortcuts"].as_u64().unwrap() > 9);
     assert_eq!(all["rejected"], json!(["viewer.usage_rows"]));
-    assert!(all["file_error"].is_string());
+    assert_eq!(all["warnings"].as_array().unwrap().len(), 1);
     assert!(all.to_string().len() < 2000, "{all}");
     // The window draws every field from this answer.
     let window = ask("browser:1", json!({})).await.unwrap();
@@ -2714,14 +2958,17 @@ async fn an_agent_gets_short_settings_until_it_names_one() {
             "value_start":"é".repeat(80),"layer":"user"}])
     );
 
-    // A refused value is named even where the setting keeps its default, and
-    // says when it is only for one repository.
+    // A refused value says when it is only for one repository. It has no effect,
+    // so the setting is not a modified one.
     std::fs::write(
         dir.path().join("config.toml"),
         "viewer.usage_rows = 99\n[repo.\"/one\"]\nviewer.tab_width = 99\n",
     )
     .unwrap();
-    let refused = ask("agent:a", json!({"modified":true})).await.unwrap();
+    let changed = ask("agent:a", json!({"modified":true})).await.unwrap();
+    assert_eq!(changed["settings"], json!([]));
+    assert_eq!(changed["warnings"].as_array().unwrap().len(), 2);
+    let refused = ask("agent:a", json!({"query":"viewer."})).await.unwrap();
     let reason = |key: &str| {
         let rows = refused["settings"].as_array().unwrap();
         let row = rows.iter().find(|s| s["key"] == key).unwrap();
@@ -2839,7 +3086,8 @@ async fn a_slow_editor_search_holds_up_nothing_and_mixes_no_files() {
     let (first, ()) = tokio::join!(ask(), during);
     let first = first.unwrap();
     assert_eq!(first["settings"][0]["value"], json!(["old"]));
-    assert!(first.get("warnings").is_none(), "{first}");
+    let warnings = first["warnings"].to_string();
+    assert!(!warnings.contains("diff_signs"), "{warnings}");
     assert!(first["settings"][1]["rejected"].is_array(), "{first}");
     finish.send(()).unwrap();
     let next = ask().await.unwrap();
