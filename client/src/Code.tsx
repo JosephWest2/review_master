@@ -712,7 +712,7 @@ export function Code(props: {
       // A step to this file opens it at its first or its last change.
       if (!pos && changes?.length && place.change === "last")
         viewer.change(-1, true, true);
-      if (!pos && changes?.[0]?.[0] && place.change === "first")
+      if (!pos && page.marks?.steps[0] && place.change === "first")
         viewer.change(1, true, true);
     }
     const opened = file.ready

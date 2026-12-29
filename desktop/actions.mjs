@@ -1854,7 +1854,7 @@ async function inFlightShows(page, agent, mcp, review, path, scenario) {
   const cancel = scenario.startsWith("cancel");
   const unavailable = scenario === "unavailable";
   // The file is on the list, so it opens at its first change, if the window compares.
-  const top = start.snapshot.exploration_id ? "row 1" : "changed 3";
+  const top = start.snapshot.exploration_id ? "row 1" : "row 3";
   const release = Promise.withResolvers();
   const resume = Promise.withResolvers();
   const resumePoll = Promise.withResolvers();

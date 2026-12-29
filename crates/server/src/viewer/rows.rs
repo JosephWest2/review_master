@@ -660,6 +660,14 @@ impl Cache {
                     || removed_after.is_some_and(|(row, _)| row == i)
                 {
                     mark(&mut marks.changes, i);
+                    if marks.steps.len() < marks.changes.len() {
+                        marks.steps.push(i);
+                    } else if let Some(to) = marks.steps.last_mut()
+                        && layout[*to].right.is_none()
+                        && row.right.is_some()
+                    {
+                        *to = i;
+                    }
                 }
             }
             marks
@@ -852,6 +860,9 @@ enum Old {
 #[derive(Serialize, Default)]
 struct Marks {
     changes: Vec<[usize; 2]>,
+    /// The row that a step goes to in each change: its first new line, or the first
+    /// one of a change that only removes lines.
+    steps: Vec<usize>,
     base: Vec<[usize; 2]>,
     head: Vec<[usize; 2]>,
     /// The widest line of each side, so that the viewer knows how far the

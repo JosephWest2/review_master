@@ -1289,6 +1289,8 @@ export function renderCode(
     col = 1,
     mode?: "marker" | "extend" | "line" | "step" | "open",
     lastColumn?: number,
+    // The first row that has to be in view with it.
+    from?: number,
   ) {
     openingScroll = undefined;
     if (!near) fromClick = false;
@@ -1323,10 +1325,10 @@ export function renderCode(
     const under = near ? heights.top(active + 1) : start + heights.line;
     const pane = host.clientHeight;
     // The sums and the browser round. Less than a pixel hides no line.
-    const above = start < host.scrollTop - 1;
+    const above = heights.top(from ?? active) < host.scrollTop - 1;
     if (above || under > host.scrollTop + pane + 1) {
       const edge = above ? start : Math.min(start, under - pane);
-      host.scrollTop = near ? edge : standing(active);
+      host.scrollTop = near ? edge : standing(active, active, from);
     }
     // A file that opens takes the focus only if it had it before.
     if (mode !== "open") focus();
@@ -1343,18 +1345,19 @@ export function renderCode(
   // Where the pane starts for a jump to these rows. The removed lines right above
   // them are what they replaced, so it starts at the first of those, if all fit
   // and leave half of the pane to the new code.
-  function standing(first: number, last = first) {
+  function standing(first: number, last = first, from?: number) {
     const [start, end] = [heights.top(first), heights.top(last + 1)];
     const pane = host.clientHeight;
     const top = start - roomAbove(pane, end - start);
-    let old = first;
+    let old = from ?? first;
     const removed = (row: number) => {
       const { base, head } = rows.data.get(row) ?? {};
       return base && !head;
     };
-    if (!removed(first)) while (removed(old - 1)) old--;
+    if (old === first && !removed(first)) while (removed(old - 1)) old--;
     const above = heights.top(old);
-    const fits = start - above <= pane / 2 && end - above <= pane;
+    const most = from === undefined ? pane / 2 : pane;
+    const fits = start - above <= most && end - above <= pane;
     return above < top && fits ? above : top;
   }
   // Bring the name, or the start of the line, into its pane.
@@ -1405,15 +1408,27 @@ export function renderCode(
     draw();
   }
   function change(direction: number, round = true, opening = false) {
-    const places = page.marks?.changes.map((r) => r[0]) ?? [];
+    const { changes = [], steps = [] } = page.marks ?? {};
+    // The first new line, if all that it replaced fits above it with a few more
+    // lines. Otherwise a step would pass over removed lines that nobody saw.
+    const room = host.clientHeight - 3 * heights.line;
+    const places = steps.map((step, i) => {
+      const [from] = changes[i];
+      const fits = heights.top(step) - heights.top(from) <= room;
+      return { to: fits ? step : from, from };
+    });
     if (direction < 0) places.reverse();
-    // A file that opens can be at its first change already.
+    // A file that opens can be at its first change already. From a removed line a
+    // step leaves its change, as from a new one.
     const next = opening
       ? places[0]
-      : places.find((n) => (n - active) * direction > 0);
-    const to = next ?? (round ? places[0] : undefined);
-    if (to === undefined) return false;
-    jump(to, undefined, 1, opening ? "open" : "line");
+      : places.find(({ to, from }) =>
+          direction > 0 ? from > active : to < active,
+        );
+    const place = next ?? (round ? places[0] : undefined);
+    if (!place) return false;
+    const mode = opening ? "open" : "line";
+    jump(place.to, undefined, 1, mode, undefined, place.from);
     return true;
   }
   function autoscroll() {
