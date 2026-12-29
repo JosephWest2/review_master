@@ -841,9 +841,13 @@ and package cache. Source that does not compile yet is indexed as far as it goes
   nothing can be, the build fails and says why.
 - For a project with several target frameworks the index has one, and the parser answers in the code
   of the others.
-- scip-dotnet does not record names with type arguments, as `Box<int>`, nor which overload of a generic
-  or extension method is called, nor indexers and operators. The parser answers there, and *Where
-  used* says that its list can be incomplete. The same for what `.razor` and `.cshtml` files use.
+- scip-dotnet does not record constructor calls, names with type arguments, as `Box<int>`, `nameof` of a
+  method, indexers and operators. If a name in the source or in a `.razor` or `.cshtml` file has no
+  answer from the index, *Where used* of anything called so adds what the parser finds there, and says
+  that its list can be incomplete. That is so for every constructor.
+- It numbers overloads, and the number is not always right: for generic and extension methods, for
+  overloads in an `#if` or in a file that only some builds have, and for a file that two projects
+  compile. Calls of these and their named arguments are left to the parser.
 - It gives `Box` and `Box<T>` one name, and also two classes named `Program` in one solution. What
   shares a name like that, members included, is left to the parser too.
 - Code that source generators make is not shown, and names from it have no place.

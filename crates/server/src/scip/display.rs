@@ -272,11 +272,11 @@ pub(super) fn name(mut key: &str) -> Option<Name> {
 }
 
 /// scip-dotnet writes the declaration as code and then its comment as XML. Whether
-/// the declaration has type parameters, and whether a call of it can lack the
-/// number of its overload: with inferred type arguments, or as an extension.
-pub(super) fn dotnet_signature(info: &mut wire::Symbol) -> [bool; 2] {
+/// a call of it can lack the number of its overload: with inferred type arguments,
+/// or as an extension.
+pub(super) fn dotnet_signature(info: &mut wire::Symbol) -> bool {
     let Some(own) = name(&info.symbol) else {
-        return [false; 2];
+        return false;
     };
     let mut form = String::new();
     info.documentation.retain_mut(|text| {
@@ -309,7 +309,7 @@ pub(super) fn dotnet_signature(info: &mut wire::Symbol) -> [bool; 2] {
     if !form.is_empty() && !extension {
         info.signature = Some(wire::Signature { text: form });
     }
-    [generic, method && (generic || extension)]
+    method && (generic || extension)
 }
 
 /// The text of a C# comment as Markdown.

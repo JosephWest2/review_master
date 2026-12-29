@@ -73,7 +73,8 @@ pub(super) const DOTNET: (&str, &str) = (
 /// For every dotnet command: nothing is reported to anyone, nothing is set up for
 /// the person, no server stays behind, and messages are in the language that this
 /// reads. Projects for Windows load elsewhere too. An audit of the packages asks
-/// more servers, and what it finds looks like a project that does not load.
+/// more servers, and what it finds looks like a project that does not load. SourceLink
+/// says the same of the repository, because the private copy has no remote address.
 pub(super) const SETTINGS: &[(&str, &str)] = &[
     ("DOTNET_CLI_TELEMETRY_OPTOUT", "1"),
     ("DOTNET_NOLOGO", "1"),
@@ -88,6 +89,8 @@ pub(super) const SETTINGS: &[(&str, &str)] = &[
     ("UseRazorBuildServer", "false"),
     ("EnableWindowsTargeting", "true"),
     ("NuGetAudit", "false"),
+    ("EnableSourceControlManagerQueries", "false"),
+    ("EnableSourceLink", "false"),
 ];
 
 /// A directory with a dotnet that can run scip-dotnet.
@@ -259,26 +262,38 @@ pub(super) fn several(directory: &Path, targets: &[PathBuf]) -> bool {
 }
 
 /// The address of a NuGet source can hold a password before the host, in its path
-/// or after it. Only the host is kept, which says what source it is.
+/// or after it. Only the host is kept, which says what source it is, and nothing
+/// if the address is not a plain one: a password can hold any character.
 pub(super) fn without_addresses(line: &str) -> String {
     let mut text = String::new();
     let mut rest = line;
-    while let Some((before, address)) = rest.split_once("://") {
+    while let Some((before, after)) = rest.split_once("://") {
         text.push_str(before);
         text.push_str("://");
-        let end = |c: char| c.is_whitespace() || "'\"<>".contains(c);
-        let (address, after) = address.split_at(address.find(end).unwrap_or(address.len()));
-        let start = address.split(['/', '?', '#']).next().unwrap_or_default();
-        let host = start.rsplit('@').next().unwrap_or_default();
-        // A password with a slash in it ends the address too early.
+        let part = after.split("://").next().unwrap_or_default();
+        // Up to the last @, whatever is before it.
+        let start = part.rfind('@').map_or(0, |at| at + 1);
+        let end = part[start..].find(char::is_whitespace);
+        let address = &part[..end.map_or(part.len(), |end| start + end)];
+        let address = address.trim_end_matches(|c| "'\")>].,;:".contains(c));
+        let place = address.split(['/', '?', '#']).next().unwrap_or_default();
+        let host = place.rsplit('@').next().unwrap_or_default();
         let port = host.split_once(':').map_or("", |(_, port)| port);
-        if port.chars().all(|c| c.is_ascii_digit()) {
+        let odd = |c: char| c.is_whitespace() || "'\"<>".contains(c);
+        let plain = !address.contains(odd)
+            && !address[place.len()..].contains('@')
+            && port.chars().all(|c| c.is_ascii_digit());
+        if !plain {
+            text.push('…');
+        } else {
             text.push_str(host);
+            text.push_str(if address.len() > place.len() {
+                "/…"
+            } else {
+                ""
+            });
         }
-        if address.len() > start.len() {
-            text.push_str("/…");
-        }
-        rest = after;
+        rest = &after[address.len()..];
     }
     text + rest
 }
@@ -346,8 +361,14 @@ mod tests {
                 "https://u:p@h.test:81/k/index.json 'x'",
                 "https://h.test:81/… 'x'",
             ),
-            ("[https://h.test/@s/x?key=a@b] y", "[https://h.test/… y"),
-            ("https://u:pa/ss@h.test/x", "https:///…"),
+            ("'https://h.test/x': no", "'https://h.test/…': no"),
+            ("[https://h.test/@s/x?key=a@b] y", "[https://…] y"),
+            ("https://u:pa/ss@h.test/x", "https://…"),
+            ("https://u:12/34@h.test/x", "https://…"),
+            ("of https://u:1'2@h.test/x.", "of https://…."),
+            ("https://u:1<2>3\"4@h.test/x", "https://…"),
+            ("https://u:12 34@h.test/x no", "https://… no"),
+            ("https://h.test/?key=a'b", "https://…"),
             ("a://h/x \"http://u@h2\"", "a://h/… \"http://h2\""),
         ] {
             assert_eq!(without_addresses(line), shown);

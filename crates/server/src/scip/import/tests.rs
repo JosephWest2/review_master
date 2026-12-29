@@ -19,6 +19,9 @@ fn import_limits_account_for_symbol_strings_even_from_the_snapshot() -> Result<(
         clang: false,
         java: false,
         dotnet: false,
+        conditional: Default::default(),
+        miscounted: Default::default(),
+        differing: Default::default(),
         encoding: 0,
         globals: Default::default(),
         locals: Default::default(),
@@ -47,6 +50,7 @@ fn import_limits_account_for_symbol_strings_even_from_the_snapshot() -> Result<(
     conn.execute_batch("CREATE TABLE files(id,path);
         CREATE TABLE excerpts(file,line,preview);
         CREATE TABLE unnamed(name,file);
+        CREATE TABLE names(file,line,col,name);
         CREATE TABLE sites(file,line,col,last,sym,def,word,note,PRIMARY KEY(file,line,col,last,sym))")?;
     let d = super::super::tests::doc(
         "a",

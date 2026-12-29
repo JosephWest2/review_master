@@ -1,6 +1,7 @@
 //! Optional, immutable navigation data. Only explicit agent/CLI calls import a
 //! file. The reader opens the resulting lookup tables for the exact saved tree.
 mod display;
+mod dotnet;
 mod import;
 mod inputs;
 mod packages;
@@ -1156,6 +1157,12 @@ impl<'db> File<'db> {
         (symbol.package && !site.definition).then_some(&symbol.help)
     }
 
+    /// Whether a name without an answer here can still be one that the index has
+    /// uses of. scip-dotnet leaves many out.
+    pub(crate) fn leaves_out(&self) -> bool {
+        self.db.language == "csharp"
+    }
+
     /// The files that use a member of this name to which the index gave no
     /// symbol, if this is such a member. In C# those that name type arguments, or
     /// call an overload that the index cannot tell. Each has its exact uses, which
@@ -1343,9 +1350,7 @@ impl<'db> File<'db> {
         drop(reader);
         // Every project of a repository has the same package name there, and most
         // have a Program. It is the same one if it is in the same place.
-        let own = key
-            .as_ref()
-            .is_some_and(|k| k.starts_with(import::DOTNET_OWN));
+        let own = key.as_ref().is_some_and(|k| k.starts_with(dotnet::OWN));
         let place = match self.definition(site) {
             Some(Answer::Jump { target, .. }) => Some((target.path.to_owned(), target.span)),
             // A partial class.

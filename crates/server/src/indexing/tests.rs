@@ -5756,7 +5756,7 @@ fn dotnet(at: &Path, restore: &str, index: &str) -> std::io::Result<PathBuf> {
     let script = format!(
         "#!/bin/sh\nset -e\n\
         test \"$DOTNET_CLI_TELEMETRY_OPTOUT $MSBUILDDISABLENODEREUSE $DOTNET_CLI_USE_MSBUILD_SERVER\" = '1 1 0'\n\
-        test \"$UseSharedCompilation $UseRazorBuildServer\" = 'false false'\n\
+        test \"$UseSharedCompilation $UseRazorBuildServer $EnableSourceControlManagerQueries\" = 'false false false'\n\
         case $1 in\n\
         --version) if test -f global.json; then echo 'Requested SDK version: 99.0.100'; exit 145; fi\n\
         echo 9.0.100 ;;\n\
