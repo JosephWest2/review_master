@@ -595,10 +595,14 @@ export async function behaviourSettings(page, root, env, rvw) {
       ).join("");
     put("long.js", long());
     put("other.js", long());
-    const from = commit();
+    const many = (word) =>
+      Array.from({ length: 2000 }, (_, i) => `${(i + 1) % 20 ? "line" : word}(${i + 1});\n`);
+    put("z.js", many("line").join(""));
+    const older = commit();
     put("long.js", long(60, 120));
     put("other.js", long(90));
-    const changes = { base: from, head: commit(), mode: "non_blocking" };
+    put("z.js", many("edited").join(""));
+    const changes = { base: older, head: commit(), mode: "non_blocking" };
     const open = async (layout, input) => {
       set({ "viewer.default_layout": layout });
       const review = submit("Changes", { ...changes, ...input });
@@ -654,6 +658,52 @@ export async function behaviourSettings(page, root, env, rvw) {
     await live({ "viewer.after_last_change": "next_file" });
     await press("Alt+ArrowDown");
     await active("other.js", 90);
+    await press("Alt+ArrowDown");
+    await active("z.js", 20);
+    // Where a line stands in the pane. Without one, all that are whole in it.
+    const stands = (line) =>
+      find(".code").evaluate((el, line) => {
+        const pane = el.getBoundingClientRect();
+        const rows = [...el.querySelectorAll(".row")]
+          .map((row) => [row.textContent.match(/\((\d+)\);/)?.[1], row.getBoundingClientRect()])
+          .filter(([n, box]) => n && box.top >= pane.top - 1 && box.bottom <= pane.bottom + 1)
+          .map(([n, box]) => [Number(n), box.top - pane.top]);
+        return line ? rows.find(([n]) => n === line)?.[1] : rows;
+      }, line);
+    const near = async (line, was) => {
+      const now = await stands(line);
+      assert.ok(Math.abs(now - was) < 2, `line ${line} went from ${was} to ${now}`);
+    };
+    // The cursor on a line that goes moves to the nearest one that stays, in its place.
+    await press("z");
+    await find(".code .leftOut").first().waitFor();
+    await press("End");
+    for (let i = 0; i < 10; i++) await press("Alt+ArrowUp");
+    for (let i = 0; i < 3; i++) await press("ArrowDown");
+    await active("z.js", 1803);
+    let was = await stands(1801);
+    await live({ "viewer.context_lines": 1 });
+    await active("z.js", 1801);
+    await near(1801, was);
+    // Without one on screen, the first line that stays does not move.
+    await find(".code").evaluate((el) => {
+      el.scrollTop -= 3 * el.clientHeight;
+    });
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
+    const [kept, at] = (await stands()).find(([line]) => line % 20 === 0);
+    await live({ "viewer.context_lines": 0 });
+    await sized(":not(.split)", 200).waitFor();
+    await near(kept, at);
+    // So it is from the whole file, far from a change.
+    await press("z");
+    await sized(":not(.split)", 2000).waitFor();
+    await press("End");
+    for (let i = 0; i < 9; i++) await press("ArrowUp");
+    await active("z.js", 1991);
+    was = await stands(2000);
+    await press("z");
+    await active("z.js", 2000);
+    await near(2000, was);
     for (const review_id of [alone, listed]) agent("withdraw", { review_id });
 
     // A page that starts in the launcher offers reviews once it has its settings,

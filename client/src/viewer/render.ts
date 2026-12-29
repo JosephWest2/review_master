@@ -417,6 +417,13 @@ export function renderCode(
       const old = unchanged(rows.data.get(i));
       if (line && old) same = { old, line, offset: top - heights.top(i) };
     }
+    const seen: Position["seen"] = [];
+    for (let i = row; i < total && heights.top(i + 1) <= bottom; i++) {
+      const { head, base } = rows.data.get(i) ?? {};
+      const offset = top - heights.top(i);
+      if (offset <= 0 && (head || base))
+        seen.push([head?.line, base?.line, offset]);
+    }
     const click =
       pressed && visible(pressed.row)
         ? rows.data.get(pressed.row)?.[pressed.side]
@@ -433,6 +440,7 @@ export function renderCode(
         baseId: page.before?.id,
         headId: page.after?.id,
         same,
+        seen,
         around: !same && data?.head ? textAround(rows, cell.line) : undefined,
         headAnchor,
         headOffset,

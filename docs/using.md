@@ -100,7 +100,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   shows its number above the code. `Alt-Down` and `Alt-Up` still move between changes.
   Without a reading list, and in a comparison while you explore, `j` and `k` go through the changed
   files in the order of the explorer, and `Alt-Down` and `Alt-Up` go on into the next one.
-  `viewer.after_last_change` can make them go round in the file, stop there, or go on with a list too.
+  `viewer.after_last_change` can make them go round in the file, stop there, or go on with a list too,
+  which keeps its own place then.
   A changed symbolic link is a stop too, which only says what it is.
   The line above the code also says when the layout hides the range you are at, and how many
   ranges a shortened file no longer has. A reload keeps the range, the layout and the scroll

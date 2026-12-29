@@ -15,7 +15,7 @@ import { drawings, reserve } from "./drawings";
 import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
 import { subject } from "./viewer/links";
-import { followed } from "./viewer/place";
+import { followed, stillShown } from "./viewer/place";
 import { renderCode } from "./viewer/render";
 import {
   type Kind,
@@ -608,6 +608,7 @@ export function Code(props: {
               }
             : undefined;
       }
+      if (pos) pos = await stillShown(file, page, pos);
       if (pos && page[pos.side].lines) {
         start =
           (await file.locate(
