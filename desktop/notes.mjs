@@ -101,6 +101,7 @@ export async function fileNotes(page, review, window) {
       const tab = await opened;
       await tab.waitForURL("https://example.invalid/");
       await tab.close();
+      await page.bringToFront();
       await page.context().unroute("https://example.invalid/");
     }
     await folded();

@@ -70,13 +70,22 @@ export async function readNotes(texts: string[], signal: AbortSignal) {
 }
 
 // Whether a click is the end of a drag that selects text in the link. A click on selected
-// text is not.
-function dragged(node: HTMLElement) {
+// text is not. Chrome selects no text from inside an element that a press gives the focus,
+// so the link is without the attribute that lets it have that during the press.
+function dragged(node: HTMLElement, attribute: "tabindex" | "href") {
   const chosen = () => getSelection()?.toString();
+  const value = node.getAttribute(attribute) ?? "";
+  const restore = () => node.setAttribute(attribute, value);
   let before: string | undefined;
-  node.addEventListener("mousedown", () => {
+  node.addEventListener("mousedown", (e) => {
     before = chosen();
+    // The browser's menu for a link needs its address.
+    if (e.button || e.ctrlKey) return;
+    node.removeAttribute(attribute);
+    setTimeout(restore);
   });
+  // A quick click can end before that.
+  node.addEventListener("mouseup", restore);
   return () => !!chosen() && chosen() !== before;
 }
 
@@ -86,14 +95,7 @@ function link(to: string, follow: (to: string) => void) {
   node.role = "link";
   node.tabIndex = 0;
   node.title = to;
-  const selects = dragged(node);
-  node.addEventListener("mousedown", () => {
-    // Chrome selects no text from inside an element that a press gives the focus.
-    node.removeAttribute("tabindex");
-    setTimeout(() => {
-      node.tabIndex = 0;
-    });
-  });
+  const selects = dragged(node, "tabindex");
   node.addEventListener("click", (e) => {
     if (!e.defaultPrevented && !selects()) follow(to);
   });
@@ -124,7 +126,7 @@ function webLink(address: string) {
   node.rel = "noopener noreferrer";
   // A link that is dropped on the page would open there.
   node.draggable = false;
-  const selects = dragged(node);
+  const selects = dragged(node, "href");
   node.addEventListener("click", (e) => {
     // Enter also arrives as a click, without a count.
     if (e.detail && selects()) e.preventDefault();
