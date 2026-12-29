@@ -145,6 +145,15 @@ export const sentence = new RegExp(
 // comment from an index can begin with the signature. That one counts only
 // where the card has just the name.
 export function shorten(card: HTMLElement) {
+  // The other forms of an overloaded Python function would take the list's room.
+  const code = card.querySelector<HTMLElement>(".declaration");
+  const form = code?.textContent.search(/\n(async )?def /) ?? -1;
+  if (code && form > 0)
+    codeRange(
+      code,
+      code.textContent,
+      [...code.textContent.slice(0, form)].length + 1,
+    ).deleteContents();
   const help = card.querySelector<HTMLElement>(".documentation");
   if (!help) return;
   const only = (tag: string) => help.querySelector(`:scope > ${tag}`);
