@@ -150,6 +150,10 @@ struct Symbol {
     /// It counts the overloads of such a method, and of an extension method, only
     /// where they are declared. A call always means the first one.
     loose: bool,
+    /// How many type parameters a C# type has, and whether something else can have
+    /// the same symbol: it is not declared as one part of a whole.
+    arity: Option<usize>,
+    alone: bool,
     /// Defined by a library too, if it is defined here.
     elsewhere: bool,
     /// A definition here is no specialization, which has "<" after the name.
@@ -669,6 +673,7 @@ impl Import<'_> {
             if self.dotnet && site.symbol.ends_with('/') {
                 continue;
             }
+            let site_type = site.symbol.ends_with('#');
             let sym = self.intern(site.symbol)?;
             let evidence = &mut self.symbols[sym];
             let mut name = spelling(word);
@@ -692,6 +697,13 @@ impl Import<'_> {
                 } else {
                     "<constructor>"
                 };
+            }
+            if self.dotnet && def && !local {
+                let after = source.lines[line][j..].strip_prefix('<');
+                let list = after.and_then(|t| Some(t.split_once('>')?.0));
+                let arity = list.map_or(0, |t| t.matches(',').count() + 1);
+                let other = site_type && evidence.arity.replace(arity).is_some_and(|n| n != arity);
+                evidence.alone |= other || !source.lines[line][..i].contains("partial ");
             }
             // The same in C#, where an attribute also leaves out the end of its name.
             let owner = evidence.display.owner.as_deref().unwrap_or_default();
@@ -1072,6 +1084,17 @@ pub(super) fn compile(
         )?;
     }
     if dotnet {
+        // Box and Box<T> have one symbol, and so have two classes named Program in one
+        // solution. The index does not say which one is meant.
+        let shared: Vec<usize> = transaction
+            .prepare("SELECT sym FROM sites WHERE def=1 AND line>0 GROUP BY sym HAVING count(*)>1")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for sym in shared {
+            if import.symbols[sym].alone {
+                transaction.execute("DELETE FROM sites WHERE sym=?", [sym])?;
+            }
+        }
         let (wrong, mut partial) = import.loose_overloads();
         // scip-dotnet does not read the C# in a page, so a name there may be a use.
         let words = page_words(project, reader, snapshot)?;

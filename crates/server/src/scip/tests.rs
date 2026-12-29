@@ -1016,7 +1016,9 @@ fn csharp_answers_only_where_scip_dotnet_is_certain() -> Result<()> {
     let text = "class C { void F(int a) {} void F(string b) {} } // 1\n\
         static class E { static void X(this int a) {} static void X(this string b) {} } // 2\n\
         class B<T> { } record R(string N); // 3\n\
-        class U { void M(R r) { new C().F(1); 1.X(); \"\".X(); new B<int>(); var n = r.N; Made(); } B b; }\n";
+        class U { void M(R r) { new C().F(1); 1.X(); \"\".X(); new B<int>(); var n = r.N; Made(); } B b; }\n\
+        partial class P { int one; } partial class P { P p; }\n\
+        class W { int w; } class W<T> { int w; W v; }\n";
     let f = Fixture::new(&[("A.cs", text), ("V.razor", "@code { R r; }")]);
     let own = |name: &str| format!("scip-dotnet nuget . . {name}");
     let at = |line: usize, start: &str, word: &str| {
@@ -1048,6 +1050,14 @@ fn csharp_answers_only_where_scip_dotnet_is_certain() -> Result<()> {
         ("R#N.", false, at(3, "N;", "N")),
         ("U#Made().", false, at(3, "Made", "Made")),
         ("B#", false, at(3, "B b", "B")),
+        ("P#", true, at(4, "P { int", "P")),
+        ("P#", true, at(4, "P { P", "P")),
+        ("P#", false, at(4, "P p", "P")),
+        ("W#", true, at(5, "W {", "W")),
+        ("W#", true, at(5, "W<T>", "W")),
+        ("W#", false, at(5, "W v", "W")),
+        ("W#w.", true, at(5, "w; } class", "w")),
+        ("W#w.", true, at(5, "w; W", "w")),
     ];
     let records = uses.iter().map(|(s, def, at)| record(&own(s), *def, at));
     let mut one = doc("A.cs", records.collect());
@@ -1094,6 +1104,11 @@ fn csharp_answers_only_where_scip_dotnet_is_certain() -> Result<()> {
         target.documentation,
         Some("Adds `a` & more.\n\nReturns: None.")
     );
+    // The parts of one class, and two classes with the same symbol.
+    let (_, answer, _, _) = ask(at(4, "P p", "P"), false).unwrap();
+    assert!(matches!(answer, Answer::Matches { targets, .. } if targets.len() == 2));
+    assert!(ask(at(5, "W v", "W"), false).is_none());
+    assert!(ask(at(5, "w; W", "w"), false).is_none());
     let incomplete = |at| ask(at, true).unwrap().3;
     assert!(!incomplete(at(0, "F(int", "F")));
     assert!(incomplete(at(1, "X(this int", "X")));

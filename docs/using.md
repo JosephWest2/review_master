@@ -844,6 +844,8 @@ and package cache. Source that does not compile yet is indexed as far as it goes
 - scip-dotnet does not record names with type arguments, as `Box<int>`, nor which overload of a generic
   or extension method is called, nor indexers and operators. The parser answers there, and *Where
   used* says that its list can be incomplete. The same for what `.razor` and `.cshtml` files use.
+- It gives `Box` and `Box<T>` one name, and also two classes named `Program` in one solution. What
+  shares a name like that, members included, is left to the parser too.
 - Code that source generators make is not shown, and names from it have no place.
 
 ### Precise index limits
