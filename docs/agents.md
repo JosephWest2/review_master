@@ -25,6 +25,7 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | List reviews and open threads, or the inbox across repositories | `list_reviews` | `rvw list` |
 | Start a published discussion | `start_thread` | `rvw thread start` |
 | Reply, claim, release, address, decline, resolve, reopen | `reply_to_thread` | `rvw reply` |
+| Change or discard a comment that the reader holds, given its text | none: done by a person | `rvw thread edit` |
 | Add to a review's or the repository's reading list | `add_items` | `rvw add-items` |
 | Write, read or remove the repository reading list | `set_reading_list`, `get_reading_list`, `remove_reading_list` | `rvw reading-list set`, `get`, `remove` |
 | Open a repository, read and steer the window | `get_context`, `show`, `annotate` | `rvw context`, `rvw show`, `rvw annotate` |
@@ -171,7 +172,8 @@ as `found`, `corrected` or `unverified`. An unverified place cannot be opened, a
 says why. A place in `show` can leave the quote out, and is then found by its lines.
 
 **What stays with the reader.** Drafts, held comments and answers still in the undo window are
-private; agents see published comments and delivered answers. Check-offs are the reader's to set.
+private; agents see published comments and delivered answers. `rvw thread edit` takes the text of
+the held comment that it changes, so it tells nobody what is held. Check-offs are the reader's to set.
 An item with several ranges has `progress` in `get_review` and `get_reading_list`, which says
 what the reader has ticked ([D39](decisions/reviews.md#d39-agents-can-read-the-readers-ticks)).
 An agent may record the reader's decision, or resolve and reopen threads, at the reader's

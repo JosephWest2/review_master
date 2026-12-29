@@ -478,6 +478,9 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   is gone it says **Not in this file**. **Open original** takes you back to the saved snapshot when available.
 - In a review, comments reach the submitting agent as you post them. *Hold until I publish*
   (under **Feedback**) keeps them private until **Publish** or until your answer is delivered.
+- A held comment opens in the box again, from its mark and from **Feedback**, to change it or to
+  **Discard** it. A discussion opens with the last one you hold there. If it was published
+  meanwhile, it stays as it is and your text becomes a reply. A published comment cannot be changed.
 - You can ask a coding agent to send the author a question on selected code.
 - With no review open, a comment belongs to the repository, goes out at once and reaches the next
   agent working there. It follows its quoted text across snapshots.

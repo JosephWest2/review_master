@@ -1253,7 +1253,20 @@ export async function feedbackList(page, root, { agent }) {
     await page.getByLabel("Hold until I publish").click();
     await page.locator(".feedbackButton").filter({ hasText: "Holding" }).waitFor();
     await press("Escape");
-    await send("initial =", "Name this value in milliseconds.", "c");
+    await send("initial =", "Nmae this value.", "c");
+    // A held comment opens again with its text, from its mark and from the list.
+    await page.locator(".code .marker.draft").click();
+    assert.equal(await field.inputValue(), "Nmae this value.");
+    await field.fill("Name this value in milliseconds.");
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+    await send("function delay", "Never mind", "c");
+    await press("t");
+    await rows.filter({ hasText: "Never mind" }).click();
+    assert.equal(await field.inputValue(), "Never mind");
+    await button("Discard").click();
+    await page.locator(".feedbackButton").filter({ hasText: "1 held" }).waitFor();
+    assert.equal(await field.count(), 0);
     await send("ceiling =", "Should this limit be configurable?", "p");
     await send("Math.min", "How long is the first retry delayed?", "p");
     await press("t");
@@ -1307,6 +1320,20 @@ export async function feedbackList(page, root, { agent }) {
       await topic.filter({ hasText: "head line 4" }).waitFor();
       await press("Escape");
     }
+    // Published while it is being changed, it stays as it was, and the text is kept.
+    await press("t");
+    await rows.first().click();
+    assert.equal(await field.inputValue(), "Is that per client?");
+    await field.fill("Is that per client or per call?");
+    await page.evaluate(async (review_id) => {
+      const { owner } = await import("/session.js");
+      await owner("publish", { review_id });
+    }, review_id);
+    await page.getByText("This comment is no longer held.").waitFor();
+    assert.equal(await field.inputValue(), "Is that per client or per call?");
+    await page.locator(".reply").filter({ hasText: "Is that per client?" }).waitFor();
+    await field.fill("");
+    await press("Escape");
 
     await press("t");
     await page.getByLabel("Hold until I publish").click();
