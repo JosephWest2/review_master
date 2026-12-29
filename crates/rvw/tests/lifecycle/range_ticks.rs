@@ -436,10 +436,17 @@ fn an_entry_takes_in_no_neighbour() {
     let new = format!("{total}  return round(sum + tax);\n}}\n{round}{main}");
     assert_eq!(after(&old, [1, 4], &new), json!([1, 4]));
     // Nor at its start, where another test begins in the same way.
-    let test = |name: &str, body: &str| format!("#[test]\nfn {name}() {{\n    {body}\n}}\n\n");
-    let old = test("adds", "check(1);\n    more();");
-    let new = test("counts", "count();") + &test("adds_up", "check(1);\n    more();");
+    let test = |name: &str, body: &str| {
+        format!("    #[test]\n    fn {name}() {{\n        {body}\n    }}\n\n")
+    };
+    let old = test("adds", "check(1);\n        more();");
+    let new = test("counts", "count();") + &test("adds_up", "check(1);\n        more();");
     assert_eq!(after(&old, [1, 5], &new), json!([6, 10]));
+    // Nor when some of its lines moved there.
+    let old = "fn all() {\n    one();\n    two();\n    three();\n}\n";
+    let new =
+        "fn all() {\n    one();\n    two();\n    last();\n}\n\nfn last() {\n    three();\n}\n";
+    assert_eq!(after(old, [1, 5], new), json!([1, 5]));
 }
 
 #[test]
@@ -503,7 +510,8 @@ fn an_entry_that_cannot_be_read_keeps_its_lines() {
 
     // Git drops the commit that the page showed.
     write("k", FILE);
-    write("late", FILE);
+    let late = FILE.replace("five", "a text of its own");
+    write("late", &late);
     git(&["add", "."]);
     git(&["commit", "-qm", "late"]);
     set(json!([]));
@@ -513,7 +521,7 @@ fn an_entry_that_cannot_be_read_keeps_its_lines() {
         "add_items",
         json!({"repo":repo,"exploration_id":page,"items":items}),
     );
-    write("late", &format!("zero\n{FILE}"));
+    write("late", &format!("zero\n{late}"));
     git(&["commit", "-qa", "--amend", "-m", "later"]);
     git(&["reflog", "expire", "--expire=now", "--all"]);
     git(&["gc", "-q", "--prune=now"]);
