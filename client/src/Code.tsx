@@ -24,12 +24,16 @@ import {
   type Row,
   Rows,
 } from "./viewer/rows";
-import type { Viewer } from "./viewer/target";
+import type { Pane, Viewer } from "./viewer/target";
 
 const cache = new Map<string, Rows>();
-export function refreshIndexes(viewer: Viewer | undefined, affected: boolean) {
+export function refreshIndexes(
+  viewers: (Viewer | undefined)[],
+  affected: boolean,
+) {
   const files = new Set(cache.values());
-  if (viewer) {
+  for (const viewer of viewers) {
+    if (!viewer) continue;
     if (affected) files.add(viewer.rows);
     else files.delete(viewer.rows);
   }
@@ -125,7 +129,8 @@ export interface Display {
 }
 
 export function Code(props: {
-  children: JSX.Element;
+  pane: Pane;
+  children?: JSX.Element;
   place: Place;
   badge?: string;
   // How many comments and notes are on its old lines.
@@ -161,6 +166,7 @@ export function Code(props: {
   landed: () => void;
   follow: () => void;
   moved: () => void;
+  pressed: () => void;
   beginJump: () => () => void;
 }) {
   let track!: HTMLDivElement;
@@ -450,7 +456,9 @@ export function Code(props: {
         info.push(
           `Plain text · ${limit === "Size" ? "too long to colour" : limit}`,
         );
-      if (page.comparison && !page.status && !doubtful)
+      // The second pane has one side only, and is mostly on such files.
+      const oneSided = input.layout === "head" || input.layout === "base";
+      if (page.comparison && !page.status && !doubtful && !oneSided)
         info.push("Unchanged in this comparison");
       if (page.previous) info.push(`Renamed from ${page.previous}`);
       if (page.before && page.after && page.before.mode !== page.after.mode)
@@ -543,6 +551,9 @@ export function Code(props: {
           page.notices.includes("Large") && page.before && page.after
             ? page.status
             : null;
+        const own = input.layout === "base" ? page.before : page.after;
+        if (oneSided && !own)
+          return setMessage("This file is not in this version");
         setUnread(!!page.reason);
         setMessage(
           doubtful && input.changes_only && !page.status
@@ -564,6 +575,7 @@ export function Code(props: {
       // Only positions captured from a previous base need translation.
       if (
         pos?.baseId !== undefined &&
+        !oneSided &&
         (input.layout === "new" || pos.baseId !== page.before?.id)
       ) {
         // Base coordinates belong to one blob. Only carry an active cell
@@ -627,6 +639,7 @@ export function Code(props: {
       setMessage("");
       setVisible(true);
       viewer = renderCode(host, marks, track, file, page, {
+        pane: props.pane,
         wrap,
         openingScale,
         start,
@@ -642,6 +655,7 @@ export function Code(props: {
         checkedSide: place.target?.checked?.side,
         follow: props.follow,
         moved: props.moved,
+        pressed: props.pressed,
         beginJump: props.beginJump,
         expand: props.expand,
         fail: props.fail,
@@ -810,7 +824,7 @@ export function Code(props: {
         </Show>
         <div class="canvas" data-area="code-view" hidden={!visible()}>
           <div
-            id="source"
+            id={props.pane === "main" ? "source" : "second-source"}
             class="code"
             role="listbox"
             aria-label="Source"

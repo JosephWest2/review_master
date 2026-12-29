@@ -10,7 +10,7 @@ const initial = {
   "viewer.expand_notes": true,
   "viewer.open_summary": false,
   "viewer.hover_cards": true,
-  "viewer.peek_lines": 18,
+  "viewer.second_pane": "auto" as "auto" | "right" | "bottom",
   "viewer.pin_limit": 3,
   "viewer.usage_rows": 8,
   "viewer.earlier_lists": 8,

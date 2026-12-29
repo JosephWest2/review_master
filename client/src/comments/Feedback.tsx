@@ -19,11 +19,10 @@ import { openRows } from "../Code";
 import { type Command, control, desktop, pressed } from "../commands";
 import { listening } from "../events";
 import type { Workspace } from "../explore";
-import type { Peeked } from "../Follow";
-import { sameSnapshot } from "../locations";
 import { interfaceScale, rowsInView } from "../look";
 import { fades } from "../motion";
 import { Keys } from "../Overlay";
+import type { Second } from "../Second";
 import type { Marker } from "../viewer/markers";
 import { type Page, query } from "../viewer/rows";
 import type { Viewer } from "../viewer/target";
@@ -34,7 +33,6 @@ import {
   describe,
   moved,
   outsideReview,
-  peekAnchor,
   place,
   post,
   reply,
@@ -126,7 +124,7 @@ export function feedback(
     anchor: NonNullable<Anchor>,
     show: () => void,
   ) => void,
-  peeked: () => Peeked | undefined,
+  second: Second,
 ) {
   const [open, setOpen] = createSignal<Open>();
   const [push, setPush] = createSignal(false);
@@ -207,6 +205,8 @@ export function feedback(
     }
   }
   let prior: Element | null;
+  // Whether the box that is open is about code in the second pane.
+  let inSecond = false;
   function close(focus = true) {
     const restore = focus && menu() ? prior : null;
     setMenu(false);
@@ -217,8 +217,9 @@ export function feedback(
     if (focus) {
       if (restore instanceof HTMLElement && restore.isConnected)
         restore.focus({ preventScroll: true });
-      else viewer()?.focus();
+      else ((inSecond && second.viewer()) || viewer())?.focus();
     }
+    inSecond = false;
   }
   createEffect(() => {
     if (!menu()) return;
@@ -241,13 +242,14 @@ export function feedback(
       sessionStorage.setItem("rvw.seen", JSON.stringify(next));
     }
   });
-  function show(d: Omit<Open, "rect">, row?: number) {
+  function show(d: Omit<Open, "rect">, row?: number, v = viewer()) {
+    inSecond = !!v && v === second.viewer();
     setMenu(false);
     setDrafts(saved);
     setPush(!!d.push);
     setOpen({
       ...d,
-      rect: row === undefined ? undefined : viewer()?.rect(row),
+      rect: row === undefined ? undefined : v?.rect(row),
     });
   }
   function previousPane(d: Draft) {
@@ -392,55 +394,51 @@ export function feedback(
     named(a) === named(b) && (a?.side ?? "head") === (b?.side ?? "head");
   // The draft that was opened last. The key goes on to the next one there.
   let latest: string | undefined;
-  // Peek can show code of another snapshot than the reader.
-  function create(at: Anchor, row?: number, push = false, shown = snapshot()) {
-    let dest = destination(shown);
+  // Both panes show the same snapshot.
+  function create(at: Anchor, row?: number, push = false, v = viewer()) {
+    let dest = destination();
     let anchor = at;
-    const previous = shown.base_revision;
+    const previous = snapshot().base_revision;
     // When comparing two revisions the left pane is the older head.
     if (anchor?.side === "base" && previous) {
       dest = { review_id: dest.review_id, revision: previous };
       anchor = { ...anchor, side: "head" };
     }
     const draft = { destination: dest, anchor, push };
-    // The places of the other drafts are those in the reader.
-    const others = sameSnapshot(shown, snapshot())
-      ? Object.values(saved).filter((d) => spots(d).some((a) => same(a, at)))
-      : [];
+    const others = Object.values(saved).filter((d) =>
+      spots(d).some((a) => same(a, at)),
+    );
     const turn = others.findIndex((d) => key(d) === latest) + 1;
     const found = saved[key(draft)] ?? others[turn % others.length];
-    resume(found ?? draft, row, at);
+    resume(found ?? draft, row, at, v);
   }
-  function resume(d: Draft, row?: number, now?: Anchor) {
+  function resume(d: Draft, row?: number, now?: Anchor, v = viewer()) {
     latest = key(d);
-    show({ ...d, now, gone: !now && places()[key(d)]?.gone }, row);
+    show({ ...d, now, gone: !now && places()[key(d)]?.gone }, row, v);
   }
   async function comment(push = false, button = false) {
-    const v = viewer();
+    const v = second.reading(button) ?? (button ? second.viewer() : undefined);
     if (!v) return;
     const selection = v.marked();
     try {
-      const shown = peeked();
-      const excerpt = peekAnchor(v, shown);
-      if (excerpt) return create(excerpt, undefined, push, shown?.snapshot);
       const result = commentTarget(v, button);
       if (!(result instanceof Promise)) {
         // Only c resumes a selection or reply just because it starts here.
         // p targets the code, leaving other drafts on the line alone.
-        const draftsHere = draftsOn(result.anchor);
+        const draftsHere = draftsOn(result.anchor, v);
         if (!push && draftsHere.length === 1) draftsHere[0](result.row);
-        else create(result.anchor, result.row, push);
+        else create(result.anchor, result.row, push, v);
         return;
       }
       const { anchor, row } = await result;
       // The selection may have been cleared or replaced while loading.
       if (
-        viewer() === v &&
+        [viewer(), second.viewer()].includes(v) &&
         v.marked() === selection &&
         !open() &&
         !document.querySelector("dialog[open]")
       )
-        create(anchor, row, push);
+        create(anchor, row, push, v);
     } catch (e) {
       fail(e);
     }
@@ -454,7 +452,13 @@ export function feedback(
           : { path: page.previous ?? page.path, side: "base" },
       );
   }
-  function discussion(t: Thread, row?: number, left = false, alone = false) {
+  function discussion(
+    t: Thread,
+    row?: number,
+    left = false,
+    alone = false,
+    v = viewer(),
+  ) {
     show(
       {
         destination: destination(),
@@ -464,6 +468,7 @@ export function feedback(
         alone,
       },
       row,
+      v,
     );
   }
   function next() {
@@ -602,16 +607,16 @@ export function feedback(
   const publish = () =>
     update(request("publish", { review_id: snapshot().review_id }));
 
-  const onPage = (anchor: Anchor) =>
-    !!anchor && [source()?.path, source()?.previous].includes(anchor.path);
-  const marks = createMemo(() => {
-    const page = source();
+  const onPage = (anchor: Anchor, page = source()) =>
+    !!anchor && [page?.path, page?.previous].includes(anchor.path);
+  // The marks of the file in a pane.
+  function marksOf(page?: Page, v?: Viewer) {
     if (!page) return [];
     const { base_revision } = snapshot();
     const result: (Marker & { localDraft?: boolean })[] = [];
     function append(t: Thread, left = false) {
       const a = t.anchor.data;
-      if (t.outdated || !a?.lines || !onPage(a)) return;
+      if (t.outdated || !a?.lines || !onPage(a, page)) return;
       const side = a.side ?? "head";
       if (
         left
@@ -637,14 +642,14 @@ export function feedback(
         title: draft
           ? `Draft reply · ${draft.body.split("\n")[0]}`
           : `${last?.draft ? "Held" : last?.push ? "Push" : t.state} · ${last?.session ?? "You"} · ${last?.body.split("\n")[0]}`,
-        open: (row) => discussion(t, row, left),
+        open: (row) => discussion(t, row, left, false, v),
       });
     }
     for (const d of Object.values(drafts())) {
       // Beside comments on the line of both sides, the draft comes first.
       const all = spots(d);
-      const a = viewer()?.rows.input.layout === "split" ? all[0] : all.at(-1);
-      if (!a?.lines || !onPage(a)) continue;
+      const a = v?.rows.input.layout === "split" ? all[0] : all.at(-1);
+      if (!a?.lines || !onPage(a, page)) continue;
       if (a.side === "base" && !page.comparison) continue;
       result.push({
         side: a.side ?? "head",
@@ -654,27 +659,35 @@ export function feedback(
         id: key(d),
         localDraft: true,
         title: `Draft${d.push ? " push" : ""} · ${d.body.split("\n")[0]}`,
-        open: (row) => resume(d, row, a),
+        open: (row) => resume(d, row, a, v),
       });
     }
     for (const t of threads()) append(t);
     if (base_revision) for (const t of before()) append(t, true);
     return result;
-  });
+  }
+  const marks = createMemo(() => marksOf(source(), viewer()));
+  const secondMarks = createMemo(() =>
+    marksOf(second.page(), second.viewer()).filter(
+      (mark) => mark.side === second.shown()?.side,
+    ),
+  );
 
   // What opens each draft that starts on this line, replies included.
-  function draftsOn(at: Anchor) {
+  function draftsOn(at: Anchor, v: Viewer) {
+    const beside = v === second.viewer();
+    const page = beside ? second.page() : source();
     const starts = (side?: Side, line?: number) =>
       side === at?.side && line === at?.lines?.[0];
-    const replies = marks().filter(
+    const replies = (beside ? secondMarks : marks)().filter(
       (m) => m.localDraft && drafts()[m.id ?? ""]?.thread,
     );
     return [
       ...Object.values(drafts()).flatMap((d) => {
         const a = spots(d).find(
-          (a) => onPage(a) && starts(a?.side, a?.lines?.[0]),
+          (a) => onPage(a, page) && starts(a?.side, a?.lines?.[0]),
         );
-        return a ? [(row?: number) => resume(d, row, a)] : [];
+        return a ? [(row?: number) => resume(d, row, a, v)] : [];
       }),
       ...replies.filter((m) => starts(m.side, m.line)).map((m) => m.open),
     ];
@@ -684,12 +697,13 @@ export function feedback(
   const emptied = () =>
     !viewer() && source()?.total === 0 && !source()?.head.lines;
   function atTarget() {
-    const v = viewer(),
-      t = v?.target();
-    if (emptied()) return marks()[0]?.open(0);
+    const v = second.aimed();
+    const t = v?.target();
+    if (!t && emptied()) return marks()[0]?.open(0);
     if (!v || !t) return;
+    const here = v === second.viewer() ? secondMarks() : marks();
     const on = (side: Side, lines: number[]) =>
-      marks().find((m) => m.side === side && lines.includes(m.line));
+      here.find((m) => m.side === side && lines.includes(m.line));
     const mark = on(t.side, [t.cell.line]) ?? on("base", v.oldLines(t.row));
     if (mark) mark.open(t.row);
     else fail("No comment on this line.");
@@ -779,12 +793,12 @@ export function feedback(
     },
     {
       id: "comment",
-      enabled: active() && !!viewer(),
+      enabled: active() && !!second.reading(),
       run: () => comment(),
     },
     {
       id: "push",
-      enabled: active() && !!viewer(),
+      enabled: active() && !!second.reading(),
       run: () => comment(true),
     },
     { id: "comment_file", enabled: active() && !!source(), run: file },
@@ -795,7 +809,8 @@ export function feedback(
     },
     {
       id: "open_thread",
-      enabled: !!marks().length && (!!viewer() || emptied()),
+      enabled:
+        !!(marks().length + secondMarks().length) && (!!viewer() || emptied()),
       run: atTarget,
     },
     { id: "next_thread", enabled: !!threads().length, run: next },
@@ -829,7 +844,7 @@ export function feedback(
     <>
       <button
         type="button"
-        disabled={!active() || !viewer()}
+        disabled={!active() || !(viewer() ?? second.viewer())}
         onClick={() => comment(false, true)}
       >
         <Keys id="comment" first />
@@ -1038,6 +1053,7 @@ export function feedback(
   );
   return {
     marks,
+    secondMarks,
     commands,
     Controls,
     Popup,

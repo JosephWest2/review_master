@@ -298,6 +298,24 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
         Hidden("Appearance")
     );
+    number!(
+        "viewer.second_width",
+        50,
+        20,
+        80,
+        "Percentage of the width that the second pane takes to the right of the code.",
+        false,
+        Hidden("Appearance")
+    );
+    number!(
+        "viewer.second_height",
+        40,
+        20,
+        80,
+        "Percentage of the height that the second pane takes below the code.",
+        false,
+        Hidden("Appearance")
+    );
     add(
         EDITOR,
         Named("Editor command"),
@@ -654,8 +672,9 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ("viewer.hover_cards", POINTING, "Cards under the pointer", json!(true), switch(),
             "Show the signature and documentation when the pointer rests on a name. Names can be followed either way.",
             "hover tooltip popup docs"),
-        ("viewer.peek_lines", POINTING, "Lines in Peek", json!(18), range(3, 200),
-            "How many lines of the file Peek shows at once, fewer in a low window. It scrolls through the rest.", "definition preview excerpt height"),
+        ("viewer.second_pane", POINTING, "Second pane", json!("auto"), json!(["auto", "right", "bottom"]),
+            "Where v opens a definition. Auto puts it to the right of the code when both fit at a readable width, and at the bottom otherwise.",
+            "beside split below side by side place"),
         ("viewer.earlier_lists", POINTING, "Earlier lists", json!(8), range(1, 50),
             "How many closed lists of definitions, uses and matches you can go back to.", "history recent results"),
         ("viewer.refresh_ms", "Reading", "Working tree check", json!(2500), range(500, 600_000),

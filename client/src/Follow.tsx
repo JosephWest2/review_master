@@ -3,7 +3,6 @@ import {
   createSignal,
   on,
   onCleanup,
-  onMount,
   Show,
   untrack,
 } from "solid-js";
@@ -17,9 +16,8 @@ import {
   sameSnapshot,
 } from "./locations";
 import type { Place } from "./navigation";
-import { Keys } from "./Overlay";
 import { openReference, reference } from "./reference";
-import { renderExcerpt } from "./viewer/excerpt";
+import type { Second } from "./Second";
 import { sameAttached, sameIndex, settled } from "./viewer/index-id";
 import {
   attachedDefinition,
@@ -29,14 +27,9 @@ import {
   type Lookup,
   subject,
 } from "./viewer/links";
-import { type Page, query, Rows } from "./viewer/rows";
+import type { Rows } from "./viewer/rows";
 import { wordAt } from "./viewer/selection";
-import {
-  type CommandTarget,
-  type Source,
-  units,
-  type Viewer,
-} from "./viewer/target";
+import { type Pane, type Source, units, type Viewer } from "./viewer/target";
 import "./follow.css";
 
 // Parser references carry a position. Reuse text already in this viewer
@@ -99,35 +92,15 @@ async function readUses(at: Comparison, side: Side, locations: Location[]) {
     if (lines[i]) setPreview?.(lines[i]);
 }
 
-interface Peek {
-  snapshot: Comparison;
-  location: Location;
-  attachment: string | null;
-  confirm?: LocationList["confirm"];
-  origin: () => Place | undefined;
-  side: Side;
-  // The definition. The file is read from a few lines above it.
-  line: number;
-  rows: Rows;
-  page: Page;
-}
-// Enough lines to fill Peek above the definition.
-const above = 20;
-// What Peek shows can be from another comparison than the reader's.
-export interface Peeked {
-  snapshot: Comparison;
-  // The pointer has moved in it since it opened or the reader last jumped. A
-  // Peek that opens under a resting pointer does not take the reader's keys.
-  pointed: boolean;
-}
-type PeekWord = (target?: CommandTarget) => { source: Source } | undefined;
-type Action = "definition" | "peek" | "references";
+type Action = "definition" | "second_pane" | "references";
 
 export function followCode(
   snapshot: () => Comparison,
   viewer: () => Viewer | undefined,
   lists: Lists,
-  originFor: (column: number) => () => Place | undefined,
+  second: Second,
+  // The place that Back returns to, at this column if the name is in it.
+  originFor: (column?: number) => () => Place | undefined,
   visit: (at: Comparison, location: Location, from?: Place) => void,
   // The paths that this side's snapshot left out, such as submodules.
   omitted: (side: Side) => string[],
@@ -139,62 +112,29 @@ export function followCode(
     if (!path) return "Index incomplete: some files were not read";
     return `Index incomplete without ${path}${more.length ? " and others" : ""}`;
   }
-  const [peek, setPeek] = createSignal<Peek>();
-  // Peek takes its room from the bottom of the code. Keep the line it was opened
-  // from in view, and go back when it closes, unless the reader scrolled.
-  let lifted:
-    | { v: Viewer; code: Element; from: number; to: number }
-    | undefined;
-  const still = () =>
-    lifted?.v === viewer() && lifted?.code.scrollTop === lifted?.to;
-  function keepLine(v: Viewer, source: Source) {
-    const code = document.querySelector(".code");
-    const taken = document.querySelector<HTMLElement>(".peek")?.offsetHeight;
-    const line = v.lineAt(source);
-    if (!code || !taken || !line) return;
-    const top = code.scrollTop;
-    const bottom = top + code.clientHeight;
-    const below = line.bottom - bottom;
-    if (below <= 0 || line.top < top || line.top >= bottom + taken) return;
-    const from = lifted && still() ? lifted.from : top;
-    // The start of a wrapped line that is taller than the pane stays.
-    code.scrollTop = Math.ceil(top + Math.min(below, line.top - top));
-    lifted = { v, code, from, to: code.scrollTop };
-  }
-  createEffect(() => {
-    if (peek()) return;
-    if (lifted && untrack(still)) lifted.code.scrollTop = lifted.from;
-    lifted = undefined;
-  });
-  // The last jump before the pointer last moved or pressed, if that was in
-  // Peek. What moves under a pointer at rest is not pointed at.
-  let pointedAfter: number | undefined;
-  function track({ target }: PointerEvent) {
-    const inPeek = target instanceof Element && target.closest(".peek");
-    pointedAfter = inPeek ? lists.jumped() : undefined;
-  }
-  document.addEventListener("pointermove", track, true);
-  document.addEventListener("pointerdown", track, true);
-  onCleanup(() => {
-    document.removeEventListener("pointermove", track, true);
-    document.removeEventListener("pointerdown", track, true);
-  });
-  function peeked(): Peeked | undefined {
-    const shown = peek();
-    return (
-      shown && {
-        snapshot: shown.snapshot,
-        pointed: pointedAfter === lists.jumped(),
-      }
-    );
-  }
+  const panes = { main: viewer, second: second.viewer };
+  const viewerOf = (source?: Source) => panes[source?.pane ?? "main"]();
   const [message, setMessage] = createSignal("");
-  let task: AbortController | undefined;
+  // The lookup under way, the pane that its name is in, and whether it goes on
+  // when the pointer leaves the name. That gives up on a jump. The second pane
+  // still opens, because the pointer is often on its way there.
+  let task:
+    | { control: AbortController; pane: Pane; stays: boolean }
+    | undefined;
+  function begin(pane: Pane, stays: boolean) {
+    const control = new AbortController();
+    task = { control, pane, stays };
+    return control;
+  }
+  function end(control: AbortController) {
+    if (task?.control === control) task = undefined;
+  }
 
   const [delay, setDelay] = createSignal<number>();
   const cardDelay = () =>
     behaviour("viewer.hover_cards") ? delay() : undefined;
   createEffect(() => viewer()?.signatureDelay(cardDelay()));
+  createEffect(() => second.viewer()?.signatureDelay(cardDelay()));
   let generation = 0;
   let previousDelay = 0;
   const setting = "viewer.signature_delay_ms";
@@ -213,19 +153,18 @@ export function followCode(
       if (current === generation) setDelay(previousDelay);
     }
   }
-  function moved() {
-    task?.abort();
+  function moved(pane: Pane) {
+    if (!task || (task.pane === pane && !task.stays)) close();
+  }
+  function close() {
+    task?.control.abort();
     task = undefined;
     setMessage("");
   }
-  function close() {
-    moved();
-    setPeek();
-  }
-  // The reader's links, if this is what the reader shows. The indexes of
-  // another comparison say nothing about it.
-  function linksOf(at: Comparison) {
-    const rows = viewer()?.rows;
+  // The links of a pane, if this is what it shows. The indexes of another
+  // comparison say nothing about it.
+  function linksOf(at: Comparison, pane: Viewer | undefined = viewer()) {
+    const rows = pane?.rows;
     return rows && sameSnapshot(at, subject(rows.input))
       ? rows.links
       : undefined;
@@ -244,7 +183,6 @@ export function followCode(
   // The reader's links tell of the changes in its own comparison while a list
   // is open. Ask about the others, and about one from history.
   function check() {
-    peek()?.rows.links.invalidate();
     for (const pin of lists.pins()) {
       const list = pin.list();
       if (!list?.source || list.attachment === undefined) continue;
@@ -260,95 +198,74 @@ export function followCode(
     }
   }
   createEffect(on(lists.recalled, check, { defer: true }));
-  createEffect(
-    on(viewer, (v) => {
-      close();
-      if (!v) return;
-      const links = v.rows.links;
-      links.attachmentChanged = (side, id) => {
-        for (const pin of lists.pins()) {
-          const list = pin.list();
-          if (list?.source?.side !== side || linksOf(list.snapshot) !== links)
-            continue;
-          if (sameIndex(list.attachment, id))
-            list.attachment = settled(list.attachment, id);
-          else compare(list, id);
-        }
-        const current = peek();
-        if (current?.side !== side || linksOf(current.snapshot) !== links)
-          return;
-        if (!sameAttached(current.attachment, id)) setPeek();
-      };
-      onCleanup(() => {
-        links.attachmentChanged = undefined;
-      });
-    }),
-  );
-  createEffect(() => {
-    viewer()?.holdPreview(
-      lists
-        .pins()
-        .flatMap((p) => p.list()?.source ?? [])
-        .filter((s) => !s.excerpt),
+  for (const name of ["main", "second"] as const) {
+    const pane = panes[name];
+    const own = (list?: LocationList) =>
+      (list?.source?.pane ?? "main") === name;
+    createEffect(
+      on(pane, (v) => {
+        if (task?.pane === name) close();
+        else if (name === "main") setMessage("");
+        if (!v) return;
+        const links = v.rows.links;
+        links.attachmentChanged = (side, id) => {
+          for (const pin of lists.pins()) {
+            const list = pin.list();
+            if (!own(list) || list?.source?.side !== side) continue;
+            if (linksOf(list.snapshot, v) !== links) continue;
+            if (sameIndex(list.attachment, id))
+              list.attachment = settled(list.attachment, id);
+            else compare(list, id);
+          }
+        };
+        onCleanup(() => {
+          links.attachmentChanged = undefined;
+        });
+      }),
     );
+    createEffect(() => {
+      pane()?.holdPreview(
+        lists.pins().flatMap((p) => (own(p.list()) && p.list()?.source) || []),
+      );
+    });
+  }
+  // A list at a name in the second pane closes with that.
+  createEffect(() => {
+    if (second.shown()) return;
+    for (const pin of untrack(lists.pins))
+      if (pin.list()?.source?.pane) lists.close(pin);
   });
   onCleanup(close);
 
-  // Peek replaces whatever Peek shows. A stale index never fills it.
-  async function showPeek(
+  // A stale index never fills the second pane.
+  function show(
     at: Comparison,
     found: Location,
-    side: Side,
-    origin: () => Place | undefined,
     attachment: string | null,
     signal: AbortSignal,
-    confirm?: LocationList["confirm"],
   ) {
-    const [[line]] = found.target.base_lines ?? found.target.lines ?? [[1]];
-    const rows = new Rows({
-      ...query(at, found.target, { layout: "unified", changes_only: false }),
-      [side === "base" ? "base_lines" : "lines"]: [
-        [Math.max(1, line - above), line],
-      ],
-    });
-    const page = await rows.ready;
-    if (!signal.aborted && page[side].lines) await rows.destination(side, line);
-    // The links of a file say nothing before they load, or on a side it lacks.
-    const id = linksOf(at)?.attachment(side);
-    if (signal.aborted || (id !== undefined && !sameAttached(id, attachment)))
-      return;
-    // Its cards come from the index that found the definition.
-    rows.links.attachmentChanged = (changed, id) => {
-      if (changed === side && peek()?.rows === rows)
-        if (!sameAttached(attachment, id)) setPeek();
-    };
-    pointedAfter = undefined;
-    setPeek({
-      snapshot: at,
-      location: found,
-      origin,
-      side,
-      line,
-      rows,
-      page,
-      attachment,
-      confirm,
+    const side = found.target.base_lines ? "base" : "head";
+    return second.open(at, found, signal, () => {
+      // The links of a file say nothing before they load, or on a side it lacks.
+      const id = linksOf(at)?.attachment(side);
+      return id === undefined || sameAttached(id, attachment);
     });
   }
 
-  // The mounted excerpt can change without changing the origin of a list.
+  // What a pane shows can change without changing the origin of a list. A list
+  // has a place in it while its name is there.
   function anchor(list?: LocationList) {
     const source = list?.source;
     if (!list || !source) return;
-    if (!source.excerpt) return sameSnapshot(list.snapshot, snapshot());
-    const shown = peek();
-    if (
-      shown &&
-      shown.location.target.path === source.path &&
-      shown.side === source.side &&
-      sameSnapshot(list.snapshot, shown.snapshot)
-    )
-      return shown;
+    if (!source.pane) return sameSnapshot(list.snapshot, snapshot());
+    const at = second.at();
+    const shown = second.shown();
+    return (
+      !!at &&
+      sameSnapshot(list.snapshot, at) &&
+      shown?.path === source.path &&
+      shown.side === source.side
+    );
   }
 
   // A row under the pointer, or focused, is the place g and v act on.
@@ -364,106 +281,74 @@ export function followCode(
 
   async function follow(
     action: Action = "definition",
-    pointed?: PeekWord,
     prior?: Omit<LocationList, "locations">,
     stop?: AbortSignal,
   ): Promise<boolean | undefined> {
-    const aim = viewer()?.commandTarget(!prior && action !== "references");
+    const aim = second
+      .aimed()
+      ?.commandTarget(!prior && action !== "references");
     const chosen = chosenRow(aim?.row);
     if (chosen) {
       const { list, index, found } = chosen;
       if (action === "definition") return chosen.pin.select(index);
       if (!(await chosen.pin.holds())) return;
-      moved();
-      const controller = new AbortController();
-      task = controller;
-      const side = found.target.base_lines ? "base" : "head";
-      const attachment = list.attachment ?? null;
-      const origin = list.origin ?? (() => undefined);
+      close();
+      const controller = begin(list.source?.pane ?? "main", true);
       try {
-        await showPeek(
+        await show(
           list.snapshot,
           found,
-          side,
-          origin,
-          attachment,
+          list.attachment ?? null,
           controller.signal,
-          list.confirm,
         );
-        // Peek takes its room from the code and can push the name out.
+        // The pane takes its room from the code and can push the name out.
         chosen.pin.pinned.wants = "row";
       } catch (e) {
         if (!controller.signal.aborted) fail(e);
       } finally {
-        if (task === controller) task = undefined;
+        end(controller);
       }
       return;
     }
-    let excerpt = prior?.source ?? pointed?.(aim)?.source;
-    if (
-      !excerpt &&
-      !aim?.clicked &&
-      !lists.pointed() &&
-      (peeked()?.pointed || document.querySelector(".peek .excerpt:hover"))
-    ) {
-      moved();
-      setMessage("Point at a name in Peek.");
-      return;
-    }
-    const v = viewer();
+    // A name that no pane shows now. Its list still knows which one it is.
+    let apart = prior?.source;
+    let v = prior ? viewerOf(prior.source) : second.aimed();
     // The pointer can cross other names on its way to the card. A command
     // issued over the card still belongs to the name that opened it.
-    const list = excerpt || aim?.clicked ? undefined : lists.command()?.list();
+    const list = apart || aim?.clicked ? undefined : lists.command()?.list();
     if (list?.source) {
       const { side, line, columns } = list.source;
-      // Its name can be in Peek, in another comparison or out of view. The
-      // list still knows which one it is.
+      v = viewerOf(list.source);
       if (
-        list.source.excerpt ||
         !anchor(list) ||
         !v?.nameRect(list.source) ||
         !v.restoreName(side, line, columns[0])
       )
-        excerpt = list.source;
+        apart = list.source;
     }
-    // A Peek can be in another file, even on the other side of the comparison.
-    // Only the main viewer's target can use its cached links and preview.
-    const saved = prior ?? (excerpt && list);
-    const shown = peek();
-    const point = excerpt ? undefined : v?.target();
-    const target = excerpt ?? point;
+    v ??= viewer();
+    const saved = prior ?? (apart && list);
+    const point = apart ? undefined : v?.target();
+    const target = apart ?? point;
     if (!v || !target) return;
     const { path, side } = target;
-    const cell =
-      point?.cell ??
-      saved?.source ??
-      (shown?.location.target.path === path && shown.side === side
-        ? shown.rows.at(side, excerpt?.line ?? 0)?.[side]
-        : undefined);
+    const cell = point?.cell ?? saved?.source;
     if (!cell) return;
-    const from = excerpt && (saved ?? shown);
-    const at = from?.snapshot ?? snapshot();
+    const pane = point && v === second.viewer() ? "second" : undefined;
+    const at = saved?.snapshot ?? (pane && second.at()) ?? snapshot();
     const { link, column, complete } = point
       ? v.rows.links.name(point)
-      : { link: undefined, column: excerpt?.columns[0] ?? 1, complete: false };
+      : { link: undefined, column: apart?.columns[0] ?? 1, complete: false };
     const preview = point && v.takePreview(column);
+    close();
     if (complete && !link && !(point && v.rows.links.leftOut(side))) {
-      close();
       setMessage("Point at a name or use the arrow keys to select one.");
       return;
     }
     const uses = action === "references";
-    if (excerpt) moved();
-    else {
-      // The name stays under the pointer while this looks it up.
-      const was = lifted;
-      lifted = undefined;
-      close();
-      if (action === "peek") lifted = was;
-    }
     let opening: LocationList | undefined;
-    const language = (point ? v : shown)?.rows.page?.[side].language;
-    const origin = from?.origin ?? originFor(column);
+    const language = point && v.rows.page?.[side].language;
+    const origin = saved?.origin ?? originFor(pane ? undefined : column);
     const describe = (columns?: Interval) => {
       const name =
         columns && "text" in cell
@@ -485,14 +370,13 @@ export function followCode(
         usage: uses ? name : undefined,
         definition: uses ? undefined : name,
         source:
-          excerpt ?? (columns && { path, side, line: cell.line, columns }),
+          apart ?? (columns && { pane, path, side, line: cell.line, columns }),
         title: [uses ? "Where used" : "Definitions", name, side]
           .filter(Boolean)
           .join(" · "),
       };
     };
-    const controller = new AbortController();
-    task = controller;
+    const controller = begin(pane ?? "main", action === "second_pane");
     const signal = stop
       ? AbortSignal.any([controller.signal, stop])
       : controller.signal;
@@ -504,7 +388,7 @@ export function followCode(
       column,
       action: uses ? "references" : "definition",
     };
-    const links = linksOf(at);
+    const links = linksOf(at, v);
     const lookup = async () => {
       // A new attachment can reach the file before a previous request's
       // first page arrives. Retry that page against the new index.
@@ -539,7 +423,7 @@ export function followCode(
           : undefined;
       if ((uses && !prior) || partial) {
         const start = describe(
-          excerpt?.columns ??
+          apart?.columns ??
             link?.columns ??
             (point && v.rows.links.occurrence(point)?.columns),
         );
@@ -590,7 +474,7 @@ export function followCode(
       const description = describe(
         result.columns ??
           link?.columns ??
-          excerpt?.columns ??
+          apart?.columns ??
           (point && v.rows.links.occurrence(point)?.columns),
       );
       const name = description.usage ?? description.definition ?? "";
@@ -603,7 +487,6 @@ export function followCode(
           ? (stop?: AbortSignal) =>
               follow(
                 uses ? "references" : "definition",
-                undefined,
                 { ...description, attachment },
                 stop,
               )
@@ -636,22 +519,14 @@ export function followCode(
       }
       if (answer.kind === "jump") {
         const found = location(answer.target, side, answer.badge, name);
-        if (action !== "peek") {
-          if (excerpt) setPeek();
+        if (action !== "second_pane") {
           visit(at, found, origin());
           return;
         }
-        await showPeek(at, found, side, origin, attachment, signal, confirm);
-        if (point && peek() && !signal.aborted)
-          keepLine(v, {
-            path,
-            side,
-            line: cell.line,
-            columns: [column, column],
-          });
+        await show(at, found, attachment, signal);
       } else if (answer.kind === "matches") {
         const { badge } = answer;
-        // The excerpt or a recalled list can be from a different revision.
+        // A recalled list can be from a different revision.
         const cachedRows = () =>
           sameSnapshot(snapshot(), at) ? viewer()?.rows : undefined;
         const cached = cachedRows();
@@ -754,7 +629,12 @@ export function followCode(
       } else if (answer.kind === "outside") {
         const card = reference(answer.reference);
         if (!uses && !result.incomplete && !result.pending && card?.source) {
-          await openReference(card.source, card, action === "peek", signal);
+          await openReference(
+            card.source,
+            card,
+            action === "second_pane",
+            signal,
+          );
           return;
         }
         setMessage(
@@ -784,140 +664,46 @@ export function followCode(
         fail(e);
       }
     } finally {
-      if (task === controller) {
-        task = undefined;
-      }
+      end(controller);
     }
   }
 
-  const commands = (pointed: PeekWord): Command[] => [
+  const commands = (): Command[] => [
     {
       id: "definition",
-      enabled: !!viewer(),
-      run: () => follow("definition", pointed),
+      enabled: !!viewer() || !!second.viewer(),
+      run: () => follow("definition"),
     },
     {
-      id: "peek",
-      enabled: !!viewer(),
-      run: () => follow("peek", pointed),
+      id: "second_pane",
+      enabled: !!viewer() || !!second.viewer(),
+      run: () => follow("second_pane"),
     },
     {
       id: "uses",
-      enabled: !!viewer(),
-      run: () => follow("references", pointed),
+      enabled: !!viewer() || !!second.viewer(),
+      run: () => follow("references"),
     },
     {
       id: "close",
-      name: "Close definition",
-      enabled: !!peek() || !!message() || !!task,
-      run: () => {
-        const inside = document.activeElement?.closest(".peek");
-        close();
-        if (inside) viewer()?.focus();
-      },
+      name: "Close message",
+      enabled: !!message() || !!task,
+      run: close,
     },
   ];
-  const [cut, setCut] = createSignal(false);
-  function mount(host: HTMLElement, shown: Peek) {
-    setCut(false);
-    const { rows, page, side, line, location } = shown;
-    const { column, lastColumn = column } = location;
-    const abort = new AbortController();
-    onCleanup(() => abort.abort());
-    const excerpt = renderExcerpt(host, rows, page, {
-      side,
-      line,
-      columns: column && lastColumn ? [column, lastColumn] : undefined,
-      marked: (line) => {
-        const aim = viewer()?.commandTarget();
-        return !!aim?.peek && !aim.clicked && aim.peek.intersectsNode(line);
-      },
-      listed: (line, column) =>
-        lists.pins().some((pin) => {
-          const list = pin.list();
-          const source = list?.source;
-          if (!source?.excerpt || source.line !== line || !anchor(list))
-            return false;
-          return source.columns[0] <= column && column <= source.columns[1];
-        }),
-      fail,
-      cut: setCut,
-      signal: abort.signal,
-    });
-    createEffect(() => excerpt.setDelay(cardDelay()));
-  }
-  function about({ location, page, side, line }: Peek) {
-    if (location.skipped) return "too large to index";
-    if (page.notices.includes("Large")) return "too large to display";
-    if (page.notices.includes("Binary")) return "cannot display binary content";
-    return page[side].lines ? `line ${line}` : "empty file";
-  }
-  const Panel = () => (
-    <>
-      <Show when={message()}>
-        <div role="status" class="followMessage">
-          {message()}
-        </div>
-      </Show>
-      <Show when={peek()} keyed>
-        {(shown) => {
-          const { snapshot: at, location, origin, side, confirm } = shown;
-          return (
-            <section
-              class="peek"
-              aria-label="Peek definition"
-              data-path={location.target.path}
-              data-side={side}
-            >
-              <div class="locationHeader">
-                <span class="provenance">{location.badge}</span>
-                <strong class="cut" title={location.target.path}>
-                  {location.target.path}
-                </strong>
-                <small>
-                  {side} · {about(shown)}
-                  {cut() && " · too tall to show to its end"}
-                </small>
-                <div class="spacer" />
-                <button
-                  type="button"
-                  class="link"
-                  onClick={async () => {
-                    if (confirm && !(await confirm())) return;
-                    close();
-                    visit(at, location, origin());
-                  }}
-                >
-                  Open definition
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    close();
-                    viewer()?.focus();
-                  }}
-                >
-                  <Keys id="close" />
-                  Close
-                </button>
-              </div>
-              <div
-                class="excerpt"
-                style={{ "--shown": behaviour("viewer.peek_lines") }}
-                ref={(el) => onMount(() => mount(el, shown))}
-              />
-            </section>
-          );
-        }}
-      </Show>
-    </>
+  const Status = () => (
+    <Show when={message()}>
+      <div role="status" class="followMessage">
+        {message()}
+      </div>
+    </Show>
   );
   return {
     commands,
     anchor,
-    peeked,
+    viewerOf,
     waits: () => !!task,
-    Panel,
+    Status,
     follow,
     moved,
     close,

@@ -108,7 +108,8 @@ export interface Page extends FileInfo {
   reason?: string;
 }
 export interface Layout {
-  layout: "unified" | "split" | "new";
+  // `head` and `base` have one side of the file and nothing of the other.
+  layout: "unified" | "split" | "new" | Side;
   changes_only: boolean;
 }
 export type Query = Comparison &

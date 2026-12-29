@@ -1,0 +1,62 @@
+/* The main pane and the second one, beside or above each other. */
+.panes {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.panes[data-place="bottom"] {
+  flex-direction: column;
+}
+.mainPane,
+.secondPane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.mainPane {
+  flex: 1;
+}
+.secondPane {
+  position: relative;
+  flex: none;
+  background: var(--panel);
+}
+.panes[data-place="right"] > .secondPane {
+  width: var(--second-width);
+  border-left: 1px solid var(--edge);
+}
+.panes[data-place="bottom"] > .secondPane {
+  height: var(--second-height);
+  border-top: 1px solid var(--edge);
+}
+.secondEdge {
+  inset: 0 auto 0 -4px;
+}
+.panes[data-place="bottom"] .secondEdge {
+  inset: -4px 0 auto;
+  width: auto;
+  height: 8px;
+  cursor: row-resize;
+  background:
+    linear-gradient(var(--edge), var(--edge)) center / 100% 1px no-repeat;
+}
+.panes[data-place="bottom"] .secondEdge:where(:hover, :focus-visible, :active) {
+  background-image: linear-gradient(var(--blue), var(--blue));
+  background-size: 100% 3px;
+}
+.secondHead {
+  border-bottom: 1px solid var(--line);
+}
+.secondHead strong {
+  direction: rtl;
+  text-align: left;
+}
+.secondHead > :is(strong, small, .provenance) {
+  margin-inline: 0.35rem;
+}
+.secondHead small {
+  flex: none;
+  color: var(--muted);
+}

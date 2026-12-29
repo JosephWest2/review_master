@@ -36,6 +36,7 @@ import { copy, shade, sourceRange, word, wordAt } from "./selection";
 import { sideways } from "./sideways";
 import {
   type CommandTarget,
+  type Pane,
   type Point,
   type Selection,
   type Source,
@@ -81,9 +82,8 @@ function pin(node: HTMLElement, name: string, px: number) {
 // the room above it. The scroller clamps at either edge of the file.
 const roomAbove = (pane: number, target: number) =>
   Math.max(0, pane / 3 - target / 2);
-const findBar = () =>
-  document.querySelector<HTMLElement>(".findBar")?.offsetHeight ?? 0;
 interface Options {
+  pane: Pane;
   openingScale: number;
   wrap: boolean;
   start: number;
@@ -95,6 +95,8 @@ interface Options {
   checkedSide?: Side;
   follow: () => void;
   moved: () => void;
+  // A press here takes the place of what is marked in the other pane.
+  pressed: () => void;
   beginJump: () => () => void;
   fail: (e: unknown) => void;
   // The end of the rows is past what the browser draws, or shows again.
@@ -129,6 +131,14 @@ export function renderCode(
       ? "unified"
       : "single";
   const { wrap } = options;
+  const second = options.pane === "second";
+  // The page has one set of highlights and ids for both panes.
+  const own = (name: string) => (second ? `second-${name}` : name);
+  // Only the main pane has the bar above it.
+  const findBar = () =>
+    (!second &&
+      document.querySelector<HTMLElement>(".findBar")?.offsetHeight) ||
+    0;
   let { range } = options;
   let listed = page.marks;
   const controller = new AbortController();
@@ -227,7 +237,7 @@ export function renderCode(
   let hintSide: Side = side;
   let hintTop = 0,
     hintLeft = 0;
-  const hint = hover(rows, lines);
+  const hint = hover(rows, lines, own("follow"));
   const across = sideways(
     host,
     lines,
@@ -577,15 +587,6 @@ export function renderCode(
     const { first, end } = selectionBounds(selection);
     if (row >= first.row && row <= end) return selection;
   }
-  // Native Peek selections and painted viewer selections share one priority
-  // order. Only a click is suspended while its text is outside the viewport.
-  let peekClick: Range | undefined;
-  function selectPeek(range: Range) {
-    const text = getSelection();
-    text?.removeAllRanges();
-    text?.addRange(range);
-    peekClick = range;
-  }
   function onScreen(pane: HTMLElement, range: Range) {
     const box = pane.getBoundingClientRect();
     const ink = visibleInk(pane, range);
@@ -617,31 +618,18 @@ export function renderCode(
         ) ?? focusedRow();
       if (row) return { row };
     }
-    const text = getSelection();
-    const range = text && !text.isCollapsed ? text.getRangeAt(0) : undefined;
-    const pane =
-      range?.startContainer.parentElement?.closest<HTMLElement>(
-        ".peek .excerpt",
-      );
-    if (pane && range && range === peekClick)
-      return onScreen(pane, range)
-        ? { peek: range, clicked: true }
-        : { hiddenPeek: true };
     if (selection?.clicked) {
-      const ink = CSS.highlights.get("selection")?.values().next().value;
+      const ink = CSS.highlights.get(own("selection"))?.values().next().value;
       if (ink instanceof Range && onScreen(host, ink))
         return { selection, clicked: true };
     }
-    return {
-      selection: selection?.clicked ? undefined : selection,
-      peek: range,
-    };
+    return { selection: selection?.clicked ? undefined : selection };
   }
   // A press in the code clears what the browser marks, so its text is newer. A
   // double click beside any text marks only blanks, which nobody sees.
   function copyTarget() {
     const aim = commandTarget();
-    if (aim.hiddenPeek || !getSelection()?.toString().trim()) return aim;
+    if (!getSelection()?.toString().trim()) return aim;
   }
   function clicked() {
     if (selection?.clicked) return commandTarget().selection?.anchor;
@@ -670,9 +658,10 @@ export function renderCode(
           visibleInk(host, range, ink).width >=
             Math.min(ink.width, heights.line / 3),
       );
-    for (const range of CSS.highlights.get("selection") ?? [])
+    for (const range of CSS.highlights.get(own("selection")) ?? [])
       if (range instanceof Range && read(range)) return selection;
   }
+  const mark = (part?: Selection) => shade(rows, lines, part, own("selection"));
   // Clicks use the ordinary text highlight, but only a clicked name keeps
   // keyboard commands on its row while the pointer previews another one.
   // The pointer crosses other lines on its way to a button, so there the line
@@ -701,7 +690,7 @@ export function renderCode(
     const sameLine = previous?.row === active && previous.side === side;
     if (!sameLine || previous?.column !== column) {
       // A slight move over the same name should not cancel an in-flight
-      // Go or Peek. Compare both columns against the current occurrence,
+      // lookup. Compare both columns against the current occurrence,
       // even if its navigation page hasn't arrived yet.
       const span =
         sameLine && current && rows.links.occurrence(current)?.columns;
@@ -742,15 +731,15 @@ export function renderCode(
     return open === path ? rows.loaded(which, line) : undefined;
   }
   // The row for lines left out is no place of its own. The keys go past it.
-  function beside(row: number, up = false) {
+  function past(row: number, up = false) {
     if (!rows.data.get(row)?.left_out) return row;
     return (up && row) || row + 1 === total ? row - 1 : row + 1;
   }
   // The side a row stands for when none was chosen.
   const ownSide = (row: Row) => (row.base && !row.head ? "base" : "head");
   function announce() {
-    if (pinned && active !== beside(active)) {
-      active = beside(active);
+    if (pinned && active !== past(active)) {
+      active = past(active);
       if (destination) destination.row = active;
     }
     const data = rows.data.get(active);
@@ -945,6 +934,12 @@ export function renderCode(
   let height = host.clientHeight;
   let width = host.clientWidth;
   let leftWidth = track.clientWidth;
+  // Where the code stood when it was last drawn. The browser moves it up at the
+  // end of the file as the pane becomes taller.
+  let drawnTop = host.scrollTop;
+  // How far the code went up for the second pane to leave the line that is read
+  // in view. It goes back when there is room again, unless the reader scrolled.
+  let lifted = { by: 0, to: 0 };
   // Where the pane was on the screen. The interface's size moves it.
   let edge = host.getBoundingClientRect().top;
   // The scale of the current layout.
@@ -1045,6 +1040,7 @@ export function renderCode(
         }
         const open = rows.runs(i).every((r) => r.open);
         node = paintRow(row, i, total, rowLayout, open);
+        node.id = own(node.id);
         paintRanges(node, row, i, rowLayout, listed, range);
         // The browser rounds the top and the height down, each for itself. Rows
         // a trifle taller leave no line of the background between them.
@@ -1102,13 +1098,14 @@ export function renderCode(
       for (const [i, node] of lines) pin(node, "top", heights.top(i));
       across.settle();
       if (atEnd) host.scrollTop = host.scrollHeight;
-      if (selection) shade(rows, lines, selection);
+      if (selection) mark(selection);
       else if (nameTarget) shadeName();
       find.paint();
       hint.layoutChanged();
       host.dispatchEvent(new Event("rvw-rows"));
     }
     rail.move();
+    drawnTop = host.scrollTop;
     noteReading();
     if (pinned && viewport && !visible(active)) pinned = false;
     if (!pinned) {
@@ -1184,7 +1181,7 @@ export function renderCode(
     noteReading();
     if (nameTarget) {
       nameTarget = false;
-      shade(rows, lines, selection);
+      mark(selection);
     }
     const p = at(x, y, drag?.side, !!drag);
     if (moved) allowHint(p);
@@ -1211,76 +1208,24 @@ export function renderCode(
     if (drag) {
       if (!selection && drag.row === p.row && drag.column === p.column) return;
       selection = { anchor: drag, focus: p, whole: false };
-      shade(rows, lines, selection);
+      mark(selection);
     }
     announce();
-  }
-  // The viewer draws its own selection, so the browser won't clear Peek's.
-  function clearPeekSelection() {
-    const text = document.getSelection();
-    if (text?.anchorNode?.parentElement?.closest(".peek"))
-      text.removeAllRanges();
   }
   // A press can become a drag or land on punctuation. End the old
   // selection before either pane decides what the new gesture means.
   function beginCodePress(e: PointerEvent) {
     if (e.button !== 0 || (e.ctrlKey && navigator.platform.startsWith("Mac")))
       return false;
-    // Chrome needs the native anchor to extend a selection in Peek.
-    if (!e.shiftKey || e.currentTarget === host) clearPeekSelection();
-    peekClick = undefined;
-    if (selection) {
-      selection = undefined;
-      shade(rows, lines);
-    }
+    options.pressed();
+    clearMark();
     return true;
   }
-  document.addEventListener(
-    "pointerdown",
-    (e) => {
-      if (
-        e.target instanceof Element &&
-        e.target.closest(".peek .excerpt [data-line] > code") &&
-        beginCodePress(e) &&
-        (e.metaKey || e.ctrlKey)
-      ) {
-        e.preventDefault();
-        // The name that is pressed counts, not a row that has the focus.
-        focus();
-        options.follow();
-      }
-    },
-    { signal },
-  );
-  // The browser lets go of the name when a line number or the heading of Peek is
-  // pressed. One that was clicked in the reader stays. A double click selects a
-  // word only when nothing is selected.
-  document.addEventListener(
-    "mousedown",
-    (e) => {
-      const text = getSelection();
-      if (!text?.rangeCount || text.getRangeAt(0) !== peekClick)
-        peekClick = undefined;
-      else if (e.detail > 1) clearPeekSelection();
-    },
-    { signal },
-  );
-  document.addEventListener(
-    "click",
-    (e) => {
-      if (
-        peekClick &&
-        e.detail === 1 &&
-        e.target instanceof Element &&
-        e.target.closest(
-          ".peek > .locationHeader, .peek .excerpt [data-line] > span",
-        ) &&
-        getSelection()?.isCollapsed
-      )
-        selectPeek(peekClick);
-    },
-    { signal },
-  );
+  function clearMark() {
+    if (!selection) return;
+    selection = undefined;
+    mark();
+  }
   function selectLines(anchor: Point, end: number) {
     getSelection()?.removeAllRanges();
     openingScroll = undefined;
@@ -1315,7 +1260,7 @@ export function renderCode(
         focus: { ...next.focus, side },
         whole: true,
       };
-      shade(rows, lines, selection);
+      mark(selection);
       announce();
     }, options.fail);
   }
@@ -1333,7 +1278,7 @@ export function renderCode(
     uncover = mode !== "extend" && mode !== "step";
     origin = pointer;
     const end = Math.max(0, Math.min(total - 1, row));
-    const to = mode === "extend" ? end : beside(end, end < active);
+    const to = mode === "extend" ? end : past(end, end < active);
     ending = wrap && mode === "step" && to === total - 1;
     if (mode === "extend") {
       const anchor = selection?.anchor ?? { row: active, column: 1, side };
@@ -1374,7 +1319,7 @@ export function renderCode(
       (which && !mode)
     )
       revealDestination();
-    shade(rows, lines, selection);
+    mark(selection);
   }
   // Where the pane starts for a jump to these rows. The removed lines right above
   // them are what they replaced, so it starts at the first of those, if all fit
@@ -1491,7 +1436,7 @@ export function renderCode(
       // the preview on screen while deciding whether to click it.
       // Follow commands take the actual card before dismissing the
       // passive preview. Keep it through the command dispatch below.
-      const followKey = choice(e, "definition", "peek", "uses");
+      const followKey = choice(e, "definition", "second_pane", "uses");
       if (!followKey && !["Control", "Meta", "Alt", "Shift"].includes(e.key))
         dismiss(true);
       // A command can arrive before the first frame at the new zoom or
@@ -1562,30 +1507,6 @@ export function renderCode(
       options.moved();
     }
   }
-  // In Peek, text that is marked here counts and not a line on the way there. A
-  // clicked name does only while it is in view.
-  document.addEventListener(
-    "pointerover",
-    (e) => {
-      const [from, to] = [e.relatedTarget, e.target].map(
-        (at) => at instanceof Element && at.closest(".peek"),
-      );
-      if (!to || from || drag) return;
-      if (!selection || selection.clicked || !highlighted(selection)) return;
-      pinned = "jump";
-      if (!selected()) {
-        // The start can be scrolled away. With all of it away, no line counts.
-        const { first, end } = selectionBounds(selection);
-        ({ row: active, side, column } = first);
-        const top = heights.row(host.scrollTop);
-        if (active < top) [active, column] = [top, 1];
-        blank = active > end || !visible(active);
-        if (blank) pinned = false;
-      }
-      announce();
-    },
-    { signal },
-  );
   host.addEventListener("pointerleave", (e) => leave(e), { signal });
   host.addEventListener(
     "pointerover",
@@ -1632,7 +1553,7 @@ export function renderCode(
         whole: false,
         clicked: true,
       };
-      shade(rows, lines, selection);
+      mark(selection);
     },
     { signal },
   );
@@ -1683,7 +1604,7 @@ export function renderCode(
           : undefined;
         autoscroll();
       }
-      shade(rows, lines, selection);
+      mark(selection);
       announce();
     },
     { signal },
@@ -1695,7 +1616,7 @@ export function renderCode(
       const p = at(e.clientX, e.clientY);
       if (p) {
         selection = word(p, rows.data.get(p.row)?.[p.side]?.text ?? "");
-        shade(rows, lines, selection);
+        mark(selection);
         markName();
       }
     },
@@ -1778,7 +1699,7 @@ export function renderCode(
     if (!cell) return;
     const start = { row: active, side, column };
     const link = rows.links.at(side, cell.line, column);
-    shade(rows, lines, {
+    mark({
       anchor: start,
       focus: link
         ? { ...start, column: link.columns[1] + 1 }
@@ -1903,7 +1824,7 @@ export function renderCode(
         id: "select_all",
         run: () => {
           selectLines({ row: 0, side, column: 1 }, total - 1);
-          shade(rows, lines, selection);
+          mark(selection);
         },
       },
       {
@@ -1913,7 +1834,7 @@ export function renderCode(
       },
       {
         id: "copy",
-        enabled: !!copied?.selection || !!copied?.hiddenPeek,
+        enabled: !!copied?.selection,
         run: () => {
           if (copied?.selection) copy(rows, copied.selection, options.fail);
         },
@@ -1925,7 +1846,7 @@ export function renderCode(
           selection = undefined;
           if (pinned && !split) pinned = "change";
           announce();
-          shade(rows, lines);
+          mark();
         },
       },
       ...(split
@@ -2001,9 +1922,16 @@ export function renderCode(
     options.position?.offset === undefined
   )
     revealDestination();
+  // The links of a side that is not shown are not asked for.
+  const none = { ...page.head, lines: 0 };
+  const { layout: shown } = rows.input;
   rows.links.watch(
     rows.input,
-    page,
+    shown === "head"
+      ? { ...page, base: none }
+      : shown === "base"
+        ? { ...page, head: none }
+        : page,
     () => {
       markName();
       const cell = rows.data.get(active)?.[side];
@@ -2059,7 +1987,52 @@ export function renderCode(
     },
     { signal },
   );
+  // The second pane opens, closes, moves or changes size. The line that is read
+  // keeps its height, or comes up as far as it needs to stay in view.
+  function beside() {
+    const inView = (row: number) =>
+      heights.top(row + 1) > drawnTop && heights.top(row) < drawnTop + height;
+    const chosen = selection?.clicked && selection.anchor.row;
+    const row =
+      typeof chosen === "number" && inView(chosen)
+        ? chosen
+        : inView(active)
+          ? active
+          : heights.row(drawnTop);
+    const up = lifted.to === drawnTop ? lifted.by : 0;
+    const y = heights.top(row) - drawnTop + up;
+    const pane = host.clientHeight;
+    if (height !== pane) hint.clear();
+    height = pane;
+    if (width !== host.clientWidth) {
+      width = host.clientWidth;
+      leftWidth = track.clientWidth;
+      for (const [i, node] of lines) {
+        const data = rows.data.get(i);
+        if (data)
+          hits.set(i, rowHit(node, data, i, split, counted, heights.line));
+      }
+      hint.layoutChanged();
+    }
+    rail.draw();
+    // Wrapped lines get their new heights here, around this one.
+    if (wrap) draw(row, 0, { into: 0, y });
+    const line = heights.top(row + 1) - heights.top(row);
+    const at = Math.min(y, Math.max(0, pane - line));
+    host.scrollTop = heights.top(row) - at;
+    draw();
+    lifted = { by: y - at, to: host.scrollTop };
+  }
   function layout(fontChanged = false) {
+    if (
+      !second &&
+      !fontChanged &&
+      host.clientHeight &&
+      scale === devicePixelRatio &&
+      lineHeight(host) === heights.line &&
+      document.querySelector(".panes[data-steady]")
+    )
+      return beside();
     let readingRow: number | undefined;
     if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
     const line = lineHeight(host);
@@ -2306,20 +2279,11 @@ export function renderCode(
         });
     },
     commandTarget,
-    selectPeek,
+    clearMark,
     referenceSelection() {
-      const { peek } = commandTarget();
       const selection = marked();
-      if (selection) return { selection, peek, highlighted: true };
-      // Peek takes its room from the bottom of the code. A line behind it is
-      // still the reader's, unlike one that was scrolled away.
-      const behind = document.querySelector<HTMLElement>(".peek");
-      const bottom =
-        host.scrollTop + host.clientHeight + (behind?.offsetHeight ?? 0);
-      const here =
-        heights.top(active + 1) > host.scrollTop &&
-        heights.top(active) < bottom;
-      const row = here ? active : heights.row(host.scrollTop);
+      if (selection) return { selection, highlighted: true };
+      const row = visible(active) ? active : heights.row(host.scrollTop);
       const data = rows.data.get(row);
       const point: Point = {
         row,
@@ -2329,7 +2293,6 @@ export function renderCode(
       };
       return {
         selection: { anchor: point, focus: point, whole: true },
-        peek,
         highlighted: false,
       };
     },
@@ -2345,7 +2308,7 @@ export function renderCode(
       controller.abort();
       observer.disconnect();
       cancelAnimationFrame(frame);
-      CSS.highlights.delete("selection");
+      CSS.highlights.delete(own("selection"));
       host.removeAttribute("aria-activedescendant");
       block.remove();
       marks.replaceChildren();

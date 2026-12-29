@@ -1144,10 +1144,6 @@ main {
 .note:not(.expanded) {
   overflow: clip;
 }
-/* Peek needs the room for the code between them. */
-main:has(.peek) .note {
-  max-height: min(24vh, 11rem);
-}
 .note > div {
   flex: 1;
   min-width: 0;
@@ -1606,7 +1602,8 @@ main:has(.peek) .note {
   background: color-mix(in srgb, var(--change) 21%, var(--gutter));
   color: var(--number-ink);
 }
-::highlight(selection) {
+::highlight(selection),
+::highlight(second-selection) {
   background: var(--selection);
   color: var(--selection-ink);
 }
@@ -1805,7 +1802,6 @@ dialog,
   .picker,
   .feedbackMenu,
   .blurb,
-  .peek,
   .followMessage,
   .messages > div,
   dialog[open] > :not(.windowButtons),

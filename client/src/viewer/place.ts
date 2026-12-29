@@ -116,7 +116,9 @@ export async function followed(
 ): Promise<Position> {
   const { same, active, baseId, headId } = pos;
   if (!same && !active?.around && !pos.around) return pos;
-  if (headId === page.after?.id || baseId !== page.before?.id) return pos;
+  if (headId === page.after?.id) return pos;
+  // Nothing here is found by its old number in the new side alone.
+  if (baseId !== page.before?.id && rows.input.layout !== "head") return pos;
   // Without new lines there is nothing to carry over.
   if (!page.head.lines) return pos;
   const cell = async (line: number) => {

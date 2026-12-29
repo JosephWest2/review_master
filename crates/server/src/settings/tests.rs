@@ -487,6 +487,8 @@ async fn reader_appearance_uses_global_defaults_and_undo() {
         "viewer.panel_width",
         "viewer.list_height",
         "viewer.split_width",
+        "viewer.second_width",
+        "viewer.second_height",
         "viewer.show.added_sign",
         "viewer.wrap_lines",
         "viewer.tab_width",
@@ -1961,6 +1963,8 @@ async fn window_edits_and_file_rejections_share_the_registry() {
         "viewer.panel_width",
         "viewer.list_height",
         "viewer.split_width",
+        "viewer.second_width",
+        "viewer.second_height",
     ] {
         assert!(
             schema["settings"]
