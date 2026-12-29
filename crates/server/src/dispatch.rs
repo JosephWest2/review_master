@@ -933,6 +933,9 @@ impl Api {
         if action == "events" {
             return self.viewer_events(browser.id(), v).await;
         }
+        if action == "read_files" {
+            return self.read_files(v).await;
+        }
         if matches!(
             action,
             "add_items" | "check_item" | "check_range" | "remove_own_item" | "get_reading_list"

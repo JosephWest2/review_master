@@ -16,6 +16,7 @@ import { closes, control } from "./commands";
 import { Heading } from "./Heading";
 import { Icon } from "./Icon";
 import { rowsInView } from "./look";
+import type { Marks } from "./marks";
 import { nameTip } from "./nameTip";
 import { search } from "./searchStream";
 import { lineHeight, mostRows } from "./viewer/paint";
@@ -44,17 +45,21 @@ interface Branch {
   path: string;
   depth: number;
   children: Map<string, Branch>;
+  // The changed files in it, and all of them.
   count: number;
+  files: number;
   file?: File;
 }
 function branch(path: string, depth: number): Branch {
-  return { name: basename(path), path, depth, children: new Map(), count: 0 };
+  const name = basename(path);
+  return { name, path, depth, children: new Map(), count: 0, files: 0 };
 }
 function append(root: Branch, file: File) {
   let parent = root;
   const names = file.path.split("/");
   for (const [i, name] of names.entries()) {
     if (file.status) parent.count++;
+    parent.files++;
     const leaf = i === names.length - 1;
     const key = leaf ? name : `${name}/`;
     let node = parent.children.get(key);
@@ -164,6 +169,10 @@ export function Explorer(props: {
   path?: string;
   comparison: boolean;
   membership: string;
+  // The changed files that the person has read, in a comparison.
+  marks?: Marks;
+  hidden: boolean;
+  toggle: () => void;
   open: (path: string) => void;
   bind: (actions: ExplorerActions) => void;
   first: (path: string, changed: boolean) => void;
@@ -197,6 +206,47 @@ export function Explorer(props: {
   const filtered = () => count() > 0;
   const opened = (node: Branch) =>
     toggles().get(node.path) ?? (node.depth === 0 || filtered());
+  // Marks come and go with the row at the top and the chosen one in place.
+  const [read, setRead] = createSignal<Set<string>>(new Set());
+  createEffect(() => {
+    const next = props.marks?.read ?? new Set<string>();
+    if (
+      untrack(
+        () =>
+          next.size !== read().size || [...next].some((p) => !read().has(p)),
+      )
+    )
+      untrack(() => rearrange(() => setRead(next)));
+  });
+  // How many files of the tree are marked in each folder.
+  const readIn = createMemo(() => {
+    const result = new Map<string, number>();
+    for (const path of read()) {
+      const folders: string[] = [];
+      let node: Branch | undefined = root();
+      for (const key of path.split(/(?<=\/)/)) {
+        folders.push(node.path);
+        node = node.children.get(key);
+        if (!node) break;
+      }
+      if (node?.file)
+        for (const folder of folders)
+          result.set(folder, (result.get(folder) ?? 0) + 1);
+    }
+    return result;
+  });
+  const isRead = (node: Branch) =>
+    node.file
+      ? read().has(node.path)
+      : node.count > 0 && readIn().get(node.path) === node.count;
+  // What is open stays, and so do files that have not changed.
+  const isHidden = (node: Branch) =>
+    props.hidden &&
+    node.depth > 0 &&
+    isRead(node) &&
+    (node.file
+      ? node.path !== props.path && node.file.previous !== props.path
+      : node.count === node.files && !props.path?.startsWith(`${node.path}/`));
   const flat = createMemo(() => {
     const result: Branch[] = [];
     const join = behaviour("explorer.join_folders");
@@ -215,7 +265,8 @@ export function Explorer(props: {
         result.push({ ...node, name, depth });
       }
       if (!node.file && opened(node))
-        for (const child of node.children.values()) visit(child, depth + 1);
+        for (const child of node.children.values())
+          if (!isHidden(child)) visit(child, depth + 1);
     }
     visit(root(), 0);
     return result;
@@ -273,7 +324,8 @@ export function Explorer(props: {
   let asked: string | undefined;
   // Only the files changed. The folders, the row at the top and the chosen one
   // stay, or the nearest ones that are left.
-  function replace(next: Branch) {
+  const replace = (next: Branch) => rearrange(() => setRoot(next));
+  function rearrange(change: () => void) {
     const old = flat();
     const chosen = cursor();
     let rows = new Map<string, number>();
@@ -283,7 +335,7 @@ export function Explorer(props: {
       return rows.get(old[i]?.path) ?? 0;
     };
     renumbered(() => {
-      setRoot(next);
+      change();
       rows = new Map(flat().map((node, i) => [node.path, i]));
       setCursor(now(chosen));
     }, now);
@@ -614,9 +666,31 @@ export function Explorer(props: {
           title="Files"
           expanded={expanded()}
           toggle={() => setExpanded(!expanded())}
-        />
+        >
+          <Show when={props.marks?.total}>
+            {(total) => (
+              <span class="readFiles">
+                <Count
+                  n={props.marks?.read.size ?? 0}
+                  total={total()}
+                  unit="read"
+                />
+              </span>
+            )}
+          </Show>
+        </Heading>
         <Show when={expanded() && behind() && !more()}>
           <small class="late">Loading…</small>
+        </Show>
+        <Show when={props.marks?.total}>
+          <button
+            type="button"
+            aria-label={props.hidden ? "Show read files" : "Hide read files"}
+            title={props.hidden ? "Show read files" : "Hide read files"}
+            onClick={props.toggle}
+          >
+            <Icon name={props.hidden ? "hidden" : "eye"} />
+          </button>
         </Show>
         <button
           type="button"
@@ -762,6 +836,7 @@ export function Explorer(props: {
                   data-status={status}
                   classList={{
                     current: !!here(),
+                    read: isRead(node),
                     cursor: row() === cursor(),
                     unfolded,
                   }}
@@ -793,6 +868,9 @@ export function Explorer(props: {
                   >
                     {node.name}
                   </span>
+                  <Show when={isRead(node)}>
+                    <Icon name="check" label="Read" />
+                  </Show>
                   <Show when={node.file?.items.length}>
                     <span role="img" class="dot" aria-label="On reading list" />
                   </Show>

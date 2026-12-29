@@ -20,6 +20,8 @@ interface Update {
   /** Of the repository in this window. */
   build?: BuildState;
   show?: ShowAction;
+  /** Missing from a daemon older than this page. */
+  marks?: number;
   annotations: number;
   registered: boolean;
   version: number;
@@ -71,7 +73,9 @@ export async function stream(
   session: ViewerSession,
   indexesChanged: (repo?: string) => void,
   build: (state: BuildState, restarted: boolean) => void,
+  marked: (version: number, lost: boolean) => void = () => {},
 ) {
+  let marks = 0;
   let indexes = 0;
   let version: number | undefined;
   let run: number | undefined;
@@ -91,6 +95,7 @@ export async function stream(
           view,
           annotations: session.epoch(),
           indexes,
+          marks,
           listening: listening(),
           unseen: unseen(),
         },
@@ -116,6 +121,8 @@ export async function stream(
         indexes = data.indexes;
         indexesChanged(data.index_repo);
       }
+      marked(data.marks ?? 0, retry > 250);
+      marks = data.marks ?? 0;
       // Another run of the daemon does not know this window at once.
       if (data.build) {
         build(data.build, builds !== undefined && builds !== data.run);

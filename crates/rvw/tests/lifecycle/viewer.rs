@@ -857,6 +857,61 @@ fn exploration_reads_are_immutable_and_comments_follow_their_quotes() {
 }
 
 #[test]
+fn a_file_stays_marked_as_read_while_its_change_is_the_same() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let commit = |name: &str| {
+        h.git(&["add", "-A"]);
+        h.git(&["commit", "-qm", name]);
+        h.git(&["branch", name]);
+    };
+    fs::write(repo.join("old"), "a text that moves to another name\n").unwrap();
+    commit("start");
+    fs::write(repo.join("a"), "one").unwrap();
+    fs::rename(repo.join("old"), repo.join("new")).unwrap();
+    commit("first");
+    fs::write(repo.join("b"), "one").unwrap();
+    commit("second");
+    fs::write(repo.join("a"), "two").unwrap();
+    commit("third");
+    let submitted = h.rvw(&["submit", "--head", "first", "--base", "start"]);
+    let review = json!({"review_id":submitted["review_id"],"revision":1});
+    let shot = |head: &str, base: &str| {
+        let shot = h.owner("explore", json!({"repo":repo,"at":head,"compare":base}));
+        json!({"exploration_id":shot["exploration_id"]})
+    };
+    let read = |at: &Value| {
+        let mut read = h.owner("read_files", at.clone());
+        (read["total"].take(), read["files"].take())
+    };
+    let mark = |at: &Value, path: &str, read: bool| {
+        let mut input = at.clone();
+        input["mark"] = json!({"path":path,"read":read});
+        input
+    };
+    assert_eq!(read(&review), (json!(2), json!([])));
+    h.owner("read_files", mark(&review, "a", true));
+    // The name before a rename is as good.
+    let marked = h.owner("read_files", mark(&review, "old", true));
+    assert_eq!(marked["files"], json!(["a", "new"]));
+    // The same change is read in the repository too, after a commit beside it and after
+    // a restart. With another text before or after, it is not.
+    h.stop();
+    h.rvw(&["list"]);
+    let same = shot("second", "start");
+    assert_eq!(read(&same), (json!(3), json!(["a", "new"])));
+    assert_eq!(read(&shot("third", "start")).1, json!(["new"]));
+    assert_eq!(read(&shot("third", "second")).1, json!([]));
+    assert_eq!(read(&shot("start", "first")).1, json!([]));
+    h.owner("read_files", mark(&same, "a", false));
+    assert_eq!(read(&review).1, json!(["new"]));
+    h.owner_status("read_files", mark(&review, "f", true), 400);
+    // An agent hears nothing of it.
+    let status = h.rvw(&["status", submitted["review_id"].as_str().unwrap()]);
+    assert_eq!(status["review"]["items"]["read"], 0);
+}
+
+#[test]
 fn plain_exploration_has_a_list_and_open_threads_but_no_comparison() {
     let h = Home::repo();
     h.rvw(&["list"]);

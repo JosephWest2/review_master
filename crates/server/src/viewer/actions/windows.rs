@@ -442,13 +442,15 @@ impl Api {
         let windows = &self.viewer.actions;
         let mut wake = windows.wake.subscribe();
         let mut indexes = self.viewer.indexes.subscribe();
+        let mut marks = self.viewer.marks.subscribe();
         let mut listeners = self.store.listening_changes();
         let ready = windows.pending(id, browser).is_some()
             || v["unseen"] == true
             || v.get("listening")
                 .is_some_and(|l| *l != json!(self.store.listening()))
             || v["annotations"] != *wake.borrow()
-            || v.get("indexes").is_some_and(|n| n != indexes.borrow().0);
+            || v.get("indexes").is_some_and(|n| n != indexes.borrow().0)
+            || v.get("marks").is_some_and(|n| *n != *marks.borrow());
         let mut data = if ready {
             self.store
                 .owner_events(version, after, Duration::ZERO)
@@ -459,6 +461,7 @@ impl Api {
                 _=wake.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
                 _=listeners.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
                 _=indexes.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
+                _=marks.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
             }
         };
         // The notices call a setting what Settings calls it.
@@ -489,6 +492,7 @@ impl Api {
         if v["indexes"].as_u64().and_then(|n| n.checked_add(1)) == Some(current.0) {
             data["index_repo"] = json!(current.1);
         }
+        data["marks"] = json!(*marks.borrow());
         data["show"] = json!(windows.pending(id, browser));
         data["listening"] = json!(self.store.listening());
         Ok(data)

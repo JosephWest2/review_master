@@ -95,6 +95,7 @@ import { followCode } from "./Follow";
 import { linked } from "./linked";
 import { type Location, locationLists, sameSnapshot } from "./locations";
 import { compactWindow, interfaceScale } from "./look";
+import { fileMarks } from "./marks";
 import { searchTools } from "./Search";
 import { Selectors } from "./Selectors";
 import { shorten } from "./Settings";
@@ -461,6 +462,49 @@ export function App() {
       !place()?.target?.missing &&
       painted() !== snapshot(),
   );
+  const chosen = createMemo(() =>
+    JSON.stringify([
+      snapshot().review_id,
+      snapshot().revision,
+      payload()?.head.requested,
+      base(),
+    ]),
+  );
+  const [hideMarked, setHideMarked] = starting("viewer.hide_read");
+  const {
+    marks: readFiles,
+    mark: markFile,
+    changed: marked,
+  } = fileMarks(
+    createMemo(() => {
+      if (!compared() || deferTree()) return [];
+      const [here, there] = [snapshot(), listed()];
+      return sameSnapshot(here, there) ? [here] : [here, there];
+    }),
+    chosen,
+  );
+  // The changed file on screen, unless the reading list has it, whose entries are
+  // checked off instead.
+  const markable = () => {
+    if (!compared()) return;
+    const page = source();
+    const at = page ? page.status && page.path : path();
+    const own = (i: Item) => i.target.path === at || i.target.path === path();
+    return at && !items().some(own) ? at : undefined;
+  };
+  const isMarked = (path: string) => readFiles(snapshot()).read.has(path);
+  async function toggleMark(path: string) {
+    const read = !isMarked(path);
+    const save = markFile(snapshot(), path, read);
+    const { read: all, total } = readFiles(snapshot());
+    const count = total ? ` · ${all.size} of ${total}` : "";
+    toast(`${read ? "Marked as read" : "No longer marked as read"}${count}`);
+    try {
+      await save;
+    } catch (e) {
+      toast(reason(e), "failed");
+    }
+  }
   // A base destination overrides New only for this visit, not the next file.
   const [baseVisit, setBaseVisit] = createSignal(false);
   const showingNew = () => newOnly() && !baseVisit();
@@ -2475,13 +2519,19 @@ export function App() {
     if (files[to] || known) return { path: files[to]?.path };
   }
   // Without a list, the changed files are what there is to go through.
+  // It passes over those that are hidden because they are marked as read.
   async function nextFile(direction: number) {
-    const [at, here] = [snapshot(), path() ?? ""];
-    const kept = part && sameSnapshot(part.at, at) ? part : undefined;
-    const found =
-      (kept && besides(kept.page, here, direction, kept.here === here)) ??
-      besides(await changedAround(at, here), here, direction, true);
-    return found?.path;
+    const at = snapshot();
+    let here = path() ?? "";
+    while (true) {
+      const kept = part && sameSnapshot(part.at, at) ? part : undefined;
+      const found =
+        (kept && besides(kept.page, here, direction, kept.here === here)) ??
+        besides(await changedAround(at, here), here, direction, true);
+      if (!found?.path) return;
+      here = found.path;
+      if (!hideMarked() || !readFiles(at).read.has(here)) return here;
+    }
   }
   async function stepFile(
     direction: number,
@@ -2496,8 +2546,12 @@ export function App() {
         goOn(load, () =>
           move({ ...snapshot(), target: { path: next }, change }),
         );
-      else
-        toast(`This is the ${direction > 0 ? "last" : "first"} changed file`);
+      else {
+        const end = direction > 0 ? "last" : "first";
+        toast(
+          `This is the ${end} changed file${hideMarked() ? " not marked as read" : ""}`,
+        );
+      }
       landed();
     } catch (e) {
       failed(load.id, e);
@@ -2536,7 +2590,20 @@ export function App() {
   const rested = () => performance.now() - round > 1000;
   function tick() {
     const item = current();
+    const file = !item && markable();
+    if (file) void toggleMark(file);
     if (item && rested()) check(item, true, true);
+  }
+  // A listed file is marked with the last of its entries, and no longer when one is
+  // cleared. The explorer counts it then, and the list alone counts for an answer.
+  function markListed(
+    { target: { path } }: Item,
+    at: Comparison,
+    read: boolean,
+  ) {
+    const own = items().filter((i) => i.target.path === path);
+    if (!read || own.every((i) => checked(ticks().checks, i)))
+      markFile(at, path, read).catch(() => {});
   }
   async function check(
     item: Item,
@@ -2569,6 +2636,9 @@ export function App() {
     const write = { entry: entryKey(item), read, range };
     setWrites((all) => [...all, write]);
     const to = destination();
+    // The list of a review is for the comparison that was submitted.
+    const paired = review() ? rev()?.payload.base : compared();
+    const at = "repo" in to ? snapshot() : to;
     const save = saving.then(() =>
       checkItem(
         to,
@@ -2584,6 +2654,8 @@ export function App() {
       // This list has every earlier write too. One whose own refresh is slower
       // must not show over it.
       setWrites((all) => all.slice(all.indexOf(write) + 1));
+      if (paired && entryKey(item) === write.entry)
+        markListed(item, at, read && checked(ticks().checks, item));
       if (
         onward &&
         here === place() &&
@@ -2888,10 +2960,13 @@ export function App() {
       },
     });
   }
-  const checkOff = () =>
-    behaviour("review.after_check") === "stay"
+  const checkOff = () => {
+    const file = !current() && markable();
+    if (file) return isMarked(file) ? "Mark as unread" : "Mark as read";
+    return behaviour("review.after_check") === "stay"
       ? "Check off"
       : "Check off and next";
+  };
   function commands(): Command[] {
     // A load or a key can bring the comparison that a layout is chosen for.
     const compareOn = compared() || busy();
@@ -2995,7 +3070,7 @@ export function App() {
         id: "check_off",
         name: checkOff(),
         run: tick,
-        enabled: !!current(),
+        enabled: !!(current() || markable()),
       },
       {
         id: "open_editor",
@@ -3320,6 +3395,7 @@ export function App() {
         if (affected) setIndexChange((n) => n + 1);
       },
       build,
+      marked,
     );
     // A link to the same address opens the place it names. The browser can give
     // it the state of the entry it replaces.
@@ -3581,12 +3657,10 @@ export function App() {
                 <Explorer
                   snapshot={listed()}
                   shown={sameSnapshot(listed(), snapshot())}
-                  chosen={JSON.stringify([
-                    snapshot().review_id,
-                    snapshot().revision,
-                    payload()?.head.requested,
-                    base(),
-                  ])}
+                  chosen={chosen()}
+                  marks={compared() ? readFiles(listed()) : undefined}
+                  hidden={hideMarked()}
+                  toggle={() => setHideMarked(!hideMarked())}
                   comparison={compared()}
                   scope={scope()}
                   defer={deferTree()}
@@ -3978,7 +4052,7 @@ export function App() {
               </button>
               <button
                 type="button"
-                disabled={!current()}
+                disabled={!current() && !markable()}
                 onKeyDown={(e) => e.repeat && e.preventDefault()}
                 onClick={tick}
               >

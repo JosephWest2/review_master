@@ -637,7 +637,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ("viewer.reading_list", OPENING, "Unfold the reading list", json!(true), switch(),
             "Applies until you fold or unfold the list in a window, and again after a repository without a list.", "collapse expand items"),
         ("viewer.hide_read", OPENING, "Hide read items", json!(false), switch(),
-            "Leave out items you have checked off. Applies until you use the button on the reading list in a window.",
+            "Leave out items you have checked off, and in the explorer the changed files you have read. Applies until you use the button on that list in a window.",
             "checked done unread filter"),
         ("viewer.expand_notes", OPENING, "Unfold notes", json!(true), switch(),
             "Show the whole note above the code. Applies to the next item or file you open.", "collapse agent note"),
