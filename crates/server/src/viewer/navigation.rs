@@ -1042,7 +1042,8 @@ impl Subject {
         // A point lookup can reach the reader before the streamed links.
         // Return the same parser range for positioning the results then.
         let columns = index.name_span(&req.path, line, column).map(|s| s.columns);
-        parser_response(columns, answer, false)
+        let left_out = uses && semantic.is_some_and(|file| file.leaves_out());
+        parser_response(columns, answer, left_out)
     }
 
     pub(super) fn both(&self, head: &str, base: &str) -> Result<Vec<u8>> {

@@ -26,6 +26,10 @@ const KEPT: &[&str] = &[
     "ANDROID_HOME",
     "ANDROID_SDK_ROOT",
     "XDG_CACHE_HOME",
+    "DOTNET_ROOT",
+    "DOTNET_CLI_HOME",
+    "NUGET_PACKAGES",
+    "NUGET_HTTP_CACHE_PATH",
 ];
 
 pub(super) const SHELL: &str =
@@ -70,6 +74,7 @@ impl Given {
                 "ANDROID_HOME",
                 "ANDROID_SDK_ROOT",
             ],
+            "csharp" => &["DOTNET_ROOT", "NUGET_PACKAGES"],
             _ => &[],
         };
         let gone = self.gone.iter().filter(|(k, _)| names.contains(&&**k));

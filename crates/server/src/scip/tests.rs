@@ -1010,6 +1010,386 @@ fn java_enum_constants_are_shown_with_their_arguments() -> Result<()> {
     Ok(())
 }
 
+/// scip-dotnet leaves out some uses and gives others the wrong overload.
+#[test]
+fn csharp_answers_only_where_scip_dotnet_is_certain() -> Result<()> {
+    let text = "class C { void F(int a) {} void F(string b) {} } // 1\n\
+        static class E { static void X(this int a) {} static void X(this string b) {} } // 2\n\
+        class B<T> { } record R(string N); // 3\n\
+        class U { void M(R r) { new C().F(1); 1.X(); \"\".X(); new B<int>(); var n = r.N; Made(); } B b; }\n\
+        partial class P { int one; } partial class P { P p; }\n\
+        class W { int w; } class W<T> { int w; W v; }\n";
+    let f = Fixture::new(&[
+        ("A.cs", text),
+        ("V.razor", "<a @onclick=\"() => E.New()\">"),
+    ]);
+    let own = |name: &str| format!("scip-dotnet nuget . . {name}");
+    let at = |line: usize, start: &str, word: &str| {
+        let row = text.lines().nth(line).unwrap();
+        let column = row.find(start).unwrap() + start.find(word).unwrap();
+        [line, column, column + word.len()].map(|n| n as i32)
+    };
+    let shown = [
+        ("C#F().", "public void C.F(int a)"),
+        ("C#F(+1).", "public Task<bool> C.F(string b)"),
+        ("E#X().", "void int.X()"),
+        ("E#X(+1).", "void string.X()"),
+        ("B#", "class B<T>"),
+        ("R#", "record R"),
+        ("R#`.ctor`().(N)", "string N"),
+    ];
+    let uses = [
+        ("C#F().", true, at(0, "F(int", "F")),
+        ("C#F(+1).", true, at(0, "F(string", "F")),
+        ("E#", true, at(1, "E {", "E")),
+        ("E#X().", true, at(1, "X(this int", "X")),
+        ("E#X(+1).", true, at(1, "X(this string", "X")),
+        ("B#", true, at(2, "B<T>", "B")),
+        ("R#", true, at(2, "R(string", "R")),
+        ("R#`.ctor`().(N)", true, at(2, "N)", "N")),
+        ("R#", false, at(3, "R r", "R")),
+        ("C#F().", false, at(3, "F(1)", "F")),
+        ("E#X().", false, at(3, "X();", "X")),
+        ("E#X().", false, at(3, "\"\".X", "X")),
+        ("R#N.", false, at(3, "N;", "N")),
+        ("U#Made().", false, at(3, "Made", "Made")),
+        ("B#", false, at(3, "B b", "B")),
+        ("P#", true, at(4, "P { int", "P")),
+        ("P#", true, at(4, "P { P", "P")),
+        ("P#", false, at(4, "P p", "P")),
+        ("W#", true, at(5, "W {", "W")),
+        ("W#", true, at(5, "W<T>", "W")),
+        ("W#", false, at(5, "W v", "W")),
+        ("W#w.", true, at(5, "w; } class", "w")),
+        ("W#w.", true, at(5, "w; W", "w")),
+    ];
+    let records = uses.iter().map(|(s, def, at)| record(&own(s), *def, at));
+    let mut one = doc("A.cs", records.collect());
+    one.symbols = shown
+        .map(|(symbol, form)| wire::Symbol {
+            symbol: own(symbol),
+            documentation: vec![format!("```cs\n{form}\n```")],
+            ..Default::default()
+        })
+        .into();
+    one.symbols[0]
+        .documentation
+        .push("<member name=\"M:C.F\">\n <summary>Adds <paramref name=\"a\"/> &amp; more.</summary>\n <returns>None.</returns>\n</member>".into());
+    // Another project compiles the same file. The last one is generated.
+    let other = one.clone();
+    let generated = doc("A/obj/G.cs", vec![record(&own("G#"), true, &[0, 0, 1])]);
+    f.export(&[one, other, generated], Some("scip-dotnet"))?;
+    let db = f.open();
+    let file = db.file("A.cs", None)?;
+    let ask = |at: [i32; 3], uses| file.page(at[0] as u32 + 1, at[1] as u32 + 1, uses, 0);
+    let jump = |at: [i32; 3]| match ask(at, false) {
+        Some((_, Answer::Jump { target, .. }, _, _)) => {
+            Some([target.span.line, target.span.columns[0]])
+        }
+        _ => None,
+    };
+    let place = |at: [i32; 3]| Some([at[0] as u32 + 1, at[1] as u32 + 1]);
+    assert_eq!(jump(at(3, "F(1)", "F")), place(at(0, "F(int", "F")));
+    assert_eq!(jump(at(3, "N;", "N")), place(at(2, "N)", "N")));
+    assert_eq!(jump(at(0, "C {", "C")), None);
+    for unsure in [
+        at(3, "X();", "X"),
+        at(3, "\"\".X", "X"),
+        at(3, "Made", "Made"),
+    ] {
+        assert!(ask(unsure, false).is_none(), "{unsure:?}");
+    }
+    let (_, answer, _, _) = ask(at(3, "F(1)", "F"), false).unwrap();
+    let Answer::Jump { target, .. } = answer else {
+        panic!("no jump")
+    };
+    assert_eq!(target.signature, Some("public void C.F(int a)"));
+    assert_eq!(
+        target.documentation,
+        Some("Adds `a` & more.\n\nReturns: None.")
+    );
+    // The parts of one class, and two classes with the same symbol.
+    let (_, answer, _, _) = ask(at(4, "P p", "P"), false).unwrap();
+    assert!(matches!(answer, Answer::Matches { targets, .. } if targets.len() == 2));
+    assert!(ask(at(5, "W v", "W"), false).is_none());
+    assert!(ask(at(5, "w; W", "w"), false).is_none());
+    let incomplete = |at| ask(at, true).unwrap().3;
+    assert!(!incomplete(at(0, "F(int", "F")));
+    assert!(incomplete(at(1, "X(this int", "X")));
+    assert!(incomplete(at(2, "B<T>", "B")));
+    // A page names it.
+    assert!(incomplete(at(1, "E {", "E")));
+    Ok(())
+}
+
+/// Overloads are counted in each compilation, and a call of a generic one always
+/// means the first. Uses that no name stands for are not recorded.
+#[test]
+fn csharp_overload_numbers_and_missing_uses_are_not_trusted() -> Result<()> {
+    let text = "class C { public C(int x) { } int this[int i] => i; void M() { new C(1); nameof(Only); }\n\
+        void X<T>(T a, int n) { n = 1; } void X(int a, int n) { } void Y(int k) { } void Only() { }\n\
+        void U() { X(a: 1, n: 2); Y(k: 3); N(4); int G<T>(T g) => 1; G<int>(7); }\n\
+        class Own { void Free(int z) { } void Go() { Free(z: 8); /* Free */ Go(\"Free\"); } }\n\
+        class Two(int q) { } class MarkAttribute { public MarkAttribute(int p) { } }\n\
+        [Mark(9)] class On { void Q() { X(a: 1, n\n\
+        : 2); } }\n\
+        partial class H { partial void Z(int a); partial void Z(int b) { } partial void Z(bool c); partial void Z(bool d) { } }\n\
+        class V { int value; int P { set { value = 1; } } }\n";
+    let shared = "partial class C { void N(int o) { } Own w; }\n";
+    let some = "partial class C { void N(string s) { } }\n";
+    let f = Fixture::new(&[("A.cs", text), ("S.cs", shared), ("I.cs", some)]);
+    let at = |source: &str, line: usize, start: &str, word: &str| {
+        let row = source.lines().nth(line).unwrap();
+        let column = row.find(start).unwrap() + start.find(word).unwrap();
+        [line, column, column + word.len()].map(|n| n as i32)
+    };
+    let a = |line, start, word| at(text, line, start, word);
+    let own = |name: &str| match name.starts_with("local ") {
+        true => name.to_owned(),
+        false => format!("scip-dotnet nuget . . {name}"),
+    };
+    let make = |path: &str, sites: &[(&str, bool, [i32; 3])]| {
+        let records = sites.iter().map(|(s, def, at)| record(&own(s), *def, at));
+        doc(path, records.collect())
+    };
+    let argument = |start| a(2, start, &start[..1]);
+    let mut one = make(
+        "A.cs",
+        &[
+            ("C#", true, a(0, "C {", "C")),
+            ("C#`.ctor`().", true, a(0, "C(int", "C")),
+            ("C#", false, a(0, "C(1)", "C")),
+            ("C#`this[]`.(i)", true, a(0, "i]", "i")),
+            ("C#get_Item().(i)", false, a(0, "i;", "i")),
+            ("C#X().", true, a(1, "X<", "X")),
+            ("C#X().(n)", true, a(1, "n) { n", "n")),
+            ("C#X().(n)", false, a(1, "n = 1", "n")),
+            ("C#X(+1).", true, a(1, "X(int", "X")),
+            ("C#X(+1).(n)", true, a(1, "n) { }", "n")),
+            ("C#Y().", true, a(1, "Y(int", "Y")),
+            ("C#Y().(k)", true, a(1, "k)", "k")),
+            ("C#Only().", true, a(1, "Only", "Only")),
+            ("C#X().", false, a(2, "X(a", "X")),
+            ("C#X().(n)", false, argument("n: 2")),
+            ("C#Y().(k)", false, argument("k: 3")),
+            ("C#N().", false, a(2, "N(4)", "N")),
+            ("local 0", true, a(2, "G<T>", "G")),
+            ("Own#", true, a(3, "Own", "Own")),
+            ("Own#Free().", true, a(3, "Free(int", "Free")),
+            ("Own#Free().(z)", true, a(3, "z)", "z")),
+            ("Own#Free().", false, a(3, "Free(z", "Free")),
+            ("Own#Free().(z)", false, a(3, "z: 8", "z")),
+            ("Two#", true, a(4, "Two", "Two")),
+            (
+                "MarkAttribute#",
+                true,
+                a(4, "MarkAttribute {", "MarkAttribute"),
+            ),
+            (
+                "MarkAttribute#`.ctor`().",
+                true,
+                a(4, "MarkAttribute(", "MarkAttribute"),
+            ),
+            ("MarkAttribute#`.ctor`().", false, a(5, "Mark", "Mark")),
+            ("C#X().(n)", false, a(5, ", n", "n")),
+            ("H#Z().", true, a(7, "Z(int a", "Z")),
+            ("H#Z().", true, a(7, "Z(int b", "Z")),
+            ("H#Z(+1).", true, a(7, "Z(bool c", "Z")),
+            ("H#Z().", true, a(7, "Z(bool d", "Z")),
+            ("V#value.", true, a(8, "value;", "value")),
+            ("V#set_P().(value)", false, a(8, "value = 1", "value")),
+        ],
+    );
+    let generic = "```cs\nvoid C.X<T>(T a, int n)\n```";
+    one.symbols.push(wire::Symbol {
+        symbol: own("C#X()."),
+        documentation: vec![generic.into()],
+        ..Default::default()
+    });
+    let int_n = at(shared, 0, "N(int", "N");
+    let own_w = at(shared, 0, "Own", "Own");
+    let docs = [
+        one,
+        make("S.cs", &[("C#N(+1).", true, int_n), ("Own#", false, own_w)]),
+        // The other project does not have I.cs.
+        make("S.cs", &[("C#N().", true, int_n), ("Two#", false, own_w)]),
+        make("I.cs", &[("C#N().", true, at(some, 0, "N(", "N"))]),
+    ];
+    f.export(&docs, Some("scip-dotnet"))?;
+    let db = f.open();
+    let file = db.file("A.cs", None)?;
+    let ask = |at: [i32; 3], uses| file.page(at[0] as u32 + 1, at[1] as u32 + 1, uses, 0);
+    for certain in [
+        a(1, "n = 1", "n"),
+        argument("k: 3"),
+        a(3, "Free(z", "Free"),
+        a(3, "z: 8", "z"),
+    ] {
+        let answer = ask(certain, false);
+        assert!(
+            matches!(answer, Some((_, Answer::Jump { .. }, _, _))),
+            "{certain:?}"
+        );
+    }
+    for (unsure, why) in [
+        (a(2, "X(a", "X"), "a generic overload"),
+        (argument("n: 2"), "an argument of one"),
+        (a(5, ", n", "n"), "its colon on the next line"),
+        (a(7, "Z(int a", "Z"), "the halves of partial methods"),
+        (a(2, "N(4)", "N"), "two projects count differently"),
+    ] {
+        assert!(ask(unsure, false).is_none(), "{why}");
+    }
+    // Each project means another class here.
+    let [line, column, _] = own_w.map(|n| n as u32 + 1);
+    assert!(
+        db.file("S.cs", None)?
+            .page(line, column, false, 0)
+            .is_none()
+    );
+    let incomplete = |at| ask(at, true).unwrap().3;
+    for (missing, why) in [
+        (a(0, "C(int", "C"), "new C()"),
+        (a(0, "i]", "i"), "the body of an indexer"),
+        (a(1, "Only", "Only"), "nameof"),
+        (a(1, "n) { }", "n"), "an argument of a dropped overload"),
+        (a(2, "G<T>", "G"), "a local function with type arguments"),
+        (a(4, "Two", "Two"), "new(1)"),
+        (a(4, "MarkAttribute {", "MarkAttribute"), "an attribute"),
+    ] {
+        assert!(incomplete(missing), "{why}");
+    }
+    assert!(!incomplete(a(1, "k)", "k")));
+    // Also named in a string and a comment.
+    assert!(!incomplete(a(3, "Free(int", "Free")));
+    assert!(!incomplete(a(8, "value;", "value")), "value in a setter");
+    // The parser lists what it finds in these files.
+    let indexes = [&db];
+    let [line, column, _] = a(0, "C(int", "C").map(|n| n as u32 + 1);
+    let file = File::at(&indexes, "A.cs", Some(line)).unwrap();
+    assert!(file.unnamed(line, column).contains_key("A.cs"));
+    Ok(())
+}
+
+/// The first document of a file answers for all projects that compile it.
+#[test]
+fn csharp_branches_of_other_projects_are_left_to_the_parser() -> Result<()> {
+    let shared = "#if A\nclass K { int f; }\npartial class R { }\n\
+        #else\nclass K { int f; }\npartial class R { }\nclass G { }\n#endif\n\
+        class M { K k; void Go() {\n#if A\nint x = 1;\n#else\nint x = 2;\n#endif\nx++; } }\n";
+    let used = "class U { K k; M m; G g; R r; int F() => k.f; }\n";
+    let f = Fixture::new(&[("S.cs", shared), ("G.cs", "class G { }\n"), ("U.cs", used)]);
+    let own = |name: &str| match name.starts_with("local ") {
+        true => name.to_owned(),
+        false => format!("scip-dotnet nuget . . {name}"),
+    };
+    let make = |path: &str, sites: &[(&str, bool, [i32; 3])]| {
+        let records = sites.iter().map(|(s, def, at)| record(&own(s), *def, at));
+        doc(path, records.collect())
+    };
+    let both = [
+        ("M#", true, [8, 6, 7]),
+        ("K#", false, [8, 10, 11]),
+        ("local 0", false, [14, 0, 1]),
+    ];
+    let one = [
+        ("K#", true, [1, 6, 7]),
+        ("K#f.", true, [1, 14, 15]),
+        ("R#", true, [2, 14, 15]),
+        ("local 0", true, [10, 4, 5]),
+    ];
+    let other = [
+        ("K#", true, [4, 6, 7]),
+        ("K#f.", true, [4, 14, 15]),
+        ("R#", true, [5, 14, 15]),
+        ("G#", true, [6, 6, 7]),
+        ("local 0", true, [12, 4, 5]),
+    ];
+    let one = make("S.cs", &[&both[..], &one].concat());
+    let uses = ["K k", "M m", "G g", "R r", "f;"].map(|word| used.find(word).unwrap() as i32);
+    let sites = ["K#", "M#", "G#", "R#", "K#f."].into_iter().zip(uses);
+    let sites: Vec<_> = sites.map(|(s, at)| (s, false, [0, at, at + 1])).collect();
+    let docs = [
+        one.clone(),
+        // Only the third project differs.
+        one,
+        make("S.cs", &[&both[..], &other].concat()),
+        make("G.cs", &[("G#", true, [0, 6, 7])]),
+        make("U.cs", &sites),
+    ];
+    f.export(&docs, Some("scip-dotnet"))?;
+    let db = f.open();
+    let jump = |path: &str, line: u32, at: i32| {
+        let file = db.file(path, None).unwrap();
+        file.page(line, at as u32 + 1, false, 0).is_some()
+    };
+    assert_eq!(
+        uses.map(|at| jump("U.cs", 1, at)),
+        [false, true, false, false, false]
+    );
+    assert!(!jump("S.cs", 9, 10), "a class");
+    assert!(!jump("S.cs", 15, 0), "a local variable");
+    Ok(())
+}
+
+/// The parser lists what it finds of a name that scip-dotnet did not record.
+#[tokio::test]
+async fn csharp_uses_from_the_parser_can_be_incomplete() -> Result<()> {
+    let text = "class A { public A(int x) { } public A() { } }\nclass B { A a = new A(1), b = new(2); void F(int f) { F(3); } }\n";
+    let block = "static class T { extension(string s) { public int W(int by) => 1; } }\n";
+    let f = Fixture::new(&[
+        ("A.cs", text),
+        ("T.cs", block),
+        ("U.cs", "class U { int M() => \"\".W(by: 1); }\n"),
+    ]);
+    let own = |name: &str| format!("scip-dotnet nuget . . {name}");
+    // These have a symbol of their file only.
+    let [w, by] = ["W(", "by)"].map(|word| block.find(word).unwrap() as i32);
+    let mut members = doc(
+        "T.cs",
+        vec![
+            record("local 1", true, &[0, w, w + 1]),
+            record("local 2", true, &[0, by, by + 2]),
+        ],
+    );
+    members.symbols.push(wire::Symbol {
+        symbol: "local 1".into(),
+        documentation: vec!["```cs\npublic int T.extension(string).W(int by)\n```".into()],
+        ..Default::default()
+    });
+    let calls = vec![record("local 0", false, &[0, 24, 25])];
+    let docs = [
+        members,
+        doc("U.cs", calls),
+        doc(
+            "A.cs",
+            vec![
+                record(&own("A#"), true, &[0, 6, 7]),
+                record(&own("A#`.ctor`()."), true, &[0, 17, 18]),
+                record(&own("A#"), false, &[1, 10, 11]),
+                record(&own("A#"), false, &[1, 20, 21]),
+            ],
+        ),
+    ];
+    let mut nav = Navigation::attach(&f, &docs, None, &[]).await?;
+    nav.refreshed("head").await?;
+    let [w, by] = [w, by].map(|at| at as u32 + 1);
+    for (path, line, column, uses) in [
+        ("A.cs", 1, 18, 2),
+        ("A.cs", 2, 44, 1),
+        ("T.cs", 1, w, 1),
+        ("T.cs", 1, by, 0),
+    ] {
+        nav.path = path.into();
+        let found = nav.point("head", "references", line, column).await?;
+        assert_eq!(found["incomplete"], true, "{found}");
+        let targets = found["answer"]["targets"].as_array().unwrap();
+        assert_eq!(targets.len(), uses, "{found}");
+    }
+    nav.api.shutdown().await;
+    Ok(())
+}
+
 #[test]
 fn reject_mismatched_source_offsets_and_paths_before_replacing_an_attachment() {
     let f = Fixture::new(&[("a.rs", "🍐 name\n")]);
@@ -1466,6 +1846,7 @@ impl Navigation {
         let tool = match docs[0].relative_path.rsplit('.').next() {
             Some("rs") => "rust-analyzer",
             Some("go") => "scip-go",
+            Some("cs") => "scip-dotnet",
             _ => "scip-typescript",
         };
         let index = f.write_index(docs, Some(tool), external)?;

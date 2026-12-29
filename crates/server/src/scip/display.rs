@@ -271,6 +271,139 @@ pub(super) fn name(mut key: &str) -> Option<Name> {
     })
 }
 
+/// scip-dotnet writes the declaration as code and then its comment as XML. Whether
+/// a call of it can lack the number of its overload: with inferred type arguments,
+/// or as an extension.
+pub(super) fn dotnet_signature(info: &mut wire::Symbol) -> bool {
+    let Some(own) = name(&info.symbol) else {
+        return false;
+    };
+    let mut form = String::new();
+    info.documentation.retain_mut(|text| {
+        let code = text.strip_prefix("```cs\n");
+        if let Some(code) = code.and_then(|t| t.strip_suffix("\n```")) {
+            form = code.to_owned();
+            return false;
+        }
+        if text.starts_with("<member") || text.starts_with("<doc") {
+            *text = xml_comment(text);
+        }
+        !text.is_empty()
+    });
+    let generic = form.contains(&format!("{}<", own.terminal));
+    let method = info.symbol.ends_with(").");
+    // An extension is shown on what it extends: "int int.Twice()".
+    let start = form.find(&format!(".{}", own.terminal));
+    let extension = method
+        && start.is_some_and(|at| {
+            let mut depth = 0;
+            // Without its type arguments, which can have others inside.
+            let on = form[..at].trim_end_matches(|c| {
+                depth += i32::from(c == '>') - i32::from(c == '<');
+                depth > 0 || c == '<'
+            });
+            let on = on.rsplit([' ', '.']).next();
+            on != own.owner.as_deref() && !form.contains(" static ")
+        });
+    // That is not how it is declared.
+    if !form.is_empty() && !extension {
+        info.signature = Some(wire::Signature { text: form });
+    }
+    method && (generic || extension)
+}
+
+/// The text of a C# comment as Markdown.
+fn xml_comment(xml: &str) -> String {
+    let mut text = String::new();
+    let mut rest = xml;
+    let mut code = false;
+    while let Some((before, tag)) = rest.split_once('<') {
+        let Some((tag, after)) = tag.split_once('>') else {
+            break;
+        };
+        rest = after;
+        push_text(&mut text, before, code);
+        let quoted = |key: &str| {
+            let value = tag.split_once(&format!("{key}=\""))?.1;
+            Some(value.split('"').next().unwrap_or_default())
+        };
+        let word = tag.trim_start_matches('/');
+        match word.split([' ', '/']).next().unwrap_or_default() {
+            "c" => text.push('`'),
+            "code" => {
+                code = !tag.starts_with('/');
+                text.push_str(if code { "\n\n```cs\n" } else { "\n```\n\n" });
+            }
+            "see" | "seealso" | "paramref" | "typeparamref" if !tag.starts_with('/') => {
+                let to = ["cref", "name", "langword", "href"]
+                    .iter()
+                    .find_map(|k| quoted(k));
+                // As in "M:App.Box`1.Get(System.Int32)".
+                let to = to.unwrap_or_default().split('(').next().unwrap_or_default();
+                let to = if to.contains("://") {
+                    to
+                } else {
+                    to.rsplit('.').next().unwrap_or(to)
+                };
+                let to = to.split('`').next().unwrap_or_default();
+                let to = to
+                    .rsplit(':')
+                    .next()
+                    .filter(|_| !to.contains("://"))
+                    .unwrap_or(to);
+                // Text of its own follows and says more.
+                if !to.is_empty() && (tag.ends_with('/') || after.starts_with("</")) {
+                    text.push_str(&format!("`{to}`"));
+                }
+            }
+            "param" | "typeparam" | "exception" if !tag.starts_with('/') => {
+                let name = quoted("name")
+                    .or_else(|| quoted("cref"))
+                    .unwrap_or_default();
+                let name = name.rsplit(['.', ':']).next().unwrap_or(name);
+                text.push_str(&format!("\n\n`{name}`: "));
+            }
+            "returns" if !tag.starts_with('/') => text.push_str("\n\nReturns: "),
+            "para" | "summary" | "remarks" | "item" | "value" | "example" => text.push_str("\n\n"),
+            _ => {}
+        }
+    }
+    push_text(&mut text, rest, code);
+    let mut lines = String::new();
+    for part in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+        if !lines.is_empty() {
+            lines.push_str("\n\n");
+        }
+        lines.push_str(part);
+    }
+    lines
+}
+
+/// Adds text between tags. A line break in it is a space, except in code.
+fn push_text(to: &mut String, text: &str, code: bool) {
+    let mut text = text.to_owned();
+    for (name, c) in [
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&apos;", "'"),
+        ("&amp;", "&"),
+    ] {
+        text = text.replace(name, c);
+    }
+    if code {
+        return to.push_str(text.trim_matches('\n'));
+    }
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.starts_with(char::is_whitespace) && !to.ends_with(char::is_whitespace) {
+        to.push(' ');
+    }
+    to.push_str(&words);
+    if !words.is_empty() && text.ends_with(char::is_whitespace) {
+        to.push(' ');
+    }
+}
+
 // scip-typescript puts the type inferred by the checker in the first
 // documentation block. Keep subsequent prose and examples intact.
 pub(super) fn typescript_signature(info: &mut wire::Symbol) {
