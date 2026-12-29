@@ -1,4 +1,10 @@
-import { type Comparison, type Interval, request, type Side } from "../api";
+import {
+  type Comparison,
+  type Interval,
+  request,
+  type Side,
+  type Target,
+} from "../api";
 import { selectedRange, selectionBounds, type Viewer } from "../viewer/target";
 
 export type Anchor = {
@@ -9,6 +15,16 @@ export type Anchor = {
   lines?: Interval;
   columns?: Interval;
 } | null;
+// Whether a comment is about an entry of the reading list.
+export function within(
+  { path, side, lines }: NonNullable<Anchor>,
+  entry: Target,
+) {
+  if (path !== entry.path) return false;
+  if (!lines || !(entry.lines?.length || entry.base_lines?.length)) return true;
+  const ranges = side === "base" ? entry.base_lines : entry.lines;
+  return !!ranges?.some(([a, b]) => lines[0] <= b && lines[1] >= a);
+}
 export interface Comment {
   by: "agent" | "human";
   session?: string;

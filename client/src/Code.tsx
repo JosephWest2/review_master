@@ -748,12 +748,9 @@ export function Code(props: {
         },
       });
       props.viewer(viewer);
-      const changes = page.marks?.changes;
       // A step to this file opens it at its first or its last change.
-      if (!pos && changes?.length && place.change === "last")
-        viewer.change(-1, true, true);
-      if (!pos && changes?.[0]?.[0] && place.change === "first")
-        viewer.change(1, true, true);
+      if (!pos && place.change)
+        viewer.change(place.change === "last" ? -1 : 1, true, true);
     }
     const opened = file.ready
       .catch(async (error) => {

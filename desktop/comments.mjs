@@ -1317,6 +1317,8 @@ export async function feedbackList(page, root, { agent }) {
     await field.fill("Is that per client?");
     await field.press("Control+Enter");
     await field.waitFor({ state: "detached" });
+    // The reader is still at the entry that the comment is on.
+    assert.ok(await button("Check off and next").isEnabled());
     await press("t");
     assert.equal(await rows.count(), 2);
     await button("Resolved (1)").click();

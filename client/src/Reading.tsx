@@ -25,7 +25,7 @@ import {
 import { behaviour, starting } from "./behaviour";
 import { Count } from "./Count";
 import { tip } from "./commands";
-import type { Thread } from "./comments/model";
+import { type Thread, within } from "./comments/model";
 import { Heading } from "./Heading";
 import { Icon } from "./Icon";
 import { Markdown, type MarkdownEvent, noteEvents } from "./Markdown";
@@ -387,18 +387,10 @@ export function Reading(props: {
                     !row ||
                     t.outdated ||
                     t.state !== "open" ||
-                    a.path !== row.path ||
                     t.comments.every((c) => c.draft)
                   )
                     return false;
-                  if (
-                    !a.lines ||
-                    !(row.lines?.length || row.base_lines?.length)
-                  )
-                    return true;
-                  const [first, last] = a.lines;
-                  const ranges = a.side === "base" ? row.base_lines : row.lines;
-                  return ranges?.some(([a, b]) => first <= b && last >= a);
+                  return within(a, row);
                 }).length,
             );
             const range = () =>

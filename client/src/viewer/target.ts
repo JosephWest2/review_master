@@ -46,6 +46,8 @@ export interface CommandTarget {
   row?: HTMLElement;
   selection?: Selection;
   clicked?: boolean;
+  // The keys went to a name, which is in view.
+  named?: boolean;
 }
 export interface Viewer {
   commandTarget(rows?: boolean): CommandTarget;
