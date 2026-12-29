@@ -532,13 +532,12 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
     for expected in [
         "rust navigation in native  code: ",
         "approximate",
-        "before browser pairing",
-        "end your reply by offering one, in a sentence that says",
-        "Build it once they agree, or at once if their request or standing instructions",
+        "leave the offer to it",
+        "Build one if their request or standing instructions ask",
         "minutes",
         "approximate. Missing cargo, from a Rust toolchain. An index needs cargo, which rustup installs (https://rustup.rs). Tell",
         "approximate. Missing the Go toolchain. An index needs the Go version in go.mod (https://go.dev/dl/), with go on PATH. Tell",
-        "build scripts and macros and downloads the indexer first. Build it",
+        "build scripts and macros and downloads the indexer first, in the background",
         "\nNo node_modules. Names from uninstalled packages may be missing.",
     ] {
         assert!(text.contains(expected), "{text}");

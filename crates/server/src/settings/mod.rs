@@ -56,6 +56,11 @@ impl Snapshot {
     fn view(&self) -> View<'_> {
         View::new(&self.0, "")
     }
+    /// The value for a repository, and the layer it is from. This leaves out the
+    /// repository's own file, so only for a setting that none may hold there.
+    pub(crate) fn resolve(&self, scope: &str, key: &str) -> (Value, &'static str) {
+        View::new(&self.0, scope).resolve(key)
+    }
     pub fn number(&self, key: &str) -> usize {
         self.view().number(key)
     }
@@ -833,7 +838,7 @@ impl Manager {
             .iter()
             .rposition(|e| id.is_none_or(|n| e["id"] == n))
             .ok_or_else(|| invalid("No such settings change"))?;
-        let restore = log[index].get("toml").cloned().unwrap_or(json!({}));
+        let mut restore = log[index].get("toml").cloned().unwrap_or(json!({}));
         let mut scopes = BTreeSet::new();
         for change in log[index]["changes"].as_array().unwrap() {
             let key = change["key"].as_str().unwrap();
@@ -868,6 +873,19 @@ impl Manager {
                     change["old"].clone()
                 },
             );
+            // Whoever takes a yes back does not want an index built here. An offer
+            // would go on with what was built meanwhile.
+            let build = crate::indexing::BUILD;
+            if key == build
+                && !scope.is_empty()
+                && change["new"] == "always"
+                && View::new(&next, scope).value(build) == "offer"
+            {
+                put(&mut next, scope, key, json!("never"));
+                if let Some(own) = restore.get_mut(scope).and_then(Value::as_object_mut) {
+                    own.remove(key);
+                }
+            }
         }
         Ok((log[index]["id"].as_i64().unwrap(), next, scopes, restore))
     }

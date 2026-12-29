@@ -175,6 +175,10 @@ interface Message {
   passes?: boolean;
   action?: string;
   run?: () => void;
+  // The other answer. Such a message goes with an answer only.
+  refuse?: () => void;
+  // The repository that this offers an index for.
+  offered?: string;
 }
 // Who changed a setting, as a person says it.
 const changer = (by: string) =>
@@ -331,12 +335,28 @@ export function App() {
     const last = builds.get(now.repo);
     builds.set(now.repo, now);
     const failed = "An index build failed.";
+    const unasked =
+      "The automatic index build failed. The parser answers meanwhile.";
     const cut = "The index build ended when Review Master restarted.";
     const old = "The index stays out of date for now.";
     // None of them outlasts what it says.
-    const over = [...(going(now) ? [failed, cut] : []), now.gave_up ? "" : old];
+    const over = [
+      ...(going(now) ? [failed, unasked, cut] : []),
+      now.gave_up ? "" : old,
+    ];
     if (messages().some((m) => over.includes(m.text)))
       setMessages((items) => items.filter((m) => !over.includes(m.text)));
+    const passed = (m: Message) =>
+      m.offered && !(now.offer && m.offered === now.repo);
+    if (messages().some(passed))
+      setMessages((all) => all.filter((m) => !passed(m)));
+    if (
+      now.offer &&
+      now.repo === scope() &&
+      answered !== now.repo &&
+      !messages().some((m) => m.offered)
+    )
+      offerIndex(now.repo);
     // The panel shows how each one ended.
     if (!last || indexes()) return;
     const { ended } = now;
@@ -349,10 +369,44 @@ export function App() {
       if (going(last) && !going(now)) warn(cut);
     } else if (now.gave_up && !last.gave_up) warn(old);
     else if (ended && ended.id !== last.ended?.id) {
-      if (ended.failed) warn(failed);
+      if (ended.failed) warn(ended.unasked ? unasked : failed);
       else toast("The index is ready.");
     }
   }
+  // Another window can answer it too. Then the daemon says that it is over.
+  // What it said before it had this answer can still arrive.
+  let answered = "";
+  function offerIndex(offered: string) {
+    const answer = async (action: string, data: object) => {
+      answered = offered;
+      let saved = false;
+      await act(action, data, () => {
+        saved = true;
+      });
+      if (!saved) answered = "";
+    };
+    const refuse = () =>
+      answer("change_settings", {
+        repo: offered,
+        changes: [{ key: "index.build", value: "never" }],
+      });
+    const text =
+      "Build a precise index of this project and keep it up to date? Definitions and uses become exact. It runs the project's build scripts, such as those of Cargo, Maven or Gradle, as building it does.";
+    const run = () => answer("build_index", { ...snapshot(), repo: offered });
+    setMessages((all) => [
+      ...all,
+      { text, offered, action: "Build", run, refuse },
+    ]);
+  }
+  // The daemon says only a moment later that the window shows another one.
+  createEffect(() => {
+    const here = scope();
+    setMessages((all) =>
+      all.some((m) => m.offered && m.offered !== here)
+        ? all.filter((m) => !m.offered || m.offered === here)
+        : all,
+    );
+  });
   let statusSide: Side = "head";
   function toggleIndexes() {
     setSummary(false);
@@ -4465,7 +4519,19 @@ export function App() {
                     {message.action}
                   </button>
                 </Show>
-                <Show when={message.toast !== "brief"}>
+                <Show when={message.refuse}>
+                  <button
+                    type="button"
+                    class="link"
+                    onClick={() => {
+                      message.refuse?.();
+                      dismiss();
+                    }}
+                  >
+                    No
+                  </button>
+                </Show>
+                <Show when={message.toast !== "brief" && !message.refuse}>
                   <button
                     type="button"
                     aria-label="Dismiss"

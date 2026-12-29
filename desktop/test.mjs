@@ -994,6 +994,8 @@ async function installed(t, part, pages, phase) {
 
   execFileSync(process.execPath, ["desktop/package.mjs", prefix]);
   assert.equal(readFileSync(rvw).equals(readFileSync("target/release/rvw")), true);
+  // The offer of an index would lie over what the other checks click.
+  cli("config", "set", "index.build=never");
   const notices = readFileSync(join(resources, "THIRD-PARTY-NOTICES.txt"), "utf8");
   assert.match(notices, /Electron 45.7.0/);
   assert.ok(notices.includes(readFileSync("scripts/licenses/symbols", "utf8").trim()));
