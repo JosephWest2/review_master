@@ -124,8 +124,8 @@
     "annotations": ["Toggle annotations", "code", ["n"], "notes agent"]
   },
   "Lists and dividers": {
-    "choose_next": ["Next choice", "choices launcher find", ["ArrowDown", "j"], "down finder picker feedback"],
-    "choose_previous": ["Previous choice", "choices launcher find", ["ArrowUp", "k"], "up finder picker feedback"],
+    "choose_next": ["Next choice", "choices launcher", ["ArrowDown", "j"], "down finder picker feedback"],
+    "choose_previous": ["Previous choice", "choices launcher", ["ArrowUp", "k"], "up finder picker feedback"],
     "open": ["Open the choice", "choices launcher", ["Enter"], "run finder picker palette feedback"],
     "divider_left": ["Move divider left", "divider", ["ArrowLeft"], "resize width panel"],
     "divider_right": ["Move divider right", "divider", ["ArrowRight"], "resize width panel"],
