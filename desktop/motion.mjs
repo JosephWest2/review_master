@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { change, motion } from "./installation.mjs";
+import { change, changeAndRead, motion } from "./installation.mjs";
 import { point } from "./navigation.mjs";
 import { settles } from "./responses.mjs";
 
@@ -156,7 +156,11 @@ async function controls(page, settled) {
     await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, theme);
     assert.deepEqual(await faint(page, cdp), [], theme);
   }
-  await change(page, "viewer.color_scheme", "One Dark");
+  await changeAndRead(page, "viewer.color_scheme", "One Dark");
+  // Its notice would go by itself while the controls are looked at.
+  const notice = page.locator(".messages > div").filter({ hasText: "Color scheme" });
+  await notice.getByLabel("Dismiss").click();
+  await notice.waitFor({ state: "detached" });
   await page.locator(".cap .filter").click();
   await page.getByRole("button", { name: "Compare with" }).click();
   await page.locator(".choices button").filter({ hasText: "main" }).waitFor();
