@@ -1808,7 +1808,9 @@ export function App() {
     const load = begin();
     try {
       const result = await capture({ repo });
-      if (loading === load) await goOn(load, () => open(result));
+      if (loading !== load) return;
+      if (result.notice) notify(result.notice);
+      await goOn(load, () => open(result));
     } catch (e) {
       failed(load.id, e);
     }
@@ -1955,6 +1957,7 @@ export function App() {
     // screen. So the page looks less and less often, and at once when nothing that a
     // person has open or marked holds it any more, or when they rest at other lines.
     const every = behaviour("viewer.refresh_ms");
+    const asks = behaviour("viewer.changed_file") === "ask";
     let pause = every;
     let again = 0;
     let held = false;
@@ -2027,7 +2030,7 @@ export function App() {
           const stays = since !== undefined;
           setFound({ from, exploration_id, since: since ?? Date.now(), stays });
           const holds = reads(changed);
-          if (changed && (holds || !result.seen_at))
+          if (changed && (holds || (asks && !result.seen_at)))
             return waits(exploration_id, holds);
           if (!changed) {
             setPending();
@@ -2044,10 +2047,11 @@ export function App() {
               : undefined;
           // Scrolled meanwhile, it only looks again.
           const same = String(viewer()?.seen()) === String(seen);
-          if (changed && !kept && same && !stopped && id === navigation)
+          const lost = asks && changed && !kept;
+          if (lost && same && !stopped && id === navigation)
             waits(exploration_id, false);
           if (
-            (changed && !kept) ||
+            lost ||
             stopped ||
             id !== navigation ||
             busy() ||
@@ -2438,6 +2442,7 @@ export function App() {
     const page = request<Tree>("file_tree", {
       ...at,
       changed_only: true,
+      folders_first: behaviour("explorer.order") === "folders_first",
       around: here,
       limit: 1024,
     });
@@ -2453,6 +2458,16 @@ export function App() {
       });
     return page;
   }
+  createEffect(
+    on(
+      () => behaviour("explorer.order"),
+      () => {
+        part = undefined;
+        asking = undefined;
+      },
+      { defer: true },
+    ),
+  );
   // The changed file before or after this one, if this page tells. Without the
   // file it tells nothing, unless it was read for it: the file can have another
   // name elsewhere in the list.

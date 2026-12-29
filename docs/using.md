@@ -16,6 +16,9 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   without comparisons, and a subdirectory opens its repository with the explorer there. Linked worktrees and submodules are separate scopes. A
   `.git` directory with neither `HEAD` nor `objects` counts as none, and a damaged one is refused.
   Where Git refuses a repository, the message says why and what to do.
+- `viewer.explore_compare` names what a repository that you open is compared with, such as `HEAD` or
+  `main`, for all or with `--repo` for one. It does not apply with `--at` or `--compare`, or when an
+  agent shows you code. If the name is missing, the repository opens without a comparison and says so.
 - `rvw open [review]` opens the queue or a review in the running window, otherwise in a paired
   browser (`--browser` always uses the browser). A review link in a paired browser opens in the
   window. A tab that you reload or go back to stays a tab. Closing the window leaves the daemon running. It opens again where it was, with the
@@ -76,7 +79,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   the agent has said of each revision since.
 - The review name and commit pickers sit to the left of the file path or above it. The reading list keeps
   the author's sections and order, with each file's ranges, check and open threads.
-  The header counts what you have read.
+  The header counts what you have read. An entry shows its folder only where two files have the
+  same name, unless `viewer.list_paths` is `folder` or `path`.
   Reopen a review or a repository from the launcher to go to the first unchecked item, at its
   first unticked range if you have read part of it. If every item is checked, or nothing is
   ticked yet, you start at the top. A link to a specific item still takes you there. An item
@@ -378,7 +382,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - A window on the working tree goes on to each new version by itself, also when the open file changed,
   as long as the lines on screen stay as they are. When they do not, or in a rendered document, a file
   opened at chosen lines, or while a card, marked text or a comment is open, *Changed on disk*
-  waits for you to *Reload*. Lines that are in the file more than once can also wait. The page then looks for the lines
+  waits for you to *Reload*. With `viewer.changed_file` at `reload`, changed lines and rendered
+  documents show by themselves, and only what you have open, marked or chosen still waits. Lines that are in the file more than once can also wait. The page then looks for the lines
   less and less often, up to once a minute, and soon after you scroll to others. For other files it stays on its version while
   Peek, a list or a jump that waits is open, and up to a minute for a hover card or marked text.
   *Other files changed on disk* over the code, or *Older version* in a narrow window, then says that a
@@ -415,6 +420,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - Go to a line. *Back* returns from one that was out of view.
 - The explorer shows every file of the snapshot (a commit exactly, a working tree without ignored
   files), with status letters in a comparison and a dot on listed files, and reveals the open file.
+  `explorer.order` can put folders first, also for `j` and `k`. With `explorer.follow` off the
+  explorer stays where it is, and `e` goes to the open file.
   Moved files are found the way `git diff -M` finds them. With very many left to compare, those
   that are found stay, and the explorer says that there may be more.
 - A Git LFS file is shown as the pointer that Git stores. "Filtered files may have changed" means
