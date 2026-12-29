@@ -313,7 +313,7 @@ generated, with 20,041 folders. The one with 49,981 is a part of it.
 | Daemon 80 s after the window closed | 50 MB | — | 42 MB (46) | 41 MB (42) | 42 MB (42) |
 
 - The parser index then takes up to 2.8 GB, as before. It has a limit of its own.
-- An edit of one file saves about 0.2 MB, before 54 MB with 400,000 files.
+- An edit of one file saves 0.05 to 0.2 MB, before 54 MB with 400,000 files.
 - A look at the working tree takes 0.3 s for Linux, 0.75 for Kibana and 1.15 for 400,000 files, where
   `git status` alone takes 0.8.
 - A filter that matches 179,578 of 400,001 files is complete after 2.8 s. *Contains* takes as long as a
