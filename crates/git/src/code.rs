@@ -513,7 +513,7 @@ impl Kind for Code {
     }
     fn has_location(&self, target: &Value) -> bool {
         // Distinct ranges deleted in different revisions can share their last coordinates.
-        target["missing"] != true
+        target["missing"] != true && target["gone"].is_null()
     }
     fn anchor(
         &self,

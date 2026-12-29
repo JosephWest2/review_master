@@ -377,27 +377,24 @@ fn entries_of_a_repository_list_follow_their_code() {
     assert_eq!(read()["lines"], json!([[2, 2], [5, 7]]));
     write("a\none\ntwo\nthree\nother\nfive\n");
     let part = read();
-    assert_eq!(part["lines"], json!([[2, 2], [4, 5]]));
+    assert_eq!(part["lines"], json!([[2, 2], [7, 8]]));
     assert_eq!(part["gone"], json!([1]));
     assert_eq!(shown(&page())["target"]["gone"], json!([1]));
     set(sent(&part));
     assert_eq!(read(), part);
     write("two\nthree\nother\n");
     let lost = read();
-    assert_eq!(
-        (&lost["missing"], &lost["lines"]),
-        (&json!(true), &json!([[1, 1], [4, 5]]))
-    );
+    assert_eq!((&lost["missing"], &lost["lines"]), (&json!(true), &moved));
     assert_eq!(shown(&page())["target"]["missing"], true);
     set(sent(&lost));
     assert_eq!(read(), lost);
     // The same numbers without the mark are new lines.
-    write("new\nmore\nand\nmore\nagain\n");
+    write("new\nmore\nand\nmore\nagain\nand\non\nand\non\n");
     assert_eq!(read()["missing"], true);
     let list = home.rvw(&["reading-list", "get", "--repo", repo.to_str().unwrap()]);
     let mut again = sent(&list["items"][0]);
     again[0].as_object_mut().unwrap().remove("missing");
-    assert_eq!(set(again)["lines"], lines);
+    assert_eq!(set(again)["lines"], moved);
     assert!(read().get("missing").is_none());
     write(FILE);
     set(json!([{"id":"many","path":"f","lines":lines}]));
@@ -447,6 +444,14 @@ fn an_entry_takes_in_no_neighbour() {
     let new =
         "fn all() {\n    one();\n    two();\n    last();\n}\n\nfn last() {\n    three();\n}\n";
     assert_eq!(after(old, [1, 5], new), json!([1, 5]));
+    // Nor when most of them did.
+    let old = "fn a() {\n    one();\n    two();\n    three();\n    four();\n}\n";
+    let new = "fn a() {\n    one();\n    help();\n}\n\nfn help() {\n    two();\n    three();\n    four();\n}\n";
+    assert_eq!(after(old, [1, 6], new), json!([1, 4]));
+    // Nor when only the comment above it is found there.
+    let old = "// Adds\nfn a() {\n    one();\n    two();\n}\n";
+    let new = format!("// Adds\nfn b() {{\n    three();\n}}\n\n{}", &old[8..]);
+    assert_eq!(after(old, [1, 5], &new), json!([1, 9]));
     // A blank line at its end is like any other one.
     let old = "fn all() {\n    one();\n    two();\n}\n\nfn next() {}\n";
     let new = old.replace("one();", "one();\n\n");
@@ -496,10 +501,14 @@ fn an_entry_that_cannot_be_read_keeps_its_lines() {
     conflict("f");
     write("k", &format!("zero\n{FILE}"));
     let here = |path: &str, lines: [usize; 2]| (json!(path), json!(lines), false);
-    assert_eq!(get(), [here("f", [3, 4]), here("k", [4, 5])]);
+    // Until it is over all of them stay, and the list can be read and set.
+    assert_eq!(get(), [here("f", [3, 4]), here("k", [3, 4])]);
     set(json!([{"id":"k","path":"k","lines":[[4,5]]}]));
     assert_eq!(get(), [here("k", [4, 5])]);
     git(&["reset", "-q"]);
+    // Set meanwhile, it goes to none of the files like it when its own goes.
+    std::fs::remove_file(repo.join("k")).unwrap();
+    assert_eq!(get(), [(json!("k"), json!([4, 5]), true)]);
 
     // One in a file of no entry, while a listed file has gone.
     write("k", FILE);
@@ -507,10 +516,10 @@ fn an_entry_that_cannot_be_read_keeps_its_lines() {
     conflict("other");
     write("k", &format!("zero\n{FILE}"));
     std::fs::remove_file(repo.join("gone")).unwrap();
+    assert_eq!(get(), [here("k", [3, 4]), here("gone", [1, 2])]);
+    git(&["reset", "-q"]);
     let left = [here("k", [4, 5]), (json!("gone"), json!([1, 2]), true)];
     assert_eq!(get(), left);
-    set(json!([{"id":"k","path":"k","lines":[[4,5]]}]));
-    git(&["reset", "-q"]);
 
     // Git drops the commit that the page showed.
     write("k", FILE);
@@ -530,4 +539,80 @@ fn an_entry_that_cannot_be_read_keeps_its_lines() {
     git(&["reflog", "expire", "--expire=now", "--all"]);
     git(&["gc", "-q", "--prune=now"]);
     assert_eq!(get(), [here("late", [4, 5])]);
+}
+
+#[test]
+fn an_entry_goes_to_no_file_that_was_there_before() {
+    let home = setup();
+    let repo = home.root.path().join("repo");
+    let part = |name: &str| {
+        let lines = (1..=12).map(|n| format!("  const part{n} = style({n});\n"));
+        format!(
+            "export function {name}() {{\n{}}}\n",
+            lines.collect::<String>()
+        )
+    };
+    let names = ["button.tsx", "link.tsx", "press.tsx"];
+    let get = || home.rvw(&["reading-list", "get"])["items"][0].clone();
+    for page in [true, false] {
+        std::fs::write(repo.join(names[0]), part("Button")).unwrap();
+        std::fs::write(repo.join(names[1]), part("Link")).unwrap();
+        home.git(&["add", "."]);
+        home.git(&["commit", "-qm", "parts", "--allow-empty"]);
+        let items = json!([{"path":names[0],"lines":[[4,8]]}]);
+        home.rvw(&["reading-list", "set", "--title", "List", "--items", "[]"]);
+        if page {
+            let page = home.owner("explore", json!({"path":repo}))["exploration_id"].clone();
+            let add = json!({"repo":repo,"exploration_id":page,"items":items});
+            home.owner("add_items", add);
+        } else {
+            let items = items.to_string();
+            home.rvw(&["reading-list", "set", "--title", "List", "--items", &items]);
+        }
+        std::fs::remove_file(repo.join(names[0])).unwrap();
+        let gone = get();
+        assert_eq!(
+            (&gone["path"], &gone["missing"]),
+            (&json!(names[0]), &json!(true))
+        );
+        // Renamed with an edit, it is found, and not the older one.
+        let renamed = part("Press").replace("style(12)", "style(120)");
+        std::fs::write(repo.join(names[2]), format!("// New\n{renamed}")).unwrap();
+        let moved = get();
+        assert_eq!(
+            (&moved["path"], &moved["lines"]),
+            (&json!(names[2]), &json!([[5, 9]]))
+        );
+        std::fs::remove_file(repo.join(names[2])).unwrap();
+    }
+}
+
+#[test]
+fn a_damaged_store_is_logged_and_leaves_the_entries() {
+    let home = setup();
+    let path = home.root.path().join("repo/f");
+    let text = "a text\nof its own\nin the store\n";
+    std::fs::write(&path, text).unwrap();
+    let items = json!([{"path":"f","lines":[[1,2]]},{"path":"f","lines":[[2,3]]}]).to_string();
+    home.rvw(&["reading-list", "set", "--title", "List", "--items", &items]);
+    std::fs::write(&path, format!("new\n{text}")).unwrap();
+    let mut damaged = 0;
+    let mut folders = vec![home.data().join("objects")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if std::fs::read(&path).unwrap() == text.as_bytes() {
+                std::fs::write(&path, "damaged").unwrap();
+                damaged += 1;
+            }
+        }
+    }
+    assert_eq!(damaged, 1);
+    let list = home.rvw(&["reading-list", "get"]);
+    let lines = |i: usize| list["items"][i]["lines"].clone();
+    assert_eq!([lines(0), lines(1)], [json!([[1, 2]]), json!([[2, 3]])]);
+    let log = std::fs::read_to_string(home.data().join("daemon.log")).unwrap();
+    assert_eq!(log.matches("keep their old lines").count(), 1, "{log}");
 }
