@@ -7,7 +7,7 @@ an optional live language server. When the parser is unsure, it shows a ranked l
 jumping.
 
 **Status.** Accepted 2026-12-19. The parser tier, an attached SCIP index and building one for
-Rust, TypeScript, JavaScript, Python, Go and Java (D38) are built. Other languages and the language-server tier are not (see
+Rust, TypeScript, JavaScript, Python, Go, Java and C# (D38) are built. Other languages and the language-server tier are not (see
 [planned.md](../planned.md#precise-navigation)).
 
 **Reason.** A language server alone needs a checkout and usually a build, warms up slowly, covers
@@ -215,7 +215,13 @@ checkout, and scip-java needs it to start from nothing, which would delete the p
 classes. Maven has no option to put `target/` elsewhere. So the build runs in a private copy of
 the files its index is checked against, removed at the end, and a generated source in the copy is
 left out of the index without stopping the rest. The copy borrows the Git objects, because
-version plugins fail without a history.
+version plugins fail without a history. C# builds share the copy, because a restore writes `obj/`
+and a target can write anywhere.
+
+scip-dotnet ends with success when MSBuild could not load a project, so its output is read for that
+and becomes a warning, or the failure if nothing was indexed. Review Master runs `dotnet restore`
+itself, because the one in scip-dotnet fails at a space in a path and says nothing. Where scip-dotnet
+is known to name the wrong overload, its answer is dropped for the parser's list.
 
 The path command and viewer tools report navigation for the displayed snapshot when a
 project opens. The caller checks for the toolchain in the same places a build would.
@@ -302,7 +308,7 @@ Faults of a pinned indexer that could only be guessed at here are mended as it l
 `configs.cjs`), because it knows the types. A build warns when `python.cjs` no longer
 fits. Check `configs.cjs` when its pin moves.
 
-**Status.** Proposed; built for Rust, TypeScript, JavaScript, Python and Go ([#491](https://github.com/JosephWest2/review_master/issues/491)) and Java ([#664](https://github.com/JosephWest2/review_master/issues/664)).
+**Status.** Proposed; built for Rust, TypeScript, JavaScript, Python and Go ([#491](https://github.com/JosephWest2/review_master/issues/491)) and Java and C# ([#664](https://github.com/JosephWest2/review_master/issues/664)).
 
 **Reason.** A pinned binary behaves the same on every machine and needs nothing from the person's
 toolchain, which Review Master never changes. The working tree is what the indexer can read
