@@ -151,7 +151,6 @@ export function appearance(
     find: settings.find,
     choose: settings.choose,
     saved: settings.saved,
-    label: (key: string) => current.get(key)?.label ?? key,
     includes: (key: string) => !current.size || current.has(key),
   };
 }

@@ -792,7 +792,7 @@ async function outsideEdits(page, env, config) {
   assert.doesNotMatch(await notice.textContent(), /→|private/);
   // Steps in a field leave one notice, and a change from elsewhere has its own.
   const steps = page.locator(".messages > div").filter({ hasText: "changed Usage rows" });
-  const own = steps.filter({ hasText: /^Reader/ });
+  const own = steps.filter({ hasText: /^You / });
   const usage = dialog.getByLabel("Usage rows", { exact: true });
   await usage.focus();
   for (const value of [9, 10, 11]) {
@@ -801,6 +801,17 @@ async function outsideEdits(page, env, config) {
   }
   assert.equal(await own.count(), 1);
   assert.ok((await steps.count()) > 1);
+  // A value has the words that it has here.
+  const told = (text) => page.locator(".messages > div").getByText(text).waitFor();
+  await search.fill("viewer.wrap_lines");
+  const wrap = dialog.getByLabel("Wrap long lines", { exact: true });
+  await wrap.check();
+  await told(/^You changed Wrap long lines → on$/);
+  await wrap.uncheck();
+  await told(/^You changed Wrap long lines → off$/);
+  config("set", "viewer.default_layout=changes_only");
+  await told(/ changed Default layout → Changes only$/);
+  config("unset", "viewer.default_layout");
   await dialog.getByRole("button", { name: /Close/ }).click();
   // It fades for a moment, and the next phase opens Settings again.
   await dialog.waitFor({ state: "detached" });
@@ -1491,7 +1502,7 @@ async function appearance(page, dialog) {
   await reset.click();
   await defaults();
   await page.keyboard.press("Escape");
-  const notice = page.locator(".messages > div").filter({ hasText: "Color scheme · One Dark" });
+  const notice = page.locator(".messages > div").filter({ hasText: "Color scheme → One Dark" });
   await notice.getByRole("button", { name: "Undo" }).click();
   await custom();
   await gear.click();
@@ -2632,7 +2643,7 @@ Count all three.`,
   await press("Escape");
   await setting.getByText("Undo", { exact: true }).click();
   await find(".messages > div")
-    .filter({ hasText: /^Reader \d+ changed Undo window/ })
+    .filter({ hasText: /^You changed Undo window/ })
     .waitFor();
   await press("Shift+l");
   await find(".resolved").click();

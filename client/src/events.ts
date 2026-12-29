@@ -8,7 +8,16 @@ export interface Notice {
   id: number;
   name: string;
   by: string;
-  changes?: { key: string; label?: string; scope: string; after: unknown }[];
+  // From a window of this browser.
+  mine?: boolean;
+  changes?: {
+    key: string;
+    label?: string;
+    // One of a few names.
+    choice?: boolean;
+    scope: string;
+    after: unknown;
+  }[];
   file_diagnostics?: boolean;
   repo?: string;
   warnings?: unknown[];
