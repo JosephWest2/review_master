@@ -165,7 +165,7 @@ dialog .windowButtons {
   /* Let search and Back use the full width below the window controls. */
   .window-controls .launcher header {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     grid-template-rows: max(2rem, var(--controls-height)) auto;
     padding: 0 var(--inset) var(--inset);
   }
@@ -176,5 +176,8 @@ dialog .windowButtons {
   .window-controls .launcher input {
     width: 100%;
     padding-inline: 0.5rem;
+  }
+  .window-controls .launcher header button {
+    padding-inline: 0.25rem;
   }
 }

@@ -2454,9 +2454,6 @@ textarea {
   .launcher header input {
     margin-block: 1rem;
   }
-  .launcher header:not(:has(button)) {
-    padding-right: 1rem;
-  }
   .queue,
   .repos {
     padding: 1rem;

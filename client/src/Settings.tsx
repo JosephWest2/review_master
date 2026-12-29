@@ -1143,7 +1143,7 @@ export function settingsWindow(
             </div>
             <Show
               when={search().every((word) =>
-                "rubric and policy rules guidelines".includes(word),
+                "rubric and policy".includes(word),
               )}
             >
               {props.children}
