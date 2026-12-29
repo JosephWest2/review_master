@@ -66,6 +66,8 @@ export async function keepsThePlace(page, root, env, rvw) {
   const guide = page.locator(".document");
   const shows = (name) => page.locator(`.code[aria-label="${name}"] .source`).first().waitFor();
   const open = async (name) => {
+    // The tree has only the rows near its view.
+    await page.locator(".tree").evaluate((el) => el.scrollTo(0, 0));
     await page.locator(`.file[data-path="${name}"]`).click();
     if (!name.endsWith(".md")) return shows(name);
     await guide.locator("h2").first().waitFor();
