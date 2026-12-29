@@ -36,7 +36,7 @@
 }
 /* There a note gives way too. In a higher window it keeps its height. */
 main:has(.panes[data-place="bottom"]) .note {
-  max-height: min(40vh, max(5rem, 100vh - 28rem));
+  max-height: min(var(--note-height, 40vh), max(5rem, 100vh - 28rem));
 }
 /* A list at one of its names makes room for itself in a low window. */
 .panes[data-place="bottom"] > .secondPane:has(.navigationResults) {

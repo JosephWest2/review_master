@@ -111,6 +111,8 @@ export interface Layout {
   // `head` and `base` have one side of the file and nothing of the other.
   layout: "unified" | "split" | "new" | Side;
   changes_only: boolean;
+  // The unchanged lines that Changes only shows on each side of a change.
+  context?: number;
 }
 export type Query = Comparison &
   Layout &

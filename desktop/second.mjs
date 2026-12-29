@@ -428,6 +428,15 @@ async function place(page, url, noted) {
     await page.locator(`.panes[data-place=${at}]`).waitFor();
   }
   await page.keyboard.press("q");
+  // The setting for where a jump lands holds there too.
+  await change(page, "viewer.jump_position", "top");
+  await open(page, url);
+  const code = second(page).locator(".code");
+  await frames(page);
+  const down = (await y(code, "function add200")) - (await code.boundingBox()).y;
+  assert.ok(Math.abs(down) < 2, `the definition is ${down} px down`);
+  await change(page, "viewer.jump_position", "usual");
+  await page.keyboard.press("q");
   // In a low window with a note there is room for some lines of the definition,
   // and the line that is read is where it was after closing.
   for (const [width, height, least] of [

@@ -7,8 +7,20 @@ import { nameBox, point } from "./navigation.mjs";
 // text around the code that grows alone. The code without anything beside it
 // comes from the registry.
 const looks = {
-  smallest: { interface_scale: 75, code_scale: 50, line_spacing: 75, tab_width: 1 },
-  largest: { interface_scale: 150, code_scale: 300, line_spacing: 200, tab_width: 8 },
+  smallest: {
+    interface_scale: 75,
+    code_scale: 50,
+    line_spacing: 75,
+    list_spacing: 75,
+    tab_width: 1,
+  },
+  largest: {
+    interface_scale: 150,
+    code_scale: 300,
+    line_spacing: 200,
+    list_spacing: 200,
+    tab_width: 8,
+  },
   proportional: { code_font: "System", interface_font: "System", code_scale: 130 },
   // An object has the second of these names as well.
   missing: { code_font: 'No "such" font', interface_font: "constructor", tab_width: 16 },
@@ -77,12 +89,23 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   git("-C", dir, "add", ".");
   git("-C", dir, "commit", "-qm", "Before");
   write("new");
+  const lines = Array.from({ length: 60 }, (_, i) => `${i} ${"word ".repeat(80)}`);
+  writeFileSync(join(dir, "guide.md"), `${lines.join("\n\n")}\n`);
+  // In capitals, the start that a card gets fills nine lines in a narrow font too.
+  const help = lines.map((line) => `// ${line.toUpperCase()}`).join("\n");
+  writeFileSync(join(dir, "card.ts"), `helped();\n${help}\nfunction helped() {}\n`);
   const review = agent("submit", {
     repo: dir,
     head: "WORKTREE",
     base: "HEAD",
     mode: "non_blocking",
-    items: [{ path: "sizes.ts", lines: [[61, 62]] }, { path: "count.py" }],
+    items: [
+      { path: "sizes.ts", lines: [[61, 62]] },
+      { path: "count.py" },
+      { path: "guide.md", note: lines.join("\n\n") },
+      { path: "card.ts" },
+    ],
+    summary: "In short",
   });
   const press = (key) => page.keyboard.press(key);
   const code = page.locator('.code[aria-label="sizes.ts"]');
@@ -153,6 +176,25 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
       document.adoptedStyleSheets.push(sheet);
     });
 
+  // The notice of a change lies over the lower right corner for a while. In a wide font it
+  // is high enough to cover a name, so it is dismissed before one is pointed at.
+  async function dismissNotices() {
+    await page.evaluate(() => {
+      for (const button of document.querySelectorAll('.messages [aria-label="Dismiss"]'))
+        button.click();
+    });
+    await page.locator(".messages > div").first().waitFor({ state: "detached" });
+  }
+  // What a name that cannot be pointed at has over it.
+  const over = ({ x, top, bottom }) =>
+    page.evaluate(
+      ([x, y]) => {
+        const el = document.elementFromPoint(x, y);
+        return `${el?.parentElement?.className} > ${el?.className}: ${el?.textContent.slice(0, 80)}`;
+      },
+      [x, (top + bottom) / 2],
+    );
+
   const problems = [];
   const check = (ok, ...what) => {
     if (!ok) problems.push(JSON.stringify(what));
@@ -218,11 +260,14 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
       await panel.waitFor({ state: "detached" });
       // Pointing finds the name in plain letters and after a tab, and a drag
       // takes what it was drawn over.
+      await dismissNotices();
       for (const [line, number] of [
         ["iiiiii", "61"],
         ["été", "60"],
       ]) {
-        await point(page, line, "tally").catch(() => check(false, ...at, "point", line));
+        await point(page, line, "tally").catch(async () =>
+          check(false, ...at, "point", line, await over(await name(line, "tally"))),
+        );
         const [from, to] = [await name(line, "tally"), await name(line, number)];
         await page.mouse.move(from.left + 0.5, (from.top + from.bottom) / 2);
         await page.mouse.down();
@@ -383,9 +428,10 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   // The edge of the side panel lies over the first pixels of the code. Chrome
   // may round the colours there differently when it draws them again.
   const edge = await page.locator(".panelEdge").boundingBox();
-  const { x, y, width, height } = await page.locator(".canvas").boundingBox();
+  const { x, y, width } = await page.locator(".canvas").boundingBox();
   const left = edge.x + edge.width;
-  const clip = { x: left, y, width: x + width - left, height };
+  // The status bar too, with its keys.
+  const clip = { x: left, y, width: x + width - left, height: page.viewportSize().height - y };
   const picture = () => page.screenshot({ clip });
   const whole = await picture();
   for (const part of parts) {
@@ -400,6 +446,17 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   // Without anything beside the code, keys and the mouse still choose lines
   // to comment on, and the marks of the comments stay clear of the code.
   await wear(looks.bare);
+  // Without the status bar its commands are in the list, with their keys, and
+  // the Feedback menu still opens.
+  const buttons = page.locator("footer > button:visible, button:not([role=option]) kbd:visible");
+  assert.equal(await buttons.count(), 0);
+  assert.equal(await page.locator("footer").evaluate((el) => el.clientHeight), 0);
+  await press("t");
+  await page.locator(".feedbackRows:focus").waitFor();
+  await press("Escape");
+  await press("?");
+  await page.getByRole("option", { name: "Check off" }).locator("kbd").first().waitFor();
+  await press("Escape");
   const at = await name("keep55 ", "keep55");
   const to = await name("keep57 ", "keep57");
   for (const [body, lines, choose] of [
@@ -507,6 +564,38 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   assert.deepEqual(problems, []);
   await press("s");
   await page.locator(".code:not(.split)").waitFor();
+  // Without the old numbers, Unified has one column of them. Removed lines keep theirs.
+  const numbers = (text) =>
+    code
+      .locator(".row")
+      .filter({ hasText: text })
+      .evaluate((row) => {
+        const shown = [...row.querySelectorAll(".number")].filter(
+          (el) =>
+            el.textContent &&
+            el.getClientRects().length &&
+            getComputedStyle(el).color !== "rgba(0, 0, 0, 0)",
+        );
+        const code = row.querySelector(".source").getBoundingClientRect().left;
+        return { shown: shown.map((el) => el.textContent), code };
+      });
+  const rows = ["keep59 ", "été old", "été new"];
+  const seen = async () => Promise.all(rows.map(numbers));
+  await wear({});
+  await centre("été new");
+  const both = await seen();
+  await wear({ "show.old_line_numbers": false });
+  await centre("été new");
+  const single = await seen();
+  assert.deepEqual(
+    [both, single].map((all) => all.map(({ shown }) => shown)),
+    [
+      [["60", "60"], ["61"], ["61"]],
+      [["60"], ["61"], ["61"]],
+    ],
+  );
+  for (const all of [both, single]) assert.equal(new Set(all.map(({ code }) => code)).size, 1);
+  assert.ok(single[0].code < both[0].code - 10);
   await wear({});
   agent("annotate", { review_id, set: "Sizes", clear: true });
 
@@ -558,6 +647,9 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
         return new Response(body, answer);
       };
     });
+  // Folded, it leaves the files as much room at any height of the rows.
+  const reading = page.locator(".reading .heading");
+  await reading.click();
   // `choose` chooses the last row in view, and `grow` replaces the list with
   // one that goes on after the same rows.
   for (const [list, open, choose, grow] of [
@@ -660,6 +752,16 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
     assert.equal(await second(list), before);
     assert.ok(await rowsMeet(rows));
     assert.ok(Math.abs((await height()) - 2 * small) < 1);
+    // The rows alone, in a list that keeps its size.
+    for (const [list_spacing, times] of [
+      [75, 1.5],
+      [200, 4],
+    ]) {
+      await wear({ interface_scale: 150, list_spacing });
+      assert.equal(await second(list), before, `${list_spacing}%`);
+      assert.ok(await rowsMeet(rows), `${list_spacing}%`);
+      assert.ok(Math.abs((await height()) - times * small) < 1, `${list_spacing}%`);
+    }
     if (choose) {
       await wear({ interface_scale: 75 });
       await choose();
@@ -686,6 +788,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
     }
     await press("Escape");
   }
+  await reading.click();
   // Feedback opened again starts at its top, and a change leaves it there.
   await press("t");
   await feedback.locator("button").first().waitFor();
@@ -714,7 +817,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   // The explorer has its rows when it is shown again, also when a filter has
   // changed them in between.
   const include = page.locator(".files input").first();
-  for (const filter of ["", "^1"]) {
+  for (const filter of ["", "1*"]) {
     await tree.evaluate((el) => {
       el.scrollTop = 1000;
     });
@@ -742,6 +845,92 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
     await frames();
     assert.ok(await second(tree), `the explorer is blank after ${filter || "a file"}`);
   }
+
+  // The longer texts have sizes of their own, at both ends and as they were.
+  const size = (selector, name = "fontSize") =>
+    page
+      .locator(selector)
+      .first()
+      .evaluate((el, name) => parseFloat(getComputedStyle(el)[name]), name);
+  const item = page.locator(".item").first();
+  const row = () => item.evaluate((el) => el.getBoundingClientRect().height);
+  const usual = await row();
+  await press("t");
+  await press("Enter");
+  await page.locator(".reply .markdown").first().waitFor();
+  const comment = await size(".reply .markdown");
+  await wear({ prose_scale: 200, list_spacing: 200 });
+  assert.equal(await size(".reply .markdown"), 2 * comment);
+  assert.ok(Math.abs((await row()) - 2 * usual) < 1);
+  await press("Escape");
+  await wear({});
+
+  await page.goto(review.items[2].url);
+  await page.locator(".note.expanded").waitFor();
+  await page.locator(".document article").waitFor();
+  await page.locator(".summaryToggle").click();
+  await page.locator(".summary .markdown").first().waitFor();
+  const texts = [".note", ".document article", ".summary .contents"];
+  const sizes = () => Promise.all(texts.map((text) => size(text)));
+  const [before, tall] = [await sizes(), 900 * 0.4];
+  assert.equal(await size(".note", "height"), tall);
+  const wide = await size(".document article", "width");
+  // The pane without its padding.
+  const pane = () =>
+    page.locator(".document").evaluate((el) => {
+      const { paddingLeft, paddingRight } = getComputedStyle(el);
+      return el.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight);
+    });
+  for (const [prose_scale, note_height, document_width] of [
+    [75, 10, 40],
+    [200, 80, 0],
+  ]) {
+    await wear({ prose_scale, note_height, document_width });
+    const now = await sizes();
+    for (const [i, text] of texts.entries())
+      assert.ok(Math.abs(now[i] - (before[i] * prose_scale) / 100) < 0.1, text);
+    assert.equal(await size(".note", "height"), (900 * note_height) / 100);
+    const width = await size(".document article", "width");
+    const expected = document_width ? (wide * 0.75 * document_width) / 75 : await pane();
+    assert.ok(Math.abs(width - expected) < 1, `${width} px instead of ${expected}`);
+  }
+  // In a small window it ends above the status line, with some of the page between them.
+  await page.setViewportSize({ width: 760, height: 640 });
+  await frames();
+  const shown = await page.locator(".note").boundingBox();
+  const foot = await page.locator("footer").boundingBox();
+  assert.ok(shown.y + shown.height + 20 < foot.y, `${shown.y + shown.height} px and ${foot.y} px`);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await wear({});
+
+  await page.goto(review.items[3].url);
+  const card = page.locator(".signature .documentation");
+  for (const [card_lines, shown] of [
+    [undefined, [9, 5]],
+    [1, [1, 1]],
+    [3, [3, 2]],
+  ]) {
+    await wear({ card_lines });
+    await page.mouse.move(0, 0);
+    await card.waitFor({ state: "detached" });
+    await point(page, "helped();", "helped", "head", page.locator('.code[aria-label="card.ts"]'));
+    await card.waitFor();
+    // Above the name it has fewer lines than beside it.
+    const [lines, ...most] = await card.evaluate((el) => {
+      const style = getComputedStyle(el);
+      const lines = (el.clientHeight - parseFloat(style.paddingTop)) / parseFloat(style.lineHeight);
+      const { classList } = el.closest(".signature");
+      const above = classList.contains("aboveSource");
+      const most = [false, true].map((above) => {
+        classList.toggle("aboveSource", above);
+        return Number(style.webkitLineClamp);
+      });
+      classList.toggle("aboveSource", above);
+      return [Math.round(lines) === most[Number(above)], ...most];
+    });
+    assert.deepEqual([lines, ...most], [true, ...shown]);
+  }
+  await wear({});
 
   // The offline reference keeps its first line.
   await page.goto(review.items[1].url);
@@ -813,7 +1002,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
 
   // The next window starts in the kept sizes before it has read any setting,
   // and skips a kept value it did not write.
-  await wear({ code_scale: 200, line_spacing: 150 });
+  await wear({ code_scale: 200, line_spacing: 150, list_spacing: 150, document_width: 0 });
   await page.route("**/owner/find_settings", (route) => route.abort());
   await page.evaluate(() => {
     const kept = JSON.parse(localStorage.getItem("rvw.text"));
@@ -824,11 +1013,11 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   await page.reload();
   await code.locator(".source").first().waitFor();
   const root = await page.evaluate(() =>
-    ["code-scale", "line-spacing", "code-font"].map((name) =>
+    ["code-scale", "list-spacing", "document-width", "line-spacing", "code-font"].map((name) =>
       document.adoptedStyleSheets[0].cssRules[0].cssRules[0].style.getPropertyValue(`--${name}`),
     ),
   );
-  assert.deepEqual(root, ["2", "", ""]);
+  assert.deepEqual(root, ["2", "1.5", "100cqw", "", ""]);
   await page.unroute("**/owner/find_settings");
 
   // The window takes its compact form when the interface needs the room.

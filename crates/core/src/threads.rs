@@ -271,6 +271,58 @@ impl Store {
         .await
     }
 
+    /// Change a comment that nobody but the person has seen, or discard it without a
+    /// body. The caller gives its text, which only its author knows, so that this
+    /// says nothing about what is held.
+    pub async fn edit_held(
+        &self,
+        review: Id,
+        thread: Option<Id>,
+        text: String,
+        body: Option<String>,
+    ) -> Result<()> {
+        if body.as_ref().is_some_and(|b| b.trim().is_empty()) {
+            return Err(Error::Invalid("A comment needs a body".into()));
+        }
+        self.run(move |db| {
+            db.active(review)?;
+            let mut stmt = db.sql.prepare(
+                "SELECT c.id,c.thread,c.draft FROM comments c JOIN threads t ON t.id=c.thread
+                 WHERE t.review=?1 AND (?2 IS NULL OR t.id=?2) AND c.body=?3
+                 AND c.author->>'by'='human' ORDER BY c.draft DESC,c.id DESC",
+            )?;
+            let found = stmt
+                .query_map(params![review, thread, text], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<rusqlite::Result<Vec<(Id, Id, bool)>>>()?;
+            let (comment, thread) = match found[..] {
+                [] => return Err(Error::Missing(Missing::HeldComment)),
+                [(_, _, false), ..] => return Err(Conflict::Published.into()),
+                [(_, one, _), (_, other, true), ..] if one != other => {
+                    return Err(Conflict::SameText.into());
+                }
+                [(comment, thread, true), ..] => (comment, thread),
+            };
+            if let Some(body) = body {
+                db.sql.execute(
+                    "UPDATE comments SET body=?,at=? WHERE id=?",
+                    params![body, db.now, comment],
+                )?;
+            } else {
+                db.sql
+                    .execute("DELETE FROM comments WHERE id=?", [comment])?;
+                db.sql.execute(
+                    "DELETE FROM threads WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM comments WHERE thread=?1)",
+                    [thread],
+                )?;
+            }
+            db.changed.set(true);
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn resolve(&self, thread: Id, resolved: bool) -> Result<()> {
         self.run(move |db| {
             let t = db.thread(thread, None, false)?;

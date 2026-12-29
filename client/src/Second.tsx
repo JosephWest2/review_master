@@ -367,6 +367,7 @@ export function secondPane(
   const Pane = () => (
     <section
       class="secondPane"
+      data-area="second-pane"
       aria-label="Second pane"
       data-path={shown()?.entry.path}
       data-side={shown()?.entry.side}
@@ -436,6 +437,7 @@ export function secondPane(
         badge={changed() ? "Changed since you opened it" : undefined}
         oldComments=""
         offline={offline()}
+        empty={false}
         renamed={async () => undefined}
         onward={() => ""}
         wrap={wraps()}

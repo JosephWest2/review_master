@@ -19,6 +19,8 @@ export interface Position {
   // Without one, the text of the new line at the top, in the middle of the lines
   // around it.
   around?: (string | undefined)[];
+  // The new and old line of each row that was whole on screen, and its offset.
+  seen?: [number | undefined, number | undefined, number][];
   headAnchor?: number;
   headOffset?: number;
   // The line that was last clicked, for the Comment button. Whether the pointer has

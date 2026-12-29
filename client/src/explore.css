@@ -251,7 +251,7 @@ button.selector[aria-busy="true"] {
   overscroll-behavior: contain;
 }
 .results:has(button) {
-  min-height: calc(28px * var(--interface-scale, 1));
+  min-height: var(--row-height);
 }
 .results > div {
   position: relative;
@@ -263,7 +263,7 @@ button.selector[aria-busy="true"] {
   text-align: left;
   padding-inline: 1rem;
   width: 100%;
-  height: calc(28px * var(--interface-scale, 1));
+  height: var(--row-height);
 }
 .results :where(button:not(.candidateRow)) span:first-child {
   color: var(--blue);

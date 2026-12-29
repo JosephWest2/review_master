@@ -471,7 +471,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await gone(palette);
   // Settings opens on its first group again.
   await press("F2");
-  await settings.getByRole("group", { name: "Color scheme" }).waitFor();
+  await settings.getByRole("group", { name: "Color scheme", exact: true }).waitFor();
   await page.locator(".settingsMain").click({ position: { x: 5, y: 5 } });
   await press("z");
   await gone(settings);

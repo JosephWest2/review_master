@@ -160,9 +160,14 @@ interface Message {
   opens?: string;
   // The handle that an agent has for that page.
   offers?: string;
+  // The session of the agent whose show waits here.
+  shows?: string;
   // The review it is about. It goes once that was opened or no longer waits.
   review?: string;
   dismissed?: () => void;
+  // It goes after `notify.seconds`. Errors, warnings and what asks the person to
+  // do something stay.
+  passes?: boolean;
   action?: string;
   run?: () => void;
 }
@@ -280,6 +285,7 @@ export function App() {
   const [newOnly, setNewOnly] = createSignal(false);
   const [split, setSplit] = createSignal(false);
   const [changes, setChanges] = createSignal(false);
+  const [context, setContext] = createSignal(behaviour("viewer.context_lines"));
   const [wrap, setWrap] = createSignal(
     localStorage.getItem("rvw.wrap") === "true",
   );
@@ -367,6 +373,8 @@ export function App() {
   const [touched, setTouched] = createSignal<{
     at: Comparison;
     ids: string[];
+    // The snapshot has no files at all.
+    empty: boolean;
   }>();
   const [explorer, setExplorer] = createSignal<ExplorerActions>();
   let compare: (() => void) | undefined;
@@ -512,6 +520,7 @@ export function App() {
           ? ("split" as const)
           : ("unified" as const),
     changes_only: compared() && changes(),
+    ...(compared() && changes() && { context: context() }),
   });
   // The lines that New only and Changes only leave out and were opened. They stay
   // open in any layout and while the new file changes, and fold with another file.
@@ -563,8 +572,8 @@ export function App() {
     if (revision?.payload.policy_notice) return "Policy files changed";
     if (revision?.warnings.length) return "Review warnings";
   };
-  function notify(text: string, action?: string, run?: () => void) {
-    setMessages((messages) => [...messages, { text, action, run }]);
+  function notify(text: string, passes = true) {
+    setMessages((messages) => [...messages, { text, passes }]);
   }
   // Another build of the app has taken the place of the daemon. Each page says so
   // once. The shell of the window stays the old one through a load, so there it is
@@ -652,6 +661,16 @@ export function App() {
     visit,
     fail,
   );
+  createEffect(
+    on(
+      () => behaviour("viewer.context_lines"),
+      (lines) => {
+        if (place() && layout().changes_only) preserve(() => setContext(lines));
+        else setContext(lines);
+      },
+      { defer: true },
+    ),
+  );
   let discussion: { id: number; show: () => void } | undefined;
   const comments = feedback(
     view,
@@ -677,15 +696,24 @@ export function App() {
     },
     second,
   );
-  // Goes by itself, unless nobody can see it or the pointer or the focus is on
-  // the notices. `rvw config undo` still takes the change back.
-  function passing(message: Message) {
-    const wait = () =>
-      setTimeout(() => {
+  // Calls `go` in a while, unless nobody can see the notices or the pointer or the
+  // focus is on them. What it returns stops that.
+  function later(ms: number, go: () => void) {
+    let timer: number;
+    const wait = () => {
+      timer = window.setTimeout(() => {
         if (document.hidden || notices.matches(":hover, :focus-within")) wait();
-        else setMessages((items) => items.filter((m) => m !== message));
-      }, behaviour("notify.setting_ms"));
+        else go();
+      }, ms);
+    };
     wait();
+    return () => clearTimeout(timer);
+  }
+  // `rvw config undo` still takes the change back.
+  function passing(message: Message) {
+    later(behaviour("notify.setting_ms"), () =>
+      setMessages((items) => items.filter((m) => m !== message)),
+    );
     return message;
   }
   function setting(event: Notice) {
@@ -713,9 +741,8 @@ export function App() {
       follow.settings().catch(fail);
     if (event.changes?.some((c) => behaves(c.key))) void loadBehaviour();
     if (event.name === "settings.warning") {
-      notify(
-        `Policy warning · ${event.repo ?? ""} ${JSON.stringify(event.warnings ?? event)}`,
-      );
+      const text = `Policy warning · ${event.repo ?? ""} ${JSON.stringify(event.warnings ?? event)}`;
+      setMessages((messages) => [...messages, { text }]);
       return;
     }
     const changes = event.changes;
@@ -802,6 +829,7 @@ export function App() {
       ...messages.filter((m) => m.review !== r.id),
       {
         review: r.id,
+        passes: true,
         get text() {
           return title();
         },
@@ -860,6 +888,7 @@ export function App() {
       {
         text: `Ready to open · ${title ?? (id || "Another page")}`,
         opens: id,
+        passes: true,
         action: "Open",
         offers: view,
         run: () =>
@@ -1036,7 +1065,7 @@ export function App() {
       target?.path !== old.target.path ||
       !lines?.some(([a, b]) => a === range.first && b === range.last)
     ) {
-      notify("The list changed. Select an item again to check it off.");
+      notify("The list changed. Select an item again to check it off.", false);
       return;
     }
     const next = {
@@ -1345,19 +1374,39 @@ export function App() {
     if (initial) update(next);
     else remember(next);
   }
+  // Whether the lines of an entry, or its range on one side, are those on screen.
+  // In a review they belong to the code of its revision, and old ones to its base.
+  function onScreen({ target }: Item, side?: Side) {
+    if (!snapshot().review_id) return true;
+    const own = rev()?.payload;
+    const same = (side: "head" | "base") => {
+      const [a, b] = [payload()?.[side], own?.[side]];
+      return (
+        (!!a?.tree && a.tree === b?.tree) ||
+        JSON.stringify(a) === JSON.stringify(b)
+      );
+    };
+    if (side !== "base" && !same("head")) return false;
+    if (side === "head" || !target.base_lines?.length) return true;
+    return snapshot().base_revision === undefined && same("base");
+  }
+  // The load that brings the comparison of an entry, and the place it goes to.
+  let bringing: { load: typeof loading; to: string } | undefined;
   function go(item: Item, itemJump = true, at: Partial<Place> = {}) {
     round = Number.NEGATIVE_INFINITY;
-    const { review_id, revision, base_revision } = snapshot();
-    // Its old lines bring the review's own comparison.
-    if (item.target.base_lines?.length && review_id) drop();
-    if (
-      item.target.base_lines?.length &&
-      review_id &&
-      base_revision !== undefined
-    ) {
-      const next = itemPlace({ review_id, revision }, item);
+    const { review_id, revision } = snapshot();
+    const here = onScreen(item);
+    // An entry brings the comparison that its lines are from.
+    if (review_id && (!here || item.target.base_lines?.length)) drop();
+    if (!here) {
+      const own = itemPlace({ review_id, revision }, item);
+      const next = { ...own, itemJump, ...at };
+      const to = JSON.stringify([own, at.range]);
+      // A second press or click does not start it again.
+      if (loading && loading === bringing?.load && bringing.to === to) return;
       // An exploration gives the threads other places.
-      void open({ ...next, itemJump, ...at }, shot() ? undefined : "shown");
+      void open(next, shot() ? undefined : "shown");
+      bringing = { load: loading, to };
       return;
     }
     move({ ...itemPlace(snapshot(), item), itemJump, ...at });
@@ -1392,14 +1441,31 @@ export function App() {
   }
   function goRange(item: Item, range: ItemRange) {
     batch(() => {
-      go(item, true, atRange(displayed(item, range), item.target.path));
+      const path = onScreen(item) ? item.target.path : undefined;
+      go(item, true, atRange(displayed(item, range), path));
       setRendered(false);
     });
   }
+  // The entry that a file is on the list with: the one it is open at, or the first
+  // one not checked off.
+  function entryOf(path: string) {
+    const all = items().filter(
+      (item) =>
+        item.target.path === path && !item.target.missing && onScreen(item),
+    );
+    const here = all.find((i) => i.id === current()?.id);
+    if (here) return here;
+    return all.find((i) => !checked(ticks().checks, i)) ?? all[0];
+  }
+  // A file that a person opens by its name, unlike a jump through the code.
   function file(path: string) {
+    const listed = entryOf(path);
+    if (listed && !newer()) return go(listed);
     const item = selectedItem();
     const reading = item && { id: item.id, target: item.target };
-    const next = { ...newest(), target: { path }, reading };
+    const next = listed
+      ? { ...itemPlace(newest(), listed), itemJump: true }
+      : { ...newest(), target: { path }, reading };
     if (!newer()) return move(next);
     dismissSidebar();
     open(next);
@@ -1767,9 +1833,9 @@ export function App() {
       drawn = !hasRows(next);
       batch(() => {
         if (layoutSetting) {
-          setNewOnly(layoutSetting === "new");
-          setSplit(layoutSetting === "split");
-          setChanges(layoutSetting === "changes_only");
+          setNewOnly(layoutSetting.startsWith("new"));
+          setSplit(layoutSetting.startsWith("split"));
+          setChanges(layoutSetting.endsWith("changes_only"));
         }
         show(next);
         setShot(exploration);
@@ -1854,7 +1920,17 @@ export function App() {
     const load = begin();
     try {
       const result = await capture({ repo });
-      if (loading === load) await goOn(load, () => open(result));
+      if (loading !== load) return;
+      const before = place();
+      await goOn(load, () => open(result));
+      const { notice, exploration_id } = result;
+      // Another place can have been chosen meanwhile, and then nothing opened.
+      if (!notice || place() === before) return;
+      if (snapshot().exploration_id !== exploration_id) return;
+      const said = { text: notice, passes: true };
+      setMessages((messages) => [...messages, said]);
+      forget = () =>
+        setMessages((messages) => messages.filter((m) => m !== said));
     } catch (e) {
       forget = failed(load.id, e);
     }
@@ -2001,6 +2077,7 @@ export function App() {
     // screen. So the page looks less and less often, and at once when nothing that a
     // person has open or marked holds it any more, or when they rest at other lines.
     const every = behaviour("viewer.refresh_ms");
+    const asks = behaviour("viewer.changed_file") === "ask";
     let pause = every;
     let again = 0;
     let held = false;
@@ -2072,7 +2149,7 @@ export function App() {
           const stays = since !== undefined;
           setFound({ from, exploration_id, since: since ?? Date.now(), stays });
           const holds = reads(changed);
-          if (changed && (holds || !result.seen_at))
+          if (changed && (holds || (asks && !result.seen_at)))
             return waits(exploration_id, holds);
           if (!changed) {
             setPending();
@@ -2089,10 +2166,11 @@ export function App() {
               : undefined;
           // Scrolled meanwhile, it only looks again.
           const same = String(viewer()?.seen()) === String(seen);
-          if (changed && !kept && same && !stopped && id === navigation)
+          const lost = asks && changed && !kept;
+          if (lost && same && !stopped && id === navigation)
             waits(exploration_id, false);
           if (
-            (changed && !kept) ||
+            lost ||
             stopped ||
             id !== navigation ||
             busy() ||
@@ -2374,6 +2452,31 @@ export function App() {
     },
     fail,
     focusReader,
+    // What a person writes in these belongs to the code on screen.
+    () =>
+      comments.writing() ||
+      panel() === "respond" ||
+      panel() === "add" ||
+      typing(),
+    (shows, text, run, dismissed) =>
+      setMessages((messages) => [
+        ...messages.filter((m) => m.shows !== shows),
+        ...(text
+          ? [
+              {
+                text,
+                shows,
+                action: "Show",
+                run: () => {
+                  comments.close(false);
+                  closeLauncher();
+                  run?.();
+                },
+                dismissed,
+              },
+            ]
+          : []),
+      ]),
   );
   const marks = () => [...comments.marks(), ...session.marks()];
   createEffect(() => viewer()?.markers(marks()));
@@ -2488,6 +2591,7 @@ export function App() {
     const page = request<Tree>("file_tree", {
       ...at,
       changed_only: true,
+      folders_first: behaviour("explorer.order") === "folders_first",
       around: here,
       limit: 1024,
     });
@@ -2503,6 +2607,16 @@ export function App() {
       });
     return page;
   }
+  createEffect(
+    on(
+      () => behaviour("explorer.order"),
+      () => {
+        part = undefined;
+        asking = undefined;
+      },
+      { defer: true },
+    ),
+  );
   // The changed file before or after this one, if this page tells. Without the
   // file it tells nothing, unless it was read for it: the file can have another
   // name elsewhere in the list.
@@ -2602,16 +2716,22 @@ export function App() {
       (after === "always_next"
         ? current()?.id === item.id
         : after !== "stay" && advance);
+    const open = current()?.id === item.id;
+    const old = range ? range.side === "base" : item.target.base_lines?.length;
+    // The open entry can be there with the lines of another comparison.
+    const other = open && !onScreen(item, range?.side);
+    // Its lines, or another place, are on their way.
+    if (advance && other && loading && !loading.looks) return;
     if (
       read &&
-      (range ? range.side === "base" : item.target.base_lines?.length) &&
       !item.target.missing &&
       // Old lines can only be read, and checked off, in the source.
-      (current()?.id !== item.id || documentMode() || !display()?.oldRanges)
+      (other || (old && (!open || documentMode() || !display()?.oldRanges)))
     ) {
       if (range) goRange(item, range);
       else go(item);
-      toast("Showing the old lines. Check again once read.");
+      const lines = old ? "the old lines" : "the lines of this entry";
+      toast(`Showing ${lines}. Check again once read.`);
       return;
     }
     const here = place();
@@ -2917,10 +3037,16 @@ export function App() {
   }
   function change(direction: number) {
     locations.seek();
+    const after = behaviour("viewer.after_last_change");
     // On into the next file, where no list says which that is.
-    const on = compared() && !items().length;
+    const on =
+      compared() &&
+      (after === "next_file" || (after === "usual" && !items().length));
     const v = viewer();
-    if (v ? v.change(direction, !on) || !on : !on || !drawn) return;
+    if (v?.change(direction, !on && after !== "stop")) return;
+    if (after === "stop" && v)
+      toast(`No ${direction > 0 ? "later" : "earlier"} change in this file`);
+    if (!on || (!v && !drawn)) return;
     // A second press while the first one looks for the file does not skip it.
     const from = path();
     press({
@@ -3628,7 +3754,9 @@ export function App() {
                     if (!place()?.target)
                       move({ ...snapshot(), target: { path }, change }, true);
                   }}
-                  touched={(ids) => setTouched({ at: listed(), ids })}
+                  touched={(ids, empty) =>
+                    setTouched({ at: listed(), ids, empty })
+                  }
                 />
               </aside>
               <Show when={sidebar()}>
@@ -3643,7 +3771,7 @@ export function App() {
                   class="readerHead"
                   classList={{ noted: items().some((item) => item.note) }}
                 >
-                  <div class="toolbar bar">
+                  <div class="toolbar bar" data-area="toolbar">
                     <h1 class="cut" title={rev()?.title}>
                       {rev()?.title}
                     </h1>
@@ -3876,6 +4004,7 @@ export function App() {
                   pane="main"
                   frame={second.Panes}
                   place={openedAt() as Place}
+                  empty={touched()?.at === listed() && !!touched()?.empty}
                   badge={[
                     arrival()?.badge ?? rangeLabel(),
                     compared() && newOnly() && baseVisit() && !documentMode()
@@ -3967,6 +4096,7 @@ export function App() {
                   <Box
                     title={`Note · ${basename(path() ?? "")}`}
                     label="Whole note"
+                    area="note"
                     close={() => setSummary(false)}
                     focus
                   >
@@ -3993,7 +4123,7 @@ export function App() {
                 />
               </Show>
             </div>
-            <footer class="bar" inert={launcher()}>
+            <footer class="bar" data-area="status-bar" inert={launcher()}>
               <button
                 type="button"
                 class="commandsButton"
@@ -4226,7 +4356,12 @@ export function App() {
           </look.Controls>
         </Overlay>
       </Show>
-      <section class="messages" aria-live="polite" ref={notices}>
+      <section
+        class="messages"
+        data-area="notices"
+        aria-live="polite"
+        ref={notices}
+      >
         <Show when={offline()}>
           <div class="bar" ref={fades}>
             <span>{offline()}</span>
@@ -4249,6 +4384,11 @@ export function App() {
               setMessages((items) => items.filter((m) => m !== message));
               message.dismissed?.();
             };
+            // A notice on screen follows the setting too.
+            createEffect(() => {
+              const seconds = message.passes && behaviour("notify.seconds");
+              if (seconds) onCleanup(later(seconds * 1000, dismiss));
+            });
             return (
               <div
                 class="bar"

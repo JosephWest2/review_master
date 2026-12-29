@@ -2,32 +2,95 @@ use super::*;
 use regex::{Regex, RegexBuilder};
 use rvw_git::{Entry, Snapshot, Status};
 use serde_json::json;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Filter {
-    include: String,
-    exclude: String,
+    include: Paths,
+    exclude: Paths,
     changed_only: bool,
     offset: usize,
     /// Instead of an offset, a page with this path in the middle, or where it
     /// would be. It is for pages without a pattern.
     around: Option<String>,
     limit: Option<usize>,
+    /// Instead of the order of the paths.
+    folders_first: bool,
     /// All files that open, by path and status only, for a window that finds one
     /// by its name.
     names: bool,
 }
 
-pub(super) fn pattern(field: &str, s: &str) -> Result<Option<Regex>> {
-    if s.is_empty() {
+/// A regular expression, or file patterns as the search of an editor has them.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum Paths {
+    Expression(String),
+    Files(Vec<String>),
+}
+impl Default for Paths {
+    fn default() -> Self {
+        Self::Files(vec![])
+    }
+}
+
+/// `*.yaml`, `docs/` and `playground` match at any depth, and a folder matches all
+/// in it. A pattern that starts with `./` or `/` begins at the top.
+fn files(pattern: &str) -> Option<String> {
+    let pattern = pattern.trim().replace("//", "/");
+    let path = pattern.strip_prefix('.').filter(|p| p.starts_with('/'));
+    let path = path.unwrap_or(&pattern);
+    let (start, path) = match path.strip_prefix('/') {
+        Some(rest) => ("^", rest),
+        None => ("^(?:.*/)?", path),
+    };
+    let (path, end) = match path.strip_suffix('/') {
+        Some(folder) => (folder, "/"),
+        None => (path, "(?:/|$)"),
+    };
+    let mut result = start.to_owned();
+    let mut rest = path;
+    let mut choice = false;
+    while let Some(c) = rest.chars().next() {
+        let (taken, text) = match c {
+            '*' if rest.starts_with("**/") => (3, "(?:.*/)?".into()),
+            '*' if rest.starts_with("**") => (2, ".*".into()),
+            '*' => (1, "[^/]*".into()),
+            '?' => (1, "[^/]".into()),
+            '{' if !choice && rest.contains('}') => {
+                choice = true;
+                (1, "(?:".into())
+            }
+            ',' if choice => (1, "|".into()),
+            '}' if choice => {
+                choice = false;
+                (1, ")".into())
+            }
+            _ => (c.len_utf8(), regex::escape(c.encode_utf8(&mut [0; 4]))),
+        };
+        result += &text;
+        rest = &rest[taken..];
+    }
+    (!path.is_empty()).then(|| result + end)
+}
+
+pub(super) fn pattern(field: &str, paths: &Paths) -> Result<Option<Regex>> {
+    let expression = match paths {
+        Paths::Expression(s) => s.clone(),
+        Paths::Files(all) => {
+            let all: Vec<_> = all.iter().filter_map(|p| files(p)).collect();
+            all.join("|")
+        }
+    };
+    if expression.is_empty() {
         return Ok(None);
     }
-    if s.len() > 4096 {
+    if expression.len() > 4096 {
         return Err(invalid(format!("{field} is too long")));
     }
-    RegexBuilder::new(s)
+    RegexBuilder::new(&expression)
         .size_limit(1 << 20)
         .build()
         .map(Some)
@@ -95,7 +158,27 @@ fn names(view: &Comparison<'_>) -> Result<Vec<u8>> {
         path,
         status: changes.and_then(|c| c.get(path)).map(|c| c.status),
     });
+    let deleted = changes
+        .into_iter()
+        .flatten()
+        .filter(|(path, change)| change.status == Status::Deleted && opens(view, path));
+    let files = files.chain(deleted.map(|(path, change)| Name {
+        path,
+        status: Some(change.status),
+    }));
     json(BTreeMap::from([("files", files.collect::<Vec<_>>())]))
+}
+
+/// A folder comes before the files beside it. Otherwise it is the order of the paths.
+fn folders_first(a: &str, b: &str) -> Ordering {
+    let (x, y) = (a.as_bytes(), b.as_bytes());
+    let same = x.iter().zip(y).take_while(|(x, y)| x == y).count();
+    let name = x[..same]
+        .iter()
+        .rposition(|c| *c == b'/')
+        .map_or(0, |i| i + 1);
+    let folder = |path: &[u8]| path[name..].contains(&b'/');
+    folder(y).cmp(&folder(x)).then_with(|| a.cmp(b))
 }
 
 fn omitted(s: Option<&Snapshot>) -> Value {
@@ -139,20 +222,29 @@ pub(super) fn page(
     if let Some(changes) = changes {
         paths.extend(changes.keys());
     }
+    let order = if filter.folders_first {
+        folders_first
+    } else {
+        |a: &str, b: &str| a.cmp(b)
+    };
+    let mut paths: Vec<&String> = paths.into_iter().collect();
+    if filter.folders_first {
+        paths.sort_by(|a, b| order(a, b));
+    }
     let (start, position) = filter
         .around
         .as_deref()
         .map_or((filter.offset, None), |path| {
             let mut bytes = 0;
             let path = view.canonical(path).to_owned();
-            let near = paths.range::<String, _>(..&path).rev().take(limit / 2);
+            let position = paths.partition_point(|p| order(p, &path).is_lt());
+            let near = paths[..position].iter().rev().take(limit / 2);
             // The page ends early with very long paths. This one has to be on it.
             let near = near.take_while(|path| {
                 bytes += path.len();
                 bytes < 64 * 1024
             });
             let near = near.count();
-            let position = paths.range::<String, _>(..&path).count();
             (position - near, Some(position))
         });
     let mut files = vec![];
@@ -245,6 +337,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn file_patterns_are_read_as_in_the_search_of_an_editor() {
+        let paths = [
+            "a.yaml",
+            "docs/a.yml",
+            "docs/deep/b.yaml",
+            "lib/docs/c.rs",
+            "lib/docs.rs",
+            "playground/x.ts",
+            "playgrounds/x.ts",
+            "app/[id]/page+.tsx",
+        ];
+        for (patterns, expected) in [
+            (&["*.yaml"][..], &[0, 2][..]),
+            (&["docs/"], &[1, 2, 3]),
+            (&["./docs"], &[1, 2]),
+            (&["/docs/*.yml"], &[1]),
+            (&["playground", " lib/docs "], &[3, 5]),
+            (&["*.{yaml,yml}"], &[0, 1, 2]),
+            (&["docs/**/*.yaml"], &[2]),
+            (&["docs/**"], &[1, 2, 3]),
+            (&["play*/?.ts"], &[5, 6]),
+            (&["[id]/page+.tsx"], &[7]),
+            (&["yaml"], &[]),
+            (&["*.{yaml"], &[]),
+        ] {
+            let all = Paths::Files(patterns.iter().map(|p| p.to_string()).collect());
+            let re = pattern("include", &all).unwrap().unwrap();
+            let found: Vec<_> = (0..paths.len())
+                .filter(|i| re.is_match(paths[*i]))
+                .collect();
+            assert_eq!(found, expected, "{patterns:?}");
+        }
+        for none in [vec![], vec!["".into(), " / ".into()]] {
+            assert!(pattern("include", &Paths::Files(none)).unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn a_project_opens_on_its_readme() {
         let mut paths = [
             ".github/README.md",
@@ -266,6 +396,32 @@ mod tests {
                 "a.rs"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn folders_can_come_before_files() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        for path in ["a.rs", "b/x/one", "b/two", "b.d/three", "c", "d/four"] {
+            let path = repo.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        let api = crate::Api::open(root.path(), 0, "a".repeat(64)).await;
+        let api = api.unwrap();
+        let shot = api.explore(json!({"repo":repo})).await.unwrap();
+        let order = ["b.d/three", "b/x/one", "b/two", "d/four", "a.rs", "c"];
+        for (at, around) in order.iter().enumerate() {
+            let page = json!({"exploration_id":shot["exploration_id"],"around":around,"folders_first":true});
+            let page = api.viewer_request("file_tree", page).await.unwrap();
+            let page = axum::body::to_bytes(page.into_body(), 1 << 20).await;
+            let page: Value = serde_json::from_slice(&page.unwrap()).unwrap();
+            let paths = page["files"].as_array().unwrap().iter();
+            let paths: Vec<_> = paths.map(|f| f["path"].as_str().unwrap()).collect();
+            assert_eq!(paths, order);
+            assert_eq!(page["position"], at);
+        }
+        api.shutdown().await;
     }
 
     #[tokio::test]

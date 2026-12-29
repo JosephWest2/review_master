@@ -79,6 +79,9 @@ milliseconds unless a row says otherwise.
   encoding all 6,555 links in `config.rs` (4,389 lines) took 12.31 / 12.55 / 12.59 ms
   after switching files and 9.13 / 9.35 / 10.26 ms on repeat. All 61 requests in each
   case finished within 20 ms (Linux release, three cores, 2026-12-22, `820f027a`).
+- With a Java index, all 17,655 links in Commons Lang 3.17.0 `ArrayUtilsTest.java` (6,580 lines)
+  took 30.0 / 31.8 ms (median / p95 of 60) after switching files and 22.7 / 24.7 on repeat, 23 and
+  17 per 5,000 lines (2026-12-29, 2e411170, a 4-core machine where the 20 ms are 29).
 - Links of a Go file whose 5,000 calls all have their definition in another module (2026-12-28, a
   4-core machine 1.5 times slower than that of the budget, two files in turn). 20 ms there are 29 here.
   With two, four and eight indexes it is 26 to 28 ms of work, 18 on the budget machine. With one, when

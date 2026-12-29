@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createRoot, on } from "solid-js";
 import type { Interval, Side } from "../api";
+import { behaviour } from "../behaviour";
 import { type Command, choice, closesCard, tip } from "../commands";
 import { ownRules } from "../look";
 import type { Place, Position } from "../navigation";
@@ -78,10 +79,14 @@ function pin(node: HTMLElement, name: string, px: number) {
   node.style.setProperty(name, `${px}px`, "important");
 }
 // The one place for what a jump goes to: its middle is a third of the way down,
-// so that the lines above it show, and a tall target starts at the top. This is
-// the room above it. The scroller clamps at either edge of the file.
-const roomAbove = (pane: number, target: number) =>
-  Math.max(0, pane / 3 - target / 2);
+// so that the lines above it show, or where the setting puts it. A tall target
+// starts at the top. This is the room above it. The scroller clamps at either
+// edge of the file.
+function roomAbove(pane: number, target: number) {
+  const place = behaviour("viewer.jump_position");
+  if (place === "top") return 0;
+  return Math.max(0, pane / (place === "center" ? 2 : 3) - target / 2);
+}
 interface Options {
   pane: Pane;
   openingScale: number;
@@ -422,6 +427,13 @@ export function renderCode(
       const old = unchanged(rows.data.get(i));
       if (line && old) same = { old, line, offset: top - heights.top(i) };
     }
+    const seen: Position["seen"] = [];
+    for (let i = row; i < total && heights.top(i + 1) <= bottom; i++) {
+      const { head, base } = rows.data.get(i) ?? {};
+      const offset = top - heights.top(i);
+      if (offset <= 0 && (head || base))
+        seen.push([head?.line, base?.line, offset]);
+    }
     const click =
       pressed && visible(pressed.row)
         ? rows.data.get(pressed.row)?.[pressed.side]
@@ -438,6 +450,7 @@ export function renderCode(
         baseId: page.before?.id,
         headId: page.after?.id,
         same,
+        seen,
         around: !same && data?.head ? textAround(rows, cell.line) : undefined,
         headAnchor,
         headOffset,
@@ -1390,7 +1403,10 @@ export function renderCode(
   function change(direction: number, round = true, opening = false) {
     const places = page.marks?.changes.map((r) => r[0]) ?? [];
     if (direction < 0) places.reverse();
-    const next = places.find((n) => (n - active) * direction > 0);
+    // A file that opens can be at its first change already.
+    const next = opening
+      ? places[0]
+      : places.find((n) => (n - active) * direction > 0);
     const to = next ?? (round ? places[0] : undefined);
     if (to === undefined) return false;
     jump(to, undefined, 1, opening ? "open" : "line");

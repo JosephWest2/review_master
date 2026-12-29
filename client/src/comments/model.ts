@@ -128,6 +128,19 @@ export function post(
 export function reply(thread_id: string, body: string) {
   return request<void>("human_reply", { thread_id, body });
 }
+// Without a body it is discarded.
+export function edit(
+  review_id: string | undefined,
+  thread_id: string,
+  comment: string,
+  body?: string,
+) {
+  const change = { review_id, thread_id, comment, body };
+  return request<void>("edit_held_comment", change);
+}
+// Where a held comment with this text is, or -1.
+export const heldAt = (t: Thread | undefined, text?: string) =>
+  t?.comments.map((c) => c.draft && c.body === text).lastIndexOf(true) ?? -1;
 export function resolve(thread_id: string, resolved: boolean) {
   return request("resolve", { thread_id, resolved });
 }
