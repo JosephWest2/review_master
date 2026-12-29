@@ -270,6 +270,39 @@ export async function keepsThePlace(page, root, env, rvw) {
       const next = [...el.querySelectorAll("h2")].find((h) => h.getBoundingClientRect().top > pane);
       return [next.textContent, Math.round(next.getBoundingClientRect().top - pane)];
     });
+  const began = await heading();
+  // The first such heading that the source shows, and where.
+  const headed = (wanted = "Part ") =>
+    code.evaluate((el, wanted) => {
+      const { left, top } = el.getBoundingClientRect();
+      for (let y = 5; ; y += 10) {
+        const row = document.elementFromPoint(left + 300, top + y)?.closest(".row");
+        if (!row && y > el.clientHeight) return [];
+        const [text] = row?.textContent.match(/Part \d+/) ?? [];
+        if (text?.startsWith(wanted))
+          return [text, Math.round(row.getBoundingClientRect().top - top)];
+      }
+    }, wanted);
+  const number = (text) => Number(text.match(/Part (\d+)/)[1]);
+  const turn = async (pane) => {
+    await press("m");
+    await (pane === code ? shows("guide.md") : guide.locator("h2").first().waitFor());
+    await frames(page);
+  };
+  // The source opens at the place that was in view, and back is where it began. After a
+  // move the new place counts.
+  await turn(code);
+  const first = await headed(began[0]);
+  assert.ok(Math.abs(first[1] - began[1]) < 25, `${first}, not ${began}`);
+  await turn(guide);
+  assert.deepEqual(await heading(), began);
+  await turn(code);
+  await scroll(code, (await top(code)) + 1200);
+  const [further] = await headed();
+  await turn(guide);
+  const [reads] = await heading();
+  assert.ok(number(reads) > number(began[0]) + 5, reads);
+  assert.ok(Math.abs(number(reads) - number(further)) < 3, `${reads}, not ${further}`);
   const was = await heading();
   await press("Control+f");
   await shows("guide.md");
@@ -294,17 +327,10 @@ export async function keepsThePlace(page, root, env, rvw) {
   await shows("guide.md");
   await frames(page);
   await scroll(code, (await top(code)) + 1200);
-  const read = await code.evaluate((el) => {
-    const { left, top } = el.getBoundingClientRect();
-    const rows = Array.from({ length: 10 }, (_, i) =>
-      document.elementFromPoint(left + 300, top + 80 + 20 * i).closest(".row"),
-    );
-    return rows.find((row) => row?.textContent.includes("## Part")).textContent;
-  });
+  const [read] = await headed();
   await press("Escape");
   await guide.locator("h2").first().waitFor();
   await frames(page);
-  const number = (text) => Number(text.match(/Part (\d+)/)[1]);
   assert.ok(Math.abs(number((await heading())[0]) - number(read)) < 3, read);
   // The end of the source comes before the line at the top of the document's end.
   // Wrapped lines get their heights only once they are drawn.
