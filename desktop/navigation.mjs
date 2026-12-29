@@ -3516,6 +3516,35 @@ export async function autoscroll(page) {
   };
   const near = await travel(0, [50, 16, 10]);
   const far = await travel(0, [130, 16, 10]);
+  // A person sets the speed, and 0 turns it off.
+  const speed = async (value) => {
+    const read = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/owner/find_settings") &&
+        r.request().postDataJSON().keys?.includes("viewer.autoscroll"),
+    );
+    await page.evaluate(async (value) => {
+      const { owner } = await import("/session.js");
+      const answer = await owner("change_settings", {
+        changes: [{ key: "viewer.autoscroll", value }],
+      });
+      if (!answer.ok) throw Error(await answer.text());
+    }, value);
+    await (await read).finished();
+    // Its notice would cover the code.
+    const notice = page.locator(".messages > div").filter({ hasText: "Middle-click scrolling" });
+    await notice.getByLabel("Dismiss").click();
+    await notice.waitFor({ state: "detached" });
+    await frames(page);
+  };
+  await speed(300);
+  const fast = await travel(0, [130, 16, 10]);
+  assert.ok(Math.abs(fast - 3 * far) <= 3, `${fast} px at 300%, and ${far} px at 100%`);
+  await speed(0);
+  await page.mouse.click(...(await inside(file)), middle);
+  await frames(page);
+  assert.equal(await mark.count(), 0);
+  await speed(100);
   const slow = await travel(0, [130, 80, 2]);
   assert.ok(near > 0 && far > near * 3, `${near} px near and ${far} px far`);
   assert.ok(Math.abs(far - slow) <= 2, `${far} px in 10 frames and ${slow} px in 2`);

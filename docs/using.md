@@ -107,6 +107,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   shows its number above the code. `Alt-Down` and `Alt-Up` still move between changes.
   Without a reading list, and in a comparison while you explore, `j` and `k` go through the changed
   files in the order of the explorer, and `Alt-Down` and `Alt-Up` go on into the next one.
+  `viewer.after_last_change` can make them go round in the file, stop there, or go on with a list too.
+  The list then stays at the entry it was at.
   A changed symbolic link is a stop too, which only says what it is.
   The line above the code also says when the layout hides the range you are at, and how many
   ranges a shortened file no longer has. A reload keeps the range, the layout and the scroll
@@ -175,17 +177,22 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   fold them. They stay open while the new side changes, and fold when you open another file or
   compare with another old version of this one. The count is amber when there is a comment on one
   of its lines. Press `u` again to return. Set
-  `viewer.default_layout` to `new` to open comparisons this way. Following an old-side
+  `viewer.default_layout` to `new` to open comparisons this way, or to `new_changes_only` or
+  `split_changes_only` for just the changes. Following an old-side
   target switches to **Split** for that visit without changing the default. `u` hides it again.
 - Switch between **Whole file** and **Changes only** with `z`. In Changes only, a row counts the
   unchanged lines left out at each place, and any comments on them. Click it, or press `Shift+U`
   on the line below, to show the lines, and again to fold them. *Go to line* and a step to
   the next match show them too. They stay open while the new side changes, and *Back* opens them
-  again. Press `y` to wrap lines.
+  again. `viewer.context_lines` sets how many lines stay around each change, 0 to 100. With 0, New
+  only still keeps one beside removed lines, to count them on. Press `y` to wrap lines.
+- A jump puts its line a third of the way down. `viewer.jump_position` can put it at the top or in
+  the center instead. A line already in view does not move.
 - Long lines scroll sideways together. Use the bar below the code, Shift and the wheel, or `←`
   and `→`. In split view each side has its own bar.
 - Middle click code, a panel or a document, then move the pointer to scroll that way. Click, press a
   key or turn the wheel to stop. You can also hold the button, move and let go.
+  `viewer.autoscroll` sets its speed in percent, and 0 turns it off.
 - Changed words have a highlight and underline by default, red for removals and green for
   additions. Change either in *Settings → Appearance*.
 - Drag the right edge of the side panel, the divider below the expanded reading list, or the
@@ -330,8 +337,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - Where an index has less than the parser, you get the parser's: the comment of a declaration that
   the index does not describe, and the import for the name of a Go package. In Rust and Python the
   name of a module leads to its file.
-- `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python
-  and Go [project in the repository](#precise-index-projects), one at a time. The first build fetches the
+- `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python, Go
+  and Java [project in the repository](#precise-index-projects), one at a time. The first build fetches the
   indexer and a private Node runtime where needed. Builds can run project code and take minutes.
   The parser keeps answering while they run. [Choose one language](agents.md#which-operations-are-where)
   to build or detach with `--language`, or one directory with `--project`. `rvw index detach <rev>` clears them all.
@@ -343,6 +350,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the
   build request say so before the build runs. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
+- [Java](#java-projects) needs a JDK, 17 or newer, and the project's Maven or Gradle.
 - You can commit while an index builds. If a file or another input differs at the end, or a file was
   changed and changed back, the build discards the result, names a file and asks you to build again.
   For Rust, a new file counts only if it is source, a manifest or a Cargo or toolchain setting. A file the indexer reached through a link to a
@@ -365,7 +373,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   `index.rebuild_seconds` to have what was built once built again when its code has been unchanged for
   that long. This happens only while a window shows the repository. After three builds in a row
   during which files changed it waits for the next edit, because the build itself can be what writes
-  them, and after three that failed it waits until you ask. The panel says so.
+  them, and after three that failed it waits until you ask. The panel says so. Java source that does
+  not compile yet is no such failure: the next edit starts another build.
   A file that something writes after each build, such as a log, keeps it building unless Git ignores
   the file. A project whose index you detach is not built again by itself, until you ask for it.
 - The status line says *Building index…* during a build, or that it waits for one of another
@@ -375,7 +384,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - TypeScript and JavaScript check extended and referenced configs, root lockfiles and package
   manager install markers. Python checks the active virtual environment, interpreter, package
   names, distribution versions and `.pth` files. Go checks the module, workspace, sums, vendor
-  manifest, toolchain and Go settings. A Python or TypeScript index built without packages is out
+  manifest, toolchain and Go settings. Java checks the JDK, `~/.m2/settings.xml`, Gradle's
+  `gradle.properties` and the Java, Maven, Gradle and Android variables. A Python or TypeScript index built without packages is out
   of date once they are installed. An index answers for the settings shown by
   `rvw index list` and when opening a repository. Only `rvw index build` compares the
   caller's environment and rebuilds for different settings, even after a restart.
@@ -385,7 +395,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   running, until then. Use `--repo` to check one working tree. Without it, list checks
   each repository with a saved index.
   A hand edit inside an unexported installed package or the Go module cache that leaves names,
-  versions and install markers unchanged can go unnoticed until the next build.
+  versions and install markers unchanged, or a Java dependency installed again under the same
+  version, can go unnoticed until the next build.
 - A build removes this repository's older indexes. Those of the last five commits built stay
   (`index.max_commits`), and those of uncommitted states that a page read in the last day. Any that
   is in a review, has a comment or is in an open window stays too, and one attached by hand until you
@@ -548,9 +559,9 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   until you close it. The side panel also returns to its setting when the window turns narrow or
   wide, and the reading list after you explore a repository without one.
 - *Appearance* sets the fonts, sizes and colour scheme in every open window, and shows or hides
-  each part of the code view, such as line numbers or the `+` signs. *Colors* changes single
-  colours of the scheme, of the code and of the window around it. The sample at the top shows them
-  as you change them, also in a search that finds one of these settings.
+  each part of the code view, such as line numbers, only the old ones in Unified, or the `+` signs.
+  *Colors* changes single colours of the scheme, of the code and of the window around it. The sample
+  at the top shows them as you change them, also in a search that finds one of these settings.
 - *Light color scheme* follows the operating system's light and dark mode: that scheme is on while the
   system is light, and *Color scheme* while it is dark. *Light colors* then holds your own colours
   for the light one, apart from *Colors*. Colours you chose before stay with *Color scheme*, and
@@ -712,7 +723,8 @@ git` lists the reader limits you can change. These you cannot:
 ### Precise index projects
 
 A build looks for `Cargo.toml`, `tsconfig.json`, `jsconfig.json`, `package.json`,
-`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt` and `go.mod` in the saved tree and
+`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `go.mod`, `pom.xml`,
+`settings.gradle`, `build.gradle` and their `.kts` forms in the saved tree and
 builds the directories that also hold source of that language.
 
 - `Pipfile` and `pyrightconfig.json` mark a Python project too.
@@ -749,6 +761,29 @@ builds the directories that also hold source of that language.
   and building again builds it. When a Rust build writes `Cargo.lock`, an index that was current
   needs a new build.
   Beyond the limit it is listed as cancelled, with the reason.
+
+### Java projects
+
+scip-java compiles main and test sources with the project's own Maven or Gradle build, using your
+caches and settings as that build would. The source has to compile.
+
+- The build runs in a private copy of the saved files, the ignored build inputs and the Git
+  history. Your `target/`, `build/` and `.gradle` are neither read nor written, so each build
+  compiles everything and needs disk space for it. Other worktrees in the repository and links that
+  lead out of it are left out. A build that reads files outside by relative path does not find
+  them, and one whose settings name an absolute path still writes there.
+- scip-java cannot build under a path with a space. If the data directory has one, as on macOS,
+  the copy is made in `~/Library/Caches/review-master`, on Linux in `~/.cache/review-master`.
+- The wrapper (`mvnw` or `gradlew`) closest above the project is used, then `mvn` or `gradle`
+  on `PATH`. A directory with both kinds of build uses Maven, unless only Gradle has a wrapper.
+- `JAVA_HOME` is used, then the JDK of `java` on `PATH`. If neither is 17 or newer and starts,
+  another JDK in a usual location is used, 21 first. `rvw index list` shows the choice.
+- Maven runs without the Enforcer, Checkstyle, Spotless and RAT checks. A module that needs another
+  one's packaged file, such as a shaded jar, finds it only after `mvn install`, which writes
+  `target/` directories into the checkout and the modules into `~/.m2`.
+- Generated sources are compiled and then skipped, since the saved tree does not hold them.
+- Error Prone options that span several lines in `pom.xml` make the compile fail in scip-java
+  0.14.2.
 
 ### Precise index limits
 

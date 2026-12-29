@@ -1,3 +1,4 @@
+import { behaviour } from "./behaviour";
 import { closes } from "./commands";
 import { element } from "./viewer/paint";
 
@@ -48,11 +49,12 @@ function scrollers(from: Element) {
   return { across, down };
 }
 
-// Pixels per second, on the curve Chromium uses.
+// Pixels per second, on the curve Chromium uses at 100%.
+const share = () => behaviour("viewer.autoscroll") / 100;
 const speed = (distance: number) =>
   Math.abs(distance) < still
     ? 0
-    : Math.sign(distance) * 0.008 * Math.abs(distance) ** 2.2;
+    : share() * Math.sign(distance) * 0.008 * Math.abs(distance) ** 2.2;
 
 // Scrolls and says what is left to do. The browser rounds to the pixels of
 // the display, which at a low zoom are larger than one here.
@@ -179,6 +181,7 @@ function press(e: Event) {
     if (stop) stop();
     else if (
       e.button === 1 &&
+      share() &&
       e instanceof PointerEvent &&
       !e.target.closest("a[href]") &&
       !field(e.target) &&

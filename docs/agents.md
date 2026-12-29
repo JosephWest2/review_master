@@ -68,7 +68,7 @@ request and under `parser` in `list_indexers`. So do files without precise answe
 a tenth of the project's, and a project that only one side of a comparison has an index for. What concerns several projects
 is said with the first and names the others.
 
-The indexer languages are `rust`, `typescript` (also `javascript`), `python` and `go`.
+The indexer languages are `rust`, `typescript` (also `javascript`), `python`, `go` and `java`.
 A build [finds the projects](using.md#precise-index-projects) in the repository and runs one
 after another, Rust first and then the largest first. One failure leaves the others running or
 queued. `builds` reports each project and `build` gives the first. A request builds up to
@@ -283,5 +283,5 @@ Limits held in settings are named by key; `find_settings` with `keys` gives the 
 | Viewer windows waiting to open | 64 | The next launch fails |
 | Snapshot and comparison budgets | `git.*` | A working-tree capture warns `paths_omitted` (side, count, sample paths); a comparison's line `stats` are null |
 | A repository settings file | 256 KiB | The file is ignored with a warning |
-| The indexer and the processes it starts | `index.memory_mb`, `index.timeout_minutes`; one at a time | Exceeding a limit stops the build. A warning reports when memory cannot be measured. |
+| The indexer and the processes it starts, a Gradle daemon included | `index.memory_mb`, `index.timeout_minutes`; one at a time | Exceeding a limit stops the build. A warning reports when memory cannot be measured. |
 | Waiting on a build with `list_indexers` | 60 s | Returns the build as it is then; ask again |

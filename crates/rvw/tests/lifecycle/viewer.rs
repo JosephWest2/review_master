@@ -374,6 +374,26 @@ fn changes_only_counts_the_lines_it_leaves_out() {
         );
         assert_eq!(located["base"], json!([counted]));
     }
+    // A person sets how many lines stay around a change.
+    for (layout, rows) in [("unified", [2, 5, 8]), ("split", [2, 4, 6])] {
+        let close = page(layout, json!([]), json!({"context":0}));
+        assert_eq!(
+            left_out(&close),
+            [
+                json!([0, 1, 9]),
+                json!([rows[0], 10, 29]),
+                json!([rows[1], 31, 37]),
+                json!([rows[2], 39, 60])
+            ]
+        );
+        let wide = page(layout, json!([]), json!({"context":100}));
+        assert!(left_out(&wide).is_empty());
+    }
+    let mut request = json!({
+        "review_id":receipt["review_id"],"revision":1,"path":"pieces","context":101
+    });
+    let refused = h.owner_status("file_rows", request.take(), 400);
+    assert!(refused.to_string().contains("0 to 100"));
 }
 
 #[test]
@@ -484,6 +504,22 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
         json!([39, "kept 40", null, [45, 45], [47, 48]]),
     ];
     assert_eq!(removed(&folded), marks);
+    // Without lines around changes, one stays on each side to count them on.
+    let close = page("runs", &[], json!({"changes_only":true,"context":0}));
+    assert_eq!(close["total"], 7);
+    let counts = |row: usize, mark: &Value| {
+        let mut mark = mark.clone();
+        mark[0] = json!(row);
+        mark
+    };
+    assert_eq!(
+        removed(&close),
+        [
+            counts(0, &marks[0]),
+            counts(3, &marks[1]),
+            counts(6, &marks[2])
+        ]
+    );
     // Only the row that counts a run is marked in the overview.
     for (path, row) in [("first", 0), ("last", 1)] {
         let page = page(path, &[], json!({}));
