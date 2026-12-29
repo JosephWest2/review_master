@@ -426,6 +426,42 @@ impl Indexed {
     }
 }
 
+impl Snapshot {
+    /// Takes the files of another version in place of its own.
+    fn keeps(&mut self, first: &Self, files: &mut BTreeMap<String, Entry>) {
+        for (path, entry) in &first.files {
+            if files.get(path) == Some(entry) {
+                continue;
+            }
+            // One can have become a folder, or a folder a file.
+            files.retain(|p, _| {
+                let inside =
+                    |a: &str, b: &str| a.strip_prefix(b).is_some_and(|r| r.starts_with('/'));
+                !inside(p, path) && !inside(path, p)
+            });
+            files.insert(path.clone(), entry.clone());
+            if first.stored.contains(&entry.id) {
+                self.stored.insert(entry.id.clone());
+            }
+            for (all, some) in [
+                (&mut self.raw_filters, &first.raw_filters),
+                (&mut self.uncertain, &first.uncertain),
+                (&mut self.changing, &first.changing),
+            ] {
+                all.remove(path);
+                all.extend(some.get(path).cloned());
+            }
+            self.fingerprints.remove(path);
+            if let Some(id) = first.fingerprints.get(path) {
+                self.fingerprints.insert(path.clone(), id.clone());
+            }
+            if first.untracked.contains(path) && !self.untracked.contains(path) {
+                self.untracked.push(path.clone());
+            }
+        }
+    }
+}
+
 /// The blobs of the checkout.
 #[derive(Default)]
 struct Protected<'a> {
@@ -983,6 +1019,9 @@ impl Operation<'_> {
             self.preserve_index(&mut shot, &mut uncertain, &protected, &mut remaining)?;
         }
         files.extend(uncertain);
+        if let Some(first) = self.first.as_ref().filter(|_| only.is_none()) {
+            shot.keeps(first, &mut files);
+        }
         // The version before this one also has the parts with files that changed since the
         // commit.
         let before = kept::newest(only.is_none());

@@ -614,6 +614,7 @@ impl Reader {
             #[cfg(test)]
             on_read: None,
             blobs: BTreeMap::new(),
+            first: None,
         }
     }
 }
@@ -632,6 +633,8 @@ struct Operation<'a> {
     #[cfg(test)]
     on_read: Option<ReadHook<'a>>,
     blobs: BTreeMap<String, Arc<[u8]>>,
+    /// What a working tree has in some files, whatever is on disk by now.
+    first: Option<Snapshot>,
 }
 impl Operation<'_> {
     fn check(&self) -> Result<()> {

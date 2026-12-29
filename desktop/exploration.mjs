@@ -1321,10 +1321,10 @@ export async function firstFile(page, root, env, rvw, pair) {
     execFileSync("git", args, { cwd: repo, env, input, encoding: "utf8" }).trim();
   const launch = join(env.HOME, "launch");
   // It goes on after the browser was opened.
-  const open = async () => {
+  const open = async (path = "a.js") => {
     rmSync(launch, { force: true });
     const ended = new Promise((done) =>
-      execFile(rvw, ["a.js"], { cwd: repo, env }, (error, _, stderr) =>
+      execFile(rvw, [path], { cwd: repo, env }, (error, _, stderr) =>
         done({ code: error?.code ?? 0, stderr }),
       ),
     );
@@ -1338,19 +1338,39 @@ export async function firstFile(page, root, env, rvw, pair) {
   const names = Array.from({ length: 60_001 }, (_, i) => `many/${i}`);
   git(names.map((n) => `100644 ${blob}\t${n}\n`).join(""), "update-index", "--index-info");
   git(`${names.join("\n")}\n`, "update-index", "--skip-worktree", "--stdin");
-  writeFileSync(join(repo, "a.js"), "const one = 1;\nconst two = 2;\n");
-  git("", "add", "a.js");
+  const file = join(repo, "a.js");
+  const text = 'import { helper } from "./lib.js";\nhelper();\n';
+  writeFileSync(file, text);
+  writeFileSync(join(repo, "lib.js"), "export function helper() {}\n");
+  writeFileSync(join(repo, "README.md"), "[The library](lib.js)\n");
+  git("", "add", "a.js", "lib.js", "README.md");
   const row = (path) => page.locator(`.tree .file[data-path="${path}"]`);
   const code = page.locator('.code[aria-label="a.js"] .row').nth(1);
   const field = page.locator(".blurb textarea");
-  const listed = Promise.withResolvers();
-  const hold = (route) => listed.promise.then(() => route.continue()).catch(() => {});
-  await page.route("**/owner/explore", hold);
+  // Holds back one kind of answer, here the news that all files are listed.
+  const holds = async (name, only = () => true) => {
+    const gate = Promise.withResolvers();
+    const url = `**/owner/${name}`;
+    const wait = async (route) => {
+      if (only(route.request().postDataJSON())) await gate.promise;
+      await route.continue().catch(() => {});
+    };
+    await page.route(url, wait);
+    return async () => {
+      gate.resolve();
+      await page.unroute(url, wait);
+    };
+  };
+  let listed = await holds("explore");
   const { ended } = await open();
   await code.waitFor();
   const start = page.url();
   await page.locator(".files .late").waitFor();
   assert.equal(await row("a.js").count(), 0, "one file looks like all");
+  // What a name means depends on the others.
+  await code.getByText("helper").hover();
+  await page.locator(".signature").filter({ hasText: "lib.js" }).waitFor({ timeout: 20000 });
+  await page.mouse.move(0, 0);
   // Who looks for another one waits for the list.
   await page.keyboard.press("Control+p");
   await page.getByRole("combobox", { name: "Find a file" }).fill("many/59999");
@@ -1360,16 +1380,38 @@ export async function firstFile(page, root, env, rvw, pair) {
   // The list comes beside a comment. The page goes on when that is closed.
   await code.hover();
   await page.keyboard.press("c");
-  await field.fill("Why two?");
-  listed.resolve();
+  await field.fill("Why here?");
+  await listed();
   await row("a.js").waitFor();
-  assert.equal(await field.inputValue(), "Why two?");
+  assert.equal(await field.inputValue(), "Why here?");
   assert.equal(page.url(), start);
   assert.equal(await page.locator(".banner").count(), 0, "nothing changed on disk");
-  await field.fill("");
-  await page.keyboard.press("Escape");
+  const post = await holds("comment");
+  await field.press("Control+Enter");
+  await page.getByRole("status").filter({ hasText: "Saving when all files" }).waitFor();
+  assert.equal(await field.inputValue(), "Why here?");
+  await post();
   await page.waitForURL((url) => url.href !== start);
-  await page.unroute("**/owner/explore", hold);
+  await page.locator(".code .marker").waitFor();
+  // A link that was followed is not lost when the page goes on.
+  listed = await holds("explore");
+  const rows = await holds("file_rows", ({ path }) => path === "lib.js");
+  await (await open("README.md")).ended;
+  await page.locator(".md-link").click();
+  await listed();
+  await row("lib.js").waitFor();
+  await rows();
+  await page.locator('.code[aria-label="lib.js"] .row').waitFor();
+  // A file that goes away in that time stays on screen, as it would later.
+  listed = await holds("explore");
+  const { ended: gone } = await open();
+  await code.waitFor();
+  rmSync(file);
+  await gone;
+  await listed();
+  await page.getByRole("button", { name: "Reload", exact: true }).waitFor({ timeout: 12000 });
+  await code.waitFor();
+  writeFileSync(file, text);
   // The page and the command say what is wrong with the others.
   git(`100644 ${blob} 1\tconflict\n`, "update-index", "--index-info");
   const failed = await open();
@@ -1378,6 +1420,9 @@ export async function firstFile(page, root, env, rvw, pair) {
   await page.locator(".banner").filter({ hasText: wrong }).waitFor();
   const { code: status, stderr } = await failed.ended;
   assert.ok(status > 0 && stderr.includes(wrong), stderr);
+  git("", "update-index", "--force-remove", "conflict");
+  await row("a.js").waitFor({ timeout: 12000 });
+  await page.locator(".banner").waitFor({ state: "detached" });
 }
 
 // The commit has the tree that the index was built for.

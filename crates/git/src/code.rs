@@ -608,36 +608,63 @@ impl Code {
 impl Reader {
     /// Capture a single side without review policy, pins or a nonempty diff.
     pub fn capture(&self, name: &str) -> core::Result<Value> {
-        self.capture_files(name, None)
-    }
-
-    /// With `only`, a version of these files alone, to show while the others are listed.
-    /// Its `partial` names them, and it has no tree, so no index belongs to it.
-    pub fn capture_files(
-        &self,
-        name: &str,
-        only: Option<&BTreeSet<String>>,
-    ) -> core::Result<Value> {
         let mut op = self.operation();
-        let (mut snapshot, reference) = if name == "WORKTREE" {
-            let shot = match only {
-                Some(paths) => op.some(paths),
-                None => op.worktree(),
-            };
-            (shot.map_err(invalid)?, None)
+        let (snapshot, reference) = if name == "WORKTREE" {
+            (op.worktree().map_err(invalid)?, None)
         } else {
             // Direct comparisons only need the named local commits.
             let (id, reference) = op.resolve(name).map_err(invalid)?;
-            let shot = match only {
-                Some(paths) => op.commit_paths(&id, Some(paths)),
-                None => op.commit(&id),
-            };
-            (shot.map_err(invalid)?, reference)
+            (op.commit(&id).map_err(invalid)?, reference)
         };
-        if only.is_some() {
-            snapshot.tree.clear();
-            snapshot.partial = true;
+        self.side(op, name, snapshot, reference)
+    }
+
+    /// A version of these files alone, to show while the others are listed. Its `partial`
+    /// names them, and it has no tree, so no index belongs to it.
+    pub fn capture_first(&self, name: &str, files: &BTreeSet<String>) -> core::Result<Value> {
+        let mut op = self.operation();
+        let (mut snapshot, reference) = if name == "WORKTREE" {
+            (op.some(files).map_err(invalid)?, None)
+        } else {
+            let (id, reference) = op.resolve(name).map_err(invalid)?;
+            let shot = op.commit_paths(&id, Some(files)).map_err(invalid)?;
+            (shot, reference)
+        };
+        snapshot.tree.clear();
+        snapshot.partial = true;
+        let files: Vec<_> = snapshot.files.keys().cloned().collect();
+        let mut side = self.side(op, name, snapshot, reference)?;
+        side["partial"] = json!(files);
+        Ok(side)
+    }
+
+    /// The version with all files that belongs to one of `capture_first`. It has the same
+    /// text in those files, also when they changed on disk since.
+    pub fn capture_rest(&self, first: &Value) -> core::Result<Value> {
+        if let Some(commit) = first["commit"].as_str() {
+            // A branch can have moved since.
+            let mut side = self.capture(commit)?;
+            for name in ["requested", "requested_ref"] {
+                if let Some(value) = first.get(name) {
+                    side[name] = value.clone();
+                }
+            }
+            return Ok(side);
         }
+        let mut op = self.operation();
+        let first = op.read(first).map_err(invalid)?;
+        op.first = Some(first);
+        let snapshot = op.worktree().map_err(invalid)?;
+        self.side(op, "WORKTREE", snapshot, None)
+    }
+
+    fn side(
+        &self,
+        mut op: Operation<'_>,
+        name: &str,
+        snapshot: Snapshot,
+        reference: Option<String>,
+    ) -> core::Result<Value> {
         // A branch is the same place whether its short or its full name was sent.
         let name = reference.as_deref().unwrap_or(name);
         let mut side = op.save(&snapshot, name, None).map_err(invalid)?;
@@ -649,9 +676,6 @@ impl Reader {
             if let Some(name) = branch.strip_prefix("refs/heads/") {
                 side["branch"] = json!(name);
             }
-        }
-        if only.is_some() {
-            side["partial"] = json!(snapshot.files.keys().collect::<Vec<_>>());
         }
         Ok(side)
     }

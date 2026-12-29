@@ -2181,7 +2181,7 @@ export function App() {
     // person has open or marked holds it any more, or when they rest at other lines.
     const refresh = behaviour("viewer.refresh_ms");
     const every = first ? Math.min(250, refresh) : refresh;
-    const asks = !first && behaviour("viewer.changed_file") === "ask";
+    const asks = behaviour("viewer.changed_file") === "ask";
     let pause = every;
     let again = 0;
     // Each look at a very large repository keeps a processor busy for a while, so the page
@@ -2256,7 +2256,7 @@ export function App() {
           if (!newer())
             setFound({ from, exploration_id, since: Date.now(), stays: false });
           goesTo();
-          if (!changed && (comments.visible() || launcher() || panel())) return;
+          if (comments.visible() || launcher() || panel() || linking) return;
         }
         if (comments.visible()) waits(exploration_id, true);
         else {
@@ -3002,7 +3002,13 @@ export function App() {
     );
   }
   // A link in a document opens a file of the same snapshot, or goes to a heading.
+  // A link that was followed waits for the list of files, and the page for the link.
+  let linking = 0;
   async function openLink(to: string) {
+    linking++;
+    await followLink(to).finally(() => linking--);
+  }
+  async function followLink(to: string) {
     const doc = display()?.document;
     const from = path();
     if (!doc || !from) return;

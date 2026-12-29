@@ -263,7 +263,7 @@ impl Api {
         };
         let (scope, rev) = if opening {
             let mut fields = shot.as_object().cloned().unwrap_or_default();
-            self.saved_subject(&mut fields).await?
+            self.shown_subject(&mut fields, true).await?
         } else {
             self.subject(&shot).await?
         };
@@ -371,10 +371,14 @@ impl Api {
             } else {
                 let notes = places(&v["notes"], true, false)?;
                 result["notes"] = json!(self.check_places(repo.clone(), rev, notes.clone()).await?);
+                let mut saved = shot.clone();
+                if let Some(id) = shot["exploration_id"].as_str() {
+                    saved["exploration_id"] = json!(self.exploration(id).await?.0);
+                }
                 Some(Set {
                     agent,
                     session: session.clone(),
-                    snapshot: shot.clone(),
+                    snapshot: saved,
                     notes,
                 })
             };

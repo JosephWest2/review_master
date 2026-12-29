@@ -1056,6 +1056,7 @@ export function feedback(
           thread={current()}
           original={d.gone ? () => openDraft(d) : openOriginal()}
           pending={pending()}
+          lists={!!view()?.revision.payload.head.partial}
           active={active()}
           ended={active() ? undefined : view()?.entry?.review.status}
           hold={hold()}
