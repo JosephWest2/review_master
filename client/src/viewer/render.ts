@@ -953,6 +953,10 @@ export function renderCode(
   // How far the code went up for the second pane to leave the line that is read
   // in view. It goes back when there is room again, unless the reader scrolled.
   let lifted = { by: 0, to: 0 };
+  // Where the second pane is.
+  const paneAt = () =>
+    second && host.closest<HTMLElement>(".panes")?.dataset.place;
+  let wasAt = paneAt();
   // Where the pane was on the screen. The interface's size moves it.
   let edge = host.getBoundingClientRect().top;
   // The scale of the current layout.
@@ -2006,23 +2010,32 @@ export function renderCode(
     { signal },
   );
   // The second pane opens, closes, moves or changes size. The line that is read
-  // keeps its height, or comes up as far as it needs to stay in view.
+  // keeps its height, or comes up as far as it needs to stay in view. A pane that
+  // moves takes its line along, as far down as it was for the height of the pane.
   function beside() {
     const inView = (row: number) =>
       heights.top(row + 1) > drawnTop && heights.top(row) < drawnTop + height;
     const chosen = selection?.clicked && selection.anchor.row;
+    // The pointer crosses other lines of the pane on its way to a button.
+    const opened = second && range && followsMouse() && range.first - 1;
     const row =
       typeof chosen === "number" && inView(chosen)
         ? chosen
-        : inView(active)
-          ? active
-          : heights.row(drawnTop);
-    // A note above can have made room for the pane.
+        : typeof opened === "number" && inView(opened)
+          ? opened
+          : inView(active)
+            ? active
+            : heights.row(drawnTop);
     const before = edge;
     edge = host.getBoundingClientRect().top;
-    const up = (lifted.to === drawnTop ? lifted.by : 0) + before - edge;
-    const y = heights.top(row) - drawnTop + up;
     const pane = host.clientHeight;
+    let y = heights.top(row) - drawnTop;
+    if (lifted.to === drawnTop) y += lifted.by;
+    // A note above can have made room for the pane.
+    if (!second) y += before - edge;
+    const now = paneAt();
+    if (now !== wasAt) y = Math.max(0, (y * pane) / height);
+    wasAt = now;
     if (height !== pane) hint.clear();
     height = pane;
     if (width !== host.clientWidth) {

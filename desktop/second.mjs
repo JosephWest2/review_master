@@ -416,6 +416,72 @@ async function versions(page, url, revise, show) {
   await gone(second(page));
 }
 
+// The line that it was opened for, or the one that is read in it, moves with it, and
+// each button of its bar can be reached.
+async function moves(page, url) {
+  const size = page.viewportSize();
+  const code = second(page).locator(".code");
+  const at = (place) => page.locator(`.panes[data-place=${place}]`).waitFor();
+  for (const read of ["opened", "wrapped", "clicked"]) {
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await open(page, url);
+    await at("right");
+    let text = "function add200";
+    if (read === "wrapped") {
+      await page.keyboard.press("y");
+      await second(page).locator(".code.wrap .row").first().waitFor();
+    }
+    if (read === "clicked") {
+      text = "function add202";
+      await page.mouse.click(...(await point(page, text, "add202", "head", code)));
+    }
+    // How far down the line is, as a share of the pane.
+    const share = async () => {
+      await frames(page);
+      const box = await code.boundingBox();
+      return ((await y(code, text)) - box.y) / box.height;
+    };
+    const first = await share();
+    assert.ok(first > 0.2 && first < 0.6, `${read}: the line is at ${first} of the pane`);
+    const kept = async (place, how) => {
+      await at(place);
+      const now = await share();
+      // In a narrow window the bars above and long lines wrap in a step of their own.
+      assert.ok(Math.abs(now - first) < 0.1, `${read}: ${how} moved it from ${first} to ${now}`);
+    };
+    await page.keyboard.press("Shift+V");
+    await kept("bottom", "The key");
+    await second(page).getByRole("button", { name: "Move right" }).click();
+    await kept("right", "The button");
+    await change(page, "viewer.second_pane", "auto");
+    await page.setViewportSize({ width: 1000, height: 900 });
+    await kept("bottom", "A narrow window");
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await kept("right", "A wide window");
+    if (read === "wrapped") await page.keyboard.press("y");
+  }
+  await change(page, "viewer.second_pane", "right");
+  await at("right");
+  for (const width of [1440, 1100, 620]) {
+    await page.setViewportSize({ width, height: 900 });
+    await frames(page);
+    const cut = await second(page).evaluate((pane) => {
+      const { left, right } = pane.getBoundingClientRect();
+      return [...pane.querySelectorAll(".secondHead button")]
+        .filter((button) => {
+          const box = button.getBoundingClientRect();
+          return !box.width || box.left < left - 1 || box.right > right + 1;
+        })
+        .map((button) => button.textContent);
+    });
+    assert.deepEqual(cut, [], `cut off in a window of ${width} px`);
+  }
+  await change(page, "viewer.second_pane", "auto");
+  await page.setViewportSize(size);
+  await page.keyboard.press("q");
+  await gone(second(page));
+}
+
 // To the right where both fit at a readable width, and at the bottom elsewhere.
 async function place(page, url, noted) {
   const size = page.viewportSize();
@@ -496,6 +562,7 @@ export async function secondPane(page, root, env, rvw, browser) {
   if (browser) {
     await documentKeys(page, url);
     await place(page, url, noted.url);
+    await moves(page, url);
   }
   await versions(
     page,

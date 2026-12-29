@@ -72,17 +72,21 @@ main:has(.panes[data-place="bottom"]) .note {
   flex: none;
   color: var(--muted);
 }
-/* The path comes before the rest in a narrow pane. */
-.secondHead strong {
-  flex: 0 1 auto;
-  min-width: 5rem;
+/* The path comes before the rest in a narrow pane. What does not fit beside its
+   shortest form takes another row, so that every button can be reached. */
+.secondHead {
+  flex-wrap: wrap;
 }
-@container (width < 44rem) {
+.secondHead strong {
+  flex: 1000 1 5rem;
+  max-width: max-content;
+}
+@container (width < 52rem) {
   .secondHead :is(.provenance, .wide) {
     display: none;
   }
 }
-@container (width < 28rem) {
+@container (width < 36rem) {
   .secondHead small {
     display: none;
   }
