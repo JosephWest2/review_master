@@ -504,7 +504,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - The explorer shows every file of the snapshot (a commit exactly, a working tree without ignored
   files), with status letters in a comparison and a dot on listed files, and reveals the open file.
   With more than 4,096 files it reads a folder when you open it. With more than 60,000 the first
-  file is there before the explorer has the list.
+  file is there before the explorer has the list, and a comment on it is saved when all are listed.
   `explorer.order` can put folders first, also for `j` and `k`. With `explorer.follow` off the
   explorer stays where it is, and `e` goes to the open file.
   Moved files are found the way `git diff -M` finds them. With very many left to compare, those
