@@ -173,9 +173,9 @@
 }
 .blurb textarea {
   resize: vertical;
-  /* As high as the text. */
+  /* As high as the text, which then ignores the number of rows. */
   field-sizing: content;
-  min-height: 3.8rem;
+  min-height: calc(2lh + 1.4rem + 2px);
   max-height: 36vh;
   padding: 0.7rem;
   font-size: 1.04rem;
