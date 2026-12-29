@@ -145,6 +145,11 @@ struct Symbol {
     /// itself comes after them.
     overloads: bool,
     external: bool,
+    /// scip-dotnet leaves out the uses that name type arguments, as in Box<int>.
+    generic: bool,
+    /// It counts the overloads of such a method, and of an extension method, only
+    /// where they are declared. A call always means the first one.
+    loose: bool,
     /// Defined by a library too, if it is defined here.
     elsewhere: bool,
     /// A definition here is no specialization, which has "<" after the name.
@@ -269,6 +274,26 @@ fn macros(
     Ok(words)
 }
 
+/// Every word in the Razor files of a project.
+fn page_words(project: &str, reader: &Reader, snapshot: &Snapshot) -> Result<HashSet<String>> {
+    let page = |path: &str| {
+        (project == "." || Path::new(path).starts_with(project))
+            && (path.ends_with(".razor") || path.ends_with(".cshtml"))
+    };
+    let files = snapshot.files().iter().filter(|(path, _)| page(path));
+    let mut entries = files.map(|(p, e)| (p.clone(), (e.size, ()))).peekable();
+    let mut words = HashSet::new();
+    while entries.peek().is_some() {
+        let batch = batch(&mut entries, reader);
+        for blob in contents(&batch, reader, snapshot)?.into_iter().flatten() {
+            let text = String::from_utf8_lossy(&blob);
+            let all = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+            words.extend(all.filter(|w| !w.is_empty()).map(str::to_owned));
+        }
+    }
+    Ok(words)
+}
+
 /// Where a document uses macros that are named by the place of their #define.
 fn expansions(occurrences: &[Bytes]) -> Result<HashMap<[usize; 4], Vec<String>>> {
     let mut found = HashMap::<_, Vec<_>>::new();
@@ -282,6 +307,9 @@ fn expansions(occurrences: &[Bytes]) -> Result<HashMap<[usize; 4], Vec<String>>>
     }
     Ok(found)
 }
+
+/// How scip-dotnet names what is not from a package.
+pub(super) const DOTNET_OWN: &str = "scip-dotnet nuget . . ";
 
 /// How scip-go names a module that it knows by its path.
 const GO_PATH: &str = "scip-go gomod /";
@@ -306,6 +334,7 @@ struct Import<'a> {
     python: bool,
     clang: bool,
     java: bool,
+    dotnet: bool,
     /// The columns of documents that do not state how they count.
     encoding: i32,
     globals: HashMap<String, usize>,
@@ -367,10 +396,15 @@ impl Import<'_> {
             display::typescript_signature(&mut info);
         }
         let overload = self.python && display::python_signature(&mut info);
+        let form = self.dotnet.then(|| display::dotnet_signature(&mut info));
         let id = self.intern(info.symbol)?;
         let sym = &mut self.symbols[id];
         sym.external |= external;
         sym.described |= !external;
+        if let Some([generic, loose]) = form {
+            sym.generic |= generic;
+            sym.loose |= loose;
+        }
         if !info.display_name.is_empty() {
             let mut name = spelling(&info.display_name);
             // scip-java shows an enum constant with its arguments: MAY(5).
@@ -476,6 +510,41 @@ impl Import<'_> {
         found
     }
 
+    /// Of the symbols of scip-dotnet, those whose uses can be of another overload,
+    /// and those whose uses are not all there.
+    fn loose_overloads(&self) -> (Vec<usize>, Vec<usize>) {
+        let generic = self.symbols.iter().enumerate().filter(|(_, s)| s.generic);
+        let mut partial: Vec<_> = generic.map(|(id, _)| id).collect();
+        let mut wrong = vec![];
+        for (key, &first) in self.globals.iter().filter(|(k, _)| k.ends_with("().")) {
+            let start = &key[..key.len() - 2];
+            let others = (1..).map_while(|n| self.globals.get(&format!("{start}+{n}).")).copied());
+            let all: Vec<_> = std::iter::once(first).chain(others).collect();
+            if all.len() > 1 && all.iter().any(|&id| self.symbols[id].loose) {
+                wrong.push(first);
+                partial.extend(all);
+            }
+        }
+        (wrong, partial)
+    }
+
+    /// The properties without a place of their own, each with the parameter of the
+    /// record that makes it.
+    fn record_properties(&self) -> Vec<(usize, usize)> {
+        let own = self
+            .globals
+            .iter()
+            .filter(|(key, _)| key.starts_with(DOTNET_OWN));
+        own.filter_map(|(key, &property)| {
+            let (owner, name) = key.strip_suffix('.')?.rsplit_once('#')?;
+            let parameter = |n: &str| self.globals.get(&format!("{owner}#`.ctor`({n}).({name})"));
+            let parameter = parameter("").or_else(|| parameter("+1"))?;
+            (!self.symbols[property].described && self.symbols[*parameter].described)
+                .then_some((property, *parameter))
+        })
+        .collect()
+    }
+
     fn document(
         &mut self,
         conn: &Connection,
@@ -513,6 +582,18 @@ impl Import<'_> {
         let mut named =
             conn.prepare_cached("INSERT OR IGNORE INTO sites VALUES(?1,?2,?3,?4,?5,?6,NULL,NULL)")?;
         let mut unnamed = conn.prepare_cached("INSERT OR IGNORE INTO unnamed VALUES(?1,?2)")?;
+        if self.dotnet {
+            for name in text.split('<').filter_map(|before| {
+                let start = before.rfind(|c: char| !c.is_alphanumeric() && c != '_');
+                let name = &before[start.map_or(0, |i| {
+                    i + before[i..].chars().next().map_or(1, char::len_utf8)
+                })..];
+                name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                    .then_some(name)
+            }) {
+                unnamed.execute(params![name, id])?;
+            }
+        }
         let mut used = None;
         let mut placed = false;
         let mut first_misplaced = None;
@@ -583,6 +664,10 @@ impl Import<'_> {
             let property = self.typescript && site.symbol.ends_with(':');
             let derive = site.symbol.starts_with("rust-analyzer ") && site.symbol.ends_with(':');
             let local = site.symbol.starts_with("local ");
+            // It has no place where a namespace is defined.
+            if self.dotnet && site.symbol.ends_with('/') {
+                continue;
+            }
             let sym = self.intern(site.symbol)?;
             let evidence = &mut self.symbols[sym];
             let mut name = spelling(word);
@@ -606,6 +691,12 @@ impl Import<'_> {
                 } else {
                     "<constructor>"
                 };
+            }
+            // The same in C#, where an attribute also leaves out the end of its name.
+            let owner = evidence.display.owner.as_deref().unwrap_or_default();
+            let short = !def && owner.strip_suffix("Attribute") == Some(name);
+            if self.dotnet && constructor == ".ctor" && (owner == name || short) {
+                name = ".ctor";
             }
             // A member that has a symbol of its file only, such as a field in
             // "A & { field: string }", has none at all where others use it.
@@ -811,6 +902,7 @@ pub(super) fn compile(
         !index.documents.is_empty() || built && project != ".",
         "No documents in this SCIP index"
     );
+    let dotnet = index.tool == "scip-dotnet";
     let mut input = Documents::new();
     let mut skipped = Vec::new();
     let mut paths = Vec::new();
@@ -820,6 +912,15 @@ pub(super) fn compile(
             continue;
         };
         if index.tool == "scip-go" && go_cache(&path) {
+            continue;
+        }
+        // Source that a package brought or that MSBuild generated for each project.
+        // Two projects can also compile one file. The first one answers for it.
+        let generated = |path: &str| {
+            path.starts_with("../")
+                || path.split('/').any(|d| d == "obj") && !snapshot.files().contains_key(path)
+        };
+        if dotnet && (generated(&path) || input.contains_key(&path)) {
             continue;
         }
         ensure!(
@@ -871,11 +972,12 @@ pub(super) fn compile(
         python: index.tool == "scip-python",
         clang: index.tool == "scip-clang",
         java: index.tool == "scip-java",
+        dotnet,
         // Clang counts bytes. scip-python is JavaScript and counts as that does,
-        // which is also how Java does.
+        // which is also how Java and .NET do.
         encoding: match index.tool.as_str() {
             "scip-clang" => 1,
-            "scip-python" | "scip-java" => 2,
+            "scip-python" | "scip-java" | "scip-dotnet" => 2,
             _ => 0,
         },
         limit: &limits[2],
@@ -967,6 +1069,49 @@ pub(super) fn compile(
             "INSERT OR IGNORE INTO sites VALUES(?1,0,1,1,?2,0,NULL,NULL)",
             params![import.symbols[module].file, module],
         )?;
+    }
+    if dotnet {
+        let (wrong, mut partial) = import.loose_overloads();
+        // scip-dotnet does not read the C# in a page, so a name there may be a use.
+        let words = page_words(project, reader, snapshot)?;
+        partial.extend(
+            import
+                .globals
+                .values()
+                .filter(|id| words.contains(import.symbols[**id].name())),
+        );
+        for sym in partial {
+            transaction.execute(
+                "INSERT OR IGNORE INTO sites SELECT file,0,1,1,sym,0,NULL,NULL FROM sites WHERE sym=? LIMIT 1",
+                [sym],
+            )?;
+        }
+        for sym in wrong {
+            transaction.execute(
+                "INSERT OR IGNORE INTO unnamed SELECT ?2,file FROM sites WHERE sym=?1 AND def=0 AND line>0",
+                params![sym, import.symbols[sym].name()],
+            )?;
+            transaction.execute("DELETE FROM sites WHERE sym=? AND def=0 AND line>0", [sym])?;
+        }
+        // The property of a record and its parameter are one name to a reader.
+        for (property, parameter) in import.record_properties() {
+            transaction.execute(
+                "UPDATE OR IGNORE sites SET sym=?2 WHERE sym=?1",
+                [property, parameter],
+            )?;
+        }
+        // The compiler makes other members too, and so do source generators. The
+        // parser may know what they are.
+        let own = import
+            .globals
+            .iter()
+            .filter(|(key, _)| key.starts_with(DOTNET_OWN));
+        for (_, sym) in own {
+            transaction.execute(
+                "DELETE FROM sites WHERE sym=?1 AND NOT EXISTS (SELECT 1 FROM sites WHERE sym=?1 AND def=1)",
+                [sym],
+            )?;
+        }
     }
     for sym in import.elsewhere() {
         transaction.execute("UPDATE sites SET def=0 WHERE sym=?", [sym])?;

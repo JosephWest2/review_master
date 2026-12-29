@@ -1010,6 +1010,99 @@ fn java_enum_constants_are_shown_with_their_arguments() -> Result<()> {
     Ok(())
 }
 
+/// scip-dotnet leaves out some uses and gives others the wrong overload.
+#[test]
+fn csharp_answers_only_where_scip_dotnet_is_certain() -> Result<()> {
+    let text = "class C { void F(int a) {} void F(string b) {} } // 1\n\
+        static class E { static void X(this int a) {} static void X(this string b) {} } // 2\n\
+        class B<T> { } record R(string N); // 3\n\
+        class U { void M(R r) { new C().F(1); 1.X(); \"\".X(); new B<int>(); var n = r.N; Made(); } B b; }\n";
+    let f = Fixture::new(&[("A.cs", text), ("V.razor", "@code { R r; }")]);
+    let own = |name: &str| format!("scip-dotnet nuget . . {name}");
+    let at = |line: usize, start: &str, word: &str| {
+        let row = text.lines().nth(line).unwrap();
+        let column = row.find(start).unwrap() + start.find(word).unwrap();
+        [line, column, column + word.len()].map(|n| n as i32)
+    };
+    let shown = [
+        ("C#F().", "public void C.F(int a)"),
+        ("C#F(+1).", "public Task<bool> C.F(string b)"),
+        ("E#X().", "void int.X()"),
+        ("E#X(+1).", "void string.X()"),
+        ("B#", "class B<T>"),
+        ("R#", "record R"),
+        ("R#`.ctor`().(N)", "string N"),
+    ];
+    let uses = [
+        ("C#F().", true, at(0, "F(int", "F")),
+        ("C#F(+1).", true, at(0, "F(string", "F")),
+        ("E#X().", true, at(1, "X(this int", "X")),
+        ("E#X(+1).", true, at(1, "X(this string", "X")),
+        ("B#", true, at(2, "B<T>", "B")),
+        ("R#", true, at(2, "R(string", "R")),
+        ("R#`.ctor`().(N)", true, at(2, "N)", "N")),
+        ("R#", false, at(3, "R r", "R")),
+        ("C#F().", false, at(3, "F(1)", "F")),
+        ("E#X().", false, at(3, "X();", "X")),
+        ("E#X().", false, at(3, "\"\".X", "X")),
+        ("R#N.", false, at(3, "N;", "N")),
+        ("U#Made().", false, at(3, "Made", "Made")),
+        ("B#", false, at(3, "B b", "B")),
+    ];
+    let records = uses.iter().map(|(s, def, at)| record(&own(s), *def, at));
+    let mut one = doc("A.cs", records.collect());
+    one.symbols = shown
+        .map(|(symbol, form)| wire::Symbol {
+            symbol: own(symbol),
+            documentation: vec![format!("```cs\n{form}\n```")],
+            ..Default::default()
+        })
+        .into();
+    one.symbols[0]
+        .documentation
+        .push("<member name=\"M:C.F\">\n <summary>Adds <paramref name=\"a\"/> &amp; more.</summary>\n <returns>None.</returns>\n</member>".into());
+    // Another project compiles the same file. The last one is generated.
+    let other = doc("A.cs", vec![record(&own("Z#"), true, &at(0, "C {", "C"))]);
+    let generated = doc("A/obj/G.cs", vec![record(&own("G#"), true, &[0, 0, 1])]);
+    f.export(&[one, other, generated], Some("scip-dotnet"))?;
+    let db = f.open();
+    let file = db.file("A.cs", None)?;
+    let ask = |at: [i32; 3], uses| file.page(at[0] as u32 + 1, at[1] as u32 + 1, uses, 0);
+    let jump = |at: [i32; 3]| match ask(at, false) {
+        Some((_, Answer::Jump { target, .. }, _, _)) => {
+            Some([target.span.line, target.span.columns[0]])
+        }
+        _ => None,
+    };
+    let place = |at: [i32; 3]| Some([at[0] as u32 + 1, at[1] as u32 + 1]);
+    assert_eq!(jump(at(3, "F(1)", "F")), place(at(0, "F(int", "F")));
+    assert_eq!(jump(at(3, "N;", "N")), place(at(2, "N)", "N")));
+    assert_eq!(jump(at(0, "C {", "C")), None);
+    for unsure in [
+        at(3, "X();", "X"),
+        at(3, "\"\".X", "X"),
+        at(3, "Made", "Made"),
+    ] {
+        assert!(ask(unsure, false).is_none(), "{unsure:?}");
+    }
+    let (_, answer, _, _) = ask(at(3, "F(1)", "F"), false).unwrap();
+    let Answer::Jump { target, .. } = answer else {
+        panic!("no jump")
+    };
+    assert_eq!(target.signature, Some("public void C.F(int a)"));
+    assert_eq!(
+        target.documentation,
+        Some("Adds `a` & more.\n\nReturns: None.")
+    );
+    let incomplete = |at| ask(at, true).unwrap().3;
+    assert!(!incomplete(at(0, "F(int", "F")));
+    assert!(incomplete(at(1, "X(this int", "X")));
+    assert!(incomplete(at(2, "B<T>", "B")));
+    // A page names it.
+    assert!(incomplete(at(2, "R(string", "R")));
+    Ok(())
+}
+
 #[test]
 fn reject_mismatched_source_offsets_and_paths_before_replacing_an_attachment() {
     let f = Fixture::new(&[("a.rs", "🍐 name\n")]);

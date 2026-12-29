@@ -18,6 +18,7 @@ fn import_limits_account_for_symbol_strings_even_from_the_snapshot() -> Result<(
         typescript: false,
         clang: false,
         java: false,
+        dotnet: false,
         encoding: 0,
         globals: Default::default(),
         locals: Default::default(),
