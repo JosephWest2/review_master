@@ -575,7 +575,7 @@ impl Operation {
         if self.viewer() {
             schema["properties"]["navigation"] = json!({"type":"array","items":{"type":"object"}});
             schema["properties"]["offered"]["description"] = json!(
-                "The person is typing in the window, so this is not open yet. A notice there offers it. If the notice goes and nobody opened it, the view ends too."
+                "The person is typing in the window, so this is not on screen yet. A notice there offers it. With opening, the view ends if the notice goes and nobody opened it. Otherwise get_context says in not_shown whether it still waits."
             );
         }
         if self.action == Action::AttachIndex {

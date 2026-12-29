@@ -44,7 +44,7 @@ Opening a path with `rvw .` prints how the window or browser opens, then navigat
 the browser after that, and nothing waits for pairing.
 While the person types in the window, a notice there offers the page instead of opening it. The
 command line says so, and `get_context`, `show` and `annotate` answer with `offered` while the
-notice is there. If it goes without being opened, the `view` ends with it.
+notice is there. If the notice goes without being opened, the `view` ends with it.
 `get_context`, `show` and `annotate` return the same information in `navigation` on both
 interfaces. Each entry names a project with an indexer by language and directory, with the
 `state` of its index for the displayed snapshot. `guidance` says what that means and what to do.
@@ -161,8 +161,9 @@ or a thread can also give its repository. It is a check, and another repository 
 filesystem root, the home directory and missing directories are refused.
 
 **A `show` that did not arrive.** `get_context` has `not_shown` when the last `show` did not reach
-the screen, for example because the reader began a comment while it loaded. The next `show` that
-arrives clears it. Only the project that the `show` was for has it.
+the screen. The next `show` that arrives clears it. Only the project that the `show` was for has it.
+While the person writes in the window, `show` answers with `offered`, and `not_shown` has `offered`
+for as long as the notice there waits.
 
 **Quotes.** The daemon quotes the saved source, not the caller's text. `show` and `annotate` match
 a quote with CRLF and LF alike, may move its start to a unique match nearby, and report each place

@@ -102,6 +102,15 @@ export function agents(
   stopSearch: () => void,
   change: (action: ShowAction, target?: Target) => Promise<void>,
   fail: (e: unknown) => void,
+  // While the person writes, a show waits in a notice of the window. Without a
+  // text, the notice of that session goes.
+  writing: () => boolean,
+  offer: (
+    session: string,
+    text?: string,
+    run?: () => void,
+    dismissed?: () => void,
+  ) => void,
 ) {
   const requested = /^#view=(vw_[a-f0-9]{32})$/.exec(location.hash)?.[1];
   const newView = () => `vw_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -124,7 +133,9 @@ export function agents(
     active = false;
   let lastContext: string | undefined;
   // The last show, if it did not reach the screen. The agent can ask for it.
-  let notShown: { repo: string; show: object } | undefined;
+  let notShown:
+    | { seq: number; repo: string; show: object & { offered?: boolean } }
+    | undefined;
   const valid = () => !!(snapshot().review_id || snapshot().exploration_id);
   // An owner navigation ends the visit even if reports coalesce on a round
   // trip. Queued shows can change the comparison within the same visit.
@@ -186,7 +197,8 @@ export function agents(
         if (!settling) schedule();
       }),
     };
-    const key = JSON.stringify(current);
+    const writes = writing();
+    const key = JSON.stringify([current, writes]);
     if (!force && lastContext === key) return;
     missed = false;
     // A newer report can reach the daemon before an active one. Carry
@@ -199,6 +211,7 @@ export function agents(
       ack,
       report: ++report,
       context: current,
+      writing: writes,
       active: pendingActivity,
     };
     registrationPending = registering;
@@ -248,6 +261,7 @@ export function agents(
   createEffect(() => {
     context();
     viewer();
+    writing();
     if (valid()) schedule();
   });
   onMount(() => {
@@ -363,6 +377,28 @@ export function agents(
     });
     return true;
   }
+  // The person can go there from wherever they are by then.
+  function wait(action: ShowAction, title: string | undefined, at: string[]) {
+    const { seq, session, agent, filter } = action;
+    const what =
+      title ||
+      (at.length === 1 && at[0]) ||
+      (at.length && `${at.length} places`) ||
+      (filter ? "a choice of files" : "another comparison");
+    const ends = () => {
+      if (notShown?.seq === seq) delete notShown.show.offered;
+      schedule();
+    };
+    async function go() {
+      ends();
+      const from = snapshot();
+      const now = { ...action, visit, from, opening: false };
+      if ((await show(now)) && notShown?.seq === seq) notShown = undefined;
+      schedule();
+    }
+    const run = () => void go().catch(fail);
+    offer(session, `${agent} wants to show ${what}`, run, ends);
+  }
   async function receive(
     action: ShowAction | undefined,
     version: number,
@@ -378,9 +414,19 @@ export function agents(
     if (action && action.seq > ack) {
       const { repo, agent, title, locations } = action;
       const at = locations.map(({ path, lines }) => `${path}:${lines[0]}`);
-      notShown = (await show(action))
-        ? undefined
-        : { repo, show: { agent, title, locations: at } };
+      const moves =
+        at.length || action.filter || !same(snapshot(), action.snapshot);
+      offer(action.session);
+      const came = !(moves && writing()) && (await show(action));
+      const waits = !came && writing();
+      const about = {
+        agent,
+        title,
+        locations: at,
+        offered: waits || undefined,
+      };
+      notShown = came ? undefined : { seq: action.seq, repo, show: about };
+      if (waits) wait(action, title, at);
       ack = action.seq;
     }
     if (retry) setReconnect((n) => n + 1);

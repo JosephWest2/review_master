@@ -37,6 +37,8 @@ pub(super) struct Window {
     browser: Option<i64>,
     launching: bool,
     offered: bool,
+    /// The person has a field open, so a show waits in a notice there.
+    pub writing: bool,
     held: bool,
     used: Instant,
     seen: Instant,
@@ -58,6 +60,7 @@ impl Window {
             browser: None,
             launching: true,
             offered: false,
+            writing: false,
             held: false,
             used: Instant::now(),
             seen: Instant::now(),
@@ -414,6 +417,7 @@ impl Api {
                 w.queue.clear();
             }
             w.visit = visit;
+            w.writing = input["writing"] == true;
             if w.queue.is_empty() {
                 w.context = context;
                 w.repo = repo;

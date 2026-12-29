@@ -488,6 +488,9 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   a reason each, or a tour with narration.
 - It can set the pickers and explorer filters, and it sees what you are looking at (file, visible
   lines, selection, target, filters), so "explain this" means the code under your pointer.
+- While you have a comment, an answer or a new item of the list open, or type in a field, what an
+  agent shows waits in a notice with **Show**, until you reload the page. The next one of the same
+  agent takes its place.
 - Agents leave annotations on code in named sets. *Annotations* in the footer counts them and lists the
   sets with their agent, to step through, show or hide. Those that no longer match are listed beside it.
 - While exploring, ask an agent for a reading list ("show me how sessions expire"), or add the

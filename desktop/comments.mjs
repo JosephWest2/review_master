@@ -129,7 +129,14 @@ export async function desktopComment(page) {
 }
 
 // A command that opens another page while someone writes only offers it.
-export async function openWhileTyping(page, cli, { agent, path }, repo, folder, reportPaint) {
+export async function openWhileTyping(
+  page,
+  cli,
+  { agent, path, review },
+  repo,
+  folder,
+  reportPaint,
+) {
   const field = page.locator(".blurb textarea");
   const here = page.url();
   await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
@@ -149,6 +156,32 @@ export async function openWhileTyping(page, cli, { agent, path }, repo, folder, 
   await project.getByLabel("Dismiss").click();
   await page.keyboard.type("Half a ");
   assert.equal(await field.inputValue(), "Half a ");
+  // What an agent shows in this window waits as well, and the agent hears it.
+  const { review_id: current } = review;
+  const show = (session, what) => agent("show", { review_id: current, ...what }, session).offered;
+  const label = (n) => ({ path, lines: [n + 4, n + 4], quote: `label ${n}` });
+  const guide = page.locator(".messages .bar").filter({ hasText: "guide wants to show" });
+  assert.equal(show("guide", { locations: [label(40)] }), true);
+  await guide.filter({ hasText: `${path}:44` }).waitFor();
+  assert.equal(show("other", { files: { include: "*.js" } }), true);
+  const files = page.locator(".messages .bar").filter({ hasText: "other wants to show" });
+  await files.getByLabel("Dismiss").click();
+  // The last one of an agent takes the place of the one before.
+  assert.equal(show("guide", { title: "Two labels", locations: [label(40), label(60)] }), true);
+  await guide.filter({ hasText: "Two labels" }).waitFor();
+  assert.equal(await guide.count(), 1);
+  const missed = () => agent("context", { review_id: current }).not_shown;
+  assert.deepEqual([missed().title, missed().offered], ["Two labels", true]);
+  await page.keyboard.type("long ");
+  assert.equal(await field.inputValue(), "Half a long ");
+  await guide.getByRole("button", { name: "Show", exact: true }).click();
+  const places = page.locator(".navigationResults").filter({ hasText: "Two labels" });
+  await places.waitFor();
+  assert.equal(await field.count(), 0);
+  await page.keyboard.press("Escape");
+  await places.waitFor({ state: "detached" });
+  await page.locator(".code .marker.draft").first().click();
+  assert.equal(await field.inputValue(), "Half a long ");
   // The offer of a review leaves its own notice alone, and goes when the review does.
   const { review_id } = agent("submit", {
     repo,
@@ -202,13 +235,13 @@ export async function openWhileTyping(page, cli, { agent, path }, repo, folder, 
   assert.match(cli("open"), /typing/);
   assert.equal(page.url(), here);
   await page.keyboard.type("text");
-  assert.equal(await field.inputValue(), "Half a text");
+  assert.equal(await field.inputValue(), "Half a long text");
   const offer = page.locator(".messages .bar").filter({ hasText: "Ready to open" });
   await offer.getByRole("button", { name: "Open", exact: true }).click();
   await page.locator(".launcher .queue h2").waitFor();
   await page.goBack();
   await page.locator(".code .marker.draft").first().click();
-  assert.equal(await field.inputValue(), "Half a text");
+  assert.equal(await field.inputValue(), "Half a long text");
   await field.fill("");
   // Nobody has to say that the page with the notice went away. The pages after it take keys
   // once they are painted.

@@ -164,6 +164,8 @@ interface Message {
   opens?: string;
   // The handle that an agent has for that page.
   offers?: string;
+  // The session of the agent whose show waits here.
+  shows?: string;
   // The review it is about. It goes once that was opened or no longer waits.
   review?: string;
   dismissed?: () => void;
@@ -2325,6 +2327,31 @@ export function App() {
       }
     },
     fail,
+    // What a person writes in these belongs to the code on screen.
+    () =>
+      comments.writing() ||
+      panel() === "respond" ||
+      panel() === "add" ||
+      typing(),
+    (shows, text, run, dismissed) =>
+      setMessages((messages) => [
+        ...messages.filter((m) => m.shows !== shows),
+        ...(text
+          ? [
+              {
+                text,
+                shows,
+                action: "Show",
+                run: () => {
+                  comments.close();
+                  setLauncher(false);
+                  run?.();
+                },
+                dismissed,
+              },
+            ]
+          : []),
+      ]),
   );
   const marks = () => [...comments.marks(), ...session.marks()];
   createEffect(() => viewer()?.markers(marks()));

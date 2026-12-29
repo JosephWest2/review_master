@@ -1045,5 +1045,6 @@ export function feedback(
     unsent: () => unsent().length,
     list: toggleMenu,
     visible: () => menu() || !!open(),
+    writing: () => !!open() && active(),
   };
 }
