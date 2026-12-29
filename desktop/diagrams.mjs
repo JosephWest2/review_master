@@ -450,6 +450,11 @@ const guide = [
   "# The guide",
   "Read [the next page](two.md), [its end](two.md#the-end), [a line](../lines.txt#L30),",
   "[a lost page](lost.md), [a secret](../../secret.md) or [the web](https://example.invalid/).",
+  "",
+  "Also \u202e[https://example.com/](https://пример.invalid/a?b#c), <https://example.invalid/>,",
+  "[\u202ea name](https://example.com@example.invalid/), [a mail](mailto:a@example.invalid)",
+  "and ![a picture](https://example.invalid/a.png).",
+  "",
   "A claim[^why].",
   "",
   "[^why]: The reason.",
@@ -466,6 +471,65 @@ const guide = [
   "Words.\n\n".repeat(80),
 ].join("\n");
 const next = `# Two\n\n${"Words.\n\n".repeat(80)}## The end\n\nBack to [the top](#).\n`;
+
+// The address on screen is the one that opens, in a tab of its own and after a press only.
+async function opensWeb(page, doc) {
+  const web = await doc
+    .locator("a")
+    .evaluateAll((links) => links.map((a) => [a.textContent, a.href, a.title]));
+  const site = "https://example.invalid/";
+  const other = "https://xn--e1afmkfd.invalid/a?b#c";
+  assert.deepEqual(web, [
+    [`the web (${site})`, site, site],
+    [`https://example.com/ (${other})`, other, other],
+    [site, site, site],
+  ]);
+  // Characters that turn text around do not reach an address: it starts at its left end.
+  const starts = await doc.locator("p", { hasText: "Also" }).evaluate((p) =>
+    [...p.querySelectorAll("a, bdi")].map((el) => {
+      const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      const node = text.nextNode();
+      const left = (i) => {
+        range.setStart(node, i);
+        range.setEnd(node, i + 1);
+        return range.getBoundingClientRect().left;
+      };
+      return left(0) < left(5);
+    }),
+  );
+  assert.deepEqual(new Set(starts), new Set([true]));
+  // One with a user name, or of another kind, is text. Neither it nor a picture asks for anything.
+  const text = await doc.locator("article").textContent();
+  assert.ok(text.includes("a name (https://example.com@example.invalid/), a mail and a picture."));
+  assert.equal(await page.locator("meta[http-equiv=x-dns-prefetch-control]").count(), 1);
+  const opened = [];
+  const context = page.context();
+  const answer = async (route) => {
+    opened.push(route.request().url());
+    assert.equal(route.request().headers().referer, undefined);
+    await route.fulfill({ contentType: "text/html", body: "<title>Elsewhere</title>" });
+  };
+  await context.route(/invalid/, answer);
+  const link = doc.locator("a").first();
+  for (const press of [() => link.click(), () => link.press("Enter")]) {
+    const [tab] = await Promise.all([context.waitForEvent("page"), press()]);
+    await tab.waitForURL(site);
+    assert.equal(await tab.evaluate(() => window.opener), null);
+    await tab.close();
+  }
+  // Text can be selected in it.
+  await link.hover();
+  const box = await link.boundingBox();
+  await page.mouse.move(box.x + 2, box.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 40, box.y + 5, { steps: 4 });
+  await page.mouse.up();
+  assert.ok(await page.evaluate(() => getSelection().toString()));
+  await page.evaluate(() => getSelection().removeAllRanges());
+  assert.deepEqual(opened, [site, site]);
+  await context.unroute(/invalid/, answer);
+}
 
 // Pages that link to each other are read from one end to the other.
 async function readsPages(page, repo, agent, deleted) {
@@ -555,7 +619,7 @@ async function readsPages(page, repo, agent, deleted) {
   await opens("The guide");
   await link("a secret").click();
   await page.getByText("../../secret.md is outside this repository").waitFor();
-  assert.equal(await link("the web").count(), 0);
+  await opensWeb(page, doc);
   // Tab reaches a link. A heading in another file is in view there.
   await link("the next page").focus();
   await page.keyboard.press("Tab");

@@ -87,12 +87,39 @@ function link(to: string, follow: (to: string) => void) {
   return node;
 }
 
+// The address of a web page as the browser spells it, so that the one on screen is the one
+// that opens. One with a user name can pass for another site.
+function webAddress(destination: string) {
+  const url = URL.parse(destination);
+  const web = url && /^https?:$/.test(url.protocol);
+  return web && !url.username && !url.password ? url.href : undefined;
+}
+
+function webLink(address: string) {
+  const node = document.createElement("a");
+  node.className = "md-link";
+  // Text around it that sets the direction of writing cannot turn an address around.
+  node.dir = "ltr";
+  node.href = address;
+  node.title = address;
+  node.target = "_blank";
+  node.rel = "noopener noreferrer";
+  // A link that is dropped on the page would open there.
+  node.draggable = false;
+  node.addEventListener("click", (e) => {
+    // Text can be selected in it. Enter also arrives as a click, without a count.
+    if (e.detail && getSelection()?.toString()) e.preventDefault();
+  });
+  return node;
+}
+
 // In a document, `follow` opens links to files and headings. In a note, which belongs to
-// no file, a link shows where it leads.
+// no file, those show where they lead. So do web links in `plain` text, which stands in a
+// button or a title.
 function build(
   events: MarkdownEvent[],
   signal: AbortSignal,
-  follow?: (to: string) => void,
+  { follow, plain }: { follow?: (to: string) => void; plain?: boolean },
 ) {
   const root = element("article", "markdown");
   let node = root;
@@ -108,9 +135,12 @@ function build(
         const tag = event.start !== undefined ? "ol" : tags[event.tag];
         // Virtual code rows, cells and reading-list items have their own layout.
         const go = event.tag === "link" && leads(event);
+        const web = plain ? undefined : webAddress(event.destination ?? "");
         const child = go
           ? link(event.destination ?? "", go)
-          : element(tag, `md-${event.tag}`);
+          : web
+            ? webLink(web)
+            : element(tag, `md-${event.tag}`);
         child.dataset.lines = event.lines.join("-");
         if (child instanceof HTMLOListElement && event.start !== undefined)
           child.start = event.start;
@@ -130,8 +160,14 @@ function build(
       }
       case "end": {
         const start = stack.pop();
-        if (start?.destination && !leads(start))
-          node.append(` (${start.destination})`);
+        if (start?.destination && !leads(start)) {
+          const address = webAddress(start.destination) ?? start.destination;
+          // Nor can the text of the link.
+          const shown = element("bdi", "", address);
+          shown.dir = "ltr";
+          if (![address, address.replace(/\/$/, "")].includes(node.textContent))
+            node.append(" (", shown, ")");
+        }
         if (heading !== undefined && start && /^h\d$/.test(start.tag)) {
           node.dataset.name = headingName(heading, taken);
           heading = undefined;
@@ -204,6 +240,8 @@ export function Markdown(props: {
   atOnce?: boolean;
   // Opens what a link in a document leads to.
   follow?: (to: string) => void;
+  // Shows web links as text.
+  plain?: boolean;
 }) {
   let host!: HTMLDivElement;
   const [error, setError] = createSignal("");
@@ -217,7 +255,7 @@ export function Markdown(props: {
     const events =
       props.events ?? (text && props.atOnce ? noteEvents(text) : undefined);
     if (events) {
-      const doc = build(events, abort.signal, props.follow);
+      const doc = build(events, abort.signal, props);
       host.replaceChildren(doc);
     }
     // A note arrives with its list, before anything has coloured its code or,
@@ -231,7 +269,7 @@ export function Markdown(props: {
     request<{ events: MarkdownEvent[] }>("markdown", { text }, abort.signal)
       .then(({ events }) => {
         if (!abort.signal.aborted)
-          host.replaceChildren(build(events, abort.signal));
+          host.replaceChildren(build(events, abort.signal, props));
       })
       .catch((err) => {
         if (!abort.signal.aborted && !events) setError(String(err));

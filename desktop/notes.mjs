@@ -87,7 +87,29 @@ export async function fileNotes(page, review, window) {
     await page.mouse.up();
     assert.equal(await page.evaluate(() => getSelection().toString()), "counts");
     await folded();
-    await bar.locator(".md-link").click();
+    // A link opens outside the app, and the note stays as it is.
+    const link = bar.getByRole("link", { name: "units (https://example.invalid/)" });
+    const opened = window ? undefined : page.context().waitForEvent("page");
+    if (window) await window.evaluate(() => globalThis.links.splice(0));
+    else await page.context().route("https://example.invalid/", (route) => route.fulfill());
+    await link.click();
+    if (window) {
+      const links = () => window.evaluate(() => globalThis.links);
+      for (let n = 0; n < 50 && !(await links()).length; n++) await page.waitForTimeout(20);
+      assert.deepEqual(await links(), ["https://example.invalid/"]);
+    } else {
+      const tab = await opened;
+      await tab.waitForURL("https://example.invalid/");
+      await tab.close();
+      await page.context().unroute("https://example.invalid/");
+    }
+    await folded();
+    // The keyboard can reach one that is out of view, so the note opens for it.
+    await toggle.focus();
+    await page.keyboard.press("Shift+Tab");
+    await expanded();
+    assert.ok(await link.evaluate((el) => el === document.activeElement));
+    await toggle.click();
     await folded();
     await text.click();
     await expanded();

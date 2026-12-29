@@ -64,6 +64,7 @@ function LocationHeader(props: Pick<PanelProps, "locations" | "close">) {
       >
         <strong class="cut">
           <Markdown
+            plain
             text={l.list()?.title ?? ""}
             events={l.list()?.titleEvents}
           />
@@ -433,6 +434,7 @@ function LocationPanel(props: PanelProps) {
                     <span class="placeText">
                       <span class="cut">
                         <Markdown
+                          plain
                           text={hit.reason ?? hit.narration ?? ""}
                           events={hit.events}
                         />

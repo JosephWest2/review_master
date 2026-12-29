@@ -146,7 +146,15 @@ export function Note(props: {
         }, 550);
       } else if (event.detail < 2) toggle();
     }
+    // Tab can reach a link in a part of the note that is not shown.
+    function focus({ target }: FocusEvent) {
+      if (more() && (target as Element).matches("a:focus-visible")) {
+        cancel();
+        props.expand(true);
+      }
+    }
     document.addEventListener("pointerdown", cancel, true);
+    bar.addEventListener("focusin", focus);
     bar.addEventListener("click", click);
     onCleanup(() => {
       cancel();
@@ -154,6 +162,7 @@ export function Note(props: {
       resize.disconnect();
       room.disconnect();
       content.disconnect();
+      bar.removeEventListener("focusin", focus);
       bar.removeEventListener("click", click);
     });
   });
