@@ -296,6 +296,21 @@ async fn a_finished_build_hands_its_output_to_attach() {
 
 #[tokio::test]
 async fn cancel_timeout_and_memory_each_end_every_process() {
+    // Linux cuts the name of this unrelated process inside a letter.
+    let other = tempfile::tempdir().unwrap();
+    let program = other.path().join("Проверка-почты");
+    std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+    let mut other = std::process::Command::new(&program);
+    let other = other.args(["-c", "echo; read line"]);
+    let other = other.stdin(std::process::Stdio::piped());
+    let mut other = other.stdout(std::process::Stdio::piped()).spawn().unwrap();
+    // It has its name once it writes.
+    std::io::Read::read_exact(other.stdout.as_mut().unwrap(), &mut [0]).unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read(format!("/proc/{}/stat", other.id())).unwrap();
+        assert!(String::from_utf8(stat).is_err());
+    }
     // Go starts its compilers in a process group of their own.
     let wait =
         "perl -e 'setpgrp; exec qw(sleep 30)' & echo $! > \"$(dirname \"$1\")/../pid\"; wait";
@@ -334,6 +349,9 @@ async fn cancel_timeout_and_memory_each_end_every_process() {
             }
         }
     }
+    // Its input ends, and with it the process.
+    drop(other.stdin.take());
+    other.wait().unwrap();
 }
 
 // Another Cargo can hold a lock while this one is asked about a package.
@@ -585,6 +603,8 @@ async fn linux_reads_the_session_without_ps() {
     let of = |leader| std::mem::ManuallyDrop::new(build::Group::new(Some(leader), false));
     assert!(of(session).resident().await.unwrap() > 0);
     assert!(of(-2).resident().await.is_none());
+    // One that cannot be read does not count as nothing.
+    assert_eq!(build::total(&[(1, Some(4)), (2, None)]), None);
 }
 
 #[tokio::test]

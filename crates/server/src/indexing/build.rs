@@ -1489,12 +1489,14 @@ pub(super) fn find(program: &str, homes: &[&str], path: &std::ffi::OsStr) -> Opt
 
 struct Process {
     id: i32,
-    parent: i32,
+    parent: Option<i32>,
     /// The one that leads its session.
     session: i32,
-    bytes: u64,
+    bytes: Option<u64>,
 }
 
+/// All processes, with nothing in place of what cannot be read or understood. That
+/// matters only for those of a build.
 fn processes() -> Option<Vec<Process>> {
     // SAFETY: getsid only queries a PID.
     let session = |id| unsafe { libc::getsid(id) };
@@ -1508,24 +1510,30 @@ fn processes() -> Option<Vec<Process>> {
             let Some(id) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
                 continue;
             };
+            let read = |file| std::fs::read(entry.path().join(file));
             // Newer kernels give no exact memory in the first one.
-            let read = |file| std::fs::read_to_string(entry.path().join(file));
-            let (stat, memory) = match read("stat").and_then(|s| Ok((s, read("statm")?))) {
-                Ok(both) => both,
-                // It ended before this opened the file, or before it read it.
-                Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => continue,
-                // Another user's can be hidden.
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => continue,
-                Err(_) => return None,
+            let (stat, memory) = (read("stat"), read("statm"));
+            let gone =
+                |e: &std::io::Error| matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH));
+            // It ended before this opened a file, or before it read it.
+            if stat.as_ref().is_err_and(gone) || memory.as_ref().is_err_and(gone) {
+                continue;
+            }
+            let number = |text: &[u8], at| {
+                let text = std::str::from_utf8(text).ok()?;
+                text.split_whitespace().nth(at)?.parse::<u64>().ok()
             };
-            // The name in parentheses can hold spaces and parentheses.
-            let (_, fields) = stat.rsplit_once(')')?;
-            let pages: u64 = memory.split_whitespace().nth(1)?.parse().ok()?;
+            // The name in parentheses can hold anything, also half a letter.
+            let parent = stat.ok().and_then(|stat| {
+                let end = stat.iter().rposition(|b| *b == b')')?;
+                number(&stat[end + 1..], 1)?.try_into().ok()
+            });
+            let pages = memory.ok().and_then(|memory| number(&memory, 1));
             found.push(Process {
                 id,
-                parent: fields.split_whitespace().nth(1)?.parse().ok()?,
+                parent,
                 session: session(id),
-                bytes: pages * page,
+                bytes: pages.map(|pages| pages * page),
             });
         }
     }
@@ -1538,9 +1546,9 @@ fn processes() -> Option<Vec<Process>> {
             let id = fields.next()?.parse().ok()?;
             found.push(Process {
                 id,
-                parent: fields.next()?.parse().ok()?,
+                parent: fields.next()?.parse().ok(),
                 session: session(id),
-                bytes: fields.next()?.parse::<u64>().ok()? << 10,
+                bytes: fields.next()?.parse::<u64>().ok().map(|kb| kb << 10),
             });
         }
     }
@@ -1560,7 +1568,7 @@ struct Tree {
 }
 
 impl Tree {
-    fn members(&self) -> Option<Vec<(i32, u64)>> {
+    fn members(&self) -> Option<Vec<(i32, Option<u64>)>> {
         let leader = self.leader?;
         let all = processes()?;
         let mut known = self.known.lock().ok()?;
@@ -1569,7 +1577,7 @@ impl Tree {
         while self.follow
             && all
                 .iter()
-                .any(|p| ids.contains(&p.parent) && ids.insert(p.id))
+                .any(|p| p.parent.is_some_and(|id| ids.contains(&id)) && ids.insert(p.id))
         {}
         let found = || all.iter().filter(|p| ids.contains(&p.id));
         if self.follow {
@@ -1594,9 +1602,17 @@ impl Group {
     pub(super) async fn resident(&self) -> Option<u64> {
         let tree = self.0.clone();
         let found = tokio::task::spawn_blocking(move || tree.members());
-        let total = found.await.ok()??.iter().map(|(_, bytes)| bytes).sum();
-        (total > 0).then_some(total)
+        total(&found.await.ok()??)
     }
+}
+
+/// The memory of these together. Not known if that of one is not.
+pub(super) fn total(members: &[(i32, Option<u64>)]) -> Option<u64> {
+    let total = members
+        .iter()
+        .map(|(_, bytes)| *bytes)
+        .sum::<Option<u64>>()?;
+    (total > 0).then_some(total)
 }
 
 impl Drop for Group {
@@ -1610,7 +1626,7 @@ impl Drop for Group {
             // Before anything ends, as a parent leads to what left the session.
             let left = self.0.members().unwrap_or_default();
             unsafe { libc::kill(-leader, libc::SIGKILL) };
-            let left: Vec<_> = left.iter().filter(|(_, bytes)| *bytes > 0).collect();
+            let left: Vec<_> = left.iter().filter(|(_, bytes)| *bytes != Some(0)).collect();
             if left.is_empty() {
                 return;
             }
