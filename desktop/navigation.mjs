@@ -2966,6 +2966,7 @@ export async function closeSecond(page) {
   const second = page.locator(".secondPane");
   await second.locator(".secondHead").getByRole("button", { name: "Close" }).click();
   await second.waitFor({ state: "detached" });
+  await frames(page);
 }
 
 // Moving the split changes the name's position without resizing the code area.
@@ -3625,6 +3626,8 @@ export async function autoscroll(page) {
   // A list pinned in the code does not carry the code sideways with it.
   await page.keyboard.press("q");
   await second.waitFor({ state: "detached" });
+  // A new height takes the mark off a name, until the pointer moves again.
+  await frames(page);
   await point(page, "tally(2)", "tally");
   await page.keyboard.press("w");
   const uses = page.locator(".code .navigationResults .results");
