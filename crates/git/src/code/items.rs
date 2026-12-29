@@ -367,7 +367,7 @@ fn own_ends(rows: &[Row], [a, b]: Range, [start, end]: &mut Range) {
     let header = header.filter_map(|r| r.head).filter(|n| n < end);
     let header = header.max().unwrap_or(0);
     let before = *kept.first().unwrap_or(end);
-    *start = like(first, *start, before).last().unwrap_or(*start);
+    *start = like(first, *start, before).next_back().unwrap_or(*start);
     let after = if whole && like(last, *start, header).next().is_none() {
         start
     } else {
