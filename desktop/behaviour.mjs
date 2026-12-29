@@ -522,6 +522,73 @@ export async function behaviourSettings(page, root, env, rvw) {
     }
     agent("withdraw", { review_id: waits.review_id });
 
+    // What Changes only shows, where a jump lands and what comes after the last change.
+    const long = (...edited) =>
+      Array.from({ length: 200 }, (_, i) =>
+        edited.includes(i + 1) ? `edited(${i + 1});\n` : `line(${i + 1});\n`,
+      ).join("");
+    put("long.js", long());
+    put("other.js", long());
+    const from = commit();
+    put("long.js", long(60, 120));
+    put("other.js", long(90));
+    const changes = { base: from, head: commit(), mode: "non_blocking" };
+    const open = async (layout, input) => {
+      await live({ "viewer.default_layout": layout });
+      const review = submit("Changes", { ...changes, ...input });
+      await page.goto(review.url);
+      return review.review_id;
+    };
+    const sized = (kind, rows) => find(`.code${kind} .row[aria-setsize="${rows}"]`).first();
+    const active = (path, line) =>
+      find(`.code[aria-label="${path}"] .row.active`)
+        .filter({ hasText: `(${line});` })
+        .waitFor();
+    set({ "viewer.context_lines": 0 });
+    const alone = await open("split_changes_only");
+    await sized(".split", 5).waitFor();
+    await live({ "viewer.context_lines": 5 });
+    await sized(".split", 25).waitFor();
+    await active("long.js", 60);
+    await live({ "viewer.after_last_change": "first" });
+    await press("Alt+ArrowDown");
+    await active("long.js", 120);
+    await press("Alt+ArrowDown");
+    await active("long.js", 60);
+    await live({ "viewer.after_last_change": "stop" });
+    await press("Alt+ArrowUp");
+    await find(".messages").getByText("No earlier change in this file").waitFor();
+    await active("long.js", 60);
+    // Another review, with a reading list.
+    const listed = await open("new_changes_only", { items: [{ id: "long", path: "long.js" }] });
+    await sized(":not(.split)", 25).waitFor();
+    await press("z");
+    await sized(":not(.split)", 200).waitFor();
+    for (const [place, least, most] of [
+      ["top", -0.01, 0.05],
+      ["center", 0.4, 0.55],
+    ]) {
+      await live({ "viewer.jump_position": place });
+      await press("Home");
+      await active("long.js", 1);
+      await press("Alt+ArrowUp");
+      await active("long.js", 120);
+      const at = await find(".code").evaluate((el) => {
+        const row = el.querySelector(".row.active").getBoundingClientRect();
+        return (row.top - el.getBoundingClientRect().top) / el.clientHeight;
+      });
+      assert.ok(at > least && at < most, `${place} puts the line at ${at} of the pane`);
+    }
+    await live({ "viewer.after_last_change": "usual" });
+    await press("Alt+ArrowDown");
+    await active("long.js", 60);
+    await press("Alt+ArrowUp");
+    await active("long.js", 120);
+    await live({ "viewer.after_last_change": "next_file" });
+    await press("Alt+ArrowDown");
+    await active("other.js", 90);
+    for (const review_id of [alone, listed]) agent("withdraw", { review_id });
+
     // A page that starts in the launcher offers reviews once it has its settings,
     // also when a change during the first read has started another.
     await live({ "launcher.sort": "title", "launcher.flagged_only": false });
