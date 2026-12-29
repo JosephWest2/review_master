@@ -2857,7 +2857,7 @@ export function App() {
   const watching: AbortController[] = [];
   async function openEditor(button = false) {
     // The button is beside the path of the main pane.
-    const v = button ? viewer() : second.reading();
+    const v = button ? viewer() : second.aimed();
     const target = v?.target();
     const position = v?.position();
     const line =

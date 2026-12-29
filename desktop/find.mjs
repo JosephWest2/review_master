@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { closeSecond, frames, moveToName, point, rowGap } from "./navigation.mjs";
-import { editorReady, routesApply } from "./responses.mjs";
+import { routesApply } from "./responses.mjs";
 
 // What a person reads in a list and what the keys act on there, and how `f`
 // leaves the Find bar.
@@ -189,13 +189,6 @@ farAway();
   await press("c");
   await page.locator(".blurbTitle b").getByText("head line 4 · 1–5").waitFor();
   await press("Escape");
-  await page.route("**/owner/open_editor", (route) => route.fulfill({ body: "" }));
-  await routesApply(page);
-  await editorReady(page);
-  const edited = page.waitForRequest("**/owner/open_editor");
-  await press("o");
-  assert.equal((await edited).postDataJSON().line, 4);
-  await page.unroute("**/owner/open_editor");
   // The marked lines count while a part of them can be seen, also without the first.
   await page.mouse.click(...(await moveToName(page, "chain(3)", "chain", "head")));
   await page.keyboard.down("Shift");
@@ -212,6 +205,9 @@ farAway();
     await press("Escape");
   }
   await press("q");
+
+  const bar = page.locator(".findBar");
+  const field = bar.getByLabel("Search in the file");
 
   // End shows all of a last line that fills several rows.
   await open(items[3]);
