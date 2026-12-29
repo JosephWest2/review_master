@@ -91,7 +91,8 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   write("new");
   const lines = Array.from({ length: 60 }, (_, i) => `${i} ${"word ".repeat(80)}`);
   writeFileSync(join(dir, "guide.md"), `${lines.join("\n\n")}\n`);
-  const help = lines.map((line) => `// ${line}`).join("\n");
+  // In capitals, the start that a card gets fills nine lines in a narrow font too.
+  const help = lines.map((line) => `// ${line.toUpperCase()}`).join("\n");
   writeFileSync(join(dir, "card.ts"), `helped();\n${help}\nfunction helped() {}\n`);
   const review = agent("submit", {
     repo: dir,
@@ -175,6 +176,25 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
       document.adoptedStyleSheets.push(sheet);
     });
 
+  // The notice of a change lies over the lower right corner for a while. In a wide font it
+  // is high enough to cover a name, so it is dismissed before one is pointed at.
+  async function dismissNotices() {
+    await page.evaluate(() => {
+      for (const button of document.querySelectorAll('.messages [aria-label="Dismiss"]'))
+        button.click();
+    });
+    await page.locator(".messages > div").first().waitFor({ state: "detached" });
+  }
+  // What a name that cannot be pointed at has over it.
+  const over = ({ x, top, bottom }) =>
+    page.evaluate(
+      ([x, y]) => {
+        const el = document.elementFromPoint(x, y);
+        return `${el?.parentElement?.className} > ${el?.className}: ${el?.textContent.slice(0, 80)}`;
+      },
+      [x, (top + bottom) / 2],
+    );
+
   const problems = [];
   const check = (ok, ...what) => {
     if (!ok) problems.push(JSON.stringify(what));
@@ -240,11 +260,14 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
       await panel.waitFor({ state: "detached" });
       // Pointing finds the name in plain letters and after a tab, and a drag
       // takes what it was drawn over.
+      await dismissNotices();
       for (const [line, number] of [
         ["iiiiii", "61"],
         ["été", "60"],
       ]) {
-        await point(page, line, "tally").catch(() => check(false, ...at, "point", line));
+        await point(page, line, "tally").catch(async () =>
+          check(false, ...at, "point", line, await over(await name(line, "tally"))),
+        );
         const [from, to] = [await name(line, "tally"), await name(line, number)];
         await page.mouse.move(from.left + 0.5, (from.top + from.bottom) / 2);
         await page.mouse.down();
