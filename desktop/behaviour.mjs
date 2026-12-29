@@ -221,7 +221,9 @@ export async function behaviourSettings(page, root, env, rvw) {
     await reopen();
     await uncompared.waitFor();
     assert.equal(await uncompared.count(), 1);
-    await uncompared.getByLabel("Dismiss").click();
+    await live({ "notify.seconds": 1 });
+    await uncompared.waitFor({ state: "detached" });
+    await live({ "notify.seconds": 0 });
     const held = Promise.withResolvers();
     const asked = Promise.withResolvers();
     await page.route("**/owner/get_exploration", async (route) => {
@@ -499,6 +501,19 @@ export async function behaviourSettings(page, root, env, rvw) {
     });
     refreshed("again");
     await shows(notices, [["Blocking review · Notice 5", told[1]], told]);
+    // They can go by themselves, the ones on screen too. An error never does, nor
+    // what asks for something.
+    await page.evaluate(() => {
+      document.dispatchEvent(new CustomEvent("rvw-stopped", { detail: "Pears stopped" }));
+      document.dispatchEvent(new Event("rvw-updated"));
+    });
+    set({ "notify.seconds": 1 });
+    await shows(notices, [[], told]);
+    await page.waitForTimeout(1100);
+    assert.ok(await page.getByText("Pears stopped").isVisible());
+    const updated = page.locator(".messages > div").filter({ hasText: "was updated" });
+    await updated.getByRole("button", { name: "Dismiss" }).click();
+    set({ "notify.seconds": 0 });
     // Only a working tree is looked at again.
     assert.ok(!(await page.evaluate(() => window.timers.includes(1500))));
     await press("Shift+l");

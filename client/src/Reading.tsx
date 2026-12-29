@@ -161,6 +161,7 @@ export function Note(props: {
     <div
       ref={bar}
       class="note"
+      data-area="note"
       classList={{
         expanded: props.expanded && more(),
         "expandable pressable": more(),

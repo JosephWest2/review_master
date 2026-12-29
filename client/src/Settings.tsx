@@ -83,11 +83,15 @@ type Edit = {
   conflict?: boolean;
 };
 const ALL = "All groups";
+// The group of the colours that go with `viewer.light_scheme`, and its value
+// without one.
+export const LIGHT = "Light colors";
+export const NO_SCHEME = "None";
 const MODIFIED = "Modified";
 // As `rvw config list --modified` has it.
 const modified = (s: Setting) => s.modified || !!s.rejected;
 // The groups whose settings show in the preview.
-export const previewed = ["Appearance", "Colors"];
+export const previewed = ["Appearance", "Colors", LIGHT];
 
 function message(e: unknown) {
   return e instanceof Error ? e.message : String(e);
@@ -238,13 +242,34 @@ export function settingsWindow(
     }
   }
 
-  const shown = createMemo(() =>
-    all.filter((s) => !s.gone || edits()[s.key] || typingIn() === s.key),
-  );
-  const ownColors = createMemo(() =>
-    all.filter((s) => s.control === "color" && s.modified),
-  );
   const byKey = createMemo(() => new Map(all.map((s) => [s.key, s])));
+  // Without a light scheme its colours do nothing, so they would only double
+  // the list. One that is set can still be found and reset, and then stays until
+  // Settings closes.
+  const setLight = createMemo<Set<string>>((last) => {
+    const now = all.filter((s) => s.group === LIGHT && modified(s));
+    return new Set(all.length ? [...last, ...now.map((s) => s.key)] : []);
+  }, new Set());
+  const idle = (s: Setting) =>
+    s.group === LIGHT &&
+    !setLight().has(s.key) &&
+    byKey().get("viewer.light_scheme")?.value === NO_SCHEME;
+  const shown = createMemo(() =>
+    all.filter(
+      (s) => !(s.gone || idle(s)) || edits()[s.key] || typingIn() === s.key,
+    ),
+  );
+  // The colours of a person's own on top of the scheme that a setting chooses.
+  const ownColors = ({ key, value }: Setting) => {
+    const group =
+      key === "viewer.color_scheme"
+        ? "Colors"
+        : key === "viewer.light_scheme" && value !== NO_SCHEME && LIGHT;
+    if (!group) return [];
+    return all.filter(
+      (s) => s.group === group && s.control === "color" && s.modified,
+    );
+  };
   // The keys of each command, with the changes still being saved. A change
   // without a value is a reset.
   const bound = createMemo(
@@ -618,17 +643,19 @@ export function settingsWindow(
                 </button>
               </div>
             </Show>
-            <Show when={s.key === "viewer.color_scheme" && ownColors().length}>
-              <div>
-                {ownColors().length === 1
-                  ? "1 color of your own is on top."
-                  : `${ownColors().length} colors of your own are on top.`}{" "}
-                <Reset
-                  rows={ownColors()}
-                  label="Follow scheme"
-                  name="Follow scheme for all colors"
-                />
-              </div>
+            <Show when={ownColors(s).length}>
+              {(count) => (
+                <div>
+                  {count() === 1
+                    ? "1 color of your own is on top."
+                    : `${count()} colors of your own are on top.`}{" "}
+                  <Reset
+                    rows={ownColors(s)}
+                    label="Follow scheme"
+                    name={`Follow scheme for all ${ownColors(s)[0]?.group.toLowerCase()}`}
+                  />
+                </div>
+              )}
             </Show>
             <Show when={s.control === "css" && withoutStylesheet}>
               <div>
@@ -922,12 +949,13 @@ export function settingsWindow(
     const groups = createMemo(() =>
       [...new Set(shown().map((s) => s.group))].sort(),
     );
-    const group = () => {
+    // Only another group scrolls to the top, not a list that was read again.
+    const group = createMemo(() => {
       if (searching()) return within();
       return [MODIFIED, ...groups()].includes(selected())
         ? selected()
         : groups()[0];
-    };
+    });
     createEffect(on([query, group], () => main.scrollTo(0, 0)));
     function choose(name: string) {
       if (searching()) setWithin(name);

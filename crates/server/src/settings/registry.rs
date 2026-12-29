@@ -93,12 +93,12 @@ fn title(name: &str) -> String {
     label
 }
 
-// One line for each colour of a scheme: name, custom property, label, description
+// One line for each colour of a scheme, by section: name, custom property, label, description
 // and search words. themes.css holds what each property starts from.
 type SchemeColor = [&'static str; 5];
 #[rustfmt::skip]
 const SCHEME_COLORS: &[(&str, &[SchemeColor])] = &[
-    ("Colors / Code", &[
+    ("Code", &[
         ["code_background", "code-paper", "Code background", "Behind the code and mixed into the tint of changed lines.", "paper white black dark light"],
         ["current_line", "current-line", "Current line", "Fill of the line the keyboard is on. It fades out to the right.", "active cursor row highlight"],
         ["current_line_mark", "current-mark", "Current line mark", "Bar beside the line the keyboard is on.", "active cursor"],
@@ -116,7 +116,7 @@ const SCHEME_COLORS: &[(&str, &[SchemeColor])] = &[
         ["selection_text", "selection-ink", "Selected text", "Text of selected code.", "select"],
         ["usage", "use", "Names in lists of uses", "Fill behind the name in each row.", "references find highlight"],
     ]),
-    ("Colors / Code: syntax", &[
+    ("Code: syntax", &[
         ["attribute", "attribute", "Attributes", "Attributes of tags and items. Follows the text.", "html annotation decorator"],
         ["comment", "comment", "Comments", "Comments in code.", "documentation"],
         ["constant", "constant", "Constants", "Constants, true, false and null. Follows Numbers.", "boolean"],
@@ -134,7 +134,7 @@ const SCHEME_COLORS: &[(&str, &[SchemeColor])] = &[
         ["type", "type", "Types", "Types, classes and namespaces.", "class struct interface namespace"],
         ["variable", "variable", "Variables", "Variables and parameters. Follows the text.", "parameter identifier local"],
     ]),
-    ("Colors / Window", &[
+    ("Window", &[
         ["backdrop", "scrim", "Backdrop", "Shade over the window behind a dialog.", "overlay dim"],
         ["background", "paper", "Background", "Page and text fields. The code follows it unless Code background is set.", "white black dark light page"],
         ["hover", "hover", "Hover", "Fill under the pointer.", "pointer button"],
@@ -145,7 +145,7 @@ const SCHEME_COLORS: &[(&str, &[SchemeColor])] = &[
         ["status_bar", "status", "Status bar", "Bar along the bottom of the window.", "footer bottom"],
         ["top_bar", "bar", "Top bar", "Bar along the top, including the desktop window's buttons.", "header title toolbar"],
     ]),
-    ("Colors / Window: accents and marks", &[
+    ("Window: accents and marks", &[
         ["accent", "blue", "Accent", "Links, icons that are on and the mark beside the selected item. Keyboard focus and the current line follow it.", "blue link highlight"],
         ["agent_note", "annotation", "Agent notes", "Marks and titles of notes agents leave on code.", "annotation purple"],
         ["comment_mark", "note", "Comment marks", "Marks and titles of comments on code.", "thread bubble amber"],
@@ -157,7 +157,7 @@ const SCHEME_COLORS: &[(&str, &[SchemeColor])] = &[
         ["warning", "amber", "Warning", "Warnings and badges. Comment marks, listed lines and search matches follow it.", "amber yellow orange"],
         ["warning_background", "caution", "Warning background", "Fill behind badges and warnings.", "amber badge"],
     ]),
-    ("Colors / Window: text and borders", &[
+    ("Window: text and borders", &[
         ["border", "edge", "Borders", "Edges of panels, buttons, text fields and pop-ups.", "line outline divider"],
         ["border_faint", "line", "Faint borders", "Rules between rows and headings.", "line separator divider"],
         ["text", "ink", "Text", "Main text, including code without a syntax color.", "foreground ink font"],
@@ -182,6 +182,41 @@ const CODE_PARTS: &[[&str; 4]] = &[
     ["name_underline", "Underline names under the pointer", "Underline of a name that can be followed.", "link definition jump hover"],
     ["overview_changes", "Changes in the overview", "Marks for changed lines in the strip beside the code.", "minimap ruler scroll bar"],
     ["overview_listed_lines", "Listed lines in the overview", "Marks for the reading list's lines in the strip beside the code.", "minimap ruler scroll bar range"],
+];
+
+// The same for parts of the window around the code.
+#[rustfmt::skip]
+const WINDOW_PARTS: &[[&str; 4]] = &[
+    ["key_hints", "Keys on buttons", "Shortcuts written on buttons. The keys work without them, and the command list still names them.", "hints shortcuts kbd keyboard"],
+    ["status_bar", "Status bar", "Bar along the bottom of the window. Its commands stay in the command list.", "footer bottom"],
+];
+
+const SCHEMES: [&str; 6] = [
+    "One Dark",
+    "GitHub Dark",
+    "Dracula",
+    "Nord",
+    "GitHub Light",
+    "Solarized Light",
+];
+
+// A second set of colours, for a scheme that is on while the system is light.
+struct ColorSet {
+    group: &'static str,
+    label: &'static str,
+    description: &'static str,
+}
+const COLOR_SETS: [ColorSet; 2] = [
+    ColorSet {
+        group: "Colors",
+        label: "",
+        description: "",
+    },
+    ColorSet {
+        group: "Light colors",
+        label: " (light)",
+        description: " On top of the light color scheme, while that is in use.",
+    },
 ];
 
 pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| {
@@ -704,6 +739,8 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "How long a message such as Copied stays, in milliseconds.", "toast duration notice"),
         ("notify.setting_ms", NOTICES, "Changed settings", json!(15_000), range(500, 3_600_000),
             "How long the notice of a changed setting stays, in milliseconds. It also waits for a page that is out of sight.", "duration undo agent"),
+        ("notify.seconds", NOTICES, "Other notices", json!(0), range(0, 600),
+            "How many seconds other notices stay, such as one of a new review, or 0 to keep them until you close them. Errors, warnings and what asks you to do something always stay.", "duration timeout dismiss close hide"),
         ("notify.blocking", NOTICES, "Blocking reviews", json!(true), switch(),
             "Show a notice when a blocking review or a new revision of one arrives.", "alert waiting agent"),
         ("notify.non_blocking", NOTICES, "Non-blocking reviews", json!(false), switch(),
@@ -724,7 +761,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         };
         // A repository may say how its own files open, as for the layout.
         let repository = matches!(key, "viewer.markdown" | COMPARE);
-        let scope = if repository || matches!(place, NOTICES) && !key.ends_with("_ms") {
+        let scope = if repository || matches!(place, NOTICES) && default.is_boolean() {
             BOTH
         } else {
             "global"
@@ -900,10 +937,12 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             false,
         );
     }
-    for [name, label, description, words] in CODE_PARTS {
+    let code = CODE_PARTS.iter().map(|row| ("Appearance / Code view", row));
+    let window = WINDOW_PARTS.iter().map(|row| ("Appearance / Window", row));
+    for (section, [name, label, description, words]) in code.chain(window) {
         add(
             &format!("viewer.show.{name}"),
-            In("Appearance / Code view", label),
+            In(section, label),
             SWITCH,
             json!(true),
             json!([true, false]),
@@ -917,6 +956,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     for (side, default) in [("added", "Green"), ("deleted", "Red")] {
         let strengths = || json!(["Off", "Faint", "Normal"]);
         let line = format!("viewer.{side}_color");
+        let light_line = format!("viewer.light_colors.{side}_color");
         for (suffix, label, value, accepted, description) in [
             (
                 "color",
@@ -961,36 +1001,62 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
                 "Keep syntax colors on changed words",
             ),
         ] {
-            add(
-                &format!("viewer.{side}_{suffix}"),
-                In(
-                    &format!("Colors / Code: {side} text"),
-                    &if suffix == "keep_syntax" {
-                        format!("Keep syntax colors on {side} words")
+            let label = if suffix == "keep_syntax" {
+                format!("Keep syntax colors on {side} words")
+            } else {
+                format!("{} {label}", title(side))
+            };
+            for set in &COLOR_SETS {
+                let light = set.group != "Colors";
+                let mut accepted = accepted.clone();
+                // Strengths are the same for both sets.
+                if light && accepted["color"].is_null() {
+                    continue;
+                }
+                if light && !accepted["follows"].is_null() {
+                    accepted["follows"] = json!(light_line);
+                }
+                add(
+                    &if light {
+                        format!("viewer.light_colors.{side}_{suffix}")
                     } else {
-                        format!("{} {label}", title(side))
+                        format!("viewer.{side}_{suffix}")
                     },
-                ),
-                if value.is_boolean() { SWITCH } else { TEXT },
-                value,
-                accepted,
-                &format!("{description} for {side} text in comparisons."),
-                "diff colours highlights appearance",
-                "global",
-                false,
-                false,
-            );
+                    In(
+                        &format!("{} / Code: {side} text", set.group),
+                        &format!("{label}{}", set.label),
+                    ),
+                    if value.is_boolean() { SWITCH } else { TEXT },
+                    value.clone(),
+                    accepted,
+                    &format!(
+                        "{description} for {side} text in comparisons.{}",
+                        set.description
+                    ),
+                    "diff colours highlights appearance",
+                    "global",
+                    false,
+                    false,
+                );
+            }
         }
     }
-    for (group, rows) in SCHEME_COLORS {
+    for (set, (section, rows)) in COLOR_SETS
+        .iter()
+        .flat_map(|set| SCHEME_COLORS.iter().map(move |rows| (set, rows)))
+    {
+        let prefix = set.group.to_lowercase().replace(' ', "_");
         for [name, property, label, description, words] in *rows {
             add(
-                &format!("viewer.colors.{name}"),
-                In(group, label),
+                &format!("viewer.{prefix}.{name}"),
+                In(
+                    &format!("{} / {section}", set.group),
+                    &format!("{label}{}", set.label),
+                ),
                 TEXT,
                 json!("Scheme"),
                 scheme_color(property),
-                description,
+                &format!("{description}{}", set.description),
                 &format!("appearance colour theme {words}"),
                 "global",
                 false,
@@ -1019,16 +1085,21 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         In("Appearance", "Color scheme"),
         TEXT,
         json!("One Dark"),
-        json!([
-            "One Dark",
-            "GitHub Dark",
-            "Dracula",
-            "Nord",
-            "GitHub Light",
-            "Solarized Light"
-        ]),
-        "Color scheme for the reader and syntax highlighting in all windows. Colors changes single colors of it.",
+        json!(SCHEMES),
+        "Color scheme for the reader and syntax highlighting in all windows. Colors changes single colors of it. With a light color scheme it is the one for dark.",
         "theme colours palette appearance light dark mode",
+        "global",
+        false,
+        false,
+    );
+    add(
+        "viewer.light_scheme",
+        In("Appearance", "Light color scheme"),
+        TEXT,
+        json!("None"),
+        json!([&["None"][..], &SCHEMES].concat()),
+        "Color scheme while the operating system is set to light, with colors of its own under Light colors. The other one is then for dark. None uses that one always.",
+        "theme colours palette appearance light dark mode follow system automatic",
         "global",
         false,
         false,

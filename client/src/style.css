@@ -467,7 +467,8 @@ kbd {
   grid-template-columns: minmax(0, 1fr);
   height: 100dvh;
   display: grid;
-  grid-template-rows: var(--bar-height) minmax(0, 1fr) minmax(2rem, auto);
+  --status-row: minmax(2rem, auto);
+  grid-template-rows: var(--bar-height) minmax(0, 1fr) var(--status-row);
 }
 aside {
   background: var(--panel);
@@ -2445,10 +2446,9 @@ textarea {
     display: inline-flex;
   }
   .app {
-    grid-template-rows: minmax(var(--bar-height), auto) minmax(0, 1fr) minmax(
-        2rem,
-        auto
-      );
+    grid-template-rows:
+      minmax(var(--bar-height), auto) minmax(0, 1fr)
+      var(--status-row);
   }
   .bar {
     --bar-inset: 0.6rem;

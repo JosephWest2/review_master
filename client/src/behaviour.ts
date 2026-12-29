@@ -34,6 +34,7 @@ const initial = {
   "launcher.show_resolved": false,
   "notify.brief_ms": 3000,
   "notify.setting_ms": 15000,
+  "notify.seconds": 0,
 };
 type Sections = typeof shortcuts;
 export type Shortcut = {
