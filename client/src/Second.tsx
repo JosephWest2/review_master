@@ -409,6 +409,7 @@ export function secondPane(
           type="button"
           class="link"
           aria-label="Open in main pane"
+          title="Open in main pane"
           onClick={openInMain}
         >
           Open<span class="wide">&nbsp;in main pane</span>

@@ -1190,11 +1190,11 @@ export async function repositoryIndexes(page, fixture) {
     await press("q");
     await point(page, "fn main", "tall");
     await press("v");
-    await show(page.locator(".secondPane"), "Large");
+    await show(page.locator(".secondPane"), "that this view shows");
     await press("q");
     await point(page, "fn main", "raw");
     await press("v");
-    await show(page.locator(".secondPane"), "Binary");
+    await show(page.locator(".secondPane"), "binary file");
     await press("q");
     await point(page, "fn main", "big");
     await show(page.locator(".signature"), "too large to index");
@@ -1214,7 +1214,7 @@ export async function repositoryIndexes(page, fixture) {
       .filter({ hasText: "other.rs" })
       .hover();
     await press("v");
-    await show(page.locator(".secondPane"), "Large");
+    await show(page.locator(".secondPane"), "that this view shows");
     await page.mouse.move(8, 8);
     await press("q");
     await press("q");
