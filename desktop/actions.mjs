@@ -844,6 +844,12 @@ export async function viewerActions(
   await marks.first().waitFor({ state: "detached" });
   await strip.first().waitFor({ state: "detached" });
   assert.deepEqual(agent("annotate", clear).notes, []);
+  // When the last set goes, so does its open list, and the focus is in the code.
+  agent("annotate", notes);
+  await page.getByRole("button", { name: /^Annotations ·/ }).click();
+  await page.locator(".annotationBox section").first().waitFor();
+  agent("annotate", clear);
+  await page.waitForFunction(() => document.activeElement.matches(".code"));
   if (exploring) {
     // The strip already knows which notes share a display row. Hold the
     // page back until after dismissal, then check a warm click as well.
