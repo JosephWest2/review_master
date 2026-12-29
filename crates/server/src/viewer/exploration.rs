@@ -264,6 +264,15 @@ impl Api {
         } else {
             None
         };
+        // A person opens a repository and names no version of it.
+        let usual = !open.agent && previous.is_none() && open.at.is_none();
+        let usual = (usual && !set_base && open.restore.is_none()).then_some(&self.settings);
+        let usual = if let Some(settings) = usual {
+            let _ = settings.reload().await;
+            Some(settings.snapshot())
+        } else {
+            None
+        };
         let code = self.code.clone();
         let directory = self.directory.join("explorations");
         let (watcher, scope) = (self.clone(), repo.clone());
@@ -297,6 +306,20 @@ impl Api {
                 };
             } else if open.refresh && payload["base"]["live"] == true {
                 payload["base"] = reader.capture("WORKTREE")?;
+            }
+            let mut notice = None;
+            if let Some(settings) = usual.filter(|_| git) {
+                // Settings of the repository that cannot be read do not keep it closed.
+                let name = settings.value_in(&reader, crate::settings::COMPARE);
+                let name = name.unwrap_or_default();
+                if let Some(name) = name.as_str().filter(|name| *name != "none") {
+                    match reader.capture(name) {
+                        Ok(base) => payload["base"] = base,
+                        Err(e) => {
+                            notice = Some(format!("Opened without the comparison with {name}: {e}"))
+                        }
+                    }
+                }
             }
             if open.refresh && git {
                 let live = |side: &&str| payload[*side]["live"] == true;
@@ -377,6 +400,9 @@ impl Api {
             let mut result = json!({"changed":changed});
             if let Some(line) = kept {
                 result["seen_at"] = json!(line);
+            }
+            if let Some(notice) = notice {
+                result["notice"] = json!(notice);
             }
             if let Some(status) = navigation {
                 result["repo"] = json!(repo);

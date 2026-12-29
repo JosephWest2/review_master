@@ -1227,6 +1227,37 @@ async function schemeColors(page, config) {
   await settled("One Dark", false);
   assert.equal(await background(), original);
   assert.equal(await drawn(), "dark");
+  // With a scheme for light, each has colours of its own and the system picks one.
+  const wears = (...look) =>
+    page.waitForFunction((look) => {
+      const { theme } = document.documentElement.dataset;
+      const painted = getComputedStyle(document.documentElement);
+      const [paper, comment] = ["--paper", "--comment"].map((n) => painted.getPropertyValue(n));
+      return JSON.stringify([theme, paper, comment, painted.colorScheme]) === JSON.stringify(look);
+    }, look);
+  const byLight = ["GitHub Light", "#fff", "#204060ff", "light"];
+  const byDark = ["Nord", "#102030ff", "#97a6be", "dark"];
+  await page.emulateMedia({ colorScheme: "light" });
+  config("set", "viewer.color_scheme=Nord", "viewer.colors.background=#102030");
+  await wears(...byDark);
+  config("set", "viewer.light_scheme=GitHub Light", "viewer.light_colors.comment=#204060");
+  await wears(...byLight);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await wears(...byDark);
+  // Both are there before any setting has arrived.
+  await page.route("**/owner/find_settings", (route) => route.abort());
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.reload({ waitUntil: "commit" });
+  await wears(...byLight);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await wears(...byDark);
+  await page.unroute("**/owner/find_settings");
+  await page.reload();
+  const lightKeys = ["color_scheme", "colors.background", "light_scheme", "light_colors.comment"];
+  const unset = lightKeys.map((key) => ({ key: `viewer.${key}` }));
+  config("set", "--changes", JSON.stringify(unset));
+  await settled("One Dark", false);
+  await page.emulateMedia({ colorScheme: null });
   // On a see-through page, equal colours have equal pickers, whichever was
   // painted before them.
   config(
@@ -1250,6 +1281,42 @@ async function schemeColors(page, config) {
   await search.fill("comparisons");
   const [first, ...others] = await pickers();
   assert.deepEqual(others, [first, first]);
+  // The colours of the light scheme are listed once there is one.
+  await search.fill("color for added");
+  const lightLine = dialog.getByLabel("Added lines (light)", { exact: true });
+  await dialog.getByLabel("Added lines", { exact: true }).waitFor();
+  assert.equal(await lightLine.count(), 0);
+  config("set", "viewer.light_scheme=GitHub Light");
+  await lightLine.waitFor();
+  config("unset", "viewer.light_scheme");
+  await lightLine.waitFor({ state: "detached" });
+  // Each scheme counts and resets only the colours on top of it.
+  await search.fill("color scheme");
+  const three = dialog.getByText("3 colors of your own are on top.");
+  await three.waitFor();
+  config("set", "viewer.light_scheme=GitHub Light", "viewer.light_colors.comment=red");
+  const one = dialog.getByText("1 color of your own is on top.");
+  await one.waitFor();
+  await dialog.getByRole("button", { name: "Follow scheme for all light colors" }).click();
+  await one.waitFor({ state: "detached" });
+  await three.waitFor();
+  // One that is set counts as changed without a light scheme too, and stays when
+  // it is reset there. The others do not come with it.
+  config("unset", "viewer.light_scheme");
+  config("set", "viewer.light_colors.string=red");
+  await search.fill("");
+  const changedOnes = dialog.getByRole("radio", { name: /^Modified/ });
+  await changedOnes.check();
+  const lightString = dialog.getByRole("group", { name: "Strings (light)", exact: true });
+  await lightString.getByText("Modified").waitFor();
+  const amount = async () =>
+    Number((await changedOnes.locator("xpath=..").textContent()).match(/\d+/)[0]);
+  const modifiedOnes = await amount();
+  assert.equal(await dialog.locator(".setting .modified").count(), modifiedOnes);
+  await lightString.getByRole("button", { name: /^Follow scheme/ }).click();
+  await lightString.getByText("Modified").waitFor({ state: "detached" });
+  assert.equal(await lightString.count(), 1);
+  assert.equal(await amount(), modifiedOnes - 1);
   await search.fill("viewer.colors.current_line");
   await search.fill("comparisons");
   assert.deepEqual(await pickers(), [first, first, first]);

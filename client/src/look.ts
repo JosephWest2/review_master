@@ -10,6 +10,7 @@ import {
   onCleanup,
 } from "solid-js";
 import type { Location } from "./locations";
+import { holdMotion, show } from "./motion";
 
 // The settings' own values and then a person's stylesheet, which come after
 // everything in the app's style sheets. Those are in the layer `app`, and the
@@ -51,7 +52,14 @@ export function applyStylesheet(css: string) {
 const [styled, setStyled] = createSignal(0);
 // Its rules can depend on the system's light or dark and on the size of the window.
 const restyle = () => setStyled((n) => n + 1);
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", restyle);
+const dark = matchMedia("(prefers-color-scheme: dark)");
+dark.addEventListener("change", () => {
+  if (!look?.light) return restyle();
+  holdMotion();
+  applyLook(look, true);
+  document.dispatchEvent(new Event("rvw-theme"));
+  show();
+});
 window.addEventListener("resize", restyle);
 export function overruled(name: string) {
   styled();
@@ -71,12 +79,16 @@ export function lastStylesheet() {
 }
 
 // The scheme, the colours that replace some of its own, by custom property, and
-// how strongly changed lines and words show theirs, as the settings say it.
+// how strongly changed lines and words show theirs, as the settings say it. With
+// `light`, that scheme and its colours are on while the system is light.
 // Kept in the browser as well, so that the next window starts in them.
 type Change = { tint?: unknown; highlight?: unknown; syntax?: unknown };
-type Look = {
+export type Scheme = {
   theme: string;
   colors: Record<string, string | undefined>;
+};
+type Look = Scheme & {
+  light?: Scheme;
   added?: Change;
   deleted?: Change;
 };
@@ -85,15 +97,19 @@ const saved = "rvw.look";
 const written = /^(#[0-9a-f]{8}|transparent|var\(--(green|red|blue|amber)\))$/;
 
 let shownLook = "";
+let look: Look | undefined;
 
-export function applyLook(look: Look, restyled = false) {
+export function applyLook(chosen: Look, restyled = false) {
   const root = document.documentElement;
-  const next = JSON.stringify(look);
+  const next = JSON.stringify(chosen);
   if (next === shownLook && !restyled) return false;
   shownLook = next;
-  root.dataset.theme = look.theme;
-  for (const [name, css = ""] of Object.entries(look.colors))
-    settingsStyle.setProperty(`--${name}`, css);
+  look = chosen;
+  const { theme, colors } = (!dark.matches && look.light) || look;
+  root.dataset.theme = theme;
+  // A colour that only the other scheme has goes with it.
+  for (const name of Object.keys({ ...look.colors, ...look.light?.colors }))
+    settingsStyle.setProperty(`--${name}`, colors[name] ?? "");
   for (const side of ["added", "deleted"] as const) {
     const { tint, highlight, syntax } = look[side] ?? {};
     settingsStyle.setProperty(
@@ -107,9 +123,9 @@ export function applyLook(look: Look, restyled = false) {
     root.toggleAttribute(`data-${side}-off`, highlight === "Off");
     root.toggleAttribute(`data-${side}-syntax`, syntax === true);
   }
-  root.toggleAttribute("data-gutter", !!look.colors.gutter);
+  root.toggleAttribute("data-gutter", !!colors.gutter);
   // Menus and the other parts the browser draws follow the page's own colour.
-  const [r, g, b] = (look.colors.paper?.match(/\w\w/g) ?? []).map((part) =>
+  const [r, g, b] = (colors.paper?.match(/\w\w/g) ?? []).map((part) =>
     Number.parseInt(part, 16),
   );
   settingsStyle.colorScheme =
@@ -134,17 +150,27 @@ export function applyLook(look: Look, restyled = false) {
 
 export function lastLook() {
   try {
-    const { theme, colors, added, deleted } = JSON.parse(
+    const { light, added, deleted, ...first } = JSON.parse(
       localStorage.getItem(saved) ?? "",
     );
     const page = getComputedStyle(document.documentElement);
     // The stylesheet gives every property with a colour setting a colour.
-    const known = Object.entries<string>(colors).filter(
-      ([name, css]) =>
-        written.test(css) &&
-        CSS.supports("color", page.getPropertyValue(`--${name}`)),
-    );
-    applyLook({ theme, colors: Object.fromEntries(known), added, deleted });
+    const known = ({ theme, colors }: Scheme): Scheme => ({
+      theme,
+      colors: Object.fromEntries(
+        Object.entries(colors).filter(
+          ([name, css = ""]) =>
+            written.test(css) &&
+            CSS.supports("color", page.getPropertyValue(`--${name}`)),
+        ),
+      ),
+    });
+    applyLook({
+      ...known(first),
+      light: light && known(light),
+      added,
+      deleted,
+    });
   } catch {
     // A first start, or storage this window may not read.
   }
