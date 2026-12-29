@@ -188,11 +188,11 @@ export async function openWhileTyping(
   await files.getByLabel("Dismiss").click();
   await dismissed;
   assert.deepEqual([missed("other").offered, missed("guide").offered], [undefined, true]);
-  assert.equal(show("other", { locations: [label(5)] }), true);
+  assert.equal(show("other", { locations: [label(5), label(6)] }), true);
   const opened = reported((all) => all.length === 1);
   await files.getByRole("button", { name: "Show", exact: true }).click();
   await opened;
-  await page.locator(".code .range").filter({ hasText: "label 5" }).first().waitFor();
+  await page.locator(".locations").filter({ hasText: "other" }).waitFor();
   assert.equal(missed("other"), undefined);
   assert.equal(missed("guide").offered, true);
   // The daemon has to know of the box, or the answer cannot say that a show waits.
