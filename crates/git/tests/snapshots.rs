@@ -1108,6 +1108,11 @@ async fn a_refused_target_says_which_item_and_what_is_wrong() {
             "item core: base_lines 3–3 of a, but the file has 2 lines in base",
         ),
         (
+            &head,
+            json!({"path":"a","base_lines":[[1,1]]}),
+            "item core: base_lines 1–1 of a, but the submission has no base",
+        ),
+        (
             &both,
             json!({"path":"gone","lines":[[1,1]]}),
             "item core: lines 1–1 of gone, but the file is not in head",

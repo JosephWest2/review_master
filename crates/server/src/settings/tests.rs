@@ -2318,6 +2318,10 @@ async fn a_file_that_is_not_toml_is_refused_with_its_line() {
             "whole name: assistant.address = ….",
         ),
         ("[viewer]\n[viewer]\ntab_width = 2", "already has. Correct"),
+        (
+            "viewer.tab_width = 4\n[viewer]\nwrap_lines = true\ntab_width = 2",
+            "already has. Correct",
+        ),
     ] {
         std::fs::write(&file, text).unwrap();
         let read = ask(Action::Find, json!({"keys":["review.undo_ms"]}));

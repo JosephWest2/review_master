@@ -101,6 +101,7 @@ impl Comparison<'_> {
                 continue;
             };
             let why = match &file.reason {
+                _ if side == "base" && self.base.is_none() => "the submission has no base".into(),
                 _ if entry.is_none() => format!("the file is not in {side}"),
                 Some(reason) => format!("its lines cannot be read: {reason}"),
                 None => format!("the file has {count} lines in {side}"),

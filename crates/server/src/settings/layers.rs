@@ -85,15 +85,17 @@ fn beside(text: &str, line: usize) -> Option<String> {
     let header = |line: &&&str| line.starts_with('[');
     let name = from.first()?.strip_prefix('[')?.split_once(']')?.0.trim();
     let prefix = format!("{name}.");
-    let mut root = above.iter().take_while(|l| !header(l));
-    if !root.any(|l| l.starts_with(&prefix)) {
+    let root = above.iter().take_while(|l| !header(l));
+    let root = root.filter_map(|l| l.strip_prefix(&prefix)?.split('=').next());
+    let root: Vec<_> = root.map(str::trim).collect();
+    let own = from[1..].iter().take_while(|l| !header(l));
+    let own = own.filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let own: Vec<_> = own.filter_map(|l| l.split_once('=')).collect();
+    // A key that is there too would be the next one that the file already has.
+    if root.is_empty() || own.iter().any(|(key, _)| root.contains(&key.trim())) {
         return None;
     }
-    let mut own = from[1..].iter().take_while(|l| !header(l));
-    let (key, value) = own
-        .find(|l| !l.is_empty() && !l.starts_with('#'))
-        .and_then(|l| l.split_once('='))
-        .unwrap_or(("…", ""));
+    let (key, value) = own.first().copied().unwrap_or(("…", ""));
     let value = value.split('#').next().unwrap_or_default().trim();
     let plain = value.parse::<bool>().is_ok() || value.parse::<i64>().is_ok();
     Some(format!(
