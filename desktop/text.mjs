@@ -580,6 +580,9 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
         return new Response(body, answer);
       };
     });
+  // Folded, it leaves the files as much room at any height of the rows.
+  const reading = page.locator(".reading .heading");
+  await reading.click();
   // `choose` chooses the last row in view, and `grow` replaces the list with
   // one that goes on after the same rows.
   for (const [list, open, choose, grow] of [
@@ -718,6 +721,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
     }
     await press("Escape");
   }
+  await reading.click();
   // Feedback opened again starts at its top, and a change leaves it there.
   await press("t");
   await feedback.locator("button").first().waitFor();
@@ -823,12 +827,12 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
     const expected = document_width ? (wide * 0.75 * document_width) / 75 : await pane();
     assert.ok(Math.abs(width - expected) < 1, `${width} px instead of ${expected}`);
   }
-  // In a small window the page still ends with it.
+  // In a small window it ends above the status line, with some of the page between them.
   await page.setViewportSize({ width: 760, height: 640 });
   await frames();
-  assert.ok((await page.locator(".document").boundingBox()).height > 0);
+  const shown = await page.locator(".note").boundingBox();
   const foot = await page.locator("footer").boundingBox();
-  assert.ok(foot.y + foot.height <= 640, `The status line ends at ${foot.y + foot.height} px`);
+  assert.ok(shown.y + shown.height + 20 < foot.y, `${shown.y + shown.height} px and ${foot.y} px`);
   await page.setViewportSize({ width: 1440, height: 900 });
   await wear({});
 
