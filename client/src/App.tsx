@@ -1897,7 +1897,8 @@ export function App() {
         );
         const before = side === "lines" ? 0 : (moved.lines?.length ?? 0);
         const lines = moved[side]?.[index];
-        if (!lines || moved.gone?.includes(before + index)) return;
+        // One that is gone stays the reader's, so that no other takes its place.
+        if (!lines || moved.gone?.includes(before + index)) return at;
         return { ...at, first: lines[0], last: lines[1] };
       };
       const reading = moved
