@@ -531,15 +531,24 @@ export async function behaviourSettings(page, root, env, rvw) {
         return Response.json(inbox);
       };
     });
-    // The place that new reviews are counted from moves on once this one was seen.
-    const from = () => page.evaluate(() => sessionStorage["rvw.launcher"]);
-    const seen = (old) =>
-      page.waitForFunction((old) => sessionStorage["rvw.launcher"] !== old, old);
-    let counted = await from();
+    // The place that new reviews are counted from moves on past the last one once all of
+    // them were seen. An answer that was still on its way can move it before that.
+    const seen = async () => {
+      const unseen = () =>
+        page.evaluate(async () => {
+          const { owner } = await import("/session.js");
+          const inbox = await owner("inbox", { after: sessionStorage["rvw.launcher"] });
+          return (await inbox.json()).arrivals;
+        });
+      const until = Date.now() + 5000;
+      for (let n = await unseen(); n; n = await unseen()) {
+        assert.ok(Date.now() < until, `${n} new reviews were not seen`);
+        await page.waitForTimeout(50);
+      }
+    };
     announce("Notice 7", "blocking");
     await entry("Notice 7").getByText(/2001/).waitFor();
-    await seen(counted);
-    counted = await from();
+    await seen();
     // One that a filter hides is told of here, and has its notice afterwards.
     await page.getByLabel("Blocking filter").selectOption("non_blocking");
     const hidden = button("1 new not shown");
@@ -569,13 +578,12 @@ export async function behaviourSettings(page, root, env, rvw) {
     // It is no news once it was seen, nor is one that the button brought out.
     await press("Shift+l");
     await entry("Notice 8").waitFor();
-    await seen(counted);
-    counted = await from();
+    await seen();
     await page.getByLabel("Blocking filter").selectOption("non_blocking");
     announce("Notice 0", "blocking");
     await hidden.click();
     await entry("Notice 0").waitFor();
-    await seen(counted);
+    await seen();
     await button("Explore choices").click();
     await find(".launcher").waitFor({ state: "detached" });
     await shows(notices, [[], told]);
