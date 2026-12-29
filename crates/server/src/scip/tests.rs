@@ -1235,6 +1235,55 @@ fn a_python_signature_is_said_once() {
 }
 
 #[test]
+fn an_overloaded_python_method_shows_all_its_forms() -> Result<()> {
+    // As scip-python 0.6.8 exports it: one definition, and each form by itself.
+    let f = Fixture::new(&[(
+        "a.py",
+        "@overload\ndef get(k: int) -> int: ...\n@overload\ndef get(k: str) -> str: ...\n\
+         def get(k):\n    return k\nget(1)\n",
+    )]);
+    let get = "scip-python python p 1 a/get().";
+    let mut a = doc(
+        "a.py",
+        vec![
+            record(get, true, &[1, 4, 7]),
+            record(get, false, &[3, 4, 7]),
+            record(get, false, &[4, 4, 7]),
+            record(get, false, &[6, 0, 3]),
+        ],
+    );
+    let form = |text: &str, help: &[&str]| wire::Symbol {
+        symbol: get.into(),
+        documentation: [format!("```python\n{text}:\n```")]
+            .into_iter()
+            .chain(help.iter().map(|text| text.to_string()))
+            .collect(),
+        ..Default::default()
+    };
+    // The function's own comment counts, and decorators are none.
+    for (function, comment) in [
+        (form("def get(\n  k\n)", &["Gets one."]), "Gets one."),
+        (form("@classmethod\ndef get(\n  k\n)", &[]), "By number."),
+    ] {
+        a.symbols = vec![
+            form("@overload\ndef get(\n  k: int\n) -> int", &["By number."]),
+            form("@overload\ndef get(\n  k: str\n) -> str", &[]),
+            function,
+        ];
+        f.change(&f.write_index(std::slice::from_ref(&a), Some("scip-python"), &[])?)?;
+        let db = f.open();
+        let file = db.file("a.py", None)?;
+        let Some((_, Answer::Jump { target, .. })) = file.lookup(7, 1, false, 0) else {
+            panic!("expected a jump");
+        };
+        let both = "def get(k: int) -> int:\ndef get(k: str) -> str:";
+        assert_eq!(target.signature, Some(both));
+        assert_eq!(target.documentation, Some(comment));
+    }
+    Ok(())
+}
+
+#[test]
 fn typescript_signature_preserves_type_and_following_examples() {
     let mut info = wire::Symbol {
         documentation: vec![

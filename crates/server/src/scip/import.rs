@@ -141,6 +141,9 @@ struct Symbol {
     display: display::Name,
     declaration: String,
     conflicting: bool,
+    /// Only `@overload` forms of a Python function were read so far. The function
+    /// itself comes after them.
+    overloads: bool,
     external: bool,
     /// Defined by a library too, if it is defined here.
     elsewhere: bool,
@@ -363,9 +366,7 @@ impl Import<'_> {
         if self.typescript {
             display::typescript_signature(&mut info);
         }
-        if self.python {
-            display::python_signature(&mut info);
-        }
+        let overload = self.python && display::python_signature(&mut info);
         let id = self.intern(info.symbol)?;
         let sym = &mut self.symbols[id];
         sym.external |= external;
@@ -384,7 +385,15 @@ impl Import<'_> {
         }
         if let Some(signature) = info.signature {
             let form = clipped(signature.text.trim(), 1024);
-            if !form.is_empty() {
+            if sym.overloads && overload {
+                // One under the other, as far as there is room.
+                let more = sym.signature.len() + form.len() < 4096;
+                if more && !sym.signature.lines().any(|line| line == form) {
+                    self.strings.charge(form.len() + 1)?;
+                    sym.signature.push('\n');
+                    sym.signature.push_str(form);
+                }
+            } else if !form.is_empty() && !sym.overloads {
                 sym.conflicting |= !sym.signature.is_empty() && sym.signature != form;
                 self.strings.charge(form.len())?;
                 sym.signature = form.to_owned();
@@ -392,10 +401,17 @@ impl Import<'_> {
         }
         if !info.documentation.is_empty() {
             let help = docs(&info.documentation);
-            sym.conflicting |= !sym.help.is_empty() && sym.help != help;
-            self.strings.charge(help.capacity())?;
-            sym.help = help;
+            // The function itself says more than one of its forms, unless it has
+            // nothing but decorators.
+            let bare =
+                help.starts_with("```python\n@") && help.find("\n```") == Some(help.len() - 4);
+            if !(sym.overloads && (overload || bare) && !sym.help.is_empty()) {
+                sym.conflicting |= !sym.overloads && !sym.help.is_empty() && sym.help != help;
+                self.strings.charge(help.capacity())?;
+                sym.help = help;
+            }
         }
+        sym.overloads = overload;
         Ok(())
     }
 
