@@ -990,7 +990,7 @@ cp rust.scip "$4"
 
 // Two windows show one offer. An answer in one of them ends it in both, and the panel
 // changes it.
-async function indexOffer(page, near, cli) {
+async function indexOffer(page, near, cli, agent) {
   const project = (name) => {
     const repo = join(near, "..", name);
     mkdirSync(repo);
@@ -1003,11 +1003,14 @@ async function indexOffer(page, near, cli) {
     return repo;
   };
   const open = async (tab, repo) => {
-    await tab.evaluate(async (path) => {
-      const { owner } = await import("/session.js");
-      const { exploration_id } = await (await owner("explore", { path })).json();
-      location.hash = `explore=${exploration_id}`;
-    }, join(repo, "order.py"));
+    await tab.evaluate(
+      async (path) => {
+        const { owner } = await import("/session.js");
+        const { exploration_id } = await (await owner("explore", { path })).json();
+        location.hash = `explore=${exploration_id}`;
+      },
+      join(repo, "order.py"),
+    );
     await tab.locator('.code[aria-label="order.py"]').waitFor();
   };
   const wish = (repo) => JSON.parse(cli("config", "get", "--repo", repo, "index.build"));
@@ -1021,9 +1024,22 @@ async function indexOffer(page, near, cli) {
     await open(other, yes);
     await offer(page).getByText("runs the project's build scripts").waitFor();
     await offer(other).waitFor();
+    // What the daemon said before it had the answer can come after it.
+    let late = 0;
+    const events = "**/owner/events";
+    await page.route(events, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      if (json.build) json.build.offer = true;
+      late += 1;
+      await route.fulfill({ response, json }).catch(() => {});
+    });
     await offer(page).getByRole("button", { name: "Build", exact: true }).click();
     await offer(other).waitFor({ state: "detached" });
-    await offer(page).waitFor({ state: "detached" });
+    const before = late;
+    await assertSoon(() => late > before + 1);
+    assert.equal(await offer(page).count(), 0);
+    await page.unroute(events);
     await page.getByRole("button", { name: "Indexes · SCIP" }).click();
     const keep = page.getByRole("checkbox", { name: "Build indexes here automatically" });
     assert.ok(await keep.isChecked());
@@ -1032,7 +1048,10 @@ async function indexOffer(page, near, cli) {
     await assertSoon(() => wish(yes).settings[0].value === "never");
     await page.keyboard.press("Escape");
 
-    await open(page, no);
+    // A review does not follow the working tree, but shows the same code here.
+    const items = [{ path: "order.py" }];
+    const review = agent("submit", { repo: no, head: "WORKTREE", title: "Offer", items });
+    await page.goto(review.items[0].url);
     await offer(page).getByRole("button", { name: "No", exact: true }).click();
     await assertSoon(() => wish(no).settings[0].value === "never");
     await offer(page).waitFor({ state: "detached" });
@@ -1509,7 +1528,7 @@ export async function repositoryIndexes(page, fixture) {
     await show(python, "Attached · current");
     await source("Parser").waitFor();
     await press("Escape");
-    await indexOffer(page, repo, cli);
+    await indexOffer(page, repo, cli, agent);
   } finally {
     failed.resolve();
     download.resolve();

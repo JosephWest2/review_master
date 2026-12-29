@@ -171,6 +171,8 @@ interface Message {
   run?: () => void;
   // The other answer. Such a message goes with an answer only.
   refuse?: () => void;
+  // The repository that this offers an index for.
+  offered?: string;
 }
 // Who changed a setting, as a person says it.
 const changer = (by: string) =>
@@ -323,8 +325,15 @@ export function App() {
     ];
     if (messages().some((m) => over.includes(m.text)))
       setMessages((items) => items.filter((m) => !over.includes(m.text)));
-    if (!now.offer) setMessages((all) => all.filter((m) => !m.refuse));
-    else if (!answering && !messages().some((m) => m.refuse))
+    const passed = (m: Message) =>
+      m.offered && !(now.offer && m.offered === now.repo);
+    if (messages().some(passed))
+      setMessages((all) => all.filter((m) => !passed(m)));
+    if (
+      now.offer &&
+      answered !== now.repo &&
+      !messages().some((m) => m.offered)
+    )
       offerIndex(now.repo);
     // The panel shows how each one ended.
     if (!last || indexes()) return;
@@ -343,22 +352,29 @@ export function App() {
     }
   }
   // Another window can answer it too. Then the daemon says that it is over.
-  let answering = false;
-  function offerIndex(repo: string) {
+  // What it said before it had this answer can still arrive.
+  let answered = "";
+  function offerIndex(offered: string) {
     const answer = async (action: string, data: object) => {
-      answering = true;
-      await act(action, data);
-      answering = false;
+      answered = offered;
+      let saved = false;
+      await act(action, data, () => {
+        saved = true;
+      });
+      if (!saved) answered = "";
     };
     const refuse = () =>
       answer("change_settings", {
-        repo,
+        repo: offered,
         changes: [{ key: "index.build", value: "never" }],
       });
     const text =
       "Build a precise index of this project and keep it up to date? Definitions and uses become exact. It runs the project's build scripts, as building it does.";
     const run = () => answer("build_index", { ...snapshot() });
-    setMessages((all) => [...all, { text, action: "Build", run, refuse }]);
+    setMessages((all) => [
+      ...all,
+      { text, offered, action: "Build", run, refuse },
+    ]);
   }
   let statusSide: Side = "head";
   function toggleIndexes() {
