@@ -1514,6 +1514,8 @@ fn processes() -> Option<Vec<Process>> {
                 Ok(both) => both,
                 // It ended before this opened the file, or before it read it.
                 Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => continue,
+                // Another user's can be hidden.
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => continue,
                 Err(_) => return None,
             };
             // The name in parentheses can hold spaces and parentheses.
