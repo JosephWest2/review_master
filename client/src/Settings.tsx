@@ -949,12 +949,13 @@ export function settingsWindow(
     const groups = createMemo(() =>
       [...new Set(shown().map((s) => s.group))].sort(),
     );
-    const group = () => {
+    // Only another group scrolls to the top, not a list that was read again.
+    const group = createMemo(() => {
       if (searching()) return within();
       return [MODIFIED, ...groups()].includes(selected())
         ? selected()
         : groups()[0];
-    };
+    });
     createEffect(on([query, group], () => main.scrollTo(0, 0)));
     function choose(name: string) {
       if (searching()) setWithin(name);
