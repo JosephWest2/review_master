@@ -113,6 +113,12 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   The line above the code also says when the layout hides the range you are at, and how many
   ranges a shortened file no longer has. A reload keeps the range, the layout and the scroll
   position.
+- In any comparison `x` marks an open changed file that is not on the reading list as read, and takes
+  the mark back. Checking off an entry of the list does not mark its file. The explorer shows the
+  marks, says `120/665 read` and ticks a folder whose changed files are all marked. Its eye hides them,
+  and `j` and `k` then pass over them (`explorer.hide_read` starts with that). A mark goes when the file
+  has another change, before or after, and comes back with the same one. It lasts a year. Agents do not
+  see it, and an answer does not need it.
 - An item with several ranges lists them below its name once you open it; `1/3` folds and unfolds
   them and marks the one you are at. Tick each range as you read it: `Shift-x` ticks the marked
   one, and a box ticks or clears its own. The last one checks the item off, and the item's own box ticks or clears them

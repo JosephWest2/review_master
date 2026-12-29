@@ -788,6 +788,53 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
     }
     await press("Escape");
   }
+  // A file marked as read has a row like the one after it, at the least and the most room.
+  const mark = (read) =>
+    page.evaluate(
+      async ([review_id, read]) => {
+        const { owner } = await import("/session.js");
+        const mark = { path: "card.ts", read };
+        const answer = await owner("read_files", { review_id, revision: 1, mark });
+        if (!answer.ok) throw Error(await answer.text());
+      },
+      [review_id, read],
+    );
+  await mark(true);
+  const heights = [];
+  for (const look of [
+    { interface_scale: 75, list_spacing: 75 },
+    { interface_scale: 150, list_spacing: 200 },
+  ]) {
+    await wear(look);
+    await tree.focus();
+    await press("End");
+    await frames();
+    await tree.locator('[data-path="card.ts"]').getByLabel("Read", { exact: true }).waitFor();
+    const [marked, plain, icon] = await tree.evaluate((tree) => {
+      const row = (path) => tree.querySelector(`[data-path="${path}"]`);
+      const shape = (path) => {
+        const { top, height } = row(path).getBoundingClientRect();
+        const name = row(path).querySelector(".cut");
+        const text = name.getBoundingClientRect();
+        const { fontSize } = getComputedStyle(name);
+        return { height, fontSize, text: text.top - top, tall: text.height };
+      };
+      const { height } = row("card.ts")
+        .querySelector('[aria-label="Read"]')
+        .getBoundingClientRect();
+      return [shape("card.ts"), shape("count.py"), height];
+    });
+    assert.deepEqual(
+      Object.values(marked).map((n) => Math.round(parseFloat(n))),
+      Object.values(plain).map((n) => Math.round(parseFloat(n))),
+    );
+    assert.ok(icon > 0 && icon < marked.height, `a mark of ${icon} px in ${marked.height} px`);
+    assert.ok(await rowsMeet(tree.locator('[data-path="card.ts"], [data-path="count.py"]')));
+    heights.push(marked.height);
+  }
+  assert.ok(Math.abs(heights[1] - (heights[0] * 2 * 200) / 75) < 1, `${heights}`);
+  await mark(false);
+  await wear({});
   await reading.click();
   // Feedback opened again starts at its top, and a change leaves it there.
   await press("t");

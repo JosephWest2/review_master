@@ -12,6 +12,7 @@ const usual = {
   "viewer.hide_read": false,
   "explorer.open": true,
   "explorer.changed_only": false,
+  "explorer.hide_read": false,
   "explorer.join_folders": true,
   "search.match_case": false,
   "search.whole_word": false,
@@ -32,6 +33,7 @@ function opening() {
     "viewer.hide_read": !document.querySelector('[data-item="read"]'),
     "explorer.open": open(".tree"),
     "explorer.changed_only": !paths.includes("keep.md"),
+    "explorer.hide_read": !!document.querySelector('[aria-label="Show read files"]'),
     "explorer.join_folders": !paths.includes("main"),
     "search.match_case": pressed("Match case"),
     "search.whole_word": pressed("Whole word"),
@@ -280,6 +282,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     await shows(opening, other);
     await button("Toggle left panel").click();
     await button("Show read items").click();
+    await button("Show read files").click();
     await button("Match case").click();
     await button("Whole word").click();
     await button("Regular expression").click();

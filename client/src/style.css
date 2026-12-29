@@ -725,7 +725,8 @@ main {
   width: 0.8rem;
   height: 0.8rem;
 }
-.progress {
+.progress,
+.readFiles {
   flex: 1 1 min-content;
   white-space: normal;
   text-align: right;
@@ -939,6 +940,9 @@ main {
 .file.current {
   color: var(--strong);
 }
+.file.read:not(.current) {
+  color: var(--muted);
+}
 .fileSymbols {
   position: absolute;
 }
@@ -947,6 +951,10 @@ main {
   width: 0.8rem;
   height: 0.8rem;
   margin-right: -0.35rem;
+}
+.file > [data-icon="check"] {
+  margin: 0;
+  color: var(--green);
 }
 .file .treeIcon {
   width: 1.23rem;

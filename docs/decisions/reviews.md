@@ -147,3 +147,22 @@ agents saw only counts.
 
 **Alternatives.** Ticks that stay private: the agent cannot tell where the reader is. Matching
 ticks to ranges that an edit moved: left out, because a wrong match marks unread code as read.
+
+## D40: Any changed file can be marked as read
+
+**Decision.** Ticks belong to the items of a reading list. A changed file that is not on the list has
+a mark of its own, which is the person's: agents are not told of it, and an approval does not ask for
+it. `x` sets whichever the open file has. Neither sets the other: only the person marking a file marks
+it as read.
+
+**Status.** From the owner 2026-12-28. Built.
+
+**Reason.** In a large change without a list, or for files that the list leaves out, nothing showed
+what had been read. The mark is kept for the change and not for a review or a path, because the same
+change is met again in the next revision, in the repository and in another worktree.
+
+**What would change it.** People who read together and want to see each other's marks.
+
+**Alternatives.** Adding unlisted files to the list: the reader loses the path the agent chose (D24).
+Marks for each review: the same change would have to be read again elsewhere. Marking a file with its
+last entry: entries can leave out lines of the change, which would then count as read everywhere.
