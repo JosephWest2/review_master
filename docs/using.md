@@ -83,8 +83,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   without line ranges opens at the first change of its file. A review
   without a reading list opens at the first change of the first changed file.
 - The current item's note opens at the top right, below the controls in a narrow window, and takes
-  up to 40% of the window's height, less while Peek is open. Its place stays free for an item
-  without a note, so the controls do not move. A note with a diagram takes all of
+  up to 40% of the window's height (`viewer.note_height`), less while Peek is open. Its place
+  stays free for an item without a note, so the controls do not move. A note with a diagram takes all of
   that from the start, except for a flowchart from left to right, which can move the code when it
   is drawn. *Show all* (`Shift-n`) opens a longer one whole over the code, until you
   close it or go to another item. You can also scroll inside it, or use *Collapse* to give the code
@@ -206,6 +206,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - Markdown opens rendered when there is nothing to compare and as source when there is, and you
   can switch. `viewer.markdown` picks one for all, but items with old lines still open as source. Mermaid diagrams are drawn locally, in light or dark colours after your scheme. A wide
   table uses the margins beside the text, and then scrolls. Footnotes are numbered and stand at the end.
+  Lines are up to 75 characters wide. `viewer.document_width` changes that, and 0 uses the full width.
 - A link in a rendered file opens the file it names at the same snapshot, at its heading or at a line
   (`#L12`), and Back returns. A link to a folder opens its `README.md`. One whose file or heading is not
   there, or that leads out of the repository, says so. Links to HTML anchors (`<a id>`) are not followed.
@@ -244,7 +245,9 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   Alt+Left goes back. A pointer resting on a list stays inactive until it moves, even when a
   zoom uncovers code under it.
 - Pointing at a resolved name shows its signature, how it was found, owner, path and comment
-  (`viewer.signature_delay_ms` delays it). **Scoped** and **Resolved** answers open directly;
+  (`viewer.signature_delay_ms` delays it). The comment takes up to nine lines (`viewer.card_lines`),
+  and about half as many when the card opens above or below the name. The parser gives its first 320
+  characters, an index more. **Scoped** and **Resolved** answers open directly;
   **Best matches** asks you to choose. A name from outside the repository shows its import.
 - `var(--name)` in a stylesheet or component leads to the declaration of the
   [CSS custom property](parser-support/css.md), or lists all of them.
@@ -524,6 +527,9 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - *Interface size* scales everything except code and *Code size* only code. Zooming the window
   scales both. In a code font whose letters differ in width, a file with long lines can scroll
   past their end.
+- *Text size of notes and documents* (`viewer.prose_scale`) covers notes, summaries, comments and
+  rendered files, on top of the interface size. *List spacing* (`viewer.list_spacing`) sets the
+  height of the rows in the files, the reading list, search results, uses and Feedback.
 - Use the picker or type a CSS colour such as `#329acb`, `coral` or `rgb(10 80 90)`.
   `color-mix()`, `var()` and colours made `from` another are refused. Your
   colours stay when you switch scheme, and *Follow scheme* gives one back to it. Some colours
@@ -609,7 +615,7 @@ is in. These names stay the same from one version to the next. Other class names
 | Meaning | `--blue` (accent), `--green`, `--red`, `--amber` |
 | Code colours | `--code-paper`, `--selection`, `--current-line`, `--added`, `--deleted`, `--keyword`, `--string`, `--comment`, `--function`, `--type`, `--number` |
 | Fonts | `--interface-font`, `--code-font` |
-| Sizes, 1 is normal | `--interface-scale` (0.75 to 1.5), `--code-scale`, `--line-spacing` |
+| Sizes, 1 is normal | `--interface-scale` (0.75 to 1.5), `--code-scale`, `--line-spacing`, `--list-spacing`, `--prose-scale` |
 
 | Area | Selector |
 | --- | --- |

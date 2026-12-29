@@ -4,6 +4,7 @@ import {
   createMemo,
   createSignal,
   For,
+  on,
   onCleanup,
   onMount,
   Show,
@@ -15,7 +16,7 @@ import { Count } from "./Count";
 import { closes, control } from "./commands";
 import { Heading } from "./Heading";
 import { Icon } from "./Icon";
-import { rowsInView } from "./look";
+import { listSpacing, rowsInView } from "./look";
 import { nameTip } from "./nameTip";
 import { search } from "./searchStream";
 import { lineHeight, mostRows } from "./viewer/paint";
@@ -332,6 +333,8 @@ export function Explorer(props: {
     });
     observer.observe(tree);
     onCleanup(() => observer.disconnect());
+    // Rows of another height can leave the size of the tree as it was.
+    createEffect(on(listSpacing, () => setSize(lineHeight(tree))));
     props.bind({
       filters: () => ({
         include: include() || undefined,
