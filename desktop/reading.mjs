@@ -184,11 +184,12 @@ export async function readReview(page, root, env, rvw) {
   await toldThere.waitFor();
   await page.keyboard.press("Shift+l");
   await page.locator(".entry button").filter({ hasText: "Another harvest" }).first().click();
-  // Without a list it opens at the first change, not at the first file.
-  await page.locator('.code[aria-label="basket/count.txt"] .row.active').waitFor();
-  assert.match(await page.locator(".code .row.active").textContent(), /90.*measured/);
   await told.waitFor({ state: "detached" });
   await toldThere.waitFor({ state: "detached" });
+  // Without a list it opens at the first change, not at the first file. The review
+  // before showed the same file and line, and is gone now.
+  await page.locator('.code[aria-label="basket/count.txt"] .row.active').waitFor();
+  assert.match(await page.locator(".code .row.active").textContent(), /90.*measured/);
   // It also goes through the changed files, and from change to change.
   const at = (path, line) =>
     page
@@ -225,8 +226,23 @@ export async function readReview(page, root, env, rvw) {
   await button("Mark as unread").waitFor();
   await page.keyboard.press("x");
   await counted("0 of 3");
-  // Another window hears of it, and so does one that opens later.
+  // A step that comes before the explorer tells which file is first starts there too.
+  const files = Promise.withResolvers();
+  const holdFiles = async (route) => {
+    await files.promise;
+    await route.continue();
+  };
+  await second.route("**/owner/file_tree", holdFiles);
+  const listing = second.waitForRequest("**/owner/file_tree");
   await second.goto(page.url());
+  await listing;
+  await second.keyboard.press("j");
+  files.resolve();
+  await second.locator('.code[aria-label="store/count.txt"] .row.active').waitFor();
+  await second.goBack();
+  await second.locator('.code[aria-label="basket/count.txt"] .row.active').waitFor();
+  await second.unroute("**/owner/file_tree", holdFiles);
+  // Another window hears of it, and so does one that opens later.
   await counted("0 of 3", second);
   await page.keyboard.press("x");
   await counted("1 of 3", second);
