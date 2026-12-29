@@ -65,6 +65,8 @@ test("the installed command uses the app's binary and notices", (t) => {
     "tree-sitter-markdown/queries/highlights.scm",
     "onig_sys 69.9.3 / oniguruma/COPYING",
     read("scripts/licenses/definitions").trim(),
+    "=== Inter 4.1 ",
+    read("scripts/licenses/inter").trim(),
     "=== rolldown ",
     "=== vite ",
     "=== mermaid ",

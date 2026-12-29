@@ -596,8 +596,10 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   wide, and the reading list after you explore a repository without one.
 - *Appearance* sets the fonts, sizes and colour scheme in every open window, and shows or hides
   each part of the code view, such as line numbers, only the old ones in Unified, or the `+` signs.
-  *Colors* changes single colours of the scheme, of the code and of the window around it. The sample
-  at the top shows them as you change them, also in a search that finds one of these settings.
+  The fonts in its lists come with the app, except the system's own, and any other font has to be
+  installed. *Colors* changes single colours of the scheme, of the code and of the window around it.
+  The sample at the top shows them as you change them, also in a search that finds one of these
+  settings.
 - *Light color scheme* follows the operating system's light and dark mode: that scheme is on while the
   system is light, and *Color scheme* while it is dark. *Light colors* then holds your own colours
   for the light one, apart from *Colors*. Colours you chose before stay with *Color scheme*, and

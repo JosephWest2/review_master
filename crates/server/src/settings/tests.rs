@@ -428,7 +428,11 @@ fn each_color_of_the_client_has_one_setting() {
                 folders.push(path);
             } else if name == "themes.css" {
                 themes = std::fs::read_to_string(path).unwrap();
-            } else if name != "Preview.tsx" && name.contains('.') && !name.ends_with(".svg") {
+            } else if name != "Preview.tsx"
+                && [".css", ".ts", ".tsx"]
+                    .iter()
+                    .any(|end| name.ends_with(end))
+            {
                 source += &std::fs::read_to_string(path).unwrap();
             }
         }
