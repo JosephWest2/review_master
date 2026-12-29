@@ -203,6 +203,7 @@ button.selector[aria-busy="true"] {
 .locationHeader small,
 .results small {
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
   font-size: 0.9rem;
 }
 .findBar small {

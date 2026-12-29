@@ -186,6 +186,11 @@ console.log(
 );
 console.log(read("scripts/licenses/symbols"));
 
+console.log("\n=== Inter 4.1 (OFL-1.1, interface font) ===\n");
+console.log("https://github.com/rsms/inter/releases/tag/v4.1");
+console.log("Reduced to the weights and features that Review Master uses.\n");
+console.log(read("scripts/licenses/inter"));
+
 console.log("\nProduction client packages and the Vite/Rolldown modulepreload polyfill");
 const { packages } = JSON.parse(read("client/package-lock.json"));
 // These fonts carry a copyright in their name table that their LICENSE lacks.
