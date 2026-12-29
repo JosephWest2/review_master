@@ -138,11 +138,6 @@ impl Problem {
             named.trim_end_matches('.')
         )
     }
-
-    /// Whether the entry sets this global setting, or would without a typo.
-    pub fn means(&self, key: &str) -> bool {
-        self.scope.is_empty() && distance(&self.key, key).is_some()
-    }
 }
 
 // How many typos apart two keys are, unless that is too many for a typo.
@@ -180,6 +175,19 @@ pub(super) fn warnings(problems: &[Problem]) -> Vec<Value> {
         .into_iter()
         .map(|message| json!({"code":"user_settings","message":message}))
         .collect()
+}
+
+/// Why a key cannot be saved for an address that is only kept.
+pub(super) fn address_missing(problems: &[Problem]) -> Error {
+    let lines: Vec<_> = problems
+        .iter()
+        .take(SHOWN)
+        .map(|p| format!("line {} ({})", p.line, shown(&p.key)))
+        .collect();
+    invalid(format!(
+        "The key was not saved, because {CONFIG_FILE} does not say its address. Correct {}, or set {ADDRESS} with the key.",
+        lines.join(" or ")
+    ))
 }
 
 /// The values that were refused, by setting.

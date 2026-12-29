@@ -558,8 +558,9 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   effect: the setting keeps its default and the rest of the file counts. The gear turns amber, and
   Settings, `rvw config` and agents get the key, the line and the nearest known key. The line stays
   in the file until you correct it. Of a key set in two ways, one counts and the other is
-  warned about. A mistake in the line of `assistant.address` keeps the last address, because
-  another address deletes the saved key.
+  warned about. While the file has such a line and no `assistant.address`, a saved provider key and
+  its address stay. Set the address again, in Settings too, to write it to the file. Another key
+  can be saved once the file has the address, or together with it.
 - A file that is not valid TOML, or cannot be read, is refused whole. The last valid settings stay
   in effect, and nothing can be saved until you correct it.
 - Give each setting its own line under a table header or use a dotted or quoted key at the

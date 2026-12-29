@@ -273,6 +273,14 @@ async function generatedSettings(page) {
       await page.locator(".top .settingsButton").click();
       await search.fill("unfamiliar");
     }
+    // An address in use that config.toml does not say is saved when it is typed again.
+    settings[3].kept = true;
+    await reopen();
+    const again = page.waitForRequest(change);
+    for (const key of ["End", "x", "Backspace", "Tab"]) await text.press(key);
+    assert.deepEqual((await again).postDataJSON().changes[0].value, "late");
+    settings[3].kept = undefined;
+    await reopen();
     for (const [i, [kind]] of declarations.entries()) {
       const row = dialog.getByRole("group", { name: `Example ${i}`, exact: true });
       const control = row.getByLabel(`Example ${i}`, { exact: true });

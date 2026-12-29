@@ -2354,41 +2354,142 @@ async fn a_setting_of_a_newer_version_stays_in_the_file_and_the_history() {
     assert_eq!(log.iter().filter(newer).count(), 1);
 }
 
+const ONE: &str = "https://one.invalid";
+
+// A manager with an address and a key, and what is then in the file.
+async fn with_saved_key(dir: &Path, vault: Arc<MemoryVault>) -> (Arc<Manager>, String) {
+    let m = manager_with_vault(dir, vault).await;
+    let input = json!({"changes":[{"key":ADDRESS,"value":ONE},{"key":SECRET,"value":"k"}]});
+    m.execute(Action::Change, "cli".into(), None, input)
+        .await
+        .unwrap();
+    let text = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+    assert_eq!(text, format!("assistant.address = \"{ONE}\"\n"));
+    (m, text)
+}
+
 #[tokio::test]
-async fn a_mistake_in_the_address_line_does_not_delete_the_saved_key() {
+async fn no_mistake_in_the_file_deletes_the_saved_key() {
     let dir = tempfile::tempdir().unwrap();
     let vault = Arc::new(MemoryVault::default());
-    let m = manager_with_vault(dir.path(), vault.clone()).await;
+    let (mut m, good) = with_saved_key(dir.path(), vault.clone()).await;
+    let file = dir.path().join("config.toml");
+    let one = |text: &str| text.replace("ONE", &format!("'{ONE}'"));
+    let detached = |m: &Manager| {
+        assert_eq!(
+            at(&m.snapshot().0, "", SECRET).is_null(),
+            vault.credential.lock().unwrap().is_none()
+        );
+        at(&m.snapshot().0, "", SECRET).is_null()
+    };
+    for bad in [
+        format!("[review]\n{good}"),
+        format!("[viewer]\n{good}"),
+        format!("[repo.\"/x\"]\n{good}"),
+        one("assistant = ONE"),
+        one("[[assistant]]\naddress = ONE"),
+        one("assistant.url = ONE"),
+        one("[ai]\naddress = ONE"),
+        one("address = ONE"),
+        one("assistant.adress = ONE"),
+        one("[asistant]\naddress = ONE"),
+        one("assistant.address = [ONE]"),
+        one("assistant.address.url = ONE"),
+        // The line is gone, and another one has a mistake.
+        "review.undo_mss = 1\n".into(),
+        // Not TOML.
+        format!("assistant.address = {ONE}\n"),
+        format!("[review\n{good}"),
+    ] {
+        replace_config(&file, &bad);
+        let _ = m.reload().await;
+        for _ in 0..2 {
+            assert!(!detached(&m), "{bad}");
+            assert_eq!(m.snapshot().text(ADDRESS), ONE, "{bad}");
+            close(m).await;
+            m = manager_with_vault(dir.path(), vault.clone()).await;
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
+    }
+    // Another setting can still change beside a mistake.
+    replace_config(&file, &format!("[review]\n{good}"));
+    let input = json!({"changes":[{"key":"review.undo_ms","value":5}]});
+    m.execute(Action::Change, "cli".into(), None, input)
+        .await
+        .unwrap();
+    assert!(!detached(&m));
+    // A file without a mistake says that the address was removed.
+    replace_config(&file, "[review]\nundo_ms = 5\n");
+    m.reload().await.unwrap();
+    m.cleanup_detached_key(m.writer.lock().await).await.unwrap();
+    assert!(detached(&m));
+    assert_eq!(m.snapshot().text(ADDRESS), "");
+}
+
+#[tokio::test]
+async fn a_key_is_not_saved_for_an_address_that_the_file_does_not_say() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(MemoryVault::default());
+    let (m, good) = with_saved_key(dir.path(), vault.clone()).await;
+    let file = dir.path().join("config.toml");
     let set = |changes| {
         let input = json!({ "changes": changes });
         m.execute(Action::Change, "cli".into(), None, input)
     };
-    set(json!([{"key":ADDRESS,"value":"https://one.invalid"},{"key":SECRET,"value":"k"}]))
+    let bad = "\nassistant.adress = 'https://two.invalid'\n";
+    replace_config(&file, bad);
+    let key = json!({"key":SECRET,"value":"new"});
+    let refused = set(json!([key])).await.unwrap_err().to_string();
+    assert!(
+        refused.contains("Correct line 2 (assistant.adress)"),
+        "{refused}"
+    );
+    let saved = || vault.credential.lock().unwrap().clone().unwrap();
+    assert_eq!(saved(), (ONE.into(), "k".into()));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
+    // With the address it says both, also when that is the one in use.
+    set(json!([key, {"key":ADDRESS,"value":ONE}]))
         .await
         .unwrap();
+    assert_eq!(saved(), (ONE.into(), "new".into()));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{good}{bad}")
+    );
+}
+
+#[tokio::test]
+async fn setting_the_kept_address_writes_it_and_keeps_the_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Arc::new(MemoryVault::default());
+    let (m, good) = with_saved_key(dir.path(), vault.clone()).await;
     let file = dir.path().join("config.toml");
-    let good = std::fs::read_to_string(&file).unwrap();
-    for bad in [
-        good.replace("address", "adress"),
-        good.replace("\"https://one.invalid\"", "1"),
+    let ask = |action, input| m.execute(action, "browser:1".into(), None, input);
+    let input = json!({"changes":[{"key":ADDRESS,"value":ONE}]});
+    let row = || async {
+        let found = ask(Action::Find, json!({"keys":[ADDRESS]})).await.unwrap();
+        found["settings"][0].clone()
+    };
+    let captured = format!("[review]\n{good}");
+    for (bad, after) in [
+        ("assistant.address = 1\n", good.clone()),
+        (&captured, format!("{good}{captured}")),
     ] {
-        assert_ne!(good, bad);
-        replace_config(&file, &bad);
-        // Other settings can still change.
-        for value in [json!(5), Value::Null] {
-            set(json!([{"key":"review.undo_ms","value":value}]))
-                .await
-                .unwrap();
-        }
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), bad);
-        assert_eq!(m.snapshot().text(ADDRESS), "https://one.invalid");
+        replace_config(&file, bad);
+        assert_eq!(row().await["kept"], true);
+        let saved = ask(Action::Change, input.clone()).await.unwrap();
+        assert_eq!(saved["changes"].as_array().unwrap().len(), 1, "{saved}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
+        assert!(row().await["kept"].is_null());
+        // Once it is there, the same address is no change.
+        let again = ask(Action::Change, input.clone()).await.unwrap();
+        assert_eq!(again["id"], 0);
+        // Undo would take the address away, and the key with it.
+        assert!(ask(Action::Undo, json!({})).await.is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), after);
         assert_eq!(at(&m.snapshot().0, "", SECRET), true);
         assert!(vault.credential.lock().unwrap().is_some());
     }
-    // Without a line that means it, the address is gone, and the key with it.
-    replace_config(&file, "");
-    m.reload().await.unwrap();
-    assert!(at(&m.snapshot().0, "", SECRET).is_null());
 }
 
 // The window reads the settings again when it hears of a change.

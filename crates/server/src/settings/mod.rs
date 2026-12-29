@@ -133,6 +133,8 @@ struct Diagnostics {
     error: Option<String>,
     problems: Vec<layers::Problem>,
     stylesheet: Option<String>,
+    // The address in use is the last one, and config.toml does not say it.
+    address_kept: bool,
 }
 impl Diagnostics {
     fn rejected(&self) -> layers::Rejected {
@@ -194,6 +196,8 @@ struct Pending {
     // Independent writers keep this unpublished file up to date.
     staged: Option<(Vec<Value>, Value, edit::Staged)>,
     source: Option<String>,
+    // The next change writes the address also when it is the one in use.
+    write_address: bool,
 }
 type Writer<'a> = tokio::sync::MutexGuard<'a, Pending>;
 
@@ -451,7 +455,13 @@ impl Manager {
                 Err(_) => vec![],
             },
             stylesheet: css.as_ref().err().map(Error::to_string),
+            // Without its address the saved key is deleted, for good. Any line
+            // without effect can be the one that was meant to say it.
+            address_kept: matches!(&read, Ok((_, parsed)) if !parsed.problems.is_empty()
+                && at(&parsed.user, "", ADDRESS).is_null())
+                && at(old, "", SECRET) == true,
         };
+        let address_kept = now.address_kept;
         if *self.diagnostics.lock().unwrap() != now {
             self.store
                 .settings_warning(json!({"file_diagnostics":true}))
@@ -474,11 +484,7 @@ impl Manager {
         lock.source = source;
         let mut file = parsed.user;
         put(&mut file, "", SECRET, at(old, "", SECRET).clone());
-        // Another address deletes the saved key. A mistake in the line must not.
-        if at(old, "", SECRET) == true
-            && at(&file, "", ADDRESS).is_null()
-            && parsed.problems.iter().any(|p| p.means(ADDRESS))
-        {
+        if address_kept {
             put(&mut file, "", ADDRESS, at(old, "", ADDRESS).clone());
         }
         let css = css.unwrap_or_else(|_| at(old, "", STYLESHEET).clone());
@@ -677,6 +683,7 @@ impl Manager {
             Source::File(revisions) => ("file".into(), Some(revisions)),
             Source::Caller(by) => (by, None),
         };
+        let write_address = std::mem::take(&mut lock.write_address);
         let old = self.snapshot().0;
         let address = View::new(&next, "").value(ADDRESS);
         let replacing = secret.is_some();
@@ -704,7 +711,11 @@ impl Manager {
         for (scope, key) in keys(&old).union(&keys(&next)) {
             let previous = at(&old, scope, key);
             let new = at(&next, scope, key);
-            if previous == new && !(key == SECRET && replacing) && restore[scope][key].is_null() {
+            if previous == new
+                && !(key == SECRET && replacing)
+                && !(key == ADDRESS && write_address)
+                && restore[scope][key].is_null()
+            {
                 continue;
             }
             let d = declaration(key)?;
@@ -864,6 +875,12 @@ impl Manager {
             let scope = change["scope"].as_str().unwrap();
             if declaration(key).is_err() {
                 continue;
+            }
+            // Without the line, the address could be gone, and the key with it.
+            if key == ADDRESS && change["old"] == change["new"] {
+                return Err(Error::SettingsConflict(format!(
+                    "Cannot undo this. It only wrote the {ADDRESS} in use to config.toml."
+                )));
             }
             if !scope.is_empty() {
                 scopes.insert(scope.to_owned());
@@ -1060,7 +1077,7 @@ impl Manager {
                         );
                     }
                 }
-                let lock = self.refresh(self.writer.lock().await).await?;
+                let mut lock = self.refresh(self.writer.lock().await).await?;
                 let current = self.snapshot();
                 for (key, id) in expected {
                     if current.revision(key) != id {
@@ -1091,6 +1108,14 @@ impl Manager {
                 }
                 self.report_warnings(projects.map(|(_, after)| after))
                     .await?;
+                let kept = self.diagnostics.lock().unwrap().clone();
+                if kept.address_kept {
+                    let given = batch.get(ADDRESS).is_some_and(|v| !v.is_null());
+                    if secret.is_some() && !given {
+                        return Err(layers::address_missing(&kept.problems));
+                    }
+                    lock.write_address = given;
+                }
                 self.commit(
                     lock,
                     Source::Caller(by),
@@ -1184,6 +1209,9 @@ impl Manager {
                         row["overrides"] = json!(overridden);
                     }
                     row["modified"] = json!(modified);
+                    if key == ADDRESS && diagnostics.address_kept {
+                        row["kept"] = json!(true);
+                    }
                     if let Some(problems) = rejected.get(key) {
                         row["rejected"] = Value::Array(problems.clone());
                     }

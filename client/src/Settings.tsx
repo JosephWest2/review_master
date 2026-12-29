@@ -64,6 +64,8 @@ export interface Setting {
     value?: unknown;
     reason: string;
   }[];
+  // In use, although config.toml does not say it. Submitting it again writes it.
+  kept?: boolean;
   // How many repositories have a value of their own.
   overrides?: number;
   // Removed elsewhere, and kept while it holds unsaved text.
@@ -581,7 +583,12 @@ export function settingsWindow(
             !s.suggestions &&
             ["prose", "css", "json", "list"].includes(s.control ?? ""),
         }}
-        onFocusOut={submitted}
+        onFocusOut={(e) => {
+          // The browser reports no change of a text that is typed again.
+          if (s.kept && typing() && e.target instanceof HTMLTextAreaElement)
+            commit(e.target);
+          submitted();
+        }}
       >
         <legend>{s.label}</legend>
         <div class="about">
