@@ -12,6 +12,7 @@ const usual = {
   "viewer.hide_read": false,
   "explorer.open": true,
   "explorer.changed_only": false,
+  "explorer.hide_read": false,
   "explorer.join_folders": true,
   "search.match_case": false,
   "search.whole_word": false,
@@ -32,6 +33,8 @@ function opening() {
     "viewer.hide_read": !document.querySelector('[data-item="read"]'),
     "explorer.open": open(".tree"),
     "explorer.changed_only": !paths.includes("keep.md"),
+    // The first file is on the list with its one entry checked off.
+    "explorer.hide_read": !paths.includes("main/java/one.js"),
     "explorer.join_folders": !paths.includes("main"),
     "search.match_case": pressed("Match case"),
     "search.whole_word": pressed("Whole word"),
@@ -75,13 +78,13 @@ export async function behaviourSettings(page, root, env, rvw) {
   run("git", ["init", "-q", "-b", "main"]);
   put("keep.md", "# Keep\n\nPears\n");
   put("guide.md", "# Guide\n\nPears\n");
-  put("main/java/one.js", "let one;\n");
+  for (const name of ["one", "two"]) put(`main/java/${name}.js`, "let one;\n");
   const body = Array.from({ length: 30 }, (_, i) => `  // Step ${i + 1}\n`).join("");
   const code = `count();\n\n// Counts the pears.\nfunction count() {\n${body}}\n`;
   put("code.js", code);
   const base = commit();
   put("guide.md", "# Guide\n\nApples\n");
-  put("main/java/one.js", "let two;\n");
+  for (const name of ["one", "two"]) put(`main/java/${name}.js`, "let two;\n");
   put("code.js", `${code}count();\n`);
   const head = commit();
   const submit = (title, input = {}) =>
@@ -183,6 +186,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     await shows(opening, other);
     await button("Toggle left panel").click();
     await button("Show read items").click();
+    await button("Show read files").click();
     await button("Match case").click();
     await button("Whole word").click();
     await button("Regular expression").click();

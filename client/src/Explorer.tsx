@@ -208,15 +208,19 @@ export function Explorer(props: {
     toggles().get(node.path) ?? (node.depth === 0 || filtered());
   // Marks come and go with the row at the top and the chosen one in place.
   const [read, setRead] = createSignal<Set<string>>(new Set());
+  const [hiding, setHiding] = createSignal(false);
   createEffect(() => {
     const next = props.marks?.read ?? new Set<string>();
-    if (
-      untrack(
-        () =>
-          next.size !== read().size || [...next].some((p) => !read().has(p)),
-      )
-    )
-      untrack(() => rearrange(() => setRead(next)));
+    const hidden = props.hidden;
+    untrack(() => {
+      const old = read();
+      const same = next.size === old.size && [...next].every((p) => old.has(p));
+      if (same && hidden === hiding()) return;
+      rearrange(() => {
+        setRead(next);
+        setHiding(hidden);
+      });
+    });
   });
   // How many files of the tree are marked in each folder.
   const readIn = createMemo(() => {
@@ -241,7 +245,7 @@ export function Explorer(props: {
       : node.count > 0 && readIn().get(node.path) === node.count;
   // What is open stays, and so do files that have not changed.
   const isHidden = (node: Branch) =>
-    props.hidden &&
+    hiding() &&
     node.depth > 0 &&
     isRead(node) &&
     (node.file

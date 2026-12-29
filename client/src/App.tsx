@@ -470,7 +470,7 @@ export function App() {
       base(),
     ]),
   );
-  const [hideMarked, setHideMarked] = starting("viewer.hide_read");
+  const [hideMarked, setHideMarked] = starting("explorer.hide_read");
   const {
     marks: readFiles,
     mark: markFile,
@@ -2522,6 +2522,7 @@ export function App() {
   // It passes over those that are hidden because they are marked as read.
   async function nextFile(direction: number) {
     const at = snapshot();
+    const passed = hideMarked() ? readFiles(at).read : new Set();
     let here = path() ?? "";
     while (true) {
       const kept = part && sameSnapshot(part.at, at) ? part : undefined;
@@ -2530,7 +2531,7 @@ export function App() {
         besides(await changedAround(at, here), here, direction, true);
       if (!found?.path) return;
       here = found.path;
-      if (!hideMarked() || !readFiles(at).read.has(here)) return here;
+      if (!passed.has(here)) return here;
     }
   }
   async function stepFile(

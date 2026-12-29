@@ -140,6 +140,44 @@ export async function readReview(page, root, env, rvw) {
   // The daemon compares the whole tree for each of these. The steps need one.
   page.off("request", ask);
   assert.ok(asked.length <= 2, `${asked.length} requests for the files`);
+  // x marks the open file as read, and takes the mark back. The explorer counts such files.
+  const counted = (n, tab = page) =>
+    tab.locator(".readFiles").getByLabel(`${n} read`, { exact: true }).waitFor();
+  const inTree = (path) => page.locator(`.file[data-path="${path}"]`);
+  await counted("0 of 3");
+  await page.keyboard.press("x");
+  await counted("1 of 3");
+  await notices.filter({ hasText: "Marked as read · 1 of 3" }).waitFor();
+  await at("store/count.txt", "line 90");
+  for (const path of ["store", "store/count.txt"])
+    await inTree(path).getByLabel("Read", { exact: true }).waitFor();
+  await button("Mark as unread").waitFor();
+  await page.keyboard.press("x");
+  await counted("0 of 3");
+  // Another window hears of it, and so does one that opens later.
+  const beside = await page.context().newPage();
+  await beside.goto(page.url());
+  await counted("0 of 3", beside);
+  await page.keyboard.press("x");
+  await counted("1 of 3", beside);
+  await beside.reload();
+  await counted("1 of 3", beside);
+  await beside.close();
+  // Hidden ones leave the tree with their folder, and the steps pass over them.
+  await button("Hide read files").click();
+  await inTree("store/count.txt").waitFor();
+  await page.keyboard.press("k");
+  await at("basket/count.txt", "line 90");
+  await inTree("store").waitFor({ state: "detached" });
+  await inTree("count.txt").waitFor();
+  await page.keyboard.press("j");
+  await page.locator(".empty").filter({ hasText: "This is a symbolic link" }).waitFor();
+  await page.keyboard.press("k");
+  await at("basket/count.txt", "line 90");
+  await button("Show read files").click();
+  await inTree("store").waitFor();
+  await page.keyboard.press("j");
+  await at("store/count.txt", "line 90");
   // A second key while the code for the first one is not there keeps the focus.
   await page.locator(".code:focus").waitFor();
   const rows = Promise.withResolvers();
@@ -271,6 +309,9 @@ export async function readReview(page, root, env, rvw) {
   await page.keyboard.press("k");
   await at("basket/count.txt", "line 90");
   await page.locator(".progress").filter({ hasText: "2/3" }).waitFor();
+  // One listed file has all its entries checked off. The other has the mark from the
+  // revision before, which did not change it since.
+  await counted("2 of 4");
   assert.equal(checks.length, 2);
   page.off("request", checked);
   await page.evaluate(() => {

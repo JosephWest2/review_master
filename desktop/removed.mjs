@@ -606,10 +606,15 @@ async function liveTree(page, { dir, git, put, some, config }, phase) {
   };
   const button = page.getByRole("button", { name: "Reload", exact: true });
   const reload = (text) => arrives(page, code.locator(".row").filter({ hasText: text }));
+  // A mark goes with the change that was read, and stays while others come.
+  const read = page.locator('.file[data-path="runs.js"]').getByLabel("Read", { exact: true });
+  await page.keyboard.press("x");
+  await read.waitFor();
   put("other.js", some("other", 1, 1));
   await page.locator('.file[data-path="other.js"]').waitFor({ timeout: 12000 });
   await row("old2").waitFor();
   await holds("another file changed");
+  await read.waitFor();
   // The toolbar goes after the branch, also when no file changes with it.
   const reading = page.getByRole("button", { name: "At", exact: true });
   for (const branch of ["topic", "main"]) {
@@ -628,6 +633,7 @@ async function liveTree(page, { dir, git, put, some, config }, phase) {
   await button.waitFor({ state: "detached" });
   await row("old2").waitFor();
   await holds("lines added above");
+  await read.waitFor({ state: "detached" });
   // Marked text keeps the page as it is.
   await row("keep21")
     .locator(".source")
