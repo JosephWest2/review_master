@@ -1893,11 +1893,12 @@ Count all three.`,
     .or(find(".summary strong").filter({ hasText: "Check" }))
     .first()
     .waitFor();
-  assert.equal(await find(".summary img,.summary a").count(), 0);
+  assert.equal(await find(".summary img").count(), 0);
+  assert.equal(await find(".summary a").getAttribute("href"), "https://example.invalid/");
   // The reader learns why before what.
   const reason = await find(".summary").getByText("Baskets went missing.").boundingBox();
   assert.ok(reason.y < (await find(".summary strong").first().boundingBox()).y);
-  assert.match(await find(".summary").textContent(), /example.invalid/);
+  assert.match(await find(".summary a").textContent(), /example.invalid/);
   const table = find(".summary table");
   const bounds = await table.locator("tr").evaluateAll((rows) =>
     rows.map((row) => {

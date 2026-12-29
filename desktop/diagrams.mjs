@@ -450,11 +450,6 @@ const guide = [
   "# The guide",
   "Read [the next page](two.md), [its end](two.md#the-end), [a line](../lines.txt#L30),",
   "[a lost page](lost.md), [a secret](../../secret.md) or [the web](https://example.invalid/).",
-  "",
-  "Also \u202e[https://example.com/](https://пример.invalid/a?b#c), <https://example.invalid/>,",
-  "[\u202ea name](https://example.com@example.invalid/), [a mail](mailto:a@example.invalid)",
-  "and ![a picture](https://example.invalid/a.png).",
-  "",
   "A claim[^why].",
   "",
   "[^why]: The reason.",
@@ -491,6 +486,10 @@ const guide = [
   "~~~",
   "",
   `|Name|Path|Text|\n|---|---|---|\n|One<br>two|\`${"a_long_name/".repeat(8)}\`|${"Words. ".repeat(30)}|`,
+  "",
+  "Also \u202e[https://example.com/](https://пример.invalid/a?b#c), <https://example.invalid/>,",
+  "[\u202ea name](https://example.com@example.invalid/), [a mail](mailto:a@example.invalid)",
+  "and ![a picture](https://example.invalid/a.png).",
   "",
   "Words.\n\n".repeat(80),
 ].join("\n");
@@ -736,7 +735,7 @@ export async function diagrams(page, root, { agent, path: plain }, window) {
         detail:
           "~~~mermaid\nflowchart LR\nStart --> Open --> Read --> Review --> Reply --> Done\n~~~",
       },
-      { id: "wait", label: "Wait", detail: "Check the **remaining** steps." },
+      { id: "wait", label: "Wait", detail: "Check the [steps](https://example.invalid/)." },
     ],
     summary: [
       "~~~mermaid\nstateDiagram-v2\n[*] --> Ready\n~~~",
@@ -879,6 +878,9 @@ export async function diagrams(page, root, { agent, path: plain }, window) {
       }),
       "only the diagram should scroll sideways in a response option",
     );
+    // A link inside a button would be a second thing to press there.
+    await page.locator("button.option").filter({ hasText: "steps (https://example." }).waitFor();
+    assert.equal(await page.locator("button.option a").count(), 0);
     await page.keyboard.press("1");
     assert.equal(await answer.getAttribute("aria-pressed"), "true");
     await page.keyboard.press("Escape");
