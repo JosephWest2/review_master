@@ -2185,7 +2185,7 @@ export function App() {
     let pause = every;
     let again = 0;
     // Each look at a very large repository keeps a processor busy for a while, so the page
-    // rests for three times as long. In any other one it never does, however slow the
+    // rests for four times as long. In any other one it never does, however slow the
     // machine is at the moment.
     let large = first;
     let rested = 0;
@@ -2302,7 +2302,7 @@ export function App() {
       } catch (e) {
         if (!stopped) setWatchError(String(e));
       } finally {
-        const rest = Math.min(3 * (performance.now() - start), 60_000);
+        const rest = Math.min(4 * (performance.now() - start), 60_000);
         if (large && !(first && newer())) {
           rested = performance.now() + rest;
           clearTimeout(rests);
