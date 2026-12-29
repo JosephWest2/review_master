@@ -29,11 +29,16 @@ pub(crate) fn installed(recipe: &Recipe, data: &Path, release: &Value) -> Option
     program.is_file().then_some(program)
 }
 
-fn fingerprint(program: &Path) -> Result<String> {
+pub(super) fn fingerprint(program: &Path) -> Result<String> {
     let mut hash = blake3::Hasher::new();
     hash.update_reader(fs::File::open(program)?)?;
-    if program.file_name().is_some_and(|n| n == "node") {
-        let root = program.parent().unwrap();
+    // These run more than the program itself.
+    let root = match program.file_name().and_then(|n| n.to_str()) {
+        Some("node") => program.parent(),
+        Some("scip-dotnet.dll") => program.ancestors().nth(4),
+        _ => None,
+    };
+    if let Some(root) = root {
         let mut dirs = vec![root.to_owned()];
         while let Some(dir) = dirs.pop() {
             let mut entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
@@ -180,6 +185,7 @@ pub(crate) fn install(
     match recipe.format {
         Format::Gzip => fetch(release, platform, &unpacked, Part::Gzip(recipe.program))?,
         Format::TarGz => fetch(release, platform, &unpacked, Part::Tar)?,
+        Format::Zip => fetch(release, platform, &unpacked, Part::Zip)?,
         Format::File => fetch(release, platform, &unpacked, Part::File(recipe.program))?,
         Format::Node(script) => {
             ensure!(
@@ -331,12 +337,48 @@ enum Part {
     Tar,
     Node,
     Package,
+    Zip,
+}
+
+/// A NuGet package. Only the tool itself and its license are taken.
+fn unzip(archive: &Path, into: &Path, remaining: &mut u64) -> Result<()> {
+    let mut zip = zip::ZipArchive::new(fs::File::open(archive)?)?;
+    let mut size = 0u64;
+    for i in 0..zip.len() {
+        size = size.saturating_add(zip.by_index(i)?.size());
+    }
+    ensure!(size <= *remaining, "Expanded indexer release is too large");
+    *remaining -= size;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        let name = entry.name()?.into_owned();
+        let path = Path::new(&name);
+        if entry.is_dir() || !(name.starts_with("tools/") || name == "LICENSE") {
+            continue;
+        }
+        let inside = path.components().all(|c| matches!(c, Component::Normal(_)));
+        ensure!(
+            inside && !name.contains('\\') && !entry.is_symlink(),
+            "The archive holds {name} outside plain files. Nothing was installed."
+        );
+        let target = into.join(path);
+        fs::create_dir_all(target.parent().unwrap())?;
+        // The size in the archive's list need not be true.
+        let size = entry.size();
+        let mut out = fs::File::create_new(target)?;
+        let written = std::io::copy(&mut entry.by_ref().take(size + 1), &mut out)?;
+        ensure!(written == size, "{name} in the archive has another size");
+    }
+    Ok(())
 }
 
 fn unpack(archive: &Path, into: &Path, part: Part, remaining: &mut u64) -> Result<()> {
     if let Part::File(name) = part {
         fs::rename(archive, into.join(name))?;
         return Ok(());
+    }
+    if let Part::Zip = part {
+        return unzip(archive, into, remaining);
     }
     // Count the entire expanded stream (including tar headers and ignored
     // members) before extracting anything. Share one budget across packages.
@@ -413,5 +455,47 @@ mod tests {
             );
             assert_eq!(fs::read_dir(other.path()).unwrap().count(), 0);
         }
+    }
+
+    #[test]
+    fn a_zip_brings_only_plain_files_of_the_tool() {
+        use zip::write::SimpleFileOptions;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("archive");
+        let unpacked = |name: &str, files: &[&str], link: bool, mut budget: u64| {
+            let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+            for file in files {
+                zip.start_file(*file, SimpleFileOptions::default()).unwrap();
+                zip.write_all(&[0; 1024]).unwrap();
+            }
+            if link {
+                let options = SimpleFileOptions::default();
+                zip.add_symlink("tools/link", "/etc/passwd", options)
+                    .unwrap();
+            }
+            zip.finish().unwrap();
+            let into = dir.path().join(name);
+            fs::create_dir(&into).unwrap();
+            let result = unpack(&archive, &into, Part::Zip, &mut budget);
+            (into, result.map_err(|e| e.to_string()))
+        };
+        let (into, result) = unpacked(
+            "good",
+            &["tools/a/b.dll", "LICENSE", "x.nuspec"],
+            false,
+            4096,
+        );
+        result.unwrap();
+        assert!(into.join("tools/a/b.dll").is_file() && into.join("LICENSE").is_file());
+        assert!(!into.join("x.nuspec").exists());
+        let (into, result) = unpacked("large", &["tools/a", "tools/b"], false, 2047);
+        assert!(result.unwrap_err().contains("too large"));
+        assert_eq!(fs::read_dir(into).unwrap().count(), 0);
+        for (name, file) in [("up", "tools/../../out"), ("back", "tools/..\\out")] {
+            let error = unpacked(name, &[file], false, 4096).1.unwrap_err();
+            assert!(error.contains("outside plain files"), "{error}");
+        }
+        assert!(unpacked("link", &[], true, 4096).1.is_err());
+        assert!(!dir.path().join("out").exists() && !dir.path().join("link/tools/link").exists());
     }
 }

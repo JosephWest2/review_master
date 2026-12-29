@@ -1,6 +1,7 @@
 //! Optional, immutable navigation data. Only explicit agent/CLI calls import a
 //! file. The reader opens the resulting lookup tables for the exact saved tree.
 mod display;
+mod dotnet;
 mod import;
 mod inputs;
 mod packages;
@@ -1156,8 +1157,15 @@ impl<'db> File<'db> {
         (symbol.package && !site.definition).then_some(&symbol.help)
     }
 
+    /// Whether a name without an answer here can still be one that the index has
+    /// uses of. scip-dotnet leaves many out.
+    pub(crate) fn leaves_out(&self) -> bool {
+        self.db.language == "csharp"
+    }
+
     /// The files that use a member of this name to which the index gave no
-    /// symbol, if this is such a member. Each has its exact uses, which
+    /// symbol, if this is such a member. In C# those that name type arguments, or
+    /// call an overload that the index cannot tell. Each has its exact uses, which
     /// are not to be listed again.
     pub(crate) fn unnamed(&self, line: u32, column: u32) -> HashMap<&str, HashSet<Span>> {
         let mut found = HashMap::new();
@@ -1167,11 +1175,15 @@ impl<'db> File<'db> {
         // "(property) demo: boolean" or "(method) load(): void".
         let signature = &this.data.symbols[&site.sym].signature;
         let (kind, _) = signature.split_once(") ").unwrap_or_default();
-        if !kind.starts_with('(') || matches!(kind, "(parameter" | "(type parameter") {
+        let name = if this.db.language == "csharp" {
+            "SELECT name FROM symbols WHERE id=?1 AND EXISTS (
+            SELECT 1 FROM sites WHERE sym=?1 AND line=0)"
+        } else if !kind.starts_with('(') || matches!(kind, "(parameter" | "(type parameter") {
             return found;
-        }
-        let name = "SELECT name FROM symbols WHERE id=?1 AND NOT EXISTS (
-            SELECT 1 FROM globals WHERE id=?1)";
+        } else {
+            "SELECT name FROM symbols WHERE id=?1 AND NOT EXISTS (
+            SELECT 1 FROM globals WHERE id=?1)"
+        };
         let name = |conn: &Connection| conn.query_row(name, [site.sym], |r| r.get::<_, String>(0));
         let Ok(name) = name(&this.db.reader.lock().unwrap().conn) else {
             return found;
@@ -1336,8 +1348,16 @@ impl<'db> File<'db> {
         let version = reader.version(self.db.built.is_some(), &self.db.language);
         let mut incomplete = key.as_ref().is_some_and(|key| reader.named_twice(key));
         drop(reader);
+        // Every project of a repository has the same package name there, and most
+        // have a Program. It is the same one if it is in the same place.
+        let own = key.as_ref().is_some_and(|k| k.starts_with(dotnet::OWN));
         let place = match self.definition(site) {
             Some(Answer::Jump { target, .. }) => Some((target.path.to_owned(), target.span)),
+            // A partial class.
+            Some(Answer::Matches { targets, .. }) if own => {
+                let first = targets.into_iter().next();
+                first.map(|target| (target.path.to_owned(), target.span))
+            }
             _ => None,
         };
         // A project inside another can have a package name of its own, so that
@@ -1362,6 +1382,11 @@ impl<'db> File<'db> {
                 site.sym
             } else {
                 let named = key.as_ref().and_then(|key| {
+                    if own {
+                        let (path, span) = place.as_ref()?;
+                        let mut here = reader.defined(db.id(path)?, *span).into_iter();
+                        return here.find(|id| reader.key(*id).as_ref() == Some(key));
+                    }
                     reader.find(key).or_else(|| {
                         // scip-go gives "." to the other modules of a go.work.
                         // Another workspace can have another module of that path.

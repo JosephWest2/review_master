@@ -4,6 +4,8 @@
 //! never a language's toolchain.
 mod build;
 pub(crate) mod cargo;
+mod copy;
+mod csharp;
 mod current;
 mod install;
 mod java;
@@ -76,6 +78,11 @@ pub const ENVIRONMENT: &[&str] = &[
     "ANDROID_HOME",
     "ANDROID_SDK_ROOT",
     "XDG_CACHE_HOME",
+    "DOTNET_ROOT",
+    "DOTNET_CLI_HOME",
+    "NUGET_PACKAGES",
+    "NUGET_HTTP_CACHE_PATH",
+    "VSS_NUGET_EXTERNAL_FEED_ENDPOINTS",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
@@ -93,6 +100,8 @@ pub(crate) enum Format {
     TarGz,
     /// The executable itself.
     File,
+    /// A NuGet package with the tool at `program`.
+    Zip,
     Node(&'static str),
 }
 
@@ -119,10 +128,13 @@ pub(crate) struct Cause {
 pub(crate) struct Recipe {
     pub language: &'static str,
     pub indexer: &'static str,
-    /// Any of these in a directory marks a project of this language.
+    /// Any of these in a directory marks a project of this language. One that
+    /// begins with a star is the end of a name.
     pub markers: &'static [&'static str],
     pub program: &'static str,
     pub format: Format,
+    /// Its build writes beside the sources, so it gets a copy of them.
+    pub copy: bool,
     /// Platform names in the release, by Rust's OS and architecture names.
     pub platforms: &'static [(&'static str, &'static str, &'static str)],
     pub args: fn(root: &Path, output: &Path) -> Vec<std::ffi::OsString>,
@@ -144,6 +156,7 @@ pub(crate) static RECIPES: &[Recipe] = &[
     languages::PYTHON,
     languages::GO,
     java::JAVA,
+    csharp::CSHARP,
 ];
 
 const RUST: Recipe = Recipe {
@@ -152,6 +165,7 @@ const RUST: Recipe = Recipe {
     markers: &["Cargo.toml", "rust-project.json"],
     program: "rust-analyzer",
     format: Format::Gzip,
+    copy: false,
     platforms: &[
         ("linux", "x86_64", "x86_64-unknown-linux-gnu"),
         ("linux", "aarch64", "aarch64-unknown-linux-gnu"),
@@ -227,6 +241,19 @@ pub(crate) fn recipe(language: &str) -> Option<&'static Recipe> {
         language
     };
     RECIPES.iter().find(|r| r.language == language)
+}
+
+/// The toolchain that this language needs and that is in none of its usual places,
+/// as far as the files on disk show without running one.
+fn toolchain(
+    language: &str,
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<(&'static str, &'static str)> {
+    match language {
+        "java" => java::lacks_jdk(get).then_some(java::JDK),
+        "csharp" => csharp::dotnets(get).is_empty().then_some(csharp::DOTNET),
+        _ => None,
+    }
 }
 
 /// The language of an index from a producer that is not known.
@@ -457,10 +484,7 @@ pub fn navigation_requirements(
                 .iter()
                 .find(|n| build::find(n.program, n.homes, &path).is_none())
                 .map(|n| (n.missing, n.supply))
-                .or_else(|| {
-                    let java = recipe.language == "java";
-                    (java && java::lacks_jdk(&get)).then_some(java::JDK)
-                })
+                .or_else(|| toolchain(recipe.language, &get))
         {
             if let Some(text) = lacks {
                 let text = text.replace("{missing}", missing);
