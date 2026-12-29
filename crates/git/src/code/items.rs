@@ -74,20 +74,40 @@ fn contains(ranges: &[Range], n: Option<usize>) -> bool {
 }
 
 impl Comparison<'_> {
-    fn validate(&self, op: &mut Operation<'_>, target: &mut Target) -> Result<bool> {
+    /// What is wrong with a target, if it is not in these files.
+    fn refusal(&self, op: &mut Operation<'_>, target: &mut Target) -> Result<Option<String>> {
         target.path = self.canonical(&target.path).into();
-        let (a, b) = self.entries(&target.path);
+        let path = &target.path;
+        let (a, b) = self.entries(path);
         if a.is_none() && b.is_none() {
-            return Ok(false);
+            let sides = if self.base.is_some() {
+                "head or base"
+            } else {
+                "head"
+            };
+            return Ok(Some(format!("the file {path} is not in {sides}")));
         }
         if target.whole() {
-            return Ok(true);
+            return Ok(None);
         }
         let file = self.read(op, &target.path)?;
         let before = file.rows.iter().filter_map(|r| r.base).max().unwrap_or(0);
         let after = file.rows.iter().filter_map(|r| r.head).max().unwrap_or(0);
-        Ok(target.lines.iter().all(|[_, end]| *end <= after)
-            && target.base_lines.iter().all(|[_, end]| *end <= before))
+        for (field, side, ranges, entry, count) in [
+            ("lines", "head", &target.lines, b, after),
+            ("base_lines", "base", &target.base_lines, a, before),
+        ] {
+            let Some([start, end]) = ranges.iter().find(|[_, end]| *end > count) else {
+                continue;
+            };
+            let why = match &file.reason {
+                _ if entry.is_none() => format!("the file is not in {side}"),
+                Some(reason) => format!("its lines cannot be read: {reason}"),
+                None => format!("the file has {count} lines in {side}"),
+            };
+            return Ok(Some(format!("{field} {start}–{end} of {path}, but {why}")));
+        }
+        Ok(None)
     }
 
     // Compare what was read, independent of line numbers or surrounding
@@ -438,11 +458,12 @@ impl Operation<'_> {
                     t.missing = true;
                 }
             }
-            if !t.missing && !view.validate(self, t)? {
+            if !t.missing
+                && let Some(refusal) = view.refusal(self, t)?
+            {
                 ensure!(
                     inherited || echoed_missing.is_some(),
-                    "unknown file or range outside {}{}",
-                    t.path,
+                    "item {id}: {refusal}{}",
                     if head.uncertain.contains(&t.path) {
                         head.doubt()
                     } else {
@@ -678,7 +699,7 @@ impl Operation<'_> {
         let (head, base) = self.subject(revision, &BTreeSet::from([target.path.clone()]))?;
         let view = Comparison::build(self, &head, base.as_ref())?;
         ensure!(
-            view.validate(self, &mut target)?,
+            view.refusal(self, &mut target)?.is_none(),
             "unknown anchor path or range"
         );
         let (a, b) = view.entries(&target.path);
@@ -789,7 +810,7 @@ impl Operation<'_> {
                 loc.side = Some(if on_base { "base" } else { "head" }.into());
             }
             if let Some(selected) = bytes {
-                if !new.validate(self, &mut loc.target()?)? {
+                if new.refusal(self, &mut loc.target()?)?.is_some() {
                     continue;
                 }
                 let current = self
