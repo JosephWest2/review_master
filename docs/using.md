@@ -463,7 +463,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   waits for you to *Reload*. With `viewer.changed_file` at `reload`, changed lines and rendered
   documents show by themselves, and only what you have open, marked or chosen still waits. Lines that are in the file more than once can also wait. The page then looks for the lines
   less and less often, up to once a minute, and soon after you scroll to others. With more
-  than 100,000 files the page rests after each look for four times as long as it took. For other
+  than 100,000 files the page rests after each look for four times as long as it took, or until you come back to it. For other
   files it stays on its version while a list or a jump that waits is open, and up to a minute for a
   hover card or marked text.
   *Other files changed on disk* over the code, or *Older version* in a narrow window, then says that a
@@ -501,7 +501,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - Go to a line. *Back* returns from one that was out of view.
 - The explorer shows every file of the snapshot (a commit exactly, a working tree without ignored
   files), with status letters in a comparison and a dot on listed files, and reveals the open file.
-  With more than 4,096 files it reads a folder when you open it.
+  With more than 4,096 files it reads a folder when you open it. With more than 60,000 the first
+  file is there before the explorer has the list.
   `explorer.order` can put folders first, also for `j` and `k`. With `explorer.follow` off the
   explorer stays where it is, and `e` goes to the open file.
   Moved files are found the way `git diff -M` finds them. With very many left to compare, those
