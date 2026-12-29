@@ -1232,7 +1232,8 @@ async function schemeColors(page, config) {
   await page.unroute("**/owner/find_settings");
   await page.reload();
   const lightKeys = ["color_scheme", "colors.background", "light_scheme", "light_colors.comment"];
-  config("unset", ...lightKeys.map((key) => `viewer.${key}`));
+  const unset = lightKeys.map((key) => ({ key: `viewer.${key}` }));
+  config("set", "--changes", JSON.stringify(unset));
   await settled("One Dark", false);
   await page.emulateMedia({ colorScheme: null });
   // On a see-through page, equal colours have equal pickers, whichever was
