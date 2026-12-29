@@ -53,7 +53,7 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
       head: "HEAD",
       base: "HEAD~1",
       mode: "non_blocking",
-      items: [{ path: "pears.js" }, { path: "steps.md" }],
+      items: [{ path: "pears.js" }, { path: "steps.md", note: "Weigh the pears." }],
     }),
   );
   const review = JSON.parse(submitted);
@@ -132,6 +132,11 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
       );
     assert.deepEqual(reached, []);
 
+    // Each area that is on screen then goes by its name.
+    const named = async (...names) => {
+      for (const name of names) await area(name).first().waitFor({ state: "attached" });
+    };
+
     // The frame that draws diagrams has none of it.
     await open(1);
     await page.locator(".code .source").first().waitFor();
@@ -145,6 +150,10 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
       ]),
       [0, ""],
     );
+    await named("toolbar", "status-bar", "notices", "note", "document");
+    await page.keyboard.press("i");
+    await named("summary");
+    await page.keyboard.press("Escape");
 
     // The font alone can give the height of a line.
     write(".code { font: 20px monospace; line-height: normal; } .tree { line-height: normal; }");
@@ -179,6 +188,14 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     await point(page, "pear7 ", "weigh");
     await page.keyboard.press("w");
     await few(".usagePanel .results button");
+    await page.keyboard.press("Escape");
+    await point(page, "pear7 ", "weigh");
+    await page.keyboard.press("v");
+    await named("second-pane");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Control+f");
+    await named("find-bar");
+    await page.keyboard.press("Escape");
 
     // Rules that would move lines leave them where they are counted, so the
     // line under the pointer is the one that is copied and commented on.
