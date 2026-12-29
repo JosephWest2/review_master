@@ -74,9 +74,11 @@ export function fileMarks(
     for (const at of shown()) if (!untrack(() => known(at))) void load(at);
   });
 
-  /** Those of a comparison. Until they are there, those of its last version. */
-  function marks(at: Comparison): Marks {
-    const found = known(at) ?? all().find((marks) => marks.of === chosen());
+  /** Those of a comparison. With `earlier`, those of its last version until they are there. */
+  function marks(at: Comparison, earlier = false): Marks {
+    const found =
+      known(at) ??
+      (earlier ? all().find((marks) => marks.of === chosen()) : undefined);
     const read = new Set(found?.read);
     for (const write of writes())
       if (sameSnapshot(write.at, at))

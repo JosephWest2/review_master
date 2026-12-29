@@ -481,7 +481,7 @@ export function App() {
       const [here, there] = [snapshot(), listed()];
       return sameSnapshot(here, there) ? [here] : [here, there];
     }),
-    chosen,
+    () => scope() + chosen(),
   );
   // The changed file on screen, unless the reading list has it, whose entries are
   // checked off instead.
@@ -3659,7 +3659,7 @@ export function App() {
                   snapshot={listed()}
                   shown={sameSnapshot(listed(), snapshot())}
                   chosen={chosen()}
-                  marks={compared() ? readFiles(listed()) : undefined}
+                  marks={compared() ? readFiles(listed(), true) : undefined}
                   hidden={hideMarked()}
                   toggle={() => setHideMarked(!hideMarked())}
                   comparison={compared()}
