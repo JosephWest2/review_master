@@ -1192,6 +1192,14 @@ pub(super) fn compile(
                 arguments.execute([sym])?;
             }
         }
+        // The property of a record and its parameter are one name to a reader.
+        let records: HashMap<_, _> = import.record_properties().into_iter().collect();
+        for (property, parameter) in &records {
+            transaction.execute(
+                "UPDATE OR IGNORE sites SET sym=?2 WHERE sym=?1",
+                [property, parameter],
+            )?;
+        }
         // A use in a project for another framework can be of another build. It has other
         // overloads, another number for this one, or another branch of an #if.
         let mut other = transaction.prepare(
@@ -1206,15 +1214,8 @@ pub(super) fn compile(
             let found = found.and_then(|all| all.get(&dotnet::member(key)));
             // Only methods have a number that code can change which the index has.
             if found.is_some_and(|left_out| *left_out || dotnet::overload(key).is_some()) {
-                other.execute([sym])?;
+                other.execute([records.get(sym).unwrap_or(sym)])?;
             }
-        }
-        // The property of a record and its parameter are one name to a reader.
-        for (property, parameter) in import.record_properties() {
-            transaction.execute(
-                "UPDATE OR IGNORE sites SET sym=?2 WHERE sym=?1",
-                [property, parameter],
-            )?;
         }
         // The compiler makes other members too, and so do source generators. The
         // parser may know what they are.

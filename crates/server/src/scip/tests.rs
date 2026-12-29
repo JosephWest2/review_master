@@ -1339,8 +1339,9 @@ fn csharp_uses_of_another_build_are_left_to_the_parser() -> Result<()> {
         \u{20}void Try(int i) { }\n#if NEW\n  void Try(string s) { }\n#endif\n\
         #if NET\n  int Prop;\n#else\n  int Prop;\n#endif\n\
         #if NET\n  int Only;\n  void Call() { Fine(1);\n    Fine(2); }\n#endif\n\
-        \u{20}void Fine(int i) { }\n  void Part(int i) { }\n}\n";
-    let used = "Go(1); Try(s); Prop; Only; Fine(1); Part(i: 1);\n";
+        \u{20}void Fine(int i) { }\n  void Part(int i) { }\n}\n\
+        record R(\n#if NET\n  int Name\n#else\n  int Name\n#endif\n) { int Own => Name; }\n";
+    let used = "Name; Go(1); Try(s); Prop; Only; Fine(1); Part(i: 1);\n";
     let f = Fixture::new(&[
         ("L/V.cs", library),
         ("L/Old.cs", "partial class V { void Part(object o) { } }\n"),
@@ -1349,8 +1350,9 @@ fn csharp_uses_of_another_build_are_left_to_the_parser() -> Result<()> {
         ("Win/U.cs", used),
     ]);
     let own = |name: &str| format!("scip-dotnet nuget . . {name}");
-    let names = ["Go", "Try", "Prop", "Only", "Fine", "Part", "i:"];
+    let names = ["Name", "Go", "Try", "Prop", "Only", "Fine", "Part", "i:"];
     let symbols = [
+        "R#Name.",
         "V#Go(+1).",
         "V#Try().",
         "V#Prop.",
@@ -1371,12 +1373,15 @@ fn csharp_uses_of_another_build_are_left_to_the_parser() -> Result<()> {
         ("V#Fine().", 19, "Fine"),
         ("V#Part().", 20, "Part"),
         ("V#Part().(i)", 20, "i)"),
+        ("R#", 22, "R"),
+        ("R#`.ctor`().(Name)", 24, "Name"),
+        ("R#Name.", 28, "Name;"),
     ];
     for (symbol, line, word) in places {
         let row = library.lines().nth(line).unwrap();
         let at = row.find(word).unwrap() as i32;
-        let end = at + word.trim_end_matches(')').len() as i32;
-        let definition = !matches!(line, 16 | 17);
+        let end = at + word.trim_end_matches([')', ';']).len() as i32;
+        let definition = !matches!(line, 16 | 17) && word != "Name;";
         sites.push(record(&own(symbol), definition, &[line as i32, at, end]));
     }
     let uses = |project: &str| {
@@ -1393,7 +1398,7 @@ fn csharp_uses_of_another_build_are_left_to_the_parser() -> Result<()> {
         doc(&path, vec![])
     };
     let net = ".NETCoreApp,Version=v10.0";
-    let docs = [
+    let mut docs = [
         doc("L/V.cs", sites),
         built("L", "net10.0", net),
         uses("Same"),
@@ -1403,6 +1408,11 @@ fn csharp_uses_of_another_build_are_left_to_the_parser() -> Result<()> {
         uses("Win"),
         built("Win", "net10.0-windows", net),
     ];
+    docs[0].symbols.push(wire::Symbol {
+        symbol: own("R#`.ctor`().(Name)"),
+        documentation: vec!["```cs\nint Name\n```".into()],
+        ..Default::default()
+    });
     f.export(&docs, Some("scip-dotnet"))?;
     let db = f.open();
     let answers = |path: &str| {
@@ -1412,10 +1422,16 @@ fn csharp_uses_of_another_build_are_left_to_the_parser() -> Result<()> {
             file.page(1, at, false, 0).is_some()
         })
     };
-    assert_eq!(answers("Same/U.cs"), [true; 7]);
+    assert_eq!(answers("Same/U.cs"), [true; 8]);
+    let file = db.file("L/V.cs", None)?;
+    let at = library.lines().nth(28).unwrap().find("Name;").unwrap() as u32;
+    assert!(
+        file.page(29, at + 1, false, 0).is_some(),
+        "in the library itself"
+    );
     // Go has another number there. Try has one that the index lacks, as Part has in
     // a file of its own. Prop is declared twice. The rest is the same or not there.
-    let other = [false, false, false, true, true, false, false];
+    let other = [false, false, false, false, true, true, false, false];
     assert_eq!(answers("Old/U.cs"), other);
     assert_eq!(answers("Win/U.cs"), other);
     Ok(())
