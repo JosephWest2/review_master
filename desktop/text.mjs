@@ -91,7 +91,8 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   write("new");
   const lines = Array.from({ length: 60 }, (_, i) => `${i} ${"word ".repeat(80)}`);
   writeFileSync(join(dir, "guide.md"), `${lines.join("\n\n")}\n`);
-  const help = lines.map((line) => `// ${line}`).join("\n");
+  // In capitals, the start that a card gets fills nine lines in a narrow font too.
+  const help = lines.map((line) => `// ${line.toUpperCase()}`).join("\n");
   writeFileSync(join(dir, "card.ts"), `helped();\n${help}\nfunction helped() {}\n`);
   const review = agent("submit", {
     repo: dir,
@@ -175,41 +176,29 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
       document.adoptedStyleSheets.push(sheet);
     });
 
+  // The notice of a change lies over the lower right corner for a while. In a wide font it
+  // is high enough to cover a name, so it is dismissed before one is pointed at.
+  async function dismissNotices() {
+    await page.evaluate(() => {
+      for (const button of document.querySelectorAll('.messages [aria-label="Dismiss"]'))
+        button.click();
+    });
+    await page.locator(".messages > div").first().waitFor({ state: "detached" });
+  }
+  // What a name that cannot be pointed at has over it.
+  const over = ({ x, top, bottom }) =>
+    page.evaluate(
+      ([x, y]) => {
+        const el = document.elementFromPoint(x, y);
+        return `${el?.parentElement?.className} > ${el?.className}: ${el?.textContent.slice(0, 80)}`;
+      },
+      [x, (top + bottom) / 2],
+    );
+
   const problems = [];
   const check = (ok, ...what) => {
     if (!ok) problems.push(JSON.stringify(what));
   };
-  // What is at a name that could not be pointed at, and where everything is.
-  const around = ({ x, top, bottom }) =>
-    page.evaluate(
-      ([x, y]) => {
-        const box = (el) => {
-          const { left, top, right, bottom } = el.getBoundingClientRect();
-          return [left, top, right, bottom].map(Math.round).join(" ");
-        };
-        const all = (selector) =>
-          [...document.querySelectorAll(selector)].map((el) => `${box(el)} ${el.textContent}`);
-        const at = document.elementsFromPoint(x, y).slice(0, 4);
-        return {
-          pointer: [x, y],
-          at: at.map((el) => `${el.tagName}.${el.className}`),
-          name: String(CSS.highlights.get("follow")?.values().next().value ?? ""),
-          notices: all(".messages, .messages > div"),
-          bars: all(".top, .readerHead, .toolbar, .note, footer").map((s) => s.slice(0, 60)),
-          code: all(".code").map((s) => s.slice(0, 20)),
-          cards: all(".signature, .locations").map((s) => s.slice(0, 60)),
-          active: document.activeElement?.className,
-          rows: all(".code .row")
-            .filter((s) => /iiiiii|été/.test(s))
-            .map((s) => s.slice(0, 60)),
-          scrolled: document.querySelector(".code")?.scrollTop,
-          line: getComputedStyle(document.querySelector(".code")).lineHeight,
-          fonts: [...document.fonts].map((f) => `${f.family} ${f.status}`),
-          browser: navigator.userAgent,
-        };
-      },
-      [x, (top + bottom) / 2],
-    );
   for (const [split, wrap] of [
     [false, false],
     [true, false],
@@ -271,12 +260,13 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
       await panel.waitFor({ state: "detached" });
       // Pointing finds the name in plain letters and after a tab, and a drag
       // takes what it was drawn over.
+      await dismissNotices();
       for (const [line, number] of [
         ["iiiiii", "61"],
         ["été", "60"],
       ]) {
         await point(page, line, "tally").catch(async () =>
-          check(false, ...at, "point", line, await around(await name(line, "tally"))),
+          check(false, ...at, "point", line, await over(await name(line, "tally"))),
         );
         const [from, to] = [await name(line, "tally"), await name(line, number)];
         await page.mouse.move(from.left + 0.5, (from.top + from.bottom) / 2);
@@ -284,14 +274,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
         await page.mouse.move(to.right - 0.5, (to.top + to.bottom) / 2, { steps: 3 });
         await page.mouse.up();
         await copied(`tally(${number}`).catch(async () =>
-          check(
-            false,
-            ...at,
-            "copy",
-            await page.evaluate(() => [window.copied, getSelection().toString()]),
-            [from, to],
-            await around(from),
-          ),
+          check(false, ...at, "copy", await page.evaluate(() => window.copied)),
         );
         await press("Escape");
       }
