@@ -1,6 +1,7 @@
 import {
   type Comparison,
   type Interval,
+  present,
   request,
   type Side,
   type Target,
@@ -123,16 +124,17 @@ export function query(
   layout: Layout,
   inComparison = false,
 ): Query {
+  const { lines, base_lines } = present(target);
   return {
     ...snapshot,
     ...layout,
     path: target.path,
-    lines: target.lines,
+    lines,
     base_lines:
       snapshot.base_revision === undefined ||
       target.checked?.side === "base" ||
       (inComparison && snapshot.base_revision)
-        ? target.base_lines
+        ? base_lines
         : undefined,
   };
 }

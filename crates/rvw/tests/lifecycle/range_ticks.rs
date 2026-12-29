@@ -311,3 +311,90 @@ fn a_tick_goes_when_its_range_holds_other_text() {
         assert!(at(2).view()["checks"]["read"].is_object(), "{after:?}");
     }
 }
+
+#[test]
+fn entries_of_a_repository_list_follow_their_code() {
+    let home = setup();
+    let repo = home.root.path().join("repo");
+    let mut agent = Agent {
+        home: &home,
+        mcp: None,
+        pending: None,
+    };
+    let write = |text: &str| std::fs::write(repo.join("f"), text).unwrap();
+    // The page shows a version of its own, and agents read the files as they are.
+    let page = || home.owner("explore", json!({"path":repo}))["exploration_id"].clone();
+    let shown = |id: &Value| {
+        let view = home.owner("get_exploration", json!({"exploration_id":id}));
+        view["revision"]["items"][0].clone()
+    };
+    let mut set = |items: Value| {
+        agent.call(
+            "set_reading_list",
+            json!({"repo":repo,"title":"Explore","items":items}),
+        )["items"][0]
+            .take()
+    };
+    let read = || {
+        let list = home.rvw(&["reading-list", "get", "--repo", repo.to_str().unwrap()]);
+        list["items"][0].clone()
+    };
+    let sent = |item: &Value| {
+        let mut item = item.clone();
+        for name in ["added_by", "progress"] {
+            item.as_object_mut().unwrap().remove(name);
+        }
+        json!([item])
+    };
+    let lines = json!([[1, 1], [4, 5]]);
+    set(json!([{"id":"many","path":"f","lines":lines}]));
+    let before = page();
+
+    write(&format!("a\nb\nc\n{FILE}"));
+    let moved = json!([[4, 4], [7, 8]]);
+    let after = page();
+    assert_eq!(shown(&before)["target"]["lines"], lines);
+    assert_eq!(shown(&after)["target"]["lines"], moved);
+    assert!(shown(&after).get("origin").is_none());
+    assert_eq!(read()["lines"], moved);
+    // A tick on the lines that the page shows counts, and one on other lines does not.
+    let mut tick = json!({"repo":repo,"exploration_id":after,"item":"many","read":true,
+        "range":{"side":"head","index":0},"target":shown(&after)["target"]});
+    home.owner("check_range", tick.clone());
+    tick["target"]["lines"] = json!([[4, 4], [6, 8]]);
+    home.owner_status("check_range", tick, 409);
+    let ticked = || read()["progress"]["ranges"][0]["read"] == true;
+    assert!(ticked());
+    // An agent that sends back what it read changes nothing.
+    assert_eq!(set(sent(&read()))["lines"], moved);
+    assert!(ticked());
+
+    // A line inside a range can change. Without its first or last line it is gone.
+    write("a\none\ntwo\nthree\nfour\nand\nfive\n");
+    assert_eq!(read()["lines"], json!([[2, 2], [5, 7]]));
+    write("a\none\ntwo\nthree\nother\nfive\n");
+    let part = read();
+    assert_eq!(part["lines"], json!([[2, 2], [4, 5]]));
+    assert_eq!(part["gone"], json!([1]));
+    assert_eq!(shown(&page())["target"]["gone"], json!([1]));
+    set(sent(&part));
+    assert_eq!(read(), part);
+    write("two\nthree\nother\n");
+    let lost = read();
+    assert_eq!(
+        (&lost["missing"], &lost["lines"]),
+        (&json!(true), &json!([[1, 1], [4, 5]]))
+    );
+    assert_eq!(shown(&page())["target"]["missing"], true);
+    set(sent(&lost));
+    assert_eq!(read(), lost);
+    write(FILE);
+    assert_eq!(read()["lines"], lines);
+    assert!(read().get("missing").is_none());
+    assert!(ticked());
+    std::fs::rename(repo.join("f"), repo.join("g")).unwrap();
+    assert_eq!(read()["path"], "g");
+    assert_eq!(shown(&page())["target"]["path"], "g");
+    std::fs::remove_file(repo.join("g")).unwrap();
+    assert_eq!(read()["missing"], true);
+}

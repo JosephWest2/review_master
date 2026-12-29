@@ -28,10 +28,14 @@ struct Target {
     base_lines: Vec<Range>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     missing: bool,
+    // In a repository's list, the ranges whose lines are not in this version, head ranges
+    // first. They have their old numbers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    gone: Vec<usize>,
 }
 impl Target {
     fn parse(value: &Value) -> Result<Self> {
-        let known = ["path", "lines", "base_lines", "missing"];
+        let known = ["path", "lines", "base_lines", "missing", "gone"];
         let mut names = value.as_object().into_iter().flat_map(|t| t.keys());
         if let Some(name) = names.find(|name| !known.contains(&name.as_str())) {
             anyhow::bail!(
@@ -50,8 +54,11 @@ impl Target {
                     "expected one-based inclusive ranges"
                 );
             }
-            ranges.sort_unstable();
-            ranges.dedup();
+            // Among moved ranges, the old numbers of those that are gone keep their place.
+            if t.gone.is_empty() {
+                ranges.sort_unstable();
+                ranges.dedup();
+            }
         }
         Ok(t)
     }
@@ -254,6 +261,9 @@ impl Comparison<'_> {
 struct Mapping<'a> {
     head: Comparison<'a>,
     base: Option<Comparison<'a>>,
+    // Whether a range can start or end at the line that replaced its own. A review says
+    // that such an item changed.
+    edited: bool,
 }
 impl<'a> Mapping<'a> {
     fn new<'r: 'a>(
@@ -268,13 +278,15 @@ impl<'a> Mapping<'a> {
                 .zip(new.base)
                 .map(|(a, b)| Comparison::build(op, b, Some(a)))
                 .transpose()?,
+            edited: true,
         })
     }
     fn map(&self, op: &mut Operation<'_>, target: &mut Target) -> Result<()> {
         let original = target.path.clone();
         target.path = self.head.canonical(&original).into();
         if !target.lines.is_empty() {
-            target.missing = !move_lines(op, &self.head, &original, &mut target.lines)?;
+            target.missing =
+                !move_lines(op, &self.head, &original, &mut target.lines, self.edited)?;
         }
         if !target.base_lines.is_empty() {
             let Some(base) = &self.base else {
@@ -284,7 +296,8 @@ impl<'a> Mapping<'a> {
             if target.lines.is_empty() {
                 target.path = base.canonical(&original).into();
             }
-            target.missing |= !move_lines(op, base, &original, &mut target.base_lines)?;
+            target.missing |=
+                !move_lines(op, base, &original, &mut target.base_lines, self.edited)?;
         }
         Ok(())
     }
@@ -294,6 +307,7 @@ fn move_lines(
     view: &Comparison<'_>,
     path: &str,
     ranges: &mut [Range],
+    edited: bool,
 ) -> Result<bool> {
     let (before, after) = view.entries(path);
     if before.is_none() || after.is_none() {
@@ -310,6 +324,7 @@ fn move_lines(
             row.left.and_then(|r| r.base),
             row.right.and_then(|r| r.head),
         ) && ends.contains(&old)
+            && (edited || row.left.is_some_and(|r| r.head.is_some()))
         {
             map.insert(old, new);
         }
@@ -412,7 +427,7 @@ impl Operation<'_> {
             let mapped_owner = (amendment || previous.is_some())
                 && prior.is_some_and(|p| matches!(p.added_by, Some(core::Author::Human { .. })));
             let echoed_missing = before.as_ref().filter(|old| {
-                old.missing
+                (old.missing || !old.gone.is_empty())
                     && old.lines == t.lines
                     && old.base_lines == t.base_lines
                     && (old.path == t.path || amendment && old.path == view.canonical(&t.path))
@@ -424,6 +439,7 @@ impl Operation<'_> {
                     t.clone_from(old);
                 } else {
                     t.missing = false;
+                    t.gone.clear();
                 }
             }
             if inherited && !t.missing {
@@ -438,7 +454,7 @@ impl Operation<'_> {
                     t.missing = true;
                 }
             }
-            if !t.missing && !view.validate(self, t)? {
+            if !t.missing && t.gone.is_empty() && !view.validate(self, t)? {
                 ensure!(
                     inherited || echoed_missing.is_some(),
                     "unknown file or range outside {}{}",
@@ -482,6 +498,134 @@ impl Operation<'_> {
         }
         self.check()?;
         Ok(result)
+    }
+}
+
+// The entries of a repository's list. Each has the version that its lines are from.
+impl Operation<'_> {
+    pub(super) fn origin(
+        &mut self,
+        snapshot: Option<&Revision>,
+        items: &[Item],
+    ) -> Result<Option<Value>> {
+        if items.is_empty() {
+            return Ok(None);
+        }
+        let mut payload = json!({"head":null,"base":null});
+        if let Some(snapshot) = snapshot {
+            for side in ["head", "base"] {
+                if let Some(manifest) = snapshot.payload[side].get("manifest") {
+                    payload[side] = json!({"manifest":manifest});
+                }
+            }
+        } else {
+            let paths = items.iter().map(|i| Target::parse(&i.target));
+            let paths = paths.map(|t| t.map(|t| t.path)).collect::<Result<_>>()?;
+            let shot = self.some(&paths)?;
+            payload["head"] = json!({"manifest":self.save(&shot, "", None)?["manifest"]});
+        }
+        Ok(Some(payload))
+    }
+
+    pub(super) fn follow(&mut self, to: Option<&Revision>, items: &mut [Item]) -> Result<()> {
+        let paths: BTreeSet<String> = items
+            .iter()
+            .filter(|i| i.origin.is_some())
+            .filter_map(|i| i.target["path"].as_str().map(str::to_owned))
+            .collect();
+        let (mut head, base) = self.subject(to, &paths)?;
+        // Only all files say where a file that was renamed went.
+        if to.is_none() && paths.iter().any(|p| !head.files.contains_key(p)) {
+            head = match repository_at(&self.reader.root)? {
+                Some(Repository::Bare) => self.head("HEAD")?.0,
+                _ => self.worktree()?,
+            };
+        }
+        let mut origins = BTreeMap::<String, Vec<&mut Item>>::new();
+        for item in items {
+            if let Some(origin) = &item.origin {
+                origins.entry(origin.to_string()).or_default().push(item);
+            }
+        }
+        for mut items in origins.into_values() {
+            let from = Revision {
+                payload: items[0].origin.clone().unwrap_or_default(),
+                ..Default::default()
+            };
+            let Some((mut old, mut old_base)) = history(self.snapshots(&from))? else {
+                items
+                    .iter_mut()
+                    .for_each(|i| i.target["missing"] = json!(true));
+                continue;
+            };
+            let (mut new, mut new_base) = (head.clone(), base.clone());
+            // Without a base the page says that old lines are not shown.
+            let same_base = match (&old_base, &new_base) {
+                (Some(a), Some(b)) => a.manifest.is_some() && a.manifest == b.manifest,
+                _ => true,
+            };
+            let paths: BTreeSet<_> = items
+                .iter()
+                .filter_map(|i| i.target["path"].as_str())
+                .collect();
+            // Only a file that has gone from its path is looked for among all others.
+            if paths.iter().all(|p| new.files.contains_key(p)) {
+                for shot in [&mut old, &mut new] {
+                    shot.keep(&paths);
+                }
+                for shot in [&mut old_base, &mut new_base].into_iter().flatten() {
+                    shot.keep(&paths);
+                }
+            }
+            let from = Comparison::build(self, &old, old_base.as_ref())?;
+            let at = Comparison::build(self, &new, new_base.as_ref())?;
+            let mut mapping = Mapping::new(self, &from, &at)?;
+            mapping.edited = false;
+            for item in items {
+                self.check()?;
+                let mut target = Target::parse(&item.target)?;
+                target.missing = false;
+                let mut moved = Target {
+                    path: target.path.clone(),
+                    ..Default::default()
+                };
+                mapping.map(self, &mut moved)?;
+                let path = moved.path;
+                // One range can be gone without the others.
+                let mut gone = vec![];
+                let heads = target.lines.len();
+                let bases = if same_base {
+                    0
+                } else {
+                    target.base_lines.len()
+                };
+                for index in 0..heads + bases {
+                    let mut one = Target {
+                        path: target.path.clone(),
+                        ..Default::default()
+                    };
+                    let (ranges, range) = if index < heads {
+                        (&mut one.lines, &mut target.lines[index])
+                    } else {
+                        (&mut one.base_lines, &mut target.base_lines[index - heads])
+                    };
+                    ranges.push(*range);
+                    let found = history(mapping.map(self, &mut one))?.is_some() && !one.missing;
+                    match one.lines.first().or(one.base_lines.first()) {
+                        Some(now) if found => *range = *now,
+                        _ => gone.push(index),
+                    }
+                }
+                target.missing =
+                    heads + bases > 0 && gone.len() == target.lines.len() + target.base_lines.len();
+                if !target.missing {
+                    target.path = path;
+                    target.gone = gone;
+                }
+                item.target = serde_json::to_value(target)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -780,7 +924,7 @@ impl Operation<'_> {
             };
             let mut loc = original.clone();
             if let Some(lines) = &mut loc.lines
-                && !move_lines(self, &timeline, &path, std::slice::from_mut(lines))?
+                && !move_lines(self, &timeline, &path, std::slice::from_mut(lines), true)?
             {
                 continue;
             }

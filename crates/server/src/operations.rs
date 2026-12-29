@@ -329,7 +329,8 @@ fn field(name: &str) -> Value {
                 "base_lines":range("Ranges to read in base, for removed code."),
                 "section":{"type":"string","pattern":"\\S","description":"Optional section title. Omit for an ungrouped item."},
                 "id":{"type":"string","pattern":"^[A-Za-z0-9_-]*$","description":"Your name for the item. To keep the reader's tick, repeat it in a later list with the same path and lines. A change there can clear the tick."},
-                "missing":{"type":"boolean"}
+                "missing":{"type":"boolean","description":"In what you read back: its lines are not there any more, and the ranges have their old numbers."},
+                "gone":{"type":"array","items":{"type":"integer","minimum":0},"description":"In what you read back: the ranges, counted from 0 through lines and then base_lines, whose lines are not there any more. They have their old numbers."}
             }}})
         }
         _ => json!({"type":"string"}),

@@ -537,20 +537,24 @@ impl Api {
                 json!({"items":items(&added,url.as_deref())})
             }
             SetList => list(
-                db.set_reading_list(
-                    session,
-                    key,
-                    core::ReadingList {
-                        scope,
-                        kind,
-                        title: decode(v["title"].take())?,
-                        items: decode(v["items"].take())?,
-                    },
+                self.items_now(
+                    db.set_reading_list(
+                        session,
+                        key,
+                        core::ReadingList {
+                            scope,
+                            kind,
+                            title: decode(v["title"].take())?,
+                            items: decode(v["items"].take())?,
+                        },
+                    )
+                    .await?,
                 )
                 .await?,
             ),
             GetList => {
-                let view = db.list_view(scope).await?;
+                let mut view = db.list_view(scope).await?;
+                view.list = self.items_now(view.list).await?;
                 let items = view.list.items.clone();
                 let mut result = list(view.list);
                 add_progress(&mut result["items"], &items, &view.checks, &view.partial);
@@ -993,7 +997,9 @@ impl Api {
                     )
                     .await?;
                 if action == "get_reading_list" {
-                    return Ok(json!(self.store.list_view(scope).await?));
+                    let mut view = self.store.list_view(scope).await?;
+                    view.list = self.items_now(view.list).await?;
+                    return Ok(json!(view));
                 }
                 Target::Scope {
                     scope,
@@ -1016,7 +1022,7 @@ impl Api {
                         payload: shot.payload,
                         ..Default::default()
                     };
-                    let items = self
+                    let mut items = self
                         .store
                         .add_exploration_items(
                             decode(v["key"].take())?,
@@ -1025,12 +1031,14 @@ impl Api {
                             revision,
                         )
                         .await?;
+                    items.iter_mut().for_each(|i| i.origin = None);
                     return Ok(json!({"items":items}));
                 }
-                let added = self
+                let mut added = self
                     .store
                     .add_own_items(decode(v["key"].take())?, target, decode(v["items"].take())?)
                     .await?;
+                added.iter_mut().for_each(|i| i.origin = None);
                 return Ok(json!({"items":added}));
             }
             if action == "remove_own_item" {
@@ -1045,11 +1053,15 @@ impl Api {
                 let range = (action == "check_range")
                     .then(|| decode(v["range"].take()))
                     .transpose()?;
-                let item = decode(v["item"].take())?;
+                let item: String = decode(v["item"].take())?;
                 let read = decode(v["read"].take())?;
-                let expected = v["target"].take();
+                let mut expected = v["target"].take();
                 if !expected.is_object() {
                     return Err(invalid("Include the item's target from the owner view"));
+                }
+                if let Target::Scope { scope, .. } = &target {
+                    let shown = decode(v["exploration_id"].take())?;
+                    expected = self.stored_target(scope, shown, &item, expected).await?;
                 }
                 self.store
                     .check_item(target, item, expected, range, read)

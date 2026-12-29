@@ -119,6 +119,23 @@ pub trait Kind: Send + Sync + 'static {
         items: &mut [Item],
     ) -> Result<ItemChanges>;
 
+    /// The payload of the version that the lines of these new items of a scope's list are
+    /// from: the snapshot, or the scope as it is now. None if they name no lines.
+    fn origin(
+        &self,
+        _scope: &str,
+        _snapshot: Option<&Revision>,
+        _items: &[Item],
+    ) -> Result<Option<Value>> {
+        Ok(None)
+    }
+
+    /// Give the items of a scope's list the lines that their code has in this version, or in
+    /// the scope as it is now, and mark those whose lines are gone.
+    fn follow(&self, _scope: &str, _to: Option<&Revision>, _items: &mut [Item]) -> Result<()> {
+        Ok(())
+    }
+
     /// Can equal prepared targets identify the same place in this snapshot?
     /// Items without a current location match only by id.
     fn has_location(&self, _target: &Value) -> bool {

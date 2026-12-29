@@ -59,6 +59,9 @@ export interface Target {
   // the same lines. Browser history clones the target.
   checked?: { id: string; side: Side };
   missing?: boolean;
+  // The ranges whose lines are not in this version, head ranges first. They have
+  // their old numbers.
+  gone?: number[];
 }
 export interface Item {
   id: string;
@@ -199,6 +202,18 @@ export interface ItemRange extends RangeRef {
   first: number;
   last: number;
   read: boolean;
+  gone: boolean;
+}
+/** The target with only the ranges that are in this version. */
+export function present(target: Target): Target {
+  const { gone, lines, base_lines, ...rest } = target;
+  if (!gone?.length) return target;
+  const before = lines?.length ?? 0;
+  return {
+    ...rest,
+    lines: lines?.filter((_, i) => !gone.includes(i)),
+    base_lines: base_lines?.filter((_, i) => !gone.includes(before + i)),
+  };
 }
 // The ranges to tick one by one. An item with fewer than two has none.
 export function itemRanges(
@@ -206,20 +221,21 @@ export function itemRanges(
   checks: Checks,
   partial: Ticks = {},
 ): ItemRange[] {
-  const { lines = [], base_lines = [], missing } = item.target;
+  const { lines = [], base_lines = [], missing, gone = [] } = item.target;
   if (missing || lines.length + base_lines.length < 2) return [];
   const all = checked(checks, item);
   // An id can be the name of something every object inherits.
   const ticks = Object.hasOwn(partial, item.id) ? partial[item.id] : [];
-  const rows = (side: Side, ranges: Interval[]) =>
+  const rows = (side: Side, ranges: Interval[], before = 0) =>
     ranges.map(([first, last], index) => ({
       side,
       index,
       first,
       last,
       read: all || ticks.some((r) => r.side === side && r.index === index),
+      gone: gone.includes(before + index),
     }));
-  return [...rows("head", lines), ...rows("base", base_lines)];
+  return [...rows("head", lines), ...rows("base", base_lines, lines.length)];
 }
 export function removeItem(destination: ListDestination, item: Item) {
   return request("remove_own_item", {

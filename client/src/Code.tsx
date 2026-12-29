@@ -413,7 +413,9 @@ export function Code(props: {
     if (!input || place.target?.missing) {
       setMessage(
         place.target?.missing
-          ? `Missing file or range in this revision · ${place.target.path}. Choose an earlier revision to inspect the original.`
+          ? place.review_id
+            ? `Missing file or range in this revision · ${place.target.path}. Choose an earlier revision to inspect the original.`
+            : `The lines of this entry are not in this version of ${place.target.path}. They were changed or deleted after it was listed.`
           : props.empty
             ? "This folder has no files to show."
             : "Select a file to start reading.",
@@ -440,7 +442,9 @@ export function Code(props: {
           first === place.range.first &&
           last === place.range.last,
       );
-      const asked = (input.lines ?? []).concat(input.base_lines ?? []).length;
+      const asked =
+        (input.lines ?? []).concat(input.base_lines ?? []).length +
+        (place.target?.gone?.length ?? 0);
       return {
         ranges,
         current,

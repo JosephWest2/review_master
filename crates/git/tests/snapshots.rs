@@ -547,6 +547,7 @@ fn item(target: Value) -> core::Item {
         note: String::new(),
         target,
         added_by: None,
+        origin: None,
     }
 }
 fn next(id: core::Id, payload: Value) -> core::RevisionInput {

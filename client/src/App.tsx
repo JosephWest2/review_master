@@ -1542,6 +1542,7 @@ export function App() {
     };
   }
   function goRange(item: Item, range: ItemRange) {
+    if (range.gone) return go(item);
     batch(() => {
       const path = onScreen(item) ? item.target.path : undefined;
       go(item, true, atRange(displayed(item, range), path));
@@ -1855,7 +1856,7 @@ export function App() {
         if (navigation !== id) return;
       }
       const revision = data.revision;
-      let change: Place["change"];
+      let change = route.position ? undefined : route.change;
       if (route.seek && route.target) {
         const { path } = route.target;
         const { files, first } = await changedAround(snapshot, path);
@@ -1879,9 +1880,36 @@ export function App() {
         target && !route.item
           ? itemRanges(target, data.checks, data.partial)
           : [];
-      const resume = parts.some((r) => r.read) && parts.find((r) => !r.read);
+      const resume =
+        parts.some((r) => r.read) && parts.find((r) => !(r.read || r.gone));
+      // In a repository the lines of the open entry can have moved with the version.
+      const entry = route.item ?? route.reading?.id;
+      const moved =
+        !route.review_id && entry && selectedId() === entry
+          ? revision.items.find((i) => i.id === entry)?.target
+          : undefined;
+      const range = (at: Place["range"]) => {
+        const side = at?.side === "base" ? "base_lines" : "lines";
+        if (!at || !moved || !route.target?.[side]) return at;
+        const index = route.target[side].findIndex(
+          ([first, last]) => first === at.first && last === at.last,
+        );
+        const before = side === "lines" ? 0 : (moved.lines?.length ?? 0);
+        const lines = moved[side]?.[index];
+        if (!lines || moved.gone?.includes(before + index)) return;
+        return { ...at, first: lines[0], last: lines[1] };
+      };
+      const reading = moved
+        ? route.reading && { id: route.reading.id, target: moved }
+        : route.reading;
+      // The file stays open without lines that are gone.
+      const lost =
+        !!route.item && route.target?.missing === false && !!moved?.missing;
       const initial =
-        route.target ?? (!route.review_id ? exploration?.target : undefined);
+        (lost && { path: route.target?.path ?? "" }) ||
+        (route.item && !route.target?.checked && moved) ||
+        route.target ||
+        (!route.review_id ? exploration?.target : undefined);
       const next: Place =
         keepFile ??
         (initial
@@ -1889,12 +1917,13 @@ export function App() {
               ...snapshot,
               target: initial,
               change,
-              item: route.item,
+              item: lost ? undefined : route.item,
               itemJump: route.itemJump,
-              range: route.range,
-              kept: route.kept,
+              range: lost ? undefined : range(route.range),
+              kept: lost ? undefined : range(route.kept),
               position: route.position,
-              reading: route.reading,
+              reading:
+                lost && moved && entry ? { id: entry, target: moved } : reading,
               badge: route.badge,
               changes: route.changes,
               split: route.split,

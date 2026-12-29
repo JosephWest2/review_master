@@ -269,6 +269,7 @@ fn input(name: &str) -> Submission {
         payload: json!(name),
         items: vec![Item {
             added_by: None,
+            origin: None,
             id: "it_1".into(),
             section: Some("high".into()),
             note: "check".into(),
@@ -282,6 +283,7 @@ fn extra(id: &str) -> Item {
     Item {
         id: id.into(),
         added_by: None,
+        origin: None,
         section: None,
         note: "Clock source".into(),
         target: json!("time.rs"),
@@ -2051,6 +2053,7 @@ async fn twenty_items_on_disk() {
     request.items = (1..=20)
         .map(|i| Item {
             added_by: None,
+            origin: None,
             id: format!("it_{i}"),
             section: Some("Tests".into()),
             note: "Inspect this section".into(),
