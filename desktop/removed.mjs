@@ -26,7 +26,7 @@ async function keepsReading(page, change) {
     look();
   });
   const { x, y, height } = await row.boundingBox();
-  for (const [key, open] of [["", ".signature"], ["w", ".usagePanel"], ["v", ".peek"], ["drag"]]) {
+  for (const [key, open] of [["", ".signature"], ["w", ".usagePanel"], ["drag"]]) {
     if (key === "drag") {
       await page.mouse.move(x + 100, y + height / 2);
       await page.mouse.down();
@@ -306,9 +306,16 @@ async function tellsOfNewer(page, { dir, put }) {
     await page.keyboard.press(key);
     await page.locator(open).first().waitFor();
   };
-  // Code in Peek that is old by now.
-  const peek = page.locator(".peek");
-  await opens("v", ".peek");
+  // The second pane goes on with the page, and says that its file is another one now.
+  const second = page.locator(".secondPane");
+  await opens("v", ".secondPane");
+  put("far.js", text(4));
+  await second.filter({ hasText: "return 4" }).waitFor({ timeout: 12000 });
+  await second.getByText("Changed since you opened it").waitFor();
+  await page.keyboard.press("q");
+  await second.waitFor({ state: "detached" });
+  // The rows of a list that is old by now.
+  await opens("w", ".usagePanel");
   const { y } = await near.boundingBox();
   const told = await status.elementHandle({ timeout: 1000 });
   put("far.js", text(2));
@@ -316,7 +323,7 @@ async function tellsOfNewer(page, { dir, put }) {
   assert.equal((await near.boundingBox()).y, y, "the notice moved the code");
   assert.ok(await page.locator(".code").evaluate((el) => el === document.activeElement));
   assert.ok(await notice.evaluate((el) => el.scrollHeight <= el.clientHeight), "cut off");
-  assert.equal(await peek.filter({ hasText: "return 1" }).count(), 1);
+  assert.equal(await page.locator(".usagePanel").count(), 1);
   // It leaves the first line of a narrow pane readable.
   const covers = await notice.evaluate((el) => {
     const pane = el.closest("main");
@@ -333,9 +340,9 @@ async function tellsOfNewer(page, { dir, put }) {
   assert.ok(await same.evaluate((el) => el.isConnected), "the notice came anew");
   await notice.getByRole("button", { name: "Reload" }).click();
   await notice.waitFor({ state: "detached" });
-  await opens("v", ".peek");
-  await peek.filter({ hasText: "return 3" }).waitFor();
-  await page.keyboard.press("Escape");
+  await opens("v", ".secondPane");
+  await second.filter({ hasText: "return 3" }).waitFor();
+  await page.keyboard.press("q");
   // A new file, with a list open that stays.
   await opens("w", ".usagePanel");
   const trees = [];
@@ -356,8 +363,8 @@ async function tellsOfNewer(page, { dir, put }) {
   await page.keyboard.press("Enter");
   await page.locator('.code[aria-label="fresh.js"] .row').first().waitFor();
   await notice.waitFor({ state: "detached" });
-  // A new text, with Peek open.
-  await opens("v", ".peek");
+  // A new text, with a list open.
+  await opens("w", ".usagePanel");
   put("fresh.js", ["const thread = 1;"]);
   await notice.waitFor({ timeout: 12000 });
   await page.keyboard.press("Control+Shift+f");
@@ -377,7 +384,6 @@ async function tellsOfNewer(page, { dir, put }) {
   await page.getByRole("button", { name: "All files", exact: true }).click();
   await match("second_thread").waitFor();
   // Its text is selected, and does not hold the page like marked code.
-  await peek.getByRole("button", { name: "Close" }).click();
   put("fresh.js", ["const thread = 1;", "const third_thread = 3;"]);
   await match("third_thread").waitFor({ timeout: 12000 });
   // Its bar stays open, and does not close a list that is opened after it.
@@ -1535,17 +1541,17 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   await field.waitFor({ state: "detached" });
   await row("old3").locator(".marker.comment").waitFor();
 
-  // A reference copied from the Peek of an old name has its text too.
+  // A reference copied from the second pane, of an old name, has its text too.
   const old = row("old4").locator(".source");
   await old.hover({ position: { x: 10 + 14 * letter, y: 8 } });
   await press("v");
-  await page.locator(".peek[data-side=base] .excerpt code").filter({ hasText: pick }).hover();
+  await page.locator(".secondPane[data-side=base] .source").filter({ hasText: pick }).hover();
   const commit = git("-C", dir, "rev-parse", "HEAD");
   config("set", "viewer.reference_format=with_text");
   await copied(`${join(dir, "runs.js")}:4 @ ${commit}\n${pick}`, "l");
   config("unset", "viewer.reference_format");
-  await press("Escape");
-  await page.locator(".peek").waitFor({ state: "detached" });
+  await press("q");
+  await page.locator(".secondPane").waitFor({ state: "detached" });
 
   // Folding from inside a run that starts above the screen puts the next
   // line where the reader was.

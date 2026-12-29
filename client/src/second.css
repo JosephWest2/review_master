@@ -19,6 +19,7 @@
   flex: 1;
 }
 .secondPane {
+  container-type: inline-size;
   position: relative;
   flex: none;
   background: var(--panel);
@@ -31,10 +32,10 @@
   height: var(--second-height);
   border-top: 1px solid var(--edge);
 }
-.secondEdge {
+.divider.secondEdge {
   inset: 0 auto 0 -4px;
 }
-.panes[data-place="bottom"] .secondEdge {
+.panes[data-place="bottom"] .divider.secondEdge {
   inset: -4px 0 auto;
   width: auto;
   height: 8px;
@@ -42,7 +43,8 @@
   background:
     linear-gradient(var(--edge), var(--edge)) center / 100% 1px no-repeat;
 }
-.panes[data-place="bottom"] .secondEdge:where(:hover, :focus-visible, :active) {
+.panes[data-place="bottom"]
+  .divider.secondEdge:where(:hover, :focus-visible, :active) {
   background-image: linear-gradient(var(--blue), var(--blue));
   background-size: 100% 3px;
 }
@@ -59,4 +61,19 @@
 .secondHead small {
   flex: none;
   color: var(--muted);
+}
+/* The path comes before the rest in a narrow pane. */
+.secondHead strong {
+  flex: 0 1 auto;
+  min-width: 5rem;
+}
+@container (width < 44rem) {
+  .secondHead :is(.provenance, .wide) {
+    display: none;
+  }
+}
+@container (width < 28rem) {
+  .secondHead small {
+    display: none;
+  }
 }

@@ -1,0 +1,414 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { change } from "./installation.mjs";
+import { frames, moveToName, point } from "./navigation.mjs";
+import { editorReady, routesApply, settles } from "./responses.mjs";
+
+const parts = 400;
+const line = (n) => 4 * n + 2;
+// Four lines for each function: its comment, its head, its body and its end.
+function source(name) {
+  const lines = [];
+  for (let i = 0; i < parts; i++)
+    lines.push(
+      `/** Adds ${i} in the ${name} file. */`,
+      `export function add${i}(count: number) {`,
+      `  return ${i ? `add${i - 1}(count)` : "count"} + ${i};`,
+      "}",
+    );
+  return `${lines.join("\n")}\n`;
+}
+
+function fixture(root, env, rvw) {
+  const repo = join(root, "second");
+  const options = {
+    cwd: repo,
+    env: { ...env, RVW_SESSION: "second" },
+    encoding: "utf8",
+  };
+  const git = (...args) => execFileSync("git", args, options);
+  // The desktop and the browser each read a review of their own.
+  if (!existsSync(repo)) {
+    mkdirSync(repo);
+    git("init", "-q", "-b", "main");
+    // Not "head": where case does not count in file names, that is HEAD.
+    for (const name of ["old", "new", "next", "gone"]) {
+      const use = `import { add200 } from "./counts";\n// ${name}\nadd200(1);\n`;
+      const file = join(repo, "counts.ts");
+      // The next one has ten lines more above the same functions.
+      const more = name === "next" ? "// More.\n".repeat(10) : "";
+      if (name === "gone") rmSync(file);
+      else writeFileSync(file, more + source(name === "next" ? "new" : name));
+      writeFileSync(join(repo, "use.ts"), use);
+      git("add", ".");
+      const who = ["-c", "user.name=Example", "-c", "user.email=test@example.invalid"];
+      git(...who, "commit", "-qm", name);
+      git("branch", name);
+    }
+  }
+  return (op, body) => {
+    const input = JSON.stringify(body);
+    return JSON.parse(execFileSync(rvw, [op, "--json", "--input", "-"], { ...options, input }));
+  };
+}
+
+const card = (page) => page.locator(".signature");
+const main = (page) => page.locator("#source");
+const second = (page) => page.locator(".secondPane");
+const top = (code) => code.evaluate((el) => el.scrollTop);
+const gone = (at) => at.waitFor({ state: "detached" });
+const rowAt = (scope, text) => scope.locator(".row").filter({ hasText: text }).first();
+const y = async (scope, text) => (await rowAt(scope, text).boundingBox()).y;
+
+// The definition of add200 opens beside the use of it.
+async function open(page, url, side = "head") {
+  await page.goto(url);
+  await page.locator('#source[aria-label="use.ts"] .source').first().waitFor();
+  if (side === "base") await page.keyboard.press("s");
+  await point(page, "add200(1)", "add200", side);
+  await page.keyboard.press("v");
+  await second(page).locator(".currentRange").filter({ hasText: "function add200" }).waitFor();
+}
+
+// One side of a file, all of it, with the same cards as in the main pane.
+async function oneSide(page, url) {
+  const code = second(page).locator(".code");
+  const settled = settles(page, "/owner/file_rows");
+  for (const [side, version] of [
+    ["base", "old"],
+    ["head", "new"],
+  ]) {
+    await open(page, url, side);
+    assert.equal(await second(page).getAttribute("data-side"), side);
+    const before = await top(main(page));
+    const text = source(version).split("\n");
+    await code.evaluate((el) => el.scrollTo(0, 1e9));
+    await rowAt(code, `return add${parts - 2}(count)`).waitFor();
+    await settled();
+    const rows = await code
+      .locator(".row")
+      .evaluateAll((rows) =>
+        rows.map((row) => [
+          row.querySelectorAll(".number").length,
+          Number(row.querySelector(".number").textContent),
+          row.querySelector(".source").textContent,
+        ]),
+      );
+    assert.ok(rows.length > 5 && rows.length < 100);
+    for (const [numbers, n, line] of rows) assert.deepEqual([numbers, line], [1, text[n - 1]]);
+    assert.equal(await top(main(page)), before);
+
+    // Once there is a card, the pointer asks for nothing more.
+    const asked = [];
+    const note = (request) => {
+      if (!/\/owner\/(events|viewer_state|explore)$/.test(request.url())) asked.push(request.url());
+    };
+    for (const n of [1, 2]) {
+      await point(page, `return add${parts - n - 1}(count)`, `add${parts - n - 1}`, side, code);
+      await card(page)
+        .filter({ hasText: `Adds ${parts - n - 1} in the ${version} file.` })
+        .waitFor();
+      if (n === 1) page.on("request", note);
+    }
+    page.off("request", note);
+    assert.deepEqual(asked, []);
+  }
+}
+
+// v fills the second pane and g the main one, wherever the name is. What the main
+// one does leaves the second alone.
+async function twoPlaces(page, url) {
+  const press = (key) => page.keyboard.press(key);
+  const code = second(page).locator(".code");
+  await open(page, url);
+  await code.evaluate((el) => el.scrollBy(0, 30));
+  const at = await top(code);
+  const stays = async (what) => {
+    await frames(page);
+    assert.equal(await top(code), at, `${what} moved the second pane`);
+    await rowAt(code, "function add200").waitFor();
+  };
+  const active = (text) => page.locator("#source .row.active").filter({ hasText: text }).waitFor();
+  await point(page, "add200(1)", "add200");
+  await press("g");
+  await active("function add200");
+  await stays("Go to definition");
+  await point(page, "return add199(count)", "add199", "head", code);
+  await press("g");
+  await active("function add199");
+  await stays("g in it");
+  // The arrow keys are for the pane that g went to, until the pointer moves.
+  await press("ArrowDown");
+  await active("return add198(count)");
+  await stays("An arrow key");
+  await press("Control+f");
+  await page.getByLabel("Search in the file", { exact: true }).fill("add300");
+  await press("Enter");
+  await active("add300");
+  await press("Escape");
+  await stays("Find");
+  await press("Control+p");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("use.ts");
+  await press("Enter");
+  await page.locator('#source[aria-label="use.ts"] .source').first().waitFor();
+  await stays("Another file");
+  await press("Alt+ArrowLeft");
+  await page.locator('#source[aria-label="counts.ts"] .source').first().waitFor();
+  await stays("Back");
+
+  // It has a history of its own, for the same keys with the pointer over it.
+  const address = page.url();
+  const before = await top(main(page));
+  await point(page, "return add199(count)", "add199", "head", code);
+  await press("v");
+  await code.locator(".currentRange").filter({ hasText: "function add199" }).waitFor();
+  await press("ArrowDown");
+  await code.locator(".row.active").filter({ hasText: "return add198(count)" }).waitFor();
+  await press("Alt+ArrowLeft");
+  await code.locator(".currentRange").filter({ hasText: "function add200" }).waitFor();
+  await stays("Forward and back again");
+  await press("Alt+ArrowRight");
+  await code.locator(".currentRange").filter({ hasText: "function add199" }).waitFor();
+  assert.equal(page.url(), address);
+  assert.equal(await top(main(page)), before);
+
+  // Escape closes a list in it and leaves the pane, as a reload of the page does.
+  await point(page, "return add198(count)", "add198", "head", code);
+  await press("w");
+  const list = second(page).locator(".navigationResults");
+  await list.locator(".results button").first().waitFor();
+  const arrow = await list.getAttribute("data-arrow");
+  assert.ok(arrow, "the list is not at its name");
+  await press("Escape");
+  await gone(list);
+  for (let i = 0; i < 2; i++) await press("Escape");
+  await page.reload();
+  await code.locator(".currentRange").filter({ hasText: "function add199" }).waitFor();
+  await press("q");
+  await gone(second(page));
+}
+
+// The line that is read keeps its height, or stays in view if the pane takes its room.
+async function sameHeight(page, url) {
+  const press = (key) => page.keyboard.press(key);
+  const code = main(page);
+  const pane = second(page);
+  await change(page, "viewer.second_pane", "right");
+  await open(page, url);
+  await press("q");
+  await gone(pane);
+  await point(page, "add200(1)", "add200");
+  await press("g");
+  await page.locator('#source[aria-label="counts.ts"] .row.active').waitFor();
+  for (const wrap of [false, true]) {
+    if (wrap) {
+      // So narrow that each of the lines above wraps in half of the window.
+      await page.evaluate(() => document.documentElement.style.setProperty("--code-size", "2rem"));
+      await page.evaluate(() => document.dispatchEvent(new Event("rvw-font")));
+      await press("y");
+      await page.locator("#source.wrap .row").first().waitFor();
+    }
+    for (const share of [0.4, 0.9]) {
+      const text = "return add249(count) + 250";
+      await code.evaluate((el) => el.scrollTo(0, 0));
+      await press("Control+g");
+      await page.getByLabel("Line number").fill(String(line(250) + 1));
+      await press("Enter");
+      await rowAt(code, text).waitFor();
+      await frames(page);
+      const box = await code.boundingBox();
+      await code.evaluate(
+        (el, by) => el.scrollBy(0, by),
+        (await y(code, text)) - box.y - share * box.height,
+      );
+      await frames(page);
+      const name = await moveToName(page, text, "add249", "head");
+      const first = await y(code, text);
+      const kept = async (what) => {
+        await frames(page);
+        const now = await rowAt(code, text).boundingBox();
+        const { y: from, height } = await code.boundingBox();
+        const room = from + height - now.height;
+        const wanted = Math.max(from, Math.min(first, room));
+        assert.ok(
+          Math.abs(now.y - wanted) <= 1.5,
+          `${what} moved the line from ${first} to ${now.y}, not ${wanted}: ${JSON.stringify({ wrap, share })}`,
+        );
+      };
+      assert.ok(name);
+      await press("v");
+      await pane.locator(".currentRange").filter({ hasText: "function add249" }).waitFor();
+      await kept("Opening");
+      for (const place of ["bottom", "right"]) {
+        await press("Shift+V");
+        await page.locator(`.panes[data-place=${place}]`).waitFor();
+        await kept(`Moving to the ${place}`);
+        // Its border drags in real time, and each place has a size of its own.
+        const edge = page.getByRole("separator", { name: /Second pane/ });
+        const { x, y: up, width, height } = await edge.boundingBox();
+        const [cx, cy] = [x + width / 2, up + height / 2];
+        const size = async () => (await pane.boundingBox())[place === "right" ? "width" : "height"];
+        const before = await size();
+        await page.mouse.move(cx, cy);
+        await page.mouse.down();
+        await page.mouse.move(cx + 60, cy + 60, { steps: 4 });
+        await frames(page);
+        assert.ok(before - (await size()) > 40, "the border did not follow the pointer");
+        await kept("Dragging");
+        await press("Escape");
+        await page.mouse.up();
+        assert.ok(await pane.isVisible());
+      }
+      await press("q");
+      await gone(pane);
+      await frames(page);
+      const last = await y(code, text);
+      const seen = JSON.stringify({ first, last, wrap, share });
+      assert.ok(Math.abs(last - first) <= 1.5, `Closing moved the line: ${seen}`);
+    }
+  }
+  await press("y");
+  await page.evaluate(() => document.documentElement.style.removeProperty("--code-size"));
+  await page.evaluate(() => document.dispatchEvent(new Event("rvw-font")));
+  await change(page, "viewer.second_pane", "auto");
+}
+
+// What acts on a line knows which pane it is in.
+async function keysForLines(page, url) {
+  const press = (key) => page.keyboard.press(key);
+  const code = second(page).locator(".code");
+  await open(page, url);
+  await page.evaluate(() => {
+    navigator.clipboard.write = async ([item]) => {
+      window.copied = await (await item.getType("text/plain")).text();
+    };
+  });
+  const editor = "**/owner/open_editor";
+  await page.route(editor, (route) => route.fulfill({ body: "" }));
+  await routesApply(page);
+  await editorReady(page);
+  const title = page.locator(".blurbTitle b");
+  const targets = async () => {
+    await press("c");
+    const comment = await title.textContent();
+    await press("Escape");
+    await gone(page.locator(".blurb"));
+    await page.evaluate(() => {
+      window.copied = undefined;
+    });
+    await press("l");
+    await page.waitForFunction(() => window.copied);
+    const copied = await page.evaluate(() => window.copied);
+    const edited = page.waitForRequest(editor);
+    await press("o");
+    const { path, line } = (await edited).postDataJSON();
+    return [comment, /\w+\.ts:[\d-]+/.exec(copied)[0], `${path}:${line}`];
+  };
+  const all = (path, line) => [`${path} · head line ${line}`, `${path}:${line}`, `${path}:${line}`];
+  // The pane opened, and the pointer is still where it was.
+  assert.deepEqual(await targets(), all("use.ts", 3));
+  await point(page, "return add199(count)", "add199", "head", code);
+  assert.deepEqual(await targets(), all("counts.ts", line(200) + 1));
+  // Marked text counts wherever the pointer is, and one pane has it at a time.
+  const { x, y: at } = await rowAt(code, "return add199(count)").locator(".ink").boundingBox();
+  await page.mouse.move(x + 30, at + 8);
+  await page.mouse.down();
+  await page.mouse.move(x + 60, at + 28, { steps: 4 });
+  await page.mouse.up();
+  await moveToName(page, "add200(1)", "add200", "head");
+  await press("c");
+  await title.getByText(`counts.ts · head lines ${line(200) + 1}–${line(200) + 2}`).waitFor();
+  // The box is about the second pane, which gets the keys back and marks the draft.
+  await page.keyboard.type("Why so?");
+  await press("Escape");
+  await code.locator(".marker.draft").waitFor();
+  assert.ok(await code.evaluate((el) => el === document.activeElement));
+  await page.mouse.dblclick(...(await moveToName(page, "add200(1)", "add200", "head")));
+  await point(page, "function add200", "add200", "head", code);
+  await press("c");
+  await title.getByText("use.ts · head line 3").waitFor();
+  await press("Escape");
+  await code.locator(".marker.draft").click();
+  await page.locator(".blurb textarea").fill("");
+  await press("Escape");
+  await gone(code.locator(".marker.draft"));
+  await page.unroute(editor);
+}
+
+// It reads the version that the main pane reads, finds its line again there, and
+// says what became of the file.
+async function versions(page, url, revise, show) {
+  const code = second(page).locator(".code");
+  await open(page, url);
+  if (show) {
+    show("use.ts", 1);
+    await page.locator(".agentBanner").waitFor();
+    await page.locator("#source .row.active").filter({ hasText: "import" }).waitFor();
+    await second(page).locator(".currentRange").filter({ hasText: "function add200" }).waitFor();
+  }
+  const height = await y(code, "function add200");
+  const newer = (n) => page.getByText(`Open newer revision ${n}`).click();
+  revise("next");
+  await newer(2);
+  await second(page).getByText("Changed since you opened it").waitFor();
+  const moved = rowAt(code, "function add200");
+  await moved.waitFor();
+  assert.equal(await moved.locator(".number").textContent(), String(line(200) + 10));
+  // The note that it changed takes a line above it.
+  assert.ok(Math.abs((await y(code, "function add200")) - height) < 40);
+  revise("gone");
+  await newer(3);
+  await second(page).getByText("This file is not in this version").waitFor();
+  await page.goBack();
+  await moved.waitFor();
+  await page.keyboard.press("q");
+  await gone(second(page));
+}
+
+// To the right where both fit at a readable width, and at the bottom elsewhere.
+async function place(page, url) {
+  const size = page.viewportSize();
+  for (const [width, at] of [
+    [1920, "right"],
+    [900, "bottom"],
+  ]) {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, url);
+    await page.locator(`.panes[data-place=${at}]`).waitFor();
+  }
+  await page.setViewportSize(size);
+  await page.keyboard.press("q");
+}
+
+export async function secondPane(page, root, env, rvw, browser) {
+  const agent = fixture(root, env, rvw);
+  const review = agent("submit", {
+    repo: join(root, "second"),
+    head: "new",
+    base: "old",
+    title: "Two places",
+    mode: "non_blocking",
+    items: [{ path: "use.ts" }],
+  });
+  const { review_id } = review;
+  const [{ url }] = review.items;
+  await oneSide(page, url);
+  await twoPlaces(page, url);
+  await keysForLines(page, url);
+  await sameHeight(page, url);
+  if (browser) await place(page, url);
+  await versions(
+    page,
+    url,
+    (head) => agent("revise", { review_id, head }),
+    browser &&
+      ((path, n) =>
+        agent("show", {
+          review_id,
+          locations: [{ path, lines: [n, n], quote: "import", reason: "Here" }],
+        })),
+  );
+  agent("withdraw", { review_id });
+}

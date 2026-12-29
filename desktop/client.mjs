@@ -3230,15 +3230,6 @@ export async function copyReferences(page, { repo, put, commit, agent }) {
   await check("call.ts", 4);
   await page.keyboard.press("Escape");
   await point(page, "price();", "price");
-  await page.keyboard.press("v");
-  await page
-    .locator(".peek .excerpt code")
-    .first()
-    .evaluate((code) => {
-      getSelection().selectAllChildren(code);
-    });
-  await check("price.ts", 1);
-  const peek = page.locator(".peek .excerpt code");
   async function drag(from, to, dx = 0, dy = 0) {
     await page.evaluate(() => getSelection().removeAllRanges());
     const start = await from.boundingBox();
@@ -3248,24 +3239,8 @@ export async function copyReferences(page, { repo, put, commit, agent }) {
     await page.mouse.move(end.x + dx, end.y + end.height / 2 + dy, { steps: 5 });
     await page.mouse.up();
   }
-  await drag(peek.nth(2), page.locator(".peek .locationHeader"), 60);
-  await check("price.ts", "1-3");
-  await drag(peek.nth(2), peek.nth(3), -60);
-  await check("price.ts", 3);
-  await drag(peek.nth(2), page.locator("footer"), 120);
-  await check("price.ts", "3-4");
-  await page
-    .locator(".peek .locationHeader strong")
-    .evaluate((title) => getSelection().selectAllChildren(title));
-  await page.keyboard.press("l");
-  await page.getByText("No source lines selected in this pane.").waitFor();
-  assert.equal(await page.evaluate(() => window.copied), `${join(repo, "price.ts")}:3-4 @ ${head}`);
   const third = page.locator("#row-2 code");
   const fourth = page.locator("#row-3 code");
-  await drag(peek.nth(2), third, 5);
-  await check("price.ts", "1-3");
-  await drag(third, peek.nth(2), 150);
-  await check("call.ts", "3-4");
   await drag(third, fourth);
   await check("call.ts", 3);
 
@@ -3300,7 +3275,7 @@ export async function copyReferences(page, { repo, put, commit, agent }) {
   await page.locator(".head .word").filter({ hasText: "6" }).dblclick();
   await check("price.ts", 1, "WORKTREE");
 
-  // A list recalled in another repository still shows its own code in Peek.
+  // The second pane shows code of the repository that is open, and goes with it.
   const other = join(repo, "../other-prices");
   mkdirSync(other);
   writeFileSync(join(other, "pear.ts"), "const pear = 1;\n");
@@ -3319,31 +3294,12 @@ export async function copyReferences(page, { repo, put, commit, agent }) {
   });
   await page.goto(review.items[0].url);
   await point(page, "price();", "price");
-  await page.keyboard.press("w");
-  const row = page.locator(".navigationResults .results button").first();
-  await row.waitFor();
-  await page.mouse.move(5, 5);
-  await page.keyboard.press("Escape");
+  await page.keyboard.press("v");
+  await page.locator(".secondPane .row").first().waitFor();
   await page.getByRole("button", { name: "Launcher", exact: true }).click();
   await page.locator(".entry").filter({ hasText: title }).locator("button").first().click();
   await page.locator('.code[aria-label="pear.ts"] .source').first().waitFor();
-  await page.locator(".commandsButton").click();
-  await page.getByLabel("Find a command").fill("Recall last");
-  await page.locator("dialog .option").first().waitFor();
-  await page.keyboard.press("Enter");
-  // The keyboard reaches the row, which notices can cover.
-  await row.focus();
-  await page.keyboard.press("v");
-  await peek.filter({ hasText: "price();" }).hover({ position: { x: 20, y: 8 } });
-  await check("call.ts", 4, "WORKTREE");
-  await page.route("**/owner/open_editor", (route) => route.fulfill({ body: "" }));
-  await routesApply(page);
-  await editorReady(page);
-  const edited = page.waitForRequest("**/owner/open_editor");
-  await page.keyboard.press("o");
-  const { review_id, path, line } = (await edited).postDataJSON();
-  assert.deepEqual([review_id, path, line], [review.review_id, "call.ts", 4]);
-  await page.unroute("**/owner/open_editor");
+  assert.equal(await page.locator(".secondPane").count(), 0);
   agent("withdraw", { review_id: elsewhere.review_id });
 }
 

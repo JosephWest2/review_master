@@ -1106,6 +1106,8 @@ export function renderCode(
     }
     rail.move();
     drawnTop = host.scrollTop;
+    // Lines above that got their heights are no scrolling.
+    if (lifted.to === y) lifted.to = drawnTop;
     noteReading();
     if (pinned && viewport && !visible(active)) pinned = false;
     if (!pinned) {
@@ -2015,17 +2017,21 @@ export function renderCode(
       hint.layoutChanged();
     }
     rail.draw();
-    // Wrapped lines get their new heights here, around this one.
-    if (wrap) draw(row, 0, { into: 0, y });
-    const line = heights.top(row + 1) - heights.top(row);
-    const at = Math.min(y, Math.max(0, pane - line));
-    host.scrollTop = heights.top(row) - at;
+    // Wrapped lines get their new heights as they are drawn, around this one. Those
+    // that come into view then can move it once more.
+    let at = y;
+    for (let i = 0, was = Number.NaN; i < 5 && was !== host.scrollTop; i++) {
+      was = host.scrollTop;
+      if (wrap) draw(row, 0, { into: 0, y: at });
+      const line = heights.top(row + 1) - heights.top(row);
+      at = Math.min(y, Math.max(0, pane - line));
+      host.scrollTop = heights.top(row) - at;
+    }
     draw();
     lifted = { by: y - at, to: host.scrollTop };
   }
   function layout(fontChanged = false) {
     if (
-      !second &&
       !fontChanged &&
       host.clientHeight &&
       scale === devicePixelRatio &&

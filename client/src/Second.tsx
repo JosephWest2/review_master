@@ -237,6 +237,10 @@ export function secondPane(
   }
 
   // It is there again after a reload of the page, and closes with its repository.
+  const [load] = performance.getEntriesByType(
+    "navigation",
+  ) as PerformanceNavigationTiming[];
+  const reloaded = load?.type !== "navigate";
   const saved = "rvw.second";
   function save() {
     keep();
@@ -253,7 +257,7 @@ export function secondPane(
   createEffect(
     on(scope, (now, before) => {
       if (before) close();
-      if (before || !now) return;
+      if (before || !now || !reloaded) return;
       try {
         const last = JSON.parse(sessionStorage.getItem(saved) ?? "[]");
         const [from, entry]: [string?, Entry?] = last;
@@ -386,8 +390,13 @@ export function secondPane(
           {(badge) => <span class="provenance">{badge()}</span>}
         </Show>
         <div class="spacer" />
-        <button type="button" class="link" onClick={openInMain}>
-          Open in main pane
+        <button
+          type="button"
+          class="link"
+          aria-label="Open in main pane"
+          onClick={openInMain}
+        >
+          Open<span class="wide">&nbsp;in main pane</span>
         </button>
         <button
           type="button"

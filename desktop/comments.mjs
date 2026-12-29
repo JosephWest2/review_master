@@ -655,7 +655,7 @@ export async function browserComments(
     await press("y");
     await page.locator(".code:not(.wrap) .row").first().waitFor();
   }
-  // Peek has its own selection. Neither key should target the call underneath.
+  // Neither key should target the call beside the second pane.
   const open = page.waitForResponse(
     (r) =>
       r.url().endsWith("/owner/viewer_state") &&
@@ -674,27 +674,19 @@ export async function browserComments(
   await pointAtName(page, "twice(20)", "twice");
   await press("v");
   const twice = page
-    .locator(".peek .excerpt code")
+    .locator(".secondPane .source")
     .filter({ hasText: "function twice" })
     .getByText("twice", { exact: true });
   // Ending at the start of a line leaves that line out.
-  const call = page.locator('.peek .excerpt [data-line="3"] > code > *').first();
+  const call = page.locator(".secondPane .source").nth(2).locator(".ink > *").first();
   await page.mouse.move(...(await boundary(twice, 0)));
   await page.mouse.down();
   await page.mouse.move(...(await boundary(call, 0)), { steps: 5 });
   await page.mouse.up();
   await press("c");
-  assert.equal(
+  assert.match(
     await page.locator(".blurbTitle b").textContent(),
-    "selection-peek.js · head lines 1–2 · 10–1",
-  );
-  await field.press("Escape");
-  // A triple click takes the whole line, also on the last row.
-  await call.click({ clickCount: 3 });
-  await press("c");
-  assert.equal(
-    await page.locator(".blurbTitle b").textContent(),
-    "selection-peek.js · head line 3 · 1–25",
+    /selection-peek\.js · head lines 1–2 · 10–/,
   );
   await field.press("Escape");
   for (const key of ["c", "p"]) {
@@ -702,7 +694,10 @@ export async function browserComments(
     await page.mouse.down();
     await page.mouse.move(...(await boundary(twice, 5)), { steps: 5 });
     await page.mouse.up();
-    assert.equal(await page.evaluate(() => getSelection().toString()), "twice");
+    assert.equal(
+      await page.evaluate(() => [...CSS.highlights.get("second-selection")].join("")),
+      "twice",
+    );
     await press(key);
     assert.equal(
       await page.locator(".blurbTitle b").textContent(),
