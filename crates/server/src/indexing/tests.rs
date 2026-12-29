@@ -5771,10 +5771,12 @@ fn dotnet(at: &Path, restore: &str, index: &str) -> std::io::Result<PathBuf> {
 
 #[tokio::test]
 async fn csharp_says_which_sdk_is_missing() -> anyhow::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let own = dotnet(dir.path(), "", "")?;
+    let temporary = tempfile::tempdir()?;
+    // The search follows links, and on macOS this directory is behind one.
+    let dir = temporary.path().canonicalize()?;
+    let own = dotnet(&dir, "", "")?;
     // Its only runtime is too old for scip-dotnet.
-    let old = dir.path().join("old");
+    let old = dir.join("old");
     std::fs::create_dir_all(old.join("shared/Microsoft.NETCore.App/6.0.36"))?;
     std::fs::create_dir_all(old.join("sdk"))?;
     std::fs::write(old.join("dotnet"), "")?;
@@ -5784,18 +5786,18 @@ async fn csharp_says_which_sdk_is_missing() -> anyhow::Result<()> {
             found.map(|(_, v)| v.as_os_str().to_owned())
         };
         let mut found = csharp::dotnets(get);
-        found.retain(|d| d.root.starts_with(dir.path()));
+        found.retain(|d| d.root.starts_with(&dir));
         found
     };
     assert!(ours([("DOTNET_ROOT", &old), ("PATH", &old)]).is_empty());
     let found = ours([("DOTNET_ROOT", &old), ("PATH", &own)]);
     assert_eq!((found[0].tool, found[0].newer), ("net9.0", false));
-    let (_, version) = csharp::sdk(found, dir.path(), &[]).await.ok().unwrap();
+    let (_, version) = csharp::sdk(found, &dir, &[]).await.ok().unwrap();
     assert_eq!(version, "9.0.100");
-    std::fs::write(dir.path().join("global.json"), "{}")?;
+    std::fs::write(dir.join("global.json"), "{}")?;
     let found = ours([("DOTNET_ROOT", &own), ("PATH", &own)]);
     assert_eq!(found.len(), 1);
-    let error = csharp::sdk(found, dir.path(), &[]).await.err().unwrap();
+    let error = csharp::sdk(found, &dir, &[]).await.err().unwrap();
     assert!(
         error.contains("global.json asks for SDK 99.0.100"),
         "{error}"
