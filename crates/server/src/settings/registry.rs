@@ -1448,7 +1448,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     );
     add(
         "index.build",
-        Named("Build without being asked"),
+        Named("Automatic index builds"),
         TEXT,
         json!("offer"),
         json!(["offer", "always", "never"]),

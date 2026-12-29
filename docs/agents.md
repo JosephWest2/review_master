@@ -52,7 +52,9 @@ An entry has none if one before it says the same. The texts are settings:
 
 | `state` | Setting | An offer |
 | --- | --- | --- |
-| `not_built`, `stale` | `guidance.navigation`, `guidance.index.stale` | Yes. The person agrees before the build runs, or has already asked for an index |
+| `not_built`, `stale` | `guidance.navigation`, `guidance.index.stale` | No. The window makes the offer, once. An agent builds if the person has asked for an index |
+| `not_built`, `stale` after a yes | `guidance.index.kept` | No. The window builds it by itself |
+| `declined` | `guidance.index.declined` | No. The person said no to an index here, or to any |
 | `failed`, `cancelled` | `guidance.index.` and the state | No. With the start and the end of the error, which `list_indexers` has in full. They hold for the code that the build ran on |
 | `building` | `guidance.index.building` | No. Any build in this repository counts, as only one runs at a time |
 | `attached` | `guidance.index.attached` | No |
@@ -62,7 +64,7 @@ If the caller's path and its usual install directory lack a tool that the build 
 `guidance.index.missing` takes the place of the text.
 A project is left out when indexes stored for another language or directory
 answer for at least half of its source, as an attached file can.
-Packages and Go modules that are not installed appear in `warnings`, as in the answer to a build
+Packages that are not installed appear in `warnings`, as in the answer to a build
 request and under `parser` in `list_indexers`. So do files without precise answers, if they are ten or more and
 a tenth of the project's, and a project that only one side of a comparison has an index for. What concerns several projects
 is said with the first and names the others.

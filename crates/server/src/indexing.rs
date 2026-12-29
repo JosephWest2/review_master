@@ -1311,13 +1311,11 @@ impl crate::Api {
             let root = Path::new(scope).join(&p.directory);
             let given = &request.environment;
             let env = python::chosen(&mut reads, p.recipe, given, &root, Path::new(scope));
-            b.warnings.extend(lacking(
-                &mut reads,
-                b.language,
-                &root,
-                Path::new(scope),
-                &env,
-            ));
+            b.lacks = lacking(&mut reads, b.language, &root, Path::new(scope), &env);
+            if request.again.as_ref().is_some_and(|a| a.vain(&b)) {
+                continue;
+            }
+            b.warnings.extend(b.lacks.clone());
             b.warnings
                 .extend(lacking_inside(&mut reads, scope, p, &within));
             let reuse = db.and_then(|db| reusable(db, scope, &snapshot, &env, selected.is_some()));

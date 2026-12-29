@@ -316,10 +316,11 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   indexer and a private Node runtime where needed. Builds can run project code and take minutes.
   The parser keeps answering while they run. [Choose one language](agents.md#which-operations-are-where)
   to build or detach with `--language`, or one directory with `--project`. `rvw index detach <rev>` clears them all.
-- The project supplies Cargo or Go and its modules. The Go indexer has no Intel Mac release.
+- The project supplies Cargo or Go. Like `go build`, a build downloads missing Go modules with your
+  own Go settings. The Go indexer has no Intel Mac release.
   Go workspace checksum writes go to a private copy. For missing module checksums, run
   `go mod download all` in the module to populate `go.sum`, then build again.
-  Install the project's JavaScript packages, download its Go modules, and put its Python
+  Install the project's JavaScript packages, and put its Python
   packages in an environment that is active or in a `.venv` of the project, for names from
   dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the
   build request say so before the build runs. With no TypeScript
@@ -342,13 +343,28 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   navigation or build status, and refreshes indexed links on window focus. A jump or selection
   from an indexed list checks the source again before opening the destination. Hover uses cached
   links. An edit while a file stays open takes effect at the next check. An out-of-date index
-  gives way to the parser. Rebuild with `rvw index build`, or set
-  `index.rebuild_seconds` to have what was built once built again when its code has been unchanged for
-  that long. This happens only while a window shows the repository. After three builds in a row
-  during which files changed it waits for the next edit, because the build itself can be what writes
-  them, and after three that failed it waits until you ask. The panel says so.
-  A file that something writes after each build, such as a log, keeps it building unless Git ignores
-  the file. A project whose index you detach is not built again by itself, until you ask for it.
+  gives way to the parser until it is built again.
+- **An index without asking for each build.** A window on a repository that has code an indexer reads
+  and no index offers one, once: *Build* or *No*. The parser answers meanwhile. An offer that you leave
+  unanswered does not come back. The answer is the setting `index.build` of that repository, shared
+  by its worktrees; a clone in another directory is asked for itself. The panel shows and changes it.
+  - After a yes, up to `index.max_projects` projects are built. Each is built again once the code has been
+    unchanged for `index.rebuild_seconds` (30), by an edit or a commit, or when packages were
+    installed, while a window shows the repository.
+  - *Build all projects* and an agent's `rvw index build` are a yes too. A build of one language or
+    project keeps only that up to date, as does an index built before this setting existed. A file
+    attached by hand is no answer, and nothing is offered beside it. After a no, an agent's build is
+    built once.
+  - For everything at once: `rvw config set index.build=always`, or `never`. A repository's own
+    settings file cannot say yes.
+  - Nothing is offered where no project can be built, because the toolchain is not there. Missing
+    packages do not stop the offer, and the panel names them.
+  - Such a build runs at a lower priority, and on Linux stops when less than an eighth of the
+    memory, or 1 GB on a larger machine, is left. What fails is said once. It is tried again after an edit or an install, up to three
+    times until you ask or Review Master restarts. After three builds in a row during which files
+    changed it waits for the next edit, because the build itself can be what writes them.
+  - A file that something writes after each build, such as a log, keeps it building unless Git ignores
+    the file. A project whose index you detach is not built again by itself, until you ask for it.
 - The status line says *Building index…* during a build, or that it waits for one of another
   repository, and a notice says how it ended.
 - A Rust method that a macro makes has no place in an index. Its type is listed instead where
@@ -501,8 +517,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - *Your standing instructions* under *Agent guidance* tells every agent what you always want, such
   as "Always use a SCIP indexer. Install it as needed." Agents get it as your instruction when
   they connect, open a project or submit a review. Without
-  that, an agent may offer an index when you are going to read code that has none or an old one, and builds it
-  once you agree. Also:
+  that, an agent leaves an index to [the window's offer](#pointing-and-navigating) or your request. Also:
   `rvw config set guidance.custom_instructions="…"`.
 - The gear opens Settings. Choose a group from the list, or search all of them by name,
   description or alias. **Modified** marks values that differ from their defaults. Reset one

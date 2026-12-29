@@ -46,6 +46,9 @@ pub(crate) struct Build {
     /// What it was built from. See [`super::code`].
     #[serde(skip)]
     pub code: String,
+    /// What an index would lack, as known when this was chosen.
+    #[serde(skip)]
+    pub lacks: Option<String>,
     /// The index that answered this request without a build.
     #[serde(skip)]
     pub(super) reuses: Option<u64>,
@@ -90,6 +93,7 @@ impl Build {
             resolution: Default::default(),
             started: Some(Instant::now()),
             code: String::new(),
+            lacks: None,
             reuses: None,
             counted: false,
             automatic: false,

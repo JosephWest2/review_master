@@ -67,8 +67,8 @@ milliseconds unless a row says otherwise.
   All three missed the 50 ms p95 target. Where used, key to first results in the DOM,
   took 25.50 / 47.80 / 50.20, 23.40 / 56.20 / 67.40 and 32.20 / 71.50 / 72.70 ms.
 - The index row is a median only: five fresh runs per tree, with no p95, maximum or misses recorded.
-- `index.rebuild_seconds` at 30, with an edit every two minutes (2026-12-28, 4-core cloud Linux). It
-  leaves 0.5% without the setting.
+- `index.rebuild_seconds` at 30, the default, with an edit every two minutes (2026-12-28, 4-core cloud
+  Linux). It leaves 0.5% without the setting.
 
   | Project | The index answers | A build takes | Processor time | Peak memory |
   | --- | --- | --- | --- | --- |

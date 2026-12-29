@@ -436,7 +436,7 @@ export function Indexes(props: {
                     checked={!!data().keeps}
                     onChange={(e) => keep(e.currentTarget.checked)}
                   />{" "}
-                  Build and keep up to date without being asked
+                  Build indexes here automatically and keep them up to date
                 </label>
               </Show>
               <For each={languages(data())}>{languageRow}</For>

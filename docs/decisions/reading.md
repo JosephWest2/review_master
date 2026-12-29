@@ -195,14 +195,21 @@ An index that a build made by itself for an inner project knows less of the repo
 beside the project external. So the outer index answers first. Which one does is decided for each read
 and not stored, because either can be detached or built again.
 Builds do not run side by side: one indexer can take several gigabytes. Those of other
-repositories wait for their turn. A build that nobody asked for (`index.rebuild_seconds`) is
-cancelled for one that somebody did. It is off by default, because it runs the project's scripts.
+repositories wait for their turn. A build that nobody asked for is cancelled for one that somebody
+did.
+
+A window may start builds by itself after one yes per repository, accepted by the owner on
+2026-12-28. A build runs the project's scripts, which opening a repository to read it must not, so
+the offer names them, as an editor asks whether to trust a project. The answer is a setting of the
+person, `index.build`, which a repository's own file cannot give. The window makes the offer and
+agents do not, so that there is one. Not chosen: a dialog, because the parser answers meanwhile,
+and offering again later, because an unanswered offer is an answer too.
 
 The path command and viewer tools report navigation for the displayed snapshot when a
 project opens. The caller checks for the toolchain in the same places a build would.
 Opening a window needs no build or paired browser to report this. The default guidance says
 navigation is approximate and how to build an index, and leaves the choice to the person, who
-can make it once in their [standing instructions](../agents.md#rules-across-tools). In blind runs,
+answers the window's offer or can make it once in their [standing instructions](../agents.md#rules-across-tools). In blind runs,
 agents told only to open a project did not build even when the guidance asked them to.
 
 Before starting the indexer, capture the working tree, and hash ignored sources and configuration

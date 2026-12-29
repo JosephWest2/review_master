@@ -4016,7 +4016,8 @@ async fn a_detached_project_is_built_again_only_if_somebody_asks() -> anyhow::Re
     let again = super::current::Again {
         built: Default::default(),
         more: 0,
-        skip: Default::default(),
+        detached: Default::default(),
+        failed: Default::default(),
         without: Default::default(),
         tree,
     };
@@ -4709,4 +4710,49 @@ async fn a_build_nobody_asked_for_leaves_the_machine_its_memory() -> anyhow::Res
     assert_eq!(window.projects(), ["python one", "python two"]);
     fake.api.shutdown().await;
     Ok(())
+}
+
+#[tokio::test]
+async fn packages_installed_after_a_build_failed_start_another() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        (".gitignore", "index\nfail\nnode_modules\n"),
+        ("package.json", r#"{"dependencies":{"a":"1"}}"#),
+        ("a.js", "fn add() {}\n"),
+    ]);
+    fake_index(&root, ".", &["a.js"])?;
+    let fake = Fake::new(&root).await?;
+    fake.set("index.rebuild_seconds", 1).await;
+    let window = Shown(&fake, &root);
+    window.wants(false, "always").await;
+    std::fs::write(root.join("fail"), "")?;
+    window.looks();
+    window.keeps().await;
+    let id = async || fake.settled().await["builds"][0]["id"].clone();
+    let first = id().await;
+    // The same would fail again.
+    std::fs::remove_file(root.join("fail"))?;
+    window.keeps().await;
+    assert_eq!(id().await, first);
+    std::fs::create_dir_all(root.join("node_modules/a"))?;
+    window.keeps().await;
+    assert_eq!(window.projects(), ["typescript ."]);
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_that_stays_open_looks_for_installed_packages() {
+    let watches = super::Watches::default();
+    let mut starts = 0;
+    for _ in 0..200 {
+        let time = Duration::from_secs(10);
+        if watches.looked("repo", "tree", time) || watches.due("repo", time) {
+            starts += 1;
+            watches.still("repo").await;
+            assert_eq!(watches.next("repo", "tree"), Next::Build);
+            assert!(watches.over("repo", "tree"));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert_eq!(starts, 4);
 }

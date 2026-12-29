@@ -58,7 +58,9 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
   only your global settings can hold them. In a repository's settings the key is refused with a
   warning that leaves out its text.
 - An index build runs the repository's build scripts and macros, as building it would. It runs
-  only when an agent or the person asks for it. The indexer runs as you, in the repository, with
+  only when an agent or the person asks for it, or by itself in a repository where the person
+  has said yes (`index.build`). That is a setting of the person, and one in the repository's own
+  file is refused with a warning. The indexer runs as you, in the repository, with
   the daemon's environment plus the caller's `PATH`, toolchain and proxy variables; it can reach
   the network, for dependencies, and any file you can. The repository's files decide only which
   of its own directories are built, never a command or a path outside it. A Python project's

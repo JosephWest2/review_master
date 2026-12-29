@@ -18,9 +18,8 @@ struct Watch {
     /// Somebody waits for it to be still, for this long.
     waits: bool,
     time: Duration,
-    /// For each project, the builds that failed since one was attached or somebody
-    /// last asked.
-    failed: HashMap<Key, u8>,
+    /// The projects whose last build failed.
+    failed: HashMap<Key, Failure>,
     /// Somebody cancelled a build and has not asked for another.
     cancelled: bool,
     /// Builds in a row during which files changed, and the tree after the last one.
@@ -35,6 +34,8 @@ struct Watch {
     wish: String,
     /// The working tree that was last looked at for an offer.
     considered: String,
+    /// When it was last [`Watches::due`].
+    checked: Option<Instant>,
     /// Windows show the offer, and when one last did.
     offers: bool,
     offered: Option<Instant>,
@@ -57,14 +58,24 @@ impl Watch {
     }
 }
 
+/// The code that a build failed for, what its packages lacked, and how many failed
+/// in a row that nobody had asked for.
+#[derive(Clone, Default)]
+pub(super) struct Failure {
+    code: String,
+    lacks: Option<String>,
+    tries: u8,
+}
+
 /// What to build although nobody asks now, and the working tree that was still.
 pub(super) struct Again {
     /// Built before, here or in the main checkout.
     pub built: HashSet<Key>,
     /// How many others may follow.
     pub more: usize,
-    /// Detached, or failed too often.
-    pub skip: HashSet<Key>,
+    /// Somebody detached these.
+    pub detached: HashSet<Key>,
+    pub failed: HashMap<Key, Failure>,
     /// Somebody removed the indexers of these languages.
     pub without: HashSet<&'static str>,
     pub tree: String,
@@ -72,7 +83,14 @@ pub(super) struct Again {
 
 impl Again {
     pub fn skips(&self, key: &Key) -> bool {
-        self.skip.contains(key) || self.without.contains(key.0)
+        self.detached.contains(key) || self.without.contains(key.0)
+    }
+    /// Whether this would fail as it did before. An edit can help three times, and
+    /// so can installing packages.
+    pub fn vain(&self, build: &build::Build) -> bool {
+        self.failed
+            .get(&build.key())
+            .is_some_and(|f| f.lacks == build.lacks && (f.tries >= TRIES || f.code == build.code))
     }
 }
 
@@ -139,6 +157,21 @@ impl Watches {
                 self.time.notify_waiters();
             }
             !time.is_zero() && w.saw(tree) && !w.stopped() && !std::mem::replace(&mut w.waits, true)
+        })
+    }
+    /// Whether it is time to look for what changes no file that Git sees, such as
+    /// installed packages. Then somebody has to begin.
+    pub(super) fn due(&self, repo: &str, time: Duration) -> bool {
+        const EVERY: Duration = Duration::from_secs(60);
+        self.with(repo, |w| {
+            let long = |at: Option<Instant>| at.is_none_or(|at| at.elapsed() >= EVERY);
+            let due = !time.is_zero() && !w.waits && !w.stopped();
+            let due = due && w.since.is_some() && long(w.since) && long(w.checked);
+            if due {
+                w.waits = true;
+                w.checked = Some(Instant::now());
+            }
+            due
         })
     }
     /// Waits until the tree was the same for long enough, whoever looks meanwhile.
@@ -262,8 +295,14 @@ impl Watches {
             for b in of("attached") {
                 w.failed.remove(&b.key());
             }
-            for b in of("failed").filter(|b| b.unasked) {
-                *w.failed.entry(b.key()).or_default() += 1;
+            for b in of("failed") {
+                let f = w.failed.entry(b.key()).or_default();
+                let same = f.lacks == b.lacks;
+                *f = Failure {
+                    code: b.code.clone(),
+                    lacks: b.lacks.clone(),
+                    tries: if same { f.tries } else { 0 } + u8::from(b.unasked),
+                };
             }
         });
         let mut new = false;
@@ -555,7 +594,8 @@ impl crate::Api {
         {
             self.offer(repo, &owner, reader, &code);
         }
-        if self.watches.looked(repo, tree, Duration::from_secs(time)) {
+        let time = Duration::from_secs(time);
+        if self.watches.looked(repo, tree, time) || self.watches.due(repo, time) {
             let (api, repo) = (self.clone(), repo.to_owned());
             tokio::spawn(async move {
                 loop {
@@ -616,11 +656,8 @@ impl crate::Api {
         let mut detached = Watches::read(&self.directory, DETACHED);
         let detached = detached.remove(repo).unwrap_or_default().into_iter();
         let detached = detached.filter_map(|(l, p)| Some((recipe(&l)?.language, p)));
-        let mut skip: HashSet<Key> = detached.collect();
-        self.watches.with(repo, |w| {
-            let failed = w.failed.iter().filter(|(_, n)| **n >= TRIES);
-            skip.extend(failed.map(|(key, _)| key.clone()));
-        });
+        let detached = detached.collect();
+        let failed = self.watches.with(repo, |w| w.failed.clone());
         let languages = built.iter().map(|(language, _)| *language);
         let without = languages.filter(|l| !recipe(l).unwrap().home(&self.directory).exists());
         let without = without.collect();
@@ -632,7 +669,8 @@ impl crate::Api {
             again: Some(Again {
                 built,
                 more,
-                skip,
+                detached,
+                failed,
                 without,
                 tree: tree.clone(),
             }),

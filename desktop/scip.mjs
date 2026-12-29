@@ -986,6 +986,66 @@ cp rust.scip "$4"
   }
 }
 
+// Two windows show one offer. An answer in one of them ends it in both, and the panel
+// changes it.
+async function indexOffer(page, near, cli) {
+  const project = (name) => {
+    const repo = join(near, "..", name);
+    mkdirSync(repo);
+    writeFileSync(join(repo, "setup.py"), "");
+    writeFileSync(join(repo, "order.py"), "def add(): pass\n");
+    const names = file("order.py", occurrence(0, 4, 7, "local 1", true));
+    writeFileSync(join(repo, "python.scip"), Buffer.from(names));
+    writeFileSync(join(repo, ".gitignore"), "*.scip\n");
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    return repo;
+  };
+  const open = async (tab, repo) => {
+    await tab.evaluate(async (path) => {
+      const { owner } = await import("/session.js");
+      const { exploration_id } = await (await owner("explore", { path })).json();
+      location.hash = `explore=${exploration_id}`;
+    }, join(repo, "order.py"));
+    await tab.locator('.code[aria-label="order.py"]').waitFor();
+  };
+  const wish = (repo) => JSON.parse(cli("config", "get", "--repo", repo, "index.build"));
+  const offer = (tab) => tab.locator(".messages > div").filter({ hasText: "precise index" });
+  const other = await page.context().newPage();
+  try {
+    cli("config", "unset", "index.build");
+    await other.goto(page.url());
+    const [yes, no] = [project("offered"), project("refused")];
+    await open(page, yes);
+    await open(other, yes);
+    await offer(page).getByText("runs the project's build scripts").waitFor();
+    await offer(other).waitFor();
+    await offer(page).getByRole("button", { name: "Build", exact: true }).click();
+    await offer(other).waitFor({ state: "detached" });
+    await offer(page).waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Indexes · SCIP" }).click();
+    const keep = page.getByRole("checkbox", { name: "Build indexes here automatically" });
+    assert.ok(await keep.isChecked());
+    assert.equal(wish(yes).settings[0].value, "always");
+    await keep.uncheck();
+    await assertSoon(() => wish(yes).settings[0].value === "never");
+    await page.keyboard.press("Escape");
+
+    await open(page, no);
+    await offer(page).getByRole("button", { name: "No", exact: true }).click();
+    await assertSoon(() => wish(no).settings[0].value === "never");
+    await offer(page).waitFor({ state: "detached" });
+    assert.equal(JSON.parse(cli("index", "list", "--repo", no)).builds.length, 0);
+  } finally {
+    await other.close();
+    cli("config", "set", "index.build=never");
+  }
+}
+
+async function assertSoon(holds) {
+  for (const end = Date.now() + 5000; !holds(); await new Promise((r) => setTimeout(r, 50)))
+    assert.ok(Date.now() < end, "It did not happen in 5 seconds");
+}
+
 export async function repositoryIndexes(page, fixture) {
   const { repo, put, commit, agent, cli } = fixture;
   const failed = Promise.withResolvers();
@@ -1447,6 +1507,7 @@ export async function repositoryIndexes(page, fixture) {
     await show(python, "Attached · current");
     await source("Parser").waitFor();
     await press("Escape");
+    await indexOffer(page, repo, cli);
   } finally {
     failed.resolve();
     download.resolve();
