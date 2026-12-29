@@ -6,7 +6,8 @@ import { selectedRange, selectionBounds, type Viewer } from "../viewer/target";
 export type Anchor = {
   path: string;
   exploration_id?: string;
-  side: Side;
+  // Head, if an agent leaves it out.
+  side?: Side;
   lines?: Interval;
   columns?: Interval;
 } | null;
@@ -40,6 +41,25 @@ export interface Thread {
 
 export function answer(t: Thread) {
   return t.comments.findIndex((c, i) => i > 0 && c.by === "agent" && !c.draft);
+}
+
+// What a list says of a thread, and whether it is the person's turn (0), an
+// agent's (1) or nobody's (2). A state counts more than who spoke last, because an
+// agent can mark a thread without a word.
+export function standing(t: Thread) {
+  const said = t.comments.filter((c) => !c.draft);
+  const mine = said.at(-1)?.by === "human";
+  if (!said.length) return { text: "Held", rank: 1 };
+  if (t.state !== "open") {
+    const [first, ...rest] = t.state;
+    const last = mine && answer(t) >= 0 ? " · You replied" : "";
+    return {
+      text: first.toUpperCase() + rest.join("") + last,
+      rank: t.state === "resolved" ? 2 : 0,
+    };
+  }
+  if (mine) return { text: "Waiting", rank: 1 };
+  return { text: answer(t) < 0 ? "No answer" : "Answered", rank: 0 };
 }
 
 // A comment on code the review does not hold has only its source.

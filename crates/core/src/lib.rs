@@ -141,8 +141,8 @@ pub enum Conflict {
     Answered,
     #[error("Another reply already answered this push")]
     PushAnswered,
-    #[error("Thread is not open")]
-    ThreadNotOpen,
+    #[error("Thread {0} is not open")]
+    ThreadNotOpen(String),
     #[error("Thread has no claim to release")]
     Unclaimed,
     #[error("Thread already in that state")]

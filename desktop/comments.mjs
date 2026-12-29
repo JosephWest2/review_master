@@ -57,7 +57,7 @@ export function fixture(root, env, rvw) {
   const paths = commit("head", "new value");
   const agent = (op, body, session = "author") =>
     JSON.parse(
-      execFileSync(rvw, [op, "--json", "--input", "-"], {
+      execFileSync(rvw, [...op.split(" "), "--json", "--input", "-"], {
         ...cwd,
         env: { ...env, RVW_SESSION: session },
         input: JSON.stringify(body),
@@ -326,6 +326,12 @@ export async function browserComments(
   await page.getByText(/Draft push · Line one/).waitFor();
   await draft.click();
   assert.equal(await push.isChecked(), true);
+  const height = () => field.evaluate((n) => n.offsetHeight / innerHeight);
+  const low = await height();
+  await field.fill("Long\n".repeat(80));
+  const high = await height();
+  assert.ok(low < 0.2 && high > 0.3 && high < 0.4, `${low} to ${high} of the window`);
+  await field.fill("Line one\nLine two");
   await push.uncheck();
   assert.equal(await field.inputValue(), "Line one\nLine two");
   await field.press("Control+Enter");
@@ -409,6 +415,19 @@ export async function browserComments(
   await page.getByRole("button", { name: "Reopen", exact: true }).click();
   await state.getByText("open", { exact: true }).waitFor();
   assert.doesNotMatch(await state.textContent(), /by agent/);
+  // The button is gone. The next letters belong to the reply, not to shortcuts.
+  const typesOn = async () => {
+    const before = await field.inputValue();
+    await page.keyboard.type("rq");
+    assert.equal(await field.inputValue(), before.replace(/g$/, "rqg"));
+    await press("Backspace");
+    await press("Backspace");
+  };
+  await typesOn();
+  await page.locator(".threadLog").click();
+  await typesOn();
+  await page.evaluate(() => document.activeElement.blur());
+  await typesOn();
   await field.press("Escape");
   agent("reply", { thread_id, state: "declined", body: "No change needed" });
   await code.locator(".marker.unread").waitFor();
@@ -418,8 +437,11 @@ export async function browserComments(
   await page.getByRole("button", { name: "Resolve", exact: true }).click();
   await page.getByText("resolved", { exact: true }).first().waitFor();
   assert.doesNotMatch(await state.textContent(), /by agent/);
+  // An agent takes away the button that has the focus.
+  await page.getByRole("button", { name: "Reopen", exact: true }).focus();
   agent("reply", { thread_id, state: "open" });
   await page.locator(".threadState strong").filter({ hasText: "open" }).waitFor();
+  assert.equal(await field.evaluate((n) => document.activeElement === n), true);
   await state.getByText("by agent author", { exact: true }).waitFor();
   assert.equal(await field.inputValue(), "Still typin!g");
   await field.press("Control+Enter");
@@ -1093,6 +1115,7 @@ export async function awayDrafts(page, root, { agent }) {
   await page.locator(".top .response").filter({ hasText: "withdrawn" }).waitFor();
   await page.keyboard.type(" and the rest");
   assert.equal(await field.inputValue(), "Half and the rest");
+  await page.locator(".blurb").getByText("This review was withdrawn.").waitFor();
   await press("Escape");
   await page.locator(".code .marker.draft").first().click();
   assert.match(await field.inputValue(), /^From the /);
@@ -1180,8 +1203,14 @@ export async function feedbackList(page, root, { agent }) {
     const post = page.locator(".blurbActions .primary");
     const focused = (el) => el === document.activeElement;
     assert.ok(await post.evaluate(focused));
-    await press("t");
-    await list.waitFor();
+    // A letter goes to the comment, also from a button of its box.
+    const listFromBox = async () => {
+      await press("Control+Shift+p");
+      await page.getByLabel("Find a command").fill("Feedback");
+      await press("Enter");
+      await list.waitFor();
+    };
+    await listFromBox();
     await press("Escape");
     assert.ok((await post.isVisible()) && (await post.evaluate(focused)));
     assert.equal(await field.inputValue(), "Still editing");
@@ -1222,15 +1251,26 @@ export async function feedbackList(page, root, { agent }) {
     await field.press("Control+Enter");
     await field.waitFor({ state: "detached" });
     await press("t");
-    await rows.nth(2).getByText("Answered · 1 held", { exact: true }).waitFor();
-    assert.equal(await rows.first().locator("strong").textContent(), "Held");
+    assert.equal(await rows.count(), 2);
+    await button("Resolved (1)").click();
+    const current = list.locator(".current");
+    await current.getByText("Resolved · 1 held", { exact: true }).waitFor();
+    await press("Home");
+    await current.getByText("Held", { exact: true }).waitFor();
+    await button("Comment on file").focus();
+    await press("End");
+    await current.getByText("Resolved · 1 held", { exact: true }).waitFor();
+    assert.ok(await list.evaluate(focused));
     await button("Publish held comments (2)").waitFor();
+    await press("Enter");
+    await button("Reopen").click();
     await press("Escape");
     for (const layout of ["Split", "New only", "Unified"]) {
       await button(layout).click();
       await source("Math.min").waitFor();
       await press("t");
-      await rows.nth(2).filter({ hasText: "Answered" }).click();
+      // What needs the person comes first.
+      await rows.first().filter({ hasText: "Answered" }).click();
       await topic.filter({ hasText: "head line 4" }).waitFor();
       await press("Escape");
     }
@@ -1254,6 +1294,11 @@ export async function feedbackList(page, root, { agent }) {
     await postOn("review", "Whole change");
     await choose("Whole change", "Whole review");
     await source("function delay").waitFor();
+    // Nothing in the box after its empty field takes the focus, so Tab leaves the box.
+    await press("Tab");
+    await page.evaluate(() => new Promise((done) => setTimeout(done, 50)));
+    assert.equal(await field.evaluate(focused), false);
+    await field.focus();
     await press("Escape");
     // Opened again from Feedback while its post is under way, it closes with that.
     const posted = Promise.withResolvers();
@@ -1276,9 +1321,7 @@ export async function feedbackList(page, root, { agent }) {
     for (const kind of ["comment", "push", "reply"]) {
       const line = kind === "reply" ? "Math.min" : "function delay";
       if (kind === "reply") {
-        await press("t");
-        await rows.nth(2).click();
-        await topic.filter({ hasText: "head line 4" }).waitFor();
+        await choose("How long", /head line 4$/);
       } else {
         await source(line).hover();
         await press(kind === "push" ? "p" : "c");
@@ -1287,13 +1330,15 @@ export async function feedbackList(page, root, { agent }) {
       await field.fill(draft);
       for (const method of ["click", "Enter"]) {
         await post.focus();
-        await press("t");
-        await list.waitFor();
-        // The draft itself comes first.
-        if (method === "click") await rows.nth(2).click();
+        await listFromBox();
+        const other = rows.filter({ hasText: "Should this limit" });
+        if (method === "click") await other.click();
         else {
-          await press("ArrowDown");
-          await press("ArrowDown");
+          const all = await rows.allTextContents();
+          for (const text of all) {
+            if (text.includes("Should this limit")) break;
+            await press("ArrowDown");
+          }
           await press("Enter");
         }
         await page.locator(".reply").filter({ hasText: "Should this limit" }).waitFor();
@@ -1326,9 +1371,7 @@ export async function feedbackList(page, root, { agent }) {
     }
     await button("Unified").click();
     // Unsent text goes along to a newer revision, a reply as well.
-    await press("t");
-    await rows.nth(2).click();
-    await topic.filter({ hasText: "head line 4" }).waitFor();
+    await choose("How long", /head line 4$/);
     await field.fill("Unsent reply");
     await press("Escape");
     await source("function delay").hover();
@@ -1352,8 +1395,8 @@ export async function feedbackList(page, root, { agent }) {
     await page.locator(".finder .option").first().click();
     await source("function twice").waitFor();
     await press("t");
-    // Below the three drafts. That of the reply leads to its discussion.
-    await rows.nth(5).filter({ hasText: "Moved" }).waitFor();
+    await rows.filter({ hasText: "How long" }).filter({ hasText: "Moved" }).waitFor();
+    // The draft of the reply leads to its discussion.
     await rows.filter({ hasText: "Unsent reply" }).click();
     await topic.filter({ hasText: "head line 5" }).waitFor();
     await source("Math.min").waitFor();
@@ -1422,17 +1465,37 @@ export async function feedbackList(page, root, { agent }) {
     await button("Submitted").click();
     await button("Submitted").waitFor({ state: "detached" });
     await press("t");
-    await rows.nth(2).click();
+    await rows.filter({ hasText: "How long" }).click();
     await button("Open original").click();
     await topic.filter({ hasText: "head line 4" }).waitFor();
     await press("Escape");
+    // An agent can leave out the side.
+    agent("thread start", {
+      review_id,
+      revision: 2,
+      anchor: { path, lines: [5, 5] },
+      body: `Is this right?${"\n\nA long explanation.".repeat(40)}`,
+    });
     writeFileSync(file, "// Replaced\n");
     agent("revise", { review_id, head: "WORKTREE", notes: "Remove old implementation" });
     await page.locator(".top .link").filter({ hasText: "newer revision 3" }).click();
     await source("Replaced").waitFor();
     await press("t");
-    await rows.nth(2).filter({ hasText: "Outdated" }).click();
+    // Its lines are gone, and the file has only one left.
+    await rows.filter({ hasText: "Why was this helper" }).click();
+    await source("function twice").waitFor();
+    await press("Escape");
+    await press("t");
+    await rows.filter({ hasText: "How long" }).filter({ hasText: "Outdated" }).click();
     await page.locator(".threadLog pre").filter({ hasText: "Math.min" }).waitFor();
+    assert.ok(await source("Replaced").isVisible());
+    await press("Escape");
+    await choose("Is this right?", /head line 5$/);
+    // The conversation makes room for what is written.
+    await field.fill("Long\n".repeat(80));
+    const height = await field.evaluate((n) => n.offsetHeight / innerHeight);
+    assert.ok(height > 0.3, `${height} of the window`);
+    await field.fill("");
     await press("Escape");
   } finally {
     agent("withdraw", { review_id });

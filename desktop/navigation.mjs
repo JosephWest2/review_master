@@ -4797,12 +4797,10 @@ export async function closingLetter(page, review, window) {
   await page.keyboard.up("q");
   await palette.waitFor({ state: "hidden" });
   assert.equal(await text.inputValue(), "q");
+  // Letters belong to the comment, also with the focus on a button of its box.
   await comment.getByRole("button", { name: "Close", exact: true }).focus();
-  await closed(comment);
-  await point(page, "twice(local)", "twice");
-  await press("c");
-  await text.waitFor();
-  assert.equal(await text.inputValue(), "q");
+  await press("q");
+  assert.equal(await text.inputValue(), "qq");
   await text.fill("");
   await closed(comment, "Escape");
 }

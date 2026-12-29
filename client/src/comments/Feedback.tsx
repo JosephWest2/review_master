@@ -8,8 +8,15 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { type Comparison, request, type Side, type View } from "../api";
-import { type Command, control, desktop } from "../commands";
+import {
+  type Comparison,
+  type Interval,
+  request,
+  type Side,
+  type View,
+} from "../api";
+import { openRows } from "../Code";
+import { type Command, control, desktop, pressed } from "../commands";
 import { listening } from "../events";
 import type { Workspace } from "../explore";
 import type { Peeked } from "../Follow";
@@ -18,12 +25,11 @@ import { interfaceScale, rowsInView } from "../look";
 import { fades } from "../motion";
 import { Keys } from "../Overlay";
 import type { Marker } from "../viewer/markers";
-import type { Page } from "../viewer/rows";
+import { type Page, query } from "../viewer/rows";
 import type { Viewer } from "../viewer/target";
 import { Blurb } from "./Blurb";
 import {
   type Anchor,
-  answer,
   commentTarget,
   describe,
   moved,
@@ -33,6 +39,7 @@ import {
   post,
   reply,
   resolve,
+  standing,
   type Thread,
 } from "./model";
 import "./feedback.css";
@@ -48,6 +55,8 @@ interface Open extends Draft {
   // Where the box was opened. A draft's code can be at another line here.
   now?: Anchor;
   gone?: boolean;
+  // The file of the discussion is not there to open.
+  alone?: boolean;
   // Opened from the left pane, which shows the previous revision.
   left?: boolean;
 }
@@ -328,10 +337,19 @@ export function feedback(
             d.destination.review_id === snapshot().review_id),
     ),
   );
+  // Those that need the person come first. The order is that of the moment the
+  // list opened, so that a reply moves no row away from under the hand.
+  const [ranks, setRanks] = createSignal<Record<string, number>>({});
+  const [folded, setFolded] = createSignal(true);
+  const settled = (t: Thread) => ranks()[t.id] === 2;
+  // New ones come at the end.
+  const rank = (t: Thread) => ranks()[t.id] ?? 3;
   const rows = createMemo<({ id: string; draft: Drafts[string] } | Thread)[]>(
     () => [
       ...unsent().map((draft, i) => ({ id: `draft-${i}`, draft })),
-      ...threads(),
+      ...threads()
+        .filter((t) => !folded() || !settled(t))
+        .sort((a, b) => rank(a) - rank(b)),
     ],
   );
   function pick(row: ReturnType<typeof rows>[number]) {
@@ -436,13 +454,14 @@ export function feedback(
           : { path: page.previous ?? page.path, side: "base" },
       );
   }
-  function discussion(t: Thread, row?: number, left = false) {
+  function discussion(t: Thread, row?: number, left = false, alone = false) {
     show(
       {
         destination: destination(),
         anchor: place(t),
         thread: t.id,
         left,
+        alone,
       },
       row,
     );
@@ -474,8 +493,29 @@ export function feedback(
     return t && at ? () => select(t, at) : undefined;
   }
   function select(t: Thread, at?: Comparison) {
-    const a = (at ? t.original : t.anchor).data;
-    if (!a || (!at && t.outdated)) return discussion(t);
+    const a = (at || t.outdated ? t.original : t.anchor).data;
+    if (!a) return discussion(t);
+    if (at || !t.outdated) return go(t, a, at);
+    // Its lines are gone. The rest of its file can still be here.
+    const here = snapshot();
+    const from = open();
+    const still = () => snapshot() === here && open() === from;
+    openRows(
+      query(here, { path: a.path }, { layout: "unified", changes_only: false }),
+    ).ready.then(
+      (page) => {
+        if (!still()) return;
+        const own = a.side ?? "head";
+        const side = page[own].lines ? own : page.after ? "head" : "base";
+        const last = page[side].lines;
+        const line = a.lines && last && Math.min(a.lines[0], last);
+        const lines: Interval | undefined = line ? [line, line] : undefined;
+        go(t, { path: a.path, side, lines });
+      },
+      () => still() && discussion(t, undefined, false, true),
+    );
+  }
+  function go(t: Thread, a: NonNullable<Anchor>, at?: Comparison) {
     close(false);
     const here = snapshot();
     // The submitted base may be hidden or replaced by a previous revision.
@@ -489,7 +529,7 @@ export function feedback(
       if (found)
         discussion(
           found,
-          a.lines
+          a.lines && !found.outdated
             ? viewer()?.rows.loaded(a.side ?? "head", a.lines[0])
             : undefined,
         );
@@ -607,7 +647,7 @@ export function feedback(
       if (!a?.lines || !onPage(a)) continue;
       if (a.side === "base" && !page.comparison) continue;
       result.push({
-        side: a.side,
+        side: a.side ?? "head",
         line: a.lines[0],
         columns: columnsOf(a),
         kind: "draft",
@@ -680,9 +720,19 @@ export function feedback(
     prior = document.activeElement;
     setDrafts(saved);
     setSelected(0);
+    setFolded(true);
+    setRanks(
+      Object.fromEntries(threads().map((t) => [t.id, standing(t).rank])),
+    );
     setMenu(true);
     // This is a new list, at its top.
     scroll();
+    list.focus({ preventScroll: true });
+  }
+  function unfold() {
+    const first = rows().length;
+    setFolded(false);
+    choose(first - selected());
     list.focus({ preventScroll: true });
   }
   const listKey = control(
@@ -693,6 +743,16 @@ export function feedback(
     },
     () => !!rows()[selected()],
   );
+  // The keys that scroll a page go through the list, from anywhere in its menu.
+  function pageKey(e: KeyboardEvent) {
+    const step = { Home: -Infinity, End: Infinity, PageUp: -6, PageDown: 6 }[
+      pressed(e)
+    ];
+    if (!step || e.defaultPrevented) return;
+    e.preventDefault();
+    choose(step);
+    list.focus({ preventScroll: true });
+  }
   function choose(step: number) {
     const i = Math.max(0, Math.min(rows().length - 1, selected() + step));
     setSelected(i);
@@ -788,9 +848,16 @@ export function feedback(
         {lost().length > 1 ? "s" : ""}
       </button>
       <Show when={menu()}>
-        <div class="feedbackMenu" data-area="comments" ref={fades}>
+        <div
+          class="feedbackMenu"
+          data-area="comments"
+          ref={(menu) => {
+            fades(menu);
+            menu.addEventListener("keydown", pageKey);
+          }}
+        >
           <div class="feedbackHeading">
-            <b>Feedback · {rows().length}</b>
+            <b>Feedback · {unsent().length + threads().length}</b>
             <small>
               <Keys id="choose_previous" first />
               <Keys id="choose_next" first />
@@ -837,7 +904,7 @@ export function feedback(
                     };
                   });
                   const first = () => t().comments[0];
-                  const answered = createMemo(() => answer(t()) >= 0);
+                  const stands = createMemo(() => standing(t()));
                   const label = () => describe(place(t()));
                   const held = () => t().comments.filter((c) => c.draft).length;
                   return (
@@ -849,8 +916,8 @@ export function feedback(
                       aria-selected={selected() === start() + i}
                       classList={{
                         current: selected() === start() + i,
-                        waitingPush: first().push && !answered(),
-                        answered: answered(),
+                        waitingPush: first().push && stands().rank === 1,
+                        answered: stands().rank === 0,
                       }}
                       style={{
                         height: `${height()}px`,
@@ -865,7 +932,7 @@ export function feedback(
                             ? "Agent"
                             : "Comment"}
                       </b>
-                      <small class="cut" title={label()}>
+                      <small title={label()}>
                         {t().outdated
                           ? "Outdated · "
                           : moved(t())
@@ -873,18 +940,12 @@ export function feedback(
                             : outsideReview(t())
                               ? "Outside the review · "
                               : ""}
-                        {label()}
+                        <span class="cut" dir="rtl">
+                          <bdi dir="ltr">{label()}</bdi>
+                        </span>
                       </small>
                       <strong>
-                        {"draft" in row()
-                          ? "Draft"
-                          : first().draft
-                            ? "Held"
-                            : answered()
-                              ? "Answered"
-                              : first().push
-                                ? "Waiting"
-                                : "No answer"}
+                        {"draft" in row() ? "Draft" : stands().text}
                         {held() > (first().draft ? 1 : 0)
                           ? ` · ${held()} held`
                           : ""}
@@ -898,9 +959,18 @@ export function feedback(
               </Index>
             </div>
             <Show when={!rows().length}>
-              <div class="hint">No comments</div>
+              <div class="hint">
+                {threads().length ? "No open comments" : "No comments"}
+              </div>
             </Show>
           </div>
+          <Show when={folded() && threads().filter(settled).length}>
+            {(count) => (
+              <button type="button" onClick={unfold}>
+                Resolved ({count()})
+              </button>
+            )}
+          </Show>
           <Show when={active()}>
             <button type="button" onClick={file} disabled={!source()}>
               Comment on file
@@ -941,11 +1011,13 @@ export function feedback(
               : (d.now ?? d.anchor)
           }
           lost={d.gone}
+          alone={d.alone}
           rect={d.rect}
           thread={current()}
           original={d.gone ? () => openDraft(d) : openOriginal()}
           pending={pending()}
           active={active()}
+          ended={active() ? undefined : view()?.entry?.review.status}
           hold={hold()}
           canPush={!!d.anchor?.lines && !d.thread}
           push={push()}

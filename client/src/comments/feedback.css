@@ -112,6 +112,16 @@
   border-radius: 0.7rem 0.7rem 0 0;
   overflow: hidden;
 }
+.blurbTitle b,
+.feedbackRows small .cut {
+  text-align: left;
+}
+.feedbackRows small {
+  display: flex;
+  gap: 0.35em;
+  min-width: 0;
+  white-space: nowrap;
+}
 .blurbTitle b {
   flex: 1;
   color: var(--note);
@@ -163,10 +173,18 @@
 }
 .blurb textarea {
   resize: vertical;
-  min-height: 3.8rem;
+  /* As high as the text, which then ignores the number of rows. */
+  field-sizing: content;
+  min-height: calc(2lh + 1.4rem + 2px);
   max-height: 36vh;
   padding: 0.7rem;
   font-size: 1.04rem;
+}
+.blurb textarea[aria-label="Comment"] {
+  min-height: calc(4lh + 1.4rem + 2px);
+}
+.blurb .ended {
+  color: var(--amber);
 }
 .blurb textarea:focus {
   outline: 1px solid var(--focus);
@@ -187,6 +205,8 @@
 .threadLog {
   overflow: auto;
   min-height: 3rem;
+  /* It gives room to the field, and scrolls. */
+  flex-shrink: 1000;
   overflow-wrap: anywhere;
 }
 .reply {
@@ -279,7 +299,4 @@
 }
 .feedbackRows .waitingPush strong::before {
   content: "● ";
-}
-.feedbackRows .answered strong::before {
-  content: "✓ ";
 }

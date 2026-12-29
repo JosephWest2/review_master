@@ -419,7 +419,11 @@ export async function readReview(page, root, env, rvw) {
   await dialog.locator(".option").nth(1).click();
   await page.keyboard.press("Control+Enter");
   // After Undo it opens on the answer that is chosen, and Enter leaves that so.
-  await page.locator(".top .hold").getByRole("button", { name: "Undo" }).click();
+  // It is a command too, because the button goes after some seconds.
+  await page.locator(".top .hold").waitFor();
+  await page.keyboard.press("?");
+  await page.keyboard.type("undo answer");
+  await page.keyboard.press("Enter");
   await page.locator(".answers button").first().waitFor();
   await page.keyboard.press("r");
   const chosen = dialog.locator(".option[aria-pressed=true]");

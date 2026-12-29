@@ -333,7 +333,7 @@ impl Store {
             }
             if input.release || (input.claim && t.claimed_by.is_none()) {
                 if t.state != State::Open {
-                    return Err(Conflict::ThreadNotOpen.into());
+                    return Err(Conflict::ThreadNotOpen(thread_id::format(id)).into());
                 }
                 if input.release && t.claimed_by.is_none() {
                     return Err(Conflict::Unclaimed.into());
@@ -357,7 +357,7 @@ impl Store {
             }
             if let Some(state) = input.state {
                 if matches!(state, State::Addressed | State::Declined) && t.state != State::Open {
-                    return Err(Conflict::ThreadNotOpen.into());
+                    return Err(Conflict::ThreadNotOpen(thread_id::format(id)).into());
                 }
                 db.transition(&t, state, None, &call.actor(), None)?;
             }
@@ -560,8 +560,8 @@ impl Db {
             if thread.review != Some(review) {
                 return Err(Error::Missing(Missing::ReviewThread));
             }
-            if thread.state != State::Open {
-                return Err(Conflict::ThreadNotOpen.into());
+            if !matches!(thread.state, State::Open | State::Addressed) {
+                return Err(Conflict::ThreadNotOpen(thread_id::format(id)).into());
             }
             thread.available(session)?;
         }
@@ -640,7 +640,8 @@ impl Db {
         by: &str,
         cause: Option<&str>,
     ) -> Result<()> {
-        if state == t.state {
+        // An addressed thread can be addressed again, in a later revision.
+        if state == t.state && revision.is_none() {
             return Err(Conflict::Unchanged.into());
         }
         let addressed_in = if state == State::Resolved {
