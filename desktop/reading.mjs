@@ -296,7 +296,9 @@ export async function readReview(page, root, env, rvw) {
   await page.goBack();
   await entry(0);
   // One that is on no list leaves the place there.
-  await page.locator('.file[data-path="attic/weigh.txt"]').click();
+  await page.keyboard.press("Control+p");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("weigh");
+  await page.keyboard.press("Enter");
   await page.locator('.code[aria-label="attic/weigh.txt"]').waitFor();
   await entry(0);
   assert.ok(await button("Check off and next").isDisabled());
