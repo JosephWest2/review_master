@@ -35,12 +35,17 @@ export async function resizePanes(page, review) {
     const root = document.documentElement;
     root.style.setProperty("--interface-scale", "1.5");
     const [arrow, name] = [bar.querySelector("svg"), title].map((el) => el.getBoundingClientRect());
+    // The icons beside it grow with the text.
+    const icons = [
+      ...document.querySelectorAll('aside :is([data-icon="eye"], [data-icon="filter"])'),
+    ];
+    const small = icons.length < 2 || icons.some((el) => el.getBoundingClientRect().width < 24);
     root.style.removeProperty("--interface-scale");
     count.textContent = text;
     panel.style.width = "";
-    return cut || (arrow.top + arrow.bottom) / 2 < name.top;
+    return cut || small || (arrow.top + arrow.bottom) / 2 < name.top;
   });
-  assert.ok(!cut, "the title of the reading list is cut off or below its arrow");
+  assert.ok(!cut, "the title is cut off or below its arrow, or the icons stay small");
   const saved = [];
   for (const [name, selector, other, axis] of [
     ["Side panel width", "aside", "main", "width"],
