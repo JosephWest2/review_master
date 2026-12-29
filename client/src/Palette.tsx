@@ -1,4 +1,11 @@
-import { createMemo, createSignal, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  on,
+  Show,
+  untrack,
+} from "solid-js";
 import { Choices } from "./Choices";
 import { type Command, finds, nameOf } from "./commands";
 import { Keys, Overlay } from "./Overlay";
@@ -19,6 +26,17 @@ export function Palette(props: {
     const usable = props.commands.filter((c) => c.enabled !== false);
     return [0, 1, 2].flatMap((n) => usable.filter((c) => rank(c) === n));
   });
+  // The mark stays on its command when others come or go, because the person has
+  // seen it there. Without that command it is on the first.
+  createEffect(
+    on(matches, (now, before) => {
+      const i = untrack(index);
+      const marked = before?.[i];
+      if (!marked) return;
+      const same = (c?: Command) => !!c && nameOf(c) === nameOf(marked);
+      if (!same(now[i])) setIndex(Math.max(0, now.findIndex(same)));
+    }),
+  );
   return (
     <Overlay class="lookup" title="Commands and keys" close={props.close}>
       <Choices

@@ -822,6 +822,24 @@ export async function viewerActions(
     writeFileSync(file, saved);
   }
   const clear = { ...target, set: notes.set, clear: true };
+  // The mark stays on its command when another one comes before it.
+  const added = { ...notes, set: "Added" };
+  await press("Control+Shift+p");
+  await page.getByLabel("Find a command").fill("Hide annotations ·");
+  const hides = page.locator("dialog .option");
+  const marked = (set) => page.locator("dialog .chosen").filter({ hasText: set }).waitFor();
+  await marked("Overview");
+  agent("annotate", added);
+  await hides.nth(1).waitFor();
+  assert.match(await hides.first().textContent(), /Added/);
+  await marked("Overview");
+  // When its command goes, another one is marked.
+  agent("annotate", clear);
+  await marked("Added");
+  await press("Escape");
+  agent("annotate", { ...clear, set: added.set });
+  agent("annotate", notes);
+  await marks.first().waitFor();
   assert.deepEqual(mcp("annotate", clear).notes, []);
   await marks.first().waitFor({ state: "detached" });
   await strip.first().waitFor({ state: "detached" });
