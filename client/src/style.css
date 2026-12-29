@@ -874,6 +874,22 @@ main {
 .filters > div :where(label) {
   margin-bottom: 0;
 }
+.filters > .paths {
+  position: relative;
+  margin-bottom: 0.36rem;
+}
+.paths :where(label) {
+  flex: 1;
+}
+.paths :where(input) {
+  padding-right: 2.2rem;
+}
+.paths :where(button) {
+  position: absolute;
+  right: 0.25rem;
+  padding: 0 0.35rem;
+  font: 0.9rem var(--mono);
+}
 .filters .btn {
   height: 1.9rem;
   margin-inline-start: auto;

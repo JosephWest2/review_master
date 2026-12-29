@@ -132,6 +132,8 @@ export function Code(props: {
   oldComments: string;
   input: Query | undefined;
   offline: boolean;
+  // There is no file to open.
+  empty: boolean;
   // How to go on from a file that cannot be read.
   onward: () => string;
   // The name that a file which is not in this version has now, and how to open it.
@@ -390,7 +392,9 @@ export function Code(props: {
       setMessage(
         place.target?.missing
           ? `Missing file or range in this revision · ${place.target.path}. Choose an earlier revision to inspect the original.`
-          : "Select a file to start reading.",
+          : props.empty
+            ? "This folder has no files to show."
+            : "Select a file to start reading.",
       );
       return;
     }

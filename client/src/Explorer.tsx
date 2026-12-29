@@ -138,13 +138,38 @@ function treeIcon(node: Branch) {
   );
 }
 
+// A regular expression, or file patterns.
+type Paths = string | string[];
 export interface Filters {
-  include?: string | null;
-  exclude?: string | null;
+  include?: Paths | null;
+  exclude?: Paths | null;
   contains?: string | null;
   lacks?: string | null;
   changed?: boolean | null;
 }
+// What one of the two path fields holds.
+function pathField() {
+  const [text, setText] = createSignal("");
+  const [regex, setRegex] = createSignal(false);
+  return {
+    text,
+    setText,
+    regex,
+    setRegex,
+    value(): Paths | undefined {
+      if (regex()) return text() || undefined;
+      // A comma in braces is part of its pattern.
+      const all = text().match(/(?:\{[^}]*\}|[^,])+/g) ?? [];
+      const patterns = all.map((p) => p.trim()).filter(Boolean);
+      return patterns.length ? patterns : undefined;
+    },
+    set(paths?: Paths | null) {
+      if (paths?.length) setRegex(typeof paths === "string");
+      setText(typeof paths === "string" ? paths : (paths?.join(", ") ?? ""));
+    },
+  };
+}
+
 export interface ExplorerActions {
   filters: () => Filters;
   patch: (files: Filters | null) => void;
@@ -168,16 +193,16 @@ export function Explorer(props: {
   bind: (actions: ExplorerActions) => void;
   first: (path: string, changed: boolean) => void;
   // The reading list's entries for the changed files of the snapshot.
-  touched: (ids: string[]) => void;
+  touched: (ids: string[], empty: boolean) => void;
 }) {
   let filterButton!: HTMLButtonElement;
   let tree!: HTMLDivElement, includeField!: HTMLInputElement;
   const [expanded, setExpanded] = starting("explorer.open");
   const [panel, setPanel] = createSignal(false);
-  const [include, setInclude] = createSignal("");
+  const include = pathField();
+  const exclude = pathField();
   const [contains, setContains] = createSignal("");
   const [lacks, setLacks] = createSignal("");
-  const [exclude, setExclude] = createSignal("");
   const [changed, setChanged] = starting("explorer.changed_only");
   const [errors, setErrors] = createSignal<Record<string, string>>({});
   const [failure, setFailure] = createSignal("");
@@ -334,15 +359,15 @@ export function Explorer(props: {
     onCleanup(() => observer.disconnect());
     props.bind({
       filters: () => ({
-        include: include() || undefined,
-        exclude: exclude() || undefined,
+        include: include.value(),
+        exclude: exclude.value(),
         contains: contains() || undefined,
         lacks: lacks() || undefined,
         changed: changed() || undefined,
       }),
       patch: (f) => {
-        if (!f || "include" in f) setInclude(f?.include ?? "");
-        if (!f || "exclude" in f) setExclude(f?.exclude ?? "");
+        if (!f || "include" in f) include.set(f?.include);
+        if (!f || "exclude" in f) exclude.set(f?.exclude);
         if (!f || "contains" in f) setContains(f?.contains ?? "");
         if (!f || "lacks" in f) setLacks(f?.lacks ?? "");
         if (!f || "changed" in f) setChanged(f?.changed ?? false);
@@ -382,8 +407,8 @@ export function Explorer(props: {
       navigation = untrack(() => props.shown),
       scope = props.scope;
     const filters = {
-      include: include(),
-      exclude: exclude(),
+      include: include.value(),
+      exclude: exclude.value(),
       changed_only: props.comparison && changed(),
     };
     // Membership is independent of check-offs and notes.
@@ -496,7 +521,7 @@ export function Explorer(props: {
           if (!field) throw error;
           invalid[field] =
             String(error).split("\n").at(-1) ?? "Invalid expression";
-          filters[field] = "";
+          filters[field] = undefined;
           continue;
         }
         if (signal.aborted) return;
@@ -547,7 +572,7 @@ export function Explorer(props: {
           shown = page.total;
         }
         publish();
-        if (!offset) props.touched(page.touched);
+        if (!offset) props.touched(page.touched, !page.unfiltered_total);
         if (!offset && page.first)
           props.first(page.first.path, page.first.changed);
         offset = page.next;
@@ -609,6 +634,39 @@ export function Explorer(props: {
       start() + Math.min(mostRows, Math.ceil(height() / size()) + 5),
     ),
   );
+  const PathField = (of: {
+    label: string;
+    field: ReturnType<typeof pathField>;
+    error?: string;
+    ref?: (el: HTMLInputElement) => void;
+  }) => (
+    <>
+      <div class="paths">
+        <label>
+          {of.label}
+          <input
+            ref={of.ref}
+            aria-invalid={!!of.error}
+            placeholder={of.field.regex() ? "\\.ya?ml$" : "*.yaml, docs/"}
+            value={of.field.text()}
+            onInput={(e) => of.field.setText(e.currentTarget.value)}
+          />
+        </label>
+        <button
+          type="button"
+          aria-label={`${of.label} by regular expression`}
+          title="Regular expression"
+          aria-pressed={of.field.regex()}
+          onClick={() => of.field.setRegex(!of.field.regex())}
+        >
+          .*
+        </button>
+      </div>
+      <Show when={of.error}>
+        <small role="alert">{of.error}</small>
+      </Show>
+    </>
+  );
   return (
     <section class="files" data-area="file-explorer">
       <div class="cap bar">
@@ -645,29 +703,15 @@ export function Explorer(props: {
           }
         }}
       >
-        <label>
-          Include
-          <input
-            ref={includeField}
-            aria-invalid={!!errors().include}
-            value={include()}
-            onInput={(e) => setInclude(e.currentTarget.value)}
-          />
-        </label>
-        <Show when={errors().include}>
-          <small role="alert">{errors().include}</small>
-        </Show>
-        <label>
-          Exclude
-          <input
-            aria-invalid={!!errors().exclude}
-            value={exclude()}
-            onInput={(e) => setExclude(e.currentTarget.value)}
-          />
-        </label>
-        <Show when={errors().exclude}>
-          <small role="alert">{errors().exclude}</small>
-        </Show>
+        <PathField
+          label="Include"
+          field={include}
+          error={errors().include}
+          ref={(el) => {
+            includeField = el;
+          }}
+        />
+        <PathField label="Exclude" field={exclude} error={errors().exclude} />
         <label>
           Contains
           <input
@@ -701,8 +745,8 @@ export function Explorer(props: {
               batch(() => {
                 setContains("");
                 setLacks("");
-                setInclude("");
-                setExclude("");
+                include.set();
+                exclude.set();
                 setChanged(false);
               })
             }

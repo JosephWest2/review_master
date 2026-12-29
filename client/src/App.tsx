@@ -357,6 +357,8 @@ export function App() {
   const [touched, setTouched] = createSignal<{
     at: Comparison;
     ids: string[];
+    // The snapshot has no files at all.
+    empty: boolean;
   }>();
   const [explorer, setExplorer] = createSignal<ExplorerActions>();
   let compare: (() => void) | undefined;
@@ -1353,10 +1355,28 @@ export function App() {
       setRendered(false);
     });
   }
+  // The entry that a file is on the list with: the first one not checked off.
+  function entryOf(path: string) {
+    const { review_id, base_revision } = snapshot();
+    const own = !review_id || base_revision === undefined;
+    const all = items().filter(
+      ({ target }) =>
+        target.path === path &&
+        !target.missing &&
+        // Old lines are in the comparison of the review, and this is another.
+        (own || !target.base_lines?.length),
+    );
+    return all.find((i) => !checked(ticks().checks, i)) ?? all[0];
+  }
+  // A file that a person opens by its name, unlike a jump through the code.
   function file(path: string) {
+    const listed = entryOf(path);
+    if (listed && !newer()) return go(listed);
     const item = selectedItem();
     const reading = item && { id: item.id, target: item.target };
-    const next = { ...newest(), target: { path }, reading };
+    const next = listed
+      ? { ...itemPlace(newest(), listed), itemJump: true }
+      : { ...newest(), target: { path }, reading };
     if (!newer()) return move(next);
     dismissSidebar();
     open(next);
@@ -3601,7 +3621,9 @@ export function App() {
                     if (!place()?.target)
                       move({ ...snapshot(), target: { path }, change }, true);
                   }}
-                  touched={(ids) => setTouched({ at: listed(), ids })}
+                  touched={(ids, empty) =>
+                    setTouched({ at: listed(), ids, empty })
+                  }
                 />
               </aside>
               <Show when={sidebar()}>
@@ -3847,6 +3869,7 @@ export function App() {
                 </div>
                 <Code
                   place={openedAt() as Place}
+                  empty={touched()?.at === listed() && !!touched()?.empty}
                   badge={[
                     arrival()?.badge ?? rangeLabel(),
                     compared() && newOnly() && baseVisit() && !documentMode()
