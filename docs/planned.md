@@ -100,7 +100,7 @@ Dictation is planned; reading answers aloud is an open question. Provider option
 
 ## Precise navigation
 
-The parser tier and an [attached SCIP index](using.md#pointing-and-navigating) are built;
+The parser tier and an [attached SCIP index](indexes.md) are built;
 this refines them
 ([D3](decisions/reading.md#d3-navigation-without-a-language-server)). Security rules for found
 indexes and repository code are in [security.md](security.md#repository-content-is-untrusted).
