@@ -532,8 +532,10 @@ async function moves(page, url) {
     assert.ok(first > 0.2 && first < 0.6, `${read}: the line is at ${first} of the pane`);
     const kept = async (place, how) => {
       await at(place);
-      const now = await share();
-      // In a narrow window the bars above and long lines wrap in a step of their own.
+      let now = await share();
+      // In a narrow window the bars above and long lines wrap in steps of their own.
+      for (const start = Date.now(); Math.abs(now - first) >= 0.1; now = await share())
+        if (Date.now() - start > 5000) break;
       assert.ok(Math.abs(now - first) < 0.1, `${read}: ${how} moved it from ${first} to ${now}`);
     };
     await page.keyboard.press("Shift+V");
