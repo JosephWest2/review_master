@@ -110,6 +110,13 @@ farAway();
   await press("g");
   await page.locator(".definitionPanel .candidatePath").first().waitFor();
   assert.deepEqual(await names(page.locator(".definitionPanel")), [true, true, true]);
+  // Once that list is scrolled away, a key is for the name that the keys went to.
+  await page.mouse.move(1, 1);
+  await press("Home");
+  await page.locator(".code .row.active").getByText("function chain").waitFor();
+  await press("ArrowRight");
+  await press("v");
+  await second.locator(".secondHead").filter({ hasText: "chain.ts" }).waitFor();
 
   // Another row takes the place of what the second pane shows, also in the same file.
   await uses();

@@ -280,8 +280,8 @@ export function followCode(
       return { pin, list, index, found };
   }
 
-  // A list of definitions that is open at this name has been read, so asking again
-  // goes to the row that it marks, or to its first.
+  // A list of definitions that is on screen for this name has been read, so asking
+  // again goes to the row that it marks, or to its first.
   function listedRow(
     at: Comparison,
     source: Omit<Source, "columns">,
@@ -293,6 +293,8 @@ export function followCode(
       return (
         list?.definition !== undefined &&
         !list.pending &&
+        !!p.panel?.checkVisibility() &&
+        !p.panel.inert &&
         s?.pane === source.pane &&
         s?.path === source.path &&
         s.side === source.side &&
@@ -345,8 +347,10 @@ export function followCode(
     let apart = prior?.source;
     let v = prior ? viewerOf(prior.source) : second.aimed();
     // The pointer can cross other names on its way to the card. A command
-    // issued over the card still belongs to the name that opened it.
-    const list = apart || aim?.clicked ? undefined : lists.command()?.list();
+    // issued over the card still belongs to the name that opened it, unless the
+    // keys went to another one since.
+    const own = apart || aim?.clicked || aim?.named;
+    const list = own ? undefined : lists.command()?.list();
     if (list?.source) {
       const { side, line, columns } = list.source;
       v = viewerOf(list.source);
@@ -371,8 +375,8 @@ export function followCode(
       ? v.rows.links.name(point)
       : { link: undefined, column: apart?.columns[0] ?? 1, complete: false };
     if (!prior && action !== "references") {
-      const from = { pane: apart?.pane ?? pane, path, side, line: cell.line };
-      const listed = listedRow(at, from, column);
+      const { line } = cell;
+      const listed = point && listedRow(at, { pane, path, side, line }, column);
       if (listed) return goTo(listed, action === "second_pane");
       if (action === "again") return;
     }

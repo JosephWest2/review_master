@@ -623,6 +623,13 @@ export function renderCode(
     const middle = (top + bottom) / 2;
     if (box.top + above < middle && middle < box.bottom) return row;
   }
+  // Whether the keys went to a name. A place that a list led to is none of its own.
+  function named() {
+    if (!pinned || pinned === "opening" || !visible(active)) return false;
+    if (destination?.lastColumn !== undefined) return false;
+    const at = target(true);
+    return !!at && !!rows.links.occurrence(at);
+  }
   function commandTarget(rows = false): CommandTarget {
     if (rows) {
       const row =
@@ -636,7 +643,10 @@ export function renderCode(
       if (ink instanceof Range && onScreen(host, ink))
         return { selection, clicked: true };
     }
-    return { selection: selection?.clicked ? undefined : selection };
+    return {
+      selection: selection?.clicked ? undefined : selection,
+      named: named(),
+    };
   }
   // A press in the code clears what the browser marks, so its text is newer. A
   // double click beside any text marks only blanks, which nobody sees.

@@ -1142,6 +1142,24 @@ export async function followNames(page) {
     await closeList.waitFor({ state: "detached" });
     await press("q");
     await page.locator(".secondPane").waitFor({ state: "detached" });
+    // In another file the list is out of sight. The keys are for the name they go to.
+    await point(page, "obj.only", "only");
+    await press("g");
+    await closeList.waitFor();
+    await page.mouse.move(1, 1);
+    await press("j");
+    await page.locator('.code[aria-label="more.ts"] .row.active').waitFor();
+    await press("Enter");
+    await press("ArrowRight");
+    await press("v");
+    await page.locator(".secondHead").filter({ hasText: "more.ts" }).waitFor();
+    await active("more.ts", "head", 1);
+    await press("q");
+    await closeList.waitFor({ state: "detached" });
+    await press("q");
+    await page.locator(".secondPane").waitFor({ state: "detached" });
+    await press("k");
+    await page.locator('.code[aria-label="main.ts"] .row.active').waitFor();
     await page.mouse.dblclick(...(await point(page, "math.compute", "compute")));
     assert.equal(await card.count(), 0, "selecting a word hides its card");
     await moveToName(page, "math.compute", "local", "head");
