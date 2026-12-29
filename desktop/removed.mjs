@@ -240,7 +240,7 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   };
   await page.route(url, pages);
   await contains.fill("");
-  await page.getByLabel("Include", { exact: true }).fill(".");
+  await page.getByLabel("Include", { exact: true }).fill("*");
   // While pages are to come it also says "Loading…".
   await page
     .locator(".files .hint")
