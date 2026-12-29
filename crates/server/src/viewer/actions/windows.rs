@@ -37,6 +37,8 @@ pub(super) struct Window {
     browser: Option<i64>,
     launching: bool,
     offered: bool,
+    /// The person has a field open, so a show waits in a notice there.
+    pub writing: bool,
     held: bool,
     used: Instant,
     seen: Instant,
@@ -58,6 +60,7 @@ impl Window {
             browser: None,
             launching: true,
             offered: false,
+            writing: false,
             held: false,
             used: Instant::now(),
             seen: Instant::now(),
@@ -414,6 +417,7 @@ impl Api {
                 w.queue.clear();
             }
             w.visit = visit;
+            w.writing = input["writing"] == true;
             if w.queue.is_empty() {
                 w.context = context;
                 w.repo = repo;
@@ -739,6 +743,21 @@ mod tests {
         assert!(windows.pending(&id, 1).is_none());
         assert_eq!(windows.pending(&id, 2).unwrap()["seq"], 1);
         assert_eq!(recent(), id);
+    }
+
+    #[test]
+    fn filters_are_expressions_or_lists_of_patterns() {
+        let filters = super::super::filters;
+        let old = json!({"include":"\\.rs$"});
+        let next = |patch| filters(&old, Some(&patch));
+        let exclude = json!({"exclude":["docs/","*.{md"]});
+        assert_eq!(
+            next(exclude).unwrap(),
+            json!({"include":"\\.rs$","exclude":["docs/","*.{md"]})
+        );
+        assert_eq!(next(json!({"include":[]})).unwrap(), json!({}));
+        assert!(next(json!({"include":"*.rs"})).is_err());
+        assert!(next(json!({"include":[1]})).is_err());
     }
 
     #[test]

@@ -21,7 +21,7 @@ import { listening } from "../events";
 import type { Workspace } from "../explore";
 import type { Peeked } from "../Follow";
 import { sameSnapshot } from "../locations";
-import { interfaceScale, rowsInView } from "../look";
+import { listRow, rowsInView } from "../look";
 import { fades } from "../motion";
 import { Keys } from "../Overlay";
 import type { Marker } from "../viewer/markers";
@@ -32,6 +32,8 @@ import {
   type Anchor,
   commentTarget,
   describe,
+  edit,
+  heldAt,
   moved,
   outsideReview,
   peekAnchor,
@@ -49,6 +51,8 @@ interface Draft {
   anchor: Anchor;
   thread?: string;
   push?: boolean;
+  // The text of the held comment that this changes.
+  held?: string;
 }
 interface Open extends Draft {
   rect?: DOMRect;
@@ -190,12 +194,13 @@ export function feedback(
   createEffect(on(snapshot, () => setBefore([])));
   function save(d: Draft, body: string, pushing = push()) {
     const next = { ...saved };
-    if (body || pushing)
+    if ((body && body !== d.held) || pushing)
       next[key(d)] = {
         destination: d.destination,
         anchor: d.anchor,
         thread: d.thread,
         push: pushing,
+        held: d.held,
         body,
       };
     else delete next[key(d)];
@@ -454,12 +459,21 @@ export function feedback(
           : { path: page.previous ?? page.path, side: "base" },
       );
   }
+  // A discussion opens with the comment that the person still holds there.
+  function held(t: Thread) {
+    const draft = saved[t.id];
+    if (draft) return draft.held;
+    return active()
+      ? t.comments.filter((c) => c.draft).at(-1)?.body
+      : undefined;
+  }
   function discussion(t: Thread, row?: number, left = false, alone = false) {
     show(
       {
         destination: destination(),
         anchor: place(t),
         thread: t.id,
+        held: held(t),
         left,
         alone,
       },
@@ -543,15 +557,18 @@ export function feedback(
       fail(e);
     }
   }
-  async function send(d: Open, body: string) {
+  async function send(d: Open, body: string, discard = false) {
     const pushing = push();
-    if (pending() || (!pushing && !body.trim())) return;
+    if (pending() || (!discard && !pushing && !body.trim())) return;
     setPending(true);
     try {
-      const result = d.thread
-        ? await reply(d.thread, body)
-        : await post(d.destination, d.anchor, body, pushing, previousPane(d));
-      const sent = saved[key(d)]?.body === body;
+      const { review_id } = d.destination;
+      const result = !d.thread
+        ? await post(d.destination, d.anchor, body, pushing, previousPane(d))
+        : d.held !== undefined && heldAt(current(), d.held) >= 0
+          ? await edit(review_id, d.thread, d.held, discard ? undefined : body)
+          : await reply(d.thread, body);
+      const sent = discard || saved[key(d)]?.body === body;
       if (sent) {
         save(d, "", false);
         setDrafts(saved);
@@ -635,7 +652,7 @@ export function feedback(
         localDraft: !!draft,
         unread: unread(t),
         title: draft
-          ? `Draft reply · ${draft.body.split("\n")[0]}`
+          ? `${draft.held === undefined ? "Draft reply" : "Draft"} · ${draft.body.split("\n")[0]}`
           : `${last?.draft ? "Held" : last?.push ? "Push" : t.state} · ${last?.session ?? "You"} · ${last?.body.split("\n")[0]}`,
         open: (row) => discussion(t, row, left),
       });
@@ -697,7 +714,7 @@ export function feedback(
   const [selected, setSelected] = createSignal(0);
   const [start, setStart] = createSignal(0);
   // Seven visible rows and a small margin on either side.
-  const height = () => 62 * interfaceScale();
+  const height = () => listRow(62);
   let list!: HTMLDivElement;
   const { scroll } = rowsInView(
     () => list,
@@ -872,6 +889,7 @@ export function feedback(
             role="listbox"
             aria-label="Feedback"
             tabindex="0"
+            style={{ "--row-height": `${height()}px` }}
             ref={list}
             aria-activedescendant={rows()[selected()]?.id}
             onKeyDown={listKey}
@@ -1028,9 +1046,11 @@ export function feedback(
             save(d, body);
           }}
           next={threads().length > (d.thread ? 1 : 0) ? next : undefined}
-          draft={untrack(() => drafts()[key(d)]?.body ?? "")}
+          held={d.held}
+          draft={untrack(() => drafts()[key(d)]?.body ?? d.held ?? "")}
           change={(body) => save(d, body)}
           send={(body) => send(d, body)}
+          discard={() => send(d, "", true)}
           state={changeState}
           close={() => close()}
         />
@@ -1046,5 +1066,6 @@ export function feedback(
     unsent: () => unsent().length,
     list: toggleMenu,
     visible: () => menu() || !!open(),
+    writing: () => !!open() && active(),
   };
 }

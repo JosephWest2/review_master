@@ -22,8 +22,8 @@ fn filters(previous: &Value, patch: Option<&Value>) -> Result<Value> {
         .ok_or_else(|| invalid("Expected file filters or null"))?
     {
         match key.as_str() {
-            "include" | "exclude" if value.is_string() => {
-                tree::pattern(key, value.as_str().unwrap())?;
+            "include" | "exclude" if value.is_string() || value.is_array() => {
+                tree::pattern(key, &decode(value.clone())?)?;
             }
             "contains" | "lacks" if value.as_str().is_some_and(|s| s.len() <= 4096) => {}
             "changed" if value.is_boolean() => {}
@@ -46,7 +46,7 @@ fn apply_filters(next: &mut Value, patch: &Value) {
         return;
     };
     for (key, value) in fields {
-        if value.is_null() || value == false || value == "" {
+        if value.is_null() || value == false || value == "" || *value == json!([]) {
             next.as_object_mut().unwrap().remove(key);
         } else {
             next[key] = value.clone();
@@ -308,6 +308,10 @@ impl Api {
             } else {
                 return Err(invalid("Give locations or change the snapshot or filters"));
             };
+            let moves = !list.is_empty() || v.get("files").is_some() || shot != *from;
+            if window.writing && moves {
+                result["offered"] = json!(true);
+            }
             let checked = self.check_places(repo.clone(), rev, list).await?;
             result["locations"] = json!(checked);
             // viewer_start opens the first command's source. Start on the

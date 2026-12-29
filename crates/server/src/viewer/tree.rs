@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Filter {
-    include: String,
-    exclude: String,
+    include: Paths,
+    exclude: Paths,
     changed_only: bool,
     offset: usize,
     /// Instead of an offset, a page with this path in the middle, or where it
@@ -23,14 +23,74 @@ pub(super) struct Filter {
     names: bool,
 }
 
-pub(super) fn pattern(field: &str, s: &str) -> Result<Option<Regex>> {
-    if s.is_empty() {
+/// A regular expression, or file patterns as the search of an editor has them.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum Paths {
+    Expression(String),
+    Files(Vec<String>),
+}
+impl Default for Paths {
+    fn default() -> Self {
+        Self::Files(vec![])
+    }
+}
+
+/// `*.yaml`, `docs/` and `playground` match at any depth, and a folder matches all
+/// in it. A pattern that starts with `./` or `/` begins at the top.
+fn files(pattern: &str) -> Option<String> {
+    let pattern = pattern.trim().replace("//", "/");
+    let path = pattern.strip_prefix('.').filter(|p| p.starts_with('/'));
+    let path = path.unwrap_or(&pattern);
+    let (start, path) = match path.strip_prefix('/') {
+        Some(rest) => ("^", rest),
+        None => ("^(?:.*/)?", path),
+    };
+    let (path, end) = match path.strip_suffix('/') {
+        Some(folder) => (folder, "/"),
+        None => (path, "(?:/|$)"),
+    };
+    let mut result = start.to_owned();
+    let mut rest = path;
+    let mut choice = false;
+    while let Some(c) = rest.chars().next() {
+        let (taken, text) = match c {
+            '*' if rest.starts_with("**/") => (3, "(?:.*/)?".into()),
+            '*' if rest.starts_with("**") => (2, ".*".into()),
+            '*' => (1, "[^/]*".into()),
+            '?' => (1, "[^/]".into()),
+            '{' if !choice && rest.contains('}') => {
+                choice = true;
+                (1, "(?:".into())
+            }
+            ',' if choice => (1, "|".into()),
+            '}' if choice => {
+                choice = false;
+                (1, ")".into())
+            }
+            _ => (c.len_utf8(), regex::escape(c.encode_utf8(&mut [0; 4]))),
+        };
+        result += &text;
+        rest = &rest[taken..];
+    }
+    (!path.is_empty()).then(|| result + end)
+}
+
+pub(super) fn pattern(field: &str, paths: &Paths) -> Result<Option<Regex>> {
+    let expression = match paths {
+        Paths::Expression(s) => s.clone(),
+        Paths::Files(all) => {
+            let all: Vec<_> = all.iter().filter_map(|p| files(p)).collect();
+            all.join("|")
+        }
+    };
+    if expression.is_empty() {
         return Ok(None);
     }
-    if s.len() > 4096 {
+    if expression.len() > 4096 {
         return Err(invalid(format!("{field} is too long")));
     }
-    RegexBuilder::new(s)
+    RegexBuilder::new(&expression)
         .size_limit(1 << 20)
         .build()
         .map(Some)
@@ -98,6 +158,14 @@ fn names(view: &Comparison<'_>) -> Result<Vec<u8>> {
         path,
         status: changes.and_then(|c| c.get(path)).map(|c| c.status),
     });
+    let deleted = changes
+        .into_iter()
+        .flatten()
+        .filter(|(path, change)| change.status == Status::Deleted && opens(view, path));
+    let files = files.chain(deleted.map(|(path, change)| Name {
+        path,
+        status: Some(change.status),
+    }));
     json(BTreeMap::from([("files", files.collect::<Vec<_>>())]))
 }
 
@@ -267,6 +335,44 @@ pub(super) fn page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_patterns_are_read_as_in_the_search_of_an_editor() {
+        let paths = [
+            "a.yaml",
+            "docs/a.yml",
+            "docs/deep/b.yaml",
+            "lib/docs/c.rs",
+            "lib/docs.rs",
+            "playground/x.ts",
+            "playgrounds/x.ts",
+            "app/[id]/page+.tsx",
+        ];
+        for (patterns, expected) in [
+            (&["*.yaml"][..], &[0, 2][..]),
+            (&["docs/"], &[1, 2, 3]),
+            (&["./docs"], &[1, 2]),
+            (&["/docs/*.yml"], &[1]),
+            (&["playground", " lib/docs "], &[3, 5]),
+            (&["*.{yaml,yml}"], &[0, 1, 2]),
+            (&["docs/**/*.yaml"], &[2]),
+            (&["docs/**"], &[1, 2, 3]),
+            (&["play*/?.ts"], &[5, 6]),
+            (&["[id]/page+.tsx"], &[7]),
+            (&["yaml"], &[]),
+            (&["*.{yaml"], &[]),
+        ] {
+            let all = Paths::Files(patterns.iter().map(|p| p.to_string()).collect());
+            let re = pattern("include", &all).unwrap().unwrap();
+            let found: Vec<_> = (0..paths.len())
+                .filter(|i| re.is_match(paths[*i]))
+                .collect();
+            assert_eq!(found, expected, "{patterns:?}");
+        }
+        for none in [vec![], vec!["".into(), " / ".into()]] {
+            assert!(pattern("include", &Paths::Files(none)).unwrap().is_none());
+        }
+    }
 
     #[test]
     fn a_project_opens_on_its_readme() {

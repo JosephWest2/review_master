@@ -31,6 +31,10 @@ pub(super) fn review(v: &Value) -> Result<Id> {
     core::review_id::parse::<serde_json::Error>(v.as_str().unwrap_or_default())
         .map_err(|_| invalid("Expected a review id such as rv_1"))
 }
+fn thread(v: &Value) -> Result<Id> {
+    core::thread_id::parse::<serde_json::Error>(v.as_str().unwrap_or_default())
+        .map_err(|_| invalid("Expected a thread id such as th_1"))
+}
 
 fn validate(op: &Operation, v: &Value) -> Result<()> {
     let obj = v
@@ -562,6 +566,18 @@ impl Api {
                 db.remove_reading_list(session, key, scope).await?;
                 json!({"removed":true})
             }
+            EditHeld => {
+                let body: Option<String> = decode(v["body"].take())?;
+                if body.is_some() == (v["discard"] == true) {
+                    return Err(invalid("Give the new body, or discard"));
+                }
+                let discarded = body.is_none();
+                let thread = v.get("thread_id").map(thread).transpose()?;
+                let text = decode(v["comment"].take())?;
+                db.edit_held(review(&v["review_id"])?, thread, text, body)
+                    .await?;
+                json!({"discarded":discarded})
+            }
             Withdraw => {
                 db.withdraw(session, key, review(&v["review_id"])?).await?;
                 json!({"withdrawn":true})
@@ -1015,10 +1031,7 @@ impl Api {
             return Err(invalid("Supply a repository path"));
         }
         if matches!(action, "human_reply" | "resolve") {
-            let thread = core::thread_id::parse::<serde_json::Error>(
-                v["thread_id"].as_str().unwrap_or_default(),
-            )
-            .map_err(|_| invalid("Expected a thread id such as th_1"))?;
+            let thread = thread(&v["thread_id"])?;
             if action == "human_reply" {
                 self.store
                     .human_reply(thread, decode(v["body"].take())?, false)
@@ -1031,6 +1044,14 @@ impl Api {
             return Ok(json!({"received":true}));
         }
         let id = review(&v["review_id"])?;
+        if action == "edit_held_comment" {
+            let thread = thread(&v["thread_id"])?;
+            let text = decode(v["comment"].take())?;
+            self.store
+                .edit_held(id, Some(thread), text, decode(v["body"].take())?)
+                .await?;
+            return Ok(json!({"received":true}));
+        }
         if matches!(
             action,
             "opened" | "set_flag" | "close_review" | "undo_response" | "hold_comments" | "publish"

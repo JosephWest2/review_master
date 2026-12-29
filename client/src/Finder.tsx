@@ -13,7 +13,7 @@ import { sameSnapshot } from "./locations";
 import { Overlay } from "./Overlay";
 import type { FileInfo } from "./viewer/rows";
 
-// The files of the last snapshot. The window then opens with them.
+// The files of the last snapshot, with those that the comparison deletes. The window then opens with them.
 let kept: { snapshot: Comparison; files: File[] } | undefined;
 
 export function Finder(props: {

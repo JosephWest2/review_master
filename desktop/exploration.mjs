@@ -609,13 +609,13 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await press("Escape");
   await field.waitFor({ state: "detached" });
   await page.locator(".filter").click();
-  await page.getByLabel("Include", { exact: true }).fill("^nested/");
+  await page.getByLabel("Include", { exact: true }).fill("other, nested/");
   await page.getByLabel("Contains", { exact: true }).fill("second line");
   await page.getByLabel("Changed only", { exact: true }).click();
   await page.locator(".filter b").filter({ hasText: "3" }).waitFor();
   await row("nested/untracked.txt").waitFor();
   assert.equal(await row(path).count(), 0);
-  await page.getByLabel("Exclude", { exact: true }).fill("untracked");
+  await page.getByLabel("Exclude", { exact: true }).fill("un*.{md,txt}");
   await row("nested/untracked.txt").waitFor({ state: "hidden" });
   await button("Clear").click();
   await page.locator(".filter").click();
