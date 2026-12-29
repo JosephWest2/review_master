@@ -884,6 +884,8 @@ export async function diagrams(page, root, { agent, path: plain }, window) {
     await page.keyboard.press("1");
     assert.equal(await answer.getAttribute("aria-pressed"), "true");
     await page.keyboard.press("Escape");
+    // The source opens at the place in view.
+    await doc.evaluate((el) => el.scrollTo(0, 0));
     await page.keyboard.press("m");
     await page
       .locator(".code .source")
