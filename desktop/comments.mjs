@@ -1336,6 +1336,8 @@ export async function feedbackList(page, root, { agent }) {
     await button("Publish held comments (2)").waitFor();
     await press("Enter");
     await button("Reopen").click();
+    // The list keeps the order that it opens with.
+    await button("Resolve").waitFor();
     await press("Escape");
     for (const layout of ["Split", "New only", "Unified"]) {
       await button(layout).click();
