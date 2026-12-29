@@ -67,6 +67,8 @@ export interface Place extends Comparison {
   // The lines that were left out and opened.
   opened?: Opened;
   scrolled?: { line: number; into: number; drawings?: Drawing[] };
+  // The heading that a link in a document named, for a place that was not shown yet.
+  heading?: string;
 }
 
 export function itemPlace(snapshot: Comparison, item: Item): Place {

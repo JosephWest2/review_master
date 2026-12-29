@@ -4,7 +4,7 @@ use super::*;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use rvw_intelligence::Grammar;
 use serde_json::json;
-use std::time::Instant;
+use std::{collections::HashMap, time::Instant};
 
 fn name(tag: TagEnd) -> Option<&'static str> {
     use TagEnd::*;
@@ -23,6 +23,7 @@ fn name(tag: TagEnd) -> Option<&'static str> {
         Strong => "strong",
         Strikethrough => "strike",
         Link => "link",
+        FootnoteDefinition => "item",
         _ => return None,
     })
 }
@@ -107,6 +108,7 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
     let opts = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_GFM;
     let mut events = Vec::<Value>::new();
     // The parser would also take a rule in the middle of the text for one.
@@ -119,6 +121,7 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
         ]);
         (body.end + 5).min(text.len())
     });
+    let mut footnotes = false;
     let mut fence = None;
     let mut code = String::new();
     let deadline = Instant::now() + HIGHLIGHT_TIME;
@@ -137,6 +140,10 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
                 };
                 let mut data = json!({"kind":"start","tag":name});
                 match tag {
+                    Tag::FootnoteDefinition(label) => {
+                        footnotes = true;
+                        data["note"] = json!(label.to_lowercase());
+                    }
                     Tag::CodeBlock(CodeBlockKind::Fenced(info)) => {
                         let language = info.split_whitespace().next().unwrap_or_default();
                         if language.eq_ignore_ascii_case("mermaid") {
@@ -158,7 +165,7 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
                         remaining -= dest_url.len();
                         if dest_url.starts_with("https://")
                             || dest_url.starts_with("http://")
-                            || (!dest_url.contains(':') && !dest_url.starts_with("//"))
+                            || is_relative(&dest_url)
                         {
                             data["destination"] = json!(dest_url.as_ref());
                         }
@@ -186,7 +193,11 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
                     code.clear();
                 }
                 let Some(name) = name(tag) else { continue };
-                json!({"kind":"end","tag":name})
+                let mut data = json!({"kind":"end","tag":name});
+                if tag == TagEnd::FootnoteDefinition {
+                    data["note"] = json!(true);
+                }
+                data
             }
             Event::Text(t) => {
                 if fence.is_some() {
@@ -197,6 +208,10 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
             Event::Code(t) => json!({"kind":"code","text":t.as_ref()}),
             Event::SoftBreak => json!({"kind":"soft_break"}),
             Event::HardBreak => json!({"kind":"break"}),
+            Event::InlineHtml(html) if is_break(&html) => json!({"kind":"break"}),
+            Event::FootnoteReference(label) => {
+                json!({"kind":"footnote","text":label.to_lowercase()})
+            }
             Event::Rule => json!({"kind":"rule"}),
             Event::TaskListMarker(checked) => json!({"kind":"task","checked":checked}),
             _ => continue,
@@ -214,7 +229,81 @@ fn parse(text: &str, mut highlight_bytes: usize) -> Result<Vec<Value>> {
             ]);
         }
     }
+    if footnotes {
+        return Ok(number_notes(events, breaks.len() + 1));
+    }
     Ok(events)
+}
+
+/// A path, a heading or both: a colon before them would name a scheme.
+fn is_relative(link: &str) -> bool {
+    let scheme = link.split(['/', '?', '#']).next().unwrap_or_default();
+    !scheme.contains(':') && !link.starts_with("//")
+}
+
+/// `<br>`, which tables need for a second line in a cell.
+fn is_break(html: &str) -> bool {
+    let name = html.trim_start_matches('<').trim_end_matches('>');
+    name.trim_end_matches('/').trim().eq_ignore_ascii_case("br")
+}
+
+/// Put the footnotes at the end, numbered in the order of the text. One that the text
+/// does not name comes last.
+fn number_notes(events: Vec<Value>, last: usize) -> Vec<Value> {
+    // The number of each name, and the names in that order.
+    let mut numbers = HashMap::<String, usize>::new();
+    let mut order = Vec::<String>::new();
+    let mut number = |name: &str, order: &mut Vec<String>| {
+        *numbers.entry(name.into()).or_insert_with(|| {
+            order.push(name.into());
+            order.len()
+        })
+    };
+    let name_all = |events: &mut [Value], number: &mut dyn FnMut(&str) -> usize| {
+        for event in events.iter_mut().filter(|e| e["kind"] == "footnote") {
+            event["text"] = json!(number(event["text"].as_str().unwrap_or_default()).to_string());
+        }
+    };
+    let mut text = Vec::new();
+    let mut bodies = HashMap::new();
+    let mut names = Vec::new();
+    // One can be inside another.
+    let mut open = Vec::<(String, Vec<Value>)>::new();
+    for mut event in events {
+        let note = event.as_object_mut().and_then(|e| e.remove("note"));
+        if let Some(Value::String(name)) = &note {
+            names.push(name.clone());
+            open.push((name.clone(), vec![]));
+        }
+        open.last_mut()
+            .map_or(&mut text, |(_, body)| body)
+            .push(event);
+        if note == Some(json!(true))
+            && let Some((name, body)) = open.pop()
+        {
+            bodies.entry(name).or_insert(body);
+        }
+    }
+    name_all(&mut text, &mut |name| number(name, &mut order));
+    let lines = json!([last, last]);
+    text.push(json!({"kind":"start","tag":"footnotes","lines":lines}));
+    let mut names = names.iter();
+    let mut at = 0;
+    loop {
+        if at == order.len() {
+            let Some(name) = names.next() else { break };
+            number(name, &mut order);
+            continue;
+        }
+        at += 1;
+        if let Some(mut body) = bodies.remove(&order[at - 1]) {
+            name_all(&mut body, &mut |name| number(name, &mut order));
+            body[0]["footnote"] = json!(at);
+            text.extend(body);
+        }
+    }
+    text.push(json!({"kind":"end","tag":"footnotes","lines":lines}));
+    text
 }
 
 #[cfg(test)]
@@ -413,11 +502,47 @@ mod tests {
     }
 
     #[test]
+    fn footnotes_come_last_in_the_order_of_the_text() {
+        let text = "One[^b] and two[^a], again[^b], [^none].\n\n[^a]: Alpha[^c]\n[^b]: Beta\n\n    More\n\n# After\n\n[^c]: Gamma\n[^unused]: Delta\n";
+        let doc = events(text);
+        let shown: Vec<_> = doc
+            .iter()
+            .filter_map(|e| match e["kind"].as_str()? {
+                "footnote" => Some(format!("<{}>", e["text"].as_str()?)),
+                "start" if e["footnote"].is_number() => {
+                    Some(format!("{}. at {}", e["footnote"], e["lines"][0]))
+                }
+                "start" => (e["tag"] == "footnotes").then(|| "notes".into()),
+                _ => e["text"].as_str().map(String::from),
+            })
+            .collect();
+        assert_eq!(
+            shown.join(" "),
+            "One <1>  and two <2> , again <1> ,  [ ^none ] . After notes 1. at 4 Beta More 2. at 3 Alpha <3> 3. at 10 Gamma 4. at 11 Delta"
+        );
+        // One can be inside another.
+        let nested =
+            events("A[^a]\n\n[^a]: [^b]: x\n\n    [^b]: y[^b]\n\n    > [^c]: z\n\nEnd[^c]\n");
+        assert_eq!(nested.last().unwrap()["tag"], "footnotes");
+        let cells = events("|a<br>b|c<BR />d|\n|---|---|\n");
+        assert_eq!(cells.iter().filter(|e| e["kind"] == "break").count(), 2);
+    }
+
+    #[test]
     fn renders_structure_without_active_content() {
         let text = "# Title\n\n<script>hide()</script>\n\n- [x] **done**\n\n![pear](https://bad.test/image) <img src=a> [read](https://example.com/) [x](javascript:run)\n\n|key|value|\n|---|---|\n|a|b|\n";
         let result = String::from_utf8(render(text).unwrap()).unwrap();
         for bad in ["<script", "hide()", "bad.test", "<img", "javascript:"] {
             assert!(!result.contains(bad));
+        }
+        for (link, leads) in [
+            ("a.md#one:two", true),
+            ("mailto:a@b.test", false),
+            ("//bad.test/x", false),
+            ("JavaScript:run", false),
+        ] {
+            let doc = events(&format!("[x](<{link}>)"));
+            assert_eq!(doc[1].get("destination").is_some(), leads, "{link}");
         }
         for wanted in ["pear", "https://example.com/", "strong", "task", "table"] {
             assert!(result.contains(wanted));

@@ -85,8 +85,10 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
 - File contents and every other repository string are drawn as text, never as HTML. Documentation
   cards use only text that arrived with the links or ships with the reader.
 - Text from agents (titles, notes, replies, answers, annotations) and rendered repository
-  Markdown are restricted: no HTML, no remote images (an image shows its description), links
-  show their destination as inert text, and opening a document requests nothing.
+  Markdown are restricted: no HTML, no remote images (an image shows its description), and
+  opening a document requests nothing. A link in repository Markdown can only open a path of the same
+  snapshot, when you follow it. It has no address for the browser. Web links, and all links in text from
+  agents, show their destination as inert text.
 - Mermaid diagrams are drawn in one sandboxed frame with no network access, and diagram links
   are inert.
 - The client runs under a content security policy that allows no remote resources. It also covers

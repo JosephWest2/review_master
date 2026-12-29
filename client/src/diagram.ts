@@ -5,6 +5,7 @@ interface Drawing {
   bitmap: ImageBitmap;
   width: number;
   label: string;
+  ground: string;
 }
 
 // Mermaid uses the document to measure labels and lay out nodes. Share one
@@ -18,7 +19,8 @@ function discard() {
   frame = undefined;
 }
 
-function draw(source: string, signal: AbortSignal) {
+// The ground that the drawing stands on is that of `at`.
+function draw(source: string | null, at: Element, signal: AbortSignal) {
   return new Promise<Drawing | null>((resolve) => {
     clearTimeout(idle);
     const { port1, port2 } = new MessageChannel();
@@ -35,7 +37,8 @@ function draw(source: string, signal: AbortSignal) {
       resolve(result);
     }
     signal.addEventListener("abort", stop, { once: true });
-    port1.onmessage = ({ data }) => finish(data);
+    let ground = "";
+    port1.onmessage = ({ data }) => finish(data && { ...data, ground });
     // The sandbox has no same-origin permission, so its origin is opaque.
     // Pass a private reply channel directly to that window.
     const send = (target: HTMLIFrameElement) => {
@@ -44,7 +47,9 @@ function draw(source: string, signal: AbortSignal) {
       // the first diagram the same time to draw as each subsequent one.
       clearTimeout(timer);
       timer = window.setTimeout(stop, 5000);
-      target.contentWindow?.postMessage(source, "*", [port2]);
+      ground = getComputedStyle(at).backgroundColor;
+      const chart = { source, ground };
+      target.contentWindow?.postMessage(chart, "*", [port2]);
     };
     if (frame) {
       send(frame);
@@ -66,7 +71,7 @@ function draw(source: string, signal: AbortSignal) {
 
 function display(
   pre: HTMLElement,
-  { bitmap, width, label }: Drawing,
+  { bitmap, width, label, ground }: Drawing,
   signal: AbortSignal,
 ) {
   const canvas = document.createElement("canvas");
@@ -79,6 +84,20 @@ function display(
   canvas.width = bitmap.width;
   canvas.height = bitmap.height;
   surface.transferFromImageBitmap(bitmap);
+  // Another colour scheme draws it again, in the same size. Colours can change many
+  // times while a person picks one.
+  const source = pre.textContent;
+  let due = false;
+  const redraw = () => {
+    if (due) return;
+    due = true;
+    line(async () => {
+      due = false;
+      const next = canvas.isConnected && (await draw(source, view, signal));
+      if (next) surface.transferFromImageBitmap(next.bitmap);
+    });
+  };
+  document.addEventListener("rvw-look", redraw, { signal });
   canvas.setAttribute("role", "img");
   canvas.setAttribute("aria-label", label || "Mermaid diagram");
   const room = pre.closest<HTMLElement>(".md-diagram.reserved");
@@ -90,6 +109,8 @@ function display(
   const choice = pre.closest("button");
   if (!room) pre.replaceWith(figure);
   figure.replaceChildren(view);
+  // The scheme changed while this one was drawn.
+  if (getComputedStyle(view).backgroundColor !== ground) redraw();
   // A response option is already a button. Keep its description passive.
   if (!choice) {
     const fit = document.createElement("button");
@@ -121,6 +142,11 @@ function display(
   }
 }
 
+// One at a time.
+function line(run: () => Promise<void>) {
+  queue = queue.then(run).catch(() => {});
+}
+
 export function diagram(pre: HTMLElement, signal: AbortSignal) {
   const source = pre.textContent;
   if (signal.aborted) return;
@@ -129,15 +155,13 @@ export function diagram(pre: HTMLElement, signal: AbortSignal) {
     ([entry]) => {
       if (!entry.isIntersecting) return;
       observer.disconnect();
-      queue = queue
-        .then(async () => {
-          if (signal.aborted || !pre.isConnected) return;
-          const result = await draw(source, signal);
-          if (signal.aborted || !pre.isConnected) result?.bitmap.close();
-          else if (!result) release(pre);
-          else display(pre, result, signal);
-        })
-        .catch(() => {});
+      line(async () => {
+        if (signal.aborted || !pre.isConnected) return;
+        const result = await draw(source, pre, signal);
+        if (signal.aborted || !pre.isConnected) result?.bitmap.close();
+        else if (!result) release(pre);
+        else display(pre, result, signal);
+      });
     },
     { rootMargin: "300px" },
   );

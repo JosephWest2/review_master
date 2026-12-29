@@ -92,6 +92,7 @@ import {
 } from "./explore";
 import { Finder } from "./Finder";
 import { followCode } from "./Follow";
+import { linked } from "./linked";
 import { type Location, locationLists, sameSnapshot } from "./locations";
 import { compactWindow, interfaceScale } from "./look";
 import { searchTools } from "./Search";
@@ -2664,6 +2665,74 @@ export function App() {
   function toggleDocument() {
     preserve(() => setRendered(!documentMode()));
   }
+  // A link in a document opens a file of the same snapshot, or goes to a heading.
+  async function openLink(to: string) {
+    const doc = display()?.document;
+    const from = path();
+    if (!doc || !from) return;
+    setMessages((items) => items.filter((m) => m.toast !== "failed"));
+    const at = linked(from, to);
+    if (!at) return toast(`${to} is outside this repository`, "failed");
+    const { heading, line } = at;
+    if (at.path === from && !line) {
+      save();
+      if (!doc.to(heading))
+        return toast(`No heading “${heading}” in this file`, "failed");
+      moveOn();
+      session.leave();
+      const here = place();
+      if (here) remember(state(here));
+      return;
+    }
+    const id = navigation;
+    const none = "This file is not in this version";
+    const find = async (path: string) => {
+      const target: Target = { path, lines: line ? [[line, line]] : undefined };
+      const page = await openRows(query(snapshot(), target, layout())).ready;
+      // A comparison also has files that are deleted, or have another name now.
+      if (doc.side === "head" && (!page.after || page.path !== path))
+        throw Error(none);
+      return target;
+    };
+    const missing = (e: Error): undefined => {
+      if (e.message !== none) throw e;
+    };
+    const name = at.path || "This repository";
+    let target: Target | undefined;
+    let why = `${name} is not in this version`;
+    try {
+      if (at.path) target = await find(at.path).catch(missing);
+      if (!target) {
+        const folder = at.path && `${at.path}/`;
+        target = await find(`${folder}README.md`).catch(missing);
+        if (!target) {
+          const inside = await request<{ files: FileInfo[] }>("file_tree", {
+            ...snapshot(),
+            include: `^${folder.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}`,
+            limit: 100,
+          });
+          if (inside.files.some((file) => file.status !== "Deleted"))
+            why = `${name} has no README.md`;
+        }
+      }
+    } catch (e) {
+      why = `${name}: ${reason(e)}`;
+    }
+    if (navigation !== id) return;
+    if (!target) return toast(why, "failed");
+    const found = target;
+    batch(() => {
+      const reads = markdown(found.path) && !line;
+      // Its lines can be outside the changes.
+      move({
+        ...snapshot(),
+        target: found,
+        heading,
+        ...(!reads && { changes: false }),
+      });
+      if (markdown(found.path)) setRendered(reads);
+    });
+  }
   let copyId = 0;
   function copyLocation(withReference: boolean) {
     const file = path();
@@ -2824,6 +2893,21 @@ export function App() {
       ...search.commands(),
       { id: "find_file", run: () => modal("finder") },
       ...(reader()?.commands() ?? []),
+      {
+        id: "comment",
+        enabled: documentMode() && editable(),
+        run() {
+          toggleDocument();
+          toast(
+            tip(
+              "Comments are on the source. Press",
+              "comment",
+              " ",
+              " at a line.",
+            ),
+          );
+        },
+      },
       {
         id: "copy_reference",
         enabled: !!viewer() || documentMode(),
@@ -3769,6 +3853,8 @@ export function App() {
                   rendered={rendered()}
                   editorPath={setEditorPath}
                   openEditor={editorReason() ? undefined : openEditor}
+                  openLink={openLink}
+                  say={(text) => toast(text, "failed")}
                   source={setSource}
                   viewer={(v) => {
                     // Leaving a file dismisses its comments. Arriving in the

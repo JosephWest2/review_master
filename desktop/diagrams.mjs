@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { change } from "./installation.mjs";
 
 const chart = [
   "flowchart LR",
@@ -314,7 +315,7 @@ async function keepsPlace(page, url, window) {
         contentType: "text/html",
         body: `<script>onmessage = (e) => {
           const none = () => e.ports[0].postMessage(null);
-          if (${waits} && e.data.includes("%% A comment")) window.answer = none;
+          if (${waits} && e.data.source.includes("%% A comment")) window.answer = none;
           else none();
         }</script>`,
       }),
@@ -443,6 +444,142 @@ function traceDiagram() {
     mark(args[0]?.bitmap instanceof ImageBitmap ? "drawing" : "fallback");
     return send.apply(this, args);
   };
+}
+
+const guide = [
+  "# The guide",
+  "Read [the next page](two.md), [its end](two.md#the-end), [a line](../lines.txt#L30),",
+  "[a lost page](lost.md), [a secret](../../secret.md) or [the web](https://example.invalid/).",
+  "A claim[^why].",
+  "",
+  "[^why]: The reason.",
+  "",
+  "~~~mermaid",
+  "flowchart LR",
+  "  accTitle: Bright",
+  "  A[Ready]:::bright -->|goes| B[Done]",
+  "  classDef bright fill:yellow",
+  "~~~",
+  "",
+  `|Name|Path|Text|\n|---|---|---|\n|One<br>two|\`${"a_long_name/".repeat(8)}\`|${"Words. ".repeat(30)}|`,
+  "",
+  "Words.\n\n".repeat(80),
+].join("\n");
+const next = `# Two\n\n${"Words.\n\n".repeat(80)}## The end\n\nBack to [the top](#).\n`;
+
+// Pages that link to each other are read from one end to the other.
+async function readsPages(page, repo, agent, deleted) {
+  const more = `\n\n[A deleted page](<../${encodeURI(deleted)}>), [a folder](more), [a bare one](bare).`;
+  const files = {
+    "guide/one.md": guide + more,
+    "guide/more/README.md": "# More",
+    "guide/bare/a": "a",
+    "guide/two.md": next,
+    "lines.txt": "line\n".repeat(60),
+  };
+  for (const name of ["more", "bare"]) mkdirSync(join(repo, "guide", name), { recursive: true });
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(repo, path), text);
+  const items = [{ path: "guide/one.md" }];
+  renameSync(join(repo, deleted), join(repo, "..", "deleted"));
+  const code = { repo, head: "WORKTREE", base: "HEAD" };
+  const review = agent("submit", { ...code, mode: "non_blocking", items });
+  renameSync(join(repo, "..", "deleted"), join(repo, deleted));
+  rmSync(join(repo, "guide"), { recursive: true });
+  unlinkSync(join(repo, "lines.txt"));
+  const elsewhere = [];
+  const record = (request) => {
+    const { protocol, origin } = new URL(request.url());
+    // The frame loads its own picture from memory.
+    if (protocol !== "blob:" && origin !== new URL(review.url).origin) elsewhere.push(origin);
+  };
+  page.on("request", record);
+  await page.goto(review.url);
+  const doc = page.locator(".document");
+  const opens = (title) => doc.getByRole("heading", { name: title, exact: true }).waitFor();
+  const link = (name) => doc.getByRole("link", { name, exact: true });
+  const top = () => doc.evaluate((el) => el.scrollTop);
+  const inView = (at) =>
+    at.evaluate((el) => {
+      const [{ top }, pane] = [el, el.closest(".document")].map((n) => n.getBoundingClientRect());
+      return top >= pane.top - 1 && top < pane.bottom;
+    });
+  await opens("The guide");
+  // A label can be read on a colour of the source, and all of it in a light scheme.
+  const image = doc.getByRole("img", { name: "Bright" });
+  await image.waitFor({ timeout: 11_000 });
+  const pixels = (test) =>
+    image.evaluate((image, test) => {
+      const c = new OffscreenCanvas(image.width, image.height);
+      const ctx = c.getContext("2d");
+      ctx.drawImage(image, 0, 0);
+      const { data } = ctx.getImageData(0, 0, c.width, c.height);
+      let found = 0;
+      let opaque = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 250) continue;
+        opaque++;
+        const [r, g, b] = data.subarray(i, i + 3);
+        if (test === "black" ? r + g + b < 60 : r + g + b > 480) found++;
+      }
+      return found / opaque;
+    }, test);
+  assert.ok((await pixels("black")) > 0.002, "the label on yellow is not dark");
+  await change(page, "viewer.color_scheme", "GitHub Light");
+  const until = Date.now() + 5000;
+  while ((await pixels("light")) < 0.7 && Date.now() < until) await page.waitForTimeout(50);
+  assert.ok((await pixels("light")) >= 0.7, "the drawing is dark on a light page");
+  await change(page, "viewer.color_scheme", "One Dark");
+  // A wide table uses the margins, breaks no word and keeps the lines of a cell.
+  const width = async (at) => (await at.first().boundingBox()).width;
+  const [table, prose] = [await width(doc.locator("table")), await width(doc.locator("p"))];
+  assert.ok(table > prose + 100, `a table of ${table} px beside text of ${prose} px`);
+  assert.equal(await doc.locator("td br").count(), 1);
+  // A footnote is a number that leads to its text at the end.
+  await link("1").click();
+  const note = doc.locator("article > :last-child").getByText("The reason.");
+  assert.ok((await top()) > 0 && (await inView(note)), "the footnote is not in view");
+  await page.goBack();
+  await page.waitForFunction(() => document.querySelector(".document")?.scrollTop === 0);
+  // What does not lead anywhere says so, and the page stays.
+  await link("a lost page").click();
+  await page.getByText("guide/lost.md is not in this version").waitFor();
+  // One that the change deleted is not there either.
+  await link("A deleted page").click();
+  await page.getByText(`${deleted} is not in this version`).waitFor();
+  await opens("The guide");
+  await link("a bare one").click();
+  await page.getByText("guide/bare has no README.md").waitFor();
+  await link("a folder").click();
+  await opens("More");
+  await page.goBack();
+  await opens("The guide");
+  await link("a secret").click();
+  await page.getByText("../../secret.md is outside this repository").waitFor();
+  assert.equal(await link("the web").count(), 0);
+  // Tab reaches a link. A heading in another file is in view there.
+  await link("the next page").focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await opens("The end");
+  assert.ok(await inView(doc.getByRole("heading", { name: "The end" })));
+  await page.goBack();
+  await opens("The guide");
+  await link("the next page").click();
+  await opens("Two");
+  assert.equal(await top(), 0);
+  await page.goBack();
+  await opens("The guide");
+  await link("a line").click();
+  await page.locator('.code[aria-label="lines.txt"] .row').nth(29).waitFor();
+  await page.goBack();
+  await opens("The guide");
+  // Comments are on the source, and `c` leads there.
+  await page.keyboard.press("c");
+  await page.getByText("Comments are on the source").waitFor();
+  await page.locator('.code[aria-label="guide/one.md"] .row').first().waitFor();
+  assert.deepEqual(elsewhere, []);
+  page.off("request", record);
+  agent("withdraw", { review_id: review.review_id });
 }
 
 export async function diagrams(page, root, { agent, path: plain }, window) {
@@ -616,6 +753,7 @@ export async function diagrams(page, root, { agent, path: plain }, window) {
     assert.equal(requests.filter((r) => r.pathname === "/diagram.html").length, 1);
     assert.ok(!requests.some((r) => r.hostname === "example.invalid"));
     if (window) await keepsPlace(page, review.items[2].url, window);
+    else await readsPages(page, repo, agent, plain);
   } finally {
     page.off("request", record);
     page.off("requestfinished", finished);
