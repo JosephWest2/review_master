@@ -131,6 +131,8 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
         parent = item;
     }
     let mut old = json!({"inline":inline});
+    // Undo also puts back a value that has no effect.
+    let write = !new.is_null() || restore["value"].is_string();
     let mut removed = vec![];
     let mut remove = vec![];
     let mut replacement = None;
@@ -145,7 +147,7 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
             let span = item.span().unwrap();
             old["value"] = json!(&text[span.clone()]);
             remove.push(name.span().unwrap().start..span.end);
-            if !new.is_null() && restore["lines"].is_null() {
+            if write && restore["lines"].is_null() {
                 replacement = Some(span);
             }
         }
@@ -213,7 +215,7 @@ fn edit(text: &mut String, scope: &str, key: &str, new: &Value, restore: &Value)
         old["lines"] = json!(removed);
         old["context"] = json!(hash(text));
     }
-    if !new.is_null() {
+    if write {
         if let Some(saved) = restore["lines"].as_array() {
             let inline = restore["inline"]
                 .as_bool()
@@ -304,19 +306,56 @@ fn relocate(text: &str, restore: &Value) -> Option<isize> {
 }
 
 /// Repeats the changes of a batch to name the first one that the file cannot take.
-fn refused(dir: &Path, base: Option<String>, changes: &[Value], restore: &Value) -> Error {
-    let mut text = base.unwrap_or_default();
-    let mut expected = User::parse(dir, &text).map_or_else(|_| User::default(), |user| user.0);
-    for c in changes {
+fn refused(dir: &Path, base: &str, changes: &[Value], restore: &Value) -> Error {
+    let mut text = base.to_owned();
+    let mut expected = User::parse(dir, base).map_or_else(|_| User::default(), |p| p.user);
+    for (i, c) in changes.iter().enumerate() {
         let [scope, key] = ["scope", "key"].map(|name| c[name].as_str().unwrap());
         apply_changes(&mut expected, std::slice::from_ref(c));
         if edit(&mut text, scope, key, &c["new"], &restore[scope][key]).is_err()
-            || !User::parse(dir, &text).is_ok_and(|user| user.0 == expected)
+            || !keeps_the_rest(dir, base, &text, &changes[..=i], expected.clone())
         {
             return layout(key);
         }
     }
     layout("these settings")
+}
+
+/// Whether the text has the expected settings, and still the entries of `base`
+/// that have no effect.
+fn keeps_the_rest(
+    dir: &Path,
+    base: &str,
+    text: &str,
+    changes: &[Value],
+    mut expected: User,
+) -> bool {
+    let (Ok(before), Ok(mut after)) = (User::parse(dir, base), User::parse(dir, text)) else {
+        return false;
+    };
+    let changed = |scope: &str, key: &str| {
+        changes
+            .iter()
+            .any(|c| c["scope"] == scope && c["key"] == key)
+    };
+    // An address can be in use that the file no longer has. See `read_file`.
+    if !changed("", ADDRESS) && at(&before.user, "", ADDRESS).is_null() {
+        put(&mut expected, "", ADDRESS, Value::Null);
+    }
+    // A change can give an entry its effect: a default whose option set it adds.
+    // The next read of the file applies that.
+    for p in &before.problems {
+        if !changed(&p.scope, &p.key) && at(&before.user, &p.scope, &p.key).is_null() {
+            put(&mut after.user, &p.scope, &p.key, Value::Null);
+        }
+    }
+    let ignored = |parsed: &layers::Parsed| {
+        let names = parsed.problems.iter().filter(|p| p.value.is_none());
+        names
+            .map(|p| (p.scope.clone(), p.key.clone()))
+            .collect::<Vec<_>>()
+    };
+    after.user == expected && ignored(&before) == ignored(&after)
 }
 
 fn layout(key: &str) -> Error {
@@ -392,8 +431,9 @@ impl Staged {
             }
             put(&mut expected, "", SECRET, Value::Null);
             put(&mut expected, "", STYLESHEET, Value::Null);
-            if !User::parse(dir, &text).is_ok_and(|user| user.0 == expected) {
-                return Err(refused(dir, base, &changes, restore));
+            let before = base.as_deref().unwrap_or_default();
+            if !keeps_the_rest(dir, before, &text, &changes, expected) {
+                return Err(refused(dir, before, &changes, restore));
             }
             staged.text = Some(text.clone());
             staged.undo = undo;

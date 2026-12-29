@@ -170,7 +170,8 @@ async function generatedSettings(page) {
     assert.equal(await dialog.locator("h3 ~ .setting legend").textContent(), "Example 0");
     // The groups are one Tab stop, and the arrows choose.
     await page.keyboard.press("Tab");
-    for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowUp");
+    // Nothing is modified yet, so that group is passed over. A refused value is not one.
+    for (let i = 0; i < 2; i++) await page.keyboard.press("ArrowUp");
     assert.ok(await group("More 299").isChecked());
     // Only the settings scroll. The dialog has nothing below its frame.
     assert.ok(await dialog.evaluate((el) => el.scrollHeight <= el.clientHeight));
@@ -273,6 +274,14 @@ async function generatedSettings(page) {
       await page.locator(".top .settingsButton").click();
       await search.fill("unfamiliar");
     }
+    // An address in use that config.toml does not say is saved when it is typed again.
+    settings[3].kept = true;
+    await reopen();
+    const again = page.waitForRequest(change);
+    for (const key of ["End", "x", "Backspace", "Tab"]) await text.press(key);
+    assert.deepEqual((await again).postDataJSON().changes[0].value, "late");
+    settings[3].kept = undefined;
+    await reopen();
     for (const [i, [kind]] of declarations.entries()) {
       const row = dialog.getByRole("group", { name: `Example ${i}`, exact: true });
       const control = row.getByLabel(`Example ${i}`, { exact: true });
@@ -720,14 +729,54 @@ async function outsideEdits(page, env, config) {
     const warning = dialog.getByText(/Rejected 99.*2–30/);
     writeFileSync(file, invalid);
     await warning.waitFor();
-    assert.equal(await dialog.getByLabel("Usage rows", { exact: true }).inputValue(), "16");
+    assert.equal(await dialog.getByLabel("Usage rows", { exact: true }).inputValue(), "8");
     writeFileSync(file, original);
     await warning.waitFor({ state: "detached" });
     // A pane's size has no field here, but its mistake is told.
     writeFileSync(file, `viewer.panel_width = -20\n${original}`);
     await dialog.getByRole("button", { name: "viewer.panel_width" }).click();
     await dialog.getByText(/Rejected -20.*0–2000/).waitFor();
+    // A line that names no setting is told here and at the gear, and stays.
+    writeFileSync(file, `viewer.usage_row = 5\n${original}`);
+    await dialog
+      .getByText(/line 1: viewer.usage_row is not a setting.*viewer.usage_rows\?/)
+      .waitFor();
+    await page.locator(".top .settingsButton[title='Part of config.toml has no effect']").waitFor();
+    config("set", "viewer.usage_rows=17");
+    assert.match(readFileSync(file, "utf8"), /^viewer.usage_row = 5$/m);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    // The start page has it too. No filter hides it, and it is no changed setting.
+    const light = 'viewer.light_colors.strng = "red"\nviewer.light_colors.string = "nope"\n';
+    writeFileSync(file, `viewer.usage_row = 5\nviewer.panel_width = -20\n${light}${original}`);
+    await page.keyboard.press("Shift+l");
+    await page
+      .locator(".launcher .settingsButton[title='Part of config.toml has no effect']")
+      .click();
+    const ignored = dialog.getByText(/viewer.usage_row is not a setting/);
+    // The list at the top says which line it is, and the setting which value.
+    await dialog.getByText(/^config.toml line 2: viewer.panel_width accepts/).waitFor();
+    await dialog.getByText(/Rejected -20. viewer.panel_width accepts/).waitFor();
+    const changed = dialog.getByRole("radio", { name: /^Modified/ });
+    await changed.check();
+    await ignored.waitFor();
+    const rows = await dialog.locator(".setting").count();
+    assert.equal(await dialog.locator(".setting .modified").count(), rows);
+    const listed = (await changed.locator("xpath=..").textContent()).match(/\d+/)[0];
+    assert.equal(Number(listed), rows);
+    // Without a light scheme its colours are not listed, but a mistake in one is.
+    await dialog.getByText(/line 3: .*strng.*Did you mean viewer.light_colors.string\?/).waitFor();
+    await dialog.getByRole("button", { name: "viewer.light_colors.string", exact: true }).click();
+    const lightString = dialog.getByRole("group", { name: "Strings (light)", exact: true });
+    await lightString.getByText(/Rejected "nope"/).waitFor();
+    assert.equal(await dialog.locator(".setting").count(), 1);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Back to code" }).click();
+    await page.locator(".top .settingsButton").click();
+    await search.fill("viewer.panel_width");
     writeFileSync(file, original);
+    await page.locator(".top .settingsButton[title='Settings']").waitFor();
     await dialog.getByText("0 matching settings").waitFor();
     await search.fill("viewer.usage_rows");
   } finally {
