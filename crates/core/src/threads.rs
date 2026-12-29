@@ -115,9 +115,11 @@ impl Store {
             let mut stmt = db
                 .sql
                 .prepare("SELECT id FROM threads WHERE scope=? AND review IS NULL ORDER BY id")?;
-            stmt.query_map([scope], |row| row.get(0))?
+            let threads = stmt
+                .query_map([scope], |row| row.get(0))?
                 .map(|id| db.thread(id?, None, true))
-                .collect()
+                .collect::<Result<_>>()?;
+            db.with_turns(threads)
         })
         .await
     }
@@ -568,6 +570,26 @@ impl Reader {
             .collect()
     }
 
+    // For the threads of one review or repository. The log has the order: a comment
+    // that was held keeps the time it was written at.
+    pub(super) fn with_turns(&self, mut threads: Vec<Thread>) -> Result<Vec<Thread>> {
+        let Some(Thread { review, scope, .. }) = threads.first() else {
+            return Ok(threads);
+        };
+        let mut stmt = self.sql.prepare(
+            "SELECT data->>'thread',actor='human',max(seq) FROM events
+            WHERE review IS ? AND scope=? AND name IN ('comment.added','thread.state_changed')
+            GROUP BY 1",
+        )?;
+        let last = stmt
+            .query_map(params![review, scope], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<BTreeMap<String, bool>>>()?;
+        for t in &mut threads {
+            t.person_last = last.get(&thread_id::format(t.id)) == Some(&true);
+        }
+        Ok(threads)
+    }
+
     pub(super) fn thread(&self, id: Id, n: Option<u32>, human: bool) -> Result<Thread> {
         let (scope, review, revision, legacy_intent, state, addressed_in, claimed_by, original, mapped, kind, state_session) = self
             .sql
@@ -610,6 +632,7 @@ impl Reader {
             legacy_intent: legacy_intent.map(from_value).transpose()?,
             state: from_value(state)?,
             state_session,
+            person_last: false,
             addressed_in,
             claimed_by,
             original,

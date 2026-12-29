@@ -368,12 +368,20 @@ export function feedback(
     ),
   );
   // Those that need the person come first. The order is that of the moment the
-  // list opened, so that a reply moves no row away from under the hand.
-  const [ranks, setRanks] = createSignal<Record<string, number>>({});
+  // list opened, so that a reply moves no row away from under the hand. Only one that
+  // is no longer resolved gets a new place, because it can be folded away.
+  const ranks = createMemo<Record<string, number>>((old) => {
+    const now = threads().map((t) => {
+      const { rank } = standing(t);
+      const was = old[t.id] ?? 3;
+      return [t.id, menu() && (was !== 2 || rank === 2) ? was : rank];
+    });
+    return { ...old, ...Object.fromEntries(now) };
+  }, {});
   const [folded, setFolded] = createSignal(true);
   const settled = (t: Thread) => ranks()[t.id] === 2;
   // New ones come at the end.
-  const rank = (t: Thread) => ranks()[t.id] ?? 3;
+  const rank = (t: Thread) => ranks()[t.id];
   const rows = createMemo<({ id: string; draft: Drafts[string] } | Thread)[]>(
     () => [
       ...unsent().map((draft, i) => ({ id: `draft-${i}`, draft })),
@@ -806,15 +814,20 @@ export function feedback(
     );
     scroll();
   }
+  // The choice stays on its row when another one comes in above it.
+  createEffect(
+    on(rows, (now, before) => {
+      const row = before?.[selected()];
+      const at = now.findIndex((r) => r.id === row?.id);
+      if (menu() && at >= 0 && at !== selected()) choose(at - selected());
+    }),
+  );
   function toggleMenu() {
     if (menu()) return close();
     prior = document.activeElement;
     setDrafts(saved);
     setSelected(0);
     setFolded(true);
-    setRanks(
-      Object.fromEntries(threads().map((t) => [t.id, standing(t).rank])),
-    );
     setMenu(true);
     // This is a new list, at its top.
     scroll();
