@@ -2732,11 +2732,15 @@ export function App() {
     );
     return range && !range.read ? { item, range } : undefined;
   }
+  // Whether the key that runs now only repeats, because it is held.
+  let heldDown = false;
   function step(direction: number) {
+    const again = !heldDown;
     press({
       kind: "step",
       run: () => {
-        if (!items().length) return void stepFile(direction);
+        if (!items().length)
+          return void stepFile(direction, undefined, again && direction > 0);
         const item = nextItem(direction);
         if (item) return go(item);
         const end = `This is the ${direction > 0 ? "last" : "first"} entry`;
@@ -2819,9 +2823,30 @@ export function App() {
       if (!passed.has(here)) return here;
     }
   }
+  // The first changed file that is not marked as read.
+  async function firstUnread() {
+    const at = snapshot();
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const page: Tree = await request<Tree>("file_tree", {
+        ...at,
+        changed_only: true,
+        folders_first: behaviour("explorer.order") === "folders_first",
+        offset,
+        limit: 4096,
+      });
+      const found = page.files.find((f) => !readFiles(at).read.has(f.path));
+      if (found) return found.path;
+      offset = page.next;
+    }
+  }
+  // The step that found no file after the last one, and said so.
+  let ended = Number.NaN;
   async function stepFile(
     direction: number,
     change: Place["change"] = "first",
+    // Whether a second step goes on to the first file that is not read.
+    round = false,
   ) {
     if (!compared()) return;
     const load = begin();
@@ -2833,10 +2858,34 @@ export function App() {
           move({ ...snapshot(), target: { path: next }, change }),
         );
       else {
-        const end = direction > 0 ? "last" : "first";
-        toast(
-          `This is the ${end} changed file${hideMarked() ? " not marked as read" : ""}`,
-        );
+        const { read, total = 0 } = readFiles(snapshot());
+        const here = markable();
+        const left = Math.max(0, total - read.size);
+        const others = left - (here && !read.has(here) ? 1 : 0);
+        // Nothing else was done since that step.
+        const first =
+          round && others > 0 && ended === load.id - 1
+            ? await firstUnread()
+            : undefined;
+        if (loading !== load) return;
+        if (first) {
+          goOn(load, () =>
+            move({ ...snapshot(), target: { path: first }, change }),
+          );
+          toast(`${left} not read, from the top`);
+        } else {
+          const end = direction > 0 ? "last" : "first";
+          const text = `This is the ${end} changed file`;
+          // Those that are marked can come after it in the explorer.
+          const only = hideMarked() ? " not marked as read" : "";
+          const count = `${left} ${only ? "in all" : "not read"}`;
+          const again =
+            others > 0 && direction > 0
+              ? tip("", "next_item", " · Press ", " again for the first")
+              : "";
+          toast(text + only + (left ? ` · ${count}${again}` : ""));
+          ended = load.id;
+        }
       }
       landed();
     } catch (e) {
@@ -3504,10 +3553,12 @@ export function App() {
       e.target instanceof Element &&
       !e.target.matches("body,.code,.secondHead *,.document,.document *");
     const own = elsewhere ? (display()?.document?.commands() ?? []) : [];
+    heldDown = e.repeat;
     dispatch(
       commands().filter((c) => !own.some(({ id }) => id === c.id)),
       e,
     );
+    heldDown = false;
   }
   // The browser answers later, and only where there is somewhere to go.
   function travel(way: "back" | "forward") {
