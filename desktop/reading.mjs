@@ -276,10 +276,37 @@ export async function readReview(page, root, env, rvw) {
   await page.evaluate(() => {
     performance.now = window.clock;
   });
+  // A file that is opened by its name is the entry it has on the list, the first
+  // one that is not checked off.
+  const entry = (n) => page.locator(`.item.current[data-item="${revised.items[n].id}"]`).waitFor();
+  await page.locator('.file[data-path=".cargo/audit.txt"]').click();
+  await at(".cargo/audit.txt", "fresh 60");
+  await entry(1);
+  await page.keyboard.press("x");
+  await page.locator(".progress").filter({ hasText: "3/3" }).waitFor();
+  await page.locator(".item input").nth(2).click();
+  await page.locator(".progress").filter({ hasText: "2/3" }).waitFor();
+  await page.locator('.file[data-path="basket/count.txt"]').click();
+  await entry(0);
+  await page.keyboard.press("Control+p");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("audit.txt");
+  await page.keyboard.press("Enter");
+  await at(".cargo/audit.txt", "fresh 20");
+  await entry(2);
+  await page.goBack();
+  await entry(0);
+  // One that is on no list leaves the place there.
+  await page.locator('.file[data-path="attic/weigh.txt"]').click();
+  await page.locator('.code[aria-label="attic/weigh.txt"]').waitFor();
+  await entry(0);
+  assert.ok(await button("Check off and next").isDisabled());
   agent("withdraw", { review_id: other.review_id });
   // A step from a file under its old name goes on from the new one, also when the
   // part of the list that is there has neither.
+  // Its lines are not counted, and the summary says only how many files there are.
+  execFileSync(rvw, ["config", "set", "git.stats_files=1"], options);
   const moved = agent("submit", { repo, base: "main", head: "moved", title: "Moved" });
+  execFileSync(rvw, ["config", "unset", "git.stats_files"], options);
   await page.route("**/owner/file_tree", (route) => {
     const input = route.request().postDataJSON();
     const postData = input.changed_only ? { ...input, limit: 3 } : input;
@@ -291,6 +318,12 @@ export async function readReview(page, root, env, rvw) {
   await page.goto(moved.url);
   await at("basket/count.txt", "line 90");
   await (await near).finished();
+  await button("Summary").click();
+  await page
+    .locator(".summary small")
+    .filter({ hasText: /^4 files · Revision 1$/ })
+    .waitFor();
+  await page.keyboard.press("Escape");
   agent("show", {
     review_id: moved.review_id,
     locations: [{ path: "attic/weigh.txt", side: "base", lines: [1, 1] }],

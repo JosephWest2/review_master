@@ -328,8 +328,8 @@ export async function readingContext(page, repo, agent, window) {
     await code.locator("#row-719.active").waitFor();
     const saved = await code.evaluate((el) => el.scrollTop);
     await page.locator('.file[data-path="global_state.rs"]').click();
-    await code.locator("#row-0.active").waitFor();
-    assert.equal(await code.locator(".range").count(), 0);
+    // The file is on the list, so this opens its first entry.
+    await check(0, 1);
     await press("Alt+ArrowLeft");
     await code.locator("#row-719.active").waitFor();
     assert.equal(await code.evaluate((el) => el.scrollTop), saved);

@@ -919,10 +919,14 @@ export async function viewerActions(
     lacks: "old column",
     changed: true,
   });
-  mcp("show", { ...target, files: { exclude: null, lacks: null }, compare: "none" });
+  mcp("show", {
+    ...target,
+    files: { include: ["*labels*"], exclude: null, lacks: null },
+    compare: "none",
+  });
   await page.locator(".filter b").filter({ hasText: "2" }).waitFor();
   assert.deepEqual(agent("context", target).files, {
-    include: "labels",
+    include: ["*labels*"],
     contains: "new value",
     changed: true,
   });
@@ -1843,6 +1847,8 @@ async function inFlightShows(page, agent, mcp, review, path, scenario) {
   const handle = { review_id: review.review_id, view };
   const cancel = scenario.startsWith("cancel");
   const unavailable = scenario === "unavailable";
+  // The file is on the list, so it opens at its first change, if the window compares.
+  const top = start.snapshot.exploration_id ? "row 1" : "changed 3";
   const release = Promise.withResolvers();
   const resume = Promise.withResolvers();
   const resumePoll = Promise.withResolvers();
@@ -1918,7 +1924,7 @@ async function inFlightShows(page, agent, mcp, review, path, scenario) {
       await reconnect;
     }
     if (cancel) {
-      const picked = reported(page, "row 1");
+      const picked = reported(page, top);
       await page
         .getByRole("treeitem")
         .filter({ hasText: "selection-additions.txt" })
@@ -1932,7 +1938,7 @@ async function inFlightShows(page, agent, mcp, review, path, scenario) {
     if (cancel || unavailable) {
       assert.deepEqual(context.snapshot, start.snapshot);
       assert.deepEqual(context.files, {});
-      assert.equal(context.target.text, cancel ? "row 1" : "label 2");
+      assert.equal(context.target.text, cancel ? top : "label 2");
       assert.equal(await page.locator(".agentBanner, .code .range").count(), 0);
       assert.equal(loads, cancel ? 1 : 4);
       if (unavailable) await page.getByText("Comparison unavailable").waitFor();
