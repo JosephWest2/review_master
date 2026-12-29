@@ -2462,7 +2462,7 @@ textarea {
   max-height: var(--note-line, 1lh);
   overflow: clip;
 }
-:is(.note, .summary) .md-source {
+:is(.note, .summary, .annotationBox) .md-source {
   white-space: pre-wrap;
 }
 .note.measuring .noteActions {

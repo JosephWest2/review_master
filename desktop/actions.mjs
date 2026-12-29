@@ -738,9 +738,20 @@ export async function viewerActions(
   );
   await marks.nth(1).waitFor();
   // The button counts them, and leads to the sets and who left them.
-  await page.getByRole("button", { name: "Annotations · 2", exact: true }).click();
+  // Names and notes are there before the daemon has read them as Markdown.
+  const showsAtOnce = async (button, words) => {
+    const answer = Promise.withResolvers();
+    const hold = (route) => answer.promise.then(() => route.continue());
+    await page.route("**/owner/markdown", hold);
+    await button.click();
+    await page.locator(".annotationBox section").filter({ hasText: words }).waitFor();
+    answer.resolve();
+    await page.waitForFunction(() => !document.querySelector(".annotationBox .md-source"));
+    await page.unroute("**/owner/markdown", hold);
+  };
+  const counted = page.getByRole("button", { name: "Annotations · 2", exact: true });
+  await showsAtOnce(counted, /Guide.*Overview.*2 notes/s);
   const sets = page.locator(".annotationBox section").filter({ hasText: "2 notes" });
-  assert.match(await sets.textContent(), /Guide.*Overview/s);
   await sets.getByRole("button", { name: "Hide", exact: true }).click();
   await marks.first().waitFor({ state: "detached" });
   await sets.getByRole("button", { name: "Show", exact: true }).click();
@@ -755,7 +766,7 @@ export async function viewerActions(
   assert.match(await shared.getAttribute("aria-label"), /Read/);
   await scrollStrip(page, code, shared);
   for (const body of ["Read together", "Updated value"]) {
-    await shared.click();
+    await showsAtOnce(shared, /Overview.*(Read|Updated)/s);
     await page.locator(".annotationBox").filter({ hasText: body }).waitFor();
     await press("Escape");
   }

@@ -562,7 +562,7 @@ export function agents(
               {(set) => (
                 <section>
                   <b>{by(set)}</b>
-                  <Markdown text={set.set} />
+                  <Markdown atOnce text={set.set} />
                   <small>{count(set.notes.length)}</small>
                   <div class="flex">
                     <button
@@ -595,11 +595,11 @@ export function agents(
             {({ set, note }) => (
               <section>
                 <b>{[by(set), note.problem].filter(Boolean).join(" · ")}</b>
-                <Markdown text={set.set} />
+                <Markdown atOnce text={set.set} />
                 <small>
                   {note.path} · {note.side} · {note.lines.join("–")}
                 </small>
-                <Markdown text={note.body} />
+                <Markdown atOnce text={note.body} />
                 <button type="button" class="link" onClick={() => showSet(set)}>
                   Step through set
                 </button>
