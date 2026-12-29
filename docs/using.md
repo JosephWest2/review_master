@@ -107,6 +107,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   shows its number above the code. `Alt-Down` and `Alt-Up` still move between changes.
   Without a reading list, and in a comparison while you explore, `j` and `k` go through the changed
   files in the order of the explorer, and `Alt-Down` and `Alt-Up` go on into the next one.
+  `viewer.after_last_change` can make them go round in the file, stop there, or go on with a list too.
+  The list then stays at the entry it was at.
   A changed symbolic link is a stop too, which only says what it is.
   The line above the code also says when the layout hides the range you are at, and how many
   ranges a shortened file no longer has. A reload keeps the range, the layout and the scroll
@@ -175,17 +177,22 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   fold them. They stay open while the new side changes, and fold when you open another file or
   compare with another old version of this one. The count is amber when there is a comment on one
   of its lines. Press `u` again to return. Set
-  `viewer.default_layout` to `new` to open comparisons this way. Following an old-side
+  `viewer.default_layout` to `new` to open comparisons this way, or to `new_changes_only` or
+  `split_changes_only` for just the changes. Following an old-side
   target switches to **Split** for that visit without changing the default. `u` hides it again.
 - Switch between **Whole file** and **Changes only** with `z`. In Changes only, a row counts the
   unchanged lines left out at each place, and any comments on them. Click it, or press `Shift+U`
   on the line below, to show the lines, and again to fold them. *Go to line* and a step to
   the next match show them too. They stay open while the new side changes, and *Back* opens them
-  again. Press `y` to wrap lines.
+  again. `viewer.context_lines` sets how many lines stay around each change, 0 to 100. With 0, New
+  only still keeps one beside removed lines, to count them on. Press `y` to wrap lines.
+- A jump puts its line a third of the way down. `viewer.jump_position` can put it at the top or in
+  the center instead. A line already in view does not move.
 - Long lines scroll sideways together. Use the bar below the code, Shift and the wheel, or `←`
   and `→`. In split view each side has its own bar.
 - Middle click code, a panel or a document, then move the pointer to scroll that way. Click, press a
   key or turn the wheel to stop. You can also hold the button, move and let go.
+  `viewer.autoscroll` sets its speed in percent, and 0 turns it off.
 - Changed words have a highlight and underline by default, red for removals and green for
   additions. Change either in *Settings → Appearance*.
 - Drag the right edge of the side panel, the divider below the expanded reading list, or the
@@ -552,10 +559,11 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   until you close it. The side panel also returns to its setting when the window turns narrow or
   wide, and the reading list after you explore a repository without one.
 - *Appearance* sets the fonts, sizes and colour scheme in every open window, and shows or hides
-  each part of the code view, such as line numbers or the `+` signs. The fonts in its lists come
-  with the app, except the system's own, and any other font has to be installed. *Colors*
-  changes single colours of the scheme, of the code and of the window around it. The sample at
-  the top shows them as you change them, also in a search that finds one of these settings.
+  each part of the code view, such as line numbers, only the old ones in Unified, or the `+` signs.
+  The fonts in its lists come with the app, except the system's own, and any other font has to be
+  installed. *Colors* changes single colours of the scheme, of the code and of the window around it.
+  The sample at the top shows them as you change them, also in a search that finds one of these
+  settings.
 - *Light color scheme* follows the operating system's light and dark mode: that scheme is on while the
   system is light, and *Color scheme* while it is dark. *Light colors* then holds your own colours
   for the light one, apart from *Colors*. Colours you chose before stay with *Color scheme*, and

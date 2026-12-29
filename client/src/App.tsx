@@ -289,6 +289,7 @@ export function App() {
   const [newOnly, setNewOnly] = createSignal(false);
   const [split, setSplit] = createSignal(false);
   const [changes, setChanges] = createSignal(false);
+  const [context, setContext] = createSignal(behaviour("viewer.context_lines"));
   const [wrap, setWrap] = createSignal(
     localStorage.getItem("rvw.wrap") === "true",
   );
@@ -523,6 +524,7 @@ export function App() {
           ? ("split" as const)
           : ("unified" as const),
     changes_only: compared() && changes(),
+    ...(compared() && changes() && { context: context() }),
   });
   // The lines that New only and Changes only leave out and were opened. They stay
   // open in any layout and while the new file changes, and fold with another file.
@@ -651,6 +653,16 @@ export function App() {
   createEffect(on(scope, () => void look.load(), { defer: true }));
   createEffect(on(interfaceScale, resize, { defer: true }));
   createEffect(tellZoomKeys);
+  createEffect(
+    on(
+      () => behaviour("viewer.context_lines"),
+      (lines) => {
+        if (place() && layout().changes_only) preserve(() => setContext(lines));
+        else setContext(lines);
+      },
+      { defer: true },
+    ),
+  );
   let discussion: { id: number; show: () => void } | undefined;
   const comments = feedback(
     view,
@@ -1808,9 +1820,9 @@ export function App() {
       drawn = !hasRows(next);
       batch(() => {
         if (layoutSetting) {
-          setNewOnly(layoutSetting === "new");
-          setSplit(layoutSetting === "split");
-          setChanges(layoutSetting === "changes_only");
+          setNewOnly(layoutSetting.startsWith("new"));
+          setSplit(layoutSetting.startsWith("split"));
+          setChanges(layoutSetting.endsWith("changes_only"));
         }
         show(next);
         setShot(exploration);
@@ -3024,10 +3036,16 @@ export function App() {
   }
   function change(direction: number) {
     locations.seek();
+    const after = behaviour("viewer.after_last_change");
     // On into the next file, where no list says which that is.
-    const on = compared() && !items().length;
+    const on =
+      compared() &&
+      (after === "next_file" || (after === "usual" && !items().length));
     const v = viewer();
-    if (v ? v.change(direction, !on) || !on : !on || !drawn) return;
+    if (v?.change(direction, !on && after !== "stop")) return;
+    if (after === "stop" && v)
+      toast(`No ${direction > 0 ? "later" : "earlier"} change in this file`);
+    if (!on || (!v && !drawn)) return;
     // A second press while the first one looks for the file does not skip it.
     const from = path();
     press({
