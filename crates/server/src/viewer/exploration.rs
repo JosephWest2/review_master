@@ -309,7 +309,9 @@ impl Api {
             }
             let mut notice = None;
             if let Some(settings) = usual.filter(|_| git) {
-                let name = settings.value_in(&reader, crate::settings::COMPARE)?;
+                // Settings of the repository that cannot be read do not keep it closed.
+                let name = settings.value_in(&reader, crate::settings::COMPARE);
+                let name = name.unwrap_or_default();
                 if let Some(name) = name.as_str().filter(|name| *name != "none") {
                     match reader.capture(name) {
                         Ok(base) => payload["base"] = base,

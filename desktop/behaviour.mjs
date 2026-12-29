@@ -268,6 +268,14 @@ export async function behaviourSettings(page, root, env, rvw) {
     await live({ "viewer.side_panel": true, "search.regex": false });
     await live({ "viewer.side_panel": false, "search.regex": true });
     await shows(opening, chosen);
+    // The panel stays while its filter is in use and the window changes form.
+    for (const width of [900, 1024]) {
+      await page.setViewportSize({ width, height: 677 });
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => setTimeout(done))),
+      );
+      assert.ok(await find(".filters input:focus").isVisible(), `${width} px`);
+    }
     // A name shows its folders when the setting asks for them.
     const folders = () =>
       ["read", "ranges"].map(
@@ -281,14 +289,17 @@ export async function behaviourSettings(page, root, env, rvw) {
       await live({ "viewer.list_paths": shown });
       await shows(folders, [folder, undefined]);
     }
-    // The panel stays while its filter is in use and the window changes form.
-    for (const width of [900, 1024]) {
-      await page.setViewportSize({ width, height: 677 });
-      await page.evaluate(
-        () => new Promise((done) => requestAnimationFrame(() => setTimeout(done))),
-      );
-      assert.ok(await find(".filters input:focus").isVisible(), `${width} px`);
-    }
+    // An entry unfolds its folder in the explorer only while that follows.
+    const inTree = () => !!document.querySelector('.file[data-path="main/java/one.js"]');
+    await live({ "explorer.follow": false });
+    await find('[data-item="read"] .itemLink').click();
+    await find(".path .name").getByText("one.js").waitFor();
+    await page.waitForTimeout(100);
+    await shows(inTree, false);
+    await live({ "explorer.follow": true });
+    await shows(inTree, true);
+    await find('[data-item="ranges"] .itemLink').click();
+    await current("ranges");
     await page.reload();
     await button("Search").click();
     await shows(opening, other);
