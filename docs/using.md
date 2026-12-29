@@ -214,7 +214,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   there, or that leads out of the repository, says so. Links to HTML anchors (`<a id>`) are not followed.
 - Web links (`http` and `https`) in a rendered file, summary, note or comment open in your browser, from
   a browser window in a new tab. A click or `Enter` opens one, and its address stands beside it. One to
-  the app itself opens in the desktop window. In an answer's button and in location lists they are text.
+  a page of the app opens in the desktop window, and one to another address of the app does nothing
+  there. In an answer's button and in location lists they are text.
 - Comments are on the source: in a rendered file `c` and *Comment* show it at the same place. `m`
   switches between the two, and keeps the line you went to in the source in view. A drag over a
   link selects its text, and does not follow it.

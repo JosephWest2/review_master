@@ -1521,6 +1521,12 @@ async function installed(t, part, pages, phase) {
       globalThis.links.push(url);
     };
   });
+  await window.evaluate((w) => {
+    globalThis.went = [];
+    w.webContents.on("did-start-navigation", ({ url, isMainFrame, isSameDocument }) => {
+      if (isMainFrame && !isSameDocument) globalThis.went.push(url);
+    });
+  });
   const click = (href, target) =>
     page.evaluate(
       ({ href, target }) => {
@@ -1537,6 +1543,9 @@ async function installed(t, part, pages, phase) {
   await click("mailto:nobody@example.org", "_self");
   await click("data:text/html,bad", "_blank");
   await click("custom:action", "_blank");
+  // Its own address opens only where there is a page of the app.
+  for (const path of ["/api/schema", "/nothing-here", "/pair#junk", "/r/"])
+    await click(origin + path, "_blank");
   // The local link unloads this renderer. Let evaluate return before navigating
   // without waiting for another animation frame in the queue.
   await page.evaluate((href) => {
@@ -1550,6 +1559,7 @@ async function installed(t, part, pages, phase) {
     "https://example.org/test",
     "http://example.org/",
   ]);
+  assert.deepEqual(await app.evaluate(() => globalThis.went), [`${origin}/r/rv_2`]);
   assert.equal(app.windows().length, 1);
   assert.equal(await owner(page), 200);
 
