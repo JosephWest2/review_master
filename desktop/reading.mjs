@@ -119,7 +119,6 @@ export async function readReview(page, root, env, rvw) {
   assert.match(await page.locator(".code .row.active").textContent(), /90.*line 90/);
   await told.waitFor({ state: "detached" });
   await toldThere.waitFor({ state: "detached" });
-  await second.close();
   // It also goes through the changed files, and from change to change.
   const at = (path, line) =>
     page
@@ -142,6 +141,43 @@ export async function readReview(page, root, env, rvw) {
   // The daemon compares the whole tree for each of these. The steps need one.
   page.off("request", ask);
   assert.ok(asked.length <= 2, `${asked.length} requests for the files`);
+  // x marks the open file as read, and takes the mark back. The explorer counts such files.
+  const counted = (n, tab = page) =>
+    tab.locator(".readFiles").getByLabel(`${n} read`, { exact: true }).waitFor();
+  const inTree = (path) => page.locator(`.file[data-path="${path}"]`);
+  await counted("0 of 3");
+  await page.keyboard.press("x");
+  await counted("1 of 3");
+  await notices.filter({ hasText: "Marked as read · 1 of 3" }).waitFor();
+  await at("store/count.txt", "line 90");
+  for (const path of ["store", "store/count.txt"])
+    await inTree(path).getByLabel("Read", { exact: true }).waitFor();
+  await button("Mark as unread").waitFor();
+  await page.keyboard.press("x");
+  await counted("0 of 3");
+  // Another window hears of it, and so does one that opens later.
+  await second.goto(page.url());
+  await counted("0 of 3", second);
+  await page.keyboard.press("x");
+  await counted("1 of 3", second);
+  await second.reload();
+  await counted("1 of 3", second);
+  await second.close();
+  // Hidden ones leave the tree with their folder, and the steps pass over them.
+  await button("Hide read files").click();
+  await inTree("store/count.txt").waitFor();
+  await page.keyboard.press("k");
+  await at("basket/count.txt", "line 90");
+  await inTree("store").waitFor({ state: "detached" });
+  await inTree("count.txt").waitFor();
+  await page.keyboard.press("j");
+  await page.locator(".empty").filter({ hasText: "This is a symbolic link" }).waitFor();
+  await page.keyboard.press("k");
+  await at("basket/count.txt", "line 90");
+  await button("Show read files").click();
+  await inTree("store").waitFor();
+  await page.keyboard.press("j");
+  await at("store/count.txt", "line 90");
   // A second key while the code for the first one is not there keeps the focus.
   await page.locator(".code:focus").waitFor();
   const rows = Promise.withResolvers();
@@ -273,6 +309,8 @@ export async function readReview(page, root, env, rvw) {
   await page.keyboard.press("k");
   await at("basket/count.txt", "line 90");
   await page.locator(".progress").filter({ hasText: "2/3" }).waitFor();
+  // Only the mark from the revision before counts, on a file that did not change since.
+  await counted("1 of 4");
   assert.equal(checks.length, 2);
   page.off("request", checked);
   await page.evaluate(() => {
@@ -347,6 +385,31 @@ export async function readReview(page, root, env, rvw) {
   await page.locator('.code[aria-label="attic/weigh.txt"]').waitFor();
   await entry(0);
   assert.ok(await button("Check off and next").isDisabled());
+  // Checking off all entries of a file does not mark it, because they can leave out
+  // lines of its change. A step still stops there, and passes over the marked one.
+  await page.locator(".item input").nth(2).click();
+  await page.locator(".progress").filter({ hasText: "3/3" }).waitFor();
+  await inTree(".cargo/audit.txt").waitFor();
+  assert.equal(await inTree(".cargo/audit.txt").getByLabel("Read", { exact: true }).count(), 0);
+  await counted("1 of 4");
+  const exploration = await page.evaluate(async (repo) => {
+    const { owner } = await import("/session.js");
+    const reply = await owner("explore", { repo, at: "second", compare: "main" });
+    return (await reply.json()).exploration_id;
+  }, repo);
+  await page.goto(new URL(`/#explore=${exploration}`, page.url()).href);
+  await page.reload();
+  await at(".cargo/audit.txt", "line 20");
+  await counted("1 of 4");
+  await button("Hide read files").click();
+  await page.keyboard.press("j");
+  await at("basket/count.txt", "line 90");
+  await page.keyboard.press("k");
+  await at(".cargo/audit.txt", "line 20");
+  await page.keyboard.press("j");
+  await at("basket/count.txt", "line 90");
+  await page.keyboard.press("j");
+  await instead.waitFor();
   agent("withdraw", { review_id: other.review_id });
   // A step from a file under its old name goes on from the new one, also when the
   // part of the list that is there has neither.

@@ -42,6 +42,11 @@ milliseconds unless a row says otherwise.
   runs right after opening a review, one in a working tree, in ms): 30,000 files 25 and 162, and 187.
   50,000 files 32 and 115, and 286. Before #1069 it was 97 to 201 and 181, and 140 to 305 and 297.
   A working tree misses the 150 ms of a cold file, because the daemon compares all files first.
+- Marks on 5,000 changed files among 50,000 (2026-12-29, #1125, a 4-core machine 1.5 times slower than
+  that of the budget, headless Chrome at 1280×720, in ms). `x`, from the key to the frame with the
+  count: 15 / 26 / 26. `j`: 50 / 65 / 65, and 51 / 60 / 60 with 4,000 marked files hidden. A `j` that
+  has to pass over all 4,000 takes 234, if it was not read ahead. The marks come 0.2 to 0.8 s after the
+  code, in a request of 158 / 203 / 203 beside the 149 / 189 / 189 of the explorer's.
 - Indexed jumps used a three-source-file TypeScript fixture on the same i5-13600KF, Linux release build and headless Chrome at 1440×900, capped at three CPU cores and 5 GB of memory with no swap. Each run measured 30 warm jumps after five warmups.
 - With TypeScript and Python indexes attached (2026-12-22, 021ee684), the daemon resolved
   and encoded all links in a 5,000-line TypeScript file in 4.15 / 8.85 / 12.93 ms over 60

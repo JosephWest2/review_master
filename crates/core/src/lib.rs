@@ -13,6 +13,7 @@ mod legacy;
 mod listeners;
 pub use listeners::*;
 mod lists;
+mod marks;
 mod model;
 mod owner;
 mod reviews;
@@ -526,6 +527,8 @@ fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
          CREATE TABLE IF NOT EXISTS browsers(
            id INTEGER PRIMARY KEY AUTOINCREMENT, digest BLOB NOT NULL,
            paired INTEGER NOT NULL, last_used INTEGER NOT NULL, expires INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS read_changes(
+           change BLOB PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS browser_expiry ON browsers(expires);
          CREATE INDEX IF NOT EXISTS thread_claimants ON threads(claimed_by);
          CREATE INDEX IF NOT EXISTS removed_sessions ON removed(session);",
