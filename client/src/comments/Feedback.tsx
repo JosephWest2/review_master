@@ -21,7 +21,7 @@ import { listening } from "../events";
 import type { Workspace } from "../explore";
 import type { Peeked } from "../Follow";
 import { sameSnapshot } from "../locations";
-import { interfaceScale, rowsInView } from "../look";
+import { listRow, rowsInView } from "../look";
 import { fades } from "../motion";
 import { Keys } from "../Overlay";
 import type { Marker } from "../viewer/markers";
@@ -697,7 +697,7 @@ export function feedback(
   const [selected, setSelected] = createSignal(0);
   const [start, setStart] = createSignal(0);
   // Seven visible rows and a small margin on either side.
-  const height = () => 62 * interfaceScale();
+  const height = () => listRow(62);
   let list!: HTMLDivElement;
   const { scroll } = rowsInView(
     () => list,
@@ -872,6 +872,7 @@ export function feedback(
             role="listbox"
             aria-label="Feedback"
             tabindex="0"
+            style={{ "--row-height": `${height()}px` }}
             ref={list}
             aria-activedescendant={rows()[selected()]?.id}
             onKeyDown={listKey}

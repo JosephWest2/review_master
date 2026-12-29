@@ -225,7 +225,7 @@
   content: "▾ ";
 }
 .reply .markdown {
-  font-size: 1rem;
+  font-size: calc(1rem * var(--prose-scale, 1));
 }
 .feedbackMenu {
   z-index: 5;
@@ -261,7 +261,7 @@
 }
 .feedbackRows {
   grid-column: 1 / -1;
-  max-height: min(434px * var(--interface-scale, 1), 52vh);
+  max-height: min(7 * var(--row-height), 52vh);
   overflow: auto;
   background: var(--panel);
   border-radius: 0.45rem;
@@ -278,6 +278,9 @@
   width: 100%;
   text-align: left;
   grid-template-columns: auto minmax(0, 1fr) auto;
+  /* A higher row leaves its two lines of text as close as they are. */
+  grid-template-rows: repeat(2, minmax(0, 2.35rem));
+  align-content: center;
   gap: 0 0.7rem;
   border-bottom: 1px solid var(--edge);
   border-radius: 0;
