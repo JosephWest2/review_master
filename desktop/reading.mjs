@@ -18,6 +18,71 @@ const long = [
   "The last line of the note.",
 ].join("\n\n");
 
+// No step passes over a removed line that was not on screen, also when lines wrap.
+async function stepsOverRemoved(page, { git, commit, repo }) {
+  const words = (name, lines, count) =>
+    Array.from({ length: lines }, (_, i) => `${name} ${i + 1} ${"word ".repeat(count)}`);
+  const blocks = [
+    [words("old", 12, 90), words("new", 3, 90)],
+    [words("old", 26, 1), words("new", 1, 1500)],
+  ];
+  const save = (side) => {
+    for (const [i, block] of blocks.entries()) {
+      const lines = [words("top", 60, 1), block[side], words("end", 60, 1)].flat();
+      writeFileSync(join(repo, `wide${i}.txt`), `${lines.join("\n")}\n`);
+    }
+    commit();
+  };
+  git("switch", "-qc", "narrow", "main");
+  save(0);
+  git("switch", "-qc", "wide");
+  save(1);
+  const id = await page.evaluate(async (repo) => {
+    const { owner } = await import("/session.js");
+    const reply = await owner("explore", { repo, at: "wide", compare: "narrow" });
+    return (await reply.json()).exploration_id;
+  }, repo);
+  await page.goto(new URL(`/#explore=${id}`, page.url()).href);
+  await page.reload();
+  const code = page.locator(".code");
+  await code.locator(".source").first().waitFor();
+  await page.keyboard.press("y");
+  await page.locator(".code.wrap .source").first().waitFor();
+  for (const [i, [old]] of blocks.entries()) {
+    await page.locator(`.file[data-path="wide${i}.txt"]`).click();
+    await page.locator(`.code[aria-label="wide${i}.txt"] .source`).first().waitFor();
+    await code.focus();
+    let seen = 0;
+    for (let at = "top"; at !== "new"; ) {
+      const row = await code.getAttribute("aria-activedescendant");
+      await page.keyboard.press("Alt+ArrowDown");
+      await page.waitForFunction((row) => {
+        const now = document.querySelector(".code").getAttribute("aria-activedescendant");
+        return now && now !== row;
+      }, row);
+      const shown = await code.evaluate((el) => {
+        const { top, bottom } = el.getBoundingClientRect();
+        const rows = [...el.querySelectorAll(".row")].filter((row) => {
+          const box = row.getBoundingClientRect();
+          return box.top >= top - 2 && box.bottom <= bottom + 2;
+        });
+        const text = (row) => row.querySelector(".source").textContent;
+        return {
+          at: text(el.querySelector(".row.active")).split(" ")[0],
+          old: rows.map((row) => Number(/^old (\d+)/.exec(text(row))?.[1])).filter(Boolean),
+        };
+      });
+      assert.ok(shown.old.length && shown.old[0] <= seen + 1, `${shown.old} after ${seen}`);
+      seen = Math.max(seen, shown.old.at(-1));
+      at = shown.at;
+    }
+    assert.equal(seen, old.length, `wide${i}.txt`);
+  }
+  await page.keyboard.press("y");
+  await page.locator(".code:not(.wrap) .source").first().waitFor();
+  git("switch", "-q", "change");
+}
+
 // What a person does with a review from an agent: read its notes beside the code,
 // answer it, and see what the next revision changed.
 export async function readReview(page, root, env, rvw) {
@@ -197,9 +262,15 @@ export async function readReview(page, root, env, rvw) {
   await page.locator(".launcher").waitFor();
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.activeElement.matches(".empty"));
-  await page.keyboard.press("Alt+ArrowDown");
-  // The end says what is left. The next step goes there, and x is still for the file.
+  // The end says what is left. A held key stays there. The next step goes on, and x is
+  // still for the file.
+  await page.keyboard.down("j");
   await notices.filter({ hasText: "This is the last changed file · 2 not read" }).waitFor();
+  await page.keyboard.down("j");
+  await page.keyboard.up("j");
+  await frames(page);
+  assert.equal(await notices.filter({ hasText: "from the top" }).count(), 0);
+  await instead.waitFor();
   await page.keyboard.press("j");
   await at("basket/count.txt", "measured");
   await notices.filter({ hasText: "2 not read, from the top" }).waitFor();
@@ -416,6 +487,8 @@ export async function readReview(page, root, env, rvw) {
   await at("basket/count.txt", "measured");
   await page.keyboard.press("j");
   await instead.waitFor();
+  await button("Show read files").click();
+  await stepsOverRemoved(page, { git, commit, repo });
   agent("withdraw", { review_id: other.review_id });
   // A step from a file under its old name goes on from the new one, also when the
   // part of the list that is there has neither.

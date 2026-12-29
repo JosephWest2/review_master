@@ -210,6 +210,9 @@ export function renderCode(
   let uncover =
     restored !== undefined && options.position?.offset === undefined;
   let ending = false;
+  // The first new line of the change that a step went to, until it is known
+  // whether that is on screen with what it replaced.
+  let ahead: number | undefined;
   let origin: typeof pointer;
   // The line that was last clicked or gone to. Another layout of the same text
   // keeps it, and one that does not show it hands it on.
@@ -1144,6 +1147,7 @@ export function renderCode(
     }
     if (pointer && !pinned && !fontDialog) point(pointer.x, pointer.y);
     else announce();
+    goAhead();
     if (fetching || signal.aborted) return;
     if (missing >= 0) {
       load(Math.max(0, missing - (missing < top ? 128 : 0)), end);
@@ -1299,10 +1303,10 @@ export function renderCode(
     col = 1,
     mode?: "marker" | "extend" | "line" | "step" | "open",
     lastColumn?: number,
-    // The first row that has to be in view with it.
-    from?: number,
+    // A row below that should be in view with it.
+    until?: number,
   ) {
-    openingScroll = undefined;
+    openingScroll = ahead = undefined;
     if (!near) fromClick = false;
     afterJump = options.beginJump();
     // Moving line by line keeps the columns being read.
@@ -1332,13 +1336,17 @@ export function renderCode(
     };
     nameTarget = false;
     const start = heights.top(active);
-    const under = near ? heights.top(active + 1) : start + heights.line;
+    const under = near
+      ? heights.top(active + 1)
+      : heights.top(until ?? active) + heights.line;
     const pane = host.clientHeight;
     // The sums and the browser round. Less than a pixel hides no line.
-    const above = heights.top(from ?? active) < host.scrollTop - 1;
+    const above = start < host.scrollTop - 1;
     if (above || under > host.scrollTop + pane + 1) {
-      const edge = above ? start : Math.min(start, under - pane);
-      host.scrollTop = near ? edge : standing(active, active, from);
+      const least = under - pane;
+      const edge = above ? start : Math.min(start, least);
+      const top = standing(active);
+      host.scrollTop = near ? edge : least > start ? top : Math.max(top, least);
     }
     // A file that opens takes the focus only if it had it before.
     if (mode !== "open") focus();
@@ -1355,19 +1363,18 @@ export function renderCode(
   // Where the pane starts for a jump to these rows. The removed lines right above
   // them are what they replaced, so it starts at the first of those, if all fit
   // and leave half of the pane to the new code.
-  function standing(first: number, last = first, from?: number) {
+  function standing(first: number, last = first) {
     const [start, end] = [heights.top(first), heights.top(last + 1)];
     const pane = host.clientHeight;
     const top = start - roomAbove(pane, end - start);
-    let old = from ?? first;
+    let old = first;
     const removed = (row: number) => {
       const { base, head } = rows.data.get(row) ?? {};
       return base && !head;
     };
-    if (old === first && !removed(first)) while (removed(old - 1)) old--;
+    if (!removed(first)) while (removed(old - 1)) old--;
     const above = heights.top(old);
-    const most = from === undefined ? pane / 2 : pane;
-    const fits = start - above <= most && end - above <= pane;
+    const fits = start - above <= pane / 2 && end - above <= pane;
     return above < top && fits ? above : top;
   }
   // Bring the name, or the start of the line, into its pane.
@@ -1419,27 +1426,51 @@ export function renderCode(
   }
   function change(direction: number, round = true, opening = false) {
     const { changes = [], steps = [] } = page.marks ?? {};
-    // The first new line, if all that it replaced fits above it with a few more
-    // lines. Otherwise a step would pass over removed lines that nobody saw.
-    const room = host.clientHeight - 3 * heights.line;
-    const places = steps.map((step, i) => {
-      const [from] = changes[i];
-      const fits = heights.top(step) - heights.top(from) <= room;
-      return { to: fits ? step : from, from };
-    });
+    const places = changes.map(([from], i) => ({ from, step: steps[i] }));
+    // From a removed line, a step down goes through those that are not on screen yet.
+    let rest = Math.max(active, heights.row(host.scrollTop)) + 1;
+    while (begins(rest + 1)) rest++;
+    const on =
+      !opening && direction > 0
+        ? places.find(({ from, step }) => from <= active && rest < step)
+        : undefined;
+    if (on) on.from = rest;
     if (direction < 0) places.reverse();
-    // A file that opens can be at its first change already. From a removed line a
-    // step leaves its change, as from a new one.
+    // A file that opens can be at its first change already.
     const next = opening
       ? places[0]
-      : places.find(({ to, from }) =>
-          direction > 0 ? from > active : to < active,
+      : places.find(({ from, step }) =>
+          direction > 0 ? from > active : from < active && step !== active,
         );
-    const place = next ?? (round ? places[0] : undefined);
+    const place = on ?? next ?? (round ? places[0] : undefined);
     if (!place) return false;
-    const mode = opening ? "open" : "line";
-    jump(place.to, undefined, 1, mode, undefined, place.from);
+    const { from, step } = place;
+    jump(from, undefined, 1, opening ? "open" : "line", undefined, step);
+    if (step > from) ahead = step;
+    goAhead();
     return true;
+  }
+  // Whether the first line of a row, which can wrap, is on screen, and with it all
+  // of the row above.
+  function begins(row: number) {
+    const bottom = heights.top(row) + heights.line;
+    return visible(row) && bottom <= host.scrollTop + host.clientHeight + 1;
+  }
+  // A step shows what a change removed. It is at the first new line if that is on
+  // screen too, which only the rows themselves tell when lines wrap.
+  function goAhead() {
+    const to = ahead;
+    if (to === undefined) return;
+    let row = active;
+    while (row < to && lines.has(row) && begins(row + 1)) row++;
+    // The rest of the screen is still to come.
+    if (pinned && begins(row) && !lines.has(row)) return;
+    ahead = undefined;
+    if (!pinned || row < to) return;
+    active = row;
+    pinned = "change";
+    if (destination) destination.row = row;
+    announce();
   }
   function autoscroll() {
     if (!drag || !pointer) return;
