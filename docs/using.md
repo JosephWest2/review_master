@@ -247,7 +247,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   the page, and closes when you open another repository.
 - It is to the right of the code when both have room for about 70 columns, and at the bottom
   otherwise. `Shift-v` moves it, and `viewer.second_pane` keeps the choice (`auto`, `right` or
-  `bottom`). Drag the border between them. Each of the two places keeps its size. The line that you
+  `bottom`). Drag the border between them. Each of the two places keeps its size. In a low window the
+  one at the bottom keeps room for about five lines, and a note above gives way to it. The line that you
   read stays at its height meanwhile, or comes up as far as it needs to stay in view.
 - Names there have the same colours, cards, lists and marks. In a comparison it shows only the side of
   the name, and the definition stays marked in blue. A rendered document, *Find*, *Go to line* and the
