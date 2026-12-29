@@ -163,6 +163,13 @@ export async function openWhileTyping(
   const guide = page.locator(".messages .bar").filter({ hasText: "guide wants to show" });
   assert.equal(show("guide", { locations: [label(40)] }), true);
   await guide.filter({ hasText: `${path}:44` }).waitFor();
+  // The marker of the line is also that of a comment, and `c` opens the draft.
+  const reopen = async (text) => {
+    await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
+    await page.keyboard.press("c");
+    await field.waitFor();
+    assert.equal(await field.inputValue(), text);
+  };
   // Each agent hears of its own, whatever becomes of that of another.
   const missed = (session) => agent("context", { review_id: current }, session).not_shown;
   const reported = (test) =>
@@ -185,9 +192,15 @@ export async function openWhileTyping(
   const opened = reported((all) => all.length === 1);
   await files.getByRole("button", { name: "Show", exact: true }).click();
   await opened;
+  await page.locator(".code .range").filter({ hasText: "label 5" }).first().waitFor();
   assert.equal(missed("other"), undefined);
   assert.equal(missed("guide").offered, true);
-  await page.locator(".code .marker.draft").first().click();
+  // The daemon has to know of the box, or the answer cannot say that a show waits.
+  const told = page.waitForResponse(
+    (r) => r.url().endsWith("/owner/viewer_state") && r.ok() && r.request().postDataJSON().writing,
+  );
+  await reopen("Half a ");
+  await told;
   // The last one of an agent takes the place of the one before.
   assert.equal(show("guide", { title: "Two labels", locations: [label(40), label(60)] }), true);
   await guide.filter({ hasText: "Two labels" }).waitFor();
@@ -201,8 +214,7 @@ export async function openWhileTyping(
   assert.equal(await field.count(), 0);
   await page.keyboard.press("Escape");
   await places.waitFor({ state: "detached" });
-  await page.locator(".code .marker.draft").first().click();
-  assert.equal(await field.inputValue(), "Half a long ");
+  await reopen("Half a long ");
   // The offer of a review leaves its own notice alone, and goes when the review does.
   const { review_id } = agent("submit", {
     repo,
