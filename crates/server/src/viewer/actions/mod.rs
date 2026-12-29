@@ -308,6 +308,10 @@ impl Api {
             } else {
                 return Err(invalid("Give locations or change the snapshot or filters"));
             };
+            let moves = !list.is_empty() || v.get("files").is_some() || shot != *from;
+            if window.writing && moves {
+                result["offered"] = json!(true);
+            }
             let checked = self.check_places(repo.clone(), rev, list).await?;
             result["locations"] = json!(checked);
             // viewer_start opens the first command's source. Start on the

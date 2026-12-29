@@ -26,6 +26,17 @@ fn publish_only_the_selected_question_and_deliver_it_to_the_author() {
         "human_reply",
         json!({"thread_id":draft["thread_id"],"body":"Private reply"}),
     );
+    h.owner(
+        "human_reply",
+        json!({"thread_id":draft["thread_id"],"body":"Typo"}),
+    );
+    let edit = ["thread", "edit", id, "--comment", "Typo"];
+    let changed = h.rvw(&[&edit[..], &["--body", "Mine"]].concat());
+    assert_eq!(changed, json!({"discarded":false}));
+    let discard = ["thread", "edit", id, "--comment", "Mine", "--discard"];
+    assert_eq!(h.rvw(&discard), json!({"discarded":true}));
+    let held = h.owner("get_review", json!({"review_id":id}));
+    assert_eq!(held["held_comments"], 2);
     let view = "vw_00000000000000000000000000000001";
     h.owner("viewer_state", json!({"view":view,"report":1,"ack":0,"active":true,
         "context":{"snapshot":shot,"files":{},"file":"f",
