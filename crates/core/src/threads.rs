@@ -395,10 +395,11 @@ impl Store {
                 ));
             }
             // A listener may have seen this push before another listener
-            // answered and released its claim. A new question can still follow.
+            // answered and released its claim. A new question or Reopen can still follow.
             if input.claim
                 && t.comments[0].push
                 && matches!(t.comments.last().unwrap().by, Author::Agent { .. })
+                && !db.with_turns(vec![t.clone()])?[0].person_last
             {
                 return Err(Conflict::PushAnswered.into());
             }
@@ -851,7 +852,14 @@ impl Db {
                 &by,
                 "comment.added",
                 json!({"thread":thread_id::format(id),"comment":comment}),
-            )
+            )?;
+            // An answer to an agent that closed the thread is work again. So is one to a
+            // resolved thread, or nobody who lists the open ones would see it.
+            let t = self.thread(id, None, false)?;
+            if by == "human" && t.state != State::Open {
+                self.transition(&t, State::Open, None, &by, None)?;
+            }
+            Ok(())
         }
     }
 

@@ -695,6 +695,26 @@ async fn push_skips_held_comments_and_only_the_claimant_answers() {
     assert_eq!(published[0].data["thread"]["id"], thread_id::format(first));
     assert_eq!(published[1].data["comment"]["body"], "Second");
     assert_eq!(published[2].data["thread"]["id"], thread_id::format(third));
+    // Reopened by the person, one agent can answer again.
+    for _ in 0..2 {
+        db.resolve(thread, true).await.unwrap();
+        db.resolve(thread, false).await.unwrap();
+        db.reply("b".into(), None, answer(true)).await.unwrap();
+        assert!(matches!(
+            db.reply("a".into(), None, answer(true)).await,
+            Err(Error::Claimed(_))
+        ));
+        let release = Reply {
+            thread,
+            release: true,
+            ..Default::default()
+        };
+        db.reply("b".into(), None, release).await.unwrap();
+        assert!(matches!(
+            db.reply("a".into(), None, answer(true)).await,
+            Err(Error::Conflict(Conflict::PushAnswered))
+        ));
+    }
     // Follow-ups can be discussed, without re-queuing the original push.
     db.human_reply(thread, "And this?".into(), false)
         .await
@@ -1733,6 +1753,62 @@ async fn a_person_sees_whether_they_acted_last_on_a_discussion() {
 }
 
 #[tokio::test]
+async fn a_persons_reply_opens_a_closed_discussion_for_agents() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "first").await;
+    let thread = comment(&db, id).await;
+    let reply = |state| Reply {
+        thread,
+        state,
+        body: Some("Answer".into()),
+        ..Default::default()
+    };
+    let open = async || {
+        let (_, threads) = db.list_open("example".into(), "b".into()).await.unwrap();
+        assert_eq!(db.get(id).await.unwrap().open_threads, threads.len());
+        threads.len()
+    };
+    for held in [false, true] {
+        for state in [State::Declined, State::Addressed, State::Resolved] {
+            db.hold_comments(id, held).await.unwrap();
+            db.reply("a".into(), None, reply(Some(state)))
+                .await
+                .unwrap();
+            let cursor = poll(&db, id, Until::Any).await.cursor;
+            for _ in 0..2 {
+                db.human_reply(thread, "Then say so".into(), false)
+                    .await
+                    .unwrap();
+            }
+            if held {
+                assert_eq!(open().await, 0);
+                db.publish(id).await.unwrap();
+            }
+            assert_eq!(open().await, 1);
+            let watch = Watch::Reviews(vec![id]);
+            let until = Until::Actionable;
+            let page = db.wait("a".into(), watch, cursor, until, Duration::ZERO);
+            let page = page.await.unwrap();
+            // The answers, and once that it is open.
+            let told = ["comment.added", "thread.state_changed", "comment.added"];
+            assert_eq!(names(&page), told);
+            assert_eq!(page.events[1].data["state"], "open");
+            let claim = Reply {
+                claim: true,
+                ..reply(None)
+            };
+            db.reply("b".into(), None, claim).await.unwrap();
+            let release = Reply {
+                thread,
+                release: true,
+                ..Default::default()
+            };
+            db.reply("b".into(), None, release).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn agent_release_returns_open_work_to_waiters_without_replaying_changes() {
     let clock = Clock::default();
     let db = clock.memory().await;
@@ -2172,10 +2248,9 @@ async fn explicit_publish_human_replies_and_agent_actions_use_distinct_filters()
         )
         .await
         .unwrap();
-    assert_eq!(names(&page), ["comment.added"]);
+    assert_eq!(names(&page), ["comment.added", "thread.state_changed"]);
     assert_eq!(page.events[0].data["comment"]["body"], "Draft");
     assert!(poll(&db, id, Until::Response).await.timed_out);
-    db.resolve(thread, false).await.unwrap();
     assert_eq!(db.threads(id).await.unwrap()[0].state, State::Open);
 }
 
