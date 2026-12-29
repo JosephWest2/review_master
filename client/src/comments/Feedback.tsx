@@ -225,7 +225,11 @@ export function feedback(
   }
   // It was not saved. Without a clear answer it can be there.
   function refused(d: Draft, e: unknown) {
-    if (e instanceof OwnerError && e.status < 500 && e.status !== 408)
+    if (
+      e instanceof OwnerError &&
+      e.status < 500 &&
+      ![401, 408].includes(e.status)
+    )
       remember(d, undefined);
   }
   let prior: Element | null;

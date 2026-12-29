@@ -1404,7 +1404,9 @@ export async function firstFile(page, root, env, rvw, pair) {
   assert.equal(page.url(), start);
   assert.equal(await page.locator(".banner").count(), 0, "nothing changed on disk");
   const saved = Promise.withResolvers();
+  let answers = false;
   const post = async (route) => {
+    if (answers) return route.continue();
     await route.fetch();
     saved.resolve();
   };
@@ -1414,10 +1416,11 @@ export async function firstFile(page, root, env, rvw, pair) {
   assert.equal(await field.inputValue(), "Why here?");
   // The page never hears that it was saved. After a reload it is there once.
   await saved.promise;
-  await page.unroute("**/owner/comment", post);
+  answers = true;
   const again = page.waitForResponse("**/owner/comment");
   await page.reload();
   await again;
+  await page.unroute("**/owner/comment", post);
   await page.waitForURL((url) => url.href !== start);
   await page.locator(".code .marker").waitFor();
   await page.keyboard.press("t");
