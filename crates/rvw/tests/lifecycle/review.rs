@@ -2939,6 +2939,118 @@ fn repository_probe_reports_git_errors() {
             "{output:?}"
         );
     }
+    for (script, expected) in [
+        (None, "Git missing from PATH (need Git 2.36 or later)"),
+        (
+            Some("#!/bin/sh\necho git version 2.30.1\n"),
+            "found Git 2.30.1, need Git 2.36 or later",
+        ),
+    ] {
+        let home = Home::repo();
+        let git = home.root.path().join("git");
+        if let Some(script) = script {
+            fs::write(&git, script).unwrap();
+            fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut list = home.agent();
+        list.env("PATH", home.root.path());
+        let text = String::from_utf8(list.arg("list").output().unwrap().stdout).unwrap();
+        assert!(text.contains(expected), "{text}");
+    }
+}
+
+#[test]
+fn a_failed_read_names_its_reason_or_leaves_it_in_the_log() {
+    let home = Home::repo();
+    let path = std::env::var_os("PATH").unwrap();
+    let real = std::env::split_paths(&path).map(|dir| dir.join("git"));
+    let real = real.into_iter().find(|git| git.is_file()).unwrap();
+    let git = home.root.path().join("git");
+    // Only the command that reads the objects fails.
+    let fails = |script: &str| {
+        let text = format!(
+            "#!/bin/sh\ncase \"$*\" in *cat-file*) {script};; esac\nexec '{}' \"$@\"\n",
+            real.display()
+        );
+        let new = git.with_extension("new");
+        fs::write(&new, text).unwrap();
+        fs::set_permissions(&new, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::rename(new, &git).unwrap();
+    };
+    let submit = || {
+        let mut submit = home.agent();
+        submit.env("PATH", home.root.path());
+        let out = submit.args(["submit", "--head", "HEAD"]).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let log = || fs::read_to_string(home.data().join("daemon.log")).unwrap();
+    for (script, expected) in [
+        (
+            "echo 'fatal: index file corrupt' >&2; exit 128",
+            "its index is damaged",
+        ),
+        (
+            "echo SECRET >&2; exit 1",
+            "Cannot read the local Git repository.",
+        ),
+        // Not a known one, and a read says nothing about the configuration.
+        (
+            "echo 'fatal: SECRET' >&2; exit 128",
+            "Cannot read the local Git repository.",
+        ),
+    ] {
+        fails(script);
+        let text = submit();
+        assert!(text.contains(expected), "{script}: {text}");
+    }
+    assert!(log().contains("git cat-file failed: git exited with exit status: 128"));
+    assert!(log().contains("git cat-file failed: git exited with exit status: 1"));
+    assert!(!log().contains("SECRET") && !log().contains("index is damaged"));
+    // The answer is the same when the log cannot be written.
+    home.stop();
+    let mut command = home.agent();
+    command.env("PATH", home.root.path());
+    let mut server = Home::foreground_with(command);
+    drop(server.stderr.take());
+    fails("exit 1");
+    let text = submit();
+    assert!(
+        text.contains("Cannot read the local Git repository."),
+        "{text}"
+    );
+
+    success(
+        home.agent()
+            .args(["config", "set", "git.timeout_ms=2000"])
+            .output()
+            .unwrap(),
+    );
+    fails("exec /bin/sleep 20");
+    let text = submit();
+    assert!(text.contains("Git timed out"), "{text}");
+    home.stop();
+    server.wait().unwrap();
+}
+
+#[test]
+fn an_object_that_a_partial_clone_left_out_is_named() {
+    let home = Home::repo();
+    home.git(&["config", "uploadpack.allowFilter", "true"]);
+    let from = format!("file://{}/repo", home.root.path().display());
+    home.git(&["clone", "-q", "--filter=blob:none", &from, "../partial"]);
+    let submit = |base: &str| {
+        let mut submit = home.agent();
+        submit.current_dir(home.root.path().join("partial"));
+        submit.args(["submit", "--head", "HEAD", "--base", base]);
+        let out = submit.output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = submit("HEAD~1");
+    // Git 2.45 and newer says itself that the object is missing.
+    assert!(
+        text.contains("Run git fetch --refetch --no-filter") || text.contains("missing local blob"),
+        "{text}"
+    );
 }
 
 #[test]

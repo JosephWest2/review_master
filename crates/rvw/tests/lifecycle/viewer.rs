@@ -802,7 +802,8 @@ fn first_screen() {
 
 #[test]
 fn a_person_opens_a_repository_with_their_usual_comparison() {
-    let h = Home::repo();
+    // Without an opener of its own, rvw starts the real browser on macOS.
+    let h = super::actions::launch_fixture("exit 0");
     let repo = h.root.path().join("repo");
     h.git(&["branch", "steady"]);
     h.rvw(&["list"]);
@@ -835,17 +836,17 @@ fn a_person_opens_a_repository_with_their_usual_comparison() {
             "{input}"
         );
     }
-    let output = || {
-        let out = h.agent().arg(".").output().unwrap();
-        String::from_utf8(out.stdout).unwrap()
-    };
+    let path = std::env::var("PATH").unwrap();
+    let path = format!("{}:{path}", h.root.path().display());
+    let output = || success(h.agent().env("PATH", &path).arg(".").output().unwrap());
     let notice = "Opened without the comparison with gone: missing local commit gone";
     assert!(!output().contains("Opened without the comparison"));
     set("gone", &["--repo", "."]);
     let opened = person();
     assert_eq!(base(&opened), Value::Null);
     assert_eq!(opened["notice"], notice);
-    assert!(output().contains(notice));
+    let text = output();
+    assert!(text.contains(notice), "{text}");
 }
 
 #[test]

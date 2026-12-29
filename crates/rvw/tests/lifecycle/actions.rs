@@ -328,7 +328,7 @@ fn notes_survive_restart_and_recheck_against_the_displayed_side() {
     assert_eq!(h.owner("viewer_notes", json!({"snapshot":shot})), json!([]));
 }
 
-fn launch_fixture(script: &str) -> Home {
+pub(super) fn launch_fixture(script: &str) -> Home {
     let h = Home::repo();
     let opener = if cfg!(target_os = "macos") {
         "open"
