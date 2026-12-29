@@ -89,6 +89,9 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   ticked yet, you start at the top. A link to a specific item still takes you there. An item
   without line ranges opens at the first change of its file. A review
   without a reading list opens at the first change of the first changed file.
+- A file that you open from *Find a file* or the explorer is its first entry that is not checked off, or
+  the first if all are. The file that is open stays at its entry. A jump through the code or from a
+  search leaves your place in the list.
 - The current item's note opens at the top right, below the controls in a narrow window, and takes
   up to 40% of the window's height (`viewer.note_height`), less while Peek is open. Its place
   stays free for an item without a note, so the controls do not move. A note with a diagram takes all of
@@ -140,7 +143,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   open file if it changed, and the reading list marks the entries it touches; *Submitted* restores
   both sides.
 - You can look at any other comparison in a review; check-offs and your answer stay with the
-  submitted one. A comment made there anchors to the review's head or base when its line exists.
+  submitted one. An entry whose lines are not in the code on screen brings the submitted one back. A
+  comment made there anchors to the review's head or base when its line exists.
   Otherwise it belongs to the whole review, and **Outside the review** shows the file, line,
   version and quote it was written at.
 
@@ -333,8 +337,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - Where an index has less than the parser, you get the parser's: the comment of a declaration that
   the index does not describe, and the import for the name of a Go package. In Rust and Python the
   name of a module leads to its file.
-- `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python
-  and Go [project in the repository](#precise-index-projects), one at a time. The first build fetches the
+- `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python, Go
+  and Java [project in the repository](#precise-index-projects), one at a time. The first build fetches the
   indexer and a private Node runtime where needed. Builds can run project code and take minutes.
   The parser keeps answering while they run. [Choose one language](agents.md#which-operations-are-where)
   to build or detach with `--language`, or one directory with `--project`. `rvw index detach <rev>` clears them all.
@@ -346,6 +350,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   dependencies. If they are missing, `rvw .`, `rvw index list --repo .` and the answer to the
   build request say so before the build runs. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
+- [Java](#java-projects) needs a JDK, 17 or newer, and the project's Maven or Gradle.
 - You can commit while an index builds. If a file or another input differs at the end, or a file was
   changed and changed back, the build discards the result, names a file and asks you to build again.
   For Rust, a new file counts only if it is source, a manifest or a Cargo or toolchain setting. A file the indexer reached through a link to a
@@ -368,7 +373,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   `index.rebuild_seconds` to have what was built once built again when its code has been unchanged for
   that long. This happens only while a window shows the repository. After three builds in a row
   during which files changed it waits for the next edit, because the build itself can be what writes
-  them, and after three that failed it waits until you ask. The panel says so.
+  them, and after three that failed it waits until you ask. The panel says so. Java source that does
+  not compile yet is no such failure: the next edit starts another build.
   A file that something writes after each build, such as a log, keeps it building unless Git ignores
   the file. A project whose index you detach is not built again by itself, until you ask for it.
 - The status line says *Building index…* during a build, or that it waits for one of another
@@ -378,7 +384,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - TypeScript and JavaScript check extended and referenced configs, root lockfiles and package
   manager install markers. Python checks the active virtual environment, interpreter, package
   names, distribution versions and `.pth` files. Go checks the module, workspace, sums, vendor
-  manifest, toolchain and Go settings. A Python or TypeScript index built without packages is out
+  manifest, toolchain and Go settings. Java checks the JDK, `~/.m2/settings.xml`, Gradle's
+  `gradle.properties` and the Java, Maven, Gradle and Android variables. A Python or TypeScript index built without packages is out
   of date once they are installed. An index answers for the settings shown by
   `rvw index list` and when opening a repository. Only `rvw index build` compares the
   caller's environment and rebuilds for different settings, even after a restart.
@@ -388,7 +395,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   running, until then. Use `--repo` to check one working tree. Without it, list checks
   each repository with a saved index.
   A hand edit inside an unexported installed package or the Go module cache that leaves names,
-  versions and install markers unchanged can go unnoticed until the next build.
+  versions and install markers unchanged, or a Java dependency installed again under the same
+  version, can go unnoticed until the next build.
 - A build removes this repository's older indexes. Those of the last five commits built stay
   (`index.max_commits`), and those of uncommitted states that a page read in the last day. Any that
   is in a review, has a comment or is in an open window stays too, and one attached by hand until you
@@ -434,7 +442,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   back when you close the bar, and the options also when you type another query.
 - Find a file with Ctrl+P by typing words in any order, skipping letters as needed.
   A capital makes that word case-sensitive, `'word` matches consecutive letters,
-  `^word` and `word$` anchor the path and `!word` excludes it.
+  `^word` and `word$` anchor the path and `!word` excludes it. Files that the comparison deletes come
+  after the others.
 - Go to a line. *Back* returns from one that was out of view.
 - The explorer shows every file of the snapshot (a commit exactly, a working tree without ignored
   files), with status letters in a comparison and a dot on listed files, and reveals the open file.
@@ -449,8 +458,10 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   Scroll sideways in Files or the reading list, or pause over a cut-off name to see its full path.
 - Click *Filter* or press `Shift+E` to open the file filters. Click *Filter* again or press
   `Esc` in a field to close them without clearing them.
-- *Filter* narrows the tree by Include and Exclude (regular expressions on the path), Contains
-  and Lacks (text in the file) and, in a comparison, Changed only.
+- *Filter* narrows the tree by Include and Exclude (file patterns), Contains
+  and Lacks (text in the file) and, in a comparison, Changed only. Patterns are separated by commas:
+  `*.yaml` and `docs/` match at any depth and `./docs/` only at the top. `**` crosses folders, and
+  `*.{ts,tsx}` is either. `.*` in a field makes it a regular expression.
 - The location list shows definitions, uses, search results and agents' lists without moving the
   code; you step through it, and *Earlier lists* recalls the last eight. With a search, the first
   `Esc` closes the bar and the next one the results. A list of
@@ -706,7 +717,8 @@ git` lists the reader limits you can change. These you cannot:
 ### Precise index projects
 
 A build looks for `Cargo.toml`, `tsconfig.json`, `jsconfig.json`, `package.json`,
-`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt` and `go.mod` in the saved tree and
+`pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `go.mod`, `pom.xml`,
+`settings.gradle`, `build.gradle` and their `.kts` forms in the saved tree and
 builds the directories that also hold source of that language.
 
 - `Pipfile` and `pyrightconfig.json` mark a Python project too.
@@ -743,6 +755,29 @@ builds the directories that also hold source of that language.
   and building again builds it. When a Rust build writes `Cargo.lock`, an index that was current
   needs a new build.
   Beyond the limit it is listed as cancelled, with the reason.
+
+### Java projects
+
+scip-java compiles main and test sources with the project's own Maven or Gradle build, using your
+caches and settings as that build would. The source has to compile.
+
+- The build runs in a private copy of the saved files, the ignored build inputs and the Git
+  history. Your `target/`, `build/` and `.gradle` are neither read nor written, so each build
+  compiles everything and needs disk space for it. Other worktrees in the repository and links that
+  lead out of it are left out. A build that reads files outside by relative path does not find
+  them, and one whose settings name an absolute path still writes there.
+- scip-java cannot build under a path with a space. If the data directory has one, as on macOS,
+  the copy is made in `~/Library/Caches/review-master`, on Linux in `~/.cache/review-master`.
+- The wrapper (`mvnw` or `gradlew`) closest above the project is used, then `mvn` or `gradle`
+  on `PATH`. A directory with both kinds of build uses Maven, unless only Gradle has a wrapper.
+- `JAVA_HOME` is used, then the JDK of `java` on `PATH`. If neither is 17 or newer and starts,
+  another JDK in a usual location is used, 21 first. `rvw index list` shows the choice.
+- Maven runs without the Enforcer, Checkstyle, Spotless and RAT checks. A module that needs another
+  one's packaged file, such as a shaded jar, finds it only after `mvn install`, which writes
+  `target/` directories into the checkout and the modules into `~/.m2`.
+- Generated sources are compiled and then skipped, since the saved tree does not hold them.
+- Error Prone options that span several lines in `pom.xml` make the compile fail in scip-java
+  0.14.2.
 
 ### Precise index limits
 

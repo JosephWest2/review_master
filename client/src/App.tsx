@@ -377,6 +377,8 @@ export function App() {
   const [touched, setTouched] = createSignal<{
     at: Comparison;
     ids: string[];
+    // The snapshot has no files at all.
+    empty: boolean;
   }>();
   const [explorer, setExplorer] = createSignal<ExplorerActions>();
   let compare: (() => void) | undefined;
@@ -1359,19 +1361,39 @@ export function App() {
     if (initial) update(next);
     else remember(next);
   }
+  // Whether the lines of an entry, or its range on one side, are those on screen.
+  // In a review they belong to the code of its revision, and old ones to its base.
+  function onScreen({ target }: Item, side?: Side) {
+    if (!snapshot().review_id) return true;
+    const own = rev()?.payload;
+    const same = (side: "head" | "base") => {
+      const [a, b] = [payload()?.[side], own?.[side]];
+      return (
+        (!!a?.tree && a.tree === b?.tree) ||
+        JSON.stringify(a) === JSON.stringify(b)
+      );
+    };
+    if (side !== "base" && !same("head")) return false;
+    if (side === "head" || !target.base_lines?.length) return true;
+    return snapshot().base_revision === undefined && same("base");
+  }
+  // The load that brings the comparison of an entry, and the place it goes to.
+  let bringing: { load: typeof loading; to: string } | undefined;
   function go(item: Item, itemJump = true, at: Partial<Place> = {}) {
     round = Number.NEGATIVE_INFINITY;
-    const { review_id, revision, base_revision } = snapshot();
-    // Its old lines bring the review's own comparison.
-    if (item.target.base_lines?.length && review_id) drop();
-    if (
-      item.target.base_lines?.length &&
-      review_id &&
-      base_revision !== undefined
-    ) {
-      const next = itemPlace({ review_id, revision }, item);
+    const { review_id, revision } = snapshot();
+    const here = onScreen(item);
+    // An entry brings the comparison that its lines are from.
+    if (review_id && (!here || item.target.base_lines?.length)) drop();
+    if (!here) {
+      const own = itemPlace({ review_id, revision }, item);
+      const next = { ...own, itemJump, ...at };
+      const to = JSON.stringify([own, at.range]);
+      // A second press or click does not start it again.
+      if (loading && loading === bringing?.load && bringing.to === to) return;
       // An exploration gives the threads other places.
-      void open({ ...next, itemJump, ...at }, shot() ? undefined : "shown");
+      void open(next, shot() ? undefined : "shown");
+      bringing = { load: loading, to };
       return;
     }
     move({ ...itemPlace(snapshot(), item), itemJump, ...at });
@@ -1406,14 +1428,31 @@ export function App() {
   }
   function goRange(item: Item, range: ItemRange) {
     batch(() => {
-      go(item, true, atRange(displayed(item, range), item.target.path));
+      const path = onScreen(item) ? item.target.path : undefined;
+      go(item, true, atRange(displayed(item, range), path));
       setRendered(false);
     });
   }
+  // The entry that a file is on the list with: the one it is open at, or the first
+  // one not checked off.
+  function entryOf(path: string) {
+    const all = items().filter(
+      (item) =>
+        item.target.path === path && !item.target.missing && onScreen(item),
+    );
+    const here = all.find((i) => i.id === current()?.id);
+    if (here) return here;
+    return all.find((i) => !checked(ticks().checks, i)) ?? all[0];
+  }
+  // A file that a person opens by its name, unlike a jump through the code.
   function file(path: string) {
+    const listed = entryOf(path);
+    if (listed && !newer()) return go(listed);
     const item = selectedItem();
     const reading = item && { id: item.id, target: item.target };
-    const next = { ...newest(), target: { path }, reading };
+    const next = listed
+      ? { ...itemPlace(newest(), listed), itemJump: true }
+      : { ...newest(), target: { path }, reading };
     if (!newer()) return move(next);
     dismissSidebar();
     open(next);
@@ -2661,16 +2700,22 @@ export function App() {
       (after === "always_next"
         ? current()?.id === item.id
         : after !== "stay" && advance);
+    const open = current()?.id === item.id;
+    const old = range ? range.side === "base" : item.target.base_lines?.length;
+    // The open entry can be there with the lines of another comparison.
+    const other = open && !onScreen(item, range?.side);
+    // Its lines, or another place, are on their way.
+    if (advance && other && loading && !loading.looks) return;
     if (
       read &&
-      (range ? range.side === "base" : item.target.base_lines?.length) &&
       !item.target.missing &&
       // Old lines can only be read, and checked off, in the source.
-      (current()?.id !== item.id || documentMode() || !display()?.oldRanges)
+      (other || (old && (!open || documentMode() || !display()?.oldRanges)))
     ) {
       if (range) goRange(item, range);
       else go(item);
-      toast("Showing the old lines. Check again once read.");
+      const lines = old ? "the old lines" : "the lines of this entry";
+      toast(`Showing ${lines}. Check again once read.`);
       return;
     }
     const here = place();
@@ -3714,7 +3759,9 @@ export function App() {
                     if (!place()?.target)
                       move({ ...snapshot(), target: { path }, change }, true);
                   }}
-                  touched={(ids) => setTouched({ at: listed(), ids })}
+                  touched={(ids, empty) =>
+                    setTouched({ at: listed(), ids, empty })
+                  }
                 />
               </aside>
               <Show when={sidebar()}>
@@ -3960,6 +4007,7 @@ export function App() {
                 </div>
                 <Code
                   place={openedAt() as Place}
+                  empty={touched()?.at === listed() && !!touched()?.empty}
                   badge={[
                     arrival()?.badge ?? rangeLabel(),
                     compared() && newOnly() && baseVisit() && !documentMode()

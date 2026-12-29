@@ -746,6 +746,21 @@ mod tests {
     }
 
     #[test]
+    fn filters_are_expressions_or_lists_of_patterns() {
+        let filters = super::super::filters;
+        let old = json!({"include":"\\.rs$"});
+        let next = |patch| filters(&old, Some(&patch));
+        let exclude = json!({"exclude":["docs/","*.{md"]});
+        assert_eq!(
+            next(exclude).unwrap(),
+            json!({"include":"\\.rs$","exclude":["docs/","*.{md"]})
+        );
+        assert_eq!(next(json!({"include":[]})).unwrap(), json!({}));
+        assert!(next(json!({"include":"*.rs"})).is_err());
+        assert!(next(json!({"include":[1]})).is_err());
+    }
+
+    #[test]
     fn cancellation_during_quote_check_keeps_only_live_filters_and_the_new_patch() {
         let windows = Windows::default();
         let shot = json!({"review_id":"rv_1","revision":1});

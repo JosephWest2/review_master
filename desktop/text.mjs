@@ -794,7 +794,7 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   // The explorer has its rows when it is shown again, also when a filter has
   // changed them in between.
   const include = page.locator(".files input").first();
-  for (const filter of ["", "^1"]) {
+  for (const filter of ["", "1*"]) {
     await tree.evaluate((el) => {
       el.scrollTop = 1000;
     });

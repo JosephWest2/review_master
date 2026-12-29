@@ -110,3 +110,14 @@ test("folding and matching preserve whole characters and their positions", () =>
   assert.equal(find([emoji], "😂").length, 0);
   assert.deepEqual(find([emoji], "𐈂.")[0].marks, new Set([1, 2]));
 });
+
+test("a deleted file comes after the others, however well it matches", () => {
+  const list = [
+    candidate({ path: "plan.md", status: "Deleted" }),
+    candidate({ path: "docs/old/planning-of-meals.md" }),
+  ];
+  assert.deepEqual(
+    find(list, "plan.md").map((m) => m.file.path),
+    ["docs/old/planning-of-meals.md", "plan.md"],
+  );
+});
