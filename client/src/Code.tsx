@@ -120,12 +120,23 @@ export interface Display {
     line: () => number | undefined;
     // Where the reader scrolled to.
     scrolled: () => Place["scrolled"];
+    // The line at the top of the pane, wherever the pointer is, and how far it is past
+    // that. It is negative for a block that starts further down.
+    seen: () => { line: number; offset: number } | undefined;
+    shows: (line: number) => boolean;
     focus: () => void;
     commands: () => Command[];
     // Goes to a heading or a footnote, or to the top. False without such a one.
     to: (name?: string) => boolean;
     rows: Rows;
   };
+}
+
+// What the footer says of a pane: a line of it, and the side that is pointed at.
+export interface Status {
+  text: string;
+  side?: Side;
+  indexed?: boolean;
 }
 
 export function Code(props: {
@@ -156,7 +167,7 @@ export function Code(props: {
   // Says what a link did not find, until the next one.
   say: (text: string) => void;
   source: (page?: Page) => void;
-  report: (status: string, side?: Side, indexed?: boolean) => void;
+  report: (status: Status) => void;
   display: (display?: Display) => void;
   expand: (
     kind: Kind,
@@ -205,15 +216,27 @@ export function Code(props: {
   // it is higher here, or it is a footnote. A diagram there gets its height later.
   function keepMarked(line: number) {
     const doc = documentPane();
-    const block = doc && blockAt(doc, line);
-    if (!block) return;
-    const { top, bottom } = doc.getBoundingClientRect();
-    const at = topOf(block) + intoBlock(block, line);
+    const at = doc ? topOfLine(doc, line) : undefined;
+    if (!doc || at === undefined) return;
+    const { top } = doc.getBoundingClientRect();
     const later = [...doc.querySelectorAll(".md-diagram")].some((node) => {
       const box = node.getBoundingClientRect();
       return box.bottom > top && box.bottom <= at;
     });
-    if (later || at < top || at > bottom - 40) openDocument(line);
+    if (later || !shows(line)) openDocument(line);
+  }
+  function topOfLine(doc: Element, line: number) {
+    const block = blockAt(doc, line);
+    return block && topOf(block) + intoBlock(block, line);
+  }
+  // Whether the document has this line in the pane. One it opened at can be a
+  // fraction of a pixel above.
+  function shows(line: number) {
+    const doc = documentPane();
+    const at = doc ? topOfLine(doc, line) : undefined;
+    if (!doc || at === undefined) return false;
+    const { top, bottom } = doc.getBoundingClientRect();
+    return at > top - 1 && at <= bottom - 40;
   }
   function documentTo(name?: string) {
     const doc = documentPane();
@@ -336,7 +359,24 @@ export function Code(props: {
     };
     // Moving to the toolbar leaves the last visible block as the target.
     if (pointed && doc.contains(pointed) && visible(pointed))
-      return Number(pointed.dataset.lines?.split("-")[0]);
+      return linesOf(pointed)[0];
+    const target = topBlock(doc);
+    return target && linesOf(target)[0];
+  }
+  function documentSeen() {
+    const doc = documentPane();
+    const target = doc && topBlock(doc);
+    if (!target) return;
+    const [first, last] = linesOf(target);
+    const { top, height } = target.getBoundingClientRect();
+    const past = topOf(doc) - top;
+    if (past <= 0) return { line: first, offset: past };
+    // The line among those of a block that is taller than the pane.
+    const lines = Math.floor((past / height) * (last - first + 1));
+    return { line: Math.min(last, first + lines), offset: 0 };
+  }
+  function topBlock(doc: Element) {
+    const { top, bottom } = doc.getBoundingClientRect();
     // Skip whole offscreen subtrees. A list or table can span the
     // viewport even though its first visible row is far from its start.
     let first: HTMLElement | undefined;
@@ -363,8 +403,7 @@ export function Code(props: {
     const diagram =
       firstTop > (top + bottom) / 2 &&
       clipped?.closest<HTMLElement>(".md-diagram");
-    const target = diagram || (first ?? clipped);
-    if (target) return Number(target.dataset.lines?.split("-")[0]);
+    return diagram || (first ?? clipped);
   }
   const [message, setMessage] = createSignal("");
   const [notices, setNotices] = createSignal("");
@@ -409,7 +448,7 @@ export function Code(props: {
     setVisible(false);
     setNotices("");
     setCut("");
-    props.report("");
+    props.report({ text: "" });
     if (!input || place.target?.missing) {
       setMessage(
         place.target?.missing
@@ -503,6 +542,8 @@ export function Code(props: {
               first,
               line: documentLine,
               scrolled: documentScrolled,
+              seen: documentSeen,
+              shows,
               focus: focusDocument,
               commands: documentCommands,
               to: documentTo,
@@ -531,7 +572,7 @@ export function Code(props: {
             if (!documentTo(place.heading))
               props.say(`${page.path} has no heading “${place.heading}”`);
           setMessage("");
-          props.report("Markdown");
+          props.report({ text: "Markdown" });
           props.ready();
           return;
         } catch (error) {
@@ -688,23 +729,22 @@ export function Code(props: {
               ? `The end of this file does not show, because the browser cannot draw a page this tall. Smaller text ${page.comparison && input.layout !== "new" ? "or New only " : ""}shows more of it, and your editor shows all`
               : "",
           ),
-        report: (line, side) => {
+        report: (line, side, pointed) => {
           const { links } = file;
           const attached = links.attached(side);
           const limit = !attached && links.leftOut(side);
           const text = `${language} · ${side} line ${line}`;
           const cut = file.page?.[side].syntax?.limit;
-          props.report(
-            [
-              text,
-              limit && `Index incomplete: ${limit}`,
-              cut && `Colors incomplete: ${cut}`,
-            ]
-              .filter(Boolean)
-              .join(" · "),
-            side,
-            attached,
-          );
+          const parts = [
+            text,
+            limit && `Index incomplete: ${limit}`,
+            cut && `Colors incomplete: ${cut}`,
+          ];
+          props.report({
+            text: parts.filter(Boolean).join(" · "),
+            side: pointed,
+            indexed: links.attached(pointed),
+          });
         },
       });
       props.viewer(viewer);

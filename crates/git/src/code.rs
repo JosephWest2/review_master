@@ -18,6 +18,9 @@ impl SnapshotStore for Unsaved {
     fn get(&self, id: &str, limit: usize) -> Result<Vec<u8>> {
         self.0.get(id, limit)
     }
+    fn start(&self, id: &str, length: usize) -> Result<Vec<u8>> {
+        self.0.start(id, length)
+    }
     /// Nothing has to be fetched only to be saved.
     fn contains(&self, _: &str) -> bool {
         true

@@ -16,6 +16,7 @@ export async function listsAndFind(page, { repo, put, commit, agent }) {
   const words = "some words of a long line ".repeat(20);
   put("prose.txt", `${`${words}\n\n`.repeat(300)}${words}the end\n`);
   put("far.ts", `${"\n".repeat(99)}export function farAway() {}\n${"\n".repeat(99)}`);
+  put("pipe.h", "#define PIPE_BUF\t4096\t/* bytes\tat once */\n");
   put("run.sh", 'x=1\necho "$x-$x"\nqemu="$qemu$QEMU_SUFFIX"\n');
   put(
     "cost.ts",
@@ -311,6 +312,136 @@ farAway();
   await found.locator(".results button").nth(20).waitFor();
   await scrollOn(found.locator(".results button"));
   await tabsOn();
+  // The arrow keys choose a result and open nothing. Enter opens it, and then the
+  // next one. A screen reader follows the choice from the field.
+  await all.fill("handler(");
+  const row = (at) => page.locator(`.results [role=option][aria-selected=true]:nth-child(${at})`);
+  const current = (text) =>
+    page.waitForFunction(
+      (text) => String([...(CSS.highlights.get("current-match") ?? [])]) === text,
+      text,
+    );
+  await page
+    .locator(".results button mark")
+    .getByText("handler(", { exact: true })
+    .nth(3)
+    .waitFor();
+  const before = await page.locator(".code").getAttribute("aria-label");
+  await press("ArrowDown");
+  await press("ArrowUp");
+  await row(1).waitFor();
+  await press("ArrowDown");
+  await press("ArrowDown");
+  await press("ArrowUp");
+  await row(2).waitFor();
+  assert.equal(await all.getAttribute("aria-activedescendant"), await row(2).getAttribute("id"));
+  assert.equal(await page.locator(".code").getAttribute("aria-label"), before);
+  const paths = await page
+    .locator(".results button")
+    .evaluateAll((rows) => rows.map((row) => row.title.split(" · ")[0]));
+  for (const [keys, at] of [
+    [["Enter"], 2],
+    [["Enter"], 3],
+    [["ArrowUp", "F8"], 2],
+  ]) {
+    for (const key of keys) await press(key);
+    await row(at).waitFor();
+    await page.locator(`.code[aria-label="${paths[at - 1]}"]`).waitFor();
+    await current("handler(");
+  }
+  // A long line is cut so that its match shows. Another place takes the mark away.
+  await all.fill("THE.END");
+  await bar.getByLabel("Regular expression").click();
+  const late = page.locator(".results button mark").getByText("the end", { exact: true });
+  await late.waitFor();
+  const whole = await late.evaluate((mark) => {
+    const [ink, cell] = [mark, mark.closest("code")].map((el) => el.getBoundingClientRect());
+    return ink.left >= cell.left && ink.right <= cell.right + 1;
+  });
+  assert.ok(whole, "the match is cut off");
+  await all.focus();
+  await press("ArrowDown");
+  await press("ArrowDown");
+  await row(1).waitFor();
+  await press("Enter");
+  await bar.getByLabel("Regular expression").click();
+  await page.locator(".items").getByText("run.sh").first().click();
+  await current("");
+  // The keys count that come before the results.
+  await all.evaluate((field) => {
+    field.focus();
+    field.value = "chain(";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    for (const key of ["ArrowDown", "ArrowDown", "ArrowDown", "Enter"])
+      field.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  });
+  await row(3).waitFor();
+  await active("chain(2)");
+  await current("chain(");
+  // Other places in the same file take the mark away: a definition, a line in view or
+  // out of it, and a match of Find, also when Find closes.
+  const again = async (at, line) => {
+    await press("Control+Shift+F");
+    for (let i = 0; i < at; i++) await press("ArrowDown");
+    await press("Enter");
+    await active(line);
+    await current("chain(");
+    await press("Escape");
+  };
+  await press("Escape");
+  await point(page, "chain(3)", "chain");
+  await press("g");
+  await current("");
+  // A mark out of view is there again at the start.
+  const unmarked = async () => {
+    await press("Home");
+    await active("function chain");
+    await frames(page);
+    await current("");
+  };
+  for (const line of ["5", "71"]) {
+    await again(1, "function chain");
+    await press("Control+g");
+    await page.getByRole("dialog", { name: "Go to line" }).locator("input").fill(line);
+    await press("Enter");
+    await active(`chain(${line - 1})`);
+    await unmarked();
+  }
+  // Find starts at the result that was opened.
+  await again(3, "chain(2)");
+  await press("Control+f");
+  await finds("chain(");
+  await press("Enter");
+  await bar.getByText("3 / 71").waitFor();
+  await field.fill("obj");
+  await finds("obj");
+  await press("Enter");
+  await current("obj");
+  await press("Escape");
+  await unmarked();
+  // A row reads in the order of the file, also with tabs in it.
+  await press("Control+Shift+F");
+  // So does one whose match ends in a blank.
+  for (const text of ["4096", "#define "]) {
+    await all.fill(text);
+    const tabbed = page.locator(".results button code").filter({ hasText: "PIPE_BUF" });
+    await tabbed.locator("mark").getByText(text.trim(), { exact: true }).waitFor();
+    const seen = await tabbed.evaluate((code) => {
+      const nodes = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+      const letters = [];
+      for (let text = nodes.nextNode(); text; text = nodes.nextNode())
+        for (let i = 0; i < text.length; i++) {
+          const range = document.createRange();
+          range.setStart(text, i);
+          range.setEnd(text, i + 1);
+          letters.push([range.getBoundingClientRect().left, text.data[i]]);
+        }
+      letters.sort(([a], [b]) => a - b);
+      return letters.map(([, letter]) => letter).join("");
+    });
+    const row = seen.replace(/\s/g, " ");
+    assert.equal(row, "#define PIPE_BUF 4096 /* bytes at once */");
+  }
   // Other results are there at once, also where the last ones were scrolled down.
   await all.fill("handler");
   const others = page.locator(".locations").filter({ hasText: "Search · handler" });
@@ -398,4 +529,24 @@ farAway();
   await page.locator(".empty").getByText("F8 goes on to the next result.").waitFor();
   await page.unroute(read);
   agent("withdraw", { review_id });
+
+  // So does a change that the keys go to.
+  put("run.sh", `x=1\n${"\n".repeat(20)}echo "$x"\n`);
+  commit();
+  const changed = agent("submit", {
+    repo,
+    base: "HEAD~1",
+    head: "HEAD",
+    mode: "non_blocking",
+    items: [{ path: "run.sh" }],
+  });
+  await open(changed.items[0]);
+  await press("Control+Shift+F");
+  await all.fill("x=1");
+  await press("Enter");
+  await current("x=1");
+  await press("Escape");
+  await press("Alt+ArrowDown");
+  await current("");
+  agent("withdraw", { review_id: changed.review_id });
 }

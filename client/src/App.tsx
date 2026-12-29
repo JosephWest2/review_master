@@ -55,7 +55,14 @@ import {
   starting,
   unread,
 } from "./behaviour";
-import { Code, type Display, markdown, openRows, refreshIndexes } from "./Code";
+import {
+  Code,
+  type Display,
+  markdown,
+  openRows,
+  refreshIndexes,
+  type Status,
+} from "./Code";
 import {
   type Command,
   closes,
@@ -100,7 +107,7 @@ import { fileMarks } from "./marks";
 import { searchTools } from "./Search";
 import { secondPane } from "./Second";
 import { Selectors } from "./Selectors";
-import { shorten } from "./Settings";
+import { shorten, words } from "./Settings";
 import "./explore.css";
 import { Icon } from "./Icon";
 import { Indexes } from "./Indexes";
@@ -154,6 +161,8 @@ interface Message {
   text: string;
   toast?: "brief" | "failed" | "kept";
   appearance?: string[];
+  // Who changed which settings. The next change of the same replaces it.
+  repeats?: string;
   // The settings whose change was not saved. Settings takes it down.
   unsaved?: string[];
   // The daemon could not be reached. It goes once the daemon answers again.
@@ -178,11 +187,21 @@ interface Message {
   offered?: string;
 }
 // Who changed a setting, as a person says it.
-const changer = (by: string) =>
-  by
-    .replace(/^command_line$/, "The command line")
-    .replace(/^browser:/, "Reader ")
-    .replace(/^agent:/, "Agent ");
+const changer = ({ by, mine }: Notice) =>
+  mine
+    ? "You"
+    : by
+        .replace(/^command_line$/, "The command line")
+        .replace(/^browser:.*/, "Another window")
+        .replace(/^agent:/, "Agent ");
+// A value as Settings shows it.
+function inWords({ key, choice, after }: NonNullable<Notice["changes"]>[0]) {
+  if (shortcutOf(key))
+    return (after as string[]).map(shown).join(" ") || "no key";
+  if (typeof after === "boolean") return after ? "on" : "off";
+  if (typeof after !== "string") return shorten(JSON.stringify(after));
+  return choice ? words(after) : shorten(after);
+}
 // A whole set of colours can change at once. `rvw config log` has them all.
 function some(texts: string[], most = 5) {
   const rest = texts.length - most;
@@ -306,8 +325,7 @@ export function App() {
     openMarkdown === "automatic"
       ? undefined
       : openMarkdown === "rendered" && !target?.base_lines?.length;
-  const [status, setStatus] = createSignal("");
-  const [indexed, setIndexed] = createSignal<boolean>();
+  const [status, setStatus] = createSignal<Status>({ text: "" });
   const [indexes, setIndexes] = createSignal<Side>();
   const [indexChange, setIndexChange] = createSignal(0);
   // When each of these last opened. The place that a load brings closes what was
@@ -362,7 +380,7 @@ export function App() {
     const warn = (text: string) =>
       toast(text, "failed", {
         action: text === cut ? "Show" : "Show why",
-        run: () => setIndexes(statusSide),
+        run: () => setIndexes(status().side ?? "head"),
       });
     if (restarted) {
       if (going(last) && !going(now)) warn(cut);
@@ -406,13 +424,12 @@ export function App() {
         : all,
     );
   });
-  let statusSide: Side = "head";
   function toggleIndexes() {
     setSummary(false);
     if (indexes()) {
       setIndexes();
       focusReader();
-    } else setIndexes(statusSide);
+    } else setIndexes(status().side ?? "head");
   }
   function toggleSummary() {
     setIndexes();
@@ -763,6 +780,12 @@ export function App() {
     visit,
     fail,
   );
+  // The footer names the line that the Comment button takes.
+  const named = createMemo(() => {
+    const [here, beside] = [status().text, second.status().text];
+    const v = second.reading(true);
+    return v && v === second.viewer() ? beside : here;
+  });
   createEffect(
     on(
       () => behaviour("viewer.context_lines"),
@@ -861,6 +884,14 @@ export function App() {
       return;
     }
     const changes = event.changes;
+    const text = `${changer(event)} changed ${some(
+      (changes ?? []).map((c) => {
+        const id = shortcutOf(c.key);
+        // The provider's address can hold a private path.
+        const value = c.key === "assistant.address" ? "" : ` → ${inWords(c)}`;
+        return `${id ? label(id) : (c.label ?? c.key)}${value}${c.scope ? ` · ${c.scope}` : ""}`;
+      }),
+    )}`;
     if (
       changes?.length &&
       changes.every((c) => look.includes(c.key) || shortcutOf(c.key)) &&
@@ -869,20 +900,12 @@ export function App() {
       // Trying several fonts or keys in succession replaces the previous choice.
       // Its Undo would conflict with the new value, so keep the current one.
       const keys = changes.map((c) => c.key);
-      const text = some(
-        changes.map((c) => {
-          const id = shortcutOf(c.key);
-          return id
-            ? `${label(id)} · ${(c.after as string[]).map(shown).join(" ") || "no key"}`
-            : `${look.label(c.key)} · ${shorten(String(c.after))}`;
-        }),
-      );
       setMessages((messages) => [
         ...messages.filter(
           (m) => !m.appearance?.some((key) => keys.includes(key)),
         ),
         passing({
-          text: `Reader ${event.by.slice(8)} · ${text}`,
+          text,
           appearance: keys,
           action: "Undo",
           run: () => act("undo_settings", { id: event.id }),
@@ -890,22 +913,21 @@ export function App() {
       ]);
       return;
     }
-    const text = some(
-      (changes ?? []).map((c) => {
-        // The provider's address can hold a private path.
-        const value =
-          c.key === "assistant.address"
-            ? ""
-            : ` → ${shorten(typeof c.after === "string" ? c.after : JSON.stringify(c.after))}`;
-        return `${c.label ?? c.key}${value}${c.scope ? ` · ${c.scope}` : ""}`;
-      }),
-    );
+    // Only the last of several steps can be undone, so that one is offered.
+    const repeats = JSON.stringify([
+      event.by,
+      ...(changes ?? []).map((c) => [c.scope, c.key]),
+    ]);
     const notice = passing({
-      text: `${changer(event.by)} changed ${text}`,
+      text,
+      repeats,
       action: "Undo",
       run: () => act("undo_settings", { id: event.id }),
     });
-    setMessages((messages) => [...messages, notice]);
+    setMessages((messages) => [
+      ...messages.filter((m) => m.repeats !== repeats),
+      notice,
+    ]);
   }
   const waits = (id: string) =>
     inbox().queue.find((e) => e.review.id === id && !e.opened);
@@ -1431,7 +1453,12 @@ export function App() {
       button,
       look: (now) => (button || now.on !== false ? next(now) : {}),
       run: () => {
-        if (button || compared()) preserve(() => show(next(layoutNow())));
+        if (!button && !compared()) return;
+        const now = layoutNow();
+        const then = next(now);
+        const change = () => show(then);
+        if (!then.changes === !now.changes) preserve(change);
+        else turn("changes", change);
       },
     });
   }
@@ -1648,6 +1675,62 @@ export function App() {
       drawn = !hasRows(next);
       setPlace(next);
     });
+  }
+  // The last switch between document and source, or whole file and changes, with the
+  // place before it and what was in view after it.
+  interface Turned {
+    kind: "document" | "changes";
+    to?: Place;
+    from: Pick<Place, "position" | "scrolled">;
+    landed?: Position;
+  }
+  let turned: Turned | undefined;
+  function inView(): Position | undefined {
+    const doc = display()?.document;
+    const seen = doc?.seen();
+    if (!doc) return viewer()?.position();
+    return seen && { ...seen, side: doc.side, passive: true };
+  }
+  // Without a move in between, the switch back ends exactly where the first began.
+  function stayed(kind: Turned["kind"], then: Position, now = inView()) {
+    if (!now) return false;
+    // Rows above the first one can have come since.
+    const row = now.seen?.find(
+      ([head, base]) => (then.side === "head" ? head : base) === then.line,
+    );
+    const offset = then.line === now.line ? now.offset : row?.[2];
+    if (Math.abs((offset ?? Infinity) - (then.offset ?? 0)) >= 2) return false;
+    const same = (of: "active" | "pressed") =>
+      then[of]?.line === now[of]?.line && then[of]?.side === now[of]?.side;
+    // The document keeps a line in view that the keys went to.
+    if (kind === "document") return now.passive || same("active");
+    // The cursor follows the pointer, also on its way to a button. One that rests on
+    // another line of the code is there on purpose.
+    const points = now.passive && document.querySelector("#source:hover");
+    return same("pressed") && (!points || same("active"));
+  }
+  function turn(kind: Turned["kind"], change: () => void, focused?: boolean) {
+    const here = place();
+    if (!here) return;
+    const { position, scrolled } = state(here);
+    const last = turned?.kind === kind && turned.to === here && turned;
+    const back = last && (!last.landed || stayed(kind, last.landed));
+    const doc = kind === "document" ? display()?.document : undefined;
+    // An item stays at its own lines until the reader has moved away from them.
+    const own = !position && doc?.first && doc.shows(doc.first);
+    const seen = doc && !own && inView();
+    preserve(
+      change,
+      focused,
+      back ? last.from : seen ? { position: seen } : undefined,
+    );
+    const to = place();
+    if (to === here) return;
+    const mine: Turned = { kind, to, from: { position, scrolled } };
+    turned = mine;
+    afterLanding = () => {
+      mine.landed = inView();
+    };
   }
   // The file opens again, at the same place, only when this changes.
   const showing = () => JSON.stringify([input(), wrap(), rendered()]);
@@ -2057,6 +2140,9 @@ export function App() {
       forget = failed(load.id, e);
     }
   }
+  // In another version its line can hold other text.
+  const unmarked = (match: Place["match"]) =>
+    match?.end === undefined ? match : undefined;
   function changeSnapshot(
     next: Comparison & { seek?: boolean },
     mode?: "replace" | { show: number },
@@ -2074,7 +2160,7 @@ export function App() {
     if (match && kept) {
       const line = kept.line(match.side as Side, match.line);
       match = line ? { ...match, line } : undefined;
-    }
+    } else match = unmarked(match);
     const { checked, lines, base_lines } = here.target ?? {};
     // Only the rows say which new line an old one leads to, and where a Reload
     // finds the line again. Without them it is the one of its number.
@@ -2471,6 +2557,7 @@ export function App() {
       newOnly: newOnly(),
       changes: false,
       badge: badge && [badge, side, `line ${line}`].join(" · "),
+      match: location.match && { side, line, column, end: lastColumn },
     };
     if (!same) {
       open(next);
@@ -2489,6 +2576,7 @@ export function App() {
         moveOn();
         follow.close();
         save(from);
+        search.leave();
         session.leave();
         // The first arrival banner takes height from the code viewport.
         // Scroll against the space the destination will actually have.
@@ -3091,12 +3179,12 @@ export function App() {
     localStorage.setItem("rvw.wrap", String(wrap()));
   }
   function toggleDocument() {
-    preserve(() => setRendered(!documentMode()));
+    turn("document", () => setRendered(!documentMode()));
   }
   function commentOnSource() {
     // The source takes the focus over from the document, also after a click.
     focusReader();
-    preserve(() => setRendered(false), true);
+    turn("document", () => setRendered(false), true);
     toast(
       tip("Comments are on the source. Press", "comment", " ", " at a line."),
     );
@@ -3292,6 +3380,7 @@ export function App() {
   }
   function change(direction: number) {
     locations.seek();
+    search.leave();
     const after = behaviour("viewer.after_last_change");
     // On into the next file, where no list says which that is.
     const on =
@@ -3331,7 +3420,7 @@ export function App() {
       ...second.commands(),
       ...(inSecond ? second.steps() : []),
       { id: "find_file", run: () => modal("finder") },
-      ...((inSecond ? second.viewer() : reader())?.commands() ?? []),
+      ...second.keysOf(inSecond ? second.viewer() : reader()),
       {
         id: "comment",
         enabled: documentMode() && editable() && !inSecond,
@@ -3634,7 +3723,7 @@ export function App() {
   async function reopened(kept: Place) {
     const { target, review_id, revision, base_revision } = kept;
     if (!kept.exploration_id) return open(kept, "startup");
-    let { exploration_id } = kept;
+    let { exploration_id, match } = kept;
     const load = begin();
     try {
       const from = { review_id, revision, base_revision, exploration_id };
@@ -3660,7 +3749,8 @@ export function App() {
       // Opening the version it had says whether that is there.
       if (loading !== load) return;
     }
-    open({ ...kept, exploration_id }, "startup");
+    if (exploration_id !== kept.exploration_id) match = unmarked(match);
+    open({ ...kept, exploration_id, match }, "startup");
   }
   onMount(() => {
     void look.load();
@@ -4303,11 +4393,7 @@ export function App() {
                       v.focus();
                     }
                   }}
-                  report={(text, side, attached) => {
-                    setStatus(text);
-                    statusSide = side ?? "head";
-                    setIndexed(attached);
-                  }}
+                  report={setStatus}
                   display={setDisplay}
                   expand={expandRemoved}
                   takeFocus={takeFocus}
@@ -4422,7 +4508,7 @@ export function App() {
               <span class="cut">
                 {/* In here it takes no room from the buttons, which could wrap. */}
                 <output>{building()}</output>
-                {status()} {review() ? ` · Revision ${num()}` : ""}
+                {named()} {review() ? ` · Revision ${num()}` : ""}
               </span>
               <Show when={git()}>
                 <button
@@ -4433,8 +4519,8 @@ export function App() {
                   onClick={toggleIndexes}
                 >
                   Indexes
-                  {indexed() !== undefined &&
-                    (indexed() ? " · SCIP" : " · Parser")}
+                  {status().indexed !== undefined &&
+                    (status().indexed ? " · SCIP" : " · Parser")}
                 </button>
               </Show>
             </footer>
@@ -4526,8 +4612,9 @@ export function App() {
                           const here = place();
                           if (here && v.inView(side, line) === undefined) {
                             save();
+                            search.leave();
                             remember(state(here));
-                          }
+                          } else search.leave();
                           if (i !== undefined) v.jump(i, side);
                           else v.open({ side, line, column: 1 }).catch(fail);
                         })

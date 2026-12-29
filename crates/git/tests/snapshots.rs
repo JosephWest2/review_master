@@ -117,6 +117,23 @@ fn files_and_folders_count_alike_in_a_commit_and_a_working_tree() {
 }
 
 #[test]
+fn the_start_of_a_file_comes_without_the_rest() {
+    let r = Repo::new();
+    r.file("large", "pear\n".repeat(100_000));
+    r.file("small", "pear\n");
+    let commit = r.commit();
+    r.file("changed", "plum\n".repeat(100_000));
+    for at in ["WORKTREE", &commit] {
+        let shot = r.shot(at);
+        let start = |path| r.reader.start(&shot, path, 7).ok();
+        assert_eq!(start("large").unwrap(), b"pear\npe");
+        assert_eq!(start("small").unwrap(), b"pear\n");
+        let changed = (at == "WORKTREE").then(|| b"plum\npl".to_vec());
+        assert_eq!(start("changed"), changed);
+    }
+}
+
+#[test]
 fn plain_directory_is_immutable_and_comparison_is_optional() {
     let r = Repo::plain();
     r.file(".gitignore", "ignored\n");
@@ -1071,6 +1088,64 @@ async fn coverage_by_side_and_metadata_is_private_advice() {
         vec![item(json!({"path":"../file"}))],
     );
     assert!(db.submit("s".into(), None, invalid).await.is_err());
+}
+
+#[tokio::test]
+async fn a_refused_target_says_which_item_and_what_is_wrong() {
+    let r = Repo::new();
+    r.file("a", "1\n2\n");
+    r.file("gone", "1\n");
+    r.commit();
+    r.file("a", "1\n2\n3\n");
+    r.file("binary", "\0");
+    fs::remove_file(r.path.join("gone")).unwrap();
+    r.commit();
+    let db = r.store().await;
+    let head = json!({"head":"HEAD"});
+    let both = json!({"base":"HEAD~1","head":"HEAD"});
+    for (payload, target, problem) in [
+        (
+            &head,
+            json!({"path":"b","lines":[[1,2]]}),
+            "item core: the file b is not in head",
+        ),
+        (
+            &both,
+            json!({"path":"b"}),
+            "item core: the file b is not in head or base",
+        ),
+        (
+            &head,
+            json!({"path":"a","lines":[[1,1],[2,9]]}),
+            "item core: lines 2–9 of a, but the file has 3 lines in head",
+        ),
+        (
+            &both,
+            json!({"path":"a","lines":[[3,3]],"base_lines":[[3,3]]}),
+            "item core: base_lines 3–3 of a, but the file has 2 lines in base",
+        ),
+        (
+            &head,
+            json!({"path":"a","base_lines":[[1,1]]}),
+            "item core: base_lines 1–1 of a, but the submission has no base",
+        ),
+        (
+            &both,
+            json!({"path":"gone","lines":[[1,1]]}),
+            "item core: lines 1–1 of gone, but the file is not in head",
+        ),
+        (
+            &head,
+            json!({"path":"binary","lines":[[1,1]]}),
+            "item core: lines 1–1 of binary, but its lines cannot be read: Binary",
+        ),
+    ] {
+        let mut item = item(target);
+        item.id = "core".into();
+        let input = r.submission(payload.clone(), vec![item]);
+        let refused = db.submit("s".into(), None, input).await.unwrap_err();
+        assert!(refused.to_string().contains(problem), "{refused}");
+    }
 }
 
 #[tokio::test]

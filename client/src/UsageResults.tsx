@@ -49,12 +49,19 @@ function preview(text: string, name: string) {
   const after = text.slice(start + name.length);
   if (/[\p{ID_Continue}$]$/u.test(before) || /^[\p{ID_Continue}$]/u.test(after))
     return text;
+  return emphasized(before, name, after);
+}
+
+// A row that is too long loses its start, and never the name or match. For that it
+// goes from right to left, and would put the parts beside a tab in that order.
+export function emphasized(before: string, name: string, after: string) {
+  const spaced = (text: string) => text.replaceAll("\t", " ");
   return (
     <>
       <bdi class="usagePrefix cut" dir="rtl">
         <bdi dir="ltr">
-          {before}
-          <mark>{name}</mark>
+          {spaced(before)}
+          <mark>{spaced(name)}</mark>
         </bdi>
       </bdi>
       <bdi class="cut" dir="ltr">

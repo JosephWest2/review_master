@@ -1051,7 +1051,7 @@ export async function followNames(page) {
     await change(page, "shortcuts.uses", ["w"]);
     // The notices of these changes would cover the lists. One that comes after the page
     // loaded again would, too.
-    await page.locator(".messages > div").filter({ hasText: "Where used · wUndo" }).waitFor();
+    await page.locator(".messages > div").filter({ hasText: "Where used → wUndo" }).waitFor();
     await page.reload();
     const closeList = page.getByRole("button", { name: "Close locations" });
     const checkOverlay = async (before) => {

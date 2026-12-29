@@ -64,8 +64,9 @@ export interface Place extends Comparison {
   // Whether a document was shown rendered or as source, and how far it was
   // scrolled past the start of the top-level block with this line.
   rendered?: boolean;
-  // The match of Find that the reader was at.
-  match?: { side: string; line: number; column: number };
+  // The match of Find that the reader was at, or one that they opened from a
+  // search in all files, which has an end.
+  match?: { side: string; line: number; column: number; end?: number };
   // The lines that were left out and opened.
   opened?: Opened;
   scrolled?: { line: number; into: number; drawings?: Drawing[] };

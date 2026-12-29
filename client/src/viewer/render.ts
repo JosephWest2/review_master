@@ -37,6 +37,7 @@ import { copy, shade, sourceRange, word, wordAt } from "./selection";
 import { sideways } from "./sideways";
 import {
   type CommandTarget,
+  firstMarked,
   type Pane,
   type Point,
   type Selection,
@@ -106,7 +107,7 @@ interface Options {
   fail: (e: unknown) => void;
   // The end of the rows is past what the browser draws, or shows again.
   cut: (cut: boolean) => void;
-  report: (line: number, side: Side) => void;
+  report: (line: number, side: Side, pointed: Side) => void;
   // Open these runs of lines, or fold them if all are open, at the place found
   // in the new rows. `show` never folds them.
   expand: (
@@ -218,6 +219,8 @@ export function renderCode(
   // keeps it, and one that does not show it hands it on.
   let pressed: Point | undefined;
   let handed: Position["pressed"];
+  // The line that the footer names.
+  let named: Point | undefined;
   const { pressed: click, headId, baseId } = options.position ?? {};
   if (
     click &&
@@ -695,7 +698,10 @@ export function renderCode(
   function target(hover = false, button = false) {
     const chosen =
       !hover &&
-      (clicked() || (button && pressed && visible(pressed.row) && pressed));
+      (clicked() ||
+        (button && pressed && visible(pressed.row) && pressed) ||
+        // It crosses blank space below a short file as well.
+        (button && blank && named && visible(named.row) && named));
     if (selection?.pendingSide || (!chosen && !pinned && blank)) return;
     const at = chosen || { row: active, side, column };
     const cell = lines.has(at.row) && rows.data.get(at.row)?.[at.side];
@@ -706,6 +712,23 @@ export function renderCode(
         path: at.side === "base" ? (page.previous ?? page.path) : page.path,
         selection: hover && selection?.clicked ? undefined : selected(),
       };
+  }
+  // The line in the footer is the one that the Comment button takes. What answers
+  // for names is said of the side that is pointed at.
+  function tell(line?: number, pointed = side) {
+    const text = selection?.clicked ? undefined : marked();
+    const first = text && firstMarked(rows, text);
+    if (first instanceof Promise) {
+      // It is read now. A later report can ask again.
+      first.then(() => signal.aborted || tell()).catch(() => {});
+      return;
+    }
+    if (first)
+      return options.report(first.cell.line, text.anchor.side, pointed);
+    const at = target(false, true);
+    named = at && { row: at.row, side: at.side, column: at.column };
+    const shown = at?.cell.line ?? line;
+    if (shown) options.report(shown, at?.side ?? pointed, pointed);
   }
   function markName() {
     if (drag && !selection) return;
@@ -804,10 +827,10 @@ export function renderCode(
         host.setAttribute("aria-activedescendant", node.id);
       }
       if (node.dataset.active !== side) node.dataset.active = side;
-      options.report(cell.line, spoken);
       if (pinned) goneTo();
       if (pinned && pinned !== "opening")
         pressed = { row: active, side: spoken, column };
+      tell(cell.line, spoken);
       if (uncover && pinned) {
         uncover = false;
         revealAcross();
@@ -1359,6 +1382,8 @@ export function renderCode(
     )
       revealDestination();
     mark(selection);
+    // What is marked counts once it shows.
+    if (selection) tell();
   }
   // Where the pane starts for a jump to these rows. The removed lines right above
   // them are what they replaced, so it starts at the first of those, if all fit
@@ -1903,6 +1928,7 @@ export function renderCode(
         run: () => {
           selectLines({ row: 0, side, column: 1 }, total - 1);
           mark(selection);
+          tell();
         },
       },
       {
@@ -2013,7 +2039,7 @@ export function renderCode(
     () => {
       markName();
       const cell = rows.data.get(active)?.[side];
-      if (cell) options.report(cell.line, side);
+      if (cell) tell(cell.line, side);
     },
     signal,
     options.fail,
