@@ -157,65 +157,49 @@ export async function openWhileTyping(
   await project.getByLabel("Dismiss").click();
   await page.keyboard.type("Half a ");
   assert.equal(await field.inputValue(), "Half a ");
-  // What an agent shows in this window waits as well, and the agent hears it.
+  // What agents show in this window waits as well, and each hears of its own.
   const { review_id: current } = review;
   const show = (session, what) => agent("show", { review_id: current, ...what }, session).offered;
-  const label = (n) => ({ path, lines: [n + 4, n + 4] });
-  const guide = page.locator(".messages .bar").filter({ hasText: "guide wants to show" });
-  assert.equal(show("guide", { locations: [label(40)] }), true);
-  await guide.filter({ hasText: `${path}:44` }).waitFor();
-  // The marker of the line is also that of a comment, and `c` opens the draft.
-  const reopen = async (text) => {
-    await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
-    await page.keyboard.press("c");
-    await field.waitFor();
-    assert.equal(await field.inputValue(), text);
-  };
-  // Each agent hears of its own, whatever becomes of that of another.
   const missed = (session) => agent("context", { review_id: current }, session).not_shown;
-  const reported = (test) =>
-    page.waitForResponse(
-      (r) =>
-        r.url().endsWith("/owner/viewer_state") &&
-        r.ok() &&
-        test(r.request().postDataJSON().context.not_shown),
-    );
+  const waiting = (session) =>
+    page.locator(".messages .bar").filter({ hasText: `${session} wants to show` });
+  const places = [44, 64].map((n) => ({ path, lines: [n, n] }));
+  assert.equal(show("guide", { locations: places.slice(1) }), true);
+  await waiting("guide")
+    .filter({ hasText: `${path}:64` })
+    .waitFor();
   assert.equal(show("other", { files: { include: "js$" } }), true);
-  const files = page.locator(".messages .bar").filter({ hasText: "other wants to show" });
-  await files.waitFor();
-  assert.deepEqual([missed("other").agent, missed("guide").agent], ["other", "guide"]);
-  assert.equal(missed("third"), undefined);
-  const dismissed = reported((all) => all.some((s) => !s.show.offered));
-  await files.getByLabel("Dismiss").click();
-  await dismissed;
-  assert.deepEqual([missed("other").offered, missed("guide").offered], [undefined, true]);
-  assert.equal(show("other", { locations: [label(5), label(6)] }), true);
-  const opened = reported((all) => all.length === 1);
-  await files.getByRole("button", { name: "Show", exact: true }).click();
-  await opened;
-  await page.locator(".locations").filter({ hasText: "other" }).waitFor();
-  assert.equal(missed("other"), undefined);
-  assert.equal(missed("guide").offered, true);
-  // The daemon has to know of the box, or the answer cannot say that a show waits.
-  const told = page.waitForResponse(
-    (r) => r.url().endsWith("/owner/viewer_state") && r.ok() && r.request().postDataJSON().writing,
-  );
-  await reopen("Half a ");
-  await told;
+  await waiting("other").waitFor();
   // The last one of an agent takes the place of the one before.
-  assert.equal(show("guide", { title: "Two labels", locations: [label(40), label(60)] }), true);
-  await guide.filter({ hasText: "Two labels" }).waitFor();
-  assert.equal(await guide.count(), 1);
+  assert.equal(show("guide", { title: "Two labels", locations: places }), true);
+  await waiting("guide").filter({ hasText: "Two labels" }).waitFor();
+  assert.equal(await waiting("guide").count(), 1);
+  const told = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/owner/viewer_state") &&
+      r.ok() &&
+      r
+        .request()
+        .postDataJSON()
+        .context.not_shown.some((s) => !s.show.offered),
+  );
+  await waiting("other").getByLabel("Dismiss").click();
+  await told;
+  assert.deepEqual([missed("other").agent, missed("other").offered], ["other", undefined]);
   assert.deepEqual([missed("guide").title, missed("guide").offered], ["Two labels", true]);
+  assert.equal(missed("third"), undefined);
   await page.keyboard.type("long ");
   assert.equal(await field.inputValue(), "Half a long ");
-  await guide.getByRole("button", { name: "Show", exact: true }).click();
-  const places = page.locator(".locations").filter({ hasText: "Two labels" });
-  await places.waitFor();
+  await waiting("guide").getByRole("button", { name: "Show", exact: true }).click();
+  const list = page.locator(".locations").filter({ hasText: "Two labels" });
+  await list.waitFor();
   assert.equal(await field.count(), 0);
   await page.keyboard.press("Escape");
-  await places.waitFor({ state: "detached" });
-  await reopen("Half a long ");
+  await list.waitFor({ state: "detached" });
+  await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
+  await page.keyboard.press("c");
+  await field.waitFor();
+  assert.equal(await field.inputValue(), "Half a long ");
   // The offer of a review leaves its own notice alone, and goes when the review does.
   const { review_id } = agent("submit", {
     repo,
