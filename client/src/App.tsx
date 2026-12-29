@@ -73,6 +73,7 @@ import {
   zoomBy,
 } from "./commands";
 import { feedback } from "./comments/Feedback";
+import { within } from "./comments/model";
 import {
   Divider,
   listHeight,
@@ -782,17 +783,29 @@ export function App() {
     refresh,
     fail,
     (at, a, show) => {
-      visit(at, {
-        target: {
-          path: a.path,
-          // A file-level comment still selects a side, with no line range.
-          [a.side === "base" ? "base_lines" : "lines"]: a.lines
-            ? [a.lines]
-            : [],
+      // A comment on the entry that the person is at leads to that entry.
+      const item = selectedItem();
+      const own =
+        item &&
+        sameSnapshot(at, snapshot()) &&
+        onScreen(item, a.side) &&
+        within(a, item.target);
+      visit(
+        at,
+        {
+          target: {
+            path: a.path,
+            // A file-level comment still selects a side, with no line range.
+            [a.side === "base" ? "base_lines" : "lines"]: a.lines
+              ? [a.lines]
+              : [],
+          },
+          column: a.columns?.[0],
+          lastColumn: a.columns?.[1],
         },
-        column: a.columns?.[0],
-        lastColumn: a.columns?.[1],
-      });
+        undefined,
+        own ? item : undefined,
+      );
       discussion = { id: navigation, show };
     },
     second,
@@ -1517,6 +1530,13 @@ export function App() {
   function displayed(item: Item, range: ItemRange) {
     const before = range.side === "base" ? (item.target.lines?.length ?? 0) : 0;
     return { ...range, index: before + range.index };
+  }
+  // The range of an item that a line is in.
+  function rangeWith(item: Item, side: Side, line: number) {
+    const range = itemRanges(item, {}, {}).find(
+      (r) => r.side === side && r.first <= line && line <= r.last,
+    );
+    return range && displayed(item, range);
   }
   // Where the code already shows these lines, they stay.
   function stays(path: string, side: Side, first: number, last?: number) {
@@ -2419,7 +2439,12 @@ export function App() {
       },
     ),
   );
-  function visit(at: Comparison, location: Location, from?: Place) {
+  function visit(
+    at: Comparison,
+    location: Location,
+    from?: Place,
+    item?: Item,
+  ) {
     second.toMain();
     const { target, column = 1, lastColumn, badge } = location;
     const side = target.base_lines ? "base" : "head";
@@ -2436,7 +2461,11 @@ export function App() {
     } as const;
     const next: Place = {
       ...at,
-      target,
+      item: item?.id,
+      target: item?.target ?? target,
+      kept: item && rangeWith(item, side, line),
+      // The entry does not say which side the comment is on.
+      baseVisit: item && side === "base",
       position,
       split: split(),
       newOnly: newOnly(),
@@ -2850,6 +2879,16 @@ export function App() {
     const file = !item && markable();
     if (file) void toggleMark(file);
     if (item && rested()) check(item, true, true);
+    const away = !item && !file && selectedItem();
+    if (away)
+      toast(
+        tip(
+          "This is not the marked entry, so nothing was checked off",
+          "current_item",
+          ". Press ",
+          " to go back to it",
+        ),
+      );
   }
   async function check(
     item: Item,
@@ -3315,7 +3354,7 @@ export function App() {
         id: "check_off",
         name: checkOff(),
         run: tick,
-        enabled: !!(current() || markable()),
+        enabled: !!(selectedItem() || markable()),
       },
       {
         id: "open_editor",
