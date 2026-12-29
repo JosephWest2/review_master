@@ -240,6 +240,11 @@ export async function behaviourSettings(page, root, env, rvw) {
     await ticked(() => range(2).click());
     await savedRanges(3);
     await find(".items .fold").nth(1).getByText("1/2").waitFor();
+    // With nothing behind it, the panel's own background shows.
+    const layers = await find(".items .fold")
+      .first()
+      .evaluate((el) => getComputedStyle(el).backgroundImage.match(/gradient/g).length);
+    assert.equal(layers, 1);
     await current("again");
     await range(3).click();
     await current("last");
@@ -376,8 +381,69 @@ export async function behaviourSettings(page, root, env, rvw) {
     // Only a working tree is looked at again.
     assert.ok(!(await page.evaluate(() => window.timers.includes(1500))));
     await press("Shift+l");
+    // The start page lists the reviews, so no notice covers it. Another year is named.
+    await shows(notices, [[], told]);
+    const entry = (title) => find(".entry").filter({ hasText: title });
+    assert.doesNotMatch(await entry("Notice 4").textContent(), /\b20\d\d\b/);
+    await page.evaluate(() => {
+      const send = window.fetch;
+      window.fetch = async (url, ...rest) => {
+        const response = await send(url, ...rest);
+        if (!url.startsWith("/owner/inbox/")) return response;
+        const inbox = await response.json();
+        for (const { review } of inbox.queue) review.updated = Date.UTC(2001, 5, 5);
+        return Response.json(inbox);
+      };
+    });
+    // The place that new reviews are counted from moves on once this one was seen.
+    const from = () => page.evaluate(() => sessionStorage["rvw.launcher"]);
+    const seen = (old) =>
+      page.waitForFunction((old) => sessionStorage["rvw.launcher"] !== old, old);
+    let counted = await from();
+    announce("Notice 7", "blocking");
+    await entry("Notice 7").getByText(/2001/).waitFor();
+    await seen(counted);
+    counted = await from();
+    // One that a filter hides is told of here, and has its notice afterwards.
+    await page.getByLabel("Blocking filter").selectOption("non_blocking");
+    const hidden = button("1 new not shown");
+    announce("Notice 8", "blocking");
+    await hidden.waitFor();
+    announce("Notice 9", "blocking");
+    await button("2 new not shown").waitFor();
+    agent("withdraw", { review_id: announced.pop() });
+    await hidden.waitFor();
+    assert.equal(await entry("Notice 8").count(), 0);
+    // It fills its bar.
+    const [gear, bar] = [button("Settings").last(), find(".launcher header")];
+    assert.equal((await gear.boundingBox()).height, (await bar.boundingBox()).height);
+    // What was wrong with a path goes with its text.
+    const input = find(".launcher input");
+    await input.fill("/no-such-folder");
+    await input.press("Enter");
+    const missing = find(".messages .bar").filter({ hasText: "/no-such-folder is not there" });
+    await missing.waitFor();
+    await input.press("x");
+    await missing.waitFor({ state: "detached" });
+    await input.fill("");
     await button("Explore choices").click();
     await page.waitForFunction(() => window.timers.includes(1500));
+    await shows(notices, [["Blocking review · Notice 8"], told]);
+    assert.equal(await find(".top .arrivals").textContent(), "1");
+    // It is no news once it was seen, nor is one that the button brought out.
+    await press("Shift+l");
+    await entry("Notice 8").waitFor();
+    await seen(counted);
+    counted = await from();
+    await page.getByLabel("Blocking filter").selectOption("non_blocking");
+    announce("Notice 0", "blocking");
+    await hidden.click();
+    await entry("Notice 0").waitFor();
+    await seen(counted);
+    await button("Explore choices").click();
+    await find(".launcher").waitFor({ state: "detached" });
+    await shows(notices, [[], told]);
+    assert.equal(await find(".top .arrivals").count(), 0);
     for (const id of announced) if (id !== announced[1]) agent("withdraw", { review_id: id });
 
     // Files, notes and the summary as the next review opens.

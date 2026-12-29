@@ -170,8 +170,7 @@ async function generatedSettings(page) {
     assert.equal(await dialog.locator("h3 ~ .setting legend").textContent(), "Example 0");
     // The groups are one Tab stop, and the arrows choose.
     await page.keyboard.press("Tab");
-    await page.keyboard.press("ArrowUp");
-    await page.keyboard.press("ArrowUp");
+    for (let i = 0; i < 3; i++) await page.keyboard.press("ArrowUp");
     assert.ok(await group("More 299").isChecked());
     // Only the settings scroll. The dialog has nothing below its frame.
     assert.ok(await dialog.evaluate((el) => el.scrollHeight <= el.clientHeight));
@@ -263,7 +262,7 @@ async function generatedSettings(page) {
     await unsaved.getByRole("button").click();
     assert.ok(await search.evaluate((el) => el === document.activeElement));
     await button("Retry").click();
-    await dialog.getByText("Modified").waitFor();
+    await dialog.locator(".modified").waitFor();
     assert.equal(await dialog.getByRole("alert").count(), 0);
     assert.equal(settings[3].value, "late");
     assert.ok(await text.evaluate((el) => el === document.activeElement));
@@ -450,7 +449,7 @@ async function generatedSettings(page) {
     // again could undo what is changed after the refusal.
     assert.equal(await button("Retry").count(), 0);
     await button("Reset examples").click();
-    await dialog.getByText("Modified").waitFor({ state: "detached" });
+    await dialog.locator(".modified").waitFor({ state: "detached" });
     await notSaved.waitFor({ state: "detached" });
     assert.equal(settings[3].value, "g?");
     await button("Reset all settings").click();
@@ -461,7 +460,7 @@ async function generatedSettings(page) {
       .getByRole("group", { name: "Example 1" })
       .getByRole("button", { name: "Reset" })
       .click();
-    await dialog.getByText("Modified").waitFor({ state: "detached" });
+    await dialog.locator(".modified").waitFor({ state: "detached" });
     assert.deepEqual(
       settings.map((s) => s.value),
       declarations.map(([, value]) => value),
@@ -496,7 +495,7 @@ async function outsideEdits(page, env, config) {
   assert.equal(await argument.inputValue(), "new");
   assert.equal(await dialog.getByLabel("Editor command 3", { exact: true }).inputValue(), "extra");
   await dialog.getByRole("button", { name: "Reset Editor command" }).click();
-  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  await dialog.locator(".modified").waitFor({ state: "detached" });
 
   await search.fill("assistant.model");
   const model = dialog.getByLabel("Model", { exact: true });
@@ -504,7 +503,7 @@ async function outsideEdits(page, env, config) {
   await model.fill("");
   await model.press("Tab");
   config("set", "assistant.model=outside");
-  await dialog.getByText("Modified").waitFor();
+  await dialog.locator(".modified").waitFor();
   assert.equal(await model.inputValue(), "outside");
   const revert = async () => {
     await model.press("End");
@@ -557,21 +556,21 @@ async function outsideEdits(page, env, config) {
     assert.equal(await model.inputValue(), "third");
     assert.equal(await dialog.getByRole("alert").count(), 0);
     await reset.click();
-    await dialog.getByText("Modified").waitFor({ state: "detached" });
+    await dialog.locator(".modified").waitFor({ state: "detached" });
   }
   // Both writers chose the same value, so there is nothing to ask.
   await model.fill("identical");
   config("set", "assistant.model=identical");
   await model.press("Tab");
-  await dialog.getByText("Modified").waitFor();
+  await dialog.locator(".modified").waitFor();
   await reset.click({ trial: true });
   assert.equal(await dialog.getByRole("alert").count(), 0);
   await reset.click();
-  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  await dialog.locator(".modified").waitFor({ state: "detached" });
   // So too when another change overtakes the read that finds the values equal.
   await model.fill("identical");
   config("set", "assistant.model=identical");
-  await dialog.getByText("Modified").waitFor();
+  await dialog.locator(".modified").waitFor();
   const find = "**/owner/find_settings";
   const list = (request) => request.url().endsWith("/find_settings") && request.postData() === "{}";
   const overtaken = Promise.withResolvers();
@@ -588,7 +587,7 @@ async function outsideEdits(page, env, config) {
   await reset.click({ trial: true });
   assert.equal(await dialog.getByRole("alert").count(), 0);
   await reset.click();
-  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  await dialog.locator(".modified").waitFor({ state: "detached" });
   // And when the window closes before the save is answered.
   const change = "**/owner/change_settings";
   const closed = Promise.withResolvers();
@@ -635,7 +634,8 @@ async function outsideEdits(page, env, config) {
   await dialog.getByRole("alert").filter({ hasText: "theirs" }).waitFor();
   // The field gets the focus of the button that goes, without scrolling to it.
   // It takes none from where the person has gone on to.
-  await search.fill("assist");
+  await search.fill("");
+  await dialog.getByRole("radio", { name: /^Assistant/ }).check();
   await dialog.getByRole("button", { name: "Use mine" }).focus();
   const rows = dialog.locator(".settings");
   const away = await rows.evaluate((el) => {
@@ -674,7 +674,7 @@ async function outsideEdits(page, env, config) {
   await dialog.getByRole("button", { name: "Use mine" }).click();
   await undo.waitFor({ state: "detached" });
   config("set", "assistant.model=alpha\nbeta");
-  await dialog.getByText("Modified").waitFor();
+  await dialog.locator(".modified").waitFor();
   assert.equal(await model.inputValue(), "alpha\nbeta");
   await model.press("Control+End");
   await model.press("Shift+Enter");
@@ -685,7 +685,7 @@ async function outsideEdits(page, env, config) {
   assert.ok(await model.evaluate((el) => el === document.activeElement));
   assert.match(config("get", "assistant.model"), /alpha(\n|\\n)beta(\n|\\n)x/);
   await reset.click();
-  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  await dialog.locator(".modified").waitFor({ state: "detached" });
   // An option set removed elsewhere takes no unsaved text with it.
   config("set", 'options.sets.apple={"options":[{"id":"a","label":"A"}]}');
   await search.fill("options.sets");
@@ -695,16 +695,16 @@ async function outsideEdits(page, env, config) {
   const order = await dialog.locator(".setting legend").allTextContents();
   assert.ok(order.length > 1);
   config("unset", "options.sets.apple");
-  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  await dialog.locator(".modified").waitFor({ state: "detached" });
   assert.equal(await set.inputValue(), draft);
   assert.ok(await set.evaluate((el) => el === document.activeElement));
   assert.deepEqual(await dialog.locator(".setting legend").allTextContents(), order);
   await set.press("Tab");
   await dialog.getByRole("button", { name: "Use mine" }).click();
-  await dialog.getByText("Modified").waitFor();
+  await dialog.locator(".modified").waitFor();
   await set.fill("{}");
   config("unset", "options.sets.apple");
-  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  await dialog.locator(".modified").waitFor({ state: "detached" });
   await set.press("Tab");
   await dialog.getByRole("button", { name: "Use current" }).click();
   await set.waitFor({ state: "detached" });
@@ -712,7 +712,7 @@ async function outsideEdits(page, env, config) {
   await search.fill("viewer.usage_rows");
   // The pinned-list phases already saved the default in this file.
   config("set", "viewer.usage_rows=16");
-  await dialog.getByText("Modified").waitFor();
+  await dialog.locator(".modified").waitFor();
   const original = readFileSync(file, "utf8");
   const invalid = original.replace(/(usage_rows\s*=\s*)16/, (_, key) => `${key}99`);
   assert.notEqual(invalid, original);
@@ -734,7 +734,7 @@ async function outsideEdits(page, env, config) {
     writeFileSync(file, original);
     config("unset", "viewer.usage_rows");
   }
-  await dialog.getByText("Modified").waitFor({ state: "detached" });
+  await dialog.locator(".modified").waitFor({ state: "detached" });
   // The address can hold a private path, so the notice leaves it out.
   config("set", "assistant.address=http://example.invalid/private");
   config("unset", "assistant.address");
@@ -773,6 +773,8 @@ async function diffAppearance(page) {
   const open = async () => {
     await page.locator(".top .settingsButton").click();
     await dialog.getByRole("searchbox").fill("comparisons");
+    // The sample stays in a search that finds a colour.
+    await dialog.locator(".appearancePreview").waitFor();
   };
   const close = async () => {
     await page.keyboard.press("Escape");
@@ -785,19 +787,11 @@ async function diffAppearance(page) {
       ([name, value]) => document.querySelector(`[aria-label="Pick ${name}"]`).value === value,
       [name, value],
     );
-  // The sample is in its own group, and not among the matches in all of them.
-  const sampled = async (look) => {
-    await dialog.getByRole("radio", { name: "Colors" }).check();
-    const seen = await look();
-    await dialog.getByRole("radio", { name: "All groups" }).check();
-    assert.equal(await dialog.locator(".appearancePreview").count(), 0);
-    return seen;
-  };
   await open();
   // A fill here would cover the tint of a changed line that ends on the same pixel.
   const number = dialog.locator(".appearancePreview .cell:not(.head, .base) .number").first();
   assert.equal(
-    await sampled(() => number.evaluate((el) => getComputedStyle(el).backgroundColor)),
+    await number.evaluate((el) => getComputedStyle(el).backgroundColor),
     "rgba(0, 0, 0, 0)",
   );
   assert.equal(await added.inputValue(), "Green");
@@ -816,6 +810,34 @@ async function diffAppearance(page) {
   await picked("Added underline", "#aabbcc");
   await swatch.fill("#112233");
   await underline.getByText("Modified").waitFor();
+  // The scheme says that they are on top, and takes them all back until Undo.
+  await dialog.getByRole("searchbox").fill("color scheme");
+  await dialog.getByText("2 colors of your own are on top.").waitFor();
+  await dialog.getByRole("button", { name: "Follow scheme for all colors" }).click();
+  await dialog.getByText("of your own").waitFor({ state: "detached" });
+  // What was changed is a group of its own. One that is reset there stays for now.
+  await dialog.getByRole("searchbox").fill("");
+  const everything = dialog.getByRole("radio", { name: /^Modified/ });
+  const others = Number((await everything.locator("xpath=..").textContent()).match(/\d+/)[0]);
+  await close();
+  const both = page
+    .locator(".appearanceNotice")
+    .filter({ hasText: /Added lines.*Added underline/ });
+  await both.getByRole("button", { name: "Undo" }).click();
+  await page.locator(".top .settingsButton").click();
+  await everything
+    .locator("xpath=..")
+    .getByText(String(others + 2), { exact: true })
+    .waitFor();
+  await everything.check();
+  assert.equal(await dialog.locator(".setting .modified").count(), others + 2);
+  assert.equal(await dialog.locator(".setting").count(), others + 2);
+  await underline.getByRole("button", { name: /^Follow line/ }).click();
+  await underline.getByText("Modified").waitFor({ state: "detached" });
+  assert.equal(await dialog.locator(".setting").count(), others + 2);
+  await swatch.fill("#112233");
+  await underline.getByText("Modified").waitFor();
+  await dialog.getByRole("searchbox").fill("comparisons");
   await dialog
     .getByRole("button", { name: "Follow line for Added underline", exact: true })
     .click();
@@ -923,7 +945,7 @@ async function diffAppearance(page) {
       word,
     );
     const after = await readWord(word);
-    const sample = await sampled(() => readWord(".appearancePreview .head .word"));
+    const sample = await readWord(".appearancePreview .head .word");
     assert.notEqual(before.color, after.color);
 
     assert.equal(after.backgroundColor, sample.backgroundColor);
@@ -1053,7 +1075,7 @@ async function schemeColors(page, config) {
       const { top, bottom } = control.getBoundingClientRect();
       const list = control.closest(".settings").getBoundingClientRect();
       const sample = control
-        .closest("section")
+        .closest(".settings")
         .querySelector(".appearancePreview")
         .getBoundingClientRect();
       const visible = top >= Math.max(list.top, sample.bottom) - 1 && bottom <= list.bottom + 1;
@@ -1538,6 +1560,13 @@ export async function reviewSettings(page) {
     await dialog.getByText("Revision 1 · Read-only", { exact: true }).waitFor();
     assert.equal(await dialog.locator(".reviewPolicy").locator("input,select,textarea").count(), 0);
     assert.match(await dialog.textContent(), /require_read/);
+    if (!name) {
+      // A search shows it only when it is meant.
+      await dialog.getByRole("searchbox").fill("no such setting");
+      await dialog.locator(".reviewPolicy").waitFor({ state: "detached" });
+      await dialog.getByRole("searchbox").fill("policy");
+      await dialog.locator(".reviewPolicy").waitFor();
+    }
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
   };
@@ -2615,6 +2644,16 @@ Count all three.`,
       return wide;
     });
   assert.ok(!wide, "a long title makes the start page wider than its window");
+  // The search field keeps its room in a narrow window with large text.
+  await page.setViewportSize({ width: 400, height: 720 });
+  const room = await search.evaluate((el) => {
+    const { style } = document.documentElement;
+    style.setProperty("--interface-scale", "1.5");
+    const { clientWidth } = el;
+    style.removeProperty("--interface-scale");
+    return clientWidth;
+  });
+  assert.ok(room > 100, `the search field takes ${room} px`);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByLabel("Sort reviews").selectOption("Title");
   await button("Show only reviews of fruit").click();
