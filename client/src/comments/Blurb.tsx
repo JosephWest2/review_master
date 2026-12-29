@@ -16,6 +16,7 @@ import {
   type Anchor,
   answer,
   describe,
+  heldAt,
   moved,
   outsideReview,
   type Thread,
@@ -30,6 +31,8 @@ export function Blurb(props: {
   // The file of this thread is not the one on screen.
   alone?: boolean;
   draft: string;
+  // The text of the held comment that the field opened with.
+  held?: string;
   hold: boolean;
   canPush: boolean;
   push: boolean;
@@ -42,6 +45,7 @@ export function Blurb(props: {
   close: () => void;
   change: (body: string) => void;
   send: (body: string) => void;
+  discard: () => void;
   state: (resolved: boolean) => void;
   next?: () => void;
   original?: () => void;
@@ -53,8 +57,11 @@ export function Blurb(props: {
   const published = () => props.thread?.comments.some((c) => !c.draft);
   const held = () => props.hold || (!!props.thread && !published());
   const label = () => describe(props.anchor);
+  const edited = createMemo(() => heldAt(props.thread, props.held));
   const ready = () =>
-    props.active && !props.pending && (props.push || !!body().trim());
+    props.active &&
+    !props.pending &&
+    (props.push || (!!body().trim() && body() !== props.held));
   // Of a review that takes no more comments, a draft can still be read,
   // copied and discarded. One that is being written keeps its field.
   const written = props.active || !!props.draft || props.push;
@@ -261,18 +268,20 @@ export function Blurb(props: {
                       {i === answered() ? " · Answer" : ""}
                       {comment().draft ? " · Held" : ""}
                     </b>
-                    <Show
-                      when={
-                        !t().comments[0].push &&
-                        i >= initial &&
-                        comment().by === "agent"
-                      }
-                      fallback={<Markdown text={comment().body} />}
-                    >
-                      <details>
-                        <summary class="cut">{comment().body}</summary>
-                        <Markdown text={comment().body} />
-                      </details>
+                    <Show when={i !== edited()}>
+                      <Show
+                        when={
+                          !t().comments[0].push &&
+                          i >= initial &&
+                          comment().by === "agent"
+                        }
+                        fallback={<Markdown text={comment().body} />}
+                      >
+                        <details>
+                          <summary class="cut">{comment().body}</summary>
+                          <Markdown text={comment().body} />
+                        </details>
+                      </Show>
                     </Show>
                   </div>
                 )}
@@ -285,7 +294,9 @@ export function Blurb(props: {
         <textarea
           ref={input}
           rows={props.thread ? 2 : 4}
-          aria-label={props.thread ? "Reply" : "Comment"}
+          aria-label={
+            edited() >= 0 ? "Held comment" : props.thread ? "Reply" : "Comment"
+          }
           placeholder={
             props.thread
               ? "Write a reply…"
@@ -312,6 +323,11 @@ export function Blurb(props: {
             </span>
           </div>
         </Show>
+        <Show when={props.held !== undefined && edited() < 0 && !props.ended}>
+          <div class="ended" role="status">
+            This comment is no longer held. What you write is a reply to it.
+          </div>
+        </Show>
         <Show when={props.ended}>
           <div class="ended" role="status">
             This review was {props.ended}. Nothing more can be sent to it.
@@ -336,6 +352,16 @@ export function Blurb(props: {
               Push
             </label>
           </Show>
+          <Show when={props.active && edited() >= 0}>
+            <button
+              type="button"
+              class="btn"
+              disabled={props.pending}
+              onClick={props.discard}
+            >
+              Discard
+            </button>
+          </Show>
           <button
             type="button"
             class="btn primary"
@@ -345,11 +371,13 @@ export function Blurb(props: {
             <Keys id="post" first />
             {props.push
               ? "Send now"
-              : held()
-                ? "Hold"
-                : props.thread
-                  ? "Reply"
-                  : "Post"}
+              : edited() >= 0
+                ? "Save"
+                : held()
+                  ? "Hold"
+                  : props.thread
+                    ? "Reply"
+                    : "Post"}
           </button>
         </div>
       </Show>

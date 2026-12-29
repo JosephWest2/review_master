@@ -491,6 +491,9 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   is gone it says **Not in this file**. **Open original** takes you back to the saved snapshot when available.
 - In a review, comments reach the submitting agent as you post them. *Hold until I publish*
   (under **Feedback**) keeps them private until **Publish** or until your answer is delivered.
+- A held comment opens in the box again, from its mark and from **Feedback**, to change it or to
+  **Discard** it. A discussion opens with the last one you hold there. If it was published
+  meanwhile, it stays as it is and your text becomes a reply. A published comment cannot be changed.
 - You can ask a coding agent to send the author a question on selected code.
 - With no review open, a comment belongs to the repository, goes out at once and reaches the next
   agent working there. It follows its quoted text across snapshots.
@@ -501,6 +504,9 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   a reason each, or a tour with narration.
 - It can set the pickers and explorer filters, and it sees what you are looking at (file, visible
   lines, selection, target, filters), so "explain this" means the code under your pointer.
+- While you have a comment, an answer or a new item of the list open, or type in a field, what an
+  agent shows waits in a notice with **Show**, until you reload the page. The next one of the same
+  agent takes its place.
 - Agents leave annotations on code in named sets. *Annotations* in the footer counts them and lists the
   sets with their agent, to step through, show or hide. Those that no longer match are listed beside it.
 - While exploring, ask an agent for a reading list ("show me how sessions expire"), or add the
