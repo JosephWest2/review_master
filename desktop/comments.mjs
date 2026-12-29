@@ -1272,6 +1272,8 @@ export async function feedbackList(page, root, { agent }) {
     await button("Publish held comments (2)").waitFor();
     await press("Enter");
     await button("Reopen").click();
+    // The list sorts the discussions as it opens, and not again while it is open.
+    await button("Resolve").waitFor();
     await press("Escape");
     for (const layout of ["Split", "New only", "Unified"]) {
       await button(layout).click();

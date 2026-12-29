@@ -753,7 +753,9 @@ async function outsideEdits(page, env, config) {
       .locator(".launcher .settingsButton[title='Part of config.toml has no effect']")
       .click();
     const ignored = dialog.getByText(/viewer.usage_row is not a setting/);
-    await dialog.getByText(/viewer.panel_width accepts/).waitFor();
+    // The list at the top says which line it is, and the setting which value.
+    await dialog.getByText(/^config.toml line 2: viewer.panel_width accepts/).waitFor();
+    await dialog.getByText(/Rejected -20. viewer.panel_width accepts/).waitFor();
     const changed = dialog.getByRole("radio", { name: /^Modified/ });
     await changed.check();
     await ignored.waitFor();
