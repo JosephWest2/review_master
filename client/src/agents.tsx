@@ -132,10 +132,14 @@ export function agents(
     settling = 0,
     active = false;
   let lastContext: string | undefined;
-  // The last show, if it did not reach the screen. The agent can ask for it.
-  let notShown:
-    | { seq: number; repo: string; show: object & { offered?: boolean } }
-    | undefined;
+  // The last show of each session, if it did not reach the screen. The agent can
+  // ask for its own.
+  let notShown: {
+    seq: number;
+    session: string;
+    repo: string;
+    show: object & { offered?: boolean };
+  }[] = [];
   const valid = () => !!(snapshot().review_id || snapshot().exploration_id);
   // An owner navigation ends the visit even if reports coalesce on a round
   // trip. Queued shows can change the comparison within the same visit.
@@ -154,7 +158,9 @@ export function agents(
       target: null,
       selection: null,
       // Another project hears nothing of it.
-      ...(notShown?.repo === scope() && { not_shown: notShown?.show }),
+      not_shown: notShown
+        .filter(({ repo }) => repo === scope())
+        .map(({ session, show }) => ({ session, show })),
     };
   }
   function cancel() {
@@ -386,14 +392,14 @@ export function agents(
       (at.length && `${at.length} places`) ||
       (filter ? "a choice of files" : "another comparison");
     const ends = () => {
-      if (notShown?.seq === seq) delete notShown.show.offered;
+      for (const n of notShown) if (n.seq === seq) delete n.show.offered;
       schedule();
     };
     async function go() {
       ends();
       const from = snapshot();
       const now = { ...action, visit, from, opening: false };
-      if ((await show(now)) && notShown?.seq === seq) notShown = undefined;
+      if (await show(now)) notShown = notShown.filter((n) => n.seq !== seq);
       schedule();
     }
     const run = () => void go().catch(fail);
@@ -412,11 +418,11 @@ export function agents(
       retryRegistration = 0;
     }
     if (action && action.seq > ack) {
-      const { repo, agent, title, locations } = action;
+      const { seq, session, repo, agent, title, locations } = action;
       const at = locations.map(({ path, lines }) => `${path}:${lines[0]}`);
       const moves =
         at.length || action.filter || !same(snapshot(), action.snapshot);
-      offer(action.session);
+      offer(session);
       const came = !(moves && writing()) && (await show(action));
       const waits = !came && writing();
       const about = {
@@ -425,9 +431,14 @@ export function agents(
         locations: at,
         offered: waits || undefined,
       };
-      notShown = came ? undefined : { seq: action.seq, repo, show: about };
+      // Of those that no longer wait, the last few are enough.
+      notShown = notShown.filter(
+        (n, i, { length }) =>
+          n.session !== session && (n.show.offered || length - i < 20),
+      );
+      if (!came) notShown.push({ seq, session, repo, show: about });
       if (waits) wait(action, title, at);
-      ack = action.seq;
+      ack = seq;
     }
     if (retry) setReconnect((n) => n + 1);
     setEpoch(version);

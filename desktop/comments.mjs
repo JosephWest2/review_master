@@ -163,15 +163,36 @@ export async function openWhileTyping(
   const guide = page.locator(".messages .bar").filter({ hasText: "guide wants to show" });
   assert.equal(show("guide", { locations: [label(40)] }), true);
   await guide.filter({ hasText: `${path}:44` }).waitFor();
+  // Each agent hears of its own, whatever becomes of that of another.
+  const missed = (session) => agent("context", { review_id: current }, session).not_shown;
+  const reported = (test) =>
+    page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/owner/viewer_state") &&
+        r.ok() &&
+        test(r.request().postDataJSON().context.not_shown),
+    );
   assert.equal(show("other", { files: { include: "js$" } }), true);
   const files = page.locator(".messages .bar").filter({ hasText: "other wants to show" });
+  await files.waitFor();
+  assert.deepEqual([missed("other").agent, missed("guide").agent], ["other", "guide"]);
+  assert.equal(missed("third"), undefined);
+  const dismissed = reported((all) => all.some((s) => !s.show.offered));
   await files.getByLabel("Dismiss").click();
+  await dismissed;
+  assert.deepEqual([missed("other").offered, missed("guide").offered], [undefined, true]);
+  assert.equal(show("other", { locations: [label(5)] }), true);
+  const opened = reported((all) => all.length === 1);
+  await files.getByRole("button", { name: "Show", exact: true }).click();
+  await opened;
+  assert.equal(missed("other"), undefined);
+  assert.equal(missed("guide").offered, true);
+  await page.locator(".code .marker.draft").first().click();
   // The last one of an agent takes the place of the one before.
   assert.equal(show("guide", { title: "Two labels", locations: [label(40), label(60)] }), true);
   await guide.filter({ hasText: "Two labels" }).waitFor();
   assert.equal(await guide.count(), 1);
-  const missed = () => agent("context", { review_id: current }).not_shown;
-  assert.deepEqual([missed().title, missed().offered], ["Two labels", true]);
+  assert.deepEqual([missed("guide").title, missed("guide").offered], ["Two labels", true]);
   await page.keyboard.type("long ");
   assert.equal(await field.inputValue(), "Half a long ");
   await guide.getByRole("button", { name: "Show", exact: true }).click();

@@ -161,8 +161,9 @@ lists, open threads and repository waits also work in a plain directory. A call 
 or a thread can also give its repository. It is a check, and another repository is refused. The
 filesystem root, the home directory and missing directories are refused.
 
-**A `show` that did not arrive.** `get_context` has `not_shown` when the last `show` did not reach
-the screen. The next `show` that arrives clears it. Only the project that the `show` was for has it.
+**A `show` that did not arrive.** `get_context` has `not_shown` when the last `show` of the
+calling session did not reach the screen. Its next `show` that arrives clears it. Only the project
+that the `show` was for has it. A command without a session name hears of the last one of any agent.
 While the person writes in the window, `show` answers with `offered`, and `not_shown` has `offered`
 for as long as the notice there waits.
 
