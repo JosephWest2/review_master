@@ -169,6 +169,8 @@ interface Message {
   dismissed?: () => void;
   action?: string;
   run?: () => void;
+  // The other answer. Such a message goes with an answer only.
+  refuse?: () => void;
 }
 // Who changed a setting, as a person says it.
 const changer = (by: string) =>
@@ -310,12 +312,20 @@ export function App() {
     const last = builds.get(now.repo);
     builds.set(now.repo, now);
     const failed = "An index build failed.";
+    const unasked =
+      "No index could be built without being asked. The parser answers meanwhile.";
     const cut = "The index build ended when Review Master restarted.";
     const old = "The index stays out of date for now.";
     // None of them outlasts what it says.
-    const over = [...(going(now) ? [failed, cut] : []), now.gave_up ? "" : old];
+    const over = [
+      ...(going(now) ? [failed, unasked, cut] : []),
+      now.gave_up ? "" : old,
+    ];
     if (messages().some((m) => over.includes(m.text)))
       setMessages((items) => items.filter((m) => !over.includes(m.text)));
+    if (!now.offer) setMessages((all) => all.filter((m) => !m.refuse));
+    else if (!answering && !messages().some((m) => m.refuse))
+      offerIndex(now.repo);
     // The panel shows how each one ended.
     if (!last || indexes()) return;
     const { ended } = now;
@@ -328,9 +338,27 @@ export function App() {
       if (going(last) && !going(now)) warn(cut);
     } else if (now.gave_up && !last.gave_up) warn(old);
     else if (ended && ended.id !== last.ended?.id) {
-      if (ended.failed) warn(failed);
+      if (ended.failed) warn(ended.unasked ? unasked : failed);
       else toast("The index is ready.");
     }
+  }
+  // Another window can answer it too. Then the daemon says that it is over.
+  let answering = false;
+  function offerIndex(repo: string) {
+    const answer = async (action: string, data: object) => {
+      answering = true;
+      await act(action, data);
+      answering = false;
+    };
+    const refuse = () =>
+      answer("change_settings", {
+        repo,
+        changes: [{ key: "index.build", value: "never" }],
+      });
+    const text =
+      "Build a precise index of this project and keep it up to date? Definitions and uses become exact. It runs the project's build scripts, as building it does.";
+    const run = () => answer("build_index", { ...snapshot() });
+    setMessages((all) => [...all, { text, action: "Build", run, refuse }]);
   }
   let statusSide: Side = "head";
   function toggleIndexes() {
@@ -4219,7 +4247,19 @@ export function App() {
                     {message.action}
                   </button>
                 </Show>
-                <Show when={message.toast !== "brief"}>
+                <Show when={message.refuse}>
+                  <button
+                    type="button"
+                    class="link"
+                    onClick={() => {
+                      message.refuse?.();
+                      dismiss();
+                    }}
+                  >
+                    No
+                  </button>
+                </Show>
+                <Show when={message.toast !== "brief" && !message.refuse}>
                   <button
                     type="button"
                     aria-label="Dismiss"

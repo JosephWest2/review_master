@@ -56,6 +56,11 @@ impl Snapshot {
     fn view(&self) -> View<'_> {
         View::new(&self.0, "")
     }
+    /// The value for a repository, and the layer it is from. This leaves out the
+    /// repository's own file, so only for a setting that none may hold there.
+    pub(crate) fn resolve(&self, scope: &str, key: &str) -> (Value, &'static str) {
+        View::new(&self.0, scope).resolve(key)
+    }
     pub fn number(&self, key: &str) -> usize {
         self.view().number(key)
     }

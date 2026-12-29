@@ -1,5 +1,5 @@
-//! Builds indexes again after their code changed, if a setting says so. Only
-//! what somebody has built once in a repository that a window shows, once its
+//! Offers an index once per project, builds it after a yes, and builds it again
+//! after its code changed. Only in a repository that a window shows, once its
 //! code has been still for a while.
 use super::*;
 use std::sync::Mutex;
@@ -18,14 +18,26 @@ struct Watch {
     /// Somebody waits for it to be still, for this long.
     waits: bool,
     time: Duration,
-    /// Builds in a row that failed since somebody last asked for one.
-    failed: u8,
+    /// For each project, the builds that failed since one was attached or somebody
+    /// last asked.
+    failed: HashMap<Key, u8>,
+    /// Somebody cancelled a build and has not asked for another.
+    cancelled: bool,
     /// Builds in a row during which files changed, and the tree after the last one.
     /// Any other tree is somebody's edit.
     changed: u8,
     after: String,
     /// What the last build that somebody asked for got from its caller.
     environment: Vec<(String, String)>,
+    /// The checkout whose settings hold here. Worktrees share those of the main one.
+    owner: String,
+    /// What the setting said when a window last looked.
+    wish: String,
+    /// The working tree that was last looked at for an offer.
+    considered: String,
+    /// Windows show the offer, and when one last did.
+    offers: bool,
+    offered: Option<Instant>,
 }
 
 impl Watch {
@@ -41,14 +53,27 @@ impl Watch {
         self.changed >= TRIES && self.tree == self.after
     }
     fn stopped(&self) -> bool {
-        self.failed >= TRIES || self.gave_up()
+        self.cancelled || self.gave_up()
     }
 }
 
 /// What to build although nobody asks now, and the working tree that was still.
 pub(super) struct Again {
-    pub only: HashSet<Key>,
+    /// Built before, here or in the main checkout.
+    pub built: HashSet<Key>,
+    /// How many others may follow.
+    pub more: usize,
+    /// Detached, or failed too often.
+    pub skip: HashSet<Key>,
+    /// Somebody removed the indexers of these languages.
+    pub without: HashSet<&'static str>,
     pub tree: String,
+}
+
+impl Again {
+    pub fn skips(&self, key: &Key) -> bool {
+        self.skip.contains(key) || self.without.contains(key.0)
+    }
 }
 
 /// What follows from a look at the tree after a wait.
@@ -77,7 +102,7 @@ pub(crate) struct Watches {
     all: Mutex<HashMap<String, Watch>>,
     /// The time to wait is another one.
     time: tokio::sync::Notify,
-    /// Held while the file of [`Watches::detached`] is written.
+    /// Held while one of the files of [`Watches::read`] is written.
     file: Mutex<()>,
 }
 
@@ -89,7 +114,8 @@ impl Watches {
     /// Somebody asks for a build, so whatever stopped the others may be gone.
     pub(super) fn asked(&self, repo: &str, environment: &[(String, String)]) {
         self.with(repo, |w| {
-            (w.failed, w.changed) = (0, 0);
+            w.failed.clear();
+            (w.cancelled, w.changed) = (false, 0);
             // A window has none to give.
             if !environment.is_empty() {
                 w.environment = environment.to_vec();
@@ -98,7 +124,7 @@ impl Watches {
     }
     /// Somebody does not want one now.
     pub(super) fn stop(&self, repo: &str) {
-        self.with(repo, |w| w.failed = TRIES);
+        self.with(repo, |w| w.cancelled = true);
     }
 
     /// Whether somebody edits again, as far as a window has seen.
@@ -166,14 +192,17 @@ impl Watches {
             let changed = round.changed || ran && before != after;
             if changed {
                 w.changed = w.changed.saturating_add(1);
-            } else if round.failed {
-                w.failed = w.failed.saturating_add(1);
-            } else if round.attached {
-                (w.failed, w.changed) = (0, 0);
+            } else if round.attached && !round.failed {
+                w.changed = 0;
             }
             // One that failed waits for the next edit.
             (changed || round.cancelled) && !w.stopped()
         })
+    }
+    /// The test waits itself, so a look starts nothing.
+    #[cfg(test)]
+    pub(super) fn held(&self, repo: &str) {
+        self.with(repo, |w| w.waits = true);
     }
     /// Begins a whole wait.
     pub(super) fn again(&self, repo: &str) {
@@ -192,10 +221,66 @@ impl Watches {
         self.with(repo, |w| w.gave_up())
     }
 
-    /// What somebody detached is not built again by itself, also after a restart,
-    /// until somebody asks for it. An older index of it can still be there.
-    fn detached(directory: &Path) -> Projects {
-        let file = std::fs::read(directory.join(DETACHED));
+    /// Notes what the setting says. Another answer than before counts like an edit.
+    fn wishes(&self, repo: &str, owner: &str, wish: &str) {
+        self.with(repo, |w| {
+            w.owner = owner.into();
+            if w.wish != wish {
+                w.wish = wish.into();
+                w.tree.clear();
+                w.failed.clear();
+                w.cancelled = false;
+            }
+        });
+    }
+    /// Whether nobody has looked at this tree for an offer yet.
+    fn considers(&self, repo: &str, tree: &str) -> bool {
+        self.with(repo, |w| {
+            !w.offers && std::mem::replace(&mut w.considered, tree.into()) != tree
+        })
+    }
+    /// Whether a window shows the offer. It ends a while after the last window
+    /// closed, so that a reload keeps it.
+    fn offers(&self, repo: &str) -> bool {
+        self.with(repo, |w| {
+            let last = w.offered.replace(Instant::now());
+            w.offers &= last.is_none_or(|last| last.elapsed() < Duration::from_secs(60));
+            w.offers
+        })
+    }
+
+    /// Remembers which builds failed, for as long as they do. Whether a window has
+    /// to say so: about what nobody asked for, it does only once.
+    pub(super) fn failures(&self, directory: &Path, repo: &str, ended: &[build::Build]) -> bool {
+        let of = |state| {
+            ended
+                .iter()
+                .filter(move |b| b.state == state && !b.edited())
+        };
+        let name = |b: &build::Build| (b.language.to_owned(), b.project.clone());
+        self.with(repo, |w| {
+            for b in of("attached") {
+                w.failed.remove(&b.key());
+            }
+            for b in of("failed").filter(|b| b.unasked) {
+                *w.failed.entry(b.key()).or_default() += 1;
+            }
+        });
+        let mut new = false;
+        self.change(directory, FAILED, repo, |all| {
+            for b in of("attached") {
+                all.remove(&name(b));
+            }
+            for b in of("failed") {
+                new |= all.insert(name(b)) || !b.unasked;
+            }
+        });
+        new
+    }
+
+    /// What one of the files says. It holds also after a restart.
+    fn read(directory: &Path, name: &str) -> Projects {
+        let file = std::fs::read(directory.join(name));
         let read = |bytes: Vec<u8>| serde_json::from_slice(&bytes).ok();
         file.ok().and_then(read).unwrap_or_default()
     }
@@ -211,7 +296,7 @@ impl Watches {
             language.is_none_or(|language| language == l)
                 && project.is_none_or(|project| project == p)
         });
-        self.change(directory, repo, |all| all.extend(these));
+        self.change(directory, DETACHED, repo, |all| all.extend(these));
     }
     /// Somebody asked for these.
     pub(super) fn allow<'a>(
@@ -223,20 +308,29 @@ impl Watches {
         let Some(first) = builds.peek().copied() else {
             return;
         };
-        self.change(directory, &first.repo, |all| {
+        self.change(directory, DETACHED, &first.repo, |all| {
             for b in builds {
                 all.remove(&(b.language.to_owned(), b.project.clone()));
             }
         });
     }
+    /// Whether somebody detached the project of this entry.
+    pub(super) fn detached(&self, directory: &Path, repo: &str, entry: &Value) -> bool {
+        let all = Self::read(directory, DETACHED);
+        let mut own = all.get(repo).into_iter().flatten();
+        own.any(|(language, project)| {
+            entry["language"] == **language && entry["project"] == **project
+        })
+    }
     fn change(
         &self,
         directory: &Path,
+        name: &str,
         repo: &str,
         change: impl FnOnce(&mut HashSet<(String, String)>),
     ) {
         let _writes = self.file.lock().unwrap_or_else(|e| e.into_inner());
-        let mut all = Self::detached(directory);
+        let mut all = Self::read(directory, name);
         let own = all.entry(repo.to_owned()).or_default();
         let before = own.clone();
         change(own);
@@ -247,21 +341,153 @@ impl Watches {
         let write = || -> std::io::Result<()> {
             let mut file = tempfile::NamedTempFile::new_in(directory)?;
             serde_json::to_writer(&mut file, &all)?;
-            file.persist(directory.join(DETACHED))?;
+            file.persist(directory.join(name))?;
             Ok(())
         };
         if let Err(e) = write() {
-            eprintln!("Cannot remember which indexes were detached: {e}");
+            eprintln!("Cannot save {name}: {e}");
         }
     }
 }
 
 pub(crate) const GAVE_UP: &str = "Files changed during each of the last three builds, so it is not built again by itself before the next edit. The build itself may write them. Rebuild builds it now.";
+/// What somebody detached. It is not built again by itself until somebody asks for
+/// it. An older index of it can still be there.
 const DETACHED: &str = "detached-indexes.json";
+/// What could not be built, and somebody was told.
+const FAILED: &str = "failed-indexes.json";
+/// What an index was offered for.
+const OFFERED: &str = "offered-indexes.json";
+/// Whether to build without being asked: offer, always or never.
+const BUILD: &str = "index.build";
+
+/// The checkout whose settings hold for this one.
+fn owner(reader: &rvw_git::Reader) -> Option<String> {
+    reader
+        .settings_scope()
+        .ok()?
+        .into_os_string()
+        .into_string()
+        .ok()
+}
 
 impl crate::Api {
+    /// What the person wants for the repository with these settings, and which
+    /// layer says so.
+    fn wish(&self, owner: &str) -> (String, &'static str) {
+        let (value, layer) = self.settings().resolve(owner, BUILD);
+        (value.as_str().unwrap_or_default().to_owned(), layer)
+    }
     fn rebuilds(&self, repo: &str) -> bool {
-        self.settings().number("index.rebuild_seconds") > 0 && self.viewer.shows(repo)
+        let owner = self.watches.with(repo, |w| w.owner.clone());
+        self.settings().number("index.rebuild_seconds") > 0
+            && self.viewer.shows(repo)
+            && self.wish(&owner).0 != "never"
+    }
+
+    /// Whether what was built here is kept up to date by itself, and whether the
+    /// rest is built as well.
+    pub(crate) fn keeps(&self, reader: &rvw_git::Reader, repo: &str) -> [bool; 2] {
+        let on = self.settings().number("index.rebuild_seconds") > 0;
+        let Some(owner) = owner(reader).filter(|_| on) else {
+            return [false; 2];
+        };
+        match &*self.wish(&owner).0 {
+            "always" => [true; 2],
+            "never" => [false; 2],
+            _ => [!self.built(repo, &owner).is_empty(), false],
+        }
+    }
+    /// Whether the person does not want an index here.
+    pub(crate) fn declined(&self, reader: &rvw_git::Reader) -> bool {
+        owner(reader).is_some_and(|owner| self.wish(&owner).0 == "never")
+    }
+    /// What was built here once, or in the main checkout of this worktree.
+    fn built(&self, repo: &str, owner: &str) -> HashSet<Key> {
+        let mut all = crate::scip::built(&self.directory, repo);
+        if owner != repo {
+            all.extend(crate::scip::built(&self.directory, owner));
+        }
+        let all = all.into_iter();
+        all.filter_map(|(l, p)| Some((recipe(&l)?.language, p)))
+            .collect()
+    }
+
+    /// Whether a window shows the offer of an index.
+    pub(crate) fn offers(&self, repo: &str) -> bool {
+        let owner = self.watches.with(repo, |w| w.owner.clone());
+        self.watches.offers(repo)
+            && self.settings().number("index.rebuild_seconds") > 0
+            && self.wish(&owner).0 == "offer"
+    }
+    /// Offers an index if nobody has here, there is none, and this machine can
+    /// build one. Remembers that at once, because an offer comes only once.
+    fn offer(&self, repo: &str, owner: &str, reader: &rvw_git::Reader, code: &rvw_git::Snapshot) {
+        let data = &self.directory;
+        let known = |name| Watches::read(data, name).contains_key(owner);
+        let has = |repo| crate::scip::size(data, repo).0 > 0;
+        if known(OFFERED)
+            || known(DETACHED)
+            || has(repo)
+            || has(owner)
+            || !reader.is_worktree_root().unwrap_or(false)
+        {
+            return;
+        }
+        let indexers = self.indexers();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let can = |p: &Project| {
+            let mut own = indexers
+                .iter()
+                .filter(|i| i["language"] == p.recipe.language);
+            own.any(|i| i["available"] == true)
+                && (p.recipe.needs.iter()).all(|n| build::find(n.program, n.homes, &path).is_some())
+        };
+        let found = projects(code, None).into_iter().filter(can);
+        let found: HashSet<_> = found
+            .map(|p| (p.recipe.language.to_owned(), p.directory))
+            .collect();
+        if !found.is_empty() {
+            self.watches
+                .change(data, OFFERED, owner, |all| all.extend(found));
+            self.watches.with(repo, |w| {
+                (w.offers, w.offered) = (true, None);
+            });
+        }
+    }
+    /// Somebody asked for a build here, so there is nothing to offer. If it was for
+    /// the `whole` repository, it is a yes to building without being asked. After
+    /// a no, only the person can say that, in a `window`.
+    pub(crate) async fn agreed(&self, repo: &str, by: String, whole: bool, window: bool) {
+        let (api, scope) = (self.clone(), repo.to_owned());
+        let found = tokio::task::spawn_blocking(move || {
+            let reader = api.code.reader(&scope).ok()?;
+            let owner = owner(&reader)?;
+            let root = (".".to_owned(), ".".to_owned());
+            api.watches.with(&scope, |w| w.offers = false);
+            api.watches.change(&api.directory, OFFERED, &owner, |all| {
+                if all.is_empty() {
+                    all.insert(root);
+                }
+            });
+            Some((reader, owner))
+        });
+        let Some((reader, owner)) = found.await.ok().flatten() else {
+            return;
+        };
+        let (wish, layer) = self.wish(&owner);
+        let no = wish == "never" && layer == "repository_override";
+        if !whole || wish != "offer" && !(no && window) {
+            return;
+        }
+        // It begins now, so the answer is no reason for another build.
+        self.watches.with(repo, |w| w.wish = "always".into());
+        let change = json!({"changes":[{"key":BUILD,"value":"always"}]});
+        let action = crate::operations::Action::Change;
+        let saved = self.settings.execute(action, by, Some(reader), change);
+        if let Err(e) = saved.await {
+            eprintln!("Cannot save that an index is wanted: {e}");
+        }
     }
     /// Whether it builds nothing more before the next edit. Somebody who edited
     /// during the last build, and not since, is told: it looks as if the build
@@ -277,9 +503,58 @@ impl crate::Api {
             && !self.builds.detached(&build.repo, &build.key())
     }
 
-    /// A window looked at the working tree of this repository.
-    pub(crate) fn looked(&self, repo: &str, tree: &str) {
-        let time = self.settings().number("index.rebuild_seconds") as u64;
+    /// A window shows other code than before. Unless it follows the working tree, it
+    /// does not look at that by itself.
+    pub(crate) fn shown(&self, repo: String, revision: rvw_core::Revision) {
+        let api = self.clone();
+        let runtime = tokio::runtime::Handle::current();
+        tokio::task::spawn_blocking(move || {
+            let _runtime = runtime.enter();
+            let reader = api.code.reader(&repo).ok()?;
+            if api.settings().number("index.rebuild_seconds") == 0 || api.declined(&reader) {
+                return None;
+            }
+            let now = reader.clone().unsaved().snapshot("WORKTREE").ok()?;
+            // An index would not answer for other code.
+            let shown = || {
+                let (head, _) = reader.saved(&revision).ok()?;
+                (head.tree() == now.tree()).then_some(head)
+            };
+            api.looked(&reader, &repo, now.tree(), shown);
+            Some(())
+        });
+    }
+
+    /// A window looked at the working tree of this repository. `code` reads it if it
+    /// is what the window shows.
+    pub(crate) fn looked(
+        &self,
+        reader: &rvw_git::Reader,
+        repo: &str,
+        tree: &str,
+        code: impl FnOnce() -> Option<rvw_git::Snapshot>,
+    ) {
+        let mut time = self.settings().number("index.rebuild_seconds") as u64;
+        let known = self.watches.with(repo, |w| w.owner.clone());
+        let Some(owner) = Some(known)
+            .filter(|o| !o.is_empty())
+            .or_else(|| owner(reader))
+        else {
+            return;
+        };
+        let (wish, _) = self.wish(&owner);
+        self.watches.wishes(repo, &owner, &wish);
+        if wish == "never" {
+            time = 0;
+            self.builds.withdraw(repo, None, None);
+        }
+        if time > 0
+            && wish == "offer"
+            && self.watches.considers(repo, tree)
+            && let Some(code) = code()
+        {
+            self.offer(repo, &owner, reader, &code);
+        }
         if self.watches.looked(repo, tree, Duration::from_secs(time)) {
             let (api, repo) = (self.clone(), repo.to_owned());
             tokio::spawn(async move {
@@ -323,26 +598,42 @@ impl crate::Api {
             Next::Nothing => return Some(tree),
             Next::Build => {}
         }
-        let environment = self.watches.with(repo, |w| w.environment.clone());
+        let (environment, owner) = self
+            .watches
+            .with(repo, |w| (w.environment.clone(), w.owner.clone()));
         let settings = self.settings();
-        let data = self.directory.clone();
-        let mut detached = Watches::detached(&data);
-        let detached = detached.remove(repo).unwrap_or_default();
-        let wanted = crate::scip::built(&data, repo).into_iter();
-        let wanted = wanted.filter(|key| !detached.contains(key));
-        let wanted = wanted.filter_map(|(language, project)| {
-            let recipe = recipe(&language)?;
-            // Not one whose indexer somebody removed.
-            installed(recipe, &data, &settings.value(&recipe.setting()))?;
-            Some((recipe.language, project))
+        let built = self.built(repo, &owner);
+        let more = match &*self.wish(&owner).0 {
+            "always" => settings
+                .number("index.max_projects")
+                .saturating_sub(built.len()),
+            // The others wait for an answer to the offer.
+            _ => 0,
+        };
+        if built.is_empty() && more == 0 {
+            return Some(tree);
+        }
+        let mut detached = Watches::read(&self.directory, DETACHED);
+        let detached = detached.remove(repo).unwrap_or_default().into_iter();
+        let detached = detached.filter_map(|(l, p)| Some((recipe(&l)?.language, p)));
+        let mut skip: HashSet<Key> = detached.collect();
+        self.watches.with(repo, |w| {
+            let failed = w.failed.iter().filter(|(_, n)| **n >= TRIES);
+            skip.extend(failed.map(|(key, _)| key.clone()));
         });
+        let languages = built.iter().map(|(language, _)| *language);
+        let without = languages.filter(|l| !recipe(l).unwrap().home(&self.directory).exists());
+        let without = without.collect();
         let request = Request {
             scope: repo.to_owned(),
             named: None,
             project: None,
             environment,
             again: Some(Again {
-                only: wanted.collect(),
+                built,
+                more,
+                skip,
+                without,
                 tree: tree.clone(),
             }),
             settings,

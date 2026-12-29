@@ -228,7 +228,8 @@ impl Api {
                 "indexers":api.indexers(), "indexes":indexes, "builds":builds,
                 "reused":api.reused(&reader, &scope)?,
                 "languages":crate::indexing::sources(&snapshot), "elsewhere":elsewhere,
-                "commit":snapshot.commit(), "tree":snapshot.tree(),
+                "commit":snapshot.commit(), "tree":snapshot.tree(), "repo":scope,
+                "keeps":reader.is_worktree_root().unwrap_or(false).then(|| api.keeps(&reader, &scope)[0]),
                 "stored":crate::scip::size(&api.directory, &scope)
             }))
         })

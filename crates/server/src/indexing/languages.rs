@@ -115,7 +115,13 @@ pub(super) const GO: Recipe = Recipe {
         ("macos", "aarch64", "darwin-arm64"),
     ],
     args: index,
-    progress: &["Resolving", "Loading", "Visiting", "Indexing"],
+    progress: &[
+        "go: downloading",
+        "Resolving",
+        "Loading",
+        "Visiting",
+        "Indexing",
+    ],
     needs: &[Need {
         program: "go",
         homes: &[],
@@ -158,7 +164,7 @@ pub(super) const GO: Recipe = Recipe {
         Cause {
             text: "module lookup disabled by goproxy=off",
             missing: "Go packages required by this module",
-            supply: "Run go mod download in the module's directory with the project's Go toolchain, then check go list -deps -test ./... and build again.",
+            supply: "Your Go settings turn downloads off. Run go mod download in the module's directory with them on, or change GOPROXY, and build again.",
         },
     ],
     warnings: &[],
@@ -245,7 +251,7 @@ fn uninstalled(reads: &mut Reads, root: &Path, repo: &Path) -> Option<(usize, us
 }
 
 /// What an index of this project would lack, known before it is built. The
-/// place is the active Python environment, or where Go keeps modules.
+/// place is the active Python environment.
 pub(super) fn lacking(
     reads: &mut Reads,
     language: &str,
@@ -303,7 +309,6 @@ pub(super) fn packages(
             Some(warning)
         }
         "python" => python::lacking(reads, root, repo, place),
-        "go" => go::lacking(reads, root, repo, Path::new(place?)),
         _ => None,
     }
 }

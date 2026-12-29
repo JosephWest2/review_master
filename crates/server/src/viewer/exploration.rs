@@ -303,7 +303,16 @@ impl Api {
                 let tree = ["head", "base"].iter().find(|s| live(s));
                 if let Some(tree) = tree.and_then(|s| payload[*s]["tree"].as_str()) {
                     let _runtime = runtime.enter();
-                    watcher.looked(&scope, tree);
+                    let shown = Revision {
+                        payload: payload.clone(),
+                        ..Default::default()
+                    };
+                    watcher.looked(&reader, &scope, tree, || {
+                        live(&"head")
+                            .then(|| reader.saved(&shown).ok())
+                            .flatten()
+                            .map(|s| s.0)
+                    });
                 }
             }
             if open.refresh && previous.as_ref().is_some_and(|r| r.payload == payload) {

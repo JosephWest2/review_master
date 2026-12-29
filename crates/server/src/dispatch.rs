@@ -459,7 +459,13 @@ impl Api {
                 .await?
             }
             BuildIndex | ListIndexers | CancelBuild | InstallIndexer | RemoveIndexer => {
-                self.indexing(op.action, scope, v).await?
+                let whole = v.get("language").is_none() && v.get("project").is_none();
+                let result = self.indexing(op.action, scope.clone(), v).await?;
+                if op.action == BuildIndex {
+                    self.agreed(&scope, format!("agent:{session}"), whole, false)
+                        .await;
+                }
+                result
             }
             Guidelines | Find | Change | GetSetting | SettingsList | Unset | Log | Undo
             | Schema | Guidance | Context | Show | Annotate => unreachable!(),
@@ -852,7 +858,13 @@ impl Api {
                 }
             }
             validate(op, &args)?;
-            return self.indexing(op.action, repo, args).await;
+            let whole = args.get("language").is_none() && args.get("project").is_none();
+            let result = self.indexing(op.action, repo.clone(), args).await?;
+            if op.action == BuildIndex {
+                let by = format!("browser:{}", browser.id());
+                self.agreed(&repo, by, whole, true).await;
+            }
+            return Ok(result);
         }
         if let Some(op) = operation.filter(|o| o.settings() || o.action == Action::Amend) {
             validate(op, &v)?;

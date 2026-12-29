@@ -107,6 +107,11 @@ impl Build {
     pub(crate) fn finished(&self) -> bool {
         matches!(self.state, "reused" | "attached" | "failed" | "cancelled")
     }
+    /// It failed because files changed during it.
+    pub(super) fn edited(&self) -> bool {
+        let mut error = self.error.iter();
+        self.state == "failed" && error.any(|e| e.starts_with(crate::scip::CHANGED))
+    }
     pub(crate) fn fail(&mut self, error: impl Into<String>) {
         self.state = "failed";
         self.error = Some(error.into());
@@ -220,6 +225,8 @@ impl State {
 pub(crate) struct Builds {
     state: Mutex<State>,
     pub(super) changed: watch::Sender<u64>,
+    /// Tells the machine's memory, and how much of it is left.
+    pub(super) memory: Mutex<fn() -> Option<[u64; 2]>>,
 }
 
 impl Default for Builds {
@@ -227,6 +234,7 @@ impl Default for Builds {
         Self {
             state: Default::default(),
             changed: watch::channel(0).0,
+            memory: Mutex::new(machine),
         }
     }
 }
@@ -441,18 +449,19 @@ impl Builds {
     }
 
     /// Keeps what a window says about these. Of a build that nobody asked for it
-    /// says only that it failed, and not if that was because of an edit.
-    pub(super) fn tell(&self, ended: &[Build]) {
+    /// says only that it failed, if that is `new`, and not if that was because of
+    /// an edit.
+    pub(super) fn tell(&self, ended: &[Build], new: bool) {
         let count = |state| ended.iter().filter(|b| b.state == state).count();
-        let edited =
-            |b: &&Build| b.unasked && b.error.iter().any(|e| e.starts_with(crate::scip::CHANGED));
+        let quiet = |b: &&Build| b.unasked && b.state == "failed" && (!new || b.edited());
         let attached = count("attached");
-        let failed = count("failed") - ended.iter().filter(edited).count();
-        let asked = ended.iter().any(|b| !b.unasked && b.state == "attached");
+        let failed = count("failed") - ended.iter().filter(quiet).count();
+        let unasked = ended.iter().all(|b| b.unasked);
+        let asked = !unasked && attached > 0;
         if let (Some(last), Ok(mut state), true) =
             (ended.last(), self.state.lock(), asked || failed > 0)
         {
-            let told = json!({"id":last.id,"attached":attached,"failed":failed});
+            let told = json!({"id":last.id,"attached":attached,"failed":failed,"unasked":unasked});
             state.ended.insert(last.repo.clone(), told);
         }
     }
@@ -710,16 +719,13 @@ impl Builds {
             b.state = "running";
             // It may have been installed while this build was queued.
             b.warnings.clear();
-            // Go itself checks that next.
-            if recipe.language != "go" {
-                b.warnings.extend(super::lacking(
-                    &mut super::reads::Reads::default(),
-                    recipe.language,
-                    &place.directory,
-                    &place.repo,
-                    &environment,
-                ));
-            }
+            b.warnings.extend(super::lacking(
+                &mut super::reads::Reads::default(),
+                recipe.language,
+                &place.directory,
+                &place.repo,
+                &environment,
+            ));
             b.progress = format!("Starting {}", recipe.indexer);
         });
         let output = data.join("indexers").join(format!(".build-{id}.scip"));
@@ -860,18 +866,13 @@ impl Builds {
         match recipe.language {
             "go" => {
                 // scip-go can exit successfully with unresolved packages.
-                // Check the same package set, without fetching missing modules.
+                // Check the same package set. This downloads missing modules
+                // with the person's own settings, as go build does.
                 let remaining = || time.saturating_sub(start.elapsed());
-                let offline = |cmd: &mut tokio::process::Command| {
-                    configure(cmd);
-                    cmd.env("GOPROXY", "off")
-                        .env("GONOPROXY", "none")
-                        .env("GOTOOLCHAIN", "local");
-                };
                 let go = async |args: &[&str]| -> Result<Value, Outcome> {
                     let out = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
                     let mut cmd = tokio::process::Command::new("go");
-                    offline(&mut cmd);
+                    configure(&mut cmd);
                     cmd.args(args).stdout(out.reopen()?);
                     let (ok, log) = self
                         .run_command(id, cancel, recipe, place, cmd, memory, remaining())
@@ -894,8 +895,7 @@ impl Builds {
                     }
                 }
                 let mut check = tokio::process::Command::new("go");
-                offline(&mut check);
-                offline(&mut command);
+                configure(&mut check);
                 // Even readonly go list writes go.work.sum beside the workspace.
                 let file = info["GOWORK"].as_str().unwrap_or_default();
                 let mut spec = Value::Null;
@@ -1145,11 +1145,21 @@ impl Builds {
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        // SAFETY: setsid is async-signal-safe and touches no memory.
+        let unasked = self.state.lock().is_ok_and(|state| {
+            let mut running = state.running.iter();
+            running.any(|(b, _)| b.id == id && b.unasked)
+        });
+        // SAFETY: setsid and nice are system calls that touch no memory.
         unsafe {
-            command.pre_exec(|| match libc::setsid() {
-                -1 => Err(std::io::Error::last_os_error()),
-                _ => Ok(()),
+            command.pre_exec(move || {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if unasked {
+                    // It makes way for what the person does meanwhile.
+                    libc::nice(10);
+                }
+                Ok(())
             });
         }
         // A link could have replaced a directory since it was saved, or
@@ -1212,6 +1222,13 @@ impl Builds {
                             recipe.indexer, memory >> 20
                         )));
                     }
+                    let left = *self.memory.lock().unwrap();
+                    if unasked && left().is_some_and(short) {
+                        return Err(Outcome::Failed(format!(
+                            "{} was stopped because the machine had almost no memory left. Nobody asked for this build. Build or Rebuild runs one anyway.",
+                            recipe.indexer
+                        )));
+                    }
                     let last = log.lock().unwrap().last.clone();
                     self.update(id, |b| b.progress = last);
                 }
@@ -1239,6 +1256,22 @@ fn heap(memory: u64) -> u64 {
     } else {
         memory.min(machine / 4 * 3)
     }
+}
+
+/// The machine's memory and what programs can still get of it. Not known on
+/// macOS, which moves memory to the disk before it runs out.
+fn machine() -> Option<[u64; 2]> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let bytes = |name: &str| {
+        let line = text.lines().find_map(|l| l.strip_prefix(name))?;
+        Some(line.split_whitespace().next()?.parse::<u64>().ok()? << 10)
+    };
+    Some([bytes("MemTotal:")?, bytes("MemAvailable:")?])
+}
+
+/// Too little is left to go on with a build that nobody asked for.
+pub(super) fn short([all, left]: [u64; 2]) -> bool {
+    left < (all / 8).min(1 << 30)
 }
 
 /// Whether this go.work has the module that a directory belongs to.

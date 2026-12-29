@@ -38,7 +38,10 @@ export interface BuildState {
   waits: boolean;
   /** It is not built again by itself before the next edit. */
   gave_up: boolean;
-  ended?: { id: number; attached: number; failed: number };
+  /** An index may be offered here, once. */
+  offer?: boolean;
+  /** `unasked` if nobody asked for the build now. */
+  ended?: { id: number; attached: number; failed: number; unasked?: boolean };
 }
 
 /** What agents wait on now. */

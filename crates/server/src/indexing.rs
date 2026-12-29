@@ -5,7 +5,6 @@
 mod build;
 pub(crate) mod cargo;
 mod current;
-mod go;
 mod install;
 mod languages;
 mod projects;
@@ -48,6 +47,13 @@ pub const ENVIRONMENT: &[&str] = &[
     "GOARCH",
     "GOOS",
     "GOFLAGS",
+    "GOPROXY",
+    "GOPRIVATE",
+    "GONOPROXY",
+    "GONOSUMDB",
+    "GOSUMDB",
+    "GOINSECURE",
+    "GOTOOLCHAIN",
     "GOWORK",
     "GOENV",
     "CGO_ENABLED",
@@ -415,15 +421,9 @@ pub fn navigation_requirements(
             let repo = Path::new(entry["repo"].as_str().unwrap_or(repo));
             let root = repo.join(project);
             // The same words as the warning on the finished index.
-            let own = match language {
-                "go" => go::cache(&get),
-                _ => virtual_env
-                    .clone()
-                    .or_else(|| python::nearby(&mut reads, &root, repo)),
-            };
+            let own = virtual_env.clone();
+            let own = own.or_else(|| python::nearby(&mut reads, &root, repo));
             let own = own.as_ref().map(|v| v.to_string_lossy());
-            // The failure says which modules it lacked.
-            let own = own.filter(|_| language != "go" || entry["state"] != "failed");
             if let Some(warning) =
                 languages::lacking(&mut reads, language, &root, repo, own.as_deref())
             {
@@ -515,12 +515,6 @@ fn lacking(
     repo: &Path,
     env: &[(String, String)],
 ) -> Option<String> {
-    if language == "go" {
-        let given = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.into());
-        let cache = go::cache(|name| given(name).or_else(|| std::env::var_os(name)));
-        let cache = cache.as_ref().and_then(|c| c.to_str());
-        return languages::lacking(reads, language, root, repo, cache);
-    }
     languages::lacking(reads, language, root, repo, python_environment(env))
 }
 
@@ -809,6 +803,8 @@ impl crate::Api {
                     .iter()
                     .any(|r| r["state"] != "attached" && r["language"] == i["language"])
         };
+        let [keeps, all] = self.keeps(reader, repo);
+        let declined = self.declined(reader);
         let download = match indexers.iter().any(fetches) {
             true => settings.text("guidance.index.download"),
             false => String::new(),
@@ -823,8 +819,16 @@ impl crate::Api {
                 _ if builds.iter().any(|b| !b.finished()) => ("building", None),
                 _ => standing(row, &builds, &earlier, &codes),
             };
+            // The person's answer decides what there is to say about a build.
+            let state = match declined && BUILDABLE.contains(&state) {
+                true => "declined",
+                false => state,
+            };
+            let kept = all && state == "not_built" || keeps && state == "stale";
+            let kept = kept && !self.watches.detached(&self.directory, repo, row);
             let mut entry = json!({"language":row["language"],"project":row["project"],"tree":head.tree(),"attached":state == "attached","state":state,"settings":row["settings"]});
             let key = match state {
+                _ if kept => "guidance.index.kept".into(),
                 "not_built" => "guidance.navigation".into(),
                 state => format!("guidance.index.{state}"),
             };
@@ -1284,12 +1288,15 @@ impl crate::Api {
         for (p, db) in found.iter().zip(&current) {
             if settled.is_some_and(|s| {
                 db.is_some() || s.contains(&p.key()) || self.builds.detached(scope, &p.key())
-            }) || request
-                .again
-                .as_ref()
-                .is_some_and(|a| !a.only.contains(&p.key()))
+            }) || request.again.as_ref().is_some_and(|a| a.skips(&p.key()))
                 || covered(p, &found, &current, &failed)
             {
+                continue;
+            }
+            // What was built before does not count again.
+            let before = request.again.as_ref();
+            let before = before.is_some_and(|a| a.built.contains(&p.key()));
+            if request.again.is_some() && !before && budget == 0 {
                 continue;
             }
             let within = waiting_inside(p, &found, &current, &failed);
@@ -1323,11 +1330,11 @@ impl crate::Api {
                 b.state = "attached";
                 b.attached = Some(json!({"commit":"WORKTREE","tree":snapshot.tree()}));
             } else if reuse.is_none() {
-                if budget == 0 {
+                if budget == 0 && !before {
                     left_out.push(json!({"language":p.recipe.language,"project":p.directory}));
                     continue;
                 }
-                budget -= 1;
+                budget -= usize::from(!before);
                 b.counted = true;
                 defer |= p.recipe.language == "rust";
             }
@@ -1365,10 +1372,9 @@ impl crate::Api {
             }
         };
         let unasked = request.again.is_some();
-        // Each of the others was asked for before.
-        let limit = match unasked {
-            true => usize::MAX,
-            false => request.settings.number("index.max_projects"),
+        let limit = match &request.again {
+            Some(again) => again.more,
+            None => request.settings.number("index.max_projects"),
         };
         let (reader, chosen) = choose(limit, None)
             .await
@@ -1411,7 +1417,7 @@ impl crate::Api {
                 let (counted, recheck) = (b.counted, b.state == "queued");
                 let plan = build::Plan {
                     recheck,
-                    allowed: counted || budget > 0,
+                    allowed: counted || unasked || budget > 0,
                     project: b.project.clone(),
                     named: request.project.is_some(),
                     automatic: b.automatic,
@@ -1449,7 +1455,7 @@ impl crate::Api {
                 // Look again before the last job ends, so waiters see no gap.
                 let mut more = vec![];
                 if jobs.is_empty()
-                    && budget > 0
+                    && (budget > 0 || unasked)
                     && request.project.is_none()
                     && done.state != "cancelled"
                     && let Ok(Ok((_, next))) = choose(budget, Some(settled.clone())).await
@@ -1467,7 +1473,8 @@ impl crate::Api {
                     let allowed = ended.iter().filter(|b| !detached(b));
                     api.watches.allow(&api.directory, allowed);
                 }
-                api.builds.tell(&ended);
+                let new = api.watches.failures(&api.directory, &request.scope, &ended);
+                api.builds.tell(&ended, new);
                 api.viewer.index_changed(&request.scope);
             }
             ended

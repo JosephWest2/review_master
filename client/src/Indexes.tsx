@@ -42,6 +42,9 @@ interface Report {
   stored: [count: number, bytes: number];
   commit?: string;
   tree: string;
+  repo: string;
+  /** Whether indexes here are kept up to date. Missing where none can be. */
+  keeps?: boolean | null;
 }
 
 const names: Record<string, string> = {
@@ -117,6 +120,20 @@ export function Indexes(props: {
       setFailure((error as Error).message);
     } finally {
       setPending((all) => all.filter((a) => a !== action));
+      refresh();
+    }
+  }
+
+  async function keep(on: boolean) {
+    setFailure("");
+    try {
+      await request("change_settings", {
+        repo: report()?.repo,
+        changes: [{ key: "index.build", value: on ? "always" : "never" }],
+      });
+    } catch (error) {
+      setFailure((error as Error).message);
+    } finally {
       refresh();
     }
   }
@@ -412,6 +429,16 @@ export function Indexes(props: {
                   </small>
                 </Show>
               </div>
+              <Show when={typeof data().keeps === "boolean"}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={!!data().keeps}
+                    onChange={(e) => keep(e.currentTarget.checked)}
+                  />{" "}
+                  Build and keep up to date without being asked
+                </label>
+              </Show>
               <For each={languages(data())}>{languageRow}</For>
               <Show when={data().stored[0]}>
                 <small>
