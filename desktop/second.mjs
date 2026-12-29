@@ -451,9 +451,11 @@ async function place(page, url, noted) {
     const room = async (code) => Math.floor((await code.boundingBox()).height / row);
     const lines = [await room(code), await room(main(page))];
     assert.ok(lines[0] >= least && lines[1] >= 3, `${lines} lines fit at ${width}×${height}`);
+    // The note gives way above it, and the pane takes its room below.
     const box = await main(page).boundingBox();
+    const wanted = Math.min(before, box.y + box.height - row);
     const now = await y(main(page), text);
-    assert.ok(now >= box.y - 1 && now < box.y + box.height - 10, "the line went out of view");
+    assert.ok(Math.abs(now - wanted) <= 1.5, `Opening moved the line to ${now}, not ${wanted}`);
     await page.keyboard.press("q");
     await gone(second(page));
     await frames(page);
