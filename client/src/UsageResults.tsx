@@ -53,8 +53,7 @@ function preview(text: string, name: string) {
 }
 
 // A row that is too long loses its start, and never the name or match. For that it
-// goes from right to left, and would put the parts beside a tab in that order, and
-// a blank at the end first. The mark after the name keeps that one in its place.
+// goes from right to left, and would put the parts beside a tab in that order.
 export function emphasized(before: string, name: string, after: string) {
   const spaced = (text: string) => text.replaceAll("\t", " ");
   return (
@@ -63,7 +62,6 @@ export function emphasized(before: string, name: string, after: string) {
         <bdi dir="ltr">
           {spaced(before)}
           <mark>{spaced(name)}</mark>
-          {"\u200e"}
         </bdi>
       </bdi>
       <bdi class="cut" dir="ltr">

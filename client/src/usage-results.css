@@ -52,6 +52,11 @@
   flex: 0 1 auto;
   text-align: left;
 }
+/* Keeps a blank at the end of the name in its place, in a box that goes from right
+   to left. It is no text of the row, so nobody copies it. */
+.results .usagePrefix > bdi::after {
+  content: "\200e";
+}
 .results .usagePrefix + bdi {
   flex: 1 1 0;
 }

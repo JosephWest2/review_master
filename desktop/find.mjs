@@ -432,7 +432,7 @@ farAway();
       letters.sort(([a], [b]) => a - b);
       return letters.map(([, letter]) => letter).join("");
     });
-    const row = seen.replaceAll("\u200e", "").replace(/\s/g, " ");
+    const row = seen.replace(/\s/g, " ");
     assert.equal(row, "#define PIPE_BUF 4096 /* bytes at once */");
   }
   // Other results are there at once, also where the last ones were scrolled down.
