@@ -213,6 +213,11 @@ impl Api {
                         entry["warnings"] = serde_json::json!([crate::indexing::GAVE_UP]);
                     }
                 }
+                for entry in &mut indexes {
+                    if entry["state"] != "attached" && api.watches.held(&scope, entry) {
+                        entry["warnings"] = serde_json::json!([crate::indexing::HELD]);
+                    }
+                }
                 // What a build by the button would lack. It has the daemon's environment.
                 let without = |e: &Value| e["state"] == "parser";
                 let at: Vec<_> = (0..indexes.len())
@@ -228,11 +233,14 @@ impl Api {
                     indexes[i] = row.take();
                 }
             }
+            let can_keep = api.settings().number("index.rebuild_seconds") > 0
+                && reader.is_worktree_root().unwrap_or(false);
             Ok(serde_json::json!({
                 "indexers":api.indexers(), "indexes":indexes, "builds":builds,
                 "reused":api.reused(&reader, &scope)?,
                 "languages":crate::indexing::sources(&snapshot), "elsewhere":elsewhere,
-                "commit":snapshot.commit(), "tree":snapshot.tree(),
+                "commit":snapshot.commit(), "tree":snapshot.tree(), "repo":scope,
+            "keeps":can_keep.then(|| api.keeps(&reader, &scope)[0]),
                 "stored":crate::scip::size(&api.directory, &scope)
             }))
         })

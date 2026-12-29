@@ -225,6 +225,12 @@ impl Run {
                 "PATH".into(),
                 format!("{}:/usr/bin:/bin", self.data.path().display()),
             )],
+            given: vec![],
+            without: vec![],
+            shell: true,
+            owner: String::new(),
+            unasked: false,
+            fetch: true,
             memory,
             time,
         }
@@ -1048,7 +1054,7 @@ async fn go_checks_the_callers_toolchain_and_modules_before_indexing() {
         api.indexing(
             Action::BuildIndex,
             scope.clone(),
-            json!({"language":"go","environment":{"PATH":data.path()}}),
+            json!({"language":"go","environment":{"PATH":data.path(),"GOPROXY":"https://own.example"}}),
         )
         .await
         .unwrap();
@@ -1058,8 +1064,6 @@ async fn go_checks_the_callers_toolchain_and_modules_before_indexing() {
             .unwrap();
         let build = &result["builds"][0];
         assert_eq!(build["state"], "failed");
-        // It was told not to fetch anything.
-        assert!(!build["error"].to_string().contains("downloading"));
         let supply = build["supply"].as_str();
         assert_eq!(supply.is_none(), remedy.is_empty(), "{build}");
         assert!(supply.unwrap_or_default().contains(remedy), "{build}");
@@ -1072,7 +1076,7 @@ async fn go_checks_the_callers_toolchain_and_modules_before_indexing() {
             );
         }
         let go = data.path().join("go");
-        std::fs::write(&go, format!("#!/bin/sh\ntest \"$GOPROXY\" = off || exit 0\nif [ \"$1\" = env ]; then echo '{{}}'; exit; fi\necho 'go: downloading a v1' >&2\necho '{next}' >&2\nexit 1")).unwrap();
+        std::fs::write(&go, format!("#!/bin/sh\ntest \"$GOPROXY\" = https://own.example || exit 0\nif [ \"$1\" = env ]; then echo '{{}}'; exit; fi\necho 'go: downloading a v1' >&2\necho '{next}' >&2\nexit 1")).unwrap();
         std::fs::set_permissions(go, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     api.shutdown().await;
@@ -2206,6 +2210,11 @@ impl Fake {
         let list = self.api.indexing(action, self.scope.clone(), wait).await;
         list.unwrap()
     }
+    async fn restarted(self) -> anyhow::Result<Self> {
+        self.api.shutdown().await;
+        let api = crate::Api::open(self.data.path(), 0, "a".repeat(64)).await?;
+        Ok(Self { api, ..self })
+    }
     async fn limit(&self, projects: usize) {
         self.set("index.max_projects", projects).await;
     }
@@ -2229,7 +2238,7 @@ fn fake_index(root: &Path, project: &str, files: &[&str]) -> std::io::Result<()>
     std::fs::write(root.join(project).join("index"), docs.collect::<String>())
 }
 
-/// One statement for each state, and an offer only where a build would help.
+/// One statement for each state. The window makes the offer.
 #[tokio::test]
 async fn an_agent_is_told_the_state_of_the_index() -> anyhow::Result<()> {
     let (_dir, root) = repository(&[
@@ -2274,7 +2283,7 @@ async fn an_agent_is_told_the_state_of_the_index() -> anyhow::Result<()> {
         assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
         let text = rows[0]["guidance"].as_str().unwrap().to_owned();
         assert!(!text.contains(['{', '}']), "{text}");
-        let offered = text.contains("If the person is going to read code here");
+        let offered = text.contains("offers the person one");
         // It has no environment, which only matters to a build.
         let helps = ["not_built", "stale", "failed", "cancelled"];
         let helps = helps.iter().any(|s| rows[0]["state"] == *s);
@@ -2319,7 +2328,12 @@ async fn an_agent_is_told_the_state_of_the_index() -> anyhow::Result<()> {
         "Precise index attached.",
     );
     std::fs::write(root.join("a.py"), "fn add() {}\n##\n")?;
-    expect(told(None).await, "stale", true, "another state of the code");
+    expect(
+        told(None).await,
+        "stale",
+        false,
+        "another state of the code",
+    );
     std::fs::write(root.join("fail"), "")?;
     fake.build(json!({})).await?;
     fake.settled().await;
@@ -2331,7 +2345,12 @@ async fn an_agent_is_told_the_state_of_the_index() -> anyhow::Result<()> {
     );
     // That says nothing about other code, and still holds for this.
     std::fs::write(root.join("a.py"), "fn add() {}\n#\n#\n")?;
-    expect(told(None).await, "stale", true, "another state of the code");
+    expect(
+        told(None).await,
+        "stale",
+        false,
+        "another state of the code",
+    );
     std::fs::write(root.join("a.py"), "fn add() {}\n##\n")?;
     std::fs::write(root.join("Cargo.lock"), "")?;
     expect(told(None).await, "failed", false, "stopped without");
@@ -2353,7 +2372,12 @@ async fn an_agent_is_told_the_state_of_the_index() -> anyhow::Result<()> {
     fake.settled().await;
     let error = list().await[0]["error"].to_string();
     assert!(error.contains(".venv/a.py was added"), "{error}");
-    expect(told(None).await, "stale", true, "another state of the code");
+    expect(
+        told(None).await,
+        "stale",
+        false,
+        "another state of the code",
+    );
     std::fs::remove_dir_all(root.join(".venv"))?;
     std::fs::write(root.join("wait"), "")?;
     fake.build(json!({})).await?;
@@ -2364,7 +2388,7 @@ async fn an_agent_is_told_the_state_of_the_index() -> anyhow::Result<()> {
     fake.settled().await;
     expect(told(None).await, "cancelled", false, "was cancelled");
     std::fs::write(root.join("a.py"), "fn add() {}\n")?;
-    expect(told(None).await, "stale", true, "sentence that says");
+    expect(told(None).await, "stale", false, "agreed to an index");
     std::fs::remove_dir_all(root.join(".git"))?;
     expect(
         told(None).await,
@@ -2569,51 +2593,6 @@ async fn what_lacked_something_is_built_first_and_said_once() -> anyhow::Result<
     assert_eq!(build().await, ["go a", "go c", "go b"]);
     fake.settled().await;
     fake.api.shutdown().await;
-    Ok(())
-}
-
-#[test]
-fn go_modules_that_are_not_downloaded_are_known_before_a_build() -> anyhow::Result<()> {
-    let (_dir, root) = repository(&[
-        ("cache/example.com/!there@v1.0.0/a.go", ""),
-        ("home/.config/go/env", "GOFLAGS=\nGOMODCACHE=/elsewhere\n"),
-    ]);
-    let cache = root.join("cache");
-    let said = |text: &str| {
-        std::fs::write(root.join("go.mod"), text).unwrap();
-        let place = cache.to_str();
-        languages::lacking(&mut Reads::default(), "go", &root, &root, place).is_some()
-    };
-    let there = "go 1.22\n\nrequire example.com/There v1.0.0\n";
-    let gone = "require (\n\texample.com/There v1.0.0 // used\n\texample.com/gone v1.0.0\n)\n";
-    assert!(!said(there));
-    assert!(said(&format!("{there}{gone}")));
-    // One that others import, one from a directory, and an old go.mod.
-    assert!(!said(&format!(
-        "{there}require example.com/gone v1.0.0 // indirect\n"
-    )));
-    assert!(!said(&format!(
-        "{there}{gone}replace example.com/gone => ../gone\n"
-    )));
-    assert!(!said(&format!("go 1.16\n{gone}")));
-    std::fs::write(root.join("go.work"), "")?;
-    assert!(!said(&format!("{there}{gone}")));
-    let home = root.join("home");
-    let at = |set: &[(&str, &Path)]| {
-        super::go::cache(|name| {
-            let set = set.iter().find(|(k, _)| *k == name);
-            Some(set?.1.as_os_str().to_owned())
-        })
-    };
-    let own = Path::new("/own");
-    assert_eq!(at(&[("GOPATH", own)]), Some("/own/pkg/mod".into()));
-    assert_eq!(at(&[("HOME", own)]), Some("/own/go/pkg/mod".into()));
-    let env = home.join(".config/go/env");
-    assert_eq!(at(&[("GOENV", &env)]), Some("/elsewhere".into()));
-    assert_eq!(
-        at(&[("GOENV", &env), ("GOMODCACHE", own)]),
-        Some(own.into())
-    );
     Ok(())
 }
 
@@ -4070,7 +4049,11 @@ async fn a_detached_project_is_built_again_only_if_somebody_asks() -> anyhow::Re
         .to_owned();
     api.watches.next(scope, &tree);
     let again = super::current::Again {
-        only: Default::default(),
+        built: Default::default(),
+        more: 0,
+        detached: Default::default(),
+        failed: Default::default(),
+        without: Default::default(),
         tree,
     };
     assert!(api.wanted(&build, &again));
@@ -4245,8 +4228,8 @@ async fn an_index_is_built_again_after_an_edit_but_never_in_a_loop() -> anyhow::
 
 #[tokio::test]
 async fn the_panel_says_what_a_build_would_lack_before_it_runs() -> anyhow::Result<()> {
-    let require = "module a\n\ngo 1.22\n\nrequire example.invalid/none v1.0.0\n";
-    let (_dir, root) = repository(&[("go.mod", require), ("a.go", "package a\n")]);
+    let require = "{\"dependencies\":{\"none\":\"1\"}}";
+    let (_dir, root) = repository(&[("package.json", require), ("a.js", "")]);
     let fake = Fake::new(&root).await?;
     let shot = fake.api.explore(json!({"path":root})).await?;
     let id = shot["exploration_id"].as_str().unwrap();
@@ -4262,7 +4245,7 @@ async fn the_panel_says_what_a_build_would_lack_before_it_runs() -> anyhow::Resu
     let row = panel.await?["indexes"][0].clone();
     assert_eq!(row["state"], "parser", "{row}");
     assert!(
-        row["warnings"].to_string().contains("go mod download"),
+        row["warnings"].to_string().contains("No node_modules"),
         "{row}"
     );
     fake.api.shutdown().await;
@@ -4498,6 +4481,578 @@ fn cancelling_an_attached_build_still_ends_what_would_follow() {
     jobs[0].1.attach(file, &dir.path().join("index")).unwrap();
     builds.cancel("repo").unwrap();
     assert!(builds.finish(jobs[0].0.clone(), vec![new()]).is_empty());
+}
+
+/// What a window does about an index that nobody asked for: `looks` as its page does,
+/// and `until` waits for the builds that follow.
+struct Shown<'a>(&'a Fake, &'a Path);
+impl Shown<'_> {
+    fn reader(&self) -> rvw_git::Reader {
+        self.0.api.code.reader(self.1.to_str().unwrap()).unwrap()
+    }
+    fn scope(&self) -> &str {
+        self.1.to_str().unwrap()
+    }
+    /// Whether the window has an offer after it looked.
+    fn looks(&self) -> bool {
+        let api = &self.0.api;
+        let now = self.reader().snapshot("WORKTREE").unwrap();
+        let tree = now.tree().to_owned();
+        api.viewer.open(self.scope(), json!({}));
+        api.watches.waiting(self.scope());
+        api.looked(&self.reader(), self.scope(), &tree, || Some(now));
+        api.offers(self.scope())
+    }
+    async fn keeps(&self) {
+        while self.0.api.keep(self.scope()).await.is_none() {}
+    }
+    fn projects(&self) -> Vec<String> {
+        let all = crate::scip::built(self.0.data.path(), self.scope());
+        let mut all: Vec<_> = all.into_iter().map(|(l, p)| format!("{l} {p}")).collect();
+        all.sort();
+        all.dedup();
+        all
+    }
+    async fn wants(&self, repository: bool, answer: &str) {
+        let change = json!({"changes":[{"key":"index.build","value":answer}]});
+        let action = crate::operations::Action::Change;
+        let reader = repository.then(|| self.reader());
+        let settings = &self.0.api.settings;
+        let saved = settings.execute(action, "test".into(), reader, change);
+        saved.await.unwrap();
+    }
+    fn wish(&self) -> String {
+        let value = self.0.api.settings().resolve(self.scope(), "index.build");
+        value.0.as_str().unwrap().into()
+    }
+}
+
+fn python_projects() -> (tempfile::TempDir, std::path::PathBuf) {
+    let add = "fn add() {}\n";
+    let (dir, root) = repository(&[
+        (".gitignore", "index\nfail\nwait\n"),
+        ("one/setup.py", ""),
+        ("one/a.py", add),
+        ("two/setup.py", ""),
+        ("two/a.py", add),
+    ]);
+    for project in ["one", "two"] {
+        fake_index(&root, project, &["a.py"]).unwrap();
+    }
+    (dir, root)
+}
+
+#[tokio::test]
+async fn an_index_is_offered_once_and_a_yes_holds_for_the_repository() -> anyhow::Result<()> {
+    let (_dir, root) = python_projects();
+    let fake = Fake::new(&root).await?;
+    fake.set("index.rebuild_seconds", 1).await;
+    let window = Shown(&fake, &root);
+    // Two windows show the same offer, and nothing is built meanwhile.
+    assert!(window.looks() && window.looks());
+    window.keeps().await;
+    assert!(window.projects().is_empty());
+    // Asking for one project is no yes for the others, but ends the offer.
+    let from_agent = |args: Value| {
+        let mut args = args;
+        args["repo"] = json!(root);
+        args["environment"] = json!({"PATH":fake.data.path()});
+        let mut all = crate::operations::OPERATIONS.iter();
+        let op = all.find(|o| o.name == "build_index").unwrap();
+        let caller = rvw_core::AgentSession::new("agent".into()).unwrap();
+        fake.api.dispatch(op, caller, args)
+    };
+    from_agent(json!({"project":"one"})).await?;
+    fake.settled().await;
+    assert!(!window.looks());
+    assert_eq!(window.wish(), "offer");
+    let edit = |text: &str| {
+        for project in ["one", "two"] {
+            std::fs::write(root.join(project).join("a.py"), text).unwrap();
+        }
+    };
+    edit("fn add() {}\n#1\n");
+    window.looks();
+    window.keeps().await;
+    assert_eq!(window.projects(), ["python one"]);
+    // A build of everything is one, also for what comes later.
+    from_agent(json!({})).await?;
+    fake.settled().await;
+    assert_eq!(window.wish(), "always");
+    std::fs::create_dir(root.join("three"))?;
+    std::fs::write(root.join("three/setup.py"), "")?;
+    std::fs::write(root.join("three/a.py"), "fn add() {}\n")?;
+    fake_index(&root, "three", &["a.py"])?;
+    window.looks();
+    window.keeps().await;
+    assert_eq!(
+        window.projects(),
+        ["python one", "python three", "python two"]
+    );
+    // But not beyond the limit, except for what was built before.
+    fake.limit(3).await;
+    std::fs::create_dir(root.join("four"))?;
+    std::fs::write(root.join("four/setup.py"), "")?;
+    std::fs::write(root.join("four/a.py"), "fn add() {}\n")?;
+    fake_index(&root, "four", &["a.py"])?;
+    window.looks();
+    window.keeps().await;
+    assert_eq!(window.projects().len(), 3);
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_ignored_offer_and_a_no_do_not_come_back() -> anyhow::Result<()> {
+    let (_dir, root) = python_projects();
+    let fake = Fake::new(&root).await?;
+    fake.set("index.rebuild_seconds", 1).await;
+    let window = Shown(&fake, &root);
+    assert!(window.looks());
+    // As after a restart.
+    let again = crate::Api::open(fake.data.path(), 0, "a".repeat(64)).await?;
+    let later = Fake {
+        data: tempfile::tempdir()?,
+        api: again,
+        scope: fake.scope.clone(),
+    };
+    assert!(!Shown(&later, &root).looks(), "it was ignored");
+    // Whoever says no is not asked, and nothing is built, also not what was before.
+    fake.build(json!({})).await?;
+    fake.settled().await;
+    window.wants(true, "never").await;
+    std::fs::write(root.join("one/a.py"), "fn add() {}\n#\n")?;
+    let before = crate::scip::size(fake.data.path(), &fake.scope);
+    assert!(!window.looks());
+    window.keeps().await;
+    assert_eq!(crate::scip::size(fake.data.path(), &fake.scope), before);
+    let told = fake.api.explore(json!({"path":root})).await?;
+    let entry = &told["navigation"][0];
+    assert_eq!(entry["state"], "declined", "{told}");
+    let text = entry["guidance"].as_str().unwrap();
+    assert!(text.contains("do not offer one"), "{text}");
+    // An agent's build is one build then. The person's own is a yes.
+    fake.api
+        .agreed(&fake.scope, "agent".into(), true, false)
+        .await;
+    assert_eq!(window.wish(), "never");
+    fake.api
+        .agreed(&fake.scope, "browser:1".into(), true, true)
+        .await;
+    assert_eq!(window.wish(), "always");
+    later.api.shutdown().await;
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_worktree_has_the_answer_of_its_repository_and_no_file_in_it_can_give_one()
+-> anyhow::Result<()> {
+    let (dir, root) = python_projects();
+    let run = |args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        git.arg("-C")
+            .arg(&root)
+            .args(["-c", "user.name=a", "-c", "user.email=a"]);
+        let done = git.args(args).output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    std::fs::create_dir(root.join(".review-master"))?;
+    let own = "[index]\nbuild = \"always\"\n";
+    std::fs::write(root.join(".review-master/config.toml"), own)?;
+    run(&["add", "-A"]);
+    run(&["commit", "-qm", "a"]);
+    let linked = dir.path().canonicalize()?.join("linked");
+    run(&["worktree", "add", "-q", linked.to_str().unwrap()]);
+    let fake = Fake::new(&root).await?;
+    fake.set("index.rebuild_seconds", 1).await;
+    let (main, other) = (Shown(&fake, &root), Shown(&fake, &linked));
+    assert!(main.looks(), "its own file says always");
+    main.keeps().await;
+    assert!(main.projects().is_empty());
+    assert!(!other.looks(), "one offer for both");
+    // What was built in one before there was a setting is built in the other.
+    for project in ["one", "two"] {
+        fake_index(&linked, project, &["a.py"])?;
+    }
+    fake.build(json!({"project":"one"})).await?;
+    fake.settled().await;
+    other.keeps().await;
+    assert_eq!(other.projects(), ["python one"]);
+    main.wants(true, "always").await;
+    assert!(!main.looks());
+    other.looks();
+    other.keeps().await;
+    assert_eq!(other.projects(), ["python one", "python two"]);
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_build_that_fails_unasked_is_told_once_and_holds_up_no_other() -> anyhow::Result<()> {
+    let (_dir, root) = python_projects();
+    let fake = Fake::new(&root).await?;
+    fake.set("index.rebuild_seconds", 1).await;
+    let window = Shown(&fake, &root);
+    window.wants(false, "always").await;
+    std::fs::write(root.join("one/fail"), "")?;
+    let mut ended = vec![];
+    for n in 0..5 {
+        let text = format!("fn add() {{}}\n#{n}\n");
+        std::fs::write(root.join("two/a.py"), text)?;
+        assert!(!window.looks(), "nobody is asked");
+        window.keeps().await;
+        ended.push(fake.api.builds.told(&fake.scope)["ended"].clone());
+        let snapshot = window.reader().snapshot("WORKTREE")?;
+        let all = crate::scip::Database::all(fake.data.path(), &fake.scope, &snapshot, None);
+        assert_eq!(all.len(), 1, "the other one is current");
+    }
+    assert_eq!(
+        (&ended[0]["failed"], &ended[0]["unasked"]),
+        (&json!(1), &json!(true))
+    );
+    assert!(ended.iter().all(|e| *e == ended[0]), "{ended:?}");
+    // Three tries, until somebody asks.
+    std::fs::remove_file(root.join("one/fail"))?;
+    std::fs::write(root.join("two/a.py"), "fn add() {}\n")?;
+    window.keeps().await;
+    assert_eq!(window.projects(), ["python two"]);
+    fake.build(json!({})).await?;
+    fake.settled().await;
+    assert_eq!(window.projects(), ["python one", "python two"]);
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_build_nobody_asked_for_leaves_the_machine_its_memory() -> anyhow::Result<()> {
+    assert!(super::build::short([8 << 30, 900 << 20]) && !super::build::short([8 << 30, 2 << 30]));
+    assert!(!super::build::short([2 << 30, 300 << 20]));
+    let (_dir, root) = python_projects();
+    let fake = Fake::new(&root).await?;
+    fake.set("index.rebuild_seconds", 1).await;
+    let window = Shown(&fake, &root);
+    window.wants(false, "always").await;
+    *fake.api.builds.memory.lock().unwrap() = || Some([8 << 30, 1 << 20]);
+    for project in ["one", "two"] {
+        std::fs::write(root.join(project).join("wait"), "")?;
+    }
+    window.looks();
+    let ends = tokio::time::timeout(Duration::from_secs(20), window.keeps());
+    ends.await.expect("the build is stopped");
+    let list = fake.settled().await;
+    let error = list["builds"][0]["error"].as_str().unwrap_or_default();
+    assert!(error.contains("almost no memory left"), "{list}");
+    for project in ["one", "two"] {
+        std::fs::remove_file(root.join(project).join("wait"))?;
+    }
+    fake.build(json!({})).await?;
+    fake.settled().await;
+    assert_eq!(window.projects(), ["python one", "python two"]);
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn packages_installed_after_a_build_failed_start_another() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        (".gitignore", "index\nfail\nnode_modules\n"),
+        ("package.json", r#"{"dependencies":{"a":"1"}}"#),
+        ("a.js", "fn add() {}\n"),
+    ]);
+    fake_index(&root, ".", &["a.js"])?;
+    let fake = Fake::new(&root).await?;
+    fake.set("index.rebuild_seconds", 1).await;
+    let window = Shown(&fake, &root);
+    window.wants(false, "always").await;
+    std::fs::write(root.join("fail"), "")?;
+    window.looks();
+    window.keeps().await;
+    let id = async || fake.settled().await["builds"][0]["id"].clone();
+    let first = id().await;
+    // The same would fail again.
+    std::fs::remove_file(root.join("fail"))?;
+    window.keeps().await;
+    assert_eq!(id().await, first);
+    std::fs::create_dir_all(root.join("node_modules/a"))?;
+    window.keeps().await;
+    assert_eq!(window.projects(), ["typescript ."]);
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_window_that_stays_open_looks_for_installed_packages() {
+    let watches = super::Watches::default();
+    let mut starts = 0;
+    for _ in 0..200 {
+        let time = Duration::from_secs(10);
+        if watches.looked("repo", "tree", time) || watches.due("repo", time) {
+            starts += 1;
+            watches.still("repo").await;
+            assert_eq!(watches.next("repo", "tree"), Next::Build);
+            assert!(watches.over("repo", "tree"));
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert_eq!(starts, 4);
+}
+
+/// The last index of each project here.
+fn last(fake: &Fake) -> Vec<crate::scip::Built> {
+    crate::scip::builds(fake.data.path(), &fake.scope)
+}
+
+/// Whether a file here holds this.
+fn holds(directory: &Path, text: &str) -> bool {
+    let mut entries = std::fs::read_dir(directory).unwrap().map(|e| e.unwrap());
+    entries.any(|entry| match entry.file_type().unwrap().is_dir() {
+        true => holds(&entry.path(), text),
+        false => {
+            let bytes = std::fs::read(entry.path()).unwrap_or_default();
+            bytes.windows(text.len()).any(|w| w == text.as_bytes())
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_build_nobody_asked_for_has_what_the_index_was_built_with() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        (".gitignore", "index\n"),
+        ("setup.py", ""),
+        ("a.py", "fn add() {}\n"),
+    ]);
+    fake_index(&root, ".", &["a.py"])?;
+    let fake = Fake::new(&root).await?;
+    fake.set("index.rebuild_seconds", 1).await;
+    let outside = tempfile::tempdir()?;
+    std::fs::create_dir_all(outside.path().join("lib/python3.13/site-packages"))?;
+    std::fs::write(outside.path().join("pyvenv.cfg"), "")?;
+    let environment = json!({
+        "PATH":fake.data.path(),
+        "VIRTUAL_ENV":outside.path(),
+        "HTTPS_PROXY":"http://me:hunter2@127.0.0.1:1",
+        "GOPROXY":"http://me:hunter2@127.0.0.1:1",
+    });
+    let action = crate::operations::Action::BuildIndex;
+    let shell = json!({"environment":environment});
+    fake.api.indexing(action, fake.scope.clone(), shell).await?;
+    fake.settled().await;
+    let first = last(&fake)[0].clone();
+    // The caller's environment is gone with the run.
+    let fake = fake.restarted().await?;
+    let window = Shown(&fake, &root);
+    window.looks();
+    window.keeps().await;
+    assert_eq!(last(&fake)[0].id, first.id, "it was current");
+    std::fs::write(root.join("a.py"), "fn add() {}\n#\n")?;
+    window.looks();
+    window.keeps().await;
+    let second = last(&fake)[0].clone();
+    assert_ne!(second.id, first.id);
+    let settings = json!({"VIRTUAL_ENV":outside.path()});
+    assert_eq!(second.resolution.settings, settings);
+    // The same for the button.
+    std::fs::write(root.join("a.py"), "fn add() {}\n##\n")?;
+    let button = fake.api.indexing(action, fake.scope.clone(), json!({}));
+    button.await?;
+    fake.settled().await;
+    let third = last(&fake)[0].clone();
+    assert_ne!(third.id, second.id);
+    assert_eq!(third.resolution.settings, settings);
+    assert!(!holds(fake.data.path(), "hunter2"));
+
+    // An index from before this was kept. Nobody knows all that it was built with.
+    let stored = std::fs::read_dir(fake.data.path().join("scip"))?;
+    let mut files = vec![];
+    for entry in stored {
+        let path = entry?.path();
+        match path.is_dir() {
+            true => files.extend(std::fs::read_dir(path)?.map(|e| e.unwrap().path())),
+            false => files.push(path),
+        }
+    }
+    for path in files
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "sqlite"))
+    {
+        let forget = "UPDATE inputs SET build=json_remove(build,'$.owner','$.given')";
+        let old = "UPDATE inputs SET build=json_set(build,'$.format',0)";
+        for change in [forget, old] {
+            rusqlite::Connection::open(path)?.execute(change, [])?;
+        }
+    }
+    let fake = fake.restarted().await?;
+    let window = Shown(&fake, &root);
+    window.looks();
+    window.keeps().await;
+    assert!(
+        !fake
+            .api
+            .watches
+            .held(&fake.scope, &json!({"language":"python","project":"."}))
+    );
+    assert_eq!(last(&fake)[0].id, third.id, "it is current");
+    std::fs::write(root.join("a.py"), "fn add() {}\n###\n")?;
+    window.looks();
+    window.keeps().await;
+    assert_eq!(last(&fake)[0].id, third.id, "it stays as it is");
+    let shot = fake.api.explore(json!({"path":root})).await?;
+    let text = shot["navigation"][0]["guidance"].as_str().unwrap();
+    assert!(!text.contains("builds it by itself"), "{text}");
+    let id = shot["exploration_id"].as_str().unwrap();
+    let revision = rvw_core::Revision {
+        payload: fake.api.exploration(id).await?.payload,
+        ..Default::default()
+    };
+    let list = crate::operations::Action::ListIndexers;
+    let head = json!({"side":"head"});
+    let panel = fake
+        .api
+        .window_indexes(list, fake.scope.clone(), revision, head);
+    let row = panel.await?["indexes"][0].clone();
+    assert!(
+        row["warnings"].to_string().contains("Run rvw index build"),
+        "{row}"
+    );
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn go_asks_no_server_without_the_settings_of_a_shell() -> anyhow::Result<()> {
+    let (_dir, root) = repository(&[
+        (".gitignore", "index\nlacks\nasked\n"),
+        ("go.mod", "module a\n"),
+        ("a.go", "fn add() {}\n"),
+    ]);
+    fake_index(&root, ".", &["a.go"])?;
+    let fake = Fake::new(&root).await?;
+    fake.set("index.rebuild_seconds", 1).await;
+    let go = fake.data.path().join("go");
+    let says = "#!/bin/sh\necho \"$GOPROXY $GONOPROXY $GOTOOLCHAIN $GOSUMDB $GOFLAGS\" >> asked\nif test \"$2\" = -e; then echo own.example/x; exit; fi";
+    let script = std::fs::read_to_string(&go)?.replace("#!/bin/sh", says);
+    let script = script.replace("echo '{}'", "echo \"{\\\"GOFLAGS\\\":\\\"$GOFLAGS\\\"}\"");
+    std::fs::write(&go, script)?;
+    let asked = || {
+        let text = std::fs::read_to_string(root.join("asked")).unwrap();
+        std::fs::remove_file(root.join("asked")).unwrap();
+        let lines: HashSet<_> = text.lines().map(str::to_owned).collect();
+        lines.into_iter().collect::<Vec<_>>()
+    };
+    let environment =
+        json!({"PATH":fake.data.path(),"GOPROXY":"https://own.example","GOFLAGS":"-tags=a"});
+    let action = crate::operations::Action::BuildIndex;
+    let shell = json!({"environment":environment});
+    fake.api.indexing(action, fake.scope.clone(), shell).await?;
+    fake.settled().await;
+    let own = ["https://own.example    -tags=a"];
+    assert_eq!(asked(), own);
+    let edit = |n: usize| std::fs::write(root.join("a.go"), format!("fn add() {{}}\n//{n}\n"));
+    // One in the same run has them still.
+    edit(1)?;
+    let window = Shown(&fake, &root);
+    window.looks();
+    window.keeps().await;
+    assert_eq!(asked(), own);
+    // After a restart neither the timer nor the button asks.
+    let fake = fake.restarted().await?;
+    let window = Shown(&fake, &root);
+    let offline = ["off none local off -tags=a"];
+    edit(2)?;
+    window.looks();
+    window.keeps().await;
+    assert_eq!(asked(), offline);
+    std::fs::write(root.join("lacks"), "")?;
+    edit(3)?;
+    fake.api
+        .indexing(action, fake.scope.clone(), json!({}))
+        .await?;
+    let failed = fake.settled().await["builds"][0].clone();
+    assert_eq!(asked(), offline);
+    assert!(
+        failed["supply"]
+            .as_str()
+            .unwrap()
+            .contains("Run rvw index build in a terminal"),
+        "{failed}"
+    );
+    let error = failed["error"].as_str().unwrap();
+    assert!(error.contains("Not loaded: own.example/x"), "{failed}");
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn undoing_a_yes_is_a_no() -> anyhow::Result<()> {
+    let (_dir, root) = python_projects();
+    let fake = Fake::new(&root).await?;
+    fake.set("index.rebuild_seconds", 1).await;
+    fake.build(json!({})).await?;
+    fake.settled().await;
+    fake.api
+        .agreed(&fake.scope, "agent:a".into(), true, false)
+        .await;
+    assert_eq!(Shown(&fake, &root).wish(), "always");
+    let undo = crate::operations::Action::Undo;
+    let done = fake
+        .api
+        .settings
+        .execute(undo, "browser:1".into(), None, json!({}));
+    done.await?;
+    let before = last(&fake).len();
+    assert_eq!(before, 2, "what the agent built stays");
+    std::fs::write(root.join("one/a.py"), "fn add() {}\n#\n")?;
+    let fake = fake.restarted().await?;
+    let window = Shown(&fake, &root);
+    assert_eq!(window.wish(), "never");
+    assert!(!window.looks());
+    window.keeps().await;
+    assert_eq!(last(&fake).len(), before);
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn another_repository_in_the_place_of_a_worktree_is_asked_for_itself() -> anyhow::Result<()> {
+    let (dir, root) = python_projects();
+    commit(&root);
+    let place = dir.path().canonicalize()?.join("place");
+    let git = |at: &Path, args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        assert!(git.arg("-C").arg(at).args(args).status().unwrap().success());
+    };
+    git(&root, &["worktree", "add", "-q", place.to_str().unwrap()]);
+    for project in ["one", "two"] {
+        fake_index(&place, project, &["a.py"])?;
+    }
+    let fake = Fake::new(&root).await?;
+    fake.set("index.rebuild_seconds", 1).await;
+    Shown(&fake, &root).wants(true, "always").await;
+    let window = Shown(&fake, &place);
+    window.looks();
+    window.keeps().await;
+    assert_eq!(window.projects().len(), 2);
+    let count = || crate::scip::builds(fake.data.path(), window.scope()).len();
+    let before = count();
+    let shell = [("GOPRIVATE".into(), "corp.example".into())];
+    fake.api.watches.asked(window.scope(), &shell);
+    std::fs::remove_dir_all(&place)?;
+    std::fs::create_dir_all(place.join("one"))?;
+    git(&place, &["init", "-q"]);
+    std::fs::write(place.join(".gitignore"), "index\n")?;
+    std::fs::write(place.join("one/setup.py"), "")?;
+    std::fs::write(place.join("one/a.py"), "fn add() {}\n# other\n")?;
+    fake_index(&place, "one", &["a.py"])?;
+    // Also while a wait of the old one has begun.
+    window.keeps().await;
+    assert_eq!(count(), before);
+    assert!(window.looks(), "it has an offer of its own");
+    assert!(fake.api.watches.environment(window.scope()).is_empty());
+    window.keeps().await;
+    assert_eq!(count(), before);
+    fake.api.shutdown().await;
+    Ok(())
 }
 
 /// A home directory with JDKs that only start, and one that does not.
@@ -4918,8 +5473,9 @@ async fn java_builds_without_spaces_or_links_that_lead_out() -> anyhow::Result<(
     Ok(())
 }
 
-#[tokio::test]
-async fn java_source_that_does_not_compile_yet_does_not_end_the_rebuilds() -> anyhow::Result<()> {
+/// A Maven project whose indexer refuses source with "broken" in it. The JDK is
+/// in the first directory.
+async fn java_project() -> anyhow::Result<(tempfile::TempDir, PathBuf, Fake)> {
     use std::fs;
     let (dir, root) = repository(&[
         (".gitignore", "index\n"),
@@ -4929,9 +5485,8 @@ async fn java_source_that_does_not_compile_yet_does_not_end_the_rebuilds() -> an
     ]);
     fake_index(&root, ".", &["A.java"])?;
     let fake = Fake::new(&root).await?;
-    let (api, scope) = (&fake.api, &fake.scope);
     let r = super::recipe("java").unwrap();
-    let release = api.settings().value(&r.setting());
+    let release = fake.api.settings().value(&r.setting());
     let program = install::target(r, fake.data.path(), &release).join(r.program);
     fs::create_dir_all(program.parent().unwrap())?;
     let script = format!(
@@ -4943,6 +5498,14 @@ async fn java_source_that_does_not_compile_yet_does_not_end_the_rebuilds() -> an
     let hash = blake3::hash(script.as_bytes()).to_string();
     fs::write(program.with_extension("hash"), hash)?;
     fake.set("index.rebuild_seconds", 1).await;
+    Ok((dir, root, fake))
+}
+
+#[tokio::test]
+async fn java_source_that_does_not_compile_yet_is_tried_less_often() -> anyhow::Result<()> {
+    use std::fs;
+    let (dir, root, fake) = java_project().await?;
+    let (api, scope) = (&fake.api, &fake.scope);
     api.viewer.open(scope, json!({}));
     let home = jdk(dir.path(), "21", true);
     let args = json!({"environment":{"JAVA_HOME":home,"PATH":"/usr/bin:/bin"}});
@@ -4957,14 +5520,226 @@ async fn java_source_that_does_not_compile_yet_does_not_end_the_rebuilds() -> an
         fake.settled().await["builds"][0].clone()
     };
     let mut before = json!(0);
-    for n in 0..4 {
+    for n in 0..3 {
+        assert_eq!(api.builds.told(scope), told, "a notice for each edit");
         let build = edit(format!("broken {n}")).await;
         assert_eq!(build["missing"], "source that compiles", "{build}");
         assert_ne!(build["id"], before);
         before = build["id"].clone();
     }
-    assert_eq!(api.builds.told(scope), told, "a notice for each edit");
+    // It is said once, and does not go on with each edit.
+    let said = api.builds.told(scope);
+    assert_eq!(
+        (&said["ended"]["failed"], &said["ended"]["unasked"]),
+        (&json!(1), &json!(true))
+    );
+    assert_eq!(edit("broken still".into()).await["id"], before);
+    api.watches.rested(scope);
+    assert_ne!(edit("broken later".into()).await["id"], before);
+    assert_eq!(api.builds.told(scope), said);
+    // Mended, it is built without anybody asking, if later.
+    api.watches.rested(scope);
     assert_eq!(edit("done".into()).await["state"], "attached");
     fake.api.shutdown().await;
     Ok(())
+}
+
+#[tokio::test]
+async fn java_is_not_built_by_itself_with_less_than_before() -> anyhow::Result<()> {
+    let (dir, root, fake) = java_project().await?;
+    let home = jdk(dir.path(), "21", true);
+    let build = async |fake: &Fake, options: Option<&str>| {
+        let mut environment = json!({"JAVA_HOME":home,"PATH":"/usr/bin:/bin"});
+        if let Some(options) = options {
+            environment["MAVEN_ARGS"] = json!(options);
+        }
+        let args = json!({"environment":environment});
+        let action = crate::operations::Action::BuildIndex;
+        fake.api
+            .indexing(action, fake.scope.clone(), args)
+            .await
+            .unwrap();
+        fake.settled().await;
+    };
+    let edited = async |fake: &Fake, n: usize| {
+        std::fs::write(root.join("A.java"), format!("fn add() {{}}\n//{n}\n")).unwrap();
+        let window = Shown(fake, &root);
+        window.looks();
+        window.keeps().await;
+        last(fake)[0].clone()
+    };
+    build(&fake, None).await;
+    let first = last(&fake)[0].clone();
+    let fake = fake.restarted().await?;
+    let second = edited(&fake, 1).await;
+    assert_ne!(second.id, first.id);
+    assert_eq!(second.resolution.settings["JAVA_HOME"], json!(home));
+    // Options can hold a password, so only that there were some is kept.
+    build(&fake, Some("-Prelease -Dpassword=hunter2")).await;
+    let third = last(&fake)[0].clone();
+    assert_ne!(third.id, second.id);
+    let fourth = edited(&fake, 2).await;
+    assert_ne!(fourth.id, third.id, "this run has them still");
+    let fake = fake.restarted().await?;
+    assert_eq!(edited(&fake, 3).await.id, fourth.id);
+    let entry = json!({"language":"java","project":"."});
+    assert!(fake.api.watches.held(&fake.scope, &entry));
+    assert!(!holds(fake.data.path(), "hunter2"));
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+/// A virtual environment outside the project.
+fn outside(at: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(at.join("lib/python3.13/site-packages"))?;
+    std::fs::write(at.join("pyvenv.cfg"), "")
+}
+
+#[tokio::test]
+async fn what_is_gone_since_the_last_build_does_not_stop_the_next_one() -> anyhow::Result<()> {
+    let (dir, root) = repository(&[
+        (".gitignore", "index\n.venv\n"),
+        ("setup.py", ""),
+        ("a.py", "fn add() {}\n"),
+    ]);
+    fake_index(&root, ".", &["a.py"])?;
+    let fake = Fake::new(&root).await?;
+    fake.set("index.rebuild_seconds", 1).await;
+    let old = dir.path().canonicalize()?.join("old");
+    outside(&old)?;
+    let action = crate::operations::Action::BuildIndex;
+    let shell = json!({"environment":{"PATH":fake.data.path(),"VIRTUAL_ENV":old}});
+    fake.api.indexing(action, fake.scope.clone(), shell).await?;
+    fake.settled().await;
+    std::fs::remove_dir_all(&old)?;
+    let fake = fake.restarted().await?;
+    let window = Shown(&fake, &root);
+    // With none in its place the index says what it lacks, and the next one too.
+    let says = |fake: &Fake| {
+        let warnings = last(fake)[0].warnings.join(" ");
+        warnings.contains("Built without VIRTUAL_ENV")
+            && warnings.contains("Run rvw index build in the shell")
+    };
+    for n in 0..2 {
+        let before = last(&fake)[0].id;
+        std::fs::write(root.join("a.py"), format!("fn add() {{}}\n#{n}\n"))?;
+        window.looks();
+        window.keeps().await;
+        assert_ne!(last(&fake)[0].id, before);
+        assert!(says(&fake), "{:?}", last(&fake)[0].warnings);
+    }
+    // The project's own takes its place, also for the button.
+    outside(&root.join(".venv"))?;
+    fake.api
+        .indexing(action, fake.scope.clone(), json!({}))
+        .await?;
+    fake.settled().await;
+    let built = last(&fake)[0].clone();
+    assert_eq!(
+        built.resolution.settings["VIRTUAL_ENV"],
+        json!(root.join(".venv"))
+    );
+    assert!(!says(&fake), "{:?}", built.warnings);
+    assert!(!built.given.iter().any(|(k, _)| k == "VIRTUAL_ENV"));
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[test]
+fn a_build_without_a_caller_has_what_is_still_there() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+    std::fs::create_dir_all(at("there/toolchains/1.80-linux"))?;
+    std::fs::create_dir_all(at("there/lib"))?;
+    let own = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    let given = |last: &[(String, String)], run: &[(String, String)]| {
+        super::kept::given(Some(last), run, dir.path())
+    };
+    // The daemon's PATH comes after what is left of the kept one.
+    let path = format!("{}:{}", at("gone"), at("there"));
+    let found = given(&[own("PATH", &path)], &[]).environment[0].1.clone();
+    let mut dirs = std::env::split_paths(&found);
+    assert_eq!(dirs.next(), Some(at("there").into()));
+    let daemon = std::env::var_os("PATH").unwrap();
+    assert!(std::env::split_paths(&daemon).all(|d| std::env::split_paths(&found).any(|f| f == d)));
+    let paths = [
+        "RUSTUP_HOME",
+        "CARGO_HOME",
+        "GOENV",
+        "GOWORK",
+        "GOPATH",
+        "GOMODCACHE",
+        "GOROOT",
+        "GOCACHE",
+        "VIRTUAL_ENV",
+        "JAVA_HOME",
+        "MAVEN_USER_HOME",
+        "GRADLE_USER_HOME",
+        "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
+        "XDG_CACHE_HOME",
+    ];
+    for name in paths {
+        let is = |v: &super::kept::Given| (v.environment.len(), v.kept.len(), v.gone.len());
+        assert_eq!(
+            is(&given(&[own(name, &at("there"))], &[])),
+            (1, 1, 0),
+            "{name}"
+        );
+        assert_eq!(
+            is(&given(&[own(name, &at("gone"))], &[])),
+            (0, 1, 1),
+            "{name}"
+        );
+        // A caller since then has another one.
+        let run = [own(name, &at("there"))];
+        let new = given(&[own(name, &at("gone"))], &run);
+        assert_eq!(
+            (&new.environment[..], &new.kept[..]),
+            (&run[..], &run[..]),
+            "{name}"
+        );
+    }
+    let toolchain = |version: &str| {
+        let last = [
+            own("RUSTUP_HOME", &at("there")),
+            own("RUSTUP_TOOLCHAIN", version),
+        ];
+        given(&last, &[]).environment.len()
+    };
+    assert_eq!((toolchain("1.80"), toolchain("1.8")), (2, 1));
+    for (name, value) in [("GOFLAGS", "-tags=a"), ("GOWORK", "off"), ("GOENV", "off")] {
+        assert_eq!(given(&[own(name, value)], &[]).environment.len(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_missing_program_is_sought_in_the_persons_shell() {
+    const NEEDS: &[Need] = &[Need {
+        program: "no-such-program",
+        homes: &[],
+        missing: "it",
+        supply: "Install it.",
+    }];
+    let run = Run::new("exit 0", NEEDS);
+    for shell in [true, false] {
+        let start = Build::new("repo".into(), run.recipe, "1".into());
+        let (build, cancel) = run.builds.start_one(start).unwrap();
+        let mut plan = run.plan(GIB, MINUTE);
+        plan.shell = shell;
+        let attach = async |_, _| Ok(Value::Null);
+        let done = run
+            .builds
+            .attempt(build.id, &cancel.unwrap(), plan, attach)
+            .await
+            .unwrap();
+        let error = done.error.clone().unwrap();
+        assert_eq!(
+            error.contains("run rvw index build in the shell"),
+            !shell,
+            "{error}"
+        );
+        run.builds.finish(done, vec![]);
+    }
 }

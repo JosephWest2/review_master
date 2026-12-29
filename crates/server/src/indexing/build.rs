@@ -46,6 +46,9 @@ pub(crate) struct Build {
     /// What it was built from. See [`super::code`].
     #[serde(skip)]
     pub code: String,
+    /// What an index would lack, as known when this was chosen.
+    #[serde(skip)]
+    pub lacks: Option<String>,
     /// The index that answered this request without a build.
     #[serde(skip)]
     pub(super) reuses: Option<u64>,
@@ -64,6 +67,12 @@ pub(crate) struct Build {
     /// The caller's values for the names in ENVIRONMENT, for this project.
     #[serde(skip)]
     pub environment: Vec<(String, String)>,
+    /// Those that its index keeps for later builds.
+    #[serde(skip)]
+    pub given: Vec<(String, String)>,
+    /// What was there for the last build and is gone, in a sentence for each.
+    #[serde(skip)]
+    pub without: Vec<String>,
 }
 
 fn settings<S: serde::Serializer>(r: &super::Resolution, serializer: S) -> Result<S::Ok, S::Error> {
@@ -90,19 +99,22 @@ impl Build {
             resolution: Default::default(),
             started: Some(Instant::now()),
             code: String::new(),
+            lacks: None,
             reuses: None,
             counted: false,
             automatic: false,
             again: false,
             unasked: false,
             environment: vec![],
+            given: vec![],
+            without: vec![],
         }
     }
     pub(super) fn key(&self) -> super::Key {
         (self.language, self.project.clone())
     }
     /// Java needs source that compiles, which an edit half done is not. Another
-    /// edit ends that, so it is no failure of a build that nobody asked for.
+    /// edit ends that, so of a build that nobody asked for it is no failure at once.
     pub(super) fn unfinished(&self) -> bool {
         self.unasked && self.missing.as_deref() == Some(java::COMPILES.missing)
     }
@@ -111,6 +123,11 @@ impl Build {
     }
     pub(crate) fn finished(&self) -> bool {
         matches!(self.state, "reused" | "attached" | "failed" | "cancelled")
+    }
+    /// It failed because files changed during it.
+    pub(super) fn edited(&self) -> bool {
+        let mut error = self.error.iter();
+        self.state == "failed" && error.any(|e| e.starts_with(crate::scip::CHANGED))
     }
     pub(crate) fn fail(&mut self, error: impl Into<String>) {
         self.state = "failed";
@@ -225,6 +242,8 @@ impl State {
 pub(crate) struct Builds {
     state: Mutex<State>,
     pub(super) changed: watch::Sender<u64>,
+    /// Tells the machine's memory, and how much of it is left.
+    pub(super) memory: Mutex<fn() -> Option<[u64; 2]>>,
 }
 
 impl Default for Builds {
@@ -232,6 +251,7 @@ impl Default for Builds {
         Self {
             state: Default::default(),
             changed: watch::channel(0).0,
+            memory: Mutex::new(machine),
         }
     }
 }
@@ -251,9 +271,28 @@ pub(crate) struct Plan {
     pub root: PathBuf,
     pub reader: rvw_git::Reader,
     pub environment: Vec<(String, String)>,
+    pub given: Vec<(String, String)>,
+    pub without: Vec<String>,
+    /// A shell gave the environment, just now.
+    pub shell: bool,
+    /// The checkout whose settings hold.
+    pub owner: String,
+    /// Nobody asks for this build now.
+    pub unasked: bool,
+    /// The environment is that of a shell, so Go may download what it says.
+    pub fetch: bool,
     pub memory: u64,
     pub time: Duration,
 }
+
+/// Go's settings for asking no server: for modules, for a newer Go and for
+/// checksums, which it takes from their server even with GOPROXY=off.
+const OFFLINE: [(&str, &str); 4] = [
+    ("GOPROXY", "off"),
+    ("GONOPROXY", "none"),
+    ("GOTOOLCHAIN", "local"),
+    ("GOSUMDB", "off"),
+];
 
 /// Where an indexer runs.
 struct Place {
@@ -448,18 +487,18 @@ impl Builds {
     }
 
     /// Keeps what a window says about these. Of a build that nobody asked for it
-    /// says only that it failed, and not if that was because of an edit.
-    pub(super) fn tell(&self, ended: &[Build]) {
+    /// says only that it failed, if that is one of the `news`.
+    pub(super) fn tell(&self, ended: &[Build], news: &std::collections::HashSet<super::Key>) {
         let count = |state| ended.iter().filter(|b| b.state == state).count();
-        let changed = |b: &Build| b.error.iter().any(|e| e.starts_with(crate::scip::CHANGED));
-        let edited = |b: &&Build| b.unfinished() || b.unasked && changed(b);
+        let quiet = |b: &&Build| b.unasked && b.state == "failed" && !news.contains(&b.key());
         let attached = count("attached");
-        let failed = count("failed") - ended.iter().filter(edited).count();
-        let asked = ended.iter().any(|b| !b.unasked && b.state == "attached");
+        let failed = count("failed") - ended.iter().filter(quiet).count();
+        let unasked = ended.iter().all(|b| b.unasked);
+        let asked = !unasked && attached > 0;
         if let (Some(last), Ok(mut state), true) =
             (ended.last(), self.state.lock(), asked || failed > 0)
         {
-            let told = json!({"id":last.id,"attached":attached,"failed":failed});
+            let told = json!({"id":last.id,"attached":attached,"failed":failed,"unasked":unasked});
             state.ended.insert(last.repo.clone(), told);
         }
     }
@@ -614,9 +653,20 @@ impl Builds {
             data,
             root,
             environment,
+            given,
+            without,
+            shell,
+            owner,
+            unasked,
+            fetch,
             memory,
             time,
         } = plan;
+        // The person can have it where this build does not look.
+        let advice = |supply: &str| match shell {
+            true => supply.to_owned(),
+            false => format!("{supply} {}", super::kept::SHELL),
+        };
         let below = project.clone();
         let within = |root: &Path| match below.as_str() {
             "." => root.to_owned(),
@@ -645,8 +695,8 @@ impl Builds {
                     let mut own = all
                         .iter()
                         .filter(|db| db.language == recipe.language && db.project() == project);
-                    if let Some(built) =
-                        own.find_map(|db| super::reusable(db, scope, &snapshot, &env, named))
+                    if let Some(built) = own
+                        .find_map(|db| super::reusable(db, scope, &snapshot, &env, named, unasked))
                     {
                         return Ok(Err(("reused", Some(built.id))));
                     }
@@ -676,6 +726,8 @@ impl Builds {
                 inputs.built.project = project;
                 inputs.built.automatic = automatic;
                 inputs.built.id = id;
+                (inputs.built.owner, inputs.built.given) = (owner, given);
+                inputs.built.named = super::resolution::unkept(recipe.language, &env);
                 inputs.built.version = release["version"].as_str().unwrap_or_default().into();
                 inputs
                     .built
@@ -727,23 +779,21 @@ impl Builds {
                     dirs.extend(std::env::split_paths(&path));
                     path = std::env::join_paths(dirs).unwrap_or(path);
                 }
-                None => return self.end(id, |b| b.lack(need.missing, need.supply)),
+                None => return self.end(id, |b| b.lack(need.missing, &advice(need.supply))),
             }
         }
         self.update(id, |b| {
             b.state = "running";
             // It may have been installed while this build was queued.
             b.warnings.clear();
-            // Go itself checks that next.
-            if recipe.language != "go" {
-                b.warnings.extend(super::lacking(
-                    &mut super::reads::Reads::default(),
-                    recipe.language,
-                    &place.directory,
-                    &place.repo,
-                    &environment,
-                ));
-            }
+            b.warnings.extend(super::lacking(
+                &mut super::reads::Reads::default(),
+                recipe.language,
+                &place.directory,
+                &place.repo,
+                &environment,
+            ));
+            b.warnings.extend(without);
             b.progress = format!("Starting {}", recipe.indexer);
         });
         if let Some(copy) = place.copy.as_ref().filter(|c| !c.broken.is_empty()) {
@@ -768,6 +818,7 @@ impl Builds {
                 &place,
                 &output,
                 &environment,
+                fetch,
                 memory,
                 time,
             )
@@ -800,7 +851,7 @@ impl Builds {
             }
             Err(Outcome::Failed(e)) => b.fail(e),
             Err(Outcome::Io(e)) => b.fail(format!("Cannot prepare index files in {dir}. {e}")),
-            Err(Outcome::Needs(missing, supply)) => b.lack(&missing, &supply),
+            Err(Outcome::Needs(missing, supply)) => b.lack(&missing, &advice(&supply)),
             Err(Outcome::Lacks(cause, line)) => {
                 b.lack(cause.missing, cause.supply);
                 b.error = Some(format!(
@@ -840,6 +891,7 @@ impl Builds {
         place: &Place,
         output: &Path,
         environment: &[(String, String)],
+        fetch: bool,
         memory: u64,
         time: Duration,
     ) -> Result<Vec<String>, Outcome> {
@@ -894,18 +946,20 @@ impl Builds {
         match recipe.language {
             "go" => {
                 // scip-go can exit successfully with unresolved packages.
-                // Check the same package set, without fetching missing modules.
+                // Check the same package set. With the settings of a shell this
+                // downloads missing modules, as go build does. Without them it
+                // asks no server, which could learn the names of private modules.
                 let remaining = || time.saturating_sub(start.elapsed());
-                let offline = |cmd: &mut tokio::process::Command| {
+                let configure = |cmd: &mut tokio::process::Command| {
                     configure(cmd);
-                    cmd.env("GOPROXY", "off")
-                        .env("GONOPROXY", "none")
-                        .env("GOTOOLCHAIN", "local");
+                    if !fetch {
+                        cmd.envs(OFFLINE);
+                    }
                 };
                 let go = async |args: &[&str]| -> Result<Value, Outcome> {
                     let out = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
                     let mut cmd = tokio::process::Command::new("go");
-                    offline(&mut cmd);
+                    configure(&mut cmd);
                     cmd.args(args).stdout(out.reopen()?);
                     let (ok, log) = self
                         .run_command(id, cancel, recipe, place, cmd, memory, remaining())
@@ -927,9 +981,10 @@ impl Builds {
                         resolution.record(file.into())?;
                     }
                 }
-                let mut check = tokio::process::Command::new("go");
-                offline(&mut check);
-                offline(&mut command);
+                let [mut check, mut names] = [(); 2].map(|()| tokio::process::Command::new("go"));
+                for cmd in [&mut check, &mut names, &mut command] {
+                    configure(cmd);
+                }
                 // Even readonly go list writes go.work.sum beside the workspace.
                 let file = info["GOWORK"].as_str().unwrap_or_default();
                 let mut spec = Value::Null;
@@ -967,15 +1022,16 @@ impl Builds {
                         args.push(dest);
                         go(&args).await?;
                     }
-                    command.env("GOWORK", dest);
-                    check.env("GOWORK", dest);
+                    for cmd in [&mut check, &mut names, &mut command] {
+                        cmd.env("GOWORK", dest);
+                    }
                 } else {
                     resolution.settings["GOWORK"] = json!("off");
                     let flags = info["GOFLAGS"]
                         .as_str()
                         .unwrap_or_default()
                         .replace("-mod=mod", "-mod=readonly");
-                    for cmd in [&mut check, &mut command] {
+                    for cmd in [&mut check, &mut names, &mut command] {
                         cmd.env("GOWORK", "off").env("GOFLAGS", &flags);
                     }
                 }
@@ -989,6 +1045,32 @@ impl Builds {
                 if !ok {
                     if let Some((cause, line)) = log.causes(recipe.causes, false).into_iter().next()
                     {
+                        let offline = super::languages::GO_OFFLINE;
+                        let offline = offline.iter().find(|c| !fetch && c.text == cause.text);
+                        let Some(cause) = offline else {
+                            return Err(Outcome::Lacks(cause, line));
+                        };
+                        // Go says where they are imported, and not always what they are.
+                        let missing = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
+                        let errors = "{{if .Error}}{{.ImportPath}}{{end}}";
+                        names
+                            .args(["list", "-e", "-deps", "-test", "-f", errors, "./..."])
+                            .stdout(missing.reopen()?);
+                        self.run_command(id, cancel, recipe, place, names, memory, remaining())
+                            .await?;
+                        let missing = std::fs::read_to_string(missing.path())?;
+                        let missing: Vec<_> = missing.lines().filter(|l| !l.is_empty()).collect();
+                        let more = missing.len().saturating_sub(5);
+                        let mut line = line;
+                        if !missing.is_empty() {
+                            line.push_str(&format!(
+                                " · Not loaded: {}",
+                                missing[..missing.len() - more].join(", ")
+                            ));
+                        }
+                        if more > 0 {
+                            line.push_str(&format!(" and {more} more"));
+                        }
                         return Err(Outcome::Lacks(cause, line));
                     }
                     return Err(Outcome::Failed(format!(
@@ -1224,11 +1306,21 @@ impl Builds {
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        // SAFETY: setsid is async-signal-safe and touches no memory.
+        let unasked = self.state.lock().is_ok_and(|state| {
+            let mut running = state.running.iter();
+            running.any(|(b, _)| b.id == id && b.unasked)
+        });
+        // SAFETY: setsid and nice are system calls that touch no memory.
         unsafe {
-            command.pre_exec(|| match libc::setsid() {
-                -1 => Err(std::io::Error::last_os_error()),
-                _ => Ok(()),
+            command.pre_exec(move || {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if unasked {
+                    // It makes way for what the person does meanwhile.
+                    libc::nice(10);
+                }
+                Ok(())
             });
         }
         // A link could have replaced a directory since it was saved, or
@@ -1294,6 +1386,13 @@ impl Builds {
                             recipe.indexer, memory >> 20
                         )));
                     }
+                    let left = *self.memory.lock().unwrap();
+                    if unasked && left().is_some_and(short) {
+                        return Err(Outcome::Failed(format!(
+                            "{} was stopped because the machine had almost no memory left. Nobody asked for this build. Build or Rebuild runs one anyway.",
+                            recipe.indexer
+                        )));
+                    }
                     let last = log.lock().unwrap().last.clone();
                     self.update(id, |b| b.progress = last);
                 }
@@ -1321,6 +1420,22 @@ fn heap(memory: u64) -> u64 {
     } else {
         memory.min(machine / 4 * 3)
     }
+}
+
+/// The machine's memory and what programs can still get of it. Not known on
+/// macOS, which moves memory to the disk before it runs out.
+fn machine() -> Option<[u64; 2]> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let bytes = |name: &str| {
+        let line = text.lines().find_map(|l| l.strip_prefix(name))?;
+        Some(line.split_whitespace().next()?.parse::<u64>().ok()? << 10)
+    };
+    Some([bytes("MemTotal:")?, bytes("MemAvailable:")?])
+}
+
+/// Too little is left to go on with a build that nobody asked for.
+pub(super) fn short([all, left]: [u64; 2]) -> bool {
+    left < (all / 8).min(1 << 30)
 }
 
 /// Whether this go.work has the module that a directory belongs to.

@@ -1269,7 +1269,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         Auto,
         TEXT,
         json!(
-            "No index covers this code as it is now, so definitions and uses are approximate. If the person is going to read code here, end your reply by offering one, in a sentence that says what they gain (exact definitions and uses), about how long it takes (seconds for a small project, minutes and several GB of memory for a large one) and that it runs the project's own build scripts and macros{download}. Build it once they agree, or at once if their request or standing instructions ask for an index or for exact definitions: rvw index build (build_index). It runs in the background and can start before browser pairing finishes."
+            "No index covers this code as it is now, so definitions and uses are approximate. Review Master's window offers the person one, once per project, so leave the offer to it. Build one if their request or standing instructions ask for an index or for exact definitions: rvw index build (build_index). It runs the project's own build scripts and macros{download}, in the background, and takes seconds for a small project, minutes and several GB of memory for a large one. A build of the whole repository also keeps the index up to date from then on."
         ),
         json!("text"),
         "Guidance when a project opens without a precise index.",
@@ -1286,8 +1286,18 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         ),
         (
             "stale",
-            "{reason} Definitions and uses are approximate until it is built again. If the person is going to read code here, end your reply by offering that, in a sentence that says what they gain (exact definitions and uses), about how long it takes (seconds for a small project, minutes for a large one) and that it runs the project's own build scripts and macros{download}. Build it once they agree, or at once if their request or standing instructions ask for an index: rvw index build (build_index).",
+            "{reason} Definitions and uses are approximate until it is built again. Do that if the person's request or standing instructions ask for an index: rvw index build (build_index). It runs the project's own build scripts and macros{download}, in the background.",
             "The index is of an earlier state. {reason} says what changed.",
+        ),
+        (
+            "kept",
+            "{reason} Definitions and uses are approximate for now. The person has agreed to an index here, so Review Master builds it by itself once the code has been unchanged for a moment while a window shows it. There is nothing to offer or to start. If you need it sooner: rvw index build (build_index).",
+            "There is no current index, and one is built without being asked for.",
+        ),
+        (
+            "declined",
+            "Definitions and uses are approximate here. The person does not want an index of this repository, so do not offer one. Build one only if they ask for it: rvw index build (build_index).",
+            "The person said no to an index of the repository, or to any (index.build).",
         ),
         (
             "building",
@@ -1593,12 +1603,24 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
         Named("Build timeout")
     );
+    add(
+        "index.build",
+        Named("Automatic index builds"),
+        TEXT,
+        json!("offer"),
+        json!(["offer", "always", "never"]),
+        "Whether a window builds an index of the code it shows and keeps it up to date. Offer asks once per project and saves the answer for that repository and its worktrees. Building runs the project's build scripts.",
+        "precise navigation scip automatic ask consent trust",
+        BOTH,
+        false,
+        false,
+    );
     number!(
         "index.rebuild_seconds",
-        0,
+        30,
         0,
         3600,
-        "Build an index again by itself once its code has been unchanged for this many seconds, while a window shows the repository. Only an index that was built once. 0 never does. Building runs the project's build scripts.",
+        "How many seconds the code has to be unchanged before an index is built without being asked for, while a window shows the repository. 0 never does, and offers none.",
         false,
         Named("Rebuild after changes")
     );
