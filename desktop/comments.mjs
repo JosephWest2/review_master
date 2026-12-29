@@ -1345,10 +1345,12 @@ export async function feedbackList(page, root, { agent }) {
     await press("t");
     await button("Resolved (1)").waitFor();
     const chosen = await current.textContent();
+    await button("Resolved (1)").focus();
     agent("reply", { thread_id, state: "open" });
     await rows.first().getByText("Answered · 1 held", { exact: true }).waitFor();
     assert.equal(await current.textContent(), chosen);
     assert.equal(await button("Resolved (1)").count(), 0);
+    assert.ok(await list.evaluate(focused));
     await press("Escape");
     for (const layout of ["Split", "New only", "Unified"]) {
       await button(layout).click();
