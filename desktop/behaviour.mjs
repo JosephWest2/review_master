@@ -534,7 +534,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     put("other.js", long(90));
     const changes = { base: from, head: commit(), mode: "non_blocking" };
     const open = async (layout, input) => {
-      await live({ "viewer.default_layout": layout });
+      set({ "viewer.default_layout": layout });
       const review = submit("Changes", { ...changes, ...input });
       await page.goto(review.url);
       return review.review_id;
@@ -564,6 +564,8 @@ export async function behaviourSettings(page, root, env, rvw) {
     await sized(":not(.split)", 25).waitFor();
     await press("z");
     await sized(":not(.split)", 200).waitFor();
+    // With a list the keys go round in the file.
+    await live({ "viewer.after_last_change": "usual" });
     for (const [place, least, most] of [
       ["top", -0.01, 0.05],
       ["center", 0.4, 0.55],
@@ -579,7 +581,6 @@ export async function behaviourSettings(page, root, env, rvw) {
       });
       assert.ok(at > least && at < most, `${place} puts the line at ${at} of the pane`);
     }
-    await live({ "viewer.after_last_change": "usual" });
     await press("Alt+ArrowDown");
     await active("long.js", 60);
     await press("Alt+ArrowUp");
