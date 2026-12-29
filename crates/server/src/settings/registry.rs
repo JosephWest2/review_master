@@ -52,16 +52,12 @@ pub const RUBRIC: &str = "review.rubric";
 // Settings an earlier build declared. Its `rvw config set` wrote them to the user
 // file, so a saved one is skipped with a warning. A key never declared is refused.
 pub const RETIRED: &[&str] = &[
-    PEEK,
+    "shortcuts.peek",
     "viewer.diff_signs",
     "viewer.fold_unchanged",
     "viewer.peek_lines",
     "viewer.split.sync_scroll",
 ];
-
-// Its keys go on as those of the second pane, until that has its own.
-pub const PEEK: &str = "shortcuts.peek";
-pub const SECOND_PANE: &str = "shortcuts.second_pane";
 const BOTH: &str = "global or repository";
 
 enum Placement<'a> {

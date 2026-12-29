@@ -836,49 +836,18 @@ fn a_user_file_skips_retired_keys_and_still_refuses_unknown_ones() {
     assert!(read("[review]\nundo_ms = 77\n[viewer]\nnot_a_setting = true\n").is_err());
     assert!(read("[review]\nundo_ms = 77\n[viewer]\nfold_unchanged = 1\nsplit = 1\n").is_err());
     let (user, retired) = read(
-        "[review]\nundo_ms = 77\n[viewer]\nfold_unchanged = true\n[viewer.split]\nsync_scroll = false\n",
+        "shortcuts.peek = ['F9']\n[review]\nundo_ms = 77\n[viewer]\npeek_lines = 30\n[viewer.split]\nsync_scroll = false\n",
     )
     .unwrap();
     assert_eq!(at(&user, "", "review.undo_ms"), 77);
     assert_eq!(
         retired.into_iter().collect::<Vec<_>>(),
-        ["viewer.fold_unchanged", "viewer.split.sync_scroll"]
+        [
+            "shortcuts.peek",
+            "viewer.peek_lines",
+            "viewer.split.sync_scroll"
+        ]
     );
-}
-
-#[tokio::test]
-async fn the_keys_chosen_for_peek_open_the_second_pane() {
-    let dir = tempfile::tempdir().unwrap();
-    let config = dir.path().join("config.toml");
-    let text = "[viewer]\npeek_lines = 30\n\n[shortcuts]\npeek = [\"F9\"]\n";
-    std::fs::write(&config, text).unwrap();
-    let manager = manager_with_vault(dir.path(), Arc::new(MemoryVault::default())).await;
-    let call = |action, input| manager.execute(action, "command_line".into(), None, input);
-    let keys = || at(&manager.snapshot().0, "", SECOND_PANE).clone();
-    assert_eq!(keys(), json!(["F9"]));
-    // Any other setting can be changed.
-    call(
-        Action::Change,
-        json!({"changes":[{"key":"viewer.usage_rows","value":7}]}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(keys(), json!(["F9"]));
-    let reset = call(Action::Unset, json!({"setting":SECOND_PANE}))
-        .await
-        .unwrap();
-    assert!(keys().is_null());
-    call(Action::Undo, json!({"id":reset["id"]})).await.unwrap();
-    assert_eq!(keys(), json!(["F9"]));
-    // Its own keys come first, and a value that is no key is left out.
-    for (peek, own, expected) in [
-        ("['F9']", "second_pane = ['F8']", json!(["F8"])),
-        ("3", "", Value::Null),
-    ] {
-        let text = format!("[shortcuts]\npeek = {peek}\n{own}\n");
-        let (user, _) = User::parse(dir.path(), &text).unwrap();
-        assert_eq!(*at(&user, "", SECOND_PANE), expected);
-    }
 }
 
 #[test]
