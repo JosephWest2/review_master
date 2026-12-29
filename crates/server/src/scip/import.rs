@@ -392,8 +392,11 @@ impl Import<'_> {
         }
         if !info.documentation.is_empty() {
             let help = docs(&info.documentation);
-            // The function itself says more than one of its forms.
-            if !(sym.overloads && overload && !sym.help.is_empty()) {
+            // The function itself says more than one of its forms, unless it has
+            // nothing but decorators.
+            let bare =
+                help.starts_with("```python\n@") && help.find("\n```") == Some(help.len() - 4);
+            if !(sym.overloads && (overload || bare) && !sym.help.is_empty()) {
                 sym.conflicting |= !sym.overloads && !sym.help.is_empty() && sym.help != help;
                 self.strings.charge(help.capacity())?;
                 sym.help = help;

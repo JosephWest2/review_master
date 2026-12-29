@@ -1224,25 +1224,34 @@ fn an_overloaded_python_method_shows_all_its_forms() -> Result<()> {
             record(get, false, &[6, 0, 3]),
         ],
     );
-    let form = |text: &str, help: &str| wire::Symbol {
+    let form = |text: &str, help: &[&str]| wire::Symbol {
         symbol: get.into(),
-        documentation: vec![format!("```python\n{text}:\n```"), help.into()],
+        documentation: [format!("```python\n{text}:\n```")]
+            .into_iter()
+            .chain(help.iter().map(|text| text.to_string()))
+            .collect(),
         ..Default::default()
     };
-    a.symbols = vec![
-        form("@overload\ndef get(\n  k: int\n) -> int", "By number."),
-        form("@overload\ndef get(\n  k: str\n) -> str", ""),
-        form("def get(\n  k\n)", "Gets one."),
-    ];
-    f.change(&f.write_index(&[a], Some("scip-python"), &[])?)?;
-    let db = f.open();
-    let file = db.file("a.py", None)?;
-    let Some((_, Answer::Jump { target, .. })) = file.lookup(7, 1, false, 0) else {
-        panic!("expected a jump");
-    };
-    let both = "def get(k: int) -> int:\ndef get(k: str) -> str:";
-    assert_eq!(target.signature, Some(both));
-    assert_eq!(target.documentation, Some("Gets one."));
+    // The function's own comment counts, and decorators are none.
+    for (function, comment) in [
+        (form("def get(\n  k\n)", &["Gets one."]), "Gets one."),
+        (form("@classmethod\ndef get(\n  k\n)", &[]), "By number."),
+    ] {
+        a.symbols = vec![
+            form("@overload\ndef get(\n  k: int\n) -> int", &["By number."]),
+            form("@overload\ndef get(\n  k: str\n) -> str", &[]),
+            function,
+        ];
+        f.change(&f.write_index(std::slice::from_ref(&a), Some("scip-python"), &[])?)?;
+        let db = f.open();
+        let file = db.file("a.py", None)?;
+        let Some((_, Answer::Jump { target, .. })) = file.lookup(7, 1, false, 0) else {
+            panic!("expected a jump");
+        };
+        let both = "def get(k: int) -> int:\ndef get(k: str) -> str:";
+        assert_eq!(target.signature, Some(both));
+        assert_eq!(target.documentation, Some(comment));
+    }
     Ok(())
 }
 
