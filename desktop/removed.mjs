@@ -429,7 +429,7 @@ async function tellsOfNewer(page, { dir, put }) {
   await stays();
   assert.equal(await chosen(), was + 1);
   // Also while it is closed, for several versions.
-  const heading = page.getByRole("button", { name: "Files", exact: true });
+  const heading = page.locator(".files .heading");
   await heading.click();
   for (const name of ["b.js", "c.js"]) {
     const listed = page.waitForResponse("**/owner/file_tree", { timeout: 12000 });
