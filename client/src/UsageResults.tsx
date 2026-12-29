@@ -7,11 +7,9 @@ import {
   Show,
 } from "solid-js";
 import type { Location, Locations } from "./locations";
-import { drawnRows, interfaceScale, rowsInView, steadyRows } from "./look";
+import { drawnRows, resultRow as height, rowsInView, steadyRows } from "./look";
 import "./usage-results.css";
 
-// The same as --usage-height in usage-results.css.
-const height = () => 28 * interfaceScale();
 const overscan = 8;
 
 interface FileGroup {
@@ -166,6 +164,7 @@ export function UsageResults(props: { locations: Locations }) {
       classList={{ stickyPaths: sticky() }}
       style={{
         "max-height": `${((rows().offsets[locations.rows() - 1] ?? rows().slots.length - 1) + 1) * height()}px`,
+        "--row-height": `${height()}px`,
         "--usage-line": `${rows().digits}ch`,
       }}
       onScroll={onScroll}

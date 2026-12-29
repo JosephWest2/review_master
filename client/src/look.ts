@@ -1,4 +1,5 @@
 import {
+  batch,
   createEffect,
   createMemo,
   createRenderEffect,
@@ -9,6 +10,7 @@ import {
   onCleanup,
 } from "solid-js";
 import type { Location } from "./locations";
+import { holdMotion, show } from "./motion";
 
 // The settings' own values and then a person's stylesheet, which come after
 // everything in the app's style sheets. Those are in the layer `app`, and the
@@ -50,7 +52,14 @@ export function applyStylesheet(css: string) {
 const [styled, setStyled] = createSignal(0);
 // Its rules can depend on the system's light or dark and on the size of the window.
 const restyle = () => setStyled((n) => n + 1);
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", restyle);
+const dark = matchMedia("(prefers-color-scheme: dark)");
+dark.addEventListener("change", () => {
+  if (!look?.light) return restyle();
+  holdMotion();
+  applyLook(look, true);
+  document.dispatchEvent(new Event("rvw-theme"));
+  show();
+});
 window.addEventListener("resize", restyle);
 export function overruled(name: string) {
   styled();
@@ -70,12 +79,16 @@ export function lastStylesheet() {
 }
 
 // The scheme, the colours that replace some of its own, by custom property, and
-// how strongly changed lines and words show theirs, as the settings say it.
+// how strongly changed lines and words show theirs, as the settings say it. With
+// `light`, that scheme and its colours are on while the system is light.
 // Kept in the browser as well, so that the next window starts in them.
 type Change = { tint?: unknown; highlight?: unknown; syntax?: unknown };
-type Look = {
+export type Scheme = {
   theme: string;
   colors: Record<string, string | undefined>;
+};
+type Look = Scheme & {
+  light?: Scheme;
   added?: Change;
   deleted?: Change;
 };
@@ -84,15 +97,19 @@ const saved = "rvw.look";
 const written = /^(#[0-9a-f]{8}|transparent|var\(--(green|red|blue|amber)\))$/;
 
 let shownLook = "";
+let look: Look | undefined;
 
-export function applyLook(look: Look, restyled = false) {
+export function applyLook(chosen: Look, restyled = false) {
   const root = document.documentElement;
-  const next = JSON.stringify(look);
+  const next = JSON.stringify(chosen);
   if (next === shownLook && !restyled) return false;
   shownLook = next;
-  root.dataset.theme = look.theme;
-  for (const [name, css = ""] of Object.entries(look.colors))
-    settingsStyle.setProperty(`--${name}`, css);
+  look = chosen;
+  const { theme, colors } = (!dark.matches && look.light) || look;
+  root.dataset.theme = theme;
+  // A colour that only the other scheme has goes with it.
+  for (const name of Object.keys({ ...look.colors, ...look.light?.colors }))
+    settingsStyle.setProperty(`--${name}`, colors[name] ?? "");
   for (const side of ["added", "deleted"] as const) {
     const { tint, highlight, syntax } = look[side] ?? {};
     settingsStyle.setProperty(
@@ -106,9 +123,9 @@ export function applyLook(look: Look, restyled = false) {
     root.toggleAttribute(`data-${side}-off`, highlight === "Off");
     root.toggleAttribute(`data-${side}-syntax`, syntax === true);
   }
-  root.toggleAttribute("data-gutter", !!look.colors.gutter);
+  root.toggleAttribute("data-gutter", !!colors.gutter);
   // Menus and the other parts the browser draws follow the page's own colour.
-  const [r, g, b] = (look.colors.paper?.match(/\w\w/g) ?? []).map((part) =>
+  const [r, g, b] = (colors.paper?.match(/\w\w/g) ?? []).map((part) =>
     Number.parseInt(part, 16),
   );
   settingsStyle.colorScheme =
@@ -133,17 +150,27 @@ export function applyLook(look: Look, restyled = false) {
 
 export function lastLook() {
   try {
-    const { theme, colors, added, deleted } = JSON.parse(
+    const { light, added, deleted, ...first } = JSON.parse(
       localStorage.getItem(saved) ?? "",
     );
     const page = getComputedStyle(document.documentElement);
     // The stylesheet gives every property with a colour setting a colour.
-    const known = Object.entries<string>(colors).filter(
-      ([name, css]) =>
-        written.test(css) &&
-        CSS.supports("color", page.getPropertyValue(`--${name}`)),
-    );
-    applyLook({ theme, colors: Object.fromEntries(known), added, deleted });
+    const known = ({ theme, colors }: Scheme): Scheme => ({
+      theme,
+      colors: Object.fromEntries(
+        Object.entries(colors).filter(
+          ([name, css = ""]) =>
+            written.test(css) &&
+            CSS.supports("color", page.getPropertyValue(`--${name}`)),
+        ),
+      ),
+    });
+    applyLook({
+      ...known(first),
+      light: light && known(light),
+      added,
+      deleted,
+    });
   } catch {
     // A first start, or storage this window may not read.
   }
@@ -158,6 +185,11 @@ const writtenText: Record<string, RegExp> = {
   "interface-scale": /^[\d.]+$/,
   "code-scale": /^[\d.]+$/,
   "line-spacing": /^[\d.]+$/,
+  "list-spacing": /^[\d.]+$/,
+  "prose-scale": /^[\d.]+$/,
+  "note-height": /^\d+vh$/,
+  "document-width": /^(\d+ch|100cqw)$/,
+  "card-lines": /^\d+$/,
   "tab-width": /^\d+$/,
   "interface-font": /^([\w-]+|"([^"\\]|\\.)+")$/,
   "code-font": /^([\w-]+|"([^"\\]|\\.)+")$/,
@@ -165,6 +197,13 @@ const writtenText: Record<string, RegExp> = {
 let shownText = "";
 // For what a script has to size itself.
 export const [interfaceScale, setInterfaceScale] = createSignal(1);
+export const [listSpacing, setListSpacing] = createSignal(1);
+// The rows of the lists that draw only those in view, in pixels. A list gives
+// its own to the style sheets as --row-height.
+export const listRow = (pixels: number) =>
+  pixels * interfaceScale() * listSpacing();
+// A row of search results, uses and an agent's places.
+export const resultRow = () => listRow(28);
 
 export function applyText(text: Text, force = false) {
   const root = document.documentElement;
@@ -175,8 +214,13 @@ export function applyText(text: Text, force = false) {
     settingsStyle.setProperty(`--${name}`, value);
   Object.assign(root.dataset, text.data);
   // A stylesheet can set any number. Rows without height would never fill a list.
-  const scale = getComputedStyle(root).getPropertyValue("--interface-scale");
-  setInterfaceScale(Math.max(0.1, Number(scale)));
+  const page = getComputedStyle(root);
+  const share = (name: string) =>
+    Math.max(0.1, Number(page.getPropertyValue(name)));
+  batch(() => {
+    setInterfaceScale(share("--interface-scale"));
+    setListSpacing(share("--list-spacing"));
+  });
   document.dispatchEvent(new Event("rvw-font"));
   restyle();
   try {

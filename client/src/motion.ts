@@ -11,7 +11,7 @@ let touched = false;
 // What the page last moved with. A refresh of the look clears `data-motion`.
 let level = "None";
 
-function show() {
+export function show() {
   // What is on screen when a page opens is simply there. Things start to
   // move once somebody points at them or presses a key.
   if (!touched) return;
@@ -33,7 +33,7 @@ function show() {
 }
 
 // A new scheme or stylesheet is simply there too. Eased, every control would
-// trail behind the page. `applyLook` draws them, and `applyMotion` ends this.
+// trail behind the page. `applyLook` draws them, and `applyMotion` or `show` ends this.
 export function holdMotion() {
   delete document.documentElement.dataset.motion;
 }

@@ -957,6 +957,34 @@ fn a_misplaced_definition_costs_only_its_name_in_an_index_built_here() -> Result
 }
 
 #[test]
+fn java_tab_columns_are_read_as_scip_java_writes_them() {
+    let f = Fixture::new(&[(
+        "E.java",
+        "enum E { ONE; }\n  \tE a;\t\tE b;\n\t\t/* é */ E c;\tE d;\n",
+    )]);
+    let class = "scip-java maven . . p/E#";
+    // javac's tab stops are every eight columns. scip-java takes them back
+    // for the tabs that a line starts with.
+    let uses = [[1, 8, 9], [1, 24, 25], [2, 10, 11], [2, 18, 19]];
+    let mut records = vec![record(class, true, &[0, 5, 6])];
+    records.extend(uses.iter().map(|at| record(class, false, at)));
+    let docs = [doc("E.java", records)];
+    let result = f.export(&docs, Some("scip-java")).unwrap();
+    assert_eq!(result["skipped"], 0, "{result}");
+    let db = f.open();
+    let file = db.file("E.java", None).unwrap();
+    for (line, column) in [(2, 4), (2, 10), (3, 11), (3, 16)] {
+        assert!(
+            matches!(
+                file.lookup(line, column, false, 0),
+                Some((_, Answer::Jump { .. }))
+            ),
+            "{line}:{column}"
+        );
+    }
+}
+
+#[test]
 fn java_enum_constants_are_shown_with_their_arguments() -> Result<()> {
     let f = Fixture::new(&[("M.java", "enum M { MAY(5); M(int n) {} M m = MAY; }\n")]);
     let may = "scip-java maven . . p/M#MAY.";

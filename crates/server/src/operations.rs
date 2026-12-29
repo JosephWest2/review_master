@@ -158,11 +158,11 @@ operations! {
         &["repo","commit","file"], &["language"], &["commit","tree","documents","occurrences","tool","skipped","skipped_files"];
     DetachIndex, "detach_index", "index detach", "Detach the indexes of one language, one project or both from this snapshot. Without either, detach all.",
         &["repo","commit"], &["language","project"], &["commit","tree","removed"];
-    BuildIndex, "build_index", "index build", "Build a precise index of a repository's working tree with the language's own analyzer and attach it, so definitions, uses and hover text are exact instead of the parser's best matches. Without language or project it finds the projects in the repository, below its root too, and builds them one after another, largest first, up to index.max_projects. left_out names the projects beyond that, and building again continues with them. A project inside another of its language normally comes with the outer index. When it does not, it is built next, within the same limit, and list_indexers with this repo shows under parser what still has no index. warnings on a build say what its index will lack, such as names from packages that are not installed, in time to install them first. A project in an example, test or vendored directory is built when project names it. Each indexer is fetched on first use. The build runs in the background and runs the project's build scripts and macros; list_indexers shows its progress. Time and sampled memory limits cover the indexer and the processes it starts. One that starts a session of its own can continue. If it needs something Review Master does not provide, such as the language's toolchain, the result says what and what would supply it.",
+    BuildIndex, "build_index", "index build", "Build a precise index of a repository's working tree with the language's own analyzer and attach it, so definitions, uses and hover text are exact instead of the parser's best matches. Without language or project it finds the projects in the repository, below its root too, and builds them one after another, largest first, up to index.max_projects. left_out names the projects beyond that, and building again continues with them. A project inside another of its language normally comes with the outer index. When it does not, it is built next, within the same limit, and list_indexers with this repo shows under parser what still has no index. warnings on a build say what its index will lack, such as names from packages that are not installed, in time to install them first. A project in an example, test or vendored directory is built when project names it. Each indexer is fetched on first use. The build runs in the background and runs the project's build scripts and macros; list_indexers shows its progress. Time and sampled memory limits cover the indexer and the processes it starts. One that starts a session of its own can continue, except a Gradle daemon of a Java build. If it needs something Review Master does not provide, such as the language's toolchain, the result says what and what would supply it.",
         &["repo"], &["language","project","environment"], &["build","builds","left_out"];
     ListIndexers, "list_indexers", "index list", "List the indexers Review Master can fetch, whether each is installed, and the indexes attached to each current working tree. A running, failed or cancelled attempt is listed separately. misplaced on an index lists files with a name that is not where the indexer put it, each with its first line. The parser answers for those names. partly_covered on an index names the projects inside it that it leaves many files of to the parser, with how many it holds. Building such a project by name can answer for more. unanswered on an index counts the project's files that no index answers for, and its warnings say where they are. parser names the projects without a current index in repo, or without repo only in repositories that have a saved index. Its state is that of the last attempt on this code, or stale or not_built, projects_inside counts the projects below it that its index normally holds too, and missing and warnings say what a build needs and what its index would lack. It goes by the language and project an index is attached for, so an index attached as prebuilt can already answer for files of a project named there. Set wait to hold until a running build finishes.",
         &[], &["repo","wait","environment"], &["indexers","builds","parser"];
-    CancelBuild, "cancel_index_build", "index cancel", "Stop the indexer for a repository and the processes it started. One that started a session of its own can continue. The parser's answers stay.",
+    CancelBuild, "cancel_index_build", "index cancel", "Stop the indexer for a repository and the processes it started. One that started a session of its own can continue, except a Gradle daemon of a Java build. The parser's answers stay.",
         &["repo"], &[], &["build"];
     InstallIndexer, "install_indexer", "index install", "Fetch a language's indexer at its pinned version, checked against its pinned checksum, into Review Master's own data directory. build_index does this itself when needed.",
         &["language"], &["environment"], &["indexer"];
@@ -195,6 +195,8 @@ operations! {
         &["body"], &["review_id","revision","exploration_id","anchor","repo","key"], &["thread_id"];
     Reply, "reply_to_thread", "reply", "Claim an open thread or release your claim. A push needs a claim before or with the reply. Reply or mark it addressed or declined. Resolve or reopen it at the reader's request.",
         &["thread_id"], &["claim","release","body","state","repo","key"], &["thread"];
+    EditHeld, "edit_held_comment", "thread edit", "Change or discard a comment that the reader holds, for the reader. Give the text it has now, and body or discard. No command lists held comments, and a published one stays as it is: a reply corrects it.",
+        &["review_id","comment"], &["thread_id","body","discard","repo"], &["discarded"];
     Withdraw, "withdraw_review", "withdraw", "Take back abandoned work. Its history remains available.",
         &["review_id"], &["repo","key"], &["withdrawn"];
     Decide, "record_review_decision", "decide", "Record the reader's chosen option on the latest revision, close the review at their request, or do both. Closing ends the discussion and prevents further revisions.",
@@ -209,7 +211,7 @@ operations! {
         &["repo"], &[], &["repo","title","items"];
     RemoveList, "remove_reading_list", "reading-list remove", "Remove a repository list containing only agent additions.",
         &["repo"], &["key"], &["removed"];
-    Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target. not_shown is the last show, if it did not reach the screen, for example because the reader stopped it.",
+    Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target. not_shown is the last show of your session, if it did not reach the screen, for example because the reader stopped it.",
         &[], &["repo","review_id","view"], &["view","repo","snapshot","at","compare","files"];
     Show, "show", "show", "Open a repo by path and report navigation precision. Show quoted locations or a tour, set a comparison or filter files for a repo or review_id, optionally in a specific view.",
         &[], &["repo","review_id","view","agent","title","tour","locations","at","compare","files"], &["view","locations"];
@@ -241,7 +243,7 @@ fn field(name: &str) -> Value {
             json!({"type":["boolean","integer"],"minimum":0,"description":"Hold until no build is running, for this many seconds, or 60 when true. 60 is the most."})
         }
         "environment" => {
-            json!({"type":"object","additionalProperties":{"type":"string"},"description":"Variables from your shell for the indexer, such as PATH, RUSTUP_HOME and CARGO_HOME. The rvw command and MCP server send these themselves."})
+            json!({"type":"object","additionalProperties":{"type":"string"},"description":"Variables from your shell for the indexer, such as PATH, RUSTUP_HOME, CARGO_HOME and JAVA_HOME. The rvw command and MCP server send these themselves."})
         }
         "id" => json!({"type":"integer","minimum":1}),
         "modified" => json!({"type":"boolean"}),
@@ -300,6 +302,10 @@ fn field(name: &str) -> Value {
             json!({"type":"string","description":"What changes overall, and what else to know before reading the code. The reason goes in why. Markdown."})
         }
         "notes" | "body" => json!({"type":"string","description":"Markdown."}),
+        "comment" => json!({"type":"string","description":"The whole text as it is held."}),
+        "discard" => {
+            json!({"type":"boolean","description":"Remove it. A thread with no other comment goes too."})
+        }
         "option" => {
             json!({"type":"string","description":"ID of an answer offered on this revision."})
         }
@@ -352,6 +358,7 @@ impl Operation {
         !matches!(
             self.action,
             Action::Gate
+                | Action::EditHeld
                 | Action::GetSetting
                 | Action::Unset
                 | Action::SettingsList
@@ -461,8 +468,9 @@ impl Operation {
                     json!({"type":"string","description":"Branch, tag, commit or working-tree."});
                 schema["properties"]["compare"] = json!({"type":["string","integer"],"description":"As at, or none, review base or earlier revision number."});
                 schema["properties"]["tour"] = json!({"type":"boolean"});
+                let paths = json!({"type":["string","array","null"],"items":{"type":"string"},"description":"A regular expression, or a list of file patterns such as [\"*.yaml\", \"docs/\"]."});
                 schema["properties"]["files"] = json!({"type":["object","null"],"description":"Omit to keep, null to clear, including individual filters.","additionalProperties":false,"properties":{
-                    "include":{"type":["string","null"]},"exclude":{"type":["string","null"]},"contains":{"type":["string","null"]},"lacks":{"type":["string","null"]},"changed":{"type":["boolean","null"]}
+                    "include":paths,"exclude":paths,"contains":{"type":["string","null"]},"lacks":{"type":["string","null"]},"changed":{"type":["boolean","null"]}
                 }});
             }
             if self.action == Action::Annotate {
@@ -557,7 +565,7 @@ impl Operation {
                 ("removed", Action::RemoveList | Action::DetachIndex | Action::RemoveIndexer)
                 | (
                     "allowed" | "withdrawn" | "pin_pending" | "more" | "timed_out" | "restart"
-                    | "opening" | "offered",
+                    | "opening" | "offered" | "discarded",
                     _,
                 ) => json!("boolean"),
                 (
@@ -575,7 +583,7 @@ impl Operation {
         if self.viewer() {
             schema["properties"]["navigation"] = json!({"type":"array","items":{"type":"object"}});
             schema["properties"]["offered"]["description"] = json!(
-                "The person is typing in the window, so this is not open yet. A notice there offers it. If the notice goes and nobody opened it, the view ends too."
+                "The person is typing in the window, so this is not on screen yet. A notice there offers it. With opening, the view ends if the notice goes and nobody opened it. Otherwise get_context says in not_shown whether it still waits."
             );
         }
         if self.action == Action::AttachIndex {

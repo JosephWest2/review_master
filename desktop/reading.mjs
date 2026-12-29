@@ -278,10 +278,82 @@ export async function readReview(page, root, env, rvw) {
   await page.evaluate(() => {
     performance.now = window.clock;
   });
+  // A file that is opened by its name is the entry it has on the list, the first
+  // one that is not checked off.
+  const entry = (n) => page.locator(`.item.current[data-item="${revised.items[n].id}"]`).waitFor();
+  await page.locator('.file[data-path=".cargo/audit.txt"]').click();
+  await at(".cargo/audit.txt", "fresh 60");
+  await entry(1);
+  await page.keyboard.press("x");
+  await page.locator(".progress").filter({ hasText: "3/3" }).waitFor();
+  await page.locator(".item input").nth(2).click();
+  await page.locator(".progress").filter({ hasText: "2/3" }).waitFor();
+  await page.locator('.file[data-path="basket/count.txt"]').click();
+  await entry(0);
+  await page.keyboard.press("Control+p");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("audit.txt");
+  await page.keyboard.press("Enter");
+  await at(".cargo/audit.txt", "fresh 20");
+  await entry(2);
+  await page.goBack();
+  await entry(0);
+  // The file that is open stays at its entry, also when that is checked off.
+  await page.keyboard.press("j");
+  await at(".cargo/audit.txt", "fresh 60");
+  await page.locator('.file[data-path=".cargo/audit.txt"]').click();
+  await page.keyboard.press("k");
+  await entry(0);
+  // The lines of an entry are those of the review. With another commit on screen the
+  // name opens only the file, and a click on the entry brings the review's own.
+  const another = async () => {
+    agent("show", { review_id: other.review_id, at: "main" });
+    await page.locator('.selector[aria-label="At"]').filter({ hasText: "main" }).waitFor();
+  };
+  const byName = async (name) => {
+    await page.keyboard.press("Control+p");
+    await page.getByRole("combobox", { name: "Find a file" }).fill(name);
+    await page.keyboard.press("Enter");
+  };
+  await another();
+  await byName("audit.txt");
+  await page.locator('.code[aria-label=".cargo/audit.txt"]').waitFor();
+  assert.ok(await button("Check off and next").isDisabled());
+  await page.locator(".itemLink").nth(2).click();
+  await at(".cargo/audit.txt", "fresh 20");
+  // Nor does a check record an entry that is open with other lines.
+  await another();
+  await at(".cargo/audit.txt", "line 20");
+  // More presses and clicks while its lines are on the way do not load them again.
+  const loads = [];
+  const own = Promise.withResolvers();
+  await page.route("**/owner/get_review", async (route) => {
+    loads.push(route.request().postDataJSON());
+    await own.promise;
+    await route.continue();
+  });
+  for (let i = 0; i < 2; i++) await page.keyboard.press("x");
+  for (let i = 0; i < 2; i++) await page.locator(".itemLink").nth(2).click();
+  await frames(page);
+  assert.equal(loads.length, 1, JSON.stringify(loads));
+  own.resolve();
+  await notices.filter({ hasText: "Showing the lines of this entry" }).waitFor();
+  await at(".cargo/audit.txt", "fresh 20");
+  await page.locator(".progress").filter({ hasText: "2/3" }).waitFor();
+  await page.unroute("**/owner/get_review");
+  await page.locator(".itemLink").first().click();
+  await entry(0);
+  // One that is on no list leaves the place there.
+  await byName("weigh");
+  await page.locator('.code[aria-label="attic/weigh.txt"]').waitFor();
+  await entry(0);
+  assert.ok(await button("Check off and next").isDisabled());
   agent("withdraw", { review_id: other.review_id });
   // A step from a file under its old name goes on from the new one, also when the
   // part of the list that is there has neither.
+  // Its lines are not counted, and the summary says only how many files there are.
+  execFileSync(rvw, ["config", "set", "git.stats_files=1"], options);
   const moved = agent("submit", { repo, base: "main", head: "moved", title: "Moved" });
+  execFileSync(rvw, ["config", "unset", "git.stats_files"], options);
   await page.route("**/owner/file_tree", (route) => {
     const input = route.request().postDataJSON();
     const postData = input.changed_only ? { ...input, limit: 3 } : input;
@@ -293,6 +365,12 @@ export async function readReview(page, root, env, rvw) {
   await page.goto(moved.url);
   await at("basket/count.txt", "line 90");
   await (await near).finished();
+  await button("Summary").click();
+  await page
+    .locator(".summary small")
+    .filter({ hasText: /^4 files · Revision 1$/ })
+    .waitFor();
+  await page.keyboard.press("Escape");
   agent("show", {
     review_id: moved.review_id,
     locations: [{ path: "attic/weigh.txt", side: "base", lines: [1, 1] }],

@@ -1,5 +1,6 @@
 /* A person's settings, set on the root by look.ts: --interface-scale,
-   --interface-font, --code-scale, --code-font, --line-spacing, --tab-width and
+   --interface-font, --code-scale, --code-font, --line-spacing, --tab-width,
+   --list-spacing, --prose-scale, --note-height, --document-width, --card-lines and
    the hidden parts of the code view in data-hide. A stylesheet of their own can
    set the numbers to anything, so what is not a number counts as 1. */
 @property --interface-scale {
@@ -13,6 +14,16 @@
   initial-value: 1;
 }
 @property --line-spacing {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+@property --list-spacing {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+@property --prose-scale {
   syntax: "<number>";
   inherits: true;
   initial-value: 1;
@@ -456,7 +467,8 @@ kbd {
   grid-template-columns: minmax(0, 1fr);
   height: 100dvh;
   display: grid;
-  grid-template-rows: var(--bar-height) minmax(0, 1fr) minmax(2rem, auto);
+  --status-row: minmax(2rem, auto);
+  grid-template-rows: var(--bar-height) minmax(0, 1fr) var(--status-row);
 }
 aside {
   background: var(--panel);
@@ -755,7 +767,8 @@ main {
 }
 .itemLink,
 .file {
-  padding: 0.23rem 0.3rem;
+  /* Around one line of text, which is as low as a row gets. */
+  padding: calc(0.926rem * var(--list-spacing) - 0.696rem) 0.3rem;
   flex: 1;
   justify-content: start;
   text-align: left;
@@ -771,6 +784,8 @@ main {
 .itemLink .folder {
   width: 2.5rem;
   flex: 1 1 auto;
+  /* A long one keeps its end, which is nearest to the file. */
+  direction: rtl;
   text-align: right;
 }
 .item.read,
@@ -816,7 +831,7 @@ main {
 /* A range's box stands under its file's name. Label and button share the row. */
 .rangeRow {
   display: flex;
-  min-height: 1.6rem;
+  min-height: calc(1.6rem * var(--list-spacing));
   font-size: 0.9rem;
   font-variant-numeric: tabular-nums;
 }
@@ -880,6 +895,22 @@ main {
 .filters > div :where(label) {
   margin-bottom: 0;
 }
+.filters > .paths {
+  position: relative;
+  margin-bottom: 0.36rem;
+}
+.paths :where(label) {
+  flex: 1;
+}
+.paths :where(input) {
+  padding-right: 2.2rem;
+}
+.paths :where(button) {
+  position: absolute;
+  right: 0.25rem;
+  padding: 0 0.35rem;
+  font: 0.9rem var(--mono);
+}
 .filters .btn {
   height: 1.9rem;
   margin-inline-start: auto;
@@ -888,7 +919,7 @@ main {
 }
 .tree {
   contain: size;
-  line-height: 1.6rem;
+  line-height: calc(1.6rem * var(--list-spacing));
   flex: 1;
   overflow-anchor: none;
   min-height: 3rem;
@@ -1139,8 +1170,12 @@ main {
   padding: 0.65rem 1rem;
   background: var(--raised);
   color: var(--ink);
-  font-size: 1.07rem;
+  font-size: calc(1.07rem * var(--prose-scale));
   line-height: 1.6;
+}
+/* A higher one than usual leaves the bars and a few lines of code in a low window. */
+.note.expanded {
+  max-height: min(var(--note-height, 40vh), max(40vh, 100vh - 13.5rem));
 }
 .note.expandable {
   --rest: var(--raised);
@@ -1151,7 +1186,7 @@ main {
 }
 /* Peek needs the room for the code between them. */
 main:has(.peek) .note {
-  max-height: min(24vh, 11rem);
+  max-height: min(24vh, 11rem, var(--note-height, 40vh));
 }
 .note > div {
   flex: 1;
@@ -1185,7 +1220,7 @@ main:has(.peek) .note {
 /* A diagram is drawn after the code is shown, and must not push it down then.
    One from left to right gets the room of the lowest, because most are low. */
 .note.expanded:has([data-diagram="tall"]) {
-  height: 40vh;
+  height: var(--note-height, 40vh);
 }
 .note.expanded [data-diagram="wide"]:not(details > *) {
   min-height: 8.4rem;
@@ -1870,6 +1905,9 @@ dialog.leaving {
   overflow: auto;
   overflow-wrap: anywhere;
 }
+:is(.summary, .annotationBox) .contents {
+  font-size: calc(1.07rem * var(--prose-scale));
+}
 .summary.indexes {
   width: min(32rem, 96%);
   top: auto;
@@ -2049,7 +2087,7 @@ pre {
 .tableView {
   display: grid;
   grid-template-columns:
-    minmax(0, 1fr) minmax(min(75ch, 100cqw), max-content)
+    minmax(0, 1fr) minmax(min(var(--document-width, 75ch), 100cqw), max-content)
     minmax(0, 1fr);
   width: 100cqw;
   margin: 0.8em calc((100% - 100cqw) / 2);
@@ -2083,8 +2121,8 @@ pre {
   outline: none;
 }
 .document article {
-  max-width: 75ch;
-  font-size: 1.1rem;
+  max-width: var(--document-width, 75ch);
+  font-size: calc(1.1rem * var(--prose-scale));
   line-height: 1.6;
   margin: auto;
 }
@@ -2412,10 +2450,9 @@ textarea {
     display: inline-flex;
   }
   .app {
-    grid-template-rows: minmax(var(--bar-height), auto) minmax(0, 1fr) minmax(
-        2rem,
-        auto
-      );
+    grid-template-rows:
+      minmax(var(--bar-height), auto) minmax(0, 1fr)
+      var(--status-row);
   }
   .bar {
     --bar-inset: 0.6rem;
