@@ -157,18 +157,18 @@ milliseconds unless a row says otherwise.
   | First result of a rare name | 2.0 s (5.9) | 0.6 s (1.8) |
   | Daemon after a search | 27 MB (24) | 28 MB (24) |
   | Page after *Find a file* | 57 MB (45) | — |
-- Peek scrolls the whole file (2026-12-26, 87e8fa3a, a 4-core Xeon at 2.30 GHz, slower than the machine
-  above, headless Chrome). It keeps the budgets for opening and scrolling the reader. Generated
-  TypeScript, median / p95 / max in ms: 21 repeated opens from the key to the next frame, and 237
-  frames of 120 pixels each.
+- Both panes open (2026-12-28, #133, a 4-core machine 1.5 times slower than that of the budget, headless
+  Chrome at 1920×900, generated TypeScript). They keep the budgets for opening and scrolling. Median /
+  p95 / max in ms: 21 repeated `v` from the key to the frame after its rows are there, which is one or two frames later than
+  the paint, and the main-thread work of 237 frames of 120 pixels each. Peek is what the second pane
+  replaced, measured in the same way.
 
-  | File | Open, before | Open | Scroll Peek | Scroll the reader |
-  | --- | --- | --- | --- | --- |
-  | 5,000 lines | 19.2 / 20.1 / 21.3 | 20.9 / 25.6 / 27.6 | 4.06 / 4.79 / 6.94 | 4.23 / 5.13 / 9.85 |
-  | 30,000 lines | 19.3 / 21.3 / 22.4 | 20.6 / 22.0 / 24.0 | 3.88 / 4.71 / 13.03 | 4.38 / 5.59 / 7.43 |
+  | File | Open, Peek | Open | Scroll Peek | Scroll the second pane | Scroll the main one, alone | With both open |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | 5,000 lines | 60.8 / 65.5 / 65.5 | 43.7 / 45.5 / 71.7 | 8.0 / 8.7 / 9.2 | 1.8 / 2.9 / 3.6 | 1.3 / 1.5 / 1.8 | 2.1 / 2.3 / 2.9 |
+  | 30,000 lines | 56.0 / 60.9 / 63.4 | 48.5 / 78.3 / 84.3 | 7.9 / 9.1 / 10.5 | 1.6 / 1.8 / 2.3 | 1.5 / 2.3 / 2.7 | 2.4 / 3.5 / 4.5 |
 
-  The first open of the longer file took 243 ms before and 234 ms now, because the daemon reads it then.
-  No frame was blank.
+  The first open took 79 and 85 ms, before 59 and 52. No frame was blank.
 - The location list is the viewer's share of the assistant's budget, run over MCP `show` with no
   model. The provider's time before the tool call is outside the budget.
 - Idle memory is the daemon alone after 75 s without activity, during which the in-memory index
@@ -264,7 +264,7 @@ to build.
 
 | Budget | Target | Latest | Measured |
 | --- | --- | --- | --- |
-| Client JavaScript at startup, compressed | Under 200 KB | 133,997 bytes at gzip level 9 | 2026-12-26, 87e8fa3a |
+| Client JavaScript at startup, compressed | Under 200 KB | 151,941 bytes at gzip level 9, before 153,320 | 2026-12-28, #133 |
 | Setup from install to first review | One command, `rvw install`, no configuration | Passes in every `make acceptance` run | — |
 
 The JavaScript figure counts the startup bundle. It leaves out Electron, CSS, separately loaded

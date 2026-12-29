@@ -3839,85 +3839,84 @@ export function App() {
                     </div>
                   </Show>
                 </div>
-                <second.Panes>
-                  <Code
-                    pane="main"
-                    place={openedAt() as Place}
-                    badge={[
-                      arrival()?.badge ?? rangeLabel(),
-                      compared() && newOnly() && baseVisit() && !documentMode()
-                        ? "Split for old lines"
-                        : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                    oldComments={oldComments()}
-                    input={input()}
-                    offline={!!offline()}
-                    renamed={newName}
-                    onward={() =>
-                      (locations.list()?.locations.length ?? 0) > 1
-                        ? tip(
-                            "",
-                            "next_location",
-                            ". ",
-                            " goes on to the next result.",
-                          )
-                        : ""
-                    }
-                    wrap={wrap()}
-                    rendered={rendered()}
-                    editorPath={setEditorPath}
-                    openEditor={
-                      editorReason() ? undefined : () => void openEditor(true)
-                    }
-                    openLink={openLink}
-                    say={(text) => toast(text, "failed")}
-                    source={setSource}
-                    viewer={(v) => {
-                      // Leaving a file dismisses its comments. Arriving in the
-                      // same file must leave an already open Feedback menu alone.
-                      if (!v) comments.close(false);
-                      setViewer(v);
-                      if (v && takeFocus()) {
-                        second.toMain();
-                        v.focus();
-                      }
-                    }}
-                    report={(text, side, attached) => {
-                      setStatus(text);
-                      statusSide = side ?? "head";
-                      setIndexed(attached);
-                    }}
-                    display={setDisplay}
-                    expand={expandRemoved}
-                    takeFocus={takeFocus}
-                    fail={fail}
-                    ready={() => {
-                      setReady(true);
-                      setPainted(snapshot());
-                    }}
-                    follow={() => void follow.follow("definition")}
-                    moved={() => follow.moved("main")}
-                    pressed={() => second.viewer()?.clearMark()}
-                    beginJump={() => {
-                      // A key that scrolls the main pane is for the main pane.
+                <Code
+                  pane="main"
+                  frame={second.Panes}
+                  place={openedAt() as Place}
+                  badge={[
+                    arrival()?.badge ?? rangeLabel(),
+                    compared() && newOnly() && baseVisit() && !documentMode()
+                      ? "Split for old lines"
+                      : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  oldComments={oldComments()}
+                  input={input()}
+                  offline={!!offline()}
+                  renamed={newName}
+                  onward={() =>
+                    (locations.list()?.locations.length ?? 0) > 1
+                      ? tip(
+                          "",
+                          "next_location",
+                          ". ",
+                          " goes on to the next result.",
+                        )
+                      : ""
+                  }
+                  wrap={wrap()}
+                  rendered={rendered()}
+                  editorPath={setEditorPath}
+                  openEditor={
+                    editorReason() ? undefined : () => void openEditor(true)
+                  }
+                  openLink={openLink}
+                  say={(text) => toast(text, "failed")}
+                  source={setSource}
+                  viewer={(v) => {
+                    // Leaving a file dismisses its comments. Arriving in the
+                    // same file must leave an already open Feedback menu alone.
+                    if (!v) comments.close(false);
+                    setViewer(v);
+                    if (v && takeFocus()) {
                       second.toMain();
-                      return locations.beginJump();
-                    }}
-                    landed={() => {
-                      drawn = true;
-                      rereads = false;
-                      drew();
-                      afterLanding();
-                      afterLanding = () => {};
-                      if (discussion?.id === navigation) discussion.show();
-                      discussion = undefined;
-                    }}
-                  >
-                    <search.Panel />
-                  </Code>
-                </second.Panes>
+                      v.focus();
+                    }
+                  }}
+                  report={(text, side, attached) => {
+                    setStatus(text);
+                    statusSide = side ?? "head";
+                    setIndexed(attached);
+                  }}
+                  display={setDisplay}
+                  expand={expandRemoved}
+                  takeFocus={takeFocus}
+                  fail={fail}
+                  ready={() => {
+                    setReady(true);
+                    setPainted(snapshot());
+                  }}
+                  follow={() => void follow.follow("definition")}
+                  moved={() => follow.moved("main")}
+                  pressed={() => second.viewer()?.clearMark()}
+                  beginJump={() => {
+                    // After a jump there the keys are for the main pane.
+                    second.toMain();
+                    return locations.beginJump();
+                  }}
+                  landed={() => {
+                    drawn = true;
+                    rereads = false;
+                    drew();
+                    afterLanding();
+                    afterLanding = () => {};
+                    if (discussion?.id === navigation) discussion.show();
+                    discussion = undefined;
+                  }}
+                >
+                  <search.Panel />
+                </Code>
                 <follow.Status />
               </main>
               {/* A new version stays in the same panel, which keeps the focus. */}

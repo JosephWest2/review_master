@@ -130,6 +130,8 @@ export interface Display {
 
 export function Code(props: {
   pane: Pane;
+  // What goes around it, such as the place for the other pane.
+  frame?: (props: { children: JSX.Element }) => JSX.Element;
   children?: JSX.Element;
   place: Place;
   badge?: string;
@@ -781,7 +783,7 @@ export function Code(props: {
       ),
     );
   });
-  return (
+  const code = (
     <>
       <Show when={banner()}>
         <div class="banner">{banner()}</div>
@@ -860,4 +862,5 @@ export function Code(props: {
       </div>
     </>
   );
+  return props.frame ? props.frame({ children: code }) : code;
 }

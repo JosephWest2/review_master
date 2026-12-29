@@ -363,8 +363,11 @@ async function tellsOfNewer(page, { dir, put }) {
   await page.keyboard.press("Enter");
   await page.locator('.code[aria-label="fresh.js"] .row').first().waitFor();
   await notice.waitFor({ state: "detached" });
-  // A new text, with a list open.
-  await opens("w", ".usagePanel");
+  // A new text, with code marked.
+  await file("near.js").click();
+  await near.waitFor();
+  await page.mouse.dblclick(...(await point(page, "far();", "far")));
+  await page.mouse.move(0, 0);
   put("fresh.js", ["const thread = 1;"]);
   await notice.waitFor({ timeout: 12000 });
   await page.keyboard.press("Control+Shift+f");
@@ -384,6 +387,8 @@ async function tellsOfNewer(page, { dir, put }) {
   await page.getByRole("button", { name: "All files", exact: true }).click();
   await match("second_thread").waitFor();
   // Its text is selected, and does not hold the page like marked code.
+  await page.mouse.click(...(await point(page, "far();", "far")));
+  await page.mouse.move(0, 0);
   put("fresh.js", ["const thread = 1;", "const third_thread = 3;"]);
   await match("third_thread").waitFor({ timeout: 12000 });
   // Its bar stays open, and does not close a list that is opened after it.

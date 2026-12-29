@@ -2964,7 +2964,7 @@ export async function rowKeys(page, row, text, opened) {
 // Its button closes it at once, also with a list or a card open.
 export async function closeSecond(page) {
   const second = page.locator(".secondPane");
-  await second.getByRole("button", { name: "Close" }).last().click();
+  await second.locator(".secondHead").getByRole("button", { name: "Close" }).click();
   await second.waitFor({ state: "detached" });
 }
 
@@ -3377,7 +3377,7 @@ async function fixedAcross(page, source, scroll, name, side, [start, end], aimed
 
 // Middle click scrolls whatever is under it until the next click or key.
 export async function autoscroll(page) {
-  const file = page.locator(".code");
+  const file = page.locator("#source");
   const mark = page.locator(".autoscroll");
   const middle = { button: "middle" };
   const place = (pane) =>
