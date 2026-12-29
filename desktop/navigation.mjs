@@ -3583,13 +3583,16 @@ export async function autoscroll(page) {
   });
   await point(page, "tally(2)", "tally");
   await page.keyboard.press("v");
-  const code = await place(file);
   const second = page.locator(".secondPane");
+  await second.locator(".currentRange").first().waitFor();
+  await frames(page);
+  const beside = await place(file);
   await start(second.locator(".code"), 100, 0);
   await moving(second.locator(".code"), "x");
   await page.keyboard.press("Escape");
   await ended(second.locator(".code"), "Escape");
   assert.ok(await second.isVisible(), "Escape closed the pane as well");
+  assert.deepEqual(await place(file), beside, "the code moved beside the second pane");
   // A list pinned in the code does not carry the code sideways with it.
   await page.keyboard.press("q");
   await second.waitFor({ state: "detached" });
@@ -3615,7 +3618,7 @@ export async function autoscroll(page) {
   // Give a file the time to open.
   await page.waitForTimeout(200);
   assert.equal(await file.getAttribute("aria-label"), name, "the click opened a file");
-  assert.deepEqual(await place(file), code, "the code scrolled too");
+  assert.deepEqual(await place(file), behind, "the code scrolled too");
   await page.keyboard.press("Escape");
 
   // A link and a text field keep their middle click. Elsewhere the button's
