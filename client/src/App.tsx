@@ -2013,9 +2013,11 @@ export function App() {
         const id = navigation;
         const seen = viewer()?.seen();
         const start = performance.now();
-        const result = await capture({ from, refresh: true, watching, seen });
-        const end = performance.now();
-        rested = end + Math.min(4 * (end - start), 60_000);
+        const look = capture({ from, refresh: true, watching, seen });
+        const result = await look.finally(() => {
+          const end = performance.now();
+          rested = end + Math.min(4 * (end - start), 60_000);
+        });
         if (stopped || id !== navigation || busy()) return;
         if (result.unchanged) {
           setWatchError("");
