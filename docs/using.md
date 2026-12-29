@@ -867,8 +867,10 @@ and package cache. Source that does not compile yet is indexed as far as it goes
 - It numbers overloads, and the number is not always right: for generic and extension methods, and for
   a file that two projects compile differently. Calls of these and their named arguments are left to
   the parser. So is a name that two projects declare in different branches of one file, as in `#if` and
-  `#else`. Where a project uses another one's build for a framework that is not the indexed one, and
-  that build has other overloads, a jump can still go to the wrong overload.
+  `#else`. Where a project uses another one's build for a framework that is not the indexed one, the
+  same goes for what that one declares in an `#if` or in a file that only some builds have. This
+  can miss a declaration in a rare form, as an enum member in both branches of an `#if`, and a project
+  that sets `GenerateTargetFrameworkAttribute` to false.
 - It gives `Box` and `Box<T>` one name, and also two classes named `Program` in one solution. What
   shares a name like that, members included, is left to the parser too.
 - Code that source generators make is not shown, and names from it have no place.

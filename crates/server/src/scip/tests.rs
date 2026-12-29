@@ -1271,6 +1271,78 @@ fn csharp_overload_numbers_and_missing_uses_are_not_trusted() -> Result<()> {
     Ok(())
 }
 
+/// C# ends a line at more characters than the reader does.
+#[test]
+fn csharp_places_are_read_with_the_line_ends_of_csharp() -> Result<()> {
+    let text = "class S\n{\n// a\r\r\nint F(int a) => 1;\nint F(long a) => 2;\n// F(more)\n\
+        int G() => 1;\u{85} int H() => 2; // c\u{2028} /* 🍐 */ int I() => G<int>();\u{2029} int J() => 4;\r int K() => 5;\n}\n";
+    let used = "class U { int M(S s) => s.F(1) + s.F(1L) + s.H() + s.I() + s.J() + s.K(); }\n";
+    let f = Fixture::new(&[
+        ("S.cs", text),
+        ("U.cs", used),
+        ("X.cs", "class X {\r int B; }\n"),
+    ]);
+    let own =
+        |name: &str, def, at: [i32; 3]| record(&format!("scip-dotnet nuget . . {name}"), def, &at);
+    // As scip-dotnet 0.2.16 writes them.
+    let places = [
+        ("S#F().", [4, 4, 5]),
+        ("S#F(+1).", [5, 4, 5]),
+        ("S#H().", [8, 5, 6]),
+        ("S#I().", [9, 14, 15]),
+        ("S#J().", [10, 5, 6]),
+        ("S#K().", [11, 5, 6]),
+    ];
+    let defs = [("S#", [0, 6, 7]), ("S#G().", [7, 4, 5])];
+    let defs = defs
+        .into_iter()
+        .chain(places)
+        .map(|(s, at)| own(s, true, at));
+    let columns: Vec<_> = used.match_indices("s.").map(|(at, _)| at + 2).collect();
+    let uses = places.iter().zip(&columns);
+    let uses = uses.map(|((s, _), &at)| own(s, false, [0, at as i32, at as i32 + 1]));
+    let docs = [
+        doc("S.cs", defs.collect()),
+        doc("U.cs", uses.collect()),
+        // Past the end of its line, and not on the next one.
+        doc(
+            "X.cs",
+            vec![own("X#", true, [0, 6, 7]), own("X#B.", true, [0, 15, 16])],
+        ),
+    ];
+    f.export(&docs, Some("scip-dotnet"))?;
+    let db = f.open();
+    let lines: Vec<_> = text.split('\n').collect();
+    let column =
+        |row: usize, name: &str| lines[row][..lines[row].find(name).unwrap()].chars().count();
+    let shown = [
+        (4, "F(int"),
+        (5, "F(long"),
+        (7, "H("),
+        (7, "I("),
+        (7, "J("),
+        (7, "K("),
+    ];
+    let file = db.file("U.cs", None)?;
+    for (at, (line, name)) in columns.into_iter().zip(shown) {
+        let found = file.page(1, at as u32 + 1, false, 0);
+        let Some((_, Answer::Jump { target, .. }, ..)) = found else {
+            panic!("{name}");
+        };
+        let at = column(line as usize - 1, name) as u32 + 1;
+        assert_eq!(
+            (target.path, target.span.line, target.span.columns[0]),
+            ("S.cs", line, at),
+            "{name}"
+        );
+    }
+    // A name that it did not record, after a comment that ends at one of these.
+    let (.., incomplete) = db.file("S.cs", None)?.page(7, 5, true, 0).unwrap();
+    assert!(incomplete);
+    assert!(db.covers("S.cs") && !db.covers("X.cs"));
+    Ok(())
+}
+
 /// The first document of a file answers for all projects that compile it.
 #[test]
 fn csharp_branches_of_other_projects_are_left_to_the_parser() -> Result<()> {
@@ -1329,6 +1401,216 @@ fn csharp_branches_of_other_projects_are_left_to_the_parser() -> Result<()> {
     );
     assert!(!jump("S.cs", 9, 10), "a class");
     assert!(!jump("S.cs", 15, 0), "a local variable");
+    Ok(())
+}
+
+/// Each project uses the build of a library that fits it. The index has one of them.
+#[test]
+fn csharp_uses_of_another_build_are_left_to_the_parser() -> Result<()> {
+    let library = "class V {\n#if NET\n  void Go(object o) { }\n#endif\n  void Go(int i) { }\n\
+        \u{20}void Try(int i) { }\n#if NEW\n  void Try(string s) { }\n#endif\n\
+        #if NET\n  int Prop;\n#else\n  int Prop;\n#endif\n\
+        #if NET\n  int Only;\n  void Call() { Fine(1);\n    Fine(2); }\n#endif\n\
+        \u{20}void Fine(int i) { }\n  void Part(int i) { }\n}\n\
+        record R(\n#if NET\n  int Name\n#else\n  int Name\n#endif\n) { int Own => Name; }\n";
+    let used = "Name; Go(1); Try(s); Prop; Only; Fine(1); Part(i: 1);\n";
+    let f = Fixture::new(&[
+        ("L/V.cs", library),
+        ("L/Old.cs", "partial class V { void Part(object o) { } }\n"),
+        ("Same/U.cs", used),
+        ("Old/U.cs", used),
+        ("Win/U.cs", used),
+    ]);
+    let own = |name: &str| format!("scip-dotnet nuget . . {name}");
+    let names = ["Name", "Go", "Try", "Prop", "Only", "Fine", "Part", "i:"];
+    let symbols = [
+        "R#Name.",
+        "V#Go(+1).",
+        "V#Try().",
+        "V#Prop.",
+        "V#Only.",
+        "V#Fine().",
+        "V#Part().",
+        "V#Part().(i)",
+    ];
+    let mut sites = vec![record(&own("V#"), true, &[0, 6, 7])];
+    let places = [
+        ("V#Go().", 2, "Go"),
+        ("V#Go(+1).", 4, "Go"),
+        ("V#Try().", 5, "Try"),
+        ("V#Prop.", 10, "Prop"),
+        ("V#Only.", 15, "Only"),
+        ("V#Fine().", 16, "Fine"),
+        ("V#Fine().", 17, "Fine"),
+        ("V#Fine().", 19, "Fine"),
+        ("V#Part().", 20, "Part"),
+        ("V#Part().(i)", 20, "i)"),
+        ("R#", 22, "R"),
+        ("R#`.ctor`().(Name)", 24, "Name"),
+        ("R#Name.", 28, "Name;"),
+    ];
+    for (symbol, line, word) in places {
+        let row = library.lines().nth(line).unwrap();
+        let at = row.find(word).unwrap() as i32;
+        let end = at + word.trim_end_matches([')', ';']).len() as i32;
+        let definition = !matches!(line, 16 | 17) && word != "Name;";
+        sites.push(record(&own(symbol), definition, &[line as i32, at, end]));
+    }
+    let uses = |project: &str| {
+        let sites = names.iter().zip(symbols).map(|(name, symbol)| {
+            let at = used.find(name).unwrap() as i32;
+            let end = at + name.trim_end_matches(':').len() as i32;
+            record(&own(symbol), false, &[0, at, end])
+        });
+        doc(&format!("{project}/U.cs"), sites.collect())
+    };
+    // MSBuild adds this to each project.
+    let built = |project: &str, directory: &str, framework: &str| {
+        let path = format!("{project}/obj/Debug/{directory}/{framework}.AssemblyAttributes.cs");
+        doc(&path, vec![])
+    };
+    let net = ".NETCoreApp,Version=v10.0";
+    let mut docs = [
+        doc("L/V.cs", sites),
+        built("L", "net10.0", net),
+        uses("Same"),
+        built("Same", "net10.0", net),
+        uses("Old"),
+        built("Old", "net48", ".NETFramework,Version=v4.8"),
+        uses("Win"),
+        built("Win", "net10.0-windows", net),
+    ];
+    docs[0].symbols.push(wire::Symbol {
+        symbol: own("R#`.ctor`().(Name)"),
+        documentation: vec!["```cs\nint Name\n```".into()],
+        ..Default::default()
+    });
+    f.export(&docs, Some("scip-dotnet"))?;
+    let db = f.open();
+    let answers = |path: &str| {
+        let file = db.file(path, None).unwrap();
+        names.map(|name| {
+            let at = used.find(name).unwrap() as u32 + 1;
+            file.page(1, at, false, 0).is_some()
+        })
+    };
+    assert_eq!(answers("Same/U.cs"), [true; 8]);
+    let file = db.file("L/V.cs", None)?;
+    let at = library.lines().nth(28).unwrap().find("Name;").unwrap() as u32;
+    assert!(
+        file.page(29, at + 1, false, 0).is_some(),
+        "in the library itself"
+    );
+    // Go has another number there. Try has one that the index lacks, as Part has in
+    // a file of its own. Prop is declared twice. The rest is the same or not there.
+    let other = [false, false, false, false, true, true, false, false];
+    assert_eq!(answers("Old/U.cs"), other);
+    assert_eq!(answers("Win/U.cs"), other);
+    Ok(())
+}
+
+/// The rule for another build looks at the framework, not at the directory of a
+/// project, and at the members of a type, not at the type.
+#[test]
+fn csharp_uses_of_the_same_build_stay() -> Result<()> {
+    let private = "class E {\n#if OLD\n  private E(string s) { }\n#endif\n  E(int i) { }\n}\n";
+    let spaced = "class S {\n# if NET\n  void H(object o) { }\n# endif\n  void H(int i) { }\n}\n";
+    // Lines end here without the reader seeing it.
+    let odd = "class Q {\r#if NET\r  void J(object o) { }\r#endif\r  void J(int i) { }\r\
+        #if NET\r  int Y;\r  int Z;\r#else\r  int Z;\r#endif\r}\r";
+    let used = "E H J Z Y\n";
+    // The directory, whether MSBuild names a platform there, and whether the project
+    // is for the framework of the library.
+    let projects = [
+        ("Same/obj/Debug/net10.0", None, true),
+        ("Rid/obj/Debug/net10.0/linux-x64", Some(false), true),
+        ("artifacts/obj/Rids/debug_net10.0_linux-x64", None, true),
+        ("artifacts/obj/Flat/debug", Some(false), true),
+        ("Old/obj/Debug/net8.0", Some(false), false),
+        ("Win/obj/Debug/net10.0-windows", Some(true), false),
+        (
+            "artifacts/obj/Wins/debug_net10.0-windows_win-x64",
+            None,
+            false,
+        ),
+        ("artifacts/obj/FlatWin/debug", Some(true), false),
+        ("artifacts/obj/Unknown/debug", None, false),
+    ];
+    let user = |i: usize| format!("U{i}.cs");
+    let users: Vec<_> = (0..projects.len()).map(user).collect();
+    let mut files = vec![("E.cs", private), ("S.cs", spaced), ("Q.cs", odd)];
+    files.extend(users.iter().map(|path| (path.as_str(), used)));
+    let f = Fixture::new(&files);
+    let own = |name: &str| format!("scip-dotnet nuget . . {name}");
+    let make = |path: &str, sites: &[(&str, bool, [i32; 3])]| {
+        let records = sites.iter().map(|(s, def, at)| record(&own(s), *def, at));
+        doc(path, records.collect())
+    };
+    let mut docs = vec![
+        make(
+            "E.cs",
+            &[("E#", true, [0, 6, 7]), ("E#`.ctor`().", true, [4, 2, 3])],
+        ),
+        make(
+            "S.cs",
+            &[
+                ("S#", true, [0, 6, 7]),
+                ("S#H().", true, [2, 7, 8]),
+                ("S#H(+1).", true, [4, 7, 8]),
+            ],
+        ),
+        make(
+            "Q.cs",
+            &[
+                ("Q#", true, [0, 6, 7]),
+                ("Q#J().", true, [2, 7, 8]),
+                ("Q#J(+1).", true, [4, 7, 8]),
+                ("Q#Y.", true, [6, 6, 7]),
+                ("Q#Z.", true, [7, 6, 7]),
+            ],
+        ),
+        doc(
+            "L/obj/Debug/net10.0/.NETCoreApp,Version=v10.0.AssemblyAttributes.cs",
+            vec![],
+        ),
+    ];
+    for (path, (directory, platform, _)) in users.iter().zip(projects) {
+        docs.push(make(
+            path,
+            &[
+                ("E#", false, [0, 0, 1]),
+                ("S#H(+1).", false, [0, 2, 3]),
+                ("Q#J(+1).", false, [0, 4, 5]),
+                ("Q#Z.", false, [0, 6, 7]),
+                ("Q#Y.", false, [0, 8, 9]),
+            ],
+        ));
+        let version = if directory.ends_with("net8.0") {
+            "8"
+        } else {
+            "10"
+        };
+        let name = format!("{directory}/.NETCoreApp,Version=v{version}.0.AssemblyAttributes.cs");
+        docs.push(doc(&name, vec![]));
+        if let Some(platform) = platform {
+            let library = "scip-dotnet nuget System.Runtime 10.0.0.0 Versioning";
+            let name = if platform {
+                "TargetPlatform"
+            } else {
+                "TargetFramework"
+            };
+            let symbol = format!("{library}/{name}Attribute#`.ctor`().");
+            let sites = vec![record(&symbol, false, &[0, 0, 1])];
+            docs.push(doc(&format!("{directory}/P.AssemblyInfo.cs"), sites));
+        }
+    }
+    f.export(&docs, Some("scip-dotnet"))?;
+    let db = f.open();
+    for (path, (directory, _, same)) in users.iter().zip(projects) {
+        let file = db.file(path, None)?;
+        let answers = [1, 3, 5, 7, 9].map(|at| file.page(1, at, false, 0).is_some());
+        assert_eq!(answers, [true, same, same, same, true], "{directory}");
+    }
     Ok(())
 }
 

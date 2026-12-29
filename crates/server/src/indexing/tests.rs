@@ -2183,7 +2183,8 @@ impl Fake {
             fs::create_dir_all(&dir)?;
             let program = dir.join(r.program);
             let script = format!(
-                "#!/bin/sh\nset -e\ntest ! -f fail\nwhile test -f wait; do /bin/sleep 0.05; done\nfor last; do :; done\n\
+                "#!/bin/sh\nset -e\ntest ! -f fail\n\
+                 if test -f lacks; then echo 'no valid pip command'; exit 1; fi\nwhile test -f wait; do /bin/sleep 0.05; done\nfor last; do :; done\n\
                  if test -d site; then found=; while read -r line || test \"$line\"; do\n\
                  case $line in */web/app/site*) case $line in */web/tsconfig.json*) found=1 ;; esac ;; esac; done < \"$last\"; test \"$found\"\n\
                  case $RVW_CONFIG in */web/tsconfig.json) ;; *) exit 1 ;; esac; fi\n\
@@ -2593,6 +2594,53 @@ async fn what_lacked_something_is_built_first_and_said_once() -> anyhow::Result<
     // The other had its second chance. What is current takes no place.
     assert_eq!(build().await, ["go a", "go c", "go b"]);
     fake.settled().await;
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+/// The project around them goes first then, and normally holds them.
+#[tokio::test]
+async fn projects_inside_one_that_lacked_something_wait_for_it() -> anyhow::Result<()> {
+    let add = "fn add() {}\n";
+    let (_dir, root) = repository(&[
+        (".gitignore", "lacks\n"),
+        ("setup.py", ""),
+        ("a.py", add),
+        ("in/setup.py", ""),
+        ("in/a.py", add),
+        ("in/b.py", add),
+    ]);
+    fake_index(&root, ".", &["a.py", "in/a.py", "in/b.py"])?;
+    fake_index(&root, "in", &["a.py"])?;
+    let lacks = |project: &str| root.join(project).join("lacks");
+    for project in [".", "in"] {
+        std::fs::write(lacks(project), "")?;
+    }
+    let fake = Fake::new(&root).await?;
+    let build = async |fake: &Fake| {
+        let started = names(&fake.build(json!({})).await.unwrap()["builds"]);
+        assert_eq!(started, ["python ."]);
+        names(&fake.settled().await["builds"])
+    };
+    assert_eq!(build(&fake).await, ["python . failed", "python in failed"]);
+    std::fs::remove_file(lacks("."))?;
+    // Nothing is left of the failure inside it.
+    assert_eq!(build(&fake).await, ["python ."]);
+    fake.api.shutdown().await;
+    // If it still fails, the one inside is built after it.
+    std::fs::write(lacks("."), "")?;
+    let fake = Fake::new(&root).await?;
+    assert_eq!(build(&fake).await, ["python . failed", "python in failed"]);
+    std::fs::remove_file(lacks("in"))?;
+    assert_eq!(build(&fake).await, ["python . failed", "python in"]);
+    // The first of these does not match its file.
+    let index = std::fs::read(root.join("in/index"))?;
+    let other = "\x12\x18\x0a\x04b.py\x12\x10\x0a\x03\0\x63\x66\x12\x07local 1\x18\x01";
+    std::fs::write(root.join("in/index"), [&index, other.as_bytes()].concat())?;
+    fake.build(json!({"project":"in"})).await?;
+    let list = fake.settled().await;
+    let why = "2 of 3: in/b.py, in/setup.py. Review Master leaves out 1 of them, such as in/b.py: SCIP column outside the line. The indexer or the project's configuration can leave out the rest.";
+    assert!(list["builds"].to_string().contains(why), "{list}");
     fake.api.shutdown().await;
     Ok(())
 }

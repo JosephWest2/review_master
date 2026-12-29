@@ -440,8 +440,10 @@ export function Explorer(props: {
     flat();
     if (empty.length) void load(empty);
   });
-  function reveal(path?: string) {
-    if (!path) return;
+  const follows = () => behaviour("explorer.follow");
+  // `wanted` counts again once the folders on the way have been read.
+  function reveal(path?: string, wanted = () => true) {
+    if (!path || !wanted()) return;
     const toggled = new Map(toggles());
     const names = path.split("/");
     let parent = root();
@@ -453,7 +455,7 @@ export function Explorer(props: {
       if (parent.waits) {
         const all = above(path);
         // An older version has folders that this one does not have.
-        void load(all).then(() => !parent.waits && reveal(path));
+        void load(all).then(() => !parent.waits && reveal(path, wanted));
         return;
       }
     }
@@ -472,9 +474,9 @@ export function Explorer(props: {
   createEffect(() => {
     const path = props.path;
     root();
-    const follow = behaviour("explorer.follow");
+    const follow = follows();
     untrack(() => {
-      if (follow && revealed !== path) reveal(path);
+      if (follow && revealed !== path) reveal(path, follows);
     });
   });
   const filtering = () => expanded() && panel();
@@ -515,9 +517,7 @@ export function Explorer(props: {
           tree.focus();
         });
       },
-      show: (path) => {
-        if (behaviour("explorer.follow")) reveal(path);
-      },
+      show: (path) => reveal(path, follows),
       filter: () => showFilter(true),
     });
   });
