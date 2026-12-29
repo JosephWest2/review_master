@@ -556,7 +556,7 @@ impl Reader {
         accept: impl Fn(u32) -> bool,
     ) -> Result<Vec<Option<Arc<[u8]>>>> {
         let mut op = self.operation();
-        let entry = |path: &&str| snapshot.files.get(*path).filter(|e| accept(e.mode));
+        let entry = |path: &&str| snapshot.files.get(path).filter(|e| accept(e.mode));
         op.load(snapshot, paths.iter().filter_map(entry))?;
         Ok(paths
             .iter()
@@ -682,7 +682,7 @@ impl Reader {
         let files: Vec<_> = paths
             .iter()
             .filter_map(|path| {
-                let entry = snapshot.files.get(*path)?;
+                let entry = snapshot.files.get(path)?;
                 matches!(entry.mode, 0o100644 | 0o100755).then_some((*path, entry))
             })
             .collect();

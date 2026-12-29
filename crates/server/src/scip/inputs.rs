@@ -340,7 +340,7 @@ impl Inputs {
     pub(super) fn check_saved(&self, snapshot: &Snapshot) -> Result<()> {
         let source = |p: &String| manifest(p) || p.ends_with(".rs") || cargo_setting(p);
         let mut sources = self.saved.files().iter();
-        let differs = sources.find(|(p, e)| source(p) && snapshot.files().get(*p) != Some(*e));
+        let differs = sources.find(|(p, e)| source(p) && snapshot.files().get(p) != Some(*e));
         if let Some((name, _)) = differs {
             return Err(changed(name, "changed"));
         }
