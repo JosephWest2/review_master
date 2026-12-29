@@ -14,7 +14,16 @@ function size(key: string, initial: number, min: number, max: number) {
 export const panelWidth = size("viewer.panel_width", 0, 200, 2000);
 export const listHeight = size("viewer.list_height", 0, 15, 85);
 export const splitWidth = size("viewer.split_width", 50, 20, 80);
-export const sizes = [panelWidth, listHeight, splitWidth];
+// The share of the pane that comes after the divider.
+export const secondWidth = size("viewer.second_width", 50, 20, 80);
+export const secondHeight = size("viewer.second_height", 40, 20, 80);
+export const sizes = [
+  panelWidth,
+  listHeight,
+  splitWidth,
+  secondWidth,
+  secondHeight,
+];
 
 let version = 0;
 let writes = Promise.resolve();
@@ -46,7 +55,10 @@ export function Divider(props: {
   fail: (e: unknown) => void;
 }) {
   const pane = props.size;
-  const vertical = pane !== listHeight;
+  const second = pane === secondWidth || pane === secondHeight;
+  const vertical = pane !== listHeight && pane !== secondHeight;
+  // The pane after the divider grows as the divider goes back.
+  const sign = second ? -1 : 1;
   const panel = pane === panelWidth;
   let handle!: HTMLHRElement;
   function save(next: number, previous = pane.value()) {
@@ -105,11 +117,18 @@ export function Divider(props: {
   function measure() {
     const parent = handle.parentElement;
     if (!parent) throw Error("Missing divider container");
-    const box = (
-      pane === splitWidth ? (parent.previousElementSibling ?? parent) : parent
-    ).getBoundingClientRect();
+    const around =
+      pane === splitWidth
+        ? parent.previousElementSibling
+        : second && parent.parentElement;
+    const box = (around || parent).getBoundingClientRect();
     const edge = handle.getBoundingClientRect();
     const unit = panel ? 1 : (vertical ? box.width : box.height) / 100;
+    if (second) {
+      const own = parent.getBoundingClientRect();
+      const initial = vertical ? own.width : own.height;
+      return { unit, initial, min: pane.min, max: pane.max };
+    }
     const initial = vertical
       ? edge.left + (panel ? edge.width / 2 : 0) - box.left
       : (handle.previousElementSibling?.getBoundingClientRect().height ?? 0);
@@ -158,7 +177,7 @@ export function Divider(props: {
   function nudge(direction: number) {
     if (drag) return;
     const bounds = measure();
-    const next = move(bounds, direction * (panel ? 10 : bounds.unit));
+    const next = move(bounds, sign * direction * (panel ? 10 : bounds.unit));
     if (next !== undefined) save(next);
   }
   const back = () => nudge(-1);
@@ -172,7 +191,11 @@ export function Divider(props: {
     <hr
       ref={handle}
       class="divider"
-      classList={{ panelEdge: panel, listEdge: !vertical }}
+      classList={{
+        panelEdge: panel,
+        listEdge: pane === listHeight,
+        secondEdge: second,
+      }}
       aria-label={props.label}
       aria-orientation={vertical ? "vertical" : "horizontal"}
       aria-valuenow={pane.value()}
@@ -198,7 +221,7 @@ export function Divider(props: {
       }}
       onPointerMove={(e) => {
         if (!drag || !handle.hasPointerCapture(e.pointerId)) return;
-        drag.next = move(drag, coordinate(e) - drag.start);
+        drag.next = move(drag, sign * (coordinate(e) - drag.start));
         frame ||= requestAnimationFrame(() => {
           frame = 0;
           if (drag) pane.show(drag.next ?? drag.original);

@@ -1,0 +1,93 @@
+/* The main pane and the second one, beside or above each other. */
+.panes {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.panes[data-place="bottom"] {
+  flex-direction: column;
+}
+.mainPane,
+.secondPane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.mainPane {
+  flex: 1;
+}
+.secondPane {
+  container-type: inline-size;
+  position: relative;
+  flex: none;
+  background: var(--panel);
+}
+.panes[data-place="right"] > .secondPane {
+  width: var(--second-width);
+  border-left: 1px solid var(--edge);
+}
+.panes[data-place="bottom"] > .secondPane {
+  height: var(--second-height);
+  /* In a low window its bar and about six lines, while the code keeps a third. */
+  min-height: min(12.8rem, 67%);
+  border-top: 1px solid var(--edge);
+}
+/* There a note gives way too. In a higher window it keeps its height. */
+main:has(.panes[data-place="bottom"]) .note {
+  max-height: min(var(--note-height, 40vh), max(5rem, 100vh - 28rem));
+}
+/* A list at one of its names makes room for itself in a low window. */
+.panes[data-place="bottom"] > .secondPane:has(.navigationResults) {
+  min-height: min(17rem, 75%);
+}
+.divider.secondEdge {
+  inset: 0 auto 0 -4px;
+}
+.panes[data-place="bottom"] .divider.secondEdge {
+  inset: -4px 0 auto;
+  width: auto;
+  height: 8px;
+  cursor: row-resize;
+  background:
+    linear-gradient(var(--edge), var(--edge)) center / 100% 1px no-repeat;
+}
+.panes[data-place="bottom"]
+  .divider.secondEdge:where(:hover, :focus-visible, :active) {
+  background-image: linear-gradient(var(--blue), var(--blue));
+  background-size: 100% 3px;
+}
+.secondHead {
+  border-bottom: 1px solid var(--line);
+}
+.secondHead strong {
+  direction: rtl;
+  text-align: left;
+}
+.secondHead > :is(strong, small, .provenance) {
+  margin-inline: 0.35rem;
+}
+.secondHead small {
+  flex: none;
+  color: var(--muted);
+}
+/* The path comes before the rest in a narrow pane. What does not fit beside its
+   shortest form takes another row, so that every button can be reached. */
+.secondHead {
+  flex-wrap: wrap;
+}
+.secondHead strong {
+  flex: 1000 1 5rem;
+  max-width: max-content;
+}
+@container (width < 52rem) {
+  .secondHead :is(.provenance, .wide) {
+    display: none;
+  }
+}
+@container (width < 36rem) {
+  .secondHead small {
+    display: none;
+  }
+}

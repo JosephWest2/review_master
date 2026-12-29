@@ -1,6 +1,4 @@
 import { type Comparison, type Interval, request, type Side } from "../api";
-import type { Peeked } from "../Follow";
-import { peekLine } from "../viewer/selection";
 import { selectedRange, selectionBounds, type Viewer } from "../viewer/target";
 
 export type Anchor = {
@@ -73,60 +71,6 @@ export function place(t: Thread): Anchor {
 
 export function moved(t: Thread) {
   return !t.outdated && describe(t.anchor.data) !== describe(t.original.data);
-}
-
-// Peek uses a browser selection over syntax spans, separate from the viewer.
-// Read both ends in source columns. Chrome puts the start of a line in its
-// number, so a point there has no code before it.
-export function peekAnchor(viewer: Viewer, peeked?: Peeked): Anchor {
-  const source = viewer.referenceSelection();
-  return rangeAnchor(source.peek) ?? peekLine(source, peeked) ?? null;
-}
-export function rangeAnchor(range?: Range): Anchor {
-  if (!range) return null;
-  const peek = document.querySelector<HTMLElement>(".peek");
-  if (!peek || !range.intersectsNode(peek)) return null;
-  const { path, side } = peek.dataset;
-  function edge(node: Node, offset: number) {
-    const element = node instanceof Element ? node : node.parentElement;
-    const row = element?.closest<HTMLElement>(".excerpt [data-line]");
-    const code = row?.querySelector("code");
-    if (!row || !code || !peek?.contains(row)) return;
-    const prefix = document.createRange();
-    prefix.setStart(code, 0);
-    prefix.setEnd(node, offset);
-    return {
-      row,
-      line: Number(row.dataset.line),
-      length: [...prefix.toString()].length,
-    };
-  }
-  const first = edge(range.startContainer, range.startOffset);
-  let last = edge(range.endContainer, range.endOffset);
-  // A triple click on the last row ends the selection past the excerpt.
-  const rest = peek.querySelector(".excerptLines")?.lastElementChild;
-  if (first && !last && rest && range.intersectsNode(rest))
-    last = edge(rest, rest.childNodes.length);
-  // The start of a line leaves that line out, but includes the ending before it.
-  if (first && last && !last.length && last.line > first.line) {
-    const row = last.row.previousElementSibling;
-    last = row ? edge(row, row.childNodes.length) : undefined;
-    if (last) last.length++;
-  }
-  if (
-    !path ||
-    (side !== "base" && side !== "head") ||
-    !first?.line ||
-    !last?.line ||
-    !last.length
-  )
-    throw Error("Start and end the selection inside Peek’s code.");
-  return {
-    path,
-    side,
-    lines: [first.line, last.line],
-    columns: [first.length + 1, last.length],
-  };
 }
 
 type Aimed = { anchor: Anchor; row: number };

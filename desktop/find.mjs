@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { frames, moveToName, point, rowGap } from "./navigation.mjs";
-import { editorReady, routesApply } from "./responses.mjs";
+import { closeSecond, frames, moveToName, point, rowGap } from "./navigation.mjs";
+import { routesApply } from "./responses.mjs";
 
 // What a person reads in a list and what the keys act on there, and how `f`
 // leaves the Find bar.
@@ -48,8 +48,8 @@ farAway();
     await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
   };
   const rows = page.locator(".usagePanel button[data-index]");
-  const peek = page.locator(".peek");
-  const peeks = (line) => peek.locator(".locationHeader").filter({ hasText: line }).waitFor();
+  const second = page.locator(".secondPane");
+  const shows = (line) => second.locator(".secondHead").filter({ hasText: line }).waitFor();
   // The list draws only the rows near its view, and those around the focus. None
   // of them may be moved in the page, which would take the focus away.
   const scrollOn = async (rows) => {
@@ -111,16 +111,17 @@ farAway();
   await page.locator(".definitionPanel .candidatePath").first().waitFor();
   assert.deepEqual(await names(page.locator(".definitionPanel")), [true, true, true]);
 
-  // Another row takes Peek's place, also in the same file.
+  // Another row takes the place of what the second pane shows, also in the same file.
   await uses();
   await rows.nth(2).hover();
   await press("v");
-  await peeks("line 4");
+  await shows("line 4");
   await rows.nth(4).hover();
   await press("g");
-  const active = (text) => page.locator(".code .row.active").filter({ hasText: text }).waitFor();
+  const active = (text) => page.locator("#source .row.active").filter({ hasText: text }).waitFor();
   await active("chain(5)");
-  await peek.waitFor({ state: "detached" });
+  await shows("line 4");
+  await closeSecond(page);
   // After Back the list goes on from the row the reader is at.
   await page.mouse.move(0, 0);
   await press("F8");
@@ -135,11 +136,11 @@ farAway();
   await rows.nth(2).focus();
   await page.mouse.move(0, 0);
   await press("v");
-  await peeks("line 4");
+  await shows("line 4");
   await uses();
   await scrollOn(rows);
   await press("v");
-  await peeks("line 1");
+  await shows("line 1");
   await uses();
   await scrollOn(rows);
   await tabsOn();
@@ -175,74 +176,38 @@ farAway();
   await count("70");
   await focused("[data-index='5']");
 
-  // A line on the way to Peek does not count while code is marked in the reader.
+  // A line on the way to the second pane does not count while code is marked.
   await open(items[0]);
   await point(page, "chain(9)", "chain");
   await press("v");
-  await peek.locator(".excerpt").waitFor();
+  await second.locator(".currentRange").waitFor();
   await page.mouse.dblclick(...(await moveToName(page, "chain(3)", "chain", "head")));
-  const heading = await peek.locator(".locationHeader").boundingBox();
-  await page.mouse.move(heading.x + heading.width / 2, heading.y + 4, { steps: 9 });
+  const heading = await second.locator(".secondHead").boundingBox();
+  const toHeading = () =>
+    page.mouse.move(heading.x + heading.width / 2, heading.y + 4, { steps: 9 });
+  await toHeading();
   await press("c");
   await page.locator(".blurbTitle b").getByText("head line 4 · 1–5").waitFor();
   await press("Escape");
-  // Nor on a way there through the sidebar.
-  const [, across] = await moveToName(page, "chain(6)", "chain", "head");
-  await page.mouse.move(60, across, { steps: 9 });
-  await page.mouse.move(60, heading.y + 4);
-  await page.mouse.move(heading.x + heading.width / 2, heading.y + 4, { steps: 9 });
-  await press("c");
-  await page.locator(".blurbTitle b").getByText("head line 4 · 1–5").waitFor();
-  await press("Escape");
-  await page.route("**/owner/open_editor", (route) => route.fulfill({ body: "" }));
-  await routesApply(page);
-  await editorReady(page);
-  const edited = page.waitForRequest("**/owner/open_editor");
-  await press("o");
-  assert.equal((await edited).postDataJSON().line, 4);
-  await page.unroute("**/owner/open_editor");
-  // Over the heading there is no name to act on.
-  await press("w");
-  await page.getByText("Point at a name in Peek.", { exact: true }).waitFor();
-  assert.ok(await peek.isVisible());
-  // A name that was clicked in Peek stays when a line number or the heading is
-  // pressed, and goes on a press on blank space.
-  const bar = page.locator(".findBar");
-  const field = bar.getByLabel("Search in the file");
-  const lineOfPeek = peek.locator(".excerpt [data-line]").first();
-  const { width } = await lineOfPeek.boundingBox();
-  for (const [name, x] of [
-    ["function", 9],
-    ["chain", width - 30],
-  ]) {
-    await lineOfPeek.getByText("function", { exact: true }).click();
-    await lineOfPeek.click({ position: { x, y: 9 } });
-    if (name === "function") await page.mouse.click(heading.x + heading.width / 2, heading.y + 4);
-    await moveToName(page, "chain(12)", "chain", "head");
-    await press("f");
-    await field.waitFor();
-    assert.equal(await field.inputValue(), name);
-    await press("Escape");
-  }
   // The marked lines count while a part of them can be seen, also without the first.
   await page.mouse.click(...(await moveToName(page, "chain(3)", "chain", "head")));
   await page.keyboard.down("Shift");
   await page.mouse.click(...(await moveToName(page, "chain(9)", "chain", "head")));
   await page.keyboard.up("Shift");
-  for (const [top, says] of [
-    ["chain(7)", /head lines 4–10 /],
-    ["chain(11)", "Point at a line or jump to one first."],
-  ])
-    for (const key of ["c", "p"]) {
-      await moveToName(page, "chain(12)", "chain", "head");
-      const row = page.locator(".code .row").filter({ hasText: top });
-      await row.evaluate((row) => row.scrollIntoView({ block: "start" }));
-      await frames(page);
-      await page.mouse.move(heading.x + heading.width / 2, heading.y + 4, { steps: 9 });
-      await press(key);
-      await page.getByText(says).waitFor();
-      await press("Escape");
-    }
+  for (const key of ["c", "p"]) {
+    await moveToName(page, "chain(12)", "chain", "head");
+    const row = page.locator("#source .row").filter({ hasText: "chain(7)" });
+    await row.evaluate((row) => row.scrollIntoView({ block: "start" }));
+    await frames(page);
+    await toHeading();
+    await press(key);
+    await page.getByText(/head lines 4–10 /).waitFor();
+    await press("Escape");
+  }
+  await press("q");
+
+  const bar = page.locator(".findBar");
+  const field = bar.getByLabel("Search in the file");
 
   // End shows all of a last line that fills several rows.
   await open(items[3]);

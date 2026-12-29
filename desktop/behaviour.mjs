@@ -374,7 +374,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     await current("last");
     await live({ "review.after_check": "next_with_x" });
 
-    // Names, Peek and the lists a reader can return to.
+    // Names, the second pane and the lists a reader can return to.
     await find('[data-item="last"] .itemLink').click();
     await find(".code:focus").waitFor();
     const started = performance.now();
@@ -382,15 +382,9 @@ export async function behaviourSettings(page, root, env, rvw) {
     await find(".signature").waitFor();
     const card = performance.now() - started;
     await press("v");
-    const linesInPeek = () =>
-      find(".peek .excerpt").evaluate((el) => {
-        const { lineHeight, paddingTop } = getComputedStyle(el);
-        return (el.offsetHeight - 2 * parseFloat(paddingTop)) / parseFloat(lineHeight);
-      });
-    await find(".peek .definition").waitFor();
-    assert.ok((await linesInPeek()) > 6);
-    await press("Escape");
-    await live({ "viewer.hover_cards": false, "viewer.peek_lines": 5 });
+    await find(".secondPane .currentRange").waitFor();
+    await press("q");
+    await live({ "viewer.hover_cards": false, "viewer.second_pane": "bottom" });
     await find(".signature").waitFor({ state: "detached" });
     await page.mouse.move(0, 0);
     await point(page, "count();", "count");
@@ -398,9 +392,13 @@ export async function behaviourSettings(page, root, env, rvw) {
     await page.waitForTimeout(Math.max(400, 3 * card));
     assert.equal(await find(".signature").count(), 0);
     await press("v");
-    await find(".peek .definition").waitFor();
-    assert.equal(Math.round(await linesInPeek()), 5);
-    await press("Escape");
+    await find('.panes[data-place="bottom"] .secondPane .currentRange').waitFor();
+    // The key moves it, and the setting keeps that.
+    await press("Shift+V");
+    await find('.panes[data-place="right"]').waitFor();
+    await live({ "viewer.second_pane": "bottom" });
+    await find('.panes[data-place="bottom"]').waitFor();
+    await press("q");
     await button("Search").click();
     const search = async (text) => {
       await find('.findBar input:not([type="checkbox"])').first().fill(text);

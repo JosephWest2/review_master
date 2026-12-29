@@ -247,7 +247,13 @@ export function control(
 }
 
 // These share a key on purpose. Each press does the first that applies.
-const inTurn = ["close", "clear_selection", "focus_code", "cancel_drag"];
+const inTurn = [
+  "close",
+  "close_second_pane",
+  "clear_selection",
+  "focus_code",
+  "cancel_drag",
+];
 const places = (id: Shortcut) => about(id)[1].split(" ");
 // The search bar and the comment box handle keys that act only there.
 const inside = (id: Shortcut) => /^(find|comment)$/.test(table[id][1]);

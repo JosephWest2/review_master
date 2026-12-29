@@ -74,7 +74,7 @@ Use `rvw open --browser` to pair a browser or open the queue there.
 To try instant documentation on this project's own code, run
 `rvw client/src/viewer/render.ts`. Press `Ctrl-F`, search for `hover(rows`, press
 `Enter`, then `Escape`. Point at `hover` in the call. Its card shows the comment
-from `hover.ts`. Press `v` to peek and `Escape` to close the peek. Press `g` to
+from `hover.ts`. Press `v` to open it in the second pane and `q` to close that. Press `g` to
 follow the name to its declaration and `Alt-Left` to go back.
 On macOS use Command in place of Ctrl.
 
@@ -92,7 +92,7 @@ the returned `url` in a paired browser.
 - Press `Ctrl-P` to find a file, `Ctrl-F` to search it and `Ctrl-Shift-F` to search the snapshot.
 - Point at a resolved name to see its signature and any documentation attached to its
   definition. The card appears beside the source or above it in a narrow pane.
-  Press `g` to follow the name, `v` to peek and `w` for uses. Press `Alt-Left` to go back.
+  Press `g` to follow the name, `v` to open it beside the code and `w` for uses. Press `Alt-Left` to go back.
   Ambiguous matches open a ranked list.
 - Press `x` to check off the current reading item and advance. The eye hides or shows read items.
 - For Markdown, choose **Source** to comment. Point at a line or select text, press `c`,

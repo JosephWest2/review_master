@@ -108,7 +108,8 @@ export interface Page extends FileInfo {
   reason?: string;
 }
 export interface Layout {
-  layout: "unified" | "split" | "new";
+  // `head` and `base` have one side of the file and nothing of the other.
+  layout: "unified" | "split" | "new" | Side;
   changes_only: boolean;
   // The unchanged lines that Changes only shows on each side of a change.
   context?: number;

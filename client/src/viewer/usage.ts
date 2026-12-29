@@ -1,13 +1,5 @@
 import { element } from "./paint";
-import {
-  inkEdge,
-  type Kept,
-  type Pane,
-  paneOf,
-  placeCard,
-  visibleInk,
-} from "./popover";
-import { codeRange } from "./selection";
+import { inkEdge, type Kept, type Pane, paneOf, placeCard } from "./popover";
 import type { Source, Viewer } from "./target";
 
 // What a list carries through a change of file or layout.
@@ -40,7 +32,8 @@ export function placeNavigation(
   // The box of a hover card that becomes this list.
   card?: DOMRect,
 ) {
-  const surface = document.querySelector<HTMLElement>(".readingSurface");
+  const own = source?.pane ? ".secondPane" : ".mainPane";
+  const surface = document.querySelector<HTMLElement>(`${own} .readingSurface`);
   const code = surface?.querySelector<HTMLElement>(".code");
   if (!surface || !code) return;
   if (!source) {
@@ -49,24 +42,12 @@ export function placeNavigation(
   }
   panel.classList.add("popover");
   panel.dataset.order = `${state.order ?? 0}`;
-  const { side, excerpt } = source;
-  // A name in Peek has no place left once Peek shows something else.
-  const peek = attached ? document.querySelector(".peek .excerpt") : null;
-  const lost = excerpt && !peek;
-  const host = excerpt && peek instanceof HTMLElement ? peek : code;
+  const { side } = source;
+  const host = code;
   const style = panel.style;
   const definition = panel.classList.contains("definitionPanel");
-  const line = () =>
-    attached && !excerpt ? viewer()?.lineAt(source) : undefined;
-  const nameRect = () => {
-    if (!attached || lost) return;
-    if (!excerpt) return viewer()?.nameRect(source);
-    const node = host.querySelector(`[data-line="${source.line}"] > code`);
-    if (!node) return;
-    const [start, end] = source.columns;
-    const range = codeRange(node, node.textContent ?? "", start, end + 1);
-    return visibleInk(host, range);
-  };
+  const line = () => (attached ? viewer()?.lineAt(source) : undefined);
+  const nameRect = () => (attached ? viewer()?.nameRect(source) : undefined);
   // Text can be read in the pane's margin too.
   const inView = (ink: DOMRect | undefined, area: HTMLElement) => {
     if (!ink?.width || !area.clientHeight) return;
@@ -96,9 +77,8 @@ export function placeNavigation(
 
   // The code moves sideways by the pane, which the scroller does not know. The
   // lists of a pane are cut off at its edges, and give the scroller nothing to
-  // bring into view past them. Peek scrolls its own.
+  // bring into view past them.
   function lane() {
-    if (excerpt) return host;
     const own = host.classList.contains("split") ? side : "both";
     const found = host.querySelector<HTMLElement>(
       `:scope > .lane[data-side=${own}]`,
@@ -288,7 +268,6 @@ export function placeNavigation(
     release();
     const parent = lane();
     put(parent);
-    // A short excerpt has just grown for the list and moved the name.
     const name = nameRect();
     if (!name) return false;
     const pane = paneOf(host, side);
@@ -356,7 +335,7 @@ export function placeNavigation(
   // The code moves sideways under its line numbers, and the list with it. A
   // list that opened over the numbers uncovers them as it leaves.
   function pan() {
-    if (fixed === undefined || excerpt) return;
+    if (fixed === undefined) return;
     const by = (viewer()?.across(side) ?? panned.from) - panned.from;
     const edge = Math.min(panned.gutter, panned.left + by);
     style.translate = by ? `${-by}px` : "";
@@ -437,7 +416,7 @@ export function placeNavigation(
     const { wants } = state;
     const strict = wants === "row" || !!state.docked;
     // A followed row can still be opening its file.
-    if (viewer() || lost) state.wants = undefined;
+    if (viewer()) state.wants = undefined;
     const name = inView(nameRect(), host);
     away = !name;
     if (name) {
@@ -448,7 +427,7 @@ export function placeNavigation(
       // The next row to try and the place of the last one both have to show.
       if (attach(strict || !!panel.querySelector(".chosen"), show)) return;
     }
-    if (name || strict || lost || wants === "list") dock();
+    if (name || strict || wants === "list") dock();
     else if (fixed !== undefined) stale ||= wants !== "place";
     else {
       release();
@@ -463,8 +442,7 @@ export function placeNavigation(
     const at = line();
     const top = code?.scrollTop ?? 0;
     const near =
-      excerpt ||
-      (at && at.bottom > top && at.top < top + (code?.clientHeight ?? 0));
+      at && at.bottom > top && at.top < top + (code?.clientHeight ?? 0);
     if (!near || !inView(nameRect(), host)) away = true;
     else if (away || stale) place();
   }
@@ -480,7 +458,7 @@ export function placeNavigation(
   // The bar for scrolling sideways comes and goes with the lines on screen.
   // A list at its name stays where it is.
   const measure = () =>
-    [code, host, track]
+    [code, track]
       .map((at) => {
         const whole = at === code && fixed !== undefined ? surface : at;
         return `${at?.className} ${at?.clientWidth} ${whole?.offsetHeight}`;
@@ -499,7 +477,7 @@ export function placeNavigation(
       size = measure();
       refit();
     });
-    for (const at of [code, host, track]) if (at) observer.observe(at);
+    for (const at of [code, track]) if (at) observer.observe(at);
   }
   let closed = false;
   names.add(nameRect);

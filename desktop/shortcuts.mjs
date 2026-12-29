@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { point } from "./navigation.mjs";
+import { closeSecond, point } from "./navigation.mjs";
 import { liveBody } from "./responses.mjs";
 
 const table = Object.values(
@@ -411,7 +411,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
       next_location: ["F6"],
       next_match: ["F3"],
       open: ["Ctrl-o"],
-      peek: ["Alt-v"],
+      second_pane: ["Alt-v"],
+      close_second_pane: ["F4"],
       pointed_down: ["n"],
       post: ["Ctrl-s", "Ctrl-p"],
       previous_match: ["Shift-F3", "k"],
@@ -517,10 +518,10 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   // The names, their lists and the definition.
   await point(page, "weigh(2)", "weigh");
   await press("Alt+v");
-  const peek = page.locator(".peek");
-  await peek.waitFor();
+  const second = page.locator(".secondPane");
+  await second.waitFor();
   await press("F4");
-  await gone(peek);
+  await gone(second);
   await press("w");
   const list = page.locator(".locations");
   const place = (text) => list.locator(".locationCount").getByText(text, { exact: true }).waitFor();
@@ -740,6 +741,11 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   assert.ok(!listed.has("Next match"));
   await press("Escape");
   await press("s");
+  await point(page, "weigh(2)", "weigh");
+  await press("v");
+  await page.locator(".secondPane .row").first().waitFor();
+  await offers();
+  await closeSecond(page);
   // Hints in the code follow the table too.
   await press("u");
   const removed = page.locator(".code:not(.split) .row", { has: page.locator(".removed") });
