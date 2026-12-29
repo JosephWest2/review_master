@@ -3228,11 +3228,11 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   amended({ path: "other.md", lines: more });
   await page.locator(".messages").getByText("The list changed.").waitFor();
   await stays();
-  // In the source it is still the later range, and there the file opens.
+  // In the source it is still the later range, though the file opens at what was in view.
   amended({ lines: more });
   await marked("201–203");
   await page.keyboard.press("m");
-  await page.locator("footer").getByText("head line 201").waitFor();
+  await page.locator('.code[aria-label="guide.md"] .source').first().waitFor();
   await marked("201–203");
   // A reload and Back leave it there too, whatever is above and in view.
   const mixed = page.locator('.file[data-path="mixed.md"]');
