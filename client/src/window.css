@@ -168,6 +168,7 @@ dialog .windowButtons {
     grid-template-columns: minmax(0, 1fr) auto auto;
     grid-template-rows: max(2rem, var(--controls-height)) auto;
     padding: 0 var(--inset) var(--inset);
+    gap: 0 0.2rem;
   }
   .window-controls .launcher .brand {
     grid-column: 1 / -1;
