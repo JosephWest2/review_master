@@ -2337,6 +2337,7 @@ export function App() {
       }
     },
     fail,
+    focusReader,
   );
   const marks = () => [...comments.marks(), ...session.marks()];
   createEffect(() => viewer()?.markers(marks()));
@@ -2686,6 +2687,14 @@ export function App() {
   function toggleDocument() {
     preserve(() => setRendered(!documentMode()));
   }
+  function commentOnSource() {
+    // The source takes the focus over from the document, also after a click.
+    focusReader();
+    preserve(() => setRendered(false), true);
+    toast(
+      tip("Comments are on the source. Press", "comment", " ", " at a line."),
+    );
+  }
   // A link in a document opens a file of the same snapshot, or goes to a heading.
   async function openLink(to: string) {
     const doc = display()?.document;
@@ -2923,17 +2932,7 @@ export function App() {
       {
         id: "comment",
         enabled: documentMode() && editable(),
-        run() {
-          toggleDocument();
-          toast(
-            tip(
-              "Comments are on the source. Press",
-              "comment",
-              " ",
-              " at a line.",
-            ),
-          );
-        },
+        run: commentOnSource,
       },
       {
         id: "copy_reference",
@@ -3981,7 +3980,11 @@ export function App() {
                 <Keys id="commands" first />
                 Commands
               </button>
-              <comments.Controls />
+              <comments.Controls
+                instead={
+                  documentMode() && editable() ? commentOnSource : undefined
+                }
+              />
               <session.Controls />
               <button type="button" onClick={() => search.start("all")}>
                 Search

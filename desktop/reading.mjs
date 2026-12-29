@@ -331,21 +331,41 @@ export async function readReview(page, root, env, rvw) {
     return !fits;
   });
   assert.ok(!cut, "a long folder makes the reading list wider than its panel");
-  // The bar over the code has as many rows for a file with a longer name.
-  for (const width of [1024, 1366, 1920]) {
+  // The bar over the code stays as it is for a file with a longer name, up to one
+  // that has to be cut.
+  for (const width of [500, 620, 1024, 1280, 1366, 1920]) {
     await page.setViewportSize({ width, height: 720 });
     const rows = await page.locator(".toolbar").evaluate((bar) => {
       const [title, name] = ["h1", ".path .name"].map((part) => bar.querySelector(part));
       const texts = [title.textContent, name.textContent];
       title.textContent = "Weigh the harvest of each basket again";
-      const heights = ["a.ts", "server-action-reducer.ts"].map((text) => {
-        name.textContent = text;
-        return bar.offsetHeight;
-      });
+      const heights = ["main.ts", "server-action-reducer.ts", "a_long_name_".repeat(20)].map(
+        (text) => {
+          name.textContent = text;
+          const { x, y } = bar.querySelector(".tools").getBoundingClientRect();
+          return [bar.offsetHeight, x, y, name.clientWidth / name.scrollWidth];
+        },
+      );
+      // The room that is kept for a longer name takes no row from a short one.
+      name.textContent = "main.ts";
+      const folders = bar.querySelector(".folders");
+      const slot = bar.querySelector(".pathSlot");
+      folders.remove();
+      const height = bar.offsetHeight;
+      slot.style.minWidth = "min-content";
+      heights.push([height, bar.offsetHeight]);
+      slot.style.minWidth = "";
+      name.before(folders);
       [title.textContent, name.textContent] = texts;
       return heights;
     });
-    assert.equal(rows[0], rows[1], `at ${width} px`);
+    const [short, ordinary, long, [height, least]] = rows;
+    assert.deepEqual(ordinary.slice(0, 3), short.slice(0, 3), `at ${width} px`);
+    assert.deepEqual(long.slice(0, 3), short.slice(0, 3), `a long name at ${width} px`);
+    assert.ok(short[3] === 1 && long[3] < 1, `what is cut at ${width} px`);
+    // The note gives way to an ordinary name.
+    if (width >= 1280) assert.ok(ordinary[3] > 0.7, `${ordinary[3]} of a name at ${width} px`);
+    assert.equal(height, least, `a short name costs a row at ${width} px`);
     // An entry without a note leaves the pickers, the path and the buttons in place.
     const places = await page.locator(".readerHead").evaluate((head) => {
       const parts = () =>
