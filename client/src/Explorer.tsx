@@ -9,7 +9,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { basename, type Comparison, inOrder, request } from "./api";
+import { basename, type Comparison, request } from "./api";
 import { behaviour, starting } from "./behaviour";
 import { Count } from "./Count";
 import { closes, control } from "./commands";
@@ -99,19 +99,6 @@ function fill(root: Branch, folders: NonNullable<Page["folders"]>) {
         root.count += folder ? row.count : Number(!!row.status);
     }
   }
-}
-// Adds a file, unless the tree has it already. Gives the folder to sort then.
-function insert(root: Branch, file: File) {
-  let parent = root;
-  const keys = file.path.split(/(?<=\/)/);
-  for (const key of keys) {
-    const next = parent.children.get(key);
-    if (next?.file) return;
-    if (!next) break;
-    parent = next;
-  }
-  append(root, file);
-  return parent;
 }
 // Keep the mappings next to the bundled Symbols subset. Try exact filenames
 // before extensions so Cargo.lock and package-lock.json can share a glyph.
@@ -497,24 +484,12 @@ export function Explorer(props: {
         paging = true,
         started = false,
         shown = 0;
-      let added = 0;
-      const touched = new Set<Branch>();
       const publish = () => {
         if (reading) reading.heard = Date.now();
         const partial = scanning || paging;
         if (!started || signal.aborted) return;
-        if (again && partial) {
-          // New files come at once. What changed or went follows with the rest.
-          if (added) {
-            for (const folder of touched)
-              folder.children = inOrder(folder.children);
-            touched.clear();
-            setLoaded(loaded() + added);
-            replace(root());
-          }
-          added = 0;
-          return;
-        }
+        // The list on screen stays until the new one is there.
+        if (again && partial) return;
         if (again) replace(rootNode);
         else setRoot(rootNode);
         setLoaded(shown);
@@ -524,10 +499,6 @@ export function Explorer(props: {
       function add(file: File) {
         append(rootNode, file);
         shown++;
-        const folder = again && insert(root(), file);
-        if (!folder) return;
-        touched.add(folder);
-        added++;
       }
       let begins!: () => void;
       const first = new Promise<void>((done) => {

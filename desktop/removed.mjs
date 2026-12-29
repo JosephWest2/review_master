@@ -127,8 +127,7 @@ async function keepsReading(page, change) {
   assert.equal(gone, 0, "frames without code");
 }
 
-// A list that takes several pages, the later ones slow. New files come at once, the
-// rest with the last page, and a newer version waits for that.
+// A list that is slow to come. The old one stays until then, and a newer version waits.
 async function readsSlowly(page, { dir, put, file, tree, stays }) {
   const url = "**/owner/file_tree";
   const loading = page.locator(".files .late");
@@ -136,10 +135,10 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   let gate = Promise.withResolvers();
   const slow = async (route) => {
     const input = route.request().postDataJSON();
-    if (!input.offset) starts.push(input.exploration_id);
-    else await gate.promise;
+    starts.push(input.exploration_id);
+    await gate.promise;
     // The page can have given it up.
-    await route.continue({ postData: { ...input, limit: 10 } }).catch(() => {});
+    await route.continue().catch(() => {});
   };
   const moved = async (change) => {
     const before = page.url();
@@ -152,7 +151,7 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   put("many/00.js", ["1;"]);
   rmSync(join(dir, "many/55.js"));
   await loading.waitFor({ timeout: 12000 });
-  await stays();
+  await stays(0);
   assert.equal(await file("many/55.js").count(), 1, "half a list");
   await moved(() => put("many/001.js", ["1;"]));
   await moved(() => put("many/002.js", ["1;"]));
@@ -160,8 +159,8 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   await loading.waitFor();
   gate.resolve();
   await loading.waitFor({ state: "detached" });
-  // Two came above, and one went further down.
-  await stays(2);
+  // Three came above, and one went further down.
+  await stays(3);
   assert.equal(await file("many/55.js").count(), 0);
   assert.equal(starts.length, 2);
   // The read under way ends before the rows of another comparison are there. The list
