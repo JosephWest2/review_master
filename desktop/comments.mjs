@@ -175,7 +175,7 @@ export async function openWhileTyping(
   await page.keyboard.type("long ");
   assert.equal(await field.inputValue(), "Half a long ");
   await guide.getByRole("button", { name: "Show", exact: true }).click();
-  const places = page.locator(".navigationResults").filter({ hasText: "Two labels" });
+  const places = page.locator(".locations").filter({ hasText: "Two labels" });
   await places.waitFor();
   assert.equal(await field.count(), 0);
   await page.keyboard.press("Escape");
