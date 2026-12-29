@@ -90,6 +90,10 @@ milliseconds unless a row says otherwise.
 - With a Java index, all 17,655 links in Commons Lang 3.17.0 `ArrayUtilsTest.java` (6,580 lines)
   took 30.0 / 31.8 ms (median / p95 of 60) after switching files and 22.7 / 24.7 on repeat, 23 and
   17 per 5,000 lines (2026-12-29, 2e411170, a 4-core machine where the 20 ms are 29).
+- With a C# index, median / p95 of 60 after switching files (2026-12-29, the same machine). Jellyfin
+  `EncodingHelper.cs` (7,509 lines, 11,413 links) took 31.8 / 34.6 ms, 21 per 5,000 lines.
+  Newtonsoft.Json `JsonSerializerTest.cs` (8,217 lines, 13,199 links) took 49.2 / 54.3 ms, 30 per 5,000,
+  **1 over there**. The parser alone takes 44 of them. On repeat it is 40.4 / 44.7 ms, 25 per 5,000.
 - Links of a Go file whose 5,000 calls all have their definition in another module (2026-12-28, a
   4-core machine 1.5 times slower than that of the budget, two files in turn). 20 ms there are 29 here.
   With two, four and eight indexes it is 26 to 28 ms of work, 18 on the budget machine. With one, when

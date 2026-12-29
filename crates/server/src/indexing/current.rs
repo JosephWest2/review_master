@@ -558,7 +558,7 @@ impl crate::Api {
                 .filter(|i| i["language"] == p.recipe.language);
             own.any(|i| i["available"] == true)
                 && (p.recipe.needs.iter()).all(|n| build::find(n.program, n.homes, &path).is_some())
-                && !(p.recipe.language == "java" && java::lacks_jdk(|name| std::env::var_os(name)))
+                && toolchain(p.recipe.language, |name| std::env::var_os(name)).is_none()
         };
         let found = projects(code, None).into_iter().filter(can);
         let found: HashSet<_> = found

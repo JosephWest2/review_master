@@ -26,6 +26,7 @@ fn recipe(format: Format, needs: &'static [Need]) -> &'static Recipe {
         markers: &["marker"],
         program: "indexer",
         format,
+        copy: false,
         platforms: &[(std::env::consts::OS, std::env::consts::ARCH, "here")],
         args: |_, output| vec![output.into()],
         progress: &["step "],
@@ -5742,4 +5743,176 @@ async fn a_missing_program_is_sought_in_the_persons_shell() {
         );
         run.builds.finish(done, vec![]);
     }
+}
+
+/// A directory with a .NET SDK that only this test knows. It accepts every project
+/// but one that asks for SDK 99, and runs these scripts for its commands.
+fn dotnet(at: &Path, restore: &str, index: &str) -> std::io::Result<PathBuf> {
+    use std::fs;
+    let root = at.join("dotnet");
+    fs::create_dir_all(root.join("shared/Microsoft.NETCore.App/9.0.4"))?;
+    fs::create_dir_all(root.join("sdk/9.0.100"))?;
+    fs::write(root.join("sdk/9.0.100/.version"), "x")?;
+    let script = format!(
+        "#!/bin/sh\nset -e\n\
+        test \"$DOTNET_CLI_TELEMETRY_OPTOUT $MSBUILDDISABLENODEREUSE $DOTNET_CLI_USE_MSBUILD_SERVER\" = '1 1 0'\n\
+        test \"$UseSharedCompilation $UseRazorBuildServer $EnableSourceControlManagerQueries\" = 'false false false'\n\
+        case $1 in\n\
+        --version) if test -f global.json; then echo 'Requested SDK version: 99.0.100'; exit 145; fi\n\
+        echo 9.0.100 ;;\n\
+        restore) {restore}\n;;\n\
+        */tools/net9.0/any/scip-dotnet.dll) for last; do :; done\n{index}\n;;\n\
+        *) exit 9 ;;\nesac\n"
+    );
+    fs::write(root.join("dotnet"), script)?;
+    fs::set_permissions(root.join("dotnet"), fs::Permissions::from_mode(0o755))?;
+    Ok(root)
+}
+
+#[tokio::test]
+async fn csharp_says_which_sdk_is_missing() -> anyhow::Result<()> {
+    let temporary = tempfile::tempdir()?;
+    // The search follows links, and on macOS this directory is behind one.
+    let dir = temporary.path().canonicalize()?;
+    let own = dotnet(&dir, "", "")?;
+    // Its only runtime is too old for scip-dotnet.
+    let old = dir.join("old");
+    std::fs::create_dir_all(old.join("shared/Microsoft.NETCore.App/6.0.36"))?;
+    std::fs::create_dir_all(old.join("sdk"))?;
+    std::fs::write(old.join("dotnet"), "")?;
+    let ours = |vars: [(&str, &Path); 2]| {
+        let get = move |k: &str| {
+            let found = vars.iter().find(|(name, _)| *name == k);
+            found.map(|(_, v)| v.as_os_str().to_owned())
+        };
+        let mut found = csharp::dotnets(get);
+        found.retain(|d| d.root.starts_with(&dir));
+        found
+    };
+    assert!(ours([("DOTNET_ROOT", &old), ("PATH", &old)]).is_empty());
+    let found = ours([("DOTNET_ROOT", &old), ("PATH", &own)]);
+    assert_eq!((found[0].tool, found[0].newer), ("net9.0", false));
+    let (_, version) = csharp::sdk(found, &dir, &[]).await.ok().unwrap();
+    assert_eq!(version, "9.0.100");
+    std::fs::write(dir.join("global.json"), "{}")?;
+    let found = ours([("DOTNET_ROOT", &own), ("PATH", &own)]);
+    assert_eq!(found.len(), 1);
+    let error = csharp::sdk(found, &dir, &[]).await.err().unwrap();
+    assert!(
+        error.contains("global.json asks for SDK 99.0.100"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn csharp_builds_a_private_copy_and_says_what_msbuild_left_out() -> anyhow::Result<()> {
+    use std::fs;
+    let add = "fn add() {}\n";
+    let project = "<TargetFrameworks>net8.0;net9.0</TargetFrameworks>";
+    let (dir, root) = repository(&[
+        (".gitignore", "obj/\nindex\npid\n"),
+        ("src/All.sln", "\"A\\A.csproj\" \"T\\T.csproj\""),
+        ("src/A.sln", "\"A\\A.csproj\""),
+        ("src/A/A.csproj", project),
+        ("src/A/A.cs", add),
+        ("src/T/T.csproj", ""),
+        ("src/T/T.cs", add),
+        ("src/A/obj/kept", "kept"),
+    ]);
+    fake_index(&root, "src", &["A/A.cs", "T/T.cs"])?;
+    let fake = Fake::new(&root).await?;
+    let r = super::recipe("csharp").unwrap();
+    let release = fake.api.settings().value(&r.setting());
+    let program = install::target(r, fake.data.path(), &release).join(r.program);
+    fs::create_dir_all(program.parent().unwrap())?;
+    fs::write(&program, "")?;
+    // It covers the whole installation, by path, mode and content.
+    fs::write(
+        program.with_extension("hash"),
+        install::fingerprint(&program)?,
+    )?;
+    let real = root.display();
+    let copy = format!("cp '{real}/src/index' \"$last\"");
+    let start = async |restore: &str, index: &str| -> anyhow::Result<()> {
+        let home = dotnet(dir.path(), restore, index)?;
+        // Another input, so that no earlier build answers.
+        let props = format!("<!-- {restore} {index} -->");
+        fs::write(root.join("src/Directory.Build.props"), props)?;
+        let args = json!({"environment":{"DOTNET_ROOT":home,"PATH":"/usr/bin:/bin"}});
+        let action = crate::operations::Action::BuildIndex;
+        let scope = fake.scope.clone();
+        let started = fake.api.indexing(action, scope, args).await.unwrap();
+        assert_eq!(names(&started["builds"])[0], "csharp src");
+        Ok(())
+    };
+    let build = async |restore: &str, index: &str| -> anyhow::Result<Value> {
+        start(restore, index).await?;
+        let list = fake.settled().await;
+        let mut builds = list["builds"].as_array().unwrap().iter();
+        Ok(builds.find(|b| b["project"] == "src").unwrap().clone())
+    };
+    let failure = "msbuild: Workspace[0] Failure: Msbuild failed when processing the file 'T/T.csproj' with message: no (occurred 2 times)";
+    let restore = "test ! -e A/obj; mkdir A/obj; echo > A/obj/project.assets.json";
+    let built = build(
+        restore,
+        &format!("test \"$3 $4\" = \"$PWD/All.sln --skip-dotnet-restore\"\ntest -f A/obj/project.assets.json\n{copy}"),
+    )
+    .await?;
+    assert_eq!(built["state"], "attached", "{built}");
+    assert_eq!(built["attached"]["documents"], 2, "{built}");
+    assert_eq!(built["settings"]["loads"], json!(["All.sln"]));
+    let warnings = built["warnings"].to_string();
+    assert!(warnings.contains("several frameworks"), "{warnings}");
+    assert_eq!(fs::read_dir(root.join("src/A/obj"))?.count(), 1);
+
+    let built = build("", &format!("echo \"{failure}\"\n{copy}")).await?;
+    assert_eq!(built["state"], "attached", "{built}");
+    let warnings = built["warnings"].to_string();
+    assert!(warnings.contains("1: 'T/T.csproj': no"), "{warnings}");
+
+    let nothing =
+        format!("echo \"{failure}\"\necho 'but no documents were indexed.'\n: > \"$last\"");
+    let failed = build("", &nothing).await?;
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert!(failed["error"].to_string().contains("T/T.csproj"));
+
+    let refused = "echo 'x : error NU1301: Unable to load https://me:hunter2@host.test/s3cret/index.json for P'; exit 1";
+    let failed = build(refused, "").await?;
+    let text = failed.to_string();
+    assert!(
+        text.contains("NuGet packages that could not be restored") && text.contains("//host.test/"),
+        "{text}"
+    );
+    assert!(!text.contains("hunter2") && !text.contains("s3cret"));
+
+    let edit = format!("{copy}\necho // >> '{real}/src/A/A.cs'");
+    let failed = build("", &edit).await?;
+    let error = failed["error"].to_string();
+    assert!(error.contains("src/A/A.cs changed"), "{failed}");
+
+    let server =
+        format!("sleep 60 &\necho $! > '{real}/pid.new'; mv '{real}/pid.new' '{real}/pid'\nwait");
+    start("", &server).await?;
+    while !root.join("pid").exists() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let action = crate::operations::Action::CancelBuild;
+    let scope = fake.scope.clone();
+    fake.api.indexing(action, scope, json!({})).await.unwrap();
+    assert_eq!(fake.settled().await["builds"][0]["state"], "cancelled");
+    let pid: i32 = fs::read_to_string(root.join("pid"))?.trim().parse()?;
+    let until = tokio::time::Instant::now() + MINUTE;
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(tokio::time::Instant::now() < until, "a server still runs");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let left = leftovers(
+        install::target(r, fake.data.path(), &release)
+            .parent()
+            .unwrap(),
+    );
+    assert_eq!(left.len(), 1, "{left:?}");
+    fake.api.shutdown().await;
+    Ok(())
 }

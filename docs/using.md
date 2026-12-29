@@ -361,8 +361,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
 - Where an index has less than the parser, you get the parser's: the comment of a declaration that
   the index does not describe, and the import for the name of a Go package. In Rust and Python the
   name of a module leads to its file.
-- `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python, Go
-  and Java [project in the repository](#precise-index-projects), one at a time. The first build fetches the
+- `rvw index build` (MCP `build_index`) builds each Rust, TypeScript/JavaScript, Python, Go,
+  Java and C# [project in the repository](#precise-index-projects), one at a time. The first build fetches the
   indexer and a private Node runtime where needed. Builds can run project code and take minutes.
   The parser keeps answering while they run. [Choose one language](agents.md#which-operations-are-where)
   to build or detach with `--language`, or one directory with `--project`. `rvw index detach <rev>` clears them all.
@@ -378,6 +378,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   build request say so before the build runs. With no TypeScript
   or JavaScript config, Review Master uses a temporary one outside the repository.
 - [Java](#java-projects) needs a JDK, 17 or newer, and the project's Maven or Gradle.
+- [C#](#c-projects) needs the project's .NET SDK and a runtime of .NET 8 or newer.
 - You can commit while an index builds. If a file or another input differs at the end, or a file was
   changed and changed back, the build discards the result, names a file and asks you to build again.
   For Rust, a new file counts only if it is source, a manifest or a Cargo or toolchain setting. A file the indexer reached through a link to a
@@ -437,7 +438,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   manager install markers. Python checks the active virtual environment, interpreter, package
   names, distribution versions and `.pth` files. Go checks the module, workspace, sums, vendor
   manifest, toolchain and Go settings. Java checks the JDK, `~/.m2/settings.xml`, Gradle's
-  `gradle.properties` and the Java, Maven, Gradle and Android variables. A Python or TypeScript index built without packages is out
+  `gradle.properties` and the Java, Maven, Gradle and Android variables. C# checks the SDK, and the
+  solution, project, `Directory.*`, `global.json`, NuGet and lock files. A Python or TypeScript index built without packages is out
   of date once they are installed. An index answers for the settings shown by
   `rvw index list` and when opening a repository. Only `rvw index build` compares the
   caller's environment and rebuilds for different settings, even after a restart.
@@ -780,8 +782,8 @@ you cannot change:
 
 A build looks for `Cargo.toml`, `tsconfig.json`, `jsconfig.json`, `package.json`,
 `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `go.mod`, `pom.xml`,
-`settings.gradle`, `build.gradle` and their `.kts` forms in the saved tree and
-builds the directories that also hold source of that language.
+`settings.gradle`, `build.gradle` and their `.kts` forms, `*.sln`, `*.slnx` and `*.csproj` in the
+saved tree and builds the directories that also hold source of that language.
 
 - `Pipfile` and `pyrightconfig.json` mark a Python project too.
 - Hidden directories and those named `node_modules`, `vendor`, `third_party`, `dist`, `test`,
@@ -840,6 +842,36 @@ caches and settings as that build would. The source has to compile.
 - Generated sources are compiled and then skipped, since the saved tree does not hold them.
 - Error Prone options that span several lines in `pom.xml` make the compile fail in scip-java
   0.14.2.
+
+### C# projects
+
+scip-dotnet loads the projects with your .NET SDK, after a `dotnet restore` with your NuGet settings
+and package cache. Source that does not compile yet is indexed as far as it goes.
+
+- In a directory, the solution that names the most C# projects is loaded, the first by name if two
+  name as many. Without a solution it is every project there. Tests are indexed if the solution has
+  them. A project that it leaves out gets an index of its own.
+- The SDK is the first that `global.json` accepts, from `DOTNET_ROOT`, `dotnet` on `PATH`, `~/.dotnet`
+  and the usual places. The same directory needs a runtime of .NET 8 or newer, which scip-dotnet runs on.
+- The build runs in a private copy of the saved files, as for Java. Your `obj/` and `bin/` are neither
+  read nor written.
+- A project or package that could not be loaded is named in a warning, and the rest is indexed. If
+  nothing can be, the build fails and says why.
+- For a project with several target frameworks the index has one, and the parser answers in the code
+  of the others.
+- scip-dotnet does not record constructor calls, names with type arguments, as `Box<int>`, `nameof` of a
+  method, indexers and operators. If a name in the source or in a `.razor` or `.cshtml` file has no
+  answer from the index, *Where used* of anything called so adds what the parser finds there, and says
+  that its list can be incomplete. That is so for every constructor, and for the members of an
+  `extension` block that another file uses.
+- It numbers overloads, and the number is not always right: for generic and extension methods, and for
+  a file that two projects compile differently. Calls of these and their named arguments are left to
+  the parser. So is a name that two projects declare in different branches of one file, as in `#if` and
+  `#else`. Where a project uses another one's build for a framework that is not the indexed one, and
+  that build has other overloads, a jump can still go to the wrong overload.
+- It gives `Box` and `Box<T>` one name, and also two classes named `Program` in one solution. What
+  shares a name like that, members included, is left to the parser too.
+- Code that source generators make is not shown, and names from it have no place.
 
 ### Precise index limits
 

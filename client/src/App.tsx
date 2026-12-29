@@ -389,7 +389,7 @@ export function App() {
         changes: [{ key: "index.build", value: "never" }],
       });
     const text =
-      "Build a precise index of this project and keep it up to date? Definitions and uses become exact. It runs the project's build scripts, such as those of Cargo, Maven or Gradle, as building it does.";
+      "Build a precise index of this project and keep it up to date? Definitions and uses become exact. It runs the project's build scripts, such as those of Cargo, Gradle or MSBuild, as building it does.";
     const run = () => answer("build_index", { ...snapshot(), repo: offered });
     setMessages((all) => [
       ...all,
