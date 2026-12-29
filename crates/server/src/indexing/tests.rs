@@ -226,6 +226,8 @@ impl Run {
                 format!("{}:/usr/bin:/bin", self.data.path().display()),
             )],
             given: vec![],
+            without: vec![],
+            shell: true,
             owner: String::new(),
             unasked: false,
             fetch: true,
@@ -5585,4 +5587,159 @@ async fn java_is_not_built_by_itself_with_less_than_before() -> anyhow::Result<(
     assert!(!holds(fake.data.path(), "hunter2"));
     fake.api.shutdown().await;
     Ok(())
+}
+
+/// A virtual environment outside the project.
+fn outside(at: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(at.join("lib/python3.13/site-packages"))?;
+    std::fs::write(at.join("pyvenv.cfg"), "")
+}
+
+#[tokio::test]
+async fn what_is_gone_since_the_last_build_does_not_stop_the_next_one() -> anyhow::Result<()> {
+    let (dir, root) = repository(&[
+        (".gitignore", "index\n.venv\n"),
+        ("setup.py", ""),
+        ("a.py", "fn add() {}\n"),
+    ]);
+    fake_index(&root, ".", &["a.py"])?;
+    let fake = Fake::new(&root).await?;
+    fake.set("index.rebuild_seconds", 1).await;
+    let old = dir.path().canonicalize()?.join("old");
+    outside(&old)?;
+    let action = crate::operations::Action::BuildIndex;
+    let shell = json!({"environment":{"PATH":fake.data.path(),"VIRTUAL_ENV":old}});
+    fake.api.indexing(action, fake.scope.clone(), shell).await?;
+    fake.settled().await;
+    std::fs::remove_dir_all(&old)?;
+    let fake = fake.restarted().await?;
+    let window = Shown(&fake, &root);
+    // With none in its place the index says what it lacks, and the next one too.
+    let says = |fake: &Fake| {
+        let warnings = last(fake)[0].warnings.join(" ");
+        warnings.contains("Built without VIRTUAL_ENV")
+            && warnings.contains("Run rvw index build in the shell")
+    };
+    for n in 0..2 {
+        let before = last(&fake)[0].id;
+        std::fs::write(root.join("a.py"), format!("fn add() {{}}\n#{n}\n"))?;
+        window.looks();
+        window.keeps().await;
+        assert_ne!(last(&fake)[0].id, before);
+        assert!(says(&fake), "{:?}", last(&fake)[0].warnings);
+    }
+    // The project's own takes its place, also for the button.
+    outside(&root.join(".venv"))?;
+    fake.api
+        .indexing(action, fake.scope.clone(), json!({}))
+        .await?;
+    fake.settled().await;
+    let built = last(&fake)[0].clone();
+    assert_eq!(
+        built.resolution.settings["VIRTUAL_ENV"],
+        json!(root.join(".venv"))
+    );
+    assert!(!says(&fake), "{:?}", built.warnings);
+    assert!(!built.given.iter().any(|(k, _)| k == "VIRTUAL_ENV"));
+    fake.api.shutdown().await;
+    Ok(())
+}
+
+#[test]
+fn a_build_without_a_caller_has_what_is_still_there() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+    std::fs::create_dir_all(at("there/toolchains/1.80-linux"))?;
+    std::fs::create_dir_all(at("there/lib"))?;
+    let own = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    let given = |last: &[(String, String)], run: &[(String, String)]| {
+        super::kept::given(Some(last), run, dir.path())
+    };
+    // The daemon's PATH comes after what is left of the kept one.
+    let path = format!("{}:{}", at("gone"), at("there"));
+    let found = given(&[own("PATH", &path)], &[]).environment[0].1.clone();
+    let mut dirs = std::env::split_paths(&found);
+    assert_eq!(dirs.next(), Some(at("there").into()));
+    let daemon = std::env::var_os("PATH").unwrap();
+    assert!(std::env::split_paths(&daemon).all(|d| std::env::split_paths(&found).any(|f| f == d)));
+    let paths = [
+        "RUSTUP_HOME",
+        "CARGO_HOME",
+        "GOENV",
+        "GOWORK",
+        "GOPATH",
+        "GOMODCACHE",
+        "GOROOT",
+        "GOCACHE",
+        "VIRTUAL_ENV",
+        "JAVA_HOME",
+        "MAVEN_USER_HOME",
+        "GRADLE_USER_HOME",
+        "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
+        "XDG_CACHE_HOME",
+    ];
+    for name in paths {
+        let is = |v: &super::kept::Given| (v.environment.len(), v.kept.len(), v.gone.len());
+        assert_eq!(
+            is(&given(&[own(name, &at("there"))], &[])),
+            (1, 1, 0),
+            "{name}"
+        );
+        assert_eq!(
+            is(&given(&[own(name, &at("gone"))], &[])),
+            (0, 1, 1),
+            "{name}"
+        );
+        // A caller since then has another one.
+        let run = [own(name, &at("there"))];
+        let new = given(&[own(name, &at("gone"))], &run);
+        assert_eq!(
+            (&new.environment[..], &new.kept[..]),
+            (&run[..], &run[..]),
+            "{name}"
+        );
+    }
+    let toolchain = |version: &str| {
+        let last = [
+            own("RUSTUP_HOME", &at("there")),
+            own("RUSTUP_TOOLCHAIN", version),
+        ];
+        given(&last, &[]).environment.len()
+    };
+    assert_eq!((toolchain("1.80"), toolchain("1.8")), (2, 1));
+    for (name, value) in [("GOFLAGS", "-tags=a"), ("GOWORK", "off"), ("GOENV", "off")] {
+        assert_eq!(given(&[own(name, value)], &[]).environment.len(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_missing_program_is_sought_in_the_persons_shell() {
+    const NEEDS: &[Need] = &[Need {
+        program: "no-such-program",
+        homes: &[],
+        missing: "it",
+        supply: "Install it.",
+    }];
+    let run = Run::new("exit 0", NEEDS);
+    for shell in [true, false] {
+        let start = Build::new("repo".into(), run.recipe, "1".into());
+        let (build, cancel) = run.builds.start_one(start).unwrap();
+        let mut plan = run.plan(GIB, MINUTE);
+        plan.shell = shell;
+        let attach = async |_, _| Ok(Value::Null);
+        let done = run
+            .builds
+            .attempt(build.id, &cancel.unwrap(), plan, attach)
+            .await
+            .unwrap();
+        let error = done.error.clone().unwrap();
+        assert_eq!(
+            error.contains("run rvw index build in the shell"),
+            !shell,
+            "{error}"
+        );
+        run.builds.finish(done, vec![]);
+    }
 }

@@ -70,6 +70,9 @@ pub(crate) struct Build {
     /// Those that its index keeps for later builds.
     #[serde(skip)]
     pub given: Vec<(String, String)>,
+    /// What was there for the last build and is gone, in a sentence for each.
+    #[serde(skip)]
+    pub without: Vec<String>,
 }
 
 fn settings<S: serde::Serializer>(r: &super::Resolution, serializer: S) -> Result<S::Ok, S::Error> {
@@ -104,6 +107,7 @@ impl Build {
             unasked: false,
             environment: vec![],
             given: vec![],
+            without: vec![],
         }
     }
     pub(super) fn key(&self) -> super::Key {
@@ -268,6 +272,9 @@ pub(crate) struct Plan {
     pub reader: rvw_git::Reader,
     pub environment: Vec<(String, String)>,
     pub given: Vec<(String, String)>,
+    pub without: Vec<String>,
+    /// A shell gave the environment, just now.
+    pub shell: bool,
     /// The checkout whose settings hold.
     pub owner: String,
     /// Nobody asks for this build now.
@@ -647,12 +654,19 @@ impl Builds {
             root,
             environment,
             given,
+            without,
+            shell,
             owner,
             unasked,
             fetch,
             memory,
             time,
         } = plan;
+        // The person can have it where this build does not look.
+        let advice = |supply: &str| match shell {
+            true => supply.to_owned(),
+            false => format!("{supply} {}", super::kept::SHELL),
+        };
         let below = project.clone();
         let within = |root: &Path| match below.as_str() {
             "." => root.to_owned(),
@@ -765,7 +779,7 @@ impl Builds {
                     dirs.extend(std::env::split_paths(&path));
                     path = std::env::join_paths(dirs).unwrap_or(path);
                 }
-                None => return self.end(id, |b| b.lack(need.missing, need.supply)),
+                None => return self.end(id, |b| b.lack(need.missing, &advice(need.supply))),
             }
         }
         self.update(id, |b| {
@@ -779,6 +793,7 @@ impl Builds {
                 &place.repo,
                 &environment,
             ));
+            b.warnings.extend(without);
             b.progress = format!("Starting {}", recipe.indexer);
         });
         if let Some(copy) = place.copy.as_ref().filter(|c| !c.broken.is_empty()) {
@@ -836,7 +851,7 @@ impl Builds {
             }
             Err(Outcome::Failed(e)) => b.fail(e),
             Err(Outcome::Io(e)) => b.fail(format!("Cannot prepare index files in {dir}. {e}")),
-            Err(Outcome::Needs(missing, supply)) => b.lack(&missing, &supply),
+            Err(Outcome::Needs(missing, supply)) => b.lack(&missing, &advice(&supply)),
             Err(Outcome::Lacks(cause, line)) => {
                 b.lack(cause.missing, cause.supply);
                 b.error = Some(format!(

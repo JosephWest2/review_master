@@ -1021,7 +1021,7 @@ async function indexOffer(page, near, cli, agent) {
   other.setDefaultTimeout(5000);
   try {
     cli("config", "unset", "index.build");
-    const [yes, no, left] = ["offered", "refused", "left"].map(project);
+    const [yes, no] = ["offered", "refused"].map(project);
     await open(page, yes);
     await open(other, yes);
     await offer(page).getByText("runs the project's build scripts").waitFor();
@@ -1050,10 +1050,13 @@ async function indexOffer(page, near, cli, agent) {
     await assertSoon(() => wish(yes).settings[0].value === "never");
     await page.keyboard.press("Escape");
 
+    // A review does not follow the working tree, but shows the same code here.
+    const items = [{ path: "order.py" }];
+    const review = agent("submit", { repo: no, head: "WORKTREE", title: "Offer", items });
+    await page.goto(review.items[0].url);
+    await offer(page).waitFor();
     // The offer goes with its repository, also before the daemon knows of it. An answer
     // to it does nothing in another one.
-    await open(page, left);
-    await offer(page).waitFor();
     const last = page.waitForResponse(events);
     await page.route(events, () => {});
     // The daemon tells nothing from here on.
@@ -1064,14 +1067,11 @@ async function indexOffer(page, near, cli, agent) {
       const { owner } = await import("/session.js");
       const exploration_id = /explore=(\w+)/.exec(location.hash)[1];
       return (await owner("build_index", { exploration_id, repo })).text();
-    }, left);
+    }, no);
     assert.match(refused, /another repository/);
     await page.unroute(events);
 
-    // A review does not follow the working tree, but shows the same code here.
-    const items = [{ path: "order.py" }];
-    const review = agent("submit", { repo: no, head: "WORKTREE", title: "Offer", items });
-    await page.goto(review.items[0].url);
+    await open(page, no);
     await offer(page).getByRole("button", { name: "No", exact: true }).click();
     await assertSoon(() => wish(no).settings[0].value === "never");
     await offer(page).waitFor({ state: "detached" });

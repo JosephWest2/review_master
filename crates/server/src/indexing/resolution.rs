@@ -107,7 +107,7 @@ type Env = [(String, String)];
 fn matters(language: &str, name: &str) -> bool {
     match language {
         // Where modules come from does not change what they are.
-        "go" => KEPT.contains(&name) && (name.starts_with("GO") || name == "CGO_ENABLED"),
+        "go" => kept::is(name) && (name.starts_with("GO") || name == "CGO_ENABLED"),
         "python" => name == "VIRTUAL_ENV",
         "java" => ["JAVA", "JDK", "MAVEN", "GRADLE", "ANDROID"]
             .iter()
@@ -121,7 +121,7 @@ pub(super) fn unkept(language: &str, env: &Env) -> Vec<String> {
     let given = env.iter().filter(|(_, v)| !v.is_empty());
     let names = given.map(|(k, _)| k);
     names
-        .filter(|k| matters(language, k) && !KEPT.contains(&k.as_str()))
+        .filter(|k| matters(language, k) && !kept::is(k))
         .cloned()
         .collect()
 }

@@ -374,6 +374,9 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
     them. It does not keep `MAVEN_ARGS`, `MAVEN_OPTS`, `GRADLE_OPTS` and the options for Java, which can
     hold a password, and an older index kept nothing. If a build could lose something, the index stays
     out of date, and the panel says to run `rvw index build`.
+  - What is gone since then, such as a deleted environment or an old Go directory, does not stop such a
+    build. It uses what the project or Review Master has now. If nothing took the place of an environment
+    or a toolchain, the panel says what the index was built without.
   - *Undo* on the notice of a yes is a no for that repository. What was built stays.
   - *Build all projects* and an agent's `rvw index build` are a yes too. A build of one language or
     project keeps only that up to date, as does an index built before this setting existed. A file

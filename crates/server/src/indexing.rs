@@ -7,6 +7,7 @@ pub(crate) mod cargo;
 mod current;
 mod install;
 mod java;
+mod kept;
 mod languages;
 mod projects;
 mod python;
@@ -83,33 +84,6 @@ pub const ENVIRONMENT: &[&str] = &[
     "no_proxy",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
-];
-
-/// Those that an index keeps on disk, so that a build without the caller has them
-/// too. Only paths, versions and flags: the others can hold a password.
-pub(crate) const KEPT: &[&str] = &[
-    "PATH",
-    "RUSTUP_HOME",
-    "CARGO_HOME",
-    "GOARCH",
-    "GOOS",
-    "GOFLAGS",
-    "GOTOOLCHAIN",
-    "GOWORK",
-    "GOENV",
-    "CGO_ENABLED",
-    "GOPATH",
-    "GOMODCACHE",
-    "GOROOT",
-    "GOCACHE",
-    "VIRTUAL_ENV",
-    "RUSTUP_TOOLCHAIN",
-    "JAVA_HOME",
-    "MAVEN_USER_HOME",
-    "GRADLE_USER_HOME",
-    "ANDROID_HOME",
-    "ANDROID_SDK_ROOT",
-    "XDG_CACHE_HOME",
 ];
 
 pub(crate) enum Format {
@@ -635,16 +609,17 @@ impl Request {
         let mut last = self.last.iter().flatten();
         last.find(|b| b.language == key.0 && b.project == key.1)
     }
-    /// What the project is built with: what its index was built with, and from this
-    /// run what no index keeps.
-    fn environment(&self, key: &Key) -> Vec<(String, String)> {
+    /// What the project in this directory is built with.
+    fn given(&self, key: &Key, root: &Path) -> kept::Given {
+        if self.last.is_none() {
+            return kept::Given {
+                environment: self.environment.clone(),
+                kept: kept::of(&self.environment),
+                gone: vec![],
+            };
+        }
         let own = self.before(key).filter(|b| !b.owner.is_empty());
-        let Some(own) = own else {
-            return self.environment.clone();
-        };
-        let rest = self.environment.iter();
-        let rest = rest.filter(|(k, _)| !KEPT.contains(&k.as_str()));
-        own.given.iter().chain(rest).cloned().collect()
+        kept::given(own.map(|b| &b.given[..]), &self.environment, root)
     }
 }
 
@@ -1389,8 +1364,12 @@ impl crate::Api {
             b.code.clone_from(&codes[b.language]);
             b.unasked = request.again.is_some();
             let root = Path::new(scope).join(&p.directory);
-            let given = request.environment(&p.key());
-            let env = python::chosen(&mut reads, p.recipe, &given, &root, Path::new(scope));
+            let mut given = request.given(&p.key(), &root);
+            let own = &given.environment;
+            let env = python::chosen(&mut reads, p.recipe, own, &root, Path::new(scope));
+            if python_environment(&env).is_some() {
+                given.replaced("VIRTUAL_ENV");
+            }
             if request.again.is_some() {
                 // It answers for this code, whatever it was built with.
                 if db.is_some() {
@@ -1401,13 +1380,14 @@ impl crate::Api {
                     continue;
                 }
             }
-            b.given = given;
-            b.given.retain(|(k, _)| KEPT.contains(&k.as_str()));
+            b.without = given.without(b.language);
+            b.given = given.kept;
             b.lacks = lacking(&mut reads, b.language, &root, Path::new(scope), &env);
             if request.again.as_ref().is_some_and(|a| a.vain(&b)) {
                 continue;
             }
             b.warnings.extend(b.lacks.clone());
+            b.warnings.extend(b.without.clone());
             b.warnings
                 .extend(lacking_inside(&mut reads, scope, p, &within));
             let reuse =
@@ -1519,6 +1499,8 @@ impl crate::Api {
                     root: request.scope.clone().into(),
                     environment: b.environment.clone(),
                     given: b.given.clone(),
+                    without: b.without.clone(),
+                    shell: request.last.is_none(),
                     owner: request.owner.clone(),
                     unasked,
                     fetch: !request.environment.is_empty(),

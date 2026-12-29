@@ -73,7 +73,7 @@ pub(crate) struct Built {
     #[serde(default)]
     pub automatic: bool,
     /// The checkout whose settings held then, and the caller's variables in
-    /// [`crate::indexing::KEPT`]. Empty in indexes from before they were kept.
+    /// that a later build can have. Empty in indexes from before they were kept.
     #[serde(default)]
     pub owner: String,
     #[serde(default)]
