@@ -469,7 +469,7 @@ const next = `# Two\n\n${"Words.\n\n".repeat(80)}## The end\n\nBack to [the top]
 
 // Pages that link to each other are read from one end to the other.
 async function readsPages(page, repo, agent, deleted) {
-  const more = `\n\n[A deleted page](../${deleted}), [a folder](more), [a bare one](bare).`;
+  const more = `\n\n[A deleted page](<../${encodeURI(deleted)}>), [a folder](more), [a bare one](bare).`;
   const files = {
     "guide/one.md": guide + more,
     "guide/more/README.md": "# More",
