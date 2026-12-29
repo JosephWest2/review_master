@@ -241,7 +241,7 @@ impl Db {
                     None => kind.cleanup(&scope, key.id),
                 });
                 if let Some(jobs) = jobs.upgrade() {
-                    let _ = jobs.send(Box::new(move |db| {
+                    let _ = jobs.send(job(move |db| {
                         db.complete_effect(
                             key,
                             match result {

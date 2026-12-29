@@ -98,7 +98,7 @@ struct Waiting {
 impl Drop for Waiting {
     fn drop(&mut self) {
         let session = self.session.clone();
-        let _ = self.jobs.send(Box::new(move |db| {
+        let _ = self.jobs.send(job(move |db| {
             let result = db.transaction(|db| {
                 db.sql.execute(
                     "UPDATE waiting SET count=count-1 WHERE session=?",

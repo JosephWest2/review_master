@@ -410,8 +410,8 @@ async function tellsOfNewer(page, { dir, put }) {
   await tree.evaluate((el, top) => {
     el.scrollTop = top;
   }, top);
-  const middle = file("many/50.js");
-  const { y: there } = await middle.boundingBox();
+  const middle = () => topOf(page, '.file[data-path="many/50.js"]');
+  const there = await middle();
   const stays = async (rows = 1) => {
     top += rows * height;
     await page.waitForFunction(
@@ -419,7 +419,7 @@ async function tellsOfNewer(page, { dir, put }) {
       top,
       { timeout: 12000 },
     );
-    assert.ok(Math.abs((await middle.boundingBox()).y - there) < 2, "the explorer moved");
+    assert.ok(Math.abs((await middle()) - there) < 2, "the explorer moved");
   };
   await page.mouse.move(0, 0);
   // It also comes above the chosen row, which is out of view.
@@ -492,6 +492,21 @@ async function arrives(page, rows) {
 const edited = (lines, name) =>
   lines.map((line) => (line.startsWith(`const ${name} `) ? `${line} // edited` : line));
 
+// The top of the one element with the text, found and measured in one step. A new version
+// of the code builds its rows again, and one that was found before has no box then.
+async function topOf(page, selector, text = "") {
+  const found = await page.waitForFunction(
+    ([selector, text]) => {
+      const all = [...document.querySelectorAll(selector)].filter((el) =>
+        el.textContent.includes(text),
+      );
+      return all.length === 1 && [all[0].getBoundingClientRect().y];
+    },
+    [selector, text],
+  );
+  return (await found.jsonValue())[0];
+}
+
 // Equal lines elsewhere in the file do not take the place of those on screen when one
 // of them changes.
 async function followsOnlyItsLines(page, { dir, put, some }) {
@@ -506,26 +521,23 @@ async function followsOnlyItsLines(page, { dir, put, some }) {
   ]) {
     put(name, lines);
     await page.locator(`.file[data-path="${name}"]`).click({ timeout: 12000 });
-    const rows = page.locator(`.code[aria-label="${name}"]`);
-    await rows.locator(".source").first().waitFor();
+    const rows = `.code[aria-label="${name}"]`;
+    const top = (line) => topOf(page, `${rows} .row[data-row="${line}"]`);
+    await page.locator(`${rows} .source`).first().waitFor();
     // Only a few lines are in view, and all of them are in the part that is there twice.
     await code.evaluate((el, line) => {
       const height = parseFloat(getComputedStyle(el).lineHeight);
       el.style.maxHeight = `${20 * height}px`;
       el.scrollTop = (line - 1) * height;
     }, line);
-    const first = rows.locator(`.row[data-row="${line - 1}"]`);
-    await first.waitFor();
-    const { y } = await first.boundingBox();
+    const y = await top(line - 1);
     put(name, lines.with(line + 9, "changed();"));
     await button.waitFor({ timeout: 12000 });
-    assert.ok(Math.abs((await first.boundingBox()).y - y) < 1, `${name} moved`);
+    assert.ok(Math.abs((await top(line - 1)) - y) < 1, `${name} moved`);
     // Back as it was, and changed elsewhere, it goes on.
     put(name, ["before();", ...lines]);
     await button.waitFor({ state: "detached", timeout: 12000 });
-    const moved = rows.locator(`.row[data-row="${line}"]`);
-    await moved.waitFor();
-    const by = (await moved.boundingBox()).y - y;
+    const by = (await top(line)) - y;
     assert.ok(Math.abs(by) < 0.1, `${name} moved by ${by} px as it went on`);
   }
   // At other lines the page looks again soon, however long it was to wait.
@@ -560,7 +572,7 @@ async function followsOnlyItsLines(page, { dir, put, some }) {
 async function liveTree(page, { dir, git, put, some, config }, phase) {
   const code = page.locator(".code");
   const row = (name) => code.locator(".row").filter({ hasText: `const ${name} =` });
-  const y = async (name) => (await row(name).boundingBox()).y;
+  const y = (name) => topOf(page, ".code .row", `const ${name} =`);
   config("set", "viewer.refresh_ms=500");
   const id = await page.evaluate(async (repo) => {
     const { owner } = await import("/session.js");
@@ -748,7 +760,8 @@ async function liveTree(page, { dir, git, put, some, config }, phase) {
     await row(`own${cursor}`)
       .locator(".source")
       .click({ position: { x: 11, y: 5 } });
-    const held = (await own.boundingBox()).y;
+    const where = () => topOf(page, ".code .row.active", `const own${cursor} `);
+    const held = await where();
     const edits = [
       ["added at the start", (b) => [...some("a", 1, 5), ...b]],
       ["added after the fifth line", (b) => at(b, 5, ...some("b", 1, 5))],
@@ -766,7 +779,7 @@ async function liveTree(page, { dir, git, put, some, config }, phase) {
       const text = `${number}+const own${cursor} `;
       await code.locator(".row").filter({ hasText: text }).waitFor();
       assert.equal(await own.count(), 1, `${size} lines, ${what}: the cursor left its line`);
-      const now = (await own.boundingBox()).y;
+      const now = await where();
       assert.ok(Math.abs(now - held) < 1, `${size} lines, ${what}: moved ${now - held} px`);
     }
   }
@@ -1190,7 +1203,7 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   const mark = (count) => code.locator(".removed").filter({ hasText: new RegExp(`^−${count}$`) });
   // The count itself. The rule beside it runs under an open list.
   const count = (n) => mark(n).click({ position: { x: 4, y: 6 } });
-  const y = async (name) => (await row(name).boundingBox()).y;
+  const y = (name) => topOf(page, ".code .row", `const ${name} =`);
   const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1, `${what}: ${a} and ${b}`);
   const shown = (name) => row(name).waitFor();
   const gone = (name) => row(name).waitFor({ state: "detached" });
