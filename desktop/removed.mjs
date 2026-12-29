@@ -135,8 +135,11 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   let gate = Promise.withResolvers();
   const slow = async (route) => {
     const input = route.request().postDataJSON();
-    starts.push(input.exploration_id);
-    await gate.promise;
+    // The other requests are for a step to the next file.
+    if (input.folders) {
+      starts.push(input.exploration_id);
+      await gate.promise;
+    }
     // The page can have given it up.
     await route.continue().catch(() => {});
   };
@@ -226,7 +229,8 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   await file("text.js").waitFor();
   await loading.waitFor({ state: "detached" });
   await page.unroute("**/owner/search", search);
-  // The first of several pages does not have them all either. One read gives them.
+  // The first of several pages does not have them all either. One read gives them. Only
+  // a filter still has several.
   let reads = 0;
   const pages = async (route) => {
     const input = route.request().postDataJSON();
@@ -237,8 +241,8 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   const ended = page.waitForResponse(
     async (r) => r.url().endsWith("/owner/file_tree") && (await r.json()).next === null,
   );
-  await page.getByRole("button", { name: "Clear", exact: true }).click();
-  await panel.click();
+  await contains.fill("");
+  await page.getByLabel("Include", { exact: true }).fill(".");
   const many = page.getByRole("treeitem", { name: "many" }).locator(".count");
   await many.filter({ hasText: `${readdirSync(join(dir, "many")).length}` }).waitFor();
   await ended;
@@ -285,6 +289,9 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   await page.evaluate(() => {
     Date.now = window.clock;
   });
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await panel.click();
+  await loading.waitFor({ state: "detached" });
 }
 
 // While the page stays on its version it says so, and who looks for a file or a
