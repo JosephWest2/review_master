@@ -164,7 +164,7 @@ function pathField() {
       return patterns.length ? patterns : undefined;
     },
     set(paths?: Paths | null) {
-      if (paths?.length) setRegex(typeof paths === "string");
+      setRegex(!!paths && typeof paths === "string");
       setText(typeof paths === "string" ? paths : (paths?.join(", ") ?? ""));
     },
   };

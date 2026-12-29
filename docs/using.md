@@ -83,7 +83,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   without line ranges opens at the first change of its file. A review
   without a reading list opens at the first change of the first changed file.
 - A file that you open from *Find a file* or the explorer is its first entry that is not checked off, or
-  the first if all are. A jump through the code or from a search leaves your place in the list.
+  the first if all are. The file that is open stays at its entry. A jump through the code or from a
+  search leaves your place in the list.
 - The current item's note opens at the top right, below the controls in a narrow window, and takes
   up to 40% of the window's height, less while Peek is open. Its place stays free for an item
   without a note, so the controls do not move. A note with a diagram takes all of
@@ -133,7 +134,8 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   open file if it changed, and the reading list marks the entries it touches; *Submitted* restores
   both sides.
 - You can look at any other comparison in a review; check-offs and your answer stay with the
-  submitted one. A comment made there anchors to the review's head or base when its line exists.
+  submitted one. An entry whose lines are not in the code on screen brings the submitted one back. A
+  comment made there anchors to the review's head or base when its line exists.
   Otherwise it belongs to the whole review, and **Outside the review** shows the file, line,
   version and quote it was written at.
 

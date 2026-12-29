@@ -2287,6 +2287,11 @@ Count all three.`,
   await countLabel.filter({ hasText: "1/10 files" }).waitFor();
   await clearFiles.click();
   assert.equal(await lacks.inputValue(), "");
+  // An expression ends with it, whoever set it.
+  await include.fill("k*p");
+  await find('.file[data-path="extra"]').waitFor({ state: "detached" });
+  await find('.file[data-path="keep"]').waitFor();
+  await clearFiles.click();
   await find(".filter b").waitFor({ state: "detached" });
   await changedFiles.check();
   await find(".filter b").filter({ hasText: "1" }).waitFor();
@@ -2312,6 +2317,7 @@ Count all three.`,
   await toggleDiff();
   await changedFiles.waitFor();
   assert.equal(await changedFiles.isChecked(), false);
+  await button("Include by regular expression").click();
   await include.fill("[");
   await find(".filters [role=alert]").waitFor();
   await include.fill("extra|keep");

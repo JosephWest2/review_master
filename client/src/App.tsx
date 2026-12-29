@@ -1304,16 +1304,29 @@ export function App() {
     if (initial) update(next);
     else remember(next);
   }
+  // Whether the lines of an entry, or its range on one side, are those on screen.
+  // In a review they belong to the code of its revision, and old ones to its base.
+  function onScreen({ target }: Item, side?: Side) {
+    if (!snapshot().review_id) return true;
+    const own = rev()?.payload;
+    const same = (side: "head" | "base") => {
+      const [a, b] = [payload()?.[side], own?.[side]];
+      return (
+        (!!a?.tree && a.tree === b?.tree) ||
+        JSON.stringify(a) === JSON.stringify(b)
+      );
+    };
+    if (side !== "base" && !same("head")) return false;
+    if (side === "head" || !target.base_lines?.length) return true;
+    return snapshot().base_revision === undefined && same("base");
+  }
   function go(item: Item, itemJump = true, at: Partial<Place> = {}) {
     round = Number.NEGATIVE_INFINITY;
-    const { review_id, revision, base_revision } = snapshot();
-    // Its old lines bring the review's own comparison.
-    if (item.target.base_lines?.length && review_id) drop();
-    if (
-      item.target.base_lines?.length &&
-      review_id &&
-      base_revision !== undefined
-    ) {
+    const { review_id, revision } = snapshot();
+    const here = onScreen(item);
+    // An entry brings the comparison that its lines are from.
+    if (review_id && (!here || item.target.base_lines?.length)) drop();
+    if (!here) {
       const next = itemPlace({ review_id, revision }, item);
       // An exploration gives the threads other places.
       void open({ ...next, itemJump, ...at }, shot() ? undefined : "shown");
@@ -1351,21 +1364,20 @@ export function App() {
   }
   function goRange(item: Item, range: ItemRange) {
     batch(() => {
-      go(item, true, atRange(displayed(item, range), item.target.path));
+      const path = onScreen(item) ? item.target.path : undefined;
+      go(item, true, atRange(displayed(item, range), path));
       setRendered(false);
     });
   }
-  // The entry that a file is on the list with: the first one not checked off.
+  // The entry that a file is on the list with: the one it is open at, or the first
+  // one not checked off.
   function entryOf(path: string) {
-    const { review_id, base_revision } = snapshot();
-    const own = !review_id || base_revision === undefined;
     const all = items().filter(
-      ({ target }) =>
-        target.path === path &&
-        !target.missing &&
-        // Old lines are in the comparison of the review, and this is another.
-        (own || !target.base_lines?.length),
+      (item) =>
+        item.target.path === path && !item.target.missing && onScreen(item),
     );
+    const here = all.find((i) => i.id === current()?.id);
+    if (here) return here;
     return all.find((i) => !checked(ticks().checks, i)) ?? all[0];
   }
   // A file that a person opens by its name, unlike a jump through the code.
@@ -2572,16 +2584,20 @@ export function App() {
       (after === "always_next"
         ? current()?.id === item.id
         : after !== "stay" && advance);
+    const open = current()?.id === item.id;
+    const old = range ? range.side === "base" : item.target.base_lines?.length;
+    // The open entry can be there with the lines of another comparison.
+    const other = open && !onScreen(item, range?.side);
     if (
       read &&
-      (range ? range.side === "base" : item.target.base_lines?.length) &&
       !item.target.missing &&
       // Old lines can only be read, and checked off, in the source.
-      (current()?.id !== item.id || documentMode() || !display()?.oldRanges)
+      (other || (old && (!open || documentMode() || !display()?.oldRanges)))
     ) {
       if (range) goRange(item, range);
       else go(item);
-      toast("Showing the old lines. Check again once read.");
+      const lines = old ? "the old lines" : "the lines of this entry";
+      toast(`Showing ${lines}. Check again once read.`);
       return;
     }
     const here = place();

@@ -295,10 +295,37 @@ export async function readReview(page, root, env, rvw) {
   await entry(2);
   await page.goBack();
   await entry(0);
+  // The file that is open stays at its entry, also when that is checked off.
+  await page.keyboard.press("j");
+  await at(".cargo/audit.txt", "fresh 60");
+  await page.locator('.file[data-path=".cargo/audit.txt"]').click();
+  await page.keyboard.press("k");
+  await entry(0);
+  // The lines of an entry are those of the review. With another commit on screen the
+  // name opens only the file, and a click on the entry brings the review's own.
+  const another = () => agent("show", { review_id: other.review_id, at: "main" });
+  const byName = async (name) => {
+    await page.keyboard.press("Control+p");
+    await page.getByRole("combobox", { name: "Find a file" }).fill(name);
+    await page.keyboard.press("Enter");
+  };
+  another();
+  await byName("audit.txt");
+  await page.locator('.code[aria-label=".cargo/audit.txt"]').waitFor();
+  assert.ok(await button("Check off and next").isDisabled());
+  await page.locator(".itemLink").nth(2).click();
+  await at(".cargo/audit.txt", "fresh 20");
+  // Nor does a check record an entry that is open with other lines.
+  another();
+  await at(".cargo/audit.txt", "line 20");
+  await page.keyboard.press("x");
+  await notices.filter({ hasText: "Showing the lines of this entry" }).waitFor();
+  await at(".cargo/audit.txt", "fresh 20");
+  await page.locator(".progress").filter({ hasText: "2/3" }).waitFor();
+  await page.locator(".itemLink").first().click();
+  await entry(0);
   // One that is on no list leaves the place there.
-  await page.keyboard.press("Control+p");
-  await page.getByRole("combobox", { name: "Find a file" }).fill("weigh");
-  await page.keyboard.press("Enter");
+  await byName("weigh");
   await page.locator('.code[aria-label="attic/weigh.txt"]').waitFor();
   await entry(0);
   assert.ok(await button("Check off and next").isDisabled());
