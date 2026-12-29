@@ -747,7 +747,8 @@ async function outsideEdits(page, env, config) {
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
     // The start page has it too. No filter hides it, and it is no changed setting.
-    writeFileSync(file, `viewer.usage_row = 5\nviewer.panel_width = -20\n${original}`);
+    const light = 'viewer.light_colors.strng = "red"\nviewer.light_colors.string = "nope"\n';
+    writeFileSync(file, `viewer.usage_row = 5\nviewer.panel_width = -20\n${light}${original}`);
     await page.keyboard.press("Shift+l");
     await page
       .locator(".launcher .settingsButton[title='Part of config.toml has no effect']")
@@ -763,6 +764,12 @@ async function outsideEdits(page, env, config) {
     assert.equal(await dialog.locator(".setting .modified").count(), rows);
     const listed = (await changed.locator("xpath=..").textContent()).match(/\d+/)[0];
     assert.equal(Number(listed), rows);
+    // Without a light scheme its colours are not listed, but a mistake in one is.
+    await dialog.getByText(/line 3: .*strng.*Did you mean viewer.light_colors.string\?/).waitFor();
+    await dialog.getByRole("button", { name: "viewer.light_colors.string", exact: true }).click();
+    const lightString = dialog.getByRole("group", { name: "Strings (light)", exact: true });
+    await lightString.getByText(/Rejected "nope"/).waitFor();
+    assert.equal(await dialog.locator(".setting").count(), 1);
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
     await page.getByRole("button", { name: "Back to code" }).click();
