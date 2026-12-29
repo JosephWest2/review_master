@@ -1205,6 +1205,36 @@ async function schemeColors(page, config) {
   await settled("One Dark", false);
   assert.equal(await background(), original);
   assert.equal(await drawn(), "dark");
+  // With a scheme for light, each has colours of its own and the system picks one.
+  const wears = (...look) =>
+    page.waitForFunction((look) => {
+      const { theme } = document.documentElement.dataset;
+      const painted = getComputedStyle(document.documentElement);
+      const [paper, comment] = ["--paper", "--comment"].map((n) => painted.getPropertyValue(n));
+      return JSON.stringify([theme, paper, comment, painted.colorScheme]) === JSON.stringify(look);
+    }, look);
+  const byLight = ["GitHub Light", "#fff", "#204060ff", "light"];
+  const byDark = ["Nord", "#102030ff", "#97a6be", "dark"];
+  await page.emulateMedia({ colorScheme: "light" });
+  config("set", "viewer.color_scheme=Nord", "viewer.colors.background=#102030");
+  await wears(...byDark);
+  config("set", "viewer.light_scheme=GitHub Light", "viewer.light_colors.comment=#204060");
+  await wears(...byLight);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await wears(...byDark);
+  // Both are there before any setting has arrived.
+  await page.route("**/owner/find_settings", (route) => route.abort());
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.reload({ waitUntil: "commit" });
+  await wears(...byLight);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await wears(...byDark);
+  await page.unroute("**/owner/find_settings");
+  await page.reload();
+  const lightKeys = ["color_scheme", "colors.background", "light_scheme", "light_colors.comment"];
+  config("unset", ...lightKeys.map((key) => `viewer.${key}`));
+  await settled("One Dark", false);
+  await page.emulateMedia({ colorScheme: null });
   // On a see-through page, equal colours have equal pickers, whichever was
   // painted before them.
   config(
@@ -1228,6 +1258,15 @@ async function schemeColors(page, config) {
   await search.fill("comparisons");
   const [first, ...others] = await pickers();
   assert.deepEqual(others, [first, first]);
+  // The colours of the light scheme are listed once there is one.
+  await search.fill("color for added");
+  const lightLine = dialog.getByLabel("Added lines (light)", { exact: true });
+  await dialog.getByLabel("Added lines", { exact: true }).waitFor();
+  assert.equal(await lightLine.count(), 0);
+  config("set", "viewer.light_scheme=GitHub Light");
+  await lightLine.waitFor();
+  config("unset", "viewer.light_scheme");
+  await lightLine.waitFor({ state: "detached" });
   await search.fill("viewer.colors.current_line");
   await search.fill("comparisons");
   assert.deepEqual(await pickers(), [first, first, first]);

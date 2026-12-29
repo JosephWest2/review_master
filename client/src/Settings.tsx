@@ -83,8 +83,12 @@ type Edit = {
   conflict?: boolean;
 };
 const ALL = "All groups";
+// The group of the colours that go with `viewer.light_scheme`, and its value
+// without one.
+export const LIGHT = "Light colors";
+export const NO_SCHEME = "None";
 // The groups whose settings show in the preview.
-export const previewed = ["Appearance", "Colors"];
+export const previewed = ["Appearance", "Colors", LIGHT];
 
 function message(e: unknown) {
   return e instanceof Error ? e.message : String(e);
@@ -235,10 +239,19 @@ export function settingsWindow(
     }
   }
 
-  const shown = createMemo(() =>
-    all.filter((s) => !s.gone || edits()[s.key] || typingIn() === s.key),
-  );
   const byKey = createMemo(() => new Map(all.map((s) => [s.key, s])));
+  // Without a light scheme its colours do nothing, so they would only double
+  // the list. One that is set can still be found and reset.
+  const idle = (s: Setting) =>
+    s.group === LIGHT &&
+    !s.modified &&
+    !s.rejected &&
+    byKey().get("viewer.light_scheme")?.value === NO_SCHEME;
+  const shown = createMemo(() =>
+    all.filter(
+      (s) => !(s.gone || idle(s)) || edits()[s.key] || typingIn() === s.key,
+    ),
+  );
   // The keys of each command, with the changes still being saved. A change
   // without a value is a reset.
   const bound = createMemo(
