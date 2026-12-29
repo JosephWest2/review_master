@@ -8,6 +8,8 @@ export interface Hit {
   start: number;
   end: number;
   preview?: string;
+  // How many characters of the preview come before the match.
+  offset?: number;
   // For an old line, the new line it comes before.
   before?: number;
 }
@@ -36,7 +38,7 @@ export async function search<T>(
           return [
             batch.limited ? "Result limit reached" : "",
             batch.skipped
-              ? `${batch.skipped} ${batch.skipped === 1 ? "file" : "files"} skipped, not text or too large`
+              ? `${batch.skipped} ${batch.skipped === 1 ? "file" : "files"} too large to search`
               : "",
           ]
             .filter(Boolean)

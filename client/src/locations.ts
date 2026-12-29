@@ -19,6 +19,8 @@ export interface Location {
   lastColumn?: number;
   badge?: string;
   preview?: string;
+  // The match of a search in the preview, from one character to before another.
+  match?: [number, number];
   // Set while the preview is only the name.
   setPreview?: (text: string) => void;
   reason?: string;
@@ -37,6 +39,8 @@ export interface LocationList {
   badge?: string;
   /** What the places are, if not definitions of the name. */
   heading?: string;
+  // Has the results of a search in all files.
+  searched?: boolean;
   origin?: () => Place | undefined;
   usage?: string;
   definition?: string;
@@ -59,7 +63,15 @@ function single(
 ) {
   const [list, update] = createSignal<LocationList>();
   // A row that is chosen again comes into view again.
-  const [cursor, setCursor] = createSignal(-1, { equals: false });
+  const [cursor, put] = createSignal(-1, { equals: false });
+  // The row at the cursor is only chosen, and the next step opens it.
+  const [chosen, setChosen] = createSignal(false);
+  function setCursor(i: number, only = false) {
+    batch(() => {
+      setChosen(only);
+      put(i);
+    });
+  }
   let preview: Preview | undefined;
   const pinned: Pinned = {};
   function takePreview() {
@@ -101,12 +113,18 @@ function single(
     visit(current.snapshot, current.locations[i], current.origin?.());
   }
   function step(delta: number) {
+    if (delta > 0 && chosen()) return select(cursor());
     const entries = list()?.locations ?? [];
     let i = cursor() < 0 && delta < 0 ? 0 : cursor();
     for (let n = 0; n < entries.length; n++) {
       i = (i + delta + entries.length) % entries.length;
       if (entries[i].status !== "unverified") return select(i);
     }
+  }
+  function choose(delta: number) {
+    const last = (list()?.locations.length ?? 0) - 1;
+    if (last >= 0)
+      setCursor(Math.max(0, Math.min(cursor() + delta, last)), true);
   }
   return {
     panel: undefined as HTMLElement | undefined,
@@ -117,6 +135,8 @@ function single(
     // Unlike `index`, says nothing when the list only gets more rows.
     cursor,
     setCursor,
+    chosen,
+    choose,
     step,
     select,
     holds,

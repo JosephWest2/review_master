@@ -117,6 +117,23 @@ fn files_and_folders_count_alike_in_a_commit_and_a_working_tree() {
 }
 
 #[test]
+fn the_start_of_a_file_comes_without_the_rest() {
+    let r = Repo::new();
+    r.file("large", "pear\n".repeat(100_000));
+    r.file("small", "pear\n");
+    let commit = r.commit();
+    r.file("changed", "plum\n".repeat(100_000));
+    for at in ["WORKTREE", &commit] {
+        let shot = r.shot(at);
+        let start = |path| r.reader.start(&shot, path, 7).ok();
+        assert_eq!(start("large").unwrap(), b"pear\npe");
+        assert_eq!(start("small").unwrap(), b"pear\n");
+        let changed = (at == "WORKTREE").then(|| b"plum\npl".to_vec());
+        assert_eq!(start("changed"), changed);
+    }
+}
+
+#[test]
 fn plain_directory_is_immutable_and_comparison_is_optional() {
     let r = Repo::plain();
     r.file(".gitignore", "ignored\n");
