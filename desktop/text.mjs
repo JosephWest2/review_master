@@ -400,6 +400,17 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   // Without anything beside the code, keys and the mouse still choose lines
   // to comment on, and the marks of the comments stay clear of the code.
   await wear(looks.bare);
+  // Without the status bar its commands are in the list, with their keys, and
+  // the Feedback menu still opens.
+  const buttons = page.locator("footer > button:visible, button:not([role=option]) kbd:visible");
+  assert.equal(await buttons.count(), 0);
+  assert.equal(await page.locator("footer").evaluate((el) => el.clientHeight), 0);
+  await press("t");
+  await page.locator(".feedbackRows:focus").waitFor();
+  await press("Escape");
+  await press("?");
+  await page.getByRole("option", { name: "Check off" }).locator("kbd").first().waitFor();
+  await press("Escape");
   const at = await name("keep55 ", "keep55");
   const to = await name("keep57 ", "keep57");
   for (const [body, lines, choose] of [

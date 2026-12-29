@@ -26,7 +26,7 @@
   --header-height: max(var(--bar-height), var(--controls-height));
 }
 .window-controls .app {
-  grid-template-rows: var(--header-height) minmax(0, 1fr) minmax(2rem, auto);
+  grid-template-rows: var(--header-height) minmax(0, 1fr) var(--status-row);
   background: linear-gradient(var(--bar) var(--header-height), transparent 0);
 }
 .windowButtons {
