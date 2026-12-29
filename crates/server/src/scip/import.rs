@@ -1,6 +1,6 @@
 //! Translate SCIP to private lookup tables once, against saved Git blobs.
 //! An export may come from a different checkout and often omits source text.
-use super::{Limit, display, packages::Directories, wire};
+use super::{Limit, display, dotnet, packages::Directories, wire};
 use crate::indexing::parent;
 use anyhow::{Context, Result, ensure};
 use prost::{Message, bytes::Bytes};
@@ -145,6 +145,15 @@ struct Symbol {
     /// itself comes after them.
     overloads: bool,
     external: bool,
+    /// scip-dotnet does not find a call of this C# method among its overloads, and
+    /// names the first one.
+    loose: bool,
+    /// How many type parameters a C# type has, and whether something else can have
+    /// the same symbol: it is not declared as one part of a whole.
+    arity: Option<usize>,
+    alone: bool,
+    /// Declared as such a part. The second half of a method is not found either.
+    part: bool,
     /// Defined by a library too, if it is defined here.
     elsewhere: bool,
     /// A definition here is no specialization, which has "<" after the name.
@@ -269,6 +278,29 @@ fn macros(
     Ok(words)
 }
 
+/// Every word in the Razor files of a project.
+fn page_words(project: &str, reader: &Reader, snapshot: &Snapshot) -> Result<HashSet<String>> {
+    let page = |path: &str| {
+        (project == "." || Path::new(path).starts_with(project))
+            && (path.ends_with(".razor") || path.ends_with(".cshtml"))
+    };
+    let files = snapshot.files().iter().filter(|(path, _)| page(path));
+    let mut entries = files.map(|(p, e)| (p.clone(), (e.size, ()))).peekable();
+    let mut words = HashSet::new();
+    while entries.peek().is_some() {
+        let batch = batch(&mut entries, reader);
+        for blob in contents(&batch, reader, snapshot)?.into_iter().flatten() {
+            let text = String::from_utf8_lossy(&blob);
+            words.extend(
+                dotnet::words(&text, true)
+                    .into_iter()
+                    .map(|w| w.2.to_owned()),
+            );
+        }
+    }
+    Ok(words)
+}
+
 /// Where a document uses macros that are named by the place of their #define.
 fn expansions(occurrences: &[Bytes]) -> Result<HashMap<[usize; 4], Vec<String>>> {
     let mut found = HashMap::<_, Vec<_>>::new();
@@ -306,6 +338,12 @@ struct Import<'a> {
     python: bool,
     clang: bool,
     java: bool,
+    dotnet: bool,
+    /// Symbols that two projects declare at different places of one file, and the
+    /// start of methods whose overloads they count differently.
+    unsure: HashSet<String>,
+    /// Where two projects that compile a file mean different things in it.
+    differing: HashMap<String, HashSet<[usize; 4]>>,
     /// The columns of documents that do not state how they count.
     encoding: i32,
     globals: HashMap<String, usize>,
@@ -367,10 +405,12 @@ impl Import<'_> {
             display::typescript_signature(&mut info);
         }
         let overload = self.python && display::python_signature(&mut info);
+        let form = self.dotnet.then(|| display::dotnet_signature(&mut info));
         let id = self.intern(info.symbol)?;
         let sym = &mut self.symbols[id];
         sym.external |= external;
         sym.described |= !external;
+        sym.loose |= form == Some(true);
         if !info.display_name.is_empty() {
             let mut name = spelling(&info.display_name);
             // scip-java shows an enum constant with its arguments: MAY(5).
@@ -476,6 +516,48 @@ impl Import<'_> {
         found
     }
 
+    /// The symbols of scip-dotnet that hang on an unreliable number of an overload.
+    /// With each, whether it is a method and not a parameter of one, and whether its
+    /// definitions do too.
+    fn wrong_overloads(&self) -> Vec<(usize, bool, bool)> {
+        let mut sets = HashMap::<_, Vec<_>>::new();
+        for (key, &id) in &self.globals {
+            if let Some((start, number)) = dotnet::overload(key) {
+                let all = sets.entry(start).or_default();
+                all.push((number, key.ends_with(")."), id));
+            }
+        }
+        let mut wrong = vec![];
+        for (start, all) in sets {
+            let methods = || all.iter().filter(|(_, method, _)| *method);
+            let several = methods().count() > 1;
+            let any = |of: fn(&Symbol) -> bool| methods().any(|m| of(&self.symbols[m.2]));
+            let halves = several && any(|s| s.part);
+            let miscounted = halves || self.unsure.contains(start);
+            let loose = several && any(|s| s.loose);
+            let wrongs = all.iter().filter(|m| miscounted || loose && m.0.is_empty());
+            wrong.extend(wrongs.map(|m| (m.2, m.1, halves)));
+        }
+        wrong
+    }
+
+    /// The properties without a place of their own, each with the parameter of the
+    /// record that makes it.
+    fn record_properties(&self) -> Vec<(usize, usize)> {
+        let own = self
+            .globals
+            .iter()
+            .filter(|(key, _)| key.starts_with(dotnet::OWN));
+        own.filter_map(|(key, &property)| {
+            let (owner, name) = key.strip_suffix('.')?.rsplit_once('#')?;
+            let parameter = |n: &str| self.globals.get(&format!("{owner}#`.ctor`({n}).({name})"));
+            let parameter = parameter("").or_else(|| parameter("+1"))?;
+            (!self.symbols[property].described && self.symbols[*parameter].described)
+                .then_some((property, *parameter))
+        })
+        .collect()
+    }
+
     fn document(
         &mut self,
         conn: &Connection,
@@ -513,6 +595,7 @@ impl Import<'_> {
         let mut named =
             conn.prepare_cached("INSERT OR IGNORE INTO sites VALUES(?1,?2,?3,?4,?5,?6,NULL,NULL)")?;
         let mut unnamed = conn.prepare_cached("INSERT OR IGNORE INTO unnamed VALUES(?1,?2)")?;
+        let mut names = conn.prepare_cached("INSERT OR IGNORE INTO names VALUES(?1,?2,?3,?4)")?;
         let mut used = None;
         let mut placed = false;
         let mut first_misplaced = None;
@@ -583,6 +666,15 @@ impl Import<'_> {
             let property = self.typescript && site.symbol.ends_with(':');
             let derive = site.symbol.starts_with("rust-analyzer ") && site.symbol.ends_with(':');
             let local = site.symbol.starts_with("local ");
+            // It has no place where a namespace is defined.
+            let unsure = |places: &HashSet<_>| places.contains(&[line, a, end, b]);
+            if self.dotnet
+                && (site.symbol.ends_with('/')
+                    || self.differing.get(&doc.relative_path).is_some_and(unsure))
+            {
+                continue;
+            }
+            let site_type = site.symbol.ends_with('#');
             let sym = self.intern(site.symbol)?;
             let evidence = &mut self.symbols[sym];
             let mut name = spelling(word);
@@ -606,6 +698,32 @@ impl Import<'_> {
                 } else {
                     "<constructor>"
                 };
+            }
+            let part = self.dotnet && def && source.lines[line][..i].contains("partial ");
+            evidence.part |= part;
+            // The type parameters of a class are others in each of its files, and
+            // "new(1)" can use a constructor that is declared with its class.
+            let rest = source.lines[line][j..].split(['{', ':']).next();
+            let primary = self.dotnet && def && site_type && rest.is_some_and(|r| r.contains('('));
+            if part && local || primary {
+                missing.execute(params![id, sym])?;
+            }
+            if self.dotnet && def && !local {
+                let after = source.lines[line][j..].strip_prefix('<');
+                let list = after.and_then(|t| Some(t.split_once('>')?.0));
+                let arity = list.map_or(0, |t| t.matches(',').count() + 1);
+                let other = site_type && evidence.arity.replace(arity).is_some_and(|n| n != arity);
+                evidence.alone |= other || !part;
+            }
+            // The same in C#, where an attribute also leaves out the end of its name.
+            let owner = evidence.display.owner.as_deref().unwrap_or_default();
+            let short = !def && owner.strip_suffix("Attribute") == Some(name);
+            if self.dotnet && constructor == ".ctor" && (owner == name || short) {
+                if !def {
+                    // In an attribute, which uses the class too.
+                    names.execute(params![id, 0, 0, owner])?;
+                }
+                name = ".ctor";
             }
             // A member that has a symbol of its file only, such as a field in
             // "A & { field: string }", has none at all where others use it.
@@ -718,6 +836,17 @@ impl Import<'_> {
                 note
             ])?;
         }
+        if self.dotnet {
+            for (row, at, name) in dotnet::words(text, false) {
+                // As the first column of a site.
+                let line = source.lines.get(row).and_then(|l| l.get(..at));
+                let column = line.map_or(0, |l| l.chars().count() + 1);
+                names.execute(params![id, row + 1, column, name])?;
+                if dotnet::argument(&source.lines, row, at + name.len()) {
+                    names.execute(params![id, row + 1, column, format!("{name}:")])?;
+                }
+            }
+        }
         // With no definition in its place, the uses are not to be trusted
         // either, and a list must not count this file as read.
         if let (Some(line), false) = (first_misplaced, placed) {
@@ -811,7 +940,9 @@ pub(super) fn compile(
         !index.documents.is_empty() || built && project != ".",
         "No documents in this SCIP index"
     );
+    let dotnet = index.tool == "scip-dotnet";
     let mut input = Documents::new();
+    let (mut unsure, mut differing) = (HashSet::new(), HashMap::<_, HashSet<_>>::new());
     let mut skipped = Vec::new();
     let mut paths = Vec::new();
     for (path, data) in index.documents {
@@ -820,6 +951,21 @@ pub(super) fn compile(
             continue;
         };
         if index.tool == "scip-go" && go_cache(&path) {
+            continue;
+        }
+        // Source that a package brought or that MSBuild generated for each project.
+        // Two projects can also compile one file. The first one answers for it.
+        let generated = |path: &str| {
+            path.starts_with("../")
+                || path.split('/').any(|d| d == "obj") && !snapshot.files().contains_key(path)
+        };
+        if dotnet && generated(&path) {
+            continue;
+        }
+        if dotnet && let Some((_, first)) = input.get(&path) {
+            let (places, symbols) = dotnet::differ(first, &data)?;
+            unsure.extend(symbols);
+            differing.entry(path).or_default().extend(places);
             continue;
         }
         ensure!(
@@ -857,6 +1003,7 @@ pub(super) fn compile(
         CREATE TABLE excerpts(file INTEGER,line INTEGER,preview TEXT,PRIMARY KEY(file,line)) WITHOUT ROWID;
         CREATE TABLE sites(file INTEGER,line INTEGER,col INTEGER,last INTEGER,sym INTEGER,def INTEGER,word TEXT,note TEXT,
             PRIMARY KEY(file,line,col,last,sym)) WITHOUT ROWID;
+        CREATE TEMP TABLE names(file INTEGER,line INTEGER,col INTEGER,name TEXT,PRIMARY KEY(file,line,col,name)) WITHOUT ROWID;
         CREATE TABLE unnamed(name TEXT,file INTEGER,PRIMARY KEY(name,file)) WITHOUT ROWID;
         CREATE INDEX missing ON sites(sym) WHERE line=0;
         CREATE INDEX uses ON sites(sym,def DESC,file,line,col);")?;
@@ -871,11 +1018,14 @@ pub(super) fn compile(
         python: index.tool == "scip-python",
         clang: index.tool == "scip-clang",
         java: index.tool == "scip-java",
+        dotnet,
         // Clang counts bytes. scip-python is JavaScript and counts as that does,
-        // which is also how Java does.
+        // which is also how Java and .NET do.
+        unsure,
+        differing,
         encoding: match index.tool.as_str() {
             "scip-clang" => 1,
-            "scip-python" | "scip-java" => 2,
+            "scip-python" | "scip-java" | "scip-dotnet" => 2,
             _ => 0,
         },
         limit: &limits[2],
@@ -892,6 +1042,13 @@ pub(super) fn compile(
     };
     for external in index.external {
         import.describe(wire::Symbol::decode(external)?, true)?;
+    }
+    if dotnet {
+        // Not the number of a file: no place in a page can be listed.
+        let mut names = transaction.prepare("INSERT OR IGNORE INTO names VALUES(-1,0,0,?1)")?;
+        for word in page_words(project, reader, snapshot)? {
+            names.execute([word])?;
+        }
     }
     let documents = input.len() + skipped.len();
     let mut entries = input.into_iter().peekable();
@@ -967,6 +1124,54 @@ pub(super) fn compile(
             "INSERT OR IGNORE INTO sites VALUES(?1,0,1,1,?2,0,NULL,NULL)",
             params![import.symbols[module].file, module],
         )?;
+    }
+    if dotnet {
+        // Box and Box<T> have one symbol, and so have two classes named Program in one
+        // solution. The index does not say which one is meant.
+        let shared: Vec<usize> = transaction
+            .prepare("SELECT sym FROM sites WHERE def=1 AND line>0 GROUP BY sym HAVING count(*)>1")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut leave =
+            transaction.prepare("DELETE FROM sites WHERE sym=?1 AND def<=?2 AND line>0")?;
+        let shared = shared.into_iter().filter(|&id| import.symbols[id].alone);
+        let branches = import.unsure.iter().filter_map(|s| import.globals.get(s));
+        for sym in shared.chain(branches.copied()) {
+            leave.execute(params![sym, true])?;
+        }
+        // Only a named argument chooses an overload. In the method it is right.
+        let mut arguments = transaction.prepare(
+            "DELETE FROM sites WHERE sym=? AND def=0 AND EXISTS (SELECT 1 FROM names n
+            WHERE n.file=sites.file AND n.line=sites.line AND n.col=sites.col AND n.name LIKE '%:')",
+        )?;
+        for (sym, method, definitions) in import.wrong_overloads() {
+            if definitions || method {
+                leave.execute(params![sym, definitions])?;
+            } else {
+                arguments.execute([sym])?;
+            }
+        }
+        // The property of a record and its parameter are one name to a reader.
+        for (property, parameter) in import.record_properties() {
+            transaction.execute(
+                "UPDATE OR IGNORE sites SET sym=?2 WHERE sym=?1",
+                [property, parameter],
+            )?;
+        }
+        // The compiler makes other members too, and so do source generators. The
+        // parser may know what they are.
+        let known = import.globals.iter();
+        // "value" in a setter has no declaration, and is no other thing of this name.
+        let setter = |key: &str| key.contains("#set_") && key.ends_with(".(value)");
+        let known = known.filter(|(key, _)| !key.starts_with(dotnet::OWN) || setter(key));
+        let known: HashSet<_> = known.map(|(_, &id)| id).collect();
+        let undefined: Vec<usize> = transaction
+            .prepare("SELECT sym FROM sites GROUP BY sym HAVING max(def)=0")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for sym in undefined.into_iter().filter(|id| !known.contains(id)) {
+            leave.execute(params![sym, true])?;
+        }
     }
     for sym in import.elsewhere() {
         transaction.execute("UPDATE sites SET def=0 WHERE sym=?", [sym])?;
@@ -1074,6 +1279,31 @@ pub(super) fn compile(
                 mark.execute([file, sym])?;
             }
         }
+    }
+    if dotnet {
+        // It never records the use of a constructor.
+        transaction.execute_batch(
+            "INSERT OR IGNORE INTO unnamed SELECT name,file FROM names n WHERE NOT EXISTS (
+                SELECT 1 FROM sites s WHERE s.file=n.file AND s.line=n.line AND s.col=n.col);
+            INSERT OR IGNORE INTO unnamed SELECT '.ctor',id FROM files; DROP TABLE names;
+            DELETE FROM sites WHERE sym IN (SELECT id FROM globals
+                WHERE symbol GLOB 'scip-dotnet nuget . . *[#]set_*.(value)');",
+        )?;
+        // A name without an answer can be a use of anything that is called so. A
+        // parameter has uses in another file only as the name of an argument. Members
+        // of an extension block have a symbol of their file, but are used elsewhere.
+        transaction.execute(
+            "WITH members AS (SELECT id FROM symbols WHERE help GLOB '*.extension[(<]*')
+            INSERT OR IGNORE INTO sites SELECT d.file,0,1,1,d.sym,0,NULL,NULL
+            FROM sites d JOIN symbols s ON s.id=d.sym LEFT JOIN globals g ON g.id=d.sym
+            WHERE d.def=1 AND d.line>0 AND (
+                EXISTS (SELECT 1 FROM unnamed WHERE name=s.name AND file=d.file)
+                OR (g.id IS NOT NULL OR d.file IN (
+                    SELECT file FROM sites WHERE def=1 AND sym IN members))
+                AND EXISTS (SELECT 1 FROM unnamed WHERE name=s.name||iif(
+                    ifnull(g.symbol,')') LIKE '%)' AND s.id NOT IN members,':','')))",
+            [],
+        )?;
     }
     // A file with a definition that differs can still hold choices for names
     // elsewhere. When none of its own has an answer, it is not covered.

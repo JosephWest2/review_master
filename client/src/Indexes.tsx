@@ -53,6 +53,7 @@ const names: Record<string, string> = {
   python: "Python",
   go: "Go",
   java: "Java",
+  csharp: "C#",
   prebuilt: "Prebuilt",
 };
 

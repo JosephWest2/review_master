@@ -159,6 +159,34 @@ fn relevant(language: &str, name: &str) -> bool {
                     | "wsdl"
             ) && !above.any(|d| output(d) || d == "node_modules")
         }
+        // obj and bin are what a build writes, and an index build does not read them.
+        "csharp" => {
+            let output = |d| matches!(d, "obj" | "bin" | "node_modules");
+            let known = matches!(
+                ext,
+                "cs" | "csproj"
+                    | "sln"
+                    | "slnx"
+                    | "props"
+                    | "targets"
+                    | "tasks"
+                    | "rsp"
+                    | "ruleset"
+                    | "editorconfig"
+                    | "globalconfig"
+                    | "json"
+                    | "config"
+                    | "xml"
+                    | "resx"
+                    | "razor"
+                    | "cshtml"
+                    | "xaml"
+                    | "proto"
+                    | "snk"
+                    | "dll"
+            );
+            (known || name.ends_with(".Config")) && !name.split('/').any(output)
+        }
         _ => name.ends_with(".rs") || manifest(name),
     }
 }
@@ -474,7 +502,7 @@ impl Inputs {
         let mut links = None;
         let mut sources = vec![];
         for name in docs {
-            if self.built.language == "java"
+            if crate::indexing::recipe(&self.built.language).is_some_and(|r| r.copy)
                 && !self.known(name)
                 && !above(name).any(|dir| self.known(dir))
             {

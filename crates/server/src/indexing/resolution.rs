@@ -112,6 +112,7 @@ fn matters(language: &str, name: &str) -> bool {
         "java" => ["JAVA", "JDK", "MAVEN", "GRADLE", "ANDROID"]
             .iter()
             .any(|p| name.starts_with(p)),
+        "csharp" => matches!(name, "DOTNET_ROOT" | "NUGET_PACKAGES"),
         _ => false,
     }
 }
@@ -134,6 +135,10 @@ pub(super) fn identity(language: &str, env: &Env) -> String {
         "java" => {
             let found = java::jdks(from(env)).into_iter();
             Some(found.map(|j| j.home).next())
+        }
+        "csharp" => {
+            let found = csharp::dotnets(from(env)).into_iter();
+            Some(found.map(|d| d.root).next())
         }
         _ => None,
     };

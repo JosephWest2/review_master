@@ -23,6 +23,7 @@ pub(super) const TYPESCRIPT: Recipe = Recipe {
     markers: &["tsconfig.json", "jsconfig.json", "package.json"],
     program: "node",
     format: Format::Node("dist/src/main.js"),
+    copy: false,
     platforms: NODE,
     args: index,
     progress: &["+"],
@@ -71,6 +72,7 @@ pub(super) const PYTHON: Recipe = Recipe {
     ],
     program: "node",
     format: Format::Node("index.js"),
+    copy: false,
     platforms: NODE,
     args: index,
     progress: &["("],
@@ -109,6 +111,7 @@ pub(super) const GO: Recipe = Recipe {
     markers: &["go.mod"],
     program: "scip-go",
     format: Format::TarGz,
+    copy: false,
     platforms: &[
         ("linux", "x86_64", "linux-amd64"),
         ("linux", "aarch64", "linux-arm64"),
