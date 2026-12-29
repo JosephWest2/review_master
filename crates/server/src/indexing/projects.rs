@@ -236,6 +236,14 @@ pub(super) fn sources(snapshot: &Snapshot, language: &str, directory: &str) -> V
         .collect()
 }
 
+fn marks(recipe: &Recipe, name: &str) -> bool {
+    let mut markers = recipe.markers.iter();
+    markers.any(|m| {
+        m.strip_prefix('*')
+            .map_or(name == *m, |end| name.ends_with(end))
+    })
+}
+
 pub(super) fn is_source(language: &str, name: &str) -> bool {
     let Some((_, ext)) = name.rsplit_once('.') else {
         return false;
@@ -245,6 +253,7 @@ pub(super) fn is_source(language: &str, name: &str) -> bool {
         "go" => ext == "go",
         "python" => matches!(ext, "py" | "pyi"),
         "java" => ext == "java",
+        "csharp" => ext == "cs",
         _ => matches!(
             ext,
             "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts"
@@ -279,7 +288,7 @@ pub(crate) fn projects(snapshot: &Snapshot, selected: Option<&str>) -> Vec<Proje
     };
     for (path, _) in files() {
         let name = path.rsplit('/').next().unwrap_or(path);
-        let Some(i) = RECIPES.iter().position(|r| r.markers.contains(&name)) else {
+        let Some(i) = RECIPES.iter().position(|r| marks(r, name)) else {
             continue;
         };
         let directory = parent(path).unwrap_or(".");

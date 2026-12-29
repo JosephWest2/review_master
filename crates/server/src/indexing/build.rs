@@ -1,7 +1,7 @@
 //! One index build at a time, in the daemon's background. The indexer runs
 //! in its own session so that cancelling, a bound or stopping the daemon ends
 //! the processes still in that session.
-use super::{Cause, Format, Recipe, copy, install::Transfer, java};
+use super::{Cause, Format, Recipe, copy, csharp, install::Transfer, java};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -905,6 +905,7 @@ impl Builds {
         let mut warnings = vec![];
         let mut configs = vec![];
         let mut trace = None;
+        let mut restore = None;
         // Node stops at 2 to 4 GB by itself, long before the setting.
         let mut options = format!("--max-old-space-size={}", heap(memory) >> 20);
         let hook = match recipe.language {
@@ -1207,6 +1208,96 @@ impl Builds {
                     .env("PATH", path)
                     .env("JAVA_HOME", &jdk.home);
             }
+            "csharp" => {
+                let found = csharp::dotnets(super::resolution::from(environment));
+                let (dotnet, version) = csharp::sdk(found, root, environment).await.map_err(
+                    |said| {
+                        let (missing, supply) = match said.contains("global.json") {
+                            true => (
+                                "the .NET SDK that this project asks for",
+                                "Install it, or set DOTNET_ROOT to where it is, then build again.",
+                            ),
+                            false => csharp::DOTNET,
+                        };
+                        Outcome::Needs(missing.into(), format!("{said} {supply}").trim().into())
+                    },
+                )?;
+                let targets = csharp::targets(root)?;
+                if targets.is_empty() {
+                    return Err(Outcome::Needs(
+                        "a solution or a C# project in this directory".into(),
+                        "Name the directory that holds a .sln, .slnx or .csproj file.".into(),
+                    ));
+                }
+                let names = targets.iter().filter_map(|t| t.file_name()?.to_str());
+                resolution.settings = json!({
+                    "DOTNET_ROOT":dotnet.root,
+                    "sdk":version,
+                    "loads":names.collect::<Vec<_>>()
+                });
+                // An update takes the place of the old one.
+                resolution.record(dotnet.root.join("sdk").join(&version).join(".version"))?;
+                // scip-dotnet's own restore fails at spaces and says nothing of it.
+                let (mut restored, mut failed) = (false, None);
+                for target in &targets {
+                    let mut step = dotnet.command(environment);
+                    step.arg("restore")
+                        .arg(target)
+                        .current_dir(root)
+                        .stdout(Stdio::piped());
+                    let left = time.saturating_sub(start.elapsed());
+                    let run = self.run_command(id, cancel, recipe, place, step, memory, left);
+                    let (ok, log) = run.await?;
+                    restored |= ok || log.head.iter().any(|l| l.starts_with("  Restored "));
+                    if !ok {
+                        failed.get_or_insert(log);
+                    }
+                }
+                if let Some(log) = failed {
+                    let cause = log.causes(recipe.causes, false).into_iter().next();
+                    if !restored {
+                        return Err(match cause {
+                            Some((cause, line)) => Outcome::Lacks(cause, line),
+                            None => Outcome::Failed(format!(
+                                "dotnet restore failed. Its last output:\n{}",
+                                log.tail()
+                            )),
+                        });
+                    }
+                    restore = Some(match cause {
+                        Some((c, line)) => format!(
+                            "Missing {}, for a part of the projects. {} dotnet said: {line}",
+                            c.missing, c.supply
+                        ),
+                        None => format!(
+                            "dotnet restore failed for a part of the projects. {}",
+                            log.lines.back().map_or("", |l| l)
+                        ),
+                    });
+                }
+                if csharp::several(root, &targets) {
+                    warnings.push(
+                        "Some projects are for several frameworks. The index has the code for one of them, and the parser answers in the rest.".into(),
+                    );
+                }
+                let program = program.ancestors().nth(4).unwrap_or(program);
+                command = dotnet.command(environment);
+                command
+                    .current_dir(root)
+                    // Not the settings of an application that is there, which can hide errors.
+                    .env("DOTNET_CONTENTROOT", copy::work(&place.repo))
+                    .arg(
+                        program
+                            .join("tools")
+                            .join(dotnet.tool)
+                            .join("any/scip-dotnet.dll"),
+                    )
+                    .arg("index")
+                    .args(&targets)
+                    .args(["--skip-dotnet-restore", "--output"])
+                    .arg(output);
+                self.update(id, |b| b.progress = "Loading the projects".into());
+            }
             _ => {}
         }
         command.stdout(Stdio::piped());
@@ -1242,6 +1333,21 @@ impl Builds {
                     _ => Some(format!("Missing {}. {}", c.missing, c.supply)),
                 }),
         );
+        warnings.extend(restore);
+        if recipe.language == "csharp" {
+            let unloaded = csharp::unloaded(log.head.iter().chain(&log.lines));
+            let empty = "no documents were indexed";
+            if let Some(first) = unloaded.first() {
+                let text = format!(
+                    "MSBuild reported problems as it loaded the projects, so names in them can lack an answer. {}: {first}",
+                    unloaded.len()
+                );
+                if log.head.iter().any(|l| l.contains(empty)) {
+                    return Err(Outcome::Failed(text));
+                }
+                warnings.push(text);
+            }
+        }
         if let [first, more @ ..] = &log.left_out[..] {
             let first = Path::new(first);
             let first = first.strip_prefix(&place.repo).unwrap_or(first).display();
@@ -1362,6 +1468,9 @@ impl Builds {
                     if let Some(names) = &names {
                         line = names.shown(&line);
                     }
+                    if recipe.language == "csharp" {
+                        line = csharp::without_addresses(&line);
+                    }
                     log.lock().unwrap().push(line);
                     builds.send_modify(|v| *v += 1);
                 }
@@ -1398,7 +1507,11 @@ impl Builds {
                         )));
                     }
                     let last = log.lock().unwrap().last.clone();
-                    self.update(id, |b| b.progress = last);
+                    self.update(id, |b| {
+                        if !last.is_empty() {
+                            b.progress = last;
+                        }
+                    });
                 }
             }
         };
