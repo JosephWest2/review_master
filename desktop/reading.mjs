@@ -378,8 +378,11 @@ export async function readReview(page, root, env, rvw) {
   await at(".cargo/audit.txt", "fresh 20");
   await page.locator(".progress").filter({ hasText: "2/3" }).waitFor();
   await page.unroute("**/owner/get_review");
+  // One without lines opens at the first change, also with another commit on screen.
+  await another();
   await page.locator(".itemLink").first().click();
   await entry(0);
+  await at("basket/count.txt", "line 90");
   // One that is on no list leaves the place there.
   await byName("weigh");
   await page.locator('.code[aria-label="attic/weigh.txt"]').waitFor();

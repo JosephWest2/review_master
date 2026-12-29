@@ -3295,7 +3295,9 @@ Count all three.`,
       },
     ]),
   ]);
-  put("src/rows.txt", rows.slice(0, 80).join("\n"));
+  // The first two moved with their code, and the last one is gone.
+  const kept = text.split("\n").slice(0, 80).join("\n");
+  put("src/rows.txt", `More\nlines\nabove\n${kept}`);
   const exploration = await page.evaluate(async (repo) => {
     const { owner } = await import("/session.js");
     return (await (await owner("explore", { repo })).json()).exploration_id;
@@ -3304,13 +3306,28 @@ Count all three.`,
   await find('[data-item="short"] .itemLink').click();
   await find(".code:focus .row").first().waitFor();
   await press("Shift+j");
-  await active(49);
-  await find("#row-51 .currentRange").waitFor();
+  await active(52);
+  await find("#row-54 .currentRange").waitFor();
   await find(".banner")
-    .filter({ hasText: "Range 2 of 2 · head lines 50–52 · 1 range no longer in the file" })
+    .filter({ hasText: "Range 2 of 2 · head lines 53–55 · 1 range no longer in the file" })
     .waitFor();
   await press("Shift+j");
-  await active(49);
+  await active(52);
+  // While it is open the lines move again, and then go.
+  run(rvw, ["config", "set", "viewer.refresh_ms=500"]);
+  put("src/rows.txt", `And\nMore\nlines\nabove\n${kept}`);
+  const reload = page.getByRole("button", { name: "Reload", exact: true });
+  await reload.click();
+  await find("#row-55 .currentRange").waitFor();
+  await find('.item.current[data-item="short"]').filter({ hasText: "6–7, 54–56" }).waitFor();
+  put("src/rows.txt", "Other\ntext\n");
+  await reload.click();
+  await find('[data-item="short"]').filter({ hasText: "Missing" }).waitFor();
+  await find(".code .source").filter({ hasText: "Other" }).waitFor();
+  assert.equal(await find(".code .range").count(), 0);
+  await find('[data-item="short"] .itemLink').click();
+  await find(".empty").filter({ hasText: "not in this version of src/rows.txt" }).waitFor();
+  run(rvw, ["config", "unset", "viewer.refresh_ms"]);
   phase("repository indexes");
   await repositoryIndexes(page, {
     repo,
