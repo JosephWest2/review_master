@@ -195,6 +195,8 @@ operations! {
         &["body"], &["review_id","revision","exploration_id","anchor","repo","key"], &["thread_id"];
     Reply, "reply_to_thread", "reply", "Claim an open thread or release your claim. A push needs a claim before or with the reply. Reply or mark it addressed or declined. Resolve or reopen it at the reader's request.",
         &["thread_id"], &["claim","release","body","state","repo","key"], &["thread"];
+    EditHeld, "edit_held_comment", "thread edit", "Change or discard a comment that the reader holds, for the reader. Give the text it has now, and body or discard. No command lists held comments, and a published one stays as it is: a reply corrects it.",
+        &["review_id","comment"], &["thread_id","body","discard","repo"], &["discarded"];
     Withdraw, "withdraw_review", "withdraw", "Take back abandoned work. Its history remains available.",
         &["review_id"], &["repo","key"], &["withdrawn"];
     Decide, "record_review_decision", "decide", "Record the reader's chosen option on the latest revision, close the review at their request, or do both. Closing ends the discussion and prevents further revisions.",
@@ -300,6 +302,10 @@ fn field(name: &str) -> Value {
             json!({"type":"string","description":"What changes overall, and what else to know before reading the code. The reason goes in why. Markdown."})
         }
         "notes" | "body" => json!({"type":"string","description":"Markdown."}),
+        "comment" => json!({"type":"string","description":"The whole text as it is held."}),
+        "discard" => {
+            json!({"type":"boolean","description":"Remove it. A thread with no other comment goes too."})
+        }
         "option" => {
             json!({"type":"string","description":"ID of an answer offered on this revision."})
         }
@@ -352,6 +358,7 @@ impl Operation {
         !matches!(
             self.action,
             Action::Gate
+                | Action::EditHeld
                 | Action::GetSetting
                 | Action::Unset
                 | Action::SettingsList
@@ -557,7 +564,7 @@ impl Operation {
                 ("removed", Action::RemoveList | Action::DetachIndex | Action::RemoveIndexer)
                 | (
                     "allowed" | "withdrawn" | "pin_pending" | "more" | "timed_out" | "restart"
-                    | "opening" | "offered",
+                    | "opening" | "offered" | "discarded",
                     _,
                 ) => json!("boolean"),
                 (

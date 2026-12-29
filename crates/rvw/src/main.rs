@@ -193,6 +193,7 @@ fn operation(
         Action::Wait
             | Action::Status
             | Action::Withdraw
+            | Action::EditHeld
             | Action::Decide
             | Action::Gate
             | Action::Revise
@@ -428,6 +429,7 @@ fn arguments(op: &Operation, m: &ArgMatches) -> Result<Value> {
                 | "modified"
                 | "tour"
                 | "clear"
+                | "discard"
                 | "close"
         ) {
             json!(true)

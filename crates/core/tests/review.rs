@@ -2781,6 +2781,73 @@ async fn no_key_skips_dedup_and_bad_items_never_reach_preparation() {
 }
 
 #[tokio::test]
+async fn a_held_comment_changes_or_goes_and_no_agent_hears_of_it() {
+    let db = Clock::default().memory().await;
+    let review = db
+        .submit("s".into(), None, input("x"))
+        .await
+        .unwrap()
+        .review;
+    let edit = |text: &str, body: Option<&str>| {
+        db.edit_held(review, None, text.into(), body.map(Into::into))
+    };
+    let open = comment(&db, review).await;
+    let before = names(&poll(&db, review, Until::Any).await).len();
+    db.hold_comments(review, true).await.unwrap();
+    let only = comment(&db, review).await;
+    db.human_reply(open, "Agian".into(), false).await.unwrap();
+    db.human_reply(open, "Nothing".into(), false).await.unwrap();
+
+    edit("Agian", Some("Again")).await.unwrap();
+    assert!(edit("Again", Some(" ")).await.is_err());
+    edit("Nothing", None).await.unwrap();
+    // The only comment of its thread. Its text is also that of a published one.
+    edit("Delete it", None).await.unwrap();
+    let view = db.view(review, None).await.unwrap();
+    assert_eq!(view.held_comments, 1);
+    assert_eq!(view.threads.len(), 1);
+    let bodies = |t: &Thread| {
+        t.comments
+            .iter()
+            .map(|c| c.body.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bodies(&view.threads[0]), ["Delete it", "Again"]);
+    assert!(db.human_reply(only, "Late".into(), false).await.is_err());
+    // A text on two threads names neither.
+    let one = comment(&db, review).await;
+    comment(&db, review).await;
+    assert!(matches!(
+        edit("Delete it", None).await,
+        Err(Error::Conflict(Conflict::SameText))
+    ));
+    db.edit_held(review, Some(one), "Delete it".into(), None)
+        .await
+        .unwrap();
+    edit("Delete it", None).await.unwrap();
+    assert_eq!(
+        names(&poll(&db, review, Until::Any).await).len(),
+        before,
+        "no event"
+    );
+
+    db.publish(review).await.unwrap();
+    let page = poll(&db, review, Until::Any).await;
+    assert_eq!(page.events.len(), before + 1);
+    assert_eq!(page.events[before].data["comment"]["body"], "Again");
+    for body in [Some("Late"), None] {
+        assert!(matches!(
+            edit("Again", body).await,
+            Err(Error::Conflict(Conflict::Published))
+        ));
+    }
+    assert!(matches!(
+        edit("Agian", None).await,
+        Err(Error::Missing(Missing::HeldComment))
+    ));
+}
+
+#[tokio::test]
 async fn both_authors_get_a_conflict_after_either_end() {
     let db = Clock::default().memory().await;
     for close in [true, false] {
