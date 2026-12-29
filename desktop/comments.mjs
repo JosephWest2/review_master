@@ -407,7 +407,7 @@ export async function browserComments(
   await post("Removed");
   const thread_id = check("Removed", "base", [3, 3], removed);
   const marker = code.locator(".base .marker");
-  async function preserveReply(line, body) {
+  async function preserveReply(line, body, label = "Reply") {
     await field.fill(body);
     await field.press("Escape");
     await line.hover();
@@ -417,7 +417,7 @@ export async function browserComments(
     await field.press("Escape");
     await line.hover();
     await press("c");
-    assert.equal(await field.getAttribute("aria-label"), "Reply");
+    assert.equal(await field.getAttribute("aria-label"), label);
     assert.equal(await field.inputValue(), body);
   }
   await marker.click();
@@ -673,7 +673,8 @@ export async function browserComments(
   await field.waitFor({ state: "detached" });
   await feedback.filter({ hasText: "1 held" }).waitFor();
   await code.locator(".marker.draft").click();
-  await preserveReply(held, "Private reply");
+  // What is written there changes the held comment.
+  await preserveReply(held, "Private change", "Held comment");
   await field.fill("");
   await field.press("Escape");
   assert.ok(!author().some((t) => t.comments[0].body === "Held line"));
