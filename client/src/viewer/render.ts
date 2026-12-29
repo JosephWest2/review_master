@@ -630,7 +630,7 @@ export function renderCode(
     if (box.top + above < middle && middle < box.bottom) return row;
   }
   // Whether the keys went to a name. A place that a list led to is none of its own.
-  function named() {
+  function onName() {
     if (!pinned || pinned === "opening" || !visible(active)) return false;
     if (destination?.lastColumn !== undefined) return false;
     const at = target(true);
@@ -651,7 +651,7 @@ export function renderCode(
     }
     return {
       selection: selection?.clicked ? undefined : selection,
-      named: named(),
+      named: onName(),
     };
   }
   // A press in the code clears what the browser marks, so its text is newer. A
