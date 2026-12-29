@@ -674,7 +674,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "hover tooltip popup docs"),
         ("viewer.second_pane", POINTING, "Second pane", json!("auto"), json!(["auto", "right", "bottom"]),
             "Where v opens a definition. Auto puts it to the right of the code when both fit at a readable width, and at the bottom otherwise.",
-            "beside split below side by side place"),
+            "beside below place right bottom"),
         ("viewer.earlier_lists", POINTING, "Earlier lists", json!(8), range(1, 50),
             "How many closed lists of definitions, uses and matches you can go back to.", "history recent results"),
         ("viewer.refresh_ms", "Reading", "Working tree check", json!(2500), range(500, 600_000),
