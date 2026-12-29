@@ -44,14 +44,16 @@ impl std::fmt::Display for Mismatch {
 impl std::error::Error for Mismatch {}
 
 // SCIP counts code units. The reader counts scalars and uses one-based
-// inclusive spans. Build a map only for non-ASCII lines that need one.
+// inclusive spans. Build a map only for the lines that need one.
 struct Source<'a> {
     lines: Vec<&'a str>,
     encoding: i32,
+    /// A tab counts up to the next stop, as in javac.
+    tabs: bool,
     units: HashMap<usize, Vec<(usize, usize)>>,
 }
 impl<'a> Source<'a> {
-    fn new(text: &'a str, encoding: i32) -> Result<Self> {
+    fn new(text: &'a str, encoding: i32, tabs: bool) -> Result<Self> {
         ensure!(
             (0..=3).contains(&encoding),
             "Unknown SCIP position encoding"
@@ -62,6 +64,7 @@ impl<'a> Source<'a> {
                 .map(|s| s.strip_suffix('\r').unwrap_or(s))
                 .collect(),
             encoding,
+            tabs,
             units: HashMap::new(),
         })
     }
@@ -73,18 +76,23 @@ impl<'a> Source<'a> {
             .get(row)
             .ok_or(Mismatch("SCIP line outside the file"))?;
         let units = self.units.entry(row).or_insert_with(|| {
-            if s.is_ascii() {
+            let tabs = self.tabs && s.contains('\t');
+            if s.is_ascii() && !tabs {
                 return vec![];
             }
+            // javac's columns have a tab stop every eight. scip-java takes
+            // that back only for the tabs a line starts with.
+            let leading = s.bytes().take_while(|&b| tabs && b == b'\t').count();
             let mut offset = 0;
             let mut units = vec![(0, 0)];
             for (i, c) in s.char_indices() {
                 offset += match self.encoding {
+                    _ if tabs && c == '\t' => 8 - offset % 8,
                     2 => c.len_utf16(),
                     3 => 1,
                     _ => c.len_utf8(),
                 };
-                units.push((offset, i + c.len_utf8()));
+                units.push((offset.saturating_sub(leading * 7), i + c.len_utf8()));
             }
             units
         });
@@ -297,6 +305,7 @@ struct Import<'a> {
     typescript: bool,
     python: bool,
     clang: bool,
+    java: bool,
     /// The columns of documents that do not state how they count.
     encoding: i32,
     globals: HashMap<String, usize>,
@@ -483,7 +492,7 @@ impl Import<'_> {
             0 => self.encoding,
             stated => stated,
         };
-        let mut source = Source::new(text, encoding)?;
+        let mut source = Source::new(text, encoding, self.java)?;
         for sym in doc.symbols {
             self.describe(sym, false)?;
         }
@@ -861,10 +870,12 @@ pub(super) fn compile(
         typescript: index.tool == "scip-typescript",
         python: index.tool == "scip-python",
         clang: index.tool == "scip-clang",
-        // Clang counts bytes. scip-python is JavaScript and counts as that does.
+        java: index.tool == "scip-java",
+        // Clang counts bytes. scip-python is JavaScript and counts as that does,
+        // which is also how Java does.
         encoding: match index.tool.as_str() {
             "scip-clang" => 1,
-            "scip-python" => 2,
+            "scip-python" | "scip-java" => 2,
             _ => 0,
         },
         limit: &limits[2],
