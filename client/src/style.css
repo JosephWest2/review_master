@@ -772,6 +772,8 @@ main {
 .itemLink .folder {
   width: 2.5rem;
   flex: 1 1 auto;
+  /* A long one keeps its end, which is nearest to the file. */
+  direction: rtl;
   text-align: right;
 }
 .item.read,
