@@ -2309,6 +2309,15 @@ async fn a_file_that_is_not_toml_is_refused_with_its_line() {
             "review.undo_ms = 1\n\nreview.undo_ms = 2",
             "line 3 sets a key",
         ),
+        (
+            "viewer.wrap_lines = true\n\n[viewer]\n# Mine\nopen_summary = true",
+            "line 3 sets a key or table that the file already has. Instead of [viewer], write its lines beside those above, with the whole name: viewer.open_summary = true. Correct",
+        ),
+        (
+            "assistant.model = 'a'\n[assistant]\naddress = 'hidden'",
+            "whole name: assistant.address = ….",
+        ),
+        ("[viewer]\n[viewer]\ntab_width = 2", "already has. Correct"),
     ] {
         std::fs::write(&file, text).unwrap();
         let read = ask(Action::Find, json!({"keys":["review.undo_ms"]}));
