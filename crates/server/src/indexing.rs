@@ -4,6 +4,7 @@
 //! never a language's toolchain.
 mod build;
 pub(crate) mod cargo;
+mod copy;
 mod current;
 mod install;
 mod java;
@@ -123,6 +124,8 @@ pub(crate) struct Recipe {
     pub markers: &'static [&'static str],
     pub program: &'static str,
     pub format: Format,
+    /// Its build writes beside the sources, so it gets a copy of them.
+    pub copy: bool,
     /// Platform names in the release, by Rust's OS and architecture names.
     pub platforms: &'static [(&'static str, &'static str, &'static str)],
     pub args: fn(root: &Path, output: &Path) -> Vec<std::ffi::OsString>,
@@ -152,6 +155,7 @@ const RUST: Recipe = Recipe {
     markers: &["Cargo.toml", "rust-project.json"],
     program: "rust-analyzer",
     format: Format::Gzip,
+    copy: false,
     platforms: &[
         ("linux", "x86_64", "x86_64-unknown-linux-gnu"),
         ("linux", "aarch64", "aarch64-unknown-linux-gnu"),

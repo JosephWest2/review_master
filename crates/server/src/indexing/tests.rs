@@ -26,6 +26,7 @@ fn recipe(format: Format, needs: &'static [Need]) -> &'static Recipe {
         markers: &["marker"],
         program: "indexer",
         format,
+        copy: false,
         platforms: &[(std::env::consts::OS, std::env::consts::ARCH, "here")],
         args: |_, output| vec![output.into()],
         progress: &["step "],

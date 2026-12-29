@@ -474,7 +474,7 @@ impl Inputs {
         let mut links = None;
         let mut sources = vec![];
         for name in docs {
-            if self.built.language == "java"
+            if crate::indexing::recipe(&self.built.language).is_some_and(|r| r.copy)
                 && !self.known(name)
                 && !above(name).any(|dir| self.known(dir))
             {

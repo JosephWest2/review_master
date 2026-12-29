@@ -1,7 +1,7 @@
 //! One index build at a time, in the daemon's background. The indexer runs
 //! in its own session so that cancelling, a bound or stopping the daemon ends
 //! the processes still in that session.
-use super::{Cause, Format, Recipe, install::Transfer, java};
+use super::{Cause, Format, Recipe, copy, install::Transfer, java};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -307,7 +307,7 @@ struct Place {
     /// Other worktrees in the repository.
     worktrees: Vec<String>,
     /// The private copy it is in, for a build that writes beside its sources.
-    copy: Option<java::Copy>,
+    copy: Option<copy::Copy>,
 }
 
 impl Place {
@@ -734,9 +734,13 @@ impl Builds {
                     .resolution
                     .capture(&root, &directory, recipe.language, &env)?;
                 let mut copy = None;
-                if recipe.language == "java" {
-                    let home = java::home(recipe.home(&data), super::resolution::from(&env))?;
-                    copy = Some(java::copy(&reader, &root, &inputs, &home, &transfer)?);
+                if recipe.copy {
+                    let home = recipe.home(&data);
+                    let home = match recipe.language {
+                        "java" => java::home(home, super::resolution::from(&env))?,
+                        _ => home.canonicalize()?,
+                    };
+                    copy = Some(copy::copy(&reader, &root, &inputs, &home, &transfer)?);
                 }
                 anyhow::Ok(Ok((program, inputs, separate, files, code, copy)))
             }
@@ -1199,7 +1203,7 @@ impl Builds {
                 dirs.insert(1, tool.directory.clone());
                 let path = std::env::join_paths(dirs).map_err(std::io::Error::other)?;
                 command
-                    .args(java::arguments(&tool, java::work(&place.repo)))
+                    .args(java::arguments(&tool, copy::work(&place.repo)))
                     .env("PATH", path)
                     .env("JAVA_HOME", &jdk.home);
             }
@@ -1334,7 +1338,7 @@ impl Builds {
         let mut child = command
             .spawn()
             .map_err(|e| Outcome::Failed(format!("Cannot start {}: {e}", recipe.indexer)))?;
-        let group = Group::new(child.id().map(|p| p as i32), recipe.language == "java");
+        let group = Group::new(child.id().map(|p| p as i32), recipe.copy);
         let log = Arc::new(Mutex::new(Log {
             progress: recipe.progress,
             ..Log::default()
