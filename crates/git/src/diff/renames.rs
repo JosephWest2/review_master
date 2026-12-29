@@ -54,7 +54,16 @@ pub(super) fn find<'a>(
         let paths = |&(a, b): &(u32, u32)| (from[a as usize].0, to[b as usize].0);
         return Ok((pairs.iter().map(paths).collect(), more));
     }
-    let (found, more) = search(op, (old, new), from.clone(), to.clone())?;
+    // The comparison goes on without the rest when a file cannot be read, as in a partial
+    // clone, or when half of the time is gone. That is kept too, so that all requests agree.
+    let mut part = op.reader.operation();
+    part.deadline = Instant::now() + op.deadline.saturating_duration_since(Instant::now()) / 2;
+    let mut found = vec![];
+    let more = match search(&part, (old, new), from.clone(), to.clone(), &mut found) {
+        Ok(more) => more,
+        Err(e) if exhausted(&e) => return Err(e),
+        Err(_) => true,
+    };
     let at = |files: &[File<'_>], path| files.partition_point(|f| f.0 < path) as u32;
     let pairs = found.iter().map(|&(a, b)| (at(&from, a), at(&to, b)));
     let mut known = KNOWN.lock().unwrap();
@@ -65,17 +74,18 @@ pub(super) fn find<'a>(
     Ok((found, more))
 }
 
+/// Adds to what is found, and says whether there may be more.
 fn search<'a>(
     op: &Operation<'_>,
     (old, new): (&'a Snapshot, &'a Snapshot),
     mut from: Vec<File<'a>>,
     mut to: Vec<File<'a>>,
-) -> Result<(Vec<Pair<'a>>, bool)> {
+    found: &mut Vec<Pair<'a>>,
+) -> Result<bool> {
     let budgets = &op.reader.budgets;
-    let mut found = vec![];
     // Of equal copies, first those that keep their name, in the order of their paths.
-    exact(&mut from, &mut to, &mut found, name);
-    exact(&mut from, &mut to, &mut found, |_| "");
+    exact(&mut from, &mut to, found, name);
+    exact(&mut from, &mut to, found, |_| "");
     for files in [&mut from, &mut to] {
         files.retain(|(_, e)| {
             e.mode != 0o160000
@@ -146,7 +156,7 @@ fn search<'a>(
     let pairs: usize = to.iter().map(|f| near(f, &from).len()).sum();
     let bytes: u64 = from.iter().chain(&to).map(|f| f.1.size).sum();
     if pairs > budgets.rename_pairs || bytes > room {
-        return Ok((found, true));
+        return Ok(true);
     }
     // Which file has a span, so that a new file meets only those with something in common.
     let mut index = vec![];
@@ -187,7 +197,7 @@ fn search<'a>(
             found.push((a, b));
         }
     }
-    Ok((found, limited))
+    Ok(limited)
 }
 
 fn missing<'a>(a: &'a Snapshot, b: &Snapshot) -> Vec<File<'a>> {

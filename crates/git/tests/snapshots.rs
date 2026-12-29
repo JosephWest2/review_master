@@ -206,6 +206,12 @@ fn renames_of_a_large_folder_and_of_the_closest_files() {
     assert_eq!(notices, [Notice::RenameLimit]);
     assert_eq!(some.len(), 1140);
     assert!(some.iter().all(|pair| all.get(pair.0) == Some(pair.1)));
+    // Without the text of a file, as in a partial clone, what needs no text is found.
+    let id = &head.files()["b"].id;
+    fs::remove_file(r.path.join(".git/objects").join(&id[..2]).join(&id[2..])).unwrap();
+    let (some, _, notices) = renames(999_999);
+    assert_eq!(notices, [Notice::RenameLimit]);
+    assert!(some.len() >= 40 && some.iter().all(|pair| all.get(pair.0) == Some(pair.1)));
 }
 
 #[test]
