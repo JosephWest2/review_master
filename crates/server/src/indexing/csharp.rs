@@ -240,7 +240,7 @@ pub(super) fn targets(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
 }
 
 /// Whether a project of these is for several frameworks. scip-dotnet takes one.
-pub(super) fn several(directory: &Path, targets: &[PathBuf]) -> bool {
+pub(super) fn several(repo: &Path, directory: &Path, targets: &[PathBuf]) -> bool {
     let read = |file: &Path| {
         let text = fs::read(file).unwrap_or_default();
         String::from_utf8_lossy(&text).into_owned()
@@ -250,11 +250,23 @@ pub(super) fn several(directory: &Path, targets: &[PathBuf]) -> bool {
         let names = text.split('"').filter(|n| n.ends_with(".csproj"));
         names.map(|n| directory.join(n)).collect::<Vec<_>>()
     };
-    let shared = directory.join("Directory.Build.props");
-    let projects = targets.iter().flat_map(named);
-    let mut files = projects.chain(targets.iter().cloned()).chain([shared]);
-    files.any(|file| {
-        let text = read(&file);
+    let mut files: Vec<_> = targets.iter().flat_map(named).collect();
+    files.extend(targets.iter().cloned());
+    for project in files.clone() {
+        let project = project.canonicalize().unwrap_or_default();
+        let above = project.ancestors().skip(1);
+        for directory in above.take_while(|d| d.starts_with(repo)) {
+            // MSBuild takes the closest one, which can import the next.
+            let shared = directory.join("Directory.Build.props");
+            let ends = shared.is_file() && !read(&shared).contains("Directory.Build.props");
+            files.push(shared);
+            if ends {
+                break;
+            }
+        }
+    }
+    files.iter().any(|file| {
+        let text = read(file);
         let lists = text.split("<TargetFrameworks").skip(1);
         let mut lists = lists.filter_map(|t| t.split("</").next());
         lists.any(|list| list.trim_end_matches(';').contains(';'))
@@ -338,7 +350,11 @@ mod tests {
         write("B.csproj", "");
         write("A.csproj", "<TargetFrameworks>net8.0;</TargetFrameworks>");
         assert_eq!(load(), ["A.csproj", "B.csproj"]);
-        assert!(!several(dir.path(), &targets(dir.path()).unwrap()));
+        assert!(!several(
+            dir.path(),
+            dir.path(),
+            &targets(dir.path()).unwrap()
+        ));
         write("0.sln", "\"C.vcxproj\"");
         assert_eq!(load(), ["A.csproj", "B.csproj"]);
         write("a.sln", "\"A.csproj\" \"B.csproj\"");
@@ -350,7 +366,50 @@ mod tests {
             "B.csproj",
             "<TargetFrameworks>net8.0;net9.0</TargetFrameworks>",
         );
-        assert!(several(dir.path(), &targets(dir.path()).unwrap()));
+        assert!(several(
+            dir.path(),
+            dir.path(),
+            &targets(dir.path()).unwrap()
+        ));
+    }
+
+    #[test]
+    fn several_frameworks_are_found_in_the_closest_properties_above_a_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().canonicalize().unwrap().join("repo");
+        let write = |name: &str, text: &str| {
+            let file = repo.join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        };
+        let both = "<TargetFrameworks>net11.0;net10.0</TargetFrameworks>";
+        let several = || several(&repo, &repo.join("src"), &[repo.join("src/a.sln")]);
+        write(
+            "src/a.sln",
+            "\"test\\unit\\T.csproj\" \"..\\lib\\L.csproj\"",
+        );
+        write("src/test/unit/T.csproj", "");
+        write("lib/L.csproj", "");
+        // Above no project of the solution, or outside the repository.
+        write("src/other/Directory.Build.props", both);
+        write("src/test/unit/deep/Directory.Build.props", both);
+        write("../Directory.Build.props", both);
+        assert!(!several());
+        write("src/test/Directory.Build.props", both);
+        assert!(several());
+        // Only the closest counts, unless it imports the next.
+        write("src/test/unit/Directory.Build.props", "<Project/>");
+        assert!(!several());
+        let import = "$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '..'))";
+        write("src/test/unit/Directory.Build.props", import);
+        assert!(several());
+        write("src/test/Directory.Build.props", "<Project/>");
+        assert!(!several());
+        write("Directory.Build.props", both);
+        assert!(
+            several(),
+            "the other project, in no directory of the solution"
+        );
     }
 
     #[test]
