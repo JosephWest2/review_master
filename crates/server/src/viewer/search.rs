@@ -220,10 +220,12 @@ impl Api {
     }
 }
 
-/// The part of a line that a list shows, with the byte `at`.
-fn preview(text: &str, at: usize) -> String {
+/// The part of a line that a list shows, with the byte `at`, and how many
+/// characters come before that byte.
+fn preview(text: &str, at: usize) -> (String, usize) {
     let start = text.floor_char_boundary(at.saturating_sub(64));
-    text[start..].chars().take(180).collect()
+    let shown = text[start..].chars().take(180).collect();
+    (shown, text[start..at].chars().count())
 }
 
 #[derive(Deserialize)]
@@ -274,7 +276,7 @@ pub(super) fn source_lines(reader: &Reader, revision: &Revision, req: Lines) -> 
                 .and_then(|source| source.lines().nth(at.line.checked_sub(1)?));
             *text = line.and_then(|line| {
                 let (start, _) = line.char_indices().nth(at.column.checked_sub(1)?)?;
-                Some(preview(line, start).trim().to_owned())
+                Some(preview(line, start).0.trim().to_owned())
             });
         }
     }
@@ -353,8 +355,14 @@ fn file_matches(rows: &[rvw_git::Row], path: &str, pattern: Pattern, tx: &Sender
 
 /// The most results of a search over all files.
 const RESULTS: usize = 10_000;
-/// How many batches are read at once at most.
-const LANES: usize = 8;
+/// How many batches are read at once.
+fn lanes() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+}
+
+/// How much of a file that is too large for a search says whether it is text.
+/// Git goes by as much.
+const START: usize = 8000;
 
 struct Scan<'a> {
     reader: &'a Reader,
@@ -374,22 +382,19 @@ impl Scan<'_> {
         Ok(())
     }
 
-    /// The matches in these files, and how many files hold no text.
-    fn read(&self, paths: &[&str]) -> Result<(Vec<Value>, usize)> {
-        let (mut hits, mut skipped) = (vec![], 0);
+    /// The matches in these files, and the files that are too large to read here.
+    fn read<'p>(&self, paths: &[&'p str]) -> Result<(Vec<Value>, Vec<&'p str>)> {
+        let (mut hits, mut large) = (vec![], vec![]);
         self.check()?;
         let batch = self.reader.text_batch(self.snapshot, paths);
         let batch = batch.map_err(read_error)?;
         for path in paths {
             self.check()?;
-            let Some(text) = batch
-                .get(path)
-                .filter(|data| !data.contains(&0))
-                .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            else {
-                skipped += 1;
+            let Some(bytes) = batch.get(path) else {
+                large.push(*path);
                 continue;
             };
+            let Some(text) = text(bytes) else { continue };
             if self.q.files_only {
                 let lacks = self.lacks.as_ref();
                 if self.pattern.is_match(text) && !lacks.is_some_and(|re| re.is_match(text)) {
@@ -402,18 +407,45 @@ impl Scan<'_> {
                     }
                     if let Some(m) = self.pattern.find(line) {
                         let start = line[..m.start()].chars().count();
+                        let (preview, offset) = preview(line, m.start());
                         hits.push(json!({"path":path,"side":"head","line":index + 1,
                             "start":start,"end":start+m.as_str().chars().count(),
-                            "preview":preview(line, m.start())}));
+                            "preview":preview,"offset":offset}));
                     }
                     if hits.len() == RESULTS {
-                        return Ok((hits, skipped));
+                        return Ok((hits, large));
                     }
                 }
             }
         }
-        Ok((hits, skipped))
+        Ok((hits, large))
     }
+
+    /// How many of these files are text by their first bytes, or cannot be read to
+    /// know. The page has all matches before this.
+    fn texts(&self, paths: &[&str]) -> usize {
+        let is_text = |path: &&&str| {
+            self.check().ok()?;
+            let start = self.reader.start(self.snapshot, path, START).ok()?;
+            // The last character can be cut.
+            let whole = std::str::from_utf8(&start).map_err(|e| e.error_len());
+            Some(!start.contains(&0) && !matches!(whole, Err(Some(_))))
+        };
+        let count = |part: &[&str]| {
+            let texts = part.iter().filter(|path| is_text(path).unwrap_or(true));
+            texts.count()
+        };
+        std::thread::scope(|threads| {
+            let parts = paths.chunks(paths.len().div_ceil(lanes()).max(1));
+            let parts: Vec<_> = parts.map(|part| threads.spawn(|| count(part))).collect();
+            parts.into_iter().map(|part| part.join().unwrap_or(0)).sum()
+        })
+    }
+}
+
+fn text(bytes: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    (!bytes.contains(&0)).then_some(text)
 }
 
 fn scan(
@@ -462,13 +494,13 @@ fn scan(
     let budgets = reader.budgets();
     // Most of the time goes to Git and to checking what it read, so several
     // batches are read at once. Their matches are sent in the order of the files.
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let lanes = lanes();
     std::thread::scope(|threads| {
         let mut reading = VecDeque::new();
         let (mut next, mut read, mut percent) = (0, 0, 0);
-        let (mut remaining, mut skipped) = (RESULTS, 0);
+        let (mut remaining, mut large) = (RESULTS, vec![]);
         while remaining > 0 {
-            while next < files.len() && reading.len() < cores.min(LANES) {
+            while next < files.len() && reading.len() < lanes {
                 let limit = if next == 0 { 64 } else { 512 };
                 let mut bytes = 0;
                 let batch = files[next..].iter().take(limit).take_while(|(_, size)| {
@@ -485,10 +517,10 @@ fn scan(
                 break;
             };
             let (count, found) = batch.join().map_err(|_| invalid("Search failed"))?;
-            let (mut hits, missed) = found?;
+            let (mut hits, unread) = found?;
             hits.truncate(remaining);
             remaining -= hits.len();
-            skipped += missed;
+            large.extend(unread);
             read += count;
             let done = read * 100 / files.len();
             if !hits.is_empty() || done > percent {
@@ -496,6 +528,7 @@ fn scan(
                 send(tx, json!({"hits":hits,"percent":percent}))?;
             }
         }
+        let skipped = scan.texts(&large);
         send(
             tx,
             json!({"done":true,"limited":remaining==0,"skipped":skipped}),
@@ -617,9 +650,13 @@ mod tests {
             let text = "filler\n".repeat(lines) + "pear\n";
             fs::write(root.path().join(format!("f{i:02}")), text).unwrap();
         }
-        // The page shows a file of this size, but a search does not read it.
-        let large = "filler\n".repeat(300_000) + "pear\n";
+        // The page shows a file of this size, but a search does not read it. Its first
+        // bytes end within a character.
+        let large = "fi\u{e9}rement\n".repeat(300_000) + "pear\n";
         fs::write(root.path().join("large"), large).unwrap();
+        // Nobody misses a match in these.
+        fs::write(root.path().join("picture"), vec![0; 3 << 20]).unwrap();
+        fs::write(root.path().join("icon"), [0; 9]).unwrap();
         let head = reader.snapshot("WORKTREE").unwrap();
         let view = reader.compare(&head, None).unwrap();
         let q: Query = decode(json!({"text":"pear"})).unwrap();
@@ -683,8 +720,7 @@ mod tests {
             loop {
                 for batch in records(&rx.try_recv().unwrap()) {
                     if batch["done"] == true {
-                        // The binary and the invalid file at most, not the link.
-                        assert!(batch["skipped"].as_u64() <= Some(2), "{batch}");
+                        assert_eq!(batch["skipped"], 0);
                         return hits;
                     }
                     hits.extend(batch["hits"].as_array().unwrap().iter().cloned());
@@ -699,6 +735,10 @@ mod tests {
             run(json!({"text":"^pear$","regex":true,"case_sensitive":true,"directory":"lib/"}));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0]["line"], 2);
+        // A list says where the match is in the part of the line that it shows.
+        let found = run(json!({"text":"PEARS","directory":"lib"}));
+        assert_eq!(found[0]["preview"], "🦀 pear PEAR pears");
+        assert_eq!(found[0]["offset"], 12);
         assert_eq!(
             run(json!({"text":"pear","changed_only":true,"files_only":true})),
             vec![json!("lib/f")]

@@ -161,6 +161,8 @@ impl Snapshot {
 pub trait SnapshotStore: Send + Sync {
     fn put(&self, id: &str, bytes: &[u8]) -> Result<()>;
     fn get(&self, id: &str, limit: usize) -> Result<Vec<u8>>;
+    /// The first bytes of an object, which cannot be checked against its id.
+    fn start(&self, id: &str, length: usize) -> Result<Vec<u8>>;
     /// Fast path for an object previously saved by this store.
     fn contains(&self, _id: &str) -> bool {
         false
@@ -284,6 +286,13 @@ impl SnapshotStore for DirectoryStore {
             return Ok(());
         }
         self.replace(&path, &[bytes])
+    }
+    fn start(&self, id: &str, length: usize) -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        fs::File::open(self.path(id)?)?
+            .take(length as u64)
+            .read_to_end(&mut data)?;
+        Ok(data)
     }
     fn get(&self, id: &str, limit: usize) -> Result<Vec<u8>> {
         let mut data = Vec::new();
@@ -691,6 +700,30 @@ impl Reader {
         let mut reader = self.clone();
         reader.budgets.diff_bytes = reader.budgets.diff_bytes.min(2 << 20);
         reader
+    }
+    /// The first bytes of a file of any size. The rest is not read.
+    pub fn start(&self, snapshot: &Snapshot, path: &str, length: usize) -> Result<Vec<u8>> {
+        let id = &snapshot.files.get(path).context("no such file")?.id;
+        check_id(id)?;
+        if snapshot.stored.contains(id) {
+            return self.store.start(id, length);
+        }
+        let mut op = self.operation();
+        let mut cmd = op.command()?;
+        cmd.args(["cat-file", "blob", id]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let run = op.run_with(cmd, &[], move |out, _| {
+            let mut data = Vec::new();
+            out.take(length as u64).read_to_end(&mut data)?;
+            let _ = tx.send(data);
+            Ok((0, ()))
+        });
+        // Git fails on the closed pipe when there is more.
+        let data = rx.try_recv().unwrap_or_default();
+        if data.len() < length {
+            run?;
+        }
+        Ok(data)
     }
     /// Read a bounded batch from a saved manifest. The caller can release all
     /// blobs before requesting the next batch, even on very large trees.

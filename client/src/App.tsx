@@ -2120,6 +2120,9 @@ export function App() {
       forget = failed(load.id, e);
     }
   }
+  // In another version its line can hold other text.
+  const unmarked = (match: Place["match"]) =>
+    match?.end === undefined ? match : undefined;
   function changeSnapshot(
     next: Comparison & { seek?: boolean },
     mode?: "replace" | { show: number },
@@ -2137,7 +2140,7 @@ export function App() {
     if (match && kept) {
       const line = kept.line(match.side as Side, match.line);
       match = line ? { ...match, line } : undefined;
-    }
+    } else match = unmarked(match);
     const { checked, lines, base_lines } = here.target ?? {};
     // Only the rows say which new line an old one leads to, and where a Reload
     // finds the line again. Without them it is the one of its number.
@@ -2525,6 +2528,7 @@ export function App() {
       newOnly: newOnly(),
       changes: false,
       badge: badge && [badge, side, `line ${line}`].join(" · "),
+      match: location.match && { side, line, column, end: lastColumn },
     };
     if (!same) {
       open(next);
@@ -2543,6 +2547,7 @@ export function App() {
         moveOn();
         follow.close();
         save(from);
+        search.leave();
         session.leave();
         // The first arrival banner takes height from the code viewport.
         // Scroll against the space the destination will actually have.
@@ -3275,6 +3280,7 @@ export function App() {
   }
   function change(direction: number) {
     locations.seek();
+    search.leave();
     const after = behaviour("viewer.after_last_change");
     // On into the next file, where no list says which that is.
     const on =
@@ -3615,7 +3621,7 @@ export function App() {
   async function reopened(kept: Place) {
     const { target, review_id, revision, base_revision } = kept;
     if (!kept.exploration_id) return open(kept, "startup");
-    let { exploration_id } = kept;
+    let { exploration_id, match } = kept;
     const load = begin();
     try {
       const from = { review_id, revision, base_revision, exploration_id };
@@ -3641,7 +3647,8 @@ export function App() {
       // Opening the version it had says whether that is there.
       if (loading !== load) return;
     }
-    open({ ...kept, exploration_id }, "startup");
+    if (exploration_id !== kept.exploration_id) match = unmarked(match);
+    open({ ...kept, exploration_id, match }, "startup");
   }
   onMount(() => {
     void look.load();
@@ -4507,8 +4514,9 @@ export function App() {
                           const here = place();
                           if (here && v.inView(side, line) === undefined) {
                             save();
+                            search.leave();
                             remember(state(here));
-                          }
+                          } else search.leave();
                           if (i !== undefined) v.jump(i, side);
                           else v.open({ side, line, column: 1 }).catch(fail);
                         })

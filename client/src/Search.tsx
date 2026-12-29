@@ -12,13 +12,14 @@ import {
   untrack,
 } from "solid-js";
 import { insert } from "solid-js/web";
-import { basename, type Comparison, type Interval } from "./api";
+import { basename, type Comparison, type Interval, type Side } from "./api";
 import { starting } from "./behaviour";
 import { type Command, choice, closes, is } from "./commands";
 import { DefinitionResults } from "./DefinitionResults";
 import type { followCode } from "./Follow";
 import {
   type Lists,
+  type Location,
   type LocationList,
   type Locations,
   sameSnapshot,
@@ -35,7 +36,7 @@ import { Markdown } from "./Markdown";
 import type { Place } from "./navigation";
 import { Keys } from "./Overlay";
 import { type Hit, search } from "./searchStream";
-import { UsageResults } from "./UsageResults";
+import { emphasized, UsageResults } from "./UsageResults";
 import { choicesTitle } from "./viewer/candidate";
 import { shorten } from "./viewer/documentation";
 import type { Rows } from "./viewer/rows";
@@ -288,6 +289,20 @@ function NavigationPanel(
   return null;
 }
 
+// The search field names the row that it chose by this.
+const rowId = (index: number) => `location-${index}`;
+
+function found({ preview = "", match }: Location) {
+  if (!match || match[0] === match[1]) return preview;
+  const chars = [...preview];
+  const part = (from: number, to?: number) => chars.slice(from, to).join("");
+  return emphasized(
+    part(0, match[0]).trimStart(),
+    part(...match),
+    part(match[1]),
+  );
+}
+
 function LocationPanel(props: PanelProps) {
   const { locations: l } = props;
   let panel!: HTMLElement;
@@ -383,6 +398,11 @@ function LocationPanel(props: PanelProps) {
       </Show>
       <div
         class="results"
+        {...(l.list()?.searched && {
+          id: "search-results",
+          role: "listbox",
+          "aria-label": l.list()?.title,
+        })}
         ref={scroller}
         style={{ "--row-height": `${size()}px` }}
         onScroll={scroll}
@@ -399,9 +419,19 @@ function LocationPanel(props: PanelProps) {
                 group() !==
                   (rows()[index() - 1]?.group ??
                     rows()[index() - 1]?.target.path);
+              const option = () =>
+                l.list()?.searched && {
+                  role: "option" as const,
+                  id: rowId(index()),
+                  "aria-selected": index() === l.index(),
+                  "aria-posinset": index() + 1,
+                  "aria-setsize": rows().length,
+                  "aria-label": `${hit.target.path} line ${range?.[0]} · ${hit.preview?.trim()}`,
+                };
               return (
                 <button
                   type="button"
+                  {...option()}
                   title={[hit.target.path, hit.preview, hit.reason, hit.problem]
                     .filter(Boolean)
                     .join(" · ")}
@@ -429,7 +459,7 @@ function LocationPanel(props: PanelProps) {
                     when={hit.status}
                     fallback={
                       <>
-                        <code class="cut">{hit.preview}</code>
+                        <code class="cut">{found(hit)}</code>
                         <span class="cut">{hit.reason}</span>
                       </>
                     }
@@ -523,11 +553,16 @@ export function searchTools(
   let moved = false;
   // The match that the reader was at in that place, if any.
   let seen: Place["match"];
+  // The match that was opened from a search in all files, while the reader is there.
+  const [opened, setOpened] = createSignal<Place["match"]>();
+  const leave = () => setOpened();
   function arrive(at?: Place["match"]) {
     moved = true;
     rendered = undefined;
-    seen = at;
+    const found = at?.end !== undefined;
+    seen = found ? undefined : at;
     setMatch();
+    setOpened(found ? at : undefined);
   }
   // That match, unless the reader has gone elsewhere since. Scrolling it out of
   // view leaves it the target, but the reader is at another row.
@@ -550,6 +585,8 @@ export function searchTools(
   let version = 0;
   let results: LocationList | undefined;
   let pendingStep = 0;
+  // Presses of the arrow keys that came before the first results.
+  let pendingChoice = 0;
   // The file that was open when this text was first searched for. A search that
   // runs again keeps its order.
   let near: { text: string; path?: string } | undefined;
@@ -557,7 +594,8 @@ export function searchTools(
   let current: Place["match"];
   function place(): Place["match"] {
     const hit = match();
-    return hit && { side: hit.side, line: hit.line, column: hit.start + 1 };
+    if (!hit) return opened();
+    return { side: hit.side, line: hit.line, column: hit.start + 1 };
   }
   function pick() {
     const at = current;
@@ -761,6 +799,13 @@ export function searchTools(
       pendingStep = delta;
     else locations.step(delta);
   }
+  // The arrow keys choose a result, and Enter opens it.
+  function choose(delta: number) {
+    resume();
+    if (!results || results !== locations.list()) return;
+    if (results.locations.length) locations.choose(delta);
+    else pendingChoice = Math.max(0, pendingChoice + delta);
+  }
   async function step(delta: number) {
     if (mode() === "all") {
       resume();
@@ -796,6 +841,7 @@ export function searchTools(
     }
     const keep = document.activeElement === field;
     locations.seek();
+    leave();
     if (row !== undefined) v.jump(row, hit.side, hit.start + 1, hit.end);
     else
       await v.open({
@@ -815,8 +861,20 @@ export function searchTools(
     if (delta) untrack(() => step(delta)).catch(fail);
   });
   createEffect(() => {
-    const local = mode() === "file";
-    viewer()?.matches(local ? hits() : [], local ? hits()[index()] : undefined);
+    const v = viewer();
+    if (mode() === "file") return v?.matches(hits(), hits()[index()]);
+    const at = opened();
+    const file = path();
+    if (!at || !file) return v?.matches([]);
+    const { line, column, end = column } = at;
+    const hit: Hit = {
+      path: file,
+      side: at.side as Side,
+      line,
+      start: column - 1,
+      end,
+    };
+    v?.matches([hit], hit);
   });
   createEffect(() => {
     const kind = mode(),
@@ -826,6 +884,7 @@ export function searchTools(
     setMatch();
     setStatus("");
     pendingStep = 0;
+    pendingChoice = 0;
     results = undefined;
     if (kind !== "all" || near?.text !== value) near = undefined;
     if (!kind || !value) return;
@@ -855,6 +914,7 @@ export function searchTools(
     // Replace the old hits immediately. Only the request waits for typing to pause.
     let list: LocationList = {
       title: `Search · ${value}`,
+      searched: !local,
       snapshot: at,
       locations: [],
       status: "Searching…",
@@ -871,11 +931,12 @@ export function searchTools(
           list = next;
           results = next;
           locations.update(list);
-          if (pendingStep && list.locations.length) {
-            const delta = pendingStep;
-            pendingStep = 0;
-            locations.step(delta);
-          }
+          if (!list.locations.length) return;
+          if (pendingChoice) locations.choose(pendingChoice);
+          pendingChoice = 0;
+          const delta = pendingStep;
+          pendingStep = 0;
+          if (delta) locations.step(delta);
         };
         try {
           const message = await search<Hit>(
@@ -887,7 +948,7 @@ export function searchTools(
                 found.push(...batch);
                 return;
               }
-              const entries = batch.map((hit) => ({
+              const entries = batch.map(({ offset = 0, ...hit }) => ({
                 target: {
                   path: hit.path,
                   lines: [[hit.line, hit.line] as Interval],
@@ -895,6 +956,7 @@ export function searchTools(
                 column: hit.start + 1,
                 lastColumn: hit.end,
                 preview: hit.preview,
+                match: [offset, offset + hit.end - hit.start] as Interval,
               }));
               update({
                 ...list,
@@ -968,6 +1030,12 @@ export function searchTools(
     ) {
       e.preventDefault();
       close();
+      return true;
+    }
+    const move = choice(e, "choose_previous", "choose_next");
+    if (move && mode() === "all" && e.target === field) {
+      e.preventDefault();
+      choose(move === "choose_next" ? 1 : -1);
       return true;
     }
     const match = choice(e, "next_match", "previous_match");
@@ -1095,6 +1163,17 @@ export function searchTools(
           aria-label={
             mode() === "file" ? "Search in the file" : "Search in all files"
           }
+          {...(mode() === "all" && {
+            role: "combobox",
+            "aria-autocomplete": "list",
+            "aria-controls": "search-results",
+            "aria-expanded": !!(
+              locations.list()?.searched && locations.list()?.locations.length
+            ),
+            "aria-activedescendant": locations.chosen()
+              ? rowId(locations.cursor())
+              : undefined,
+          })}
           placeholder="Find…"
           value={text()}
           onFocus={resume}
@@ -1186,6 +1265,8 @@ export function searchTools(
   // here before any list, because a new live region is not read.
   const heard = () => {
     const shown = locations.pins().at(-1) ?? locations;
+    // The field names a row that is only chosen.
+    if (shown.chosen()) return "";
     const list = shown.list();
     const at = list?.locations[shown.index()]?.target;
     const count = list?.locations.length;
@@ -1229,6 +1310,7 @@ export function searchTools(
     Panel,
     key,
     arrive,
+    leave,
     place,
     stop,
   };
