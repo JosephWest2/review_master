@@ -1079,7 +1079,16 @@ export function feedback(
           </div>
           <Show when={folded() && threads().filter(settled).length}>
             {(count) => (
-              <button type="button" onClick={unfold}>
+              <button
+                type="button"
+                ref={(button) =>
+                  onCleanup(() => {
+                    if (menu() && button === document.activeElement)
+                      list.focus({ preventScroll: true });
+                  })
+                }
+                onClick={unfold}
+              >
                 Resolved ({count()})
               </button>
             )}
