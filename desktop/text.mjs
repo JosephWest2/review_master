@@ -383,9 +383,10 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   // The edge of the side panel lies over the first pixels of the code. Chrome
   // may round the colours there differently when it draws them again.
   const edge = await page.locator(".panelEdge").boundingBox();
-  const { x, y, width, height } = await page.locator(".canvas").boundingBox();
+  const { x, y, width } = await page.locator(".canvas").boundingBox();
   const left = edge.x + edge.width;
-  const clip = { x: left, y, width: x + width - left, height };
+  // The status bar too, with its keys.
+  const clip = { x: left, y, width: x + width - left, height: page.viewportSize().height - y };
   const picture = () => page.screenshot({ clip });
   const whole = await picture();
   for (const part of parts) {
