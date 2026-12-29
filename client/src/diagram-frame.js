@@ -94,15 +94,24 @@ function configure(ground) {
 
 // A source that gives a box a fill of its own often leaves out the colour of the text.
 // Where a label cannot be read on what is drawn under it, it is dark or light instead.
+// One at the end of a line with a marker, like the circle of a step's number, is on
+// something that is not measured here, and stays as Mermaid has it.
 function fitLabels(svg, ground) {
   document.body.append(svg);
   const shapes = [];
+  const marked = [];
   for (const node of svg.querySelectorAll(
-    "text, rect, polygon, circle, ellipse, path",
+    "text, rect, polygon, circle, ellipse, path, line, polyline",
   )) {
-    const { fill, fillOpacity, opacity } = getComputedStyle(node);
+    const { fill, fillOpacity, opacity, markerStart, markerEnd } =
+      getComputedStyle(node);
     const box = node.getBoundingClientRect();
     if (node.localName !== "text") {
+      if (markerStart !== "none" || markerEnd !== "none")
+        for (const at of [0, node.getTotalLength()])
+          marked.push(
+            node.getPointAtLength(at).matrixTransform(node.getScreenCTM()),
+          );
       const share = 100 * fillOpacity * opacity;
       if (fill !== "none" && box.width)
         shapes.push({
@@ -112,6 +121,9 @@ function fitLabels(svg, ground) {
         });
       continue;
     }
+    const inside = ({ x, y }) =>
+      x > box.left && x < box.right && y > box.top && y < box.bottom;
+    if (marked.some(inside)) continue;
     const x = (box.left + box.right) / 2;
     const y = (box.top + box.bottom) / 2;
     const under = [ground];

@@ -478,6 +478,12 @@ const guide = [
   "    A->>A: Over a light region",
   "  end",
   "~~~",
+  "~~~mermaid",
+  "sequenceDiagram",
+  "  accTitle: Numbered",
+  "  autonumber",
+  "  A->>B: Ask",
+  "~~~",
   "",
   `|Name|Path|Text|\n|---|---|---|\n|One<br>two|\`${"a_long_name/".repeat(8)}\`|${"Words. ".repeat(30)}|`,
   "",
@@ -544,10 +550,28 @@ async function readsPages(page, repo, agent, deleted) {
   };
   for (const name of ["Bright", "Unfilled", "Region"])
     assert.ok((await pixels("black", name)) > 0.002, `${name}: the label is not dark`);
+  // The number of a step can be read on its circle, which is 125 px from both edges.
+  const number = () =>
+    doc.getByRole("img", { name: "Numbered" }).evaluate((image) => {
+      const c = new OffscreenCanvas(20, 20);
+      const ctx = c.getContext("2d");
+      ctx.drawImage(image, -240, -240);
+      const { data } = ctx.getImageData(0, 0, 20, 20);
+      const lights = [];
+      for (let i = 0; i < data.length; i += 4) {
+        const [r, g, b] = [...data.subarray(i, i + 3)].map((v) => (v / 255) ** 2.2);
+        lights.push(0.2126 * r + 0.7152 * g + 0.0722 * b);
+      }
+      return (Math.max(...lights) + 0.05) / (Math.min(...lights) + 0.05);
+    });
+  assert.ok((await number()) > 2.5, `${await number()}: the number of a step`);
   await change(page, "viewer.color_scheme", "GitHub Light");
   const until = Date.now() + 5000;
   while ((await pixels("light")) < 0.7 && Date.now() < until) await page.waitForTimeout(50);
   assert.ok((await pixels("light")) >= 0.7, "the drawing is dark on a light page");
+  while ((await pixels("light", "Numbered")) < 0.7 && Date.now() < until)
+    await page.waitForTimeout(50);
+  assert.ok((await number()) > 2.5, `${await number()}: the number of a step on a light page`);
   await change(page, "viewer.color_scheme", "One Dark");
   // A wide table uses the margins, breaks no word and keeps the lines of a cell.
   const width = async (at) => (await at.first().boundingBox()).width;
