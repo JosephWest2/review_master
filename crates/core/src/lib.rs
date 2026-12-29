@@ -212,6 +212,39 @@ fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 }
 
 type Job = Box<dyn FnOnce(&mut Db) + Send>;
+
+thread_local! {
+    // When the job that the worker runs was asked for, and until when it waits for a lock.
+    static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
+    static UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Its time in the queue counts as waiting for a lock. Otherwise each job behind another
+/// that waits in vain would wait as long again, and the caller would have given up.
+fn job(f: impl FnOnce(&mut Db) + Send + 'static) -> Job {
+    let asked = Instant::now();
+    Box::new(move |db| {
+        ASKED.set(Some(asked));
+        f(db);
+        ASKED.set(None);
+    })
+}
+
+/// Waits like SQLite's own timeout, but by the clock. SQLite adds up the sleeps that it asks
+/// for, and on a busy machine each can take much longer.
+fn wait_for_lock(count: i32) -> bool {
+    let now = Instant::now();
+    if count == 0 {
+        // A lock that is held only for a moment stops no job, however late it comes.
+        let moment = now + Duration::from_millis(100);
+        let until = ASKED.get().unwrap_or(now) + BUSY_TIMEOUT;
+        UNTIL.set(Some(until.max(moment)));
+    }
+    let left = UNTIL.get().map_or(Duration::ZERO, |until| until - now);
+    std::thread::sleep(left.min(Duration::from_millis(1 << count.min(6))));
+    !left.is_zero()
+}
+
 type Look = Box<dyn FnOnce(&Reader) + Send>;
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
@@ -790,7 +823,7 @@ impl Store {
     ) -> Result<T> {
         let (send, recv) = oneshot::channel();
         self.jobs
-            .send(Box::new(move |db| {
+            .send(job(move |db| {
                 // Unwind through the transaction guard before answering the caller.
                 let result = guarded(|| f(db));
                 let _ = send.send(result);
@@ -859,7 +892,7 @@ impl Store {
     /// The person opened this repository. Only the order of a list depends on it, so
     /// nobody waits for the write.
     pub fn use_scope(&self, scope: String) {
-        let _ = self.jobs.send(Box::new(move |db| {
+        let _ = self.jobs.send(job(move |db| {
             let _ = guarded(|| db.transaction(|db| Ok(db.use_scope(&scope)?)));
         }));
     }
@@ -1282,6 +1315,7 @@ impl Db {
     }
 
     fn serve(&mut self, jobs: mpsc::Receiver<Job>) {
+        let _ = self.sql.busy_handler(Some(wait_for_lock));
         let mut delay = Duration::ZERO;
         let mut timer_failure = Backoff::default();
         loop {

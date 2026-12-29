@@ -975,8 +975,8 @@ main {
   white-space: nowrap;
 }
 /* From here on there is room beside a note for the layout buttons and the name of
-   a file on one row. */
-@container window (width >= 101.5rem) {
+   a file on one row, once the note gives up what it can. */
+@container window (width >= 96.5rem) {
   .toolbar {
     flex-basis: clamp(34rem, 100cqw - var(--panel-width) - 26.5rem, 53rem);
   }
@@ -1017,35 +1017,33 @@ main {
 }
 .pathSlot {
   flex: 1 1 0;
-  /* The file name always fits. The bar wraps before it would be cut. */
-  min-width: min-content;
+  /* Room for a short file name. The same for each file, so that a long one is cut
+     here and moves nothing. More would take a row from the code in some windows. */
+  min-width: 7rem;
   display: flex;
   justify-content: center;
 }
-/* Here a short name still fits beside the commits. */
 @container window (max-width: 41.85rem) {
   .fileBar {
     display: contents;
   }
-  .pathSlot {
-    flex-basis: 8rem;
-  }
 }
 .pathSlot > .path {
-  /* Only the folders give up room, starting from the far end. */
-  display: grid;
-  grid-template-columns: max-content auto;
+  display: flex;
   gap: 0;
   flex: 0 1 auto;
+  min-width: 0;
 }
-.path:has(.folders) {
-  grid-template-columns: minmax(1.2em, auto) max-content auto;
-}
-.path .folders {
-  direction: rtl;
+.path :is(.folders, .name) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.path .folders {
+  /* The folders give up their room first, starting from the far end. */
+  flex: 0 9999 auto;
+  min-width: 0;
+  direction: rtl;
   color: var(--muted);
   font-weight: 500;
 }
@@ -1056,6 +1054,7 @@ main {
   margin-left: 0.3em;
 }
 .path svg {
+  flex: none;
   width: 1.2rem;
   height: 1.2rem;
   margin-left: 0.55rem;
@@ -2462,13 +2461,6 @@ textarea {
   }
   footer > button:nth-child(n + 4):not(.indexSource) {
     display: none;
-  }
-  /* A name wider than the window wraps instead of being cut. */
-  .path .name {
-    max-width: calc(100vw - 7rem);
-    white-space: normal;
-    overflow-wrap: anywhere;
-    text-align: left;
   }
 }
 /* Here a little less padding keeps the buttons of a Markdown file on one row. */

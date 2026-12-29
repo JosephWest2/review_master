@@ -94,7 +94,7 @@ impl Store {
             Ok(())
         };
         self.jobs
-            .send(Box::new(move |db| {
+            .send(job(move |db| {
                 if let Err(error) = guarded(|| db.transaction(renew)) {
                     eprintln!("Could not record the use of a browser session: {error}");
                 }

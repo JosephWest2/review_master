@@ -1798,8 +1798,12 @@ export async function visibleDestinations(page, review, phase, window) {
     await resize(width, height);
     await page.goto(review.items[0].url);
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
-    // Keys do nothing in a window without the focus.
-    await page.waitForFunction(() => document.hasFocus());
+    // Keys do nothing in a window without the focus, and Chromium drops those that come
+    // before a new page is on screen.
+    await page.waitForFunction(
+      () =>
+        document.hasFocus() && performance.getEntriesByName("first-contentful-paint").length > 0,
+    );
     await press("Control+p");
     await page.getByRole("combobox", { name: "Find a file" }).fill(path);
     await page.locator(".finder .option").filter({ hasText: path }).first().click();
@@ -2421,25 +2425,31 @@ export async function visibleDestinations(page, review, phase, window) {
 
     // The hover can fit only part of the list here. Keep each declaration
     // and its path together, and leave the pointed name unobstructed.
-    await previewPick(500, 380);
-    const shown = await preview.evaluate((el) => {
-      const box = el.getBoundingClientRect();
-      const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
-      const frame = el.querySelector(".candidateRows").getBoundingClientRect();
-      const rows = Array.from(el.querySelectorAll(".candidateRow")).filter(
-        (row) => row.offsetHeight,
-      );
-      return {
-        count: rows.length,
-        fits:
-          box.top >= 0 &&
-          box.bottom <= innerHeight &&
-          (box.bottom <= name.top || box.top >= name.bottom || box.left > name.right) &&
-          rows.every((row) => row.getBoundingClientRect().bottom <= frame.bottom),
-      };
-    });
-    assert.ok(shown.count > 0 && shown.count < 5 && shown.fits, JSON.stringify(shown));
-    assert.ok((await preview.textContent()).includes(`Showing ${shown.count} of 7`));
+    // It opens beside the name in the wide window, and over it in the other.
+    for (const [width, height] of [
+      [1000, 340],
+      [500, 380],
+    ]) {
+      await previewPick(width, height);
+      const shown = await preview.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const name = CSS.highlights.get("follow").values().next().value.getBoundingClientRect();
+        const frame = el.querySelector(".candidateRows").getBoundingClientRect();
+        const rows = Array.from(el.querySelectorAll(".candidateRow")).filter(
+          (row) => row.offsetHeight,
+        );
+        return {
+          count: rows.length,
+          fits:
+            box.top >= 0 &&
+            box.bottom <= innerHeight &&
+            (box.bottom <= name.top || box.top >= name.bottom || box.left > name.right) &&
+            rows.every((row) => row.getBoundingClientRect().bottom <= frame.bottom),
+        };
+      });
+      assert.ok(shown.count > 0 && shown.count < 5 && shown.fits, JSON.stringify(shown));
+      assert.ok((await preview.textContent()).includes(`Showing ${shown.count} of 7`));
+    }
     const compactCard = await preview.elementHandle();
     await press("g");
     await choices.first().waitFor();

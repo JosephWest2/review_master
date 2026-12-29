@@ -1,7 +1,11 @@
 use super::*;
 use gix_imara_diff::{Algorithm, Diff, InternedInput};
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Mutex,
+};
 
+mod renames;
 mod words;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -141,22 +145,6 @@ impl<'a> Comparison<'a> {
             last: Mutex::default(),
         };
         let Some(old) = base else { return Ok(view) };
-        let mut deleted = BTreeMap::<_, Vec<_>>::new();
-        for (path, entry) in &old.files {
-            op.check()?;
-            if !at.files.contains_key(path) {
-                if !entry.unavailable() {
-                    deleted.entry(&entry.id).or_default().push(path);
-                }
-                view.changes.insert(
-                    path.clone(),
-                    Change {
-                        status: Status::Deleted,
-                        previous: None,
-                    },
-                );
-            }
-        }
         for (path, entry) in &at.files {
             op.check()?;
             let status = match old.files.get(path) {
@@ -169,69 +157,29 @@ impl<'a> Comparison<'a> {
                     continue;
                 }
                 Some(_) => Status::Modified,
-                None => {
-                    if let Some(from) = deleted.get_mut(&entry.id).and_then(Vec::pop) {
-                        view.rename(from, path);
-                        continue;
-                    }
-                    Status::Added
-                }
+                None => Status::Added,
             };
-            view.changes.insert(
-                path.clone(),
-                Change {
-                    status,
-                    previous: None,
-                },
-            );
+            view.change(path, status);
         }
-        let paths = |status| {
-            view.changes
-                .iter()
-                .filter(|(_, c)| c.status == status)
-                .map(|(p, _)| p.clone())
-                .collect::<Vec<_>>()
-        };
-        let removed = paths(Status::Deleted);
-        let added = paths(Status::Added);
-        if !added.is_empty() && !removed.is_empty() {
-            let size: u64 = removed
-                .iter()
-                .map(|p| old.files[p].size)
-                .chain(added.iter().map(|p| at.files[p].size))
-                .fold(0, u64::saturating_add);
-            if removed.len().saturating_mul(added.len()) > op.reader.budgets.rename_pairs
-                || size > op.reader.budgets.batch_bytes as u64
-            {
-                view.notices.push(Notice::RenameLimit);
-            } else {
-                op.load(old, removed.iter().map(|p| &old.files[p]))?;
-                op.load(at, added.iter().map(|p| &at.files[p]))?;
-                let mut pairs = vec![];
-                for from in &removed {
-                    for to in &added {
-                        op.check()?;
-                        if let (Some(a), Some(b)) = (
-                            op.blobs.get(&old.files[from].id),
-                            op.blobs.get(&at.files[to].id),
-                        ) {
-                            let score = similarity(a, b);
-                            if score >= op.reader.budgets.similarity {
-                                pairs.push((std::cmp::Reverse(score), from, to));
-                            }
-                        }
-                    }
-                }
-                pairs.sort();
-                for (_, from, to) in pairs {
-                    if view.changes.contains_key(from) && view.changes[to].status == Status::Added {
-                        view.rename(from, to);
-                    }
-                }
+        for path in old.files.keys() {
+            if !at.files.contains_key(path) {
+                view.change(path, Status::Deleted);
             }
+        }
+        let (found, more) = renames::find(op, old, at)?;
+        for (from, to) in found {
+            view.rename(from, to);
+        }
+        if more {
+            view.notices.push(Notice::RenameLimit);
         }
         op.check()?;
         Ok(view)
+    }
+    fn change(&mut self, path: &str, status: Status) {
+        let previous = None;
+        self.changes
+            .insert(path.into(), Change { status, previous });
     }
     fn rename(&mut self, from: &str, to: &str) {
         self.changes.remove(from);
@@ -421,34 +369,6 @@ impl<'a> Comparison<'a> {
         op.check()?;
         Ok(result)
     }
-}
-
-// Git's similarity measure counts bytes in common spans, breaking on LF
-// or after 64 bytes. No line alignment is needed for the explorer.
-fn similarity(a: &[u8], b: &[u8]) -> usize {
-    let size = a.len().max(b.len());
-    if size == 0 || a.len().min(b.len()) * 2 < size {
-        return 0;
-    }
-    fn spans(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
-        bytes
-            .split_inclusive(|b| *b == b'\n')
-            .flat_map(|line| line.chunks(64))
-    }
-    let mut counts = HashMap::new();
-    for span in spans(a) {
-        *counts.entry(span).or_insert(0usize) += 1;
-    }
-    let mut common = 0;
-    for span in spans(b) {
-        if let Some(n) = counts.get_mut(span)
-            && *n > 0
-        {
-            *n -= 1;
-            common += span.len();
-        }
-    }
-    common * 100 / size
 }
 
 // Above 100,000 lines Myers, because Histogram is quadratic where equal lines moved: 24 s

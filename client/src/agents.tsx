@@ -102,6 +102,7 @@ export function agents(
   stopSearch: () => void,
   change: (action: ShowAction, target?: Target) => Promise<void>,
   fail: (e: unknown) => void,
+  focus: () => void,
   // While the person writes, a show waits in a notice of the window. Without a
   // text, the notice of that session goes.
   writing: () => boolean,
@@ -461,9 +462,11 @@ export function agents(
           JSON.stringify(data) !== JSON.stringify(sets())
         ) {
           setSets(data);
-          setPopup((open) =>
-            open === "sets" && data.length ? open : undefined,
-          );
+          const open = popup();
+          if (!open || (open === "sets" && data.length)) return;
+          setPopup();
+          // What opened the list can be gone with the notes.
+          if (document.activeElement === document.body) focus();
         }
       })
       .catch((e) => {

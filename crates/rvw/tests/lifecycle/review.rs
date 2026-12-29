@@ -4769,10 +4769,17 @@ fn a_database_locked_while_the_daemon_runs_is_named() {
         scope.spawn(|| {
             let h = Home::repo();
             let (_holder, named) = lock(&h);
-            let mut revoke = h.command();
-            let output = revoke.args(["sessions", "revoke", "all"]).output().unwrap();
-            assert!(!output.status.success());
-            named(&json!(String::from_utf8(output.stderr).unwrap()));
+            // The last of them has waited behind the others.
+            let commands = [(); 3].map(|()| {
+                let mut revoke = h.command();
+                revoke.args(["sessions", "revoke", "all"]);
+                revoke.stderr(Stdio::piped()).spawn().unwrap()
+            });
+            for command in commands {
+                let output = command.wait_with_output().unwrap();
+                assert!(!output.status.success());
+                named(&json!(String::from_utf8(output.stderr).unwrap()));
+            }
         });
     });
 }
