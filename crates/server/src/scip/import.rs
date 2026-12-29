@@ -846,12 +846,10 @@ impl Import<'_> {
                 check,
                 note
             ])?;
-            rows.insert(line);
+            rows.insert(place[0]);
         }
         if self.dotnet {
-            // The grammar can take what follows another end of a line for a comment.
-            let odd = starts.is_some_and(|s| s.len() != source.lines.len());
-            let words = dotnet::words(text, odd);
+            let words = dotnet::words(text, dotnet::odd(text));
             if let Some(conditional) = &mut self.conditional {
                 dotnet::conditional(text, &words, Some(&rows), conditional);
             }
@@ -967,11 +965,16 @@ pub(super) fn compile(
     // file to each that names its framework.
     let mut frameworks = BTreeMap::<String, BTreeSet<String>>::new();
     let mut block = vec![];
+    let platforms = if dotnet {
+        dotnet::platforms(&index.documents)?
+    } else {
+        HashMap::new()
+    };
     for (path, data) in index.documents {
-        if dotnet && let Some(framework) = dotnet::framework(&path) {
+        if dotnet && let Some(framework) = dotnet::framework(&path, &platforms) {
             for path in block.drain(..) {
                 let all = frameworks.entry(path).or_default();
-                all.insert(framework.to_owned());
+                all.insert(framework.clone());
             }
         }
         let Some(path) = rebase(project, &path) else {
@@ -1094,7 +1097,8 @@ pub(super) fn compile(
         // Source that only other builds have.
         let left_out = |path: &str| path.ends_with(".cs") && !input.contains_key(path);
         texts(project, reader, snapshot, left_out, |text| {
-            dotnet::conditional(text, &dotnet::words(text, false), None, conditional);
+            let words = dotnet::words(text, dotnet::odd(text));
+            dotnet::conditional(text, &words, None, conditional);
         })?;
         let mut build = transaction.prepare("INSERT INTO builds VALUES(?1,?2)")?;
         for (path, frameworks) in &frameworks {

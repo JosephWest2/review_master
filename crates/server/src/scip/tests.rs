@@ -1509,6 +1509,111 @@ fn csharp_uses_of_another_build_are_left_to_the_parser() -> Result<()> {
     Ok(())
 }
 
+/// The rule for another build looks at the framework, not at the directory of a
+/// project, and at the members of a type, not at the type.
+#[test]
+fn csharp_uses_of_the_same_build_stay() -> Result<()> {
+    let private = "class E {\n#if OLD\n  private E(string s) { }\n#endif\n  E(int i) { }\n}\n";
+    let spaced = "class S {\n# if NET\n  void H(object o) { }\n# endif\n  void H(int i) { }\n}\n";
+    // Lines end here without the reader seeing it.
+    let odd = "class Q {\r#if NET\r  void J(object o) { }\r#endif\r  void J(int i) { }\r\
+        #if NET\r  int Y;\r  int Z;\r#else\r  int Z;\r#endif\r}\r";
+    let used = "E H J Z Y\n";
+    // The directory, whether MSBuild names a platform there, and whether the project
+    // is for the framework of the library.
+    let projects = [
+        ("Same/obj/Debug/net10.0", None, true),
+        ("Rid/obj/Debug/net10.0/linux-x64", Some(false), true),
+        ("artifacts/obj/Rids/debug_net10.0_linux-x64", None, true),
+        ("artifacts/obj/Flat/debug", Some(false), true),
+        ("Old/obj/Debug/net8.0", Some(false), false),
+        ("Win/obj/Debug/net10.0-windows", Some(true), false),
+        (
+            "artifacts/obj/Wins/debug_net10.0-windows_win-x64",
+            None,
+            false,
+        ),
+        ("artifacts/obj/FlatWin/debug", Some(true), false),
+        ("artifacts/obj/Unknown/debug", None, false),
+    ];
+    let user = |i: usize| format!("U{i}.cs");
+    let users: Vec<_> = (0..projects.len()).map(user).collect();
+    let mut files = vec![("E.cs", private), ("S.cs", spaced), ("Q.cs", odd)];
+    files.extend(users.iter().map(|path| (path.as_str(), used)));
+    let f = Fixture::new(&files);
+    let own = |name: &str| format!("scip-dotnet nuget . . {name}");
+    let make = |path: &str, sites: &[(&str, bool, [i32; 3])]| {
+        let records = sites.iter().map(|(s, def, at)| record(&own(s), *def, at));
+        doc(path, records.collect())
+    };
+    let mut docs = vec![
+        make(
+            "E.cs",
+            &[("E#", true, [0, 6, 7]), ("E#`.ctor`().", true, [4, 2, 3])],
+        ),
+        make(
+            "S.cs",
+            &[
+                ("S#", true, [0, 6, 7]),
+                ("S#H().", true, [2, 7, 8]),
+                ("S#H(+1).", true, [4, 7, 8]),
+            ],
+        ),
+        make(
+            "Q.cs",
+            &[
+                ("Q#", true, [0, 6, 7]),
+                ("Q#J().", true, [2, 7, 8]),
+                ("Q#J(+1).", true, [4, 7, 8]),
+                ("Q#Y.", true, [6, 6, 7]),
+                ("Q#Z.", true, [7, 6, 7]),
+            ],
+        ),
+        doc(
+            "L/obj/Debug/net10.0/.NETCoreApp,Version=v10.0.AssemblyAttributes.cs",
+            vec![],
+        ),
+    ];
+    for (path, (directory, platform, _)) in users.iter().zip(projects) {
+        docs.push(make(
+            path,
+            &[
+                ("E#", false, [0, 0, 1]),
+                ("S#H(+1).", false, [0, 2, 3]),
+                ("Q#J(+1).", false, [0, 4, 5]),
+                ("Q#Z.", false, [0, 6, 7]),
+                ("Q#Y.", false, [0, 8, 9]),
+            ],
+        ));
+        let version = if directory.ends_with("net8.0") {
+            "8"
+        } else {
+            "10"
+        };
+        let name = format!("{directory}/.NETCoreApp,Version=v{version}.0.AssemblyAttributes.cs");
+        docs.push(doc(&name, vec![]));
+        if let Some(platform) = platform {
+            let library = "scip-dotnet nuget System.Runtime 10.0.0.0 Versioning";
+            let name = if platform {
+                "TargetPlatform"
+            } else {
+                "TargetFramework"
+            };
+            let symbol = format!("{library}/{name}Attribute#`.ctor`().");
+            let sites = vec![record(&symbol, false, &[0, 0, 1])];
+            docs.push(doc(&format!("{directory}/P.AssemblyInfo.cs"), sites));
+        }
+    }
+    f.export(&docs, Some("scip-dotnet"))?;
+    let db = f.open();
+    for (path, (directory, _, same)) in users.iter().zip(projects) {
+        let file = db.file(path, None)?;
+        let answers = [1, 3, 5, 7, 9].map(|at| file.page(1, at, false, 0).is_some());
+        assert_eq!(answers, [true, same, same, same, true], "{directory}");
+    }
+    Ok(())
+}
+
 /// The parser lists what it finds of a name that scip-dotnet did not record.
 #[tokio::test]
 async fn csharp_uses_from_the_parser_can_be_incomplete() -> Result<()> {
