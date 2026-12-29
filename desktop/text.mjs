@@ -564,6 +564,38 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   assert.deepEqual(problems, []);
   await press("s");
   await page.locator(".code:not(.split)").waitFor();
+  // Without the old numbers, Unified has one column of them. Removed lines keep theirs.
+  const numbers = (text) =>
+    code
+      .locator(".row")
+      .filter({ hasText: text })
+      .evaluate((row) => {
+        const shown = [...row.querySelectorAll(".number")].filter(
+          (el) =>
+            el.textContent &&
+            el.getClientRects().length &&
+            getComputedStyle(el).color !== "rgba(0, 0, 0, 0)",
+        );
+        const code = row.querySelector(".source").getBoundingClientRect().left;
+        return { shown: shown.map((el) => el.textContent), code };
+      });
+  const rows = ["keep59 ", "été old", "été new"];
+  const seen = async () => Promise.all(rows.map(numbers));
+  await wear({});
+  await centre("été new");
+  const both = await seen();
+  await wear({ "show.old_line_numbers": false });
+  await centre("été new");
+  const single = await seen();
+  assert.deepEqual(
+    [both, single].map((all) => all.map(({ shown }) => shown)),
+    [
+      [["60", "60"], ["61"], ["61"]],
+      [["60"], ["61"], ["61"]],
+    ],
+  );
+  for (const all of [both, single]) assert.equal(new Set(all.map(({ code }) => code)).size, 1);
+  assert.ok(single[0].code < both[0].code - 10);
   await wear({});
   agent("annotate", { review_id, set: "Sizes", clear: true });
 
