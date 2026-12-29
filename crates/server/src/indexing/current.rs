@@ -60,10 +60,16 @@ impl Watch {
     }
 }
 
+/// After this many tries, source that does not compile gets another one only so
+/// long after the last. The person may be at work on it for hours.
+const PAUSE: Duration = Duration::from_secs(600);
+
 /// The code that a build failed for, what its packages lacked, and how many failed
 /// in a row that nobody had asked for.
 #[derive(Clone, Default)]
 pub(super) struct Failure {
+    /// When it was, if the source did not compile.
+    unfinished: Option<Instant>,
     code: String,
     lacks: Option<String>,
     tries: u8,
@@ -88,11 +94,13 @@ impl Again {
         self.detached.contains(key) || self.without.contains(key.0)
     }
     /// Whether this would fail as it did before. An edit can help three times, and
-    /// so can installing packages.
+    /// so can installing packages. Source that did not compile can later.
     pub fn vain(&self, build: &build::Build) -> bool {
-        self.failed
-            .get(&build.key())
-            .is_some_and(|f| f.lacks == build.lacks && (f.tries >= TRIES || f.code == build.code))
+        self.failed.get(&build.key()).is_some_and(|f| {
+            let rests = f.unfinished.is_none_or(|at| at.elapsed() < PAUSE);
+            let often = f.tries >= TRIES && rests;
+            f.lacks == build.lacks && (often || f.code == build.code)
+        })
     }
 }
 
@@ -235,6 +243,15 @@ impl Watches {
             (changed || round.cancelled) && !w.stopped()
         })
     }
+    /// As if the pause after source that did not compile was over.
+    #[cfg(test)]
+    pub(super) fn rested(&self, repo: &str) {
+        self.with(repo, |w| {
+            for f in w.failed.values_mut() {
+                f.unfinished = f.unfinished.map(|at| at - PAUSE);
+            }
+        });
+    }
     /// The test waits itself, so a look starts nothing.
     #[cfg(test)]
     pub(super) fn waiting(&self, repo: &str) {
@@ -312,9 +329,16 @@ impl Watches {
         })
     }
 
-    /// Remembers which builds failed, for as long as they do. Whether a window has
-    /// to say so: about what nobody asked for, it does only once.
-    pub(super) fn failures(&self, directory: &Path, repo: &str, ended: &[build::Build]) -> bool {
+    /// Remembers which builds failed, for as long as they do. Gives those that a window
+    /// has to tell of: what nobody asked for only once, and source that does not
+    /// compile only when it did not for several builds.
+    pub(super) fn failures(
+        &self,
+        directory: &Path,
+        repo: &str,
+        ended: &[build::Build],
+    ) -> HashSet<Key> {
+        let mut early = HashSet::new();
         let of = |state| {
             ended
                 .iter()
@@ -331,20 +355,26 @@ impl Watches {
                 *f = Failure {
                     code: b.code.clone(),
                     lacks: b.lacks.clone(),
-                    tries: if same { f.tries } else { 0 } + u8::from(b.unasked),
+                    tries: if same { f.tries } else { 0 }.saturating_add(u8::from(b.unasked)),
+                    unfinished: b.unfinished().then(Instant::now),
                 };
+                if b.unfinished() && f.tries < TRIES {
+                    early.insert(b.key());
+                }
             }
         });
-        let mut new = false;
+        let mut news = HashSet::new();
         self.change(directory, FAILED, repo, |all| {
             for b in of("attached") {
                 all.remove(&name(b));
             }
-            for b in of("failed") {
-                new |= all.insert(name(b)) || !b.unasked;
+            for b in of("failed").filter(|b| !early.contains(&b.key())) {
+                if all.insert(name(b)) || !b.unasked {
+                    news.insert(b.key());
+                }
             }
         });
-        new
+        news
     }
 
     /// What one of the files says. It holds also after a restart.
@@ -528,6 +558,7 @@ impl crate::Api {
                 .filter(|i| i["language"] == p.recipe.language);
             own.any(|i| i["available"] == true)
                 && (p.recipe.needs.iter()).all(|n| build::find(n.program, n.homes, &path).is_some())
+                && !(p.recipe.language == "java" && java::lacks_jdk(|name| std::env::var_os(name)))
         };
         let found = projects(code, None).into_iter().filter(can);
         let found: HashSet<_> = found
@@ -739,7 +770,7 @@ impl crate::Api {
         let mut errors = ended.iter().filter_map(|b| b.error.as_deref());
         let round = Round {
             attached: is("attached"),
-            failed: is("failed"),
+            failed: ended.iter().any(|b| b.state == "failed" && !b.unfinished()),
             cancelled: is("cancelled"),
             changed: errors.any(|e| e.starts_with(crate::scip::CHANGED)),
         };

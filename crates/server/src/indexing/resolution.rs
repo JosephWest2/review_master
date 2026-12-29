@@ -103,19 +103,49 @@ fn read_input(path: &Path) -> Result<String> {
 pub(crate) type Seen = BTreeMap<PathBuf, Option<String>>;
 
 type Env = [(String, String)];
+/// Whether an index of this language depends on this variable.
+fn matters(language: &str, name: &str) -> bool {
+    match language {
+        // Where modules come from does not change what they are.
+        "go" => KEPT.contains(&name) && (name.starts_with("GO") || name == "CGO_ENABLED"),
+        "python" => name == "VIRTUAL_ENV",
+        "java" => ["JAVA", "JDK", "MAVEN", "GRADLE", "ANDROID"]
+            .iter()
+            .any(|p| name.starts_with(p)),
+        _ => false,
+    }
+}
+
+/// Those that it depends on and does not keep.
+pub(super) fn unkept(language: &str, env: &Env) -> Vec<String> {
+    let given = env.iter().filter(|(_, v)| !v.is_empty());
+    let names = given.map(|(k, _)| k);
+    names
+        .filter(|k| matters(language, k) && !KEPT.contains(&k.as_str()))
+        .cloned()
+        .collect()
+}
+
 pub(super) fn identity(language: &str, env: &Env) -> String {
-    let mut vars: Vec<_> = env
-        .iter()
-        .filter(|(k, _)| match language {
-            // Where modules come from does not change what they are.
-            "go" => KEPT.contains(&k.as_str()) && (k.starts_with("GO") || k == "CGO_ENABLED"),
-            "python" => k == "VIRTUAL_ENV",
-            _ => false,
-        })
-        .collect();
+    let mut vars: Vec<_> = env.iter().filter(|(k, _)| matters(language, k)).collect();
     vars.sort();
-    let go = (language == "go").then(|| tool(env));
-    blake3::hash(format!("{vars:?}{go:?}").as_bytes()).to_string()
+    let tool = match language {
+        "go" => Some(tool(env)),
+        "java" => {
+            let found = java::jdks(from(env)).into_iter();
+            Some(found.map(|j| j.home).next())
+        }
+        _ => None,
+    };
+    blake3::hash(format!("{vars:?}{tool:?}").as_bytes()).to_string()
+}
+
+/// The caller's value, or the daemon's where the caller gave none.
+pub(super) fn from(env: &Env) -> impl Fn(&str) -> Option<std::ffi::OsString> {
+    |name| {
+        let given = env.iter().find(|(k, _)| k == name);
+        given.map_or_else(|| std::env::var_os(name), |(_, v)| Some(v.into()))
+    }
 }
 
 fn tool(env: &Env) -> Option<PathBuf> {
@@ -185,6 +215,12 @@ impl Resolution {
                     }
                 }
                 "go.mod go.sum vendor/modules.txt"
+            }
+            "java" => {
+                for file in java::settings(from(env)) {
+                    self.record(file)?;
+                }
+                ""
             }
             _ => "",
         };

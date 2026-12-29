@@ -57,16 +57,19 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
 - Your standing instructions (`guidance.custom_instructions`) reach agents as your own words, so
   only your global settings can hold them. In a repository's settings the key is refused with a
   warning that leaves out its text.
-- An index build runs the repository's build scripts and macros, as building it would. It runs
+- An index build runs the repository's build scripts and macros, as building it would. For Java
+  that is its Maven or Gradle build, its wrapper script and the plugins they load. It runs
   only when an agent or the person asks for it, or by itself in a repository where the person
   has said yes (`index.build`). That is a setting of the person, and one in the repository's own
   file is refused with a warning. A yes is for a path, as in editors that ask
   whether to trust a folder: it covers whatever is there later, such as another person's branch or
-  another repository in the same place. The indexer runs as you, in the repository, with
+  another repository in the same place. The indexer runs as you, in the repository or, for Java, in a
+  private copy of it that keeps build output apart but confines nothing, with
   the daemon's environment plus the caller's `PATH`, toolchain and proxy variables. Its index
-  keeps those that are a path, a version or a flag, for later builds, and never a proxy or module server
-  address, which can hold a password. Without a caller's variables Go asks no server, because a
-  request could name a private module. The indexer can reach
+  keeps those that are a path, a version or a flag, for later builds. It never keeps a proxy, a module
+  server or the options for Java, Maven and Gradle, which can hold a password, only that such options
+  were given. Without a caller's variables Go asks no server, because a request could name a private
+  module. Maven and Gradle do, with the settings in your home directory. The indexer can reach
   the network, for dependencies, and any file you can. The repository's files decide only which
   of its own directories are built, never a command or a path outside it. A Python project's
   `.venv` can come with the repository, so it is only read, within a limit. Its Python runs only if
@@ -77,7 +80,9 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
   The daemon runs one build at a time. Cancellation, daemon shutdown, `index.timeout_minutes`
   and the sampled `index.memory_mb` bound cover the indexer's session, with every process it starts
   there. A child that leaves it, such as a compiler cache server starting a separate session, can keep running
-  and its memory no longer counts toward the limit. If memory cannot be measured, the build
+  and its memory no longer counts toward the limit. A Java build's children stay covered, because
+  Gradle always starts a daemon that way. They are found by their parent once a second, so only one
+  whose parent exited within that second escapes. If memory cannot be measured, the build
   reports that only the time limit is enforced.
 - The installer identifies each part of a release by its version, URL and pinned checksums. It checks the
   download against its pinned SHA-256 before unpacking and checks the installed program

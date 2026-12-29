@@ -1,11 +1,11 @@
 //! One index build at a time, in the daemon's background. The indexer runs
 //! in its own session so that cancelling, a bound or stopping the daemon ends
 //! the processes still in that session.
-use super::{Cause, Format, Recipe, install::Transfer};
+use super::{Cause, Format, Recipe, install::Transfer, java};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
@@ -108,6 +108,11 @@ impl Build {
     }
     pub(super) fn key(&self) -> super::Key {
         (self.language, self.project.clone())
+    }
+    /// Java needs source that compiles, which an edit half done is not. Another
+    /// edit ends that, so of a build that nobody asked for it is no failure at once.
+    pub(super) fn unfinished(&self) -> bool {
+        self.unasked && self.missing.as_deref() == Some(java::COMPILES.missing)
     }
     fn same(&self, other: &Self) -> bool {
         self.repo == other.repo && self.language == other.language && self.project == other.project
@@ -294,6 +299,8 @@ struct Place {
     files: Vec<String>,
     /// Other worktrees in the repository.
     worktrees: Vec<String>,
+    /// The private copy it is in, for a build that writes beside its sources.
+    copy: Option<java::Copy>,
 }
 
 impl Place {
@@ -473,11 +480,10 @@ impl Builds {
     }
 
     /// Keeps what a window says about these. Of a build that nobody asked for it
-    /// says only that it failed, if that is `new`, and not if that was because of
-    /// an edit.
-    pub(super) fn tell(&self, ended: &[Build], new: bool) {
+    /// says only that it failed, if that is one of the `news`.
+    pub(super) fn tell(&self, ended: &[Build], news: &std::collections::HashSet<super::Key>) {
         let count = |state| ended.iter().filter(|b| b.state == state).count();
-        let quiet = |b: &&Build| b.unasked && b.state == "failed" && (!new || b.edited());
+        let quiet = |b: &&Build| b.unasked && b.state == "failed" && !news.contains(&b.key());
         let attached = count("attached");
         let failed = count("failed") - ended.iter().filter(quiet).count();
         let unasked = ended.iter().all(|b| b.unasked);
@@ -647,7 +653,8 @@ impl Builds {
             memory,
             time,
         } = plan;
-        let within = |root: &Path| match project.as_str() {
+        let below = project.clone();
+        let within = |root: &Path| match below.as_str() {
             "." => root.to_owned(),
             project => root.join(project),
         };
@@ -659,6 +666,7 @@ impl Builds {
             separate: vec![],
             files: vec![],
             worktrees: vec![],
+            copy: None,
         };
         let installing = tokio::task::spawn_blocking({
             let data = data.clone();
@@ -695,21 +703,31 @@ impl Builds {
                 if recipe.language == "python" {
                     files = super::projects::sources(&snapshot, "python", &project);
                 }
-                let mut inputs =
-                    crate::scip::Inputs::capture(&root, snapshot, transfer, recipe.language)?;
+                let mut inputs = crate::scip::Inputs::capture(
+                    &root,
+                    snapshot,
+                    transfer.clone(),
+                    recipe.language,
+                )?;
                 inputs.built.project = project;
                 inputs.built.automatic = automatic;
                 inputs.built.id = id;
                 (inputs.built.owner, inputs.built.given) = (owner, given);
+                inputs.built.named = super::resolution::unkept(recipe.language, &env);
                 inputs.built.version = release["version"].as_str().unwrap_or_default().into();
                 inputs
                     .built
                     .resolution
                     .capture(&root, &directory, recipe.language, &env)?;
-                anyhow::Ok(Ok((program, inputs, separate, files, code)))
+                let mut copy = None;
+                if recipe.language == "java" {
+                    let home = java::home(recipe.home(&data), super::resolution::from(&env))?;
+                    copy = Some(java::copy(&reader, &root, &inputs, &home, &transfer)?);
+                }
+                anyhow::Ok(Ok((program, inputs, separate, files, code, copy)))
             }
         });
-        let (program, mut inputs, separate, files, code) = tokio::select! {
+        let (program, mut inputs, separate, files, code, copy) = tokio::select! {
             biased;
             _ = cancel.notify.notified() => return self.end(id, |b| b.state = "cancelled"),
             result = installing => match result {
@@ -728,6 +746,12 @@ impl Builds {
         place.separate = separate;
         place.files = files;
         place.worktrees = inputs.worktrees.iter().cloned().collect();
+        if let Some(copy) = copy {
+            place.directory.clone_from(&copy.directory);
+            place.expected.clone_from(&place.directory);
+            place.repo.clone_from(&copy.root);
+            place.copy = Some(copy);
+        }
         self.update(id, |b| b.code = code);
         let given = |name: &str| environment.iter().find(|(k, _)| k == name).map(|(_, v)| v);
         let mut path = given("PATH")
@@ -757,6 +781,14 @@ impl Builds {
             ));
             b.progress = format!("Starting {}", recipe.indexer);
         });
+        if let Some(copy) = place.copy.as_ref().filter(|c| !c.broken.is_empty()) {
+            let more = match copy.broken.len() {
+                n @ 4.. => format!(" and {} more", n - 3),
+                _ => String::new(),
+            };
+            let names = copy.broken[..copy.broken.len().min(3)].join(", ");
+            self.update(id, |b| b.warnings.push(format!("The build could not follow {names}{more}. A link that leads out of the repository or to an ignored file is left out, which can change the sources a build picks.")));
+        }
         let output = data.join("indexers").join(format!(".build-{id}.scip"));
         let mut environment = environment;
         environment.retain(|(k, _)| k != "PATH");
@@ -776,6 +808,7 @@ impl Builds {
                 time,
             )
             .await;
+        let _ = tokio::task::spawn_blocking(move || drop(place)).await;
         let result = match result {
             Ok(warnings) => {
                 self.update(id, |b| {
@@ -803,6 +836,7 @@ impl Builds {
             }
             Err(Outcome::Failed(e)) => b.fail(e),
             Err(Outcome::Io(e)) => b.fail(format!("Cannot prepare index files in {dir}. {e}")),
+            Err(Outcome::Needs(missing, supply)) => b.lack(&missing, &supply),
             Err(Outcome::Lacks(cause, line)) => {
                 b.lack(cause.missing, cause.supply);
                 b.error = Some(format!(
@@ -994,7 +1028,8 @@ impl Builds {
                     .run_command(id, cancel, recipe, place, check, memory, remaining())
                     .await?;
                 if !ok {
-                    if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
+                    if let Some((cause, line)) = log.causes(recipe.causes, false).into_iter().next()
+                    {
                         let offline = super::languages::GO_OFFLINE;
                         let offline = offline.iter().find(|c| !fetch && c.text == cause.text);
                         let Some(cause) = offline else {
@@ -1124,6 +1159,35 @@ impl Builds {
                     found = tokio::time::timeout(time, cargo) => found.unwrap_or_default(),
                 };
             }
+            "java" => {
+                let needs = |(missing, supply): (&str, &str), found: &str| {
+                    let supply = format!("{found} {supply}");
+                    Outcome::Needs(missing.into(), supply.trim().into())
+                };
+                let get = super::resolution::from(environment);
+                let jdk = java::working_jdk(java::jdks(&get))
+                    .await
+                    .map_err(|found| needs(java::JDK, &found))?;
+                // scip-java's compiler script takes java and javac from PATH, and
+                // an installed build tool can share a directory with another JDK.
+                let path = get("PATH").unwrap_or_default();
+                let mut dirs = vec![jdk.home.join("bin")];
+                dirs.extend(std::env::split_paths(&path));
+                let path = std::env::join_paths(&dirs).map_err(std::io::Error::other)?;
+                let tool = java::tool(root, &place.repo, &path)?.map_err(|n| needs(n, ""))?;
+                resolution.settings = json!({
+                    "JAVA_HOME":jdk.home,
+                    "java":jdk.version,
+                    "build":place.copy.as_ref().unwrap().names.shown(&tool.command)
+                });
+                resolution.record(jdk.home.join("release"))?;
+                dirs.insert(1, tool.directory.clone());
+                let path = std::env::join_paths(dirs).map_err(std::io::Error::other)?;
+                command
+                    .args(java::arguments(&tool, java::work(&place.repo)))
+                    .env("PATH", path)
+                    .env("JAVA_HOME", &jdk.home);
+            }
             _ => {}
         }
         command.stdout(Stdio::piped());
@@ -1150,7 +1214,7 @@ impl Builds {
         }
         drop(configs);
         warnings.extend(
-            log.causes(recipe.warnings)
+            log.causes(recipe.warnings, true)
                 .into_iter()
                 .filter_map(|(c, line)| match recipe.language {
                     "python" if line.contains("pyproject.toml") => {
@@ -1184,11 +1248,26 @@ impl Builds {
         }
         if success && output.is_file() {
             Ok(warnings)
-        } else if let Some((cause, line)) = log.causes(recipe.causes).into_iter().next() {
+        } else if let Some((cause, line)) = log.causes(recipe.causes, false).into_iter().next() {
             Err(Outcome::Lacks(cause, line))
+        } else if success && recipe.language == "java" {
+            Err(Outcome::Lacks(&java::NO_COMPILER, log.tail()))
         } else {
+            // A build can say in any words that it needs another JDK.
+            let jdk = if recipe.language == "java" {
+                let (version, home) = (
+                    &resolution.settings["java"],
+                    &resolution.settings["JAVA_HOME"],
+                );
+                let home = home.as_str().unwrap_or_default();
+                format!(
+                    " It ran with JDK {version} at {home}. If the project needs another, set JAVA_HOME to that one in the environment of the call that builds the index."
+                )
+            } else {
+                String::new()
+            };
             Err(Outcome::Failed(format!(
-                "{} stopped without an index. Its last output:\n{}",
+                "{} stopped without an index.{jdk} Its last output:\n{}",
                 recipe.indexer,
                 log.tail()
             )))
@@ -1240,8 +1319,7 @@ impl Builds {
         let mut child = command
             .spawn()
             .map_err(|e| Outcome::Failed(format!("Cannot start {}: {e}", recipe.indexer)))?;
-        let group = child.id().map(|p| p as i32);
-        let _guard = Group(group);
+        let group = Group::new(child.id().map(|p| p as i32), recipe.language == "java");
         let log = Arc::new(Mutex::new(Log {
             progress: recipe.progress,
             ..Log::default()
@@ -1258,9 +1336,13 @@ impl Builds {
         {
             let log = log.clone();
             let builds = self.changed.clone();
+            let names = place.copy.as_ref().map(|c| c.names.clone());
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stream).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
+                while let Ok(Some(mut line)) = lines.next_line().await {
+                    if let Some(names) = &names {
+                        line = names.shown(&line);
+                    }
                     log.lock().unwrap().push(line);
                     builds.send_modify(|v| *v += 1);
                 }
@@ -1280,7 +1362,7 @@ impl Builds {
                 ))),
                 used = async {
                     tick.tick().await;
-                    if enforcing { self.measure(id, resident(group)).await } else { None }
+                    if enforcing { self.measure(id, group.resident()).await } else { None }
                 } => {
                     enforcing = used.is_some();
                     if used.is_some_and(|bytes| bytes > memory) {
@@ -1408,6 +1490,7 @@ enum Outcome {
     Io(std::io::Error),
     Cancelled,
     Failed(String),
+    Needs(String, String),
     Lacks(&'static Cause, String),
 }
 
@@ -1460,16 +1543,31 @@ impl Log {
     fn tail(&self) -> String {
         Vec::from(self.lines.clone()).join("\n")
     }
-    /// Each cause found, with the first line that shows it.
-    fn causes(&self, causes: &'static [Cause]) -> Vec<(&'static Cause, String)> {
+    /// Each cause found, with the first line that shows it. What a tool only
+    /// warns of did not stop it. rust-analyzer's log level, WARN, is not such
+    /// a warning: it reports what cargo failed on.
+    fn causes(&self, causes: &'static [Cause], warned: bool) -> Vec<(&'static Cause, String)> {
+        let warning = |line: &str| {
+            let start = line.trim_start();
+            start.starts_with("[warn")
+                || start.starts_with("warning:")
+                || line.contains(": warning:")
+        };
+        let shows = |line: &str, text: &str| {
+            let mut rest = line;
+            text.split('*').all(|part| {
+                let found = rest.split_once(part);
+                rest = found.map_or("", |(_, after)| after);
+                found.is_some()
+            })
+        };
         causes
             .iter()
             .filter_map(|c| {
-                let line = self
-                    .head
-                    .iter()
-                    .chain(&self.lines)
-                    .find(|l| l.to_lowercase().contains(c.text))?;
+                let line = self.head.iter().chain(&self.lines).find(|l| {
+                    let line = l.to_lowercase();
+                    shows(&line, c.text) && (warned || !warning(&line))
+                })?;
                 Some((c, line.trim().to_owned()))
             })
             .collect()
@@ -1489,12 +1587,19 @@ pub(super) fn find(program: &str, homes: &[&str], path: &std::ffi::OsStr) -> Opt
         })
 }
 
-/// The processes in the session this one leads, with the memory each holds.
-/// Go runs its compilers in a process group of their own, so a group would
-/// leave them out.
-fn members(leader: i32) -> Option<Vec<(i32, u64)>> {
+struct Process {
+    id: i32,
+    parent: Option<i32>,
+    /// The one that leads its session.
+    session: i32,
+    bytes: Option<u64>,
+}
+
+/// All processes, with nothing in place of what cannot be read or understood. That
+/// matters only for those of a build.
+fn processes() -> Option<Vec<Process>> {
     // SAFETY: getsid only queries a PID.
-    let ours = |pid: &i32| unsafe { libc::getsid(*pid) } == leader;
+    let session = |id| unsafe { libc::getsid(id) };
     let mut found = vec![];
     #[cfg(target_os = "linux")]
     {
@@ -1502,64 +1607,132 @@ fn members(leader: i32) -> Option<Vec<(i32, u64)>> {
         let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
         for entry in std::fs::read_dir("/proc").ok()? {
             let entry = entry.ok()?;
-            let name = entry.file_name();
-            let pid = name.to_str().and_then(|n| n.parse().ok());
-            let Some(pid) = pid.filter(ours) else {
+            let Some(id) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
                 continue;
             };
-            let stat = match std::fs::read_to_string(entry.path().join("statm")) {
-                Ok(s) => s,
-                // It ended before this opened the file, or before it read it.
-                Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => continue,
-                Err(_) => return None,
+            let read = |file| std::fs::read(entry.path().join(file));
+            // Newer kernels give no exact memory in the first one.
+            let (stat, memory) = (read("stat"), read("statm"));
+            let gone =
+                |e: &std::io::Error| matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ESRCH));
+            // It ended before this opened a file, or before it read it.
+            if stat.as_ref().is_err_and(gone) || memory.as_ref().is_err_and(gone) {
+                continue;
+            }
+            let number = |text: &[u8], at| {
+                let text = std::str::from_utf8(text).ok()?;
+                text.split_whitespace().nth(at)?.parse::<u64>().ok()
             };
-            let pages: u64 = stat.split_whitespace().nth(1)?.parse().ok()?;
-            found.push((pid, pages * page));
+            // The name in parentheses can hold anything, also half a letter.
+            let parent = stat.ok().and_then(|stat| {
+                let end = stat.iter().rposition(|b| *b == b')')?;
+                number(&stat[end + 1..], 1)?.try_into().ok()
+            });
+            let pages = memory.ok().and_then(|memory| number(&memory, 1));
+            found.push(Process {
+                id,
+                parent,
+                session: session(id),
+                bytes: pages.map(|pages| pages * page),
+            });
         }
     }
     #[cfg(not(target_os = "linux"))]
     {
         let mut ps = std::process::Command::new("/bin/ps");
-        let out = ps.args(["-A", "-o", "pid=,rss="]).output().ok()?;
+        let out = ps.args(["-A", "-o", "pid=,ppid=,rss="]).output().ok()?;
         for line in std::str::from_utf8(&out.stdout).ok()?.lines() {
             let mut fields = line.split_whitespace();
-            let pid = fields.next()?.parse().ok()?;
-            if ours(&pid) {
-                found.push((pid, fields.next()?.parse::<u64>().ok()? << 10));
-            }
+            let id = fields.next()?.parse().ok()?;
+            found.push(Process {
+                id,
+                parent: fields.next()?.parse().ok(),
+                session: session(id),
+                bytes: fields.next()?.parse::<u64>().ok().map(|kb| kb << 10),
+            });
         }
     }
     Some(found)
 }
 
-pub(super) async fn resident(leader: Option<i32>) -> Option<u64> {
-    let leader = leader?;
-    let found = tokio::task::spawn_blocking(move || members(leader));
-    let total = found.await.ok()??.iter().map(|(_, bytes)| bytes).sum();
-    (total > 0).then_some(total)
+/// The processes in the session that the indexer leads. Go runs its compilers in
+/// a process group of their own, so a group would leave them out. For Java also
+/// what left the session: a Gradle daemon leads its own and outlives its parent,
+/// so remember it by id and session. Other builds can start servers that the
+/// person's own builds go on to use, such as a compiler cache.
+#[derive(Clone)]
+struct Tree {
+    leader: Option<i32>,
+    follow: bool,
+    known: Arc<Mutex<HashSet<(i32, i32)>>>,
 }
 
-fn kill(leader: i32) {
-    // SAFETY: these are processes the indexer started, and a negative PID
-    // names the group it leads. One being started now can appear later.
-    for _ in 0..10 {
-        unsafe { libc::kill(-leader, libc::SIGKILL) };
-        let left = members(leader).unwrap_or_default();
-        let left: Vec<_> = left.iter().filter(|(_, bytes)| *bytes > 0).collect();
-        if left.is_empty() {
-            return;
+impl Tree {
+    fn members(&self) -> Option<Vec<(i32, Option<u64>)>> {
+        let leader = self.leader?;
+        let all = processes()?;
+        let mut known = self.known.lock().ok()?;
+        let ours = |p: &&Process| p.session == leader || known.contains(&(p.id, p.session));
+        let mut ids: HashSet<i32> = all.iter().filter(ours).map(|p| p.id).collect();
+        while self.follow
+            && all
+                .iter()
+                .any(|p| p.parent.is_some_and(|id| ids.contains(&id)) && ids.insert(p.id))
+        {}
+        let found = || all.iter().filter(|p| ids.contains(&p.id));
+        if self.follow {
+            *known = found().map(|p| (p.id, p.session)).collect();
         }
-        for (pid, _) in left {
-            unsafe { libc::kill(*pid, libc::SIGKILL) };
-        }
+        Some(found().map(|p| (p.id, p.bytes)).collect())
     }
 }
 
-struct Group(Option<i32>);
+/// Ends the whole tree when dropped.
+pub(super) struct Group(Tree);
+
+impl Group {
+    pub(super) fn new(leader: Option<i32>, follow: bool) -> Self {
+        Self(Tree {
+            leader,
+            follow,
+            known: Default::default(),
+        })
+    }
+
+    pub(super) async fn resident(&self) -> Option<u64> {
+        let tree = self.0.clone();
+        let found = tokio::task::spawn_blocking(move || tree.members());
+        total(&found.await.ok()??)
+    }
+}
+
+/// The memory of these together. Not known if that of one is not.
+pub(super) fn total(members: &[(i32, Option<u64>)]) -> Option<u64> {
+    let total = members
+        .iter()
+        .map(|(_, bytes)| *bytes)
+        .sum::<Option<u64>>()?;
+    (total > 0).then_some(total)
+}
+
 impl Drop for Group {
     fn drop(&mut self) {
-        if let Some(group) = self.0 {
-            kill(group);
+        let Some(leader) = self.0.leader else {
+            return;
+        };
+        // SAFETY: these are processes the indexer started, and a negative PID
+        // names the group it leads. One being started now can appear later.
+        for _ in 0..10 {
+            // Before anything ends, as a parent leads to what left the session.
+            let left = self.0.members().unwrap_or_default();
+            unsafe { libc::kill(-leader, libc::SIGKILL) };
+            let left: Vec<_> = left.iter().filter(|(_, bytes)| *bytes != Some(0)).collect();
+            if left.is_empty() {
+                return;
+            }
+            for (pid, _) in left {
+                unsafe { libc::kill(*pid, libc::SIGKILL) };
+            }
         }
     }
 }
