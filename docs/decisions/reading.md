@@ -337,7 +337,7 @@ can take gigabytes.
 **Decision.** The code view is there twice, as a main pane and a second one. `v` opens in the second
 and `g` in the main one, wherever the name is. The second pane stays until the person closes it, has a
 history of its own, and shows one side of a file in the version of the main pane. The keys act in the
-pane that the pointer last moved in.
+pane that the pointer last moved in or the wheel last turned in.
 
 **Status.** From the owner 2026-12-28 ([#133](https://github.com/JosephWest2/review_master/issues/133)). Built.
 

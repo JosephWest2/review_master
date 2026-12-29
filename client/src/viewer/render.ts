@@ -215,6 +215,8 @@ export function renderCode(
   // keeps it, and one that does not show it hands it on.
   let pressed: Point | undefined;
   let handed: Position["pressed"];
+  // The line that the footer names.
+  let named: Point | undefined;
   const { pressed: click, headId, baseId } = options.position ?? {};
   if (
     click &&
@@ -682,7 +684,10 @@ export function renderCode(
   function target(hover = false, button = false) {
     const chosen =
       !hover &&
-      (clicked() || (button && pressed && visible(pressed.row) && pressed));
+      (clicked() ||
+        (button && pressed && visible(pressed.row) && pressed) ||
+        // It crosses blank space below a short file as well.
+        (button && blank && named && visible(named.row) && named));
     if (selection?.pendingSide || (!chosen && !pinned && blank)) return;
     const at = chosen || { row: active, side, column };
     const cell = lines.has(at.row) && rows.data.get(at.row)?.[at.side];
@@ -703,7 +708,9 @@ export function renderCode(
       return;
     }
     const at = target(false, true);
-    if (at) options.report(at.cell.line, at.side);
+    if (!at) return;
+    named = { row: at.row, side: at.side, column: at.column };
+    options.report(at.cell.line, at.side);
   }
   function markName() {
     if (drag && !selection) return;
