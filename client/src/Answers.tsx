@@ -535,8 +535,11 @@ export function Summary(props: {
         <Show when={revision().payload.stats}>
           {(stats) => (
             <>
-              {stats().files} files · +{stats().added ?? "?"} −
-              {stats().removed ?? "?"} ·{" "}
+              {stats().files} files ·{" "}
+              {/* Past a limit only the files are counted. */}
+              <Show when={typeof stats().added === "number"}>
+                +{stats().added} −{stats().removed} ·{" "}
+              </Show>
             </>
           )}
         </Show>

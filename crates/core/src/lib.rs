@@ -113,6 +113,8 @@ pub enum Missing {
     Thread,
     #[error("thread in this review")]
     ReviewThread,
+    #[error("held comment with this text")]
+    HeldComment,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -140,6 +142,12 @@ pub enum Conflict {
     Ended,
     #[error("That revision already has an answer. Use submit_revision to send a new revision.")]
     Answered,
+    #[error("This comment is already published. A reply can correct it.")]
+    Published,
+    #[error(
+        "Several held comments have this text. Name the thread too, or change them in the window."
+    )]
+    SameText,
     #[error("Another reply already answered this push")]
     PushAnswered,
     #[error("Thread {0} is not open")]

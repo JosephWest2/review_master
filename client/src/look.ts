@@ -1,4 +1,5 @@
 import {
+  batch,
   createEffect,
   createMemo,
   createRenderEffect,
@@ -158,6 +159,11 @@ const writtenText: Record<string, RegExp> = {
   "interface-scale": /^[\d.]+$/,
   "code-scale": /^[\d.]+$/,
   "line-spacing": /^[\d.]+$/,
+  "list-spacing": /^[\d.]+$/,
+  "prose-scale": /^[\d.]+$/,
+  "note-height": /^\d+vh$/,
+  "document-width": /^(\d+ch|100cqw)$/,
+  "card-lines": /^\d+$/,
   "tab-width": /^\d+$/,
   "interface-font": /^([\w-]+|"([^"\\]|\\.)+")$/,
   "code-font": /^([\w-]+|"([^"\\]|\\.)+")$/,
@@ -165,6 +171,13 @@ const writtenText: Record<string, RegExp> = {
 let shownText = "";
 // For what a script has to size itself.
 export const [interfaceScale, setInterfaceScale] = createSignal(1);
+export const [listSpacing, setListSpacing] = createSignal(1);
+// The rows of the lists that draw only those in view, in pixels. A list gives
+// its own to the style sheets as --row-height.
+export const listRow = (pixels: number) =>
+  pixels * interfaceScale() * listSpacing();
+// A row of search results, uses and an agent's places.
+export const resultRow = () => listRow(28);
 
 export function applyText(text: Text, force = false) {
   const root = document.documentElement;
@@ -175,8 +188,13 @@ export function applyText(text: Text, force = false) {
     settingsStyle.setProperty(`--${name}`, value);
   Object.assign(root.dataset, text.data);
   // A stylesheet can set any number. Rows without height would never fill a list.
-  const scale = getComputedStyle(root).getPropertyValue("--interface-scale");
-  setInterfaceScale(Math.max(0.1, Number(scale)));
+  const page = getComputedStyle(root);
+  const share = (name: string) =>
+    Math.max(0.1, Number(page.getPropertyValue(name)));
+  batch(() => {
+    setInterfaceScale(share("--interface-scale"));
+    setListSpacing(share("--list-spacing"));
+  });
   document.dispatchEvent(new Event("rvw-font"));
   restyle();
   try {
