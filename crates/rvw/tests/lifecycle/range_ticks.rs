@@ -447,6 +447,10 @@ fn an_entry_takes_in_no_neighbour() {
     let new =
         "fn all() {\n    one();\n    two();\n    last();\n}\n\nfn last() {\n    three();\n}\n";
     assert_eq!(after(old, [1, 5], new), json!([1, 5]));
+    // A blank line at its end is like any other one.
+    let old = "fn all() {\n    one();\n    two();\n}\n\nfn next() {}\n";
+    let new = old.replace("one();", "one();\n\n");
+    assert_eq!(after(old, [1, 5], &new), json!([1, 7]));
 }
 
 #[test]

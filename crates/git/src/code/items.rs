@@ -355,7 +355,7 @@ fn own_ends(rows: &[Row], [a, b]: Range, [start, end]: &mut Range) {
     let [first, last] = [text(a), text(b)];
     let inside = |r: &&Row| r.base > Some(a) && r.base < Some(b);
     let old = rows.iter().filter(inside);
-    let whole = last.is_some_and(|t| !t.starts_with([' ', '\t']))
+    let whole = last.is_some_and(|t| !t.is_empty() && !t.starts_with([' ', '\t']))
         && !old.clone().any(|r| Some(&r.text) == last);
     let kept: Vec<_> = old.filter_map(|r| r.head).collect();
     let within = |from, to| {
@@ -386,8 +386,8 @@ fn own_ends(rows: &[Row], [a, b]: Range, [start, end]: &mut Range) {
     let ends = within(after, *end).find(|(_, t)| Some(*t) == last);
     *end = ends.map_or(*end, |(n, _)| n);
     let before = kept.min().unwrap_or(end) - 1;
-    let starts = within(*start, before).filter(|(_, t)| Some(*t) == first);
-    *start = starts.last().map_or(*start, |(n, _)| n);
+    let starts = within(*start, before).rfind(|(_, t)| Some(*t) == first);
+    *start = starts.map_or(*start, |(n, _)| n);
 }
 
 impl Operation<'_> {
