@@ -10,7 +10,7 @@ export function noteReview({ agent }, repo) {
       {
         id: "long",
         path: "counts.ts",
-        note: `Check **counts** and [units](https://example.invalid/).\n\n${"- Compare totals.\n".repeat(24)}`,
+        note: `Check **counts** and [units](https://example.invalid/).\n\n${"- Compare totals.\n".repeat(24)}\nSee [the manual](https://example.invalid/manual).`,
       },
       { id: "brief", path: "more.ts", note: "# Brief" },
       { id: "inline", path: "more.ts", note: "- Check `foo`" },
@@ -105,11 +105,46 @@ export async function fileNotes(page, review, window) {
       await page.context().unroute("https://example.invalid/");
     }
     await folded();
-    // The keyboard can reach one that is out of view, so the note opens for it.
+    // The keyboard can reach one that is out of view. The note opens, and shows it.
+    const inView = async (name) => {
+      await expanded();
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+      const [focused, box, links] = await bar.evaluate((note) => {
+        const { top, bottom } = note.getBoundingClientRect();
+        const lines = [...document.activeElement.getClientRects()];
+        return [
+          document.activeElement.textContent,
+          [top, bottom],
+          lines.map((r) => [r.top, r.bottom]),
+        ];
+      });
+      assert.equal(focused, name);
+      for (const [top, bottom] of links)
+        assert.ok(top >= box[0] && bottom <= box[1], `${name} is at ${top}, the note at ${box}`);
+    };
     await toggle.focus();
     await page.keyboard.press("Shift+Tab");
-    await expanded();
-    assert.ok(await link.evaluate((el) => el === document.activeElement));
+    await inView("the manual (https://example.invalid/manual)");
+    // From the other side, after the note was read to its end.
+    await toggle.press("End");
+    await page.waitForFunction(() => {
+      const note = document.querySelector(".note");
+      return note.scrollTop > 0 && note.scrollTop + note.clientHeight >= note.scrollHeight - 1;
+    });
+    await toggle.press("Enter");
+    await folded();
+    await bar.evaluate((note) => {
+      const controls = [...document.querySelectorAll("button, select, input, a[href]")];
+      controls
+        .filter((el) => note.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING)
+        .filter((el) => !el.disabled && el.checkVisibility())
+        .at(-1)
+        .focus();
+    });
+    await page.keyboard.press("Tab");
+    await inView("units (https://example.invalid/)");
     await toggle.click();
     await folded();
     await text.click();

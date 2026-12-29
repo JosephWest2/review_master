@@ -146,12 +146,15 @@ export function Note(props: {
         }, 550);
       } else if (event.detail < 2) toggle();
     }
-    // Tab can reach a link in a part of the note that is not shown.
+    // Tab can reach a link in a part of the note that is not shown. The browser has
+    // scrolled to it by the folded height, so the open note does that again.
     function focus({ target }: FocusEvent) {
-      if (more() && (target as Element).matches("a:focus-visible")) {
-        cancel();
-        props.expand(true);
-      }
+      const link = target as Element;
+      if (!more() || props.expanded || !link.matches("a:focus-visible")) return;
+      cancel();
+      props.expand(true);
+      const [at, box] = [link, bar].map((el) => el.getBoundingClientRect());
+      bar.scrollTop += (at.top + at.bottom - box.top - box.bottom) / 2;
     }
     document.addEventListener("pointerdown", cancel, true);
     bar.addEventListener("focusin", focus);
