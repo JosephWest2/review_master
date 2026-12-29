@@ -229,7 +229,8 @@ pub(super) fn targets(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
         let text = fs::read(file).unwrap_or_default();
         String::from_utf8_lossy(&text).matches(".csproj").count()
     };
-    let solutions = [of("sln"), of("slnx")].concat();
+    let mut solutions = [of("sln"), of("slnx")].concat();
+    solutions.retain(|file| count(file) > 0);
     // The first of several with as many.
     let solution = solutions.into_iter().rev().max_by_key(count);
     Ok(solution.map_or_else(|| of("csproj"), |s| vec![s]))
@@ -323,6 +324,8 @@ mod tests {
         write("A.csproj", "<TargetFrameworks>net8.0;</TargetFrameworks>");
         assert_eq!(load(), ["A.csproj", "B.csproj"]);
         assert!(!several(dir.path(), &targets(dir.path()).unwrap()));
+        write("0.sln", "\"C.vcxproj\"");
+        assert_eq!(load(), ["A.csproj", "B.csproj"]);
         write("a.sln", "\"A.csproj\" \"B.csproj\"");
         write("b.slnx", "\"A.csproj\" \"B.csproj\"");
         write("c.sln", "\"A.csproj\"");
