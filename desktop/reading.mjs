@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { change } from "./installation.mjs";
+import { changeAndRead } from "./installation.mjs";
 import { frames } from "./navigation.mjs";
 
 const paragraph =
@@ -643,7 +643,7 @@ export async function readReview(page, root, env, rvw) {
 
   // A changed setting is named as in Settings. Its notice goes by itself, but not
   // from under the pointer.
-  await change(page, "notify.setting_ms", 500);
+  await changeAndRead(page, "notify.setting_ms", 500);
   execFileSync(rvw, ["config", "set", "viewer.usage_rows=5"], options);
   const changed = notices.filter({ hasText: "Agent harvest changed Usage rows → 5" });
   await changed.hover();
