@@ -788,11 +788,26 @@ async function outsideEdits(page, env, config) {
   config("set", "assistant.address=http://example.invalid/private");
   config("unset", "assistant.address");
   const notice = page.locator(".messages > div").filter({ hasText: "changed Address" });
-  await notice.nth(1).waitFor();
-  for (const text of await notice.allTextContents()) assert.doesNotMatch(text, /→|private/);
+  await notice.waitFor();
+  assert.doesNotMatch(await notice.textContent(), /→|private/);
+  // Steps in a field leave one notice, and a change from elsewhere has its own.
+  const steps = page.locator(".messages > div").filter({ hasText: "changed Usage rows" });
+  const own = steps.filter({ hasText: /^Reader/ });
+  const usage = dialog.getByLabel("Usage rows", { exact: true });
+  await usage.focus();
+  for (const value of [9, 10, 11]) {
+    await page.keyboard.press("ArrowUp");
+    await own.filter({ hasText: `→ ${value}` }).waitFor();
+  }
+  assert.equal(await own.count(), 1);
+  assert.ok((await steps.count()) > 1);
   await dialog.getByRole("button", { name: /Close/ }).click();
   // It fades for a moment, and the next phase opens Settings again.
   await dialog.waitFor({ state: "detached" });
+  // Its Undo takes back the last step.
+  await own.getByRole("button", { name: "Undo" }).click();
+  await own.filter({ hasText: "→ 10" }).waitFor();
+  config("unset", "viewer.usage_rows");
 }
 
 async function diffAppearance(page) {

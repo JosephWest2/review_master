@@ -1701,6 +1701,38 @@ async fn agent_thread_state_survives_restart_and_marks_answered_reviews() {
 }
 
 #[tokio::test]
+async fn a_person_sees_whether_they_acted_last_on_a_discussion() {
+    let db = Clock::default().memory().await;
+    let id = submit(&db, "first").await;
+    let thread = comment(&db, id).await;
+    let last = async || db.view(id, None).await.unwrap().threads[0].person_last;
+    let agent = async |body: Option<&str>, state| {
+        let input = Reply {
+            thread,
+            body: body.map(Into::into),
+            state,
+            ..Default::default()
+        };
+        db.reply("s".into(), None, input).await.unwrap();
+    };
+    agent(Some("Because."), None).await;
+    db.resolve(thread, true).await.unwrap();
+    db.resolve(thread, false).await.unwrap();
+    assert!(last().await);
+    // Written before the agent acts and published after it.
+    db.hold_comments(id, true).await.unwrap();
+    db.human_reply(thread, "Still wrong".into(), false)
+        .await
+        .unwrap();
+    agent(None, Some(State::Addressed)).await;
+    assert!(!last().await);
+    db.publish(id).await.unwrap();
+    assert!(last().await);
+    agent(Some("Fixed."), None).await;
+    assert!(!last().await);
+}
+
+#[tokio::test]
 async fn agent_release_returns_open_work_to_waiters_without_replaying_changes() {
     let clock = Clock::default();
     let db = clock.memory().await;

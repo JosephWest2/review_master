@@ -153,6 +153,8 @@ interface Message {
   text: string;
   toast?: "brief" | "failed" | "kept";
   appearance?: string[];
+  // Who changed which settings. The next change of the same replaces it.
+  repeats?: string;
   // The settings whose change was not saved. Settings takes it down.
   unsaved?: string[];
   // The daemon could not be reached. It goes once the daemon answers again.
@@ -887,12 +889,21 @@ export function App() {
         return `${c.label ?? c.key}${value}${c.scope ? ` · ${c.scope}` : ""}`;
       }),
     );
+    // Only the last of several steps can be undone, so that one is offered.
+    const repeats = JSON.stringify([
+      event.by,
+      ...(changes ?? []).map((c) => [c.scope, c.key]),
+    ]);
     const notice = passing({
       text: `${changer(event.by)} changed ${text}`,
+      repeats,
       action: "Undo",
       run: () => act("undo_settings", { id: event.id }),
     });
-    setMessages((messages) => [...messages, notice]);
+    setMessages((messages) => [
+      ...messages.filter((m) => m.repeats !== repeats),
+      notice,
+    ]);
   }
   const waits = (id: string) =>
     inbox().queue.find((e) => e.review.id === id && !e.opened);
