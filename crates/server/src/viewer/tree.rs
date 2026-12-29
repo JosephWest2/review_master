@@ -21,6 +21,8 @@ pub(super) struct Filter {
     /// With more files than fit one page, and without a pattern, what is directly in
     /// these folders. The root is "".
     folders: Option<Vec<String>>,
+    /// Only these of the files, as a search found them.
+    paths: Option<Vec<String>>,
 }
 
 pub(super) fn pattern(field: &str, s: &str) -> Result<Option<Regex>> {
@@ -210,8 +212,8 @@ pub(super) fn page(
         return names(view);
     }
     let limit = filter.limit.unwrap_or(1024);
-    if !(1..=4096).contains(&limit) {
-        return Err(invalid("Use 1 to 4096 files per page"));
+    if !(1..=16384).contains(&limit) {
+        return Err(invalid("Use 1 to 16384 files per page"));
     }
     let include = pattern("include", &filter.include)?;
     let exclude = pattern("exclude", &filter.exclude)?;
@@ -253,6 +255,11 @@ pub(super) fn page(
         paths.extend(top.map(|(path, _)| path));
         let mut any = view.at.files().keys();
         paths.extend(any.find(|path| opens(view, path)));
+    } else if let Some(asked) = &filter.paths {
+        let changed = |path: &str| Some(changes?.get_key_value(path)?.0);
+        let there = |path: &str| Some(view.at.files().get_key_value(path)?.0);
+        let changed = |path: &String| changed(path).or_else(|| there(path).filter(|_| every));
+        paths.extend(asked.iter().filter_map(changed));
     } else if every {
         paths.extend(view.at.files().keys());
         paths.extend(&listed.deleted);
@@ -302,7 +309,7 @@ pub(super) fn page(
                 first = Some((rank, First { path, changed }));
             }
         }
-        if folders.is_none() && total >= start && files.len() < limit && path_bytes < 256 * 1024 {
+        if folders.is_none() && total >= start && files.len() < limit && path_bytes < 1 << 20 {
             path_bytes += path.len() + previous.map_or(0, str::len);
             files.push(listed.file(path));
         }

@@ -140,6 +140,68 @@ fn plain_directory_is_immutable_and_comparison_is_optional() {
 }
 
 #[test]
+fn a_snapshot_with_one_list_of_all_files_still_opens() {
+    let r = Repo::new();
+    r.file("a", "1");
+    r.file("b", "2");
+    r.commit();
+    let mut side = r.reader.capture("HEAD").unwrap();
+    let store = DirectoryStore::new(r._tmp.path().join("cache")).unwrap();
+    // As earlier versions saved it.
+    let id = side["manifest"].as_str().unwrap();
+    let mut saved: Value = serde_json::from_slice(&store.get(id, 1 << 20).unwrap()).unwrap();
+    saved.as_object_mut().unwrap().remove("parts").unwrap();
+    let shot = r.shot("HEAD");
+    saved["files"] = shot
+        .files()
+        .iter()
+        .map(|(p, e)| (p.clone(), json!(e)))
+        .collect();
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    let key = gix_object::compute_hash(gix_hash::Kind::Sha256, gix_object::Kind::Blob, &bytes);
+    let key = key.unwrap().to_string();
+    store.put(&key, &bytes).unwrap();
+    side["manifest"] = json!(key);
+    let payload = json!({"head":side,"base":null});
+    let revision = core::Revision {
+        payload,
+        ..Default::default()
+    };
+    let (saved, _) = r.reader.saved(&revision).unwrap();
+    assert!(saved.files() == shot.files() && saved.files().len() == 2);
+}
+
+/// An edit saves what it changed, and leaves the parts of all other files as they are.
+#[test]
+fn versions_share_the_parts_that_are_the_same() {
+    let r = Repo::new();
+    fs::create_dir(r.path.join("d")).unwrap();
+    for i in 0..6000 {
+        r.file(&format!("d/{i}"), "");
+    }
+    r.commit();
+    let cache = r._tmp.path().join("cache");
+    r.reader.capture("HEAD").unwrap();
+    let before = objects(&cache);
+    assert!(before > 4, "{before}");
+    r.file("d/17", "edited");
+    fs::remove_file(r.path.join("d/3000")).unwrap();
+    r.file("d/new", "");
+    r.reader.capture("WORKTREE").unwrap();
+    // The manifest, the text of a file and at most one part for each of the three.
+    let new = objects(&cache) - before;
+    assert!((3..=5).contains(&new), "{new}");
+    let view = (r.shot("WORKTREE"), r.shot("HEAD"));
+    let view = r.reader.compare(&view.0, Some(&view.1)).unwrap();
+    let paths: Vec<_> = view.changed_paths().unwrap().keys().collect();
+    assert_eq!(paths, ["d/17", "d/new"]);
+    // The tree is the one that Git makes of the same files.
+    r.git(&["add", "-A"]);
+    let tree = r.git(&["write-tree"]);
+    assert_eq!(r.shot("WORKTREE").tree(), tree);
+}
+
+#[test]
 fn renames_of_a_large_folder_and_of_the_closest_files() {
     let r = Repo::new();
     let text = |id: &str, changed: usize| {

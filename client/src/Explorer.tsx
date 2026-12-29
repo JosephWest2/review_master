@@ -163,6 +163,8 @@ for (const [icon, patterns] of Object.entries({
 
 // Files in one page. A tree with more is read folder by folder.
 const limit = 4096;
+// The same with a filter, which has no folders to open one by one.
+const many = 16384;
 
 function treeIcon(node: Branch) {
   const name = node.name.toLowerCase();
@@ -489,8 +491,8 @@ export function Explorer(props: {
       const rootNode = branch("", 0);
       rootNode.name = basename(scope);
       let offset: number | null = 0;
-      const files = new Map<string, File>();
-      const matches = new Set<string>();
+      // What a search found, whose status and place on the list are asked for.
+      let found = Promise.resolve();
       let scanning = !!contentFilters,
         paging = true,
         started = false,
@@ -527,6 +529,10 @@ export function Explorer(props: {
         touched.add(folder);
         added++;
       }
+      let begins!: () => void;
+      const first = new Promise<void>((done) => {
+        begins = done;
+      });
       const scan =
         contentFilters &&
         search<string>(
@@ -540,15 +546,21 @@ export function Explorer(props: {
           signal,
           (paths) => {
             if (!paths.length) return;
-            for (const name of paths) {
-              matches.add(name);
-              const file = files.get(name);
-              if (file) add(file);
-            }
-            publish();
+            const ask = async () => {
+              const { files } = await request<Page>(
+                "file_tree",
+                { ...snapshot, ...filters, paths, limit: many },
+                signal,
+              );
+              for (const file of files) add(file);
+              publish();
+            };
+            // An invalid pattern is known after the first page.
+            found = Promise.all([found, first]).then(ask);
           },
         )
-          .then((warning) => {
+          .then(async (warning) => {
+            await found;
             scanning = false;
             publish();
             if (!signal.aborted) setScanNotice(warning);
@@ -560,6 +572,7 @@ export function Explorer(props: {
               setFailure(String(error));
             }
           });
+      const all = () => !Object.values(filters).some(Boolean);
       while (offset !== null && !signal.aborted) {
         let page: Page;
         try {
@@ -569,7 +582,8 @@ export function Explorer(props: {
               ...snapshot,
               ...filters,
               navigation,
-              limit,
+              // The files of a search are asked for by their names.
+              limit: contentFilters ? 1 : all() ? limit : many,
               offset,
               folders: contentFilters ? undefined : untrack(folders),
             },
@@ -623,13 +637,8 @@ export function Explorer(props: {
             [...paths, ...(more ? [`and ${more} more`] : [])].join("\n"),
           );
         }
-        paging = page.next !== null;
-        if (contentFilters) {
-          for (const file of page.files) {
-            files.set(file.path, file);
-            if (matches.has(file.path)) add(file);
-          }
-        } else {
+        paging = page.next !== null && !contentFilters;
+        if (!contentFilters) {
           for (const file of page.files) add(file);
           if (page.folders) {
             rootNode.waits = true;
@@ -641,7 +650,8 @@ export function Explorer(props: {
         if (!offset) props.touched(page.touched);
         if (!offset && page.first)
           props.first(page.first.path, page.first.changed);
-        offset = page.next;
+        offset = paging ? page.next : null;
+        begins();
       }
       await scan;
     }

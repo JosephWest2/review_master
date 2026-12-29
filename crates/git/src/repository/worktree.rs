@@ -310,6 +310,122 @@ fn index_stamp(path: &Path) -> Result<Option<IndexStamp>> {
     }
 }
 
+/// Splits Git's list between its records, into parts of about this size. Git ends a path
+/// with a NUL and writes five lines after it.
+fn records(mut raw: &[u8], size: usize) -> Vec<&[u8]> {
+    let mut parts = vec![];
+    while raw.len() > size {
+        let end = raw[size..].iter().position(|b| *b == 0).and_then(|nul| {
+            let lines = raw[size + nul..].iter().enumerate();
+            let ends = lines.filter(|(_, b)| **b == b'\n');
+            Some(size + nul + ends.map(|(i, _)| i).nth(4)? + 1)
+        });
+        let Some(end) = end else { break };
+        let (part, rest) = raw.split_at(end);
+        parts.push(part);
+        raw = rest;
+    }
+    parts.push(raw);
+    parts
+}
+
+/// A part of the index, in its order.
+#[derive(Default)]
+struct Indexed {
+    files: Vec<(String, Entry)>,
+    candidates: Vec<Candidate>,
+    omitted: Snapshot,
+    first: String,
+    last: String,
+}
+
+impl Indexed {
+    fn read<'b>(
+        mut input: &'b [u8],
+        dir: &'b fs::File,
+        [index_time, before]: [(i64, i64); 2],
+        only: Option<&BTreeSet<String>>,
+        deadline: Instant,
+        budgets: &Budgets,
+    ) -> Result<Self> {
+        let mut found = Self::default();
+        let mut places = Places {
+            root: dir,
+            open: vec![],
+        };
+        let wanted = |path: &str| only.is_none_or(|paths| paths.contains(path));
+        let mut last = "";
+        while !input.is_empty() {
+            ensure!(Instant::now() < deadline, "repository operation timed out");
+            let n = input
+                .iter()
+                .position(|b| *b == 0)
+                .context("missing index path")?;
+            let record = &input[..n];
+            input = &input[n + 1..];
+            let (cached, placeholder) = cached_stat(&mut input)?;
+            let tab = record
+                .iter()
+                .position(|b| *b == b'\t')
+                .context("invalid index record")?;
+            let Some(path) = safe_name(&mut found.omitted, &record[tab + 1..]) else {
+                continue;
+            };
+            if !wanted(path) {
+                continue;
+            }
+            let meta = std::str::from_utf8(&record[..tab])?;
+            let mut fields = meta.split(' ');
+            let skip = fields.next() == Some("S");
+            let mode = u32::from_str_radix(fields.next().context("missing mode")?, 8)?;
+            let id = fields.next().context("missing index id")?;
+            ensure!(
+                fields.next() == Some("0"),
+                "unmerged index entry {}",
+                diagnostic(path)
+            );
+            check_id(id)?;
+            // Git keeps its index in this order.
+            ensure!(last < path, "duplicate index entry");
+            if last.is_empty() {
+                found.first = path.into();
+            }
+            last = path;
+            if found.files.len() + found.candidates.len() >= budgets.files {
+                return Err(budgets.too_many_files());
+            }
+            let entry = Entry {
+                id: id.into(),
+                mode,
+                size: 0,
+            };
+            if !skip && mode != 0o160000 {
+                let Some(stat) = places
+                    .stat(path)
+                    .with_context(|| format!("Cannot read {}", diagnostic(path)))?
+                else {
+                    continue;
+                };
+                if placeholder
+                    || !verify::older(&stat, before)
+                    || !clean(&stat, cached, mode, index_time)
+                {
+                    found.candidates.push(Candidate {
+                        path: path.into(),
+                        index: Some(entry),
+                        size: (placeholder || cached[2] != 0).then_some(cached[8]),
+                        extra: false,
+                    });
+                    continue;
+                }
+            }
+            found.files.push((path.into(), entry));
+        }
+        found.last = last.into();
+        Ok(found)
+    }
+}
+
 /// The blobs of the checkout.
 #[derive(Default)]
 struct Protected<'a> {
@@ -411,87 +527,56 @@ impl Operation<'_> {
         self.capture(Some(paths), self.reader.budgets.bytes)
     }
 
-    fn index_files<'b>(
+    /// A look at each file takes much longer than its line, so several threads share them.
+    fn index_files(
         &self,
-        mut input: &'b [u8],
-        dir: &'b fs::File,
-        index_time: (i64, i64),
-        before: (i64, i64),
+        raw: &[u8],
+        dir: &fs::File,
+        times: [(i64, i64); 2],
         only: Option<&BTreeSet<String>>,
         shot: &mut Snapshot,
     ) -> Result<(BTreeMap<String, Entry>, Vec<Candidate>)> {
-        let mut candidates = Vec::new();
-        let mut files = BTreeMap::new();
-        let mut places = Places {
-            root: dir,
-            open: vec![],
-        };
-        let wanted = |path: &str| only.is_none_or(|paths| paths.contains(path));
-        let mut last = "";
-        while !input.is_empty() {
-            self.check()?;
-            let n = input
-                .iter()
-                .position(|b| *b == 0)
-                .context("missing index path")?;
-            let record = &input[..n];
-            input = &input[n + 1..];
-            let (cached, placeholder) = cached_stat(&mut input)?;
-            let tab = record
-                .iter()
-                .position(|b| *b == b'\t')
-                .context("invalid index record")?;
-            let Some(path) = safe_name(shot, &record[tab + 1..]) else {
-                continue;
-            };
-            if !wanted(path) {
-                continue;
-            }
-            let meta = std::str::from_utf8(&record[..tab])?;
-            let mut fields = meta.split(' ');
-            let skip = fields.next() == Some("S");
-            let mode = u32::from_str_radix(fields.next().context("missing mode")?, 8)?;
-            let id = fields.next().context("missing index id")?;
-            ensure!(
-                fields.next() == Some("0"),
-                "unmerged index entry {}",
-                diagnostic(path)
-            );
-            check_id(id)?;
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4));
+        let (deadline, budgets) = (self.deadline, &self.reader.budgets);
+        let read = |part| Indexed::read(part, dir, times, only, deadline, budgets);
+        let read = &read;
+        let parts: Vec<Result<Indexed>> = std::thread::scope(|scope| {
+            let mut parts = records(raw, raw.len().div_ceil(workers).max(1 << 20));
+            // This thread reads the last one, often all of it.
+            let last = parts.pop().unwrap_or_default();
+            let others: Vec<_> = parts
+                .into_iter()
+                .map(|part| scope.spawn(move || read(part)))
+                .collect();
+            let last = read(last);
+            let others = others.into_iter().map(|run| {
+                run.join()
+                    .unwrap_or_else(|_| bail!("cannot read the index"))
+            });
+            others.chain([last]).collect()
+        });
+        let (mut files, mut candidates) = (Vec::new(), Vec::new());
+        let mut end = String::new();
+        for part in parts {
+            let part = part?;
             // Git keeps its index in this order.
-            ensure!(last < path, "duplicate index entry");
-            last = path;
-            if files.len() + candidates.len() >= self.reader.budgets.files {
-                return Err(self.reader.budgets.too_many_files());
+            ensure!(
+                end < part.first || part.first.is_empty(),
+                "duplicate index entry"
+            );
+            if !part.last.is_empty() {
+                end = part.last;
             }
-            let entry = Entry {
-                id: id.into(),
-                mode,
-                size: 0,
-            };
-            if !skip && mode != 0o160000 {
-                let Some(stat) = places
-                    .stat(path)
-                    .with_context(|| format!("Cannot read {}", diagnostic(path)))?
-                else {
-                    continue;
-                };
-                if placeholder
-                    || !verify::older(&stat, before)
-                    || !clean(&stat, cached, mode, index_time)
-                {
-                    candidates.push(Candidate {
-                        path: path.into(),
-                        index: Some(entry),
-                        size: (placeholder || cached[2] != 0).then_some(cached[8]),
-                        extra: false,
-                    });
-                    continue;
-                }
-            }
-            files.insert(path.into(), entry);
+            shot.omitted_count += part.omitted.omitted_count;
+            shot.omitted.extend(part.omitted.omitted);
+            shot.omitted.truncate(32);
+            files.extend(part.files);
+            candidates.extend(part.candidates);
         }
-        Ok((files, candidates))
+        if files.len() + candidates.len() > budgets.files {
+            return Err(budgets.too_many_files());
+        }
+        Ok((files.into_iter().collect(), candidates))
     }
 
     fn listings(
@@ -500,7 +585,6 @@ impl Operation<'_> {
         plain: bool,
         only: Option<&BTreeSet<String>>,
         before: (i64, i64),
-        head: Option<&Snapshot>,
     ) -> Result<(Snapshot, BTreeMap<String, Entry>, Vec<Candidate>)> {
         let root = &self.reader.root;
         let wanted = |path: &str| only.is_none_or(|paths| paths.contains(path));
@@ -550,6 +634,11 @@ impl Operation<'_> {
             usize::MAX
         };
         let stamp = index.as_deref().map(index_stamp).transpose()?.flatten();
+        if let Some(index) = &index {
+            // The index has about 100 bytes for a file.
+            let size = fs::metadata(index).map_or(0, |file| file.len());
+            self.allow(size as usize / 100);
+        }
         let budgets = self.reader.budgets.clone();
         let (raw, others, extra) = self.listing(|op, _| {
             op.run_with(cmd, &[], move |out, room| {
@@ -559,8 +648,6 @@ impl Operation<'_> {
                 Ok((raw.len() + others.len(), (raw, others, extra)))
             })
         })?;
-        // The longest list has about 200 bytes for a file.
-        self.allow(raw.len() / 200);
         let time = match (index, stamp) {
             (Some(path), Some(stamp)) if index_stamp(&path)? == Some(stamp) => (stamp.2, stamp.3),
             _ => (0, 0),
@@ -569,8 +656,8 @@ impl Operation<'_> {
             omitted_count: extra,
             ..Default::default()
         };
-        let (mut files, mut candidates) =
-            self.index_files(&raw, dir, time, before, only, &mut shot)?;
+        let (files, mut candidates) =
+            self.index_files(&raw, dir, [time, before], only, &mut shot)?;
         drop(raw);
         let mut extras = 0;
         for bytes in others.split(|b| *b == 0).filter(|p| !p.is_empty()) {
@@ -596,8 +683,6 @@ impl Operation<'_> {
                 extra: !plain,
             });
         }
-
-        self.sizes(&mut files, head)?;
         Ok((shot, files, candidates))
     }
 
@@ -702,17 +787,33 @@ impl Operation<'_> {
         if !plain && self.text(&["rev-parse", "--show-object-format"])? == "sha256" {
             kind = Kind::Sha256;
         }
-        let mut head = None;
+        let mut id = String::new();
         if !plain && only.is_none() {
             // --revs-only returns no revision for an unborn branch.
-            let id = self.text(&["rev-parse", "--revs-only", "HEAD"])?;
-            if !id.is_empty() {
-                check_id(&id)?;
-                head = Some(self.commit(&id)?);
-            }
+            id = self.text(&["rev-parse", "--revs-only", "HEAD"])?;
         }
+        // Git lists both at the same time.
+        let mut other = self.reader.operation();
+        other.deadline = self.deadline;
+        let (listed, head) = std::thread::scope(|scope| {
+            let commit = (!id.is_empty()).then(|| {
+                scope.spawn(|| {
+                    check_id(&id)?;
+                    other.commit(&id)
+                })
+            });
+            let listed = self.listings(&dir, plain, only, before);
+            let head = commit.map(|commit| {
+                commit
+                    .join()
+                    .unwrap_or_else(|_| bail!("cannot read the commit"))
+            });
+            (listed, head)
+        });
+        let head = head.transpose()?;
+        let (mut shot, mut files, candidates) = listed?;
         let head = head.as_ref();
-        let (mut shot, mut files, candidates) = self.listings(&dir, plain, only, before, head)?;
+        self.sizes(&mut files, head)?;
         shot.checkout = head.and_then(|head| head.commit.clone());
         let protected = Protected {
             files: head.map(|head| &head.files),

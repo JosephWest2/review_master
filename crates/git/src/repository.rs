@@ -244,6 +244,7 @@ impl Operation<'_> {
         let mut folders = BTreeMap::from([(String::new(), tree)]);
         while !pending.is_empty() {
             self.check()?;
+            self.allow(pending.len());
             let ids: Vec<_> = pending.iter().map(|(_, id)| id.clone()).collect();
             let trees = self.listing(|op, limit| op.batch(&ids, "tree", limit))?;
             for ((prefix, _), data) in std::mem::take(&mut pending).into_iter().zip(trees) {
@@ -332,9 +333,10 @@ impl Operation<'_> {
         Ok(())
     }
 
-    /// The time for one operation is enough for a repository of a usual size.
+    /// The time for one operation is meant for a repository of a usual size. A disk that has
+    /// not read these files lately can need this much more.
     fn allow(&mut self, files: usize) {
-        self.deadline += Duration::from_micros(20 * files as u64);
+        self.deadline += Duration::from_micros(50 * files as u64);
     }
 
     /// Names, ids and sizes of files have a limit that goes with the number of files, and

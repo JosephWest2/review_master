@@ -641,3 +641,12 @@ fn unreadable_tracked_directory_names_the_index_path() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_long_index_is_split_between_its_records() {
+    let record = |i: usize| format!("H 100644 {i:040} 0\ta\n{i}\0  ctime: 1:2\n\n\n\n  flags: 0\n");
+    let raw: String = (0..100).map(record).collect();
+    let parts = records(raw.as_bytes(), 500);
+    assert!(parts.len() > 10 && parts.concat() == raw.as_bytes());
+    assert!(parts.iter().all(|part| part.starts_with(b"H ")));
+}

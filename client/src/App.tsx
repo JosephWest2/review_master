@@ -1957,6 +1957,8 @@ export function App() {
     const every = behaviour("viewer.refresh_ms");
     let pause = every;
     let again = 0;
+    // In a very large repository a look takes seconds, so it rests for four times as long.
+    let rested = 0;
     let held = false;
     // The lines on screen at the last look, and a moment ago.
     let looked = "";
@@ -1995,6 +1997,7 @@ export function App() {
         panel()
       )
         return;
+      if (performance.now() < rested) return;
       const lines = String(viewer()?.seen());
       const rests = lines !== looked && lines === passing;
       passing = lines;
@@ -2009,7 +2012,10 @@ export function App() {
       try {
         const id = navigation;
         const seen = viewer()?.seen();
+        const start = performance.now();
         const result = await capture({ from, refresh: true, watching, seen });
+        const end = performance.now();
+        rested = end + Math.min(4 * (end - start), 60_000);
         if (stopped || id !== navigation || busy()) return;
         if (result.unchanged) {
           setWatchError("");
