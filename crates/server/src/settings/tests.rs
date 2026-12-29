@@ -532,7 +532,10 @@ async fn reader_appearance_uses_global_defaults_and_undo() {
         assert!(d.check(&json!(low)).is_ok() && d.check(&json!(high)).is_ok());
         for refused in [json!(low - 1), json!(high + 1)] {
             let error = d.check(&refused).unwrap_err().to_string();
-            assert!(error.contains(&format!("{key} accepts {low}–{high}")), "{error}");
+            assert!(
+                error.contains(&format!("{key} accepts {low}–{high}")),
+                "{error}"
+            );
         }
     }
     // Any installed font by name, and nothing that a style sheet could misread.
