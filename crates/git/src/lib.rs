@@ -6,7 +6,7 @@ mod files;
 mod kept;
 mod repository;
 mod settings;
-pub use command::{exhausted, limit_children};
+pub use command::{exhausted, limit_children, unreadable};
 pub use repository::{IndexStamps, Refusal, Repository, ShallowRepository, refusal, repository_at};
 pub use settings::{Budgets, Configuration, Policy, ProjectFiles, ProjectRevision};
 
