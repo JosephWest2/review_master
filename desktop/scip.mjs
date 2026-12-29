@@ -1054,7 +1054,10 @@ async function indexOffer(page, near, cli, agent) {
     // to it does nothing in another one.
     await open(page, left);
     await offer(page).waitFor();
+    const last = page.waitForResponse(events);
     await page.route(events, () => {});
+    // The daemon tells nothing from here on.
+    await last;
     await open(page, yes);
     await offer(page).waitFor({ state: "detached" });
     const refused = await page.evaluate(async (repo) => {
