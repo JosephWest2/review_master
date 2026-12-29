@@ -159,7 +159,7 @@ export async function openWhileTyping(
   // What an agent shows in this window waits as well, and the agent hears it.
   const { review_id: current } = review;
   const show = (session, what) => agent("show", { review_id: current, ...what }, session).offered;
-  const label = (n) => ({ path, lines: [n + 4, n + 4], quote: `label ${n}` });
+  const label = (n) => ({ path, lines: [n + 4, n + 4] });
   const guide = page.locator(".messages .bar").filter({ hasText: "guide wants to show" });
   assert.equal(show("guide", { locations: [label(40)] }), true);
   await guide.filter({ hasText: `${path}:44` }).waitFor();
