@@ -2288,7 +2288,7 @@ Count all three.`,
   await clearFiles.click();
   assert.equal(await lacks.inputValue(), "");
   // An expression ends with it, whoever set it.
-  await include.fill("k*p");
+  await include.fill("*p");
   await find('.file[data-path="extra"]').waitFor({ state: "detached" });
   await find('.file[data-path="keep"]').waitFor();
   await clearFiles.click();
