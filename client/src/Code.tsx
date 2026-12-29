@@ -132,6 +132,13 @@ export interface Display {
   };
 }
 
+// What the footer says of a pane: a line of it, and the side that is pointed at.
+export interface Status {
+  text: string;
+  side?: Side;
+  indexed?: boolean;
+}
+
 export function Code(props: {
   pane: Pane;
   // What goes around it, such as the place for the other pane.
@@ -160,7 +167,7 @@ export function Code(props: {
   // Says what a link did not find, until the next one.
   say: (text: string) => void;
   source: (page?: Page) => void;
-  report: (status: string, side?: Side, indexed?: boolean) => void;
+  report: (status: Status) => void;
   display: (display?: Display) => void;
   expand: (
     kind: Kind,
@@ -441,7 +448,7 @@ export function Code(props: {
     setVisible(false);
     setNotices("");
     setCut("");
-    props.report("");
+    props.report({ text: "" });
     if (!input || place.target?.missing) {
       setMessage(
         place.target?.missing
@@ -565,7 +572,7 @@ export function Code(props: {
             if (!documentTo(place.heading))
               props.say(`${page.path} has no heading “${place.heading}”`);
           setMessage("");
-          props.report("Markdown");
+          props.report({ text: "Markdown" });
           props.ready();
           return;
         } catch (error) {
@@ -722,23 +729,22 @@ export function Code(props: {
               ? `The end of this file does not show, because the browser cannot draw a page this tall. Smaller text ${page.comparison && input.layout !== "new" ? "or New only " : ""}shows more of it, and your editor shows all`
               : "",
           ),
-        report: (line, side) => {
+        report: (line, side, pointed) => {
           const { links } = file;
           const attached = links.attached(side);
           const limit = !attached && links.leftOut(side);
           const text = `${language} · ${side} line ${line}`;
           const cut = file.page?.[side].syntax?.limit;
-          props.report(
-            [
-              text,
-              limit && `Index incomplete: ${limit}`,
-              cut && `Colors incomplete: ${cut}`,
-            ]
-              .filter(Boolean)
-              .join(" · "),
-            side,
-            attached,
-          );
+          const parts = [
+            text,
+            limit && `Index incomplete: ${limit}`,
+            cut && `Colors incomplete: ${cut}`,
+          ];
+          props.report({
+            text: parts.filter(Boolean).join(" · "),
+            side: pointed,
+            indexed: links.attached(pointed),
+          });
         },
       });
       props.viewer(viewer);

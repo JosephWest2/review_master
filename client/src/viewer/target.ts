@@ -190,6 +190,12 @@ function sourceEdge(
   }
 }
 
+// The first line that a selection covers, which can still have to be read.
+export function firstMarked(rows: Rows, selection: Selection) {
+  const { first, end } = selectionBounds(selection);
+  return sourceEdge(rows, selection.anchor.side, first.row, end, 1);
+}
+
 // The first and last cells of a selection, for the reader and for agents.
 // A caret at the start of a line after a hunk also covers the hidden lines
 // before it. Old lines that New only leaves out are not selected.

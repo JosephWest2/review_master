@@ -55,7 +55,14 @@ import {
   starting,
   unread,
 } from "./behaviour";
-import { Code, type Display, markdown, openRows, refreshIndexes } from "./Code";
+import {
+  Code,
+  type Display,
+  markdown,
+  openRows,
+  refreshIndexes,
+  type Status,
+} from "./Code";
 import {
   type Command,
   closes,
@@ -307,8 +314,7 @@ export function App() {
     openMarkdown === "automatic"
       ? undefined
       : openMarkdown === "rendered" && !target?.base_lines?.length;
-  const [status, setStatus] = createSignal("");
-  const [indexed, setIndexed] = createSignal<boolean>();
+  const [status, setStatus] = createSignal<Status>({ text: "" });
   const [indexes, setIndexes] = createSignal<Side>();
   const [indexChange, setIndexChange] = createSignal(0);
   // When each of these last opened. The place that a load brings closes what was
@@ -363,7 +369,7 @@ export function App() {
     const warn = (text: string) =>
       toast(text, "failed", {
         action: text === cut ? "Show" : "Show why",
-        run: () => setIndexes(statusSide),
+        run: () => setIndexes(status().side ?? "head"),
       });
     if (restarted) {
       if (going(last) && !going(now)) warn(cut);
@@ -407,13 +413,12 @@ export function App() {
         : all,
     );
   });
-  let statusSide: Side = "head";
   function toggleIndexes() {
     setSummary(false);
     if (indexes()) {
       setIndexes();
       focusReader();
-    } else setIndexes(statusSide);
+    } else setIndexes(status().side ?? "head");
   }
   function toggleSummary() {
     setIndexes();
@@ -764,6 +769,12 @@ export function App() {
     visit,
     fail,
   );
+  // The footer names the line that the Comment button takes.
+  const named = createMemo(() => {
+    const [here, beside] = [status().text, second.status().text];
+    const v = second.reading(true);
+    return v && v === second.viewer() ? beside : here;
+  });
   createEffect(
     on(
       () => behaviour("viewer.context_lines"),
@@ -3309,7 +3320,7 @@ export function App() {
       ...second.commands(),
       ...(inSecond ? second.steps() : []),
       { id: "find_file", run: () => modal("finder") },
-      ...((inSecond ? second.viewer() : reader())?.commands() ?? []),
+      ...second.keysOf(inSecond ? second.viewer() : reader()),
       {
         id: "comment",
         enabled: documentMode() && editable() && !inSecond,
@@ -4284,11 +4295,7 @@ export function App() {
                       v.focus();
                     }
                   }}
-                  report={(text, side, attached) => {
-                    setStatus(text);
-                    statusSide = side ?? "head";
-                    setIndexed(attached);
-                  }}
+                  report={setStatus}
                   display={setDisplay}
                   expand={expandRemoved}
                   takeFocus={takeFocus}
@@ -4403,7 +4410,7 @@ export function App() {
               <span class="cut">
                 {/* In here it takes no room from the buttons, which could wrap. */}
                 <output>{building()}</output>
-                {status()} {review() ? ` · Revision ${num()}` : ""}
+                {named()} {review() ? ` · Revision ${num()}` : ""}
               </span>
               <Show when={git()}>
                 <button
@@ -4414,8 +4421,8 @@ export function App() {
                   onClick={toggleIndexes}
                 >
                   Indexes
-                  {indexed() !== undefined &&
-                    (indexed() ? " · SCIP" : " · Parser")}
+                  {status().indexed !== undefined &&
+                    (status().indexed ? " · SCIP" : " · Parser")}
                 </button>
               </Show>
             </footer>

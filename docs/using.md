@@ -82,7 +82,7 @@ setting does stands beside it in Settings. What is decided but not built is in [
   outside the repository.
 - `Alt-←` and `Alt-→` go back and forward. `Esc` or `q` closes what is open.
 - The second pane stays while you go on in the main one. The keys for a name or a line act in the pane
-  you last pointed at, except `f`. `Shift-v` moves it to the side or below, and `q` closes it.
+  you last pointed at or scrolled, except `f`. `Shift-v` moves it to the side or below, and `q` closes it.
 - Where there are several places, a list opens at the name, and lists of up to three names stay open.
   `F8` and `Shift-F8` step through a list.
 - The status line says who answers: the built-in *Parser*, or *SCIP*, an exact index that knows types.

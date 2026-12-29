@@ -184,7 +184,7 @@ beside an agent (#1078).
 **Decision.** The code view is there twice. `v` opens in the second pane and `g` in the main one,
 wherever the name is. The second pane stays until the person closes it, has a history of its own, and
 shows one side of a file in the version of the main pane. The keys act in the pane that the pointer last
-moved in.
+moved in or the wheel last turned in.
 
 **Status.** From the owner 2026-12-28 ([#133](https://github.com/JosephWest2/review_master/issues/133)).
 Built.

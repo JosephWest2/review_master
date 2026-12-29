@@ -939,7 +939,7 @@ export function feedback(
           !props.instead && (!active() || !(viewer() ?? second.viewer()))
         }
         onClick={() =>
-          props.instead && second.active(true) === "main"
+          props.instead && !second.reading(true)
             ? props.instead()
             : comment(false, true)
         }
