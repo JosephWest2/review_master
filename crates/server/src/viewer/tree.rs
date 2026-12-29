@@ -11,7 +11,13 @@ pub(super) struct Filter {
     exclude: String,
     changed_only: bool,
     offset: usize,
+    /// Instead of an offset, a page with this path in the middle, or where it
+    /// would be. It is for pages without a pattern.
+    around: Option<String>,
     limit: Option<usize>,
+    /// All files that open, by path and status only, for a window that finds one
+    /// by its name.
+    names: bool,
 }
 
 pub(super) fn pattern(field: &str, s: &str) -> Result<Option<Regex>> {
@@ -38,11 +44,73 @@ struct File<'a> {
     items: Vec<&'a str>,
 }
 
+/// What a window opens when nothing else says so: the first changed file. When none
+/// has changed, the README of the root, else the first file there, else the first
+/// one. The order is that of the tree.
+#[derive(Serialize)]
+struct First<'a> {
+    path: &'a str,
+    changed: bool,
+}
+
+fn rank(path: &str, changed: bool) -> u8 {
+    let name = path.to_ascii_lowercase();
+    match name.split_once('.') {
+        _ if changed => 0,
+        Some(("readme", "md")) => 1,
+        None if name == "readme" => 2,
+        Some(("readme", extension)) if !extension.contains(['.', '/']) => 2,
+        _ if !name.contains('/') => 3,
+        _ => 4,
+    }
+}
+
+/// A symlink does not open, nor does a file that was one.
+fn opens(view: &Comparison<'_>, path: &str) -> bool {
+    let (before, after) = view.entries(path);
+    before.into_iter().chain(after).all(|e| e.mode != 0o120000)
+}
+
+/// The file that a link in the root names.
+fn named<'a>(reader: &Reader, view: &Comparison<'a>, link: &str) -> Option<&'a str> {
+    let text = reader.link_texts(view.at, &[link]).ok()?.pop()??;
+    let path = std::str::from_utf8(&text).ok()?;
+    let (path, _) = view
+        .at
+        .files()
+        .get_key_value(path.strip_prefix("./").unwrap_or(path))?;
+    opens(view, path).then_some(path)
+}
+
+fn names(view: &Comparison<'_>) -> Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct Name<'a> {
+        path: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<Status>,
+    }
+    let changes = view.changed_paths();
+    let files = view.at.files().iter().filter(|(_, e)| e.mode != 0o120000);
+    let files = files.map(|(path, _)| Name {
+        path,
+        status: changes.and_then(|c| c.get(path)).map(|c| c.status),
+    });
+    json(BTreeMap::from([("files", files.collect::<Vec<_>>())]))
+}
+
 fn omitted(s: Option<&Snapshot>) -> Value {
     json!({"count":s.map_or(0,Snapshot::omitted_count),"paths":s.map_or(&[][..],Snapshot::omitted)})
 }
 
-pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -> Result<Vec<u8>> {
+pub(super) fn page(
+    reader: &Reader,
+    view: &Comparison<'_>,
+    revision: &Revision,
+    filter: Filter,
+) -> Result<Vec<u8>> {
+    if filter.names {
+        return names(view);
+    }
     let limit = filter.limit.unwrap_or(1024);
     if !(1..=4096).contains(&limit) {
         return Err(invalid("Use 1 to 4096 files per page"));
@@ -59,6 +127,11 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         }
     }
     let changes = view.changed_paths();
+    let touched = items
+        .iter()
+        .filter(|(path, _)| changes.is_some_and(|c| c.contains_key(**path)))
+        .flat_map(|(_, ids)| ids.iter().copied())
+        .collect();
     let mut paths = BTreeSet::new();
     if !filter.changed_only || changes.is_none() {
         paths.extend(view.at.files().keys());
@@ -66,7 +139,24 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
     if let Some(changes) = changes {
         paths.extend(changes.keys());
     }
+    let (start, position) = filter
+        .around
+        .as_deref()
+        .map_or((filter.offset, None), |path| {
+            let mut bytes = 0;
+            let path = view.canonical(path).to_owned();
+            let near = paths.range::<String, _>(..&path).rev().take(limit / 2);
+            // The page ends early with very long paths. This one has to be on it.
+            let near = near.take_while(|path| {
+                bytes += path.len();
+                bytes < 64 * 1024
+            });
+            let near = near.count();
+            let position = paths.range::<String, _>(..&path).count();
+            (position - near, Some(position))
+        });
     let mut files = vec![];
+    let mut first: Option<(u8, First)> = None;
     let mut total = 0;
     // The unfiltered tree contains the head plus base-only deletions.
     // Renames already appear at the new path. Count before path matching,
@@ -84,7 +174,22 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         {
             continue;
         }
-        if total >= filter.offset && files.len() < limit && path_bytes < 256 * 1024 {
+        let changed = change.is_some();
+        let rank = rank(path, changed);
+        if first.as_ref().is_none_or(|(best, _)| rank < *best) {
+            // A README is often a link to the one in another folder.
+            let opened = if opens(view, path) {
+                Some(path.as_str())
+            } else if matches!(rank, 1 | 2) && start == 0 {
+                named(reader, view, path)
+            } else {
+                None
+            };
+            if let Some(path) = opened {
+                first = Some((rank, First { path, changed }));
+            }
+        }
+        if total >= start && files.len() < limit && path_bytes < 256 * 1024 {
             path_bytes += path.len() + previous.map_or(0, str::len);
             let (before, after) = view.entries(path);
             files.push(File {
@@ -98,27 +203,101 @@ pub(super) fn page(view: &Comparison<'_>, revision: &Revision, filter: Filter) -
         }
         total += 1;
     }
-    let offset = filter.offset.min(total);
+    let offset = start.min(total);
     let next = offset + files.len();
     #[derive(Serialize)]
     struct Page<'a> {
         comparison: bool,
         offset: usize,
+        /// Where the path that was asked for is in the list, or would be.
+        position: Option<usize>,
         next: Option<usize>,
         total: usize,
         unfiltered_total: usize,
         files: Vec<File<'a>>,
+        first: Option<First<'a>>,
+        /// The reading list's entries for changed files.
+        touched: Vec<&'a str>,
         omitted: Value,
+        maybe_changed: Value,
         notices: &'a [rvw_git::Notice],
     }
+    let shots = std::iter::once(view.at).chain(view.base);
+    let uncertain: BTreeSet<_> = shots.flat_map(Snapshot::uncertain).collect();
     json(Page {
         comparison: changes.is_some(),
         offset,
+        position,
         next: (next < total).then_some(next),
         total,
         unfiltered_total,
         files,
+        first: first.map(|(_, first)| first),
+        touched,
         omitted: json!({"head":omitted(Some(view.at)),"base":omitted(view.base)}),
+        maybe_changed: json!({"count":uncertain.len(),"paths":uncertain.iter().take(32).collect::<Vec<_>>()}),
         notices: &view.notices,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_opens_on_its_readme() {
+        let mut paths = [
+            ".github/README.md",
+            ".github/logo.svg",
+            "README",
+            "README.de.md",
+            "Readme.md",
+            "a.rs",
+            "docs/readme.md",
+        ];
+        paths.sort_by_key(|path| super::rank(path, *path == "docs/readme.md"));
+        assert_eq!(
+            paths[..5],
+            [
+                "docs/readme.md",
+                "Readme.md",
+                "README",
+                "README.de.md",
+                "a.rs"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_page_can_begin_around_a_file() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for i in 0..10 {
+            std::fs::write(repo.join(format!("f{i}")), "").unwrap();
+        }
+        let api = crate::Api::open(root.path(), 0, "a".repeat(64)).await;
+        let api = api.unwrap();
+        let shot = api.explore(json!({"repo":repo})).await.unwrap();
+        for (around, position, first, last) in [
+            ("f5", 5, 3, 6),
+            // It is not there, and would be after f5.
+            ("f5x", 6, 4, 7),
+            ("f0", 0, 0, 3),
+            ("g", 10, 8, 9),
+        ] {
+            let page = json!({"exploration_id":shot["exploration_id"],"around":around,"limit":4});
+            let page = api.viewer_request("file_tree", page).await.unwrap();
+            let page = axum::body::to_bytes(page.into_body(), 1 << 20).await;
+            let page: Value = serde_json::from_slice(&page.unwrap()).unwrap();
+            let paths = page["files"].as_array().unwrap().iter();
+            let paths: Vec<_> = paths.map(|f| f["path"].as_str().unwrap()).collect();
+            let expected: Vec<_> = (first..=last).map(|i| format!("f{i}")).collect();
+            assert_eq!(paths, expected, "{around}");
+            assert_eq!(page["offset"], first);
+            assert_eq!(page["position"], position);
+            assert_eq!(page["next"].as_u64(), (last < 9).then_some(last + 1));
+        }
+        api.shutdown().await;
+    }
 }

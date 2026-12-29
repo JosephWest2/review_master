@@ -174,6 +174,97 @@ fn occupied_port_does_not_prevent_help_or_isolated_startup() {
     assert_ne!(address, busy);
     check_client(address);
     home.stop();
+
+    // A free port is not the reason when the daemon stops for something else.
+    let failed = || {
+        let output = home.command().arg("list").output().unwrap();
+        assert!(!output.status.success());
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(!text.contains("Cannot listen"), "{text}");
+        text
+    };
+    let store = home.data().join("reviews.sqlite");
+    let version = |n: i64| {
+        let sql = rusqlite::Connection::open(&store).unwrap();
+        sql.pragma_update(None, "user_version", n).unwrap();
+    };
+    version(9999);
+    let text = failed();
+    assert!(
+        text.contains("9999") && text.contains("A newer version wrote them"),
+        "{text}"
+    );
+    // The log cannot say why when it cannot be written.
+    let log = home.data().join("daemon.log");
+    fs::remove_file(&log).unwrap();
+    fs::create_dir(&log).unwrap();
+    let text = failed();
+    assert!(
+        text.contains(log.to_str().unwrap()) && text.contains("is a directory"),
+        "{text}"
+    );
+    fs::remove_dir(&log).unwrap();
+    let objects = home.data().join("objects");
+    fs::remove_dir_all(&objects).unwrap();
+    fs::write(&objects, "").unwrap();
+    version(0);
+    let text = failed();
+    assert!(text.contains(objects.to_str().unwrap()), "{text}");
+    let mut command = home.command();
+    command.env("HOME", &objects).env("XDG_DATA_HOME", &objects);
+    let output = command.arg("list").output().unwrap();
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        text.contains("Cannot create") && text.contains(objects.to_str().unwrap()),
+        "{text}"
+    );
+}
+
+/// The person has to learn which file is in the way. The launcher reads the
+/// database itself only when the configuration file is broken.
+#[test]
+fn a_locked_database_is_named_and_the_next_start_works() {
+    let check = |lock: &str, broken: bool| {
+        let home = Home::new();
+        let run = || {
+            let mut command = home.command();
+            command.env("XDG_CONFIG_HOME", home.root.path().join("config"));
+            command.args(["config", "log"]).output().unwrap()
+        };
+        success(run());
+        home.stop();
+        if broken {
+            let base = if cfg!(target_os = "macos") {
+                "Library/Application Support/review-master"
+            } else {
+                "config/review-master"
+            };
+            let dir = home.root.path().join(base);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("config.toml"), "server.port=bad").unwrap();
+        }
+        let store = home.data().join("reviews.sqlite");
+        let holder = rusqlite::Connection::open(&store).unwrap();
+        holder.execute_batch(lock).unwrap();
+        let output = run();
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success());
+        assert!(
+            text.contains("lock on") && text.contains(store.to_str().unwrap()),
+            "{text}"
+        );
+        // Nobody holds the startup lock, so no daemon is left half started.
+        let startup = fs::File::open(home.data().join("startup.lock")).unwrap();
+        startup.try_lock().unwrap();
+        assert!(!home.data().join("daemon.sock").exists());
+        drop((startup, holder));
+        success(run());
+    };
+    // Each waits out SQLite's 5 s.
+    std::thread::scope(|scope| {
+        scope.spawn(|| check("BEGIN IMMEDIATE", false));
+        scope.spawn(|| check("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE", true));
+    });
 }
 
 /// Command help reads each field's text from the operation schema, so MCP and

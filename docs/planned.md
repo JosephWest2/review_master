@@ -110,7 +110,8 @@ indexes and repository code are in [security.md](security.md#repository-content-
   ([#491](https://github.com/JosephWest2/review_master/issues/491)): an agent can build and
   attach one for each Rust, TypeScript, JavaScript, Python, Go and Java project
   ([D38](decisions/reading.md#d38-indexers-are-fetched-builds-run-in-the-daemon)).
-  Next are C# and C++. Keeping an index current as the tree changes is open.
+  Next are C# and C++. Whether an index is kept current by default is open: the setting
+  `index.rebuild_seconds` is off.
 - Precise answers are marked precise; the window promotes these tiers only through the offer.
 - **Go to implementation** finds implementing types, methods and subclasses. Structural
   interfaces (Go, TypeScript) need separate evidence.
@@ -124,8 +125,9 @@ Language goals, by level:
   [#55](https://github.com/JosephWest2/review_master/issues/55).
 - **Navigate**, with definitions, references, outlines and go to implementation (the last two not
   built for any language): Kotlin, Swift, Ruby, Zig, Lua.
-- **Highlight**, a grammar and highlight query: JSON, TOML, YAML, HTML, CSS, SQL (no grammar yet),
-  shell, other config and markup. Markdown is also rendered.
+- **Highlight**: JSON, TOML, YAML, HTML, CSS, SQL, shell, other config and markup.
+  [The rest](parser-support.md#what-colours-a-language) is coloured without a grammar. Markdown is
+  also rendered.
 
 ## Reading and commenting
 
@@ -134,5 +136,5 @@ Language goals, by level:
   right panel. Selecting scrolls, typing narrows, the symbol around the target is marked. With a
   comparison, touched symbols are marked and a toggle shows only those.
 - **Rendered Markdown** takes pointing, comments and questions on a block; a comment is anchored
-  to its file lines, and changed blocks get a margin bar. Relative links open the file at the same
-  snapshot, repository images are shown, and a few harmless README tags are kept.
+  to its file lines, and changed blocks get a margin bar. Repository images are shown, and a few
+  harmless README tags are kept.

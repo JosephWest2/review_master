@@ -2,6 +2,7 @@
 //! generated entry and which containers we created, never unrelated settings.
 use crate::{control, daemon, data};
 use anyhow::{Context, Result, ensure};
+use rvw_server::Shown;
 use serde_json::{Value, json, value::RawValue};
 use std::{
     collections::BTreeMap,
@@ -301,7 +302,7 @@ fn apply(changes: &[Change], verify_claude: Option<(PathBuf, Value)>) -> Result<
                     .stage(&done.before)
                     .and_then(|f| done.publish(f, &done.after))
                 {
-                    eprintln!("Could not restore {}: {err}", done.path.display());
+                    note!("Could not restore {}: {err}", done.path.display());
                 }
             }
             return Err(e).with_context(|| format!("Updating {}", change.path.display()));
@@ -321,7 +322,7 @@ fn apply(changes: &[Change], verify_claude: Option<(PathBuf, Value)>) -> Result<
             "Could not verify {NAME} in {}. Quit Claude Code and rerun rvw install",
             path.display()
         );
-        println!(
+        say!(
             "Verified {NAME} by reading back {}. Restart Claude Code if it is running. A running client may rewrite this file.",
             path.display()
         );
@@ -396,7 +397,7 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
                 .symlink_metadata()
                 .is_ok_and(|m| !m.is_file() || m.nlink() != 1)
         {
-            println!("Skipped {} (linked or special file)", path.display());
+            say!("Skipped {} (linked or special file)", path.display());
             continue;
         }
         let key = path
@@ -432,7 +433,7 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
             verify_claude = Some((path.clone(), server.clone()));
         }
         let Some(next) = next else {
-            println!("Unchanged {}", path.display());
+            say!("Unchanged {}", path.display());
             continue;
         };
         let delete = remove && receipt["created"] == true && next.is_empty();
@@ -448,9 +449,9 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
             } else {
                 "Would add or repair"
             };
-            println!("{action} {NAME} in {}", path.display());
+            say!("{action} {NAME} in {}", path.display());
             if !remove {
-                println!("  {server}");
+                say!("  {server}");
             }
         }
         actions.push(if remove {
@@ -466,12 +467,16 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
         });
     }
     if !remove && !detected {
-        println!("No supported MCP clients detected.");
+        say!("No supported MCP clients detected.");
     }
     if dry {
         if !remove {
-            println!("Would start the daemon on demand and open the browser for pairing");
+            say!("Would start the daemon on demand and open the browser for pairing");
         }
+        ensure!(
+            !crate::LOST.is_completed(),
+            "Nothing was changed, and what would change was not shown"
+        );
         return Ok(());
     }
     if !changes.is_empty() {
@@ -492,7 +497,7 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
     }
     apply(&changes, verify_claude)?;
     for (change, action) in changes.iter().zip(actions) {
-        println!("{action} {NAME} in {}", change.path.display());
+        say!("{action} {NAME} in {}", change.path.display());
     }
     if !remove {
         open("", true).await.context(
@@ -502,23 +507,38 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
     Ok(())
 }
 pub async fn open(target: &str, browser: bool) -> Result<()> {
-    launch(target, browser, true).await
+    launch(target, browser, true).await.map(drop)
 }
-/// The page that pairs a browser and opens the target, or nothing when a
-/// running window took the target.
-pub async fn page(target: &str, browser: bool) -> Result<Option<PathBuf>> {
+/// Where a target went.
+pub enum Page {
+    /// The file that pairs a browser and opens the target.
+    Pair(PathBuf),
+    /// A running window took the target.
+    Window(Shown),
+}
+pub fn in_window(shown: Shown) -> &'static str {
+    match shown {
+        Shown::Opened => "Opened in the Review Master window.",
+        Shown::Offered => {
+            "Someone is typing in the Review Master window, so the page is not open yet. A notice there offers it."
+        }
+    }
+}
+pub async fn page(target: &str, browser: bool) -> Result<Page> {
     daemon::ensure_running().await?;
     let dir = data::directory()?;
     let action = if browser { "pair" } else { "open" };
     let file = control::endpoint(&dir, &format!("{action} {target}")).await?;
-    if file == "window" {
-        return Ok(None);
+    match file.as_str() {
+        "window" => return Ok(Page::Window(Shown::Opened)),
+        "offered" => return Ok(Page::Window(Shown::Offered)),
+        _ => {}
     }
     ensure!(
         file.starts_with("pair-") && file.ends_with(".html") && !file.contains('/'),
         "Invalid pairing path"
     );
-    Ok(Some(dir.join(file)))
+    Ok(Page::Pair(dir.join(file)))
 }
 pub fn browse(page: &Path) -> Result<()> {
     let opener = rvw_server::SYSTEM_OPENER;
@@ -529,24 +549,28 @@ pub fn browse(page: &Path) -> Result<()> {
     ensure!(status.success(), "{opener} failed with {status}");
     Ok(())
 }
-pub async fn launch(target: &str, browser: bool, announce: bool) -> Result<()> {
-    let Some(path) = page(target, browser).await? else {
-        if announce {
-            println!("Opened in the Review Master window.");
+/// Says whether a window only offers the page.
+pub async fn launch(target: &str, browser: bool, announce: bool) -> Result<bool> {
+    let path = match page(target, browser).await? {
+        Page::Pair(path) => path,
+        Page::Window(shown) => {
+            if announce {
+                say!("{}", in_window(shown));
+            }
+            return Ok(shown == Shown::Offered);
         }
-        return Ok(());
     };
     if announce {
-        println!(
+        say!(
             "To pair manually, open {} in your browser within 60 seconds.",
             path.display()
         );
     }
     browse(&path)?;
     if announce {
-        println!("Asked the desktop to open the browser for pairing.");
+        say!("Asked the desktop to open the browser for pairing.");
     }
-    Ok(())
+    Ok(false)
 }
 
 #[cfg(test)]

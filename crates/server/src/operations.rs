@@ -1,28 +1,34 @@
 //! One public contract for the HTTP dispatcher, CLI parser and stdio discovery.
 use serde_json::{Value, json};
 
+/// A repeated field could silently select a different review, file or answer.
 /// Read the original JSON types before checking an operation or its request id.
 /// The installer needs serde_json's raw_value feature. Its Value deserializer
 /// can interpret a specially named object field as embedded JSON. Build maps
 /// directly so every object stays an object, including inside an array.
 pub struct RequestJson {
     pub value: Value,
-    pub repeated: bool,
+    /// The first field found twice in one object.
+    pub repeated: Option<String>,
+}
+
+pub fn duplicate(field: &str) -> String {
+    format!("Duplicate field {} in request", rvw_core::quoted(field))
 }
 
 impl RequestJson {
     pub fn unique(input: &[u8]) -> serde_json::Result<Value> {
         let request: Self = serde_json::from_slice(input)?;
-        if request.repeated {
-            return Err(serde::de::Error::custom("Duplicate field in request"));
+        match request.repeated {
+            Some(field) => Err(serde::de::Error::custom(duplicate(&field))),
+            None => Ok(request.value),
         }
-        Ok(request.value)
     }
 
     fn new(value: Value) -> Self {
         Self {
             value,
-            repeated: false,
+            repeated: None,
         }
     }
 }
@@ -39,10 +45,13 @@ impl<'de> serde::Deserialize<'de> for RequestJson {
             }
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<RequestJson, M::Error> {
                 let mut fields = serde_json::Map::new();
-                let mut repeated = false;
+                let mut repeated = None;
                 while let Some((key, entry)) = map.next_entry::<String, RequestJson>()? {
-                    repeated |= entry.repeated;
-                    repeated |= fields.insert(key, entry.value).is_some();
+                    repeated = repeated.or(entry.repeated);
+                    if fields.contains_key(&key) {
+                        repeated.get_or_insert_with(|| key.clone());
+                    }
+                    fields.insert(key, entry.value);
                 }
                 Ok(RequestJson {
                     value: Value::Object(fields),
@@ -51,9 +60,9 @@ impl<'de> serde::Deserialize<'de> for RequestJson {
             }
             fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<RequestJson, S::Error> {
                 let mut items = vec![];
-                let mut repeated = false;
+                let mut repeated = None;
                 while let Some(entry) = seq.next_element::<RequestJson>()? {
-                    repeated |= entry.repeated;
+                    repeated = repeated.or(entry.repeated);
                     items.push(entry.value);
                 }
                 Ok(RequestJson {
@@ -89,13 +98,13 @@ pub const GUIDANCE: &str = "Wait for the reader's answer while the review is blo
 /// The core of GUIDANCE and the rubric, which get_guidelines gives in full. It
 /// goes out with INDEXING in every session, after the person's own instructions.
 /// Some clients cut all of that at 2,048 characters.
-pub const SESSION: &str = "Wait for the reader's answer while the review is blocking. If they only want to stay informed, amend the mode to non_blocking. Asked to listen for pushes, keep waiting with until=push, also after timeouts and replies. The quote and original.source are the code the reader saw, even if the checkout changed. Claim the thread and answer there. With no question, explain the selection. Send fixes as revisions to keep threads and check-offs. Notes and the summary are Markdown: say what the code did before, what changes, why and what could go wrong, at the length that takes, with the line ranges each note explains. More: get_guidelines (rvw guidelines).";
+pub const SESSION: &str = "Wait for the reader's answer while the review is blocking. If they only want to stay informed, amend the mode to non_blocking. Asked to listen for pushes, keep waiting with until=push, also after timeouts and replies. The quote and original.source are the code the reader saw, even if the checkout changed. Claim the thread and answer there. With no question, explain the selection. Send fixes as revisions to keep threads and check-offs. Notes and the summary are Markdown: say what the code did before, what changes and what could go wrong, at the length that takes, with the line ranges each note explains. More: get_guidelines (rvw guidelines).";
 
 /// Opening a repository is when an agent can make its navigation exact.
-pub const INDEXING: &str = "Opening a project includes precise navigation where available. Without an index, definitions and uses are approximate. rvw index build (build_index) fetches the indexer and runs the project's build scripts in the background. A missing toolchain is useful information for the reader, along with what supplies it.";
+pub const INDEXING: &str = "Opening a project says what state its index is in and whether to offer one. rvw index build (build_index) fetches the indexer and runs the project's build scripts in the background.";
 
 pub fn rubric() -> Value {
-    json!({"guidance":"Choose the places and reading order that help the reader understand the work. The reader has not seen the task or your discussion, and decides from what you write. Say in the summary what problem the whole change solves and how someone would notice it. The reason is often in the task, commits or tests rather than the code. A note says what happened before, what happens now, the reason and what could go wrong, as in: \"An interrupted upload used to start again from zero, so a large file never finished on a weak connection. The client now asks how much the server has and continues there. If the file was edited in between, the two halves would not belong together, so it compares checksums first. A server without checksums still starts over.\" A hard place can take several paragraphs. Give each item the line ranges its note explains. Without a comparison, explain what the place does and why it matters. A folded note shows only its first line, so begin with the point. suggested_note_words is a typical length for a place that needs explaining, not a limit."})
+    json!({"guidance":"Choose the places and reading order that help the reader understand the work. The reader has not seen the task or your discussion, and decides from what you write. Why the change is needed goes in `why`, from the request, the full commit messages or an issue. A reason that none of them states is a guess, so call it one wherever you write it. A note says what happened before, what happens now and what could go wrong, as in: \"An interrupted upload used to start again from zero, so a large file never finished on a weak connection. The client now asks how much the server has and continues there. If the file was edited in between, the two halves would not belong together, so it compares checksums first. A server without checksums still starts over.\" A hard place can take several paragraphs. Give each item the line ranges its note explains. Without a comparison, explain what the place does and why it matters. A folded note shows only its first line, so begin with the point. suggested_note_words is a typical length for a place that needs explaining, not a limit."})
 }
 
 pub struct Operation {
@@ -149,23 +158,23 @@ operations! {
         &["repo","commit","file"], &["language"], &["commit","tree","documents","occurrences","tool","skipped","skipped_files"];
     DetachIndex, "detach_index", "index detach", "Detach the indexes of one language, one project or both from this snapshot. Without either, detach all.",
         &["repo","commit"], &["language","project"], &["commit","tree","removed"];
-    BuildIndex, "build_index", "index build", "Build a precise index of a repository's working tree with the language's own analyzer and attach it, so definitions, uses and hover text are exact instead of the parser's best matches. Without language or project it finds the projects in the repository, below its root too, and builds them one after another, largest first, up to index.max_projects. left_out names the projects beyond that, and building again continues with them. A project inside another of its language normally comes with the outer index. When it does not, it is built next, within the same limit, and list_indexers with this repo shows under parser what still has no index. warnings on a build say what its index will lack, such as names from packages that are not installed, in time to install them first. A project in an example, test or vendored directory is built when project names it. Each indexer is fetched on first use. The build runs in the background and runs the project's build scripts and macros; list_indexers shows its progress. Time and sampled memory limits cover the indexer's process group, and for Java also a Gradle daemon it starts. Another process that leaves the group can continue. If it needs something Review Master does not provide, such as the language's toolchain, the result says what and what would supply it.",
+    BuildIndex, "build_index", "index build", "Build a precise index of a repository's working tree with the language's own analyzer and attach it, so definitions, uses and hover text are exact instead of the parser's best matches. Without language or project it finds the projects in the repository, below its root too, and builds them one after another, largest first, up to index.max_projects. left_out names the projects beyond that, and building again continues with them. A project inside another of its language normally comes with the outer index. When it does not, it is built next, within the same limit, and list_indexers with this repo shows under parser what still has no index. warnings on a build say what its index will lack, such as names from packages that are not installed, in time to install them first. A project in an example, test or vendored directory is built when project names it. Each indexer is fetched on first use. The build runs in the background and runs the project's build scripts and macros; list_indexers shows its progress. Time and sampled memory limits cover the indexer and the processes it starts. One that starts a session of its own can continue, except a Gradle daemon of a Java build. If it needs something Review Master does not provide, such as the language's toolchain, the result says what and what would supply it.",
         &["repo"], &["language","project","environment"], &["build","builds","left_out"];
-    ListIndexers, "list_indexers", "index list", "List the indexers Review Master can fetch, whether each is installed, and the indexes attached to each current working tree. A running, failed or cancelled attempt is listed separately. parser names the projects without a current index in repo, or without repo only in repositories that have a saved index. Its state is that of the last attempt or not_built, projects_inside counts the projects below it that its index normally holds too, and missing and warnings say what a build needs and what its index would lack. Set wait to hold until a running build finishes.",
+    ListIndexers, "list_indexers", "index list", "List the indexers Review Master can fetch, whether each is installed, and the indexes attached to each current working tree. A running, failed or cancelled attempt is listed separately. misplaced on an index lists files with a name that is not where the indexer put it, each with its first line. The parser answers for those names. partly_covered on an index names the projects inside it that it leaves many files of to the parser, with how many it holds. Building such a project by name can answer for more. unanswered on an index counts the project's files that no index answers for, and its warnings say where they are. parser names the projects without a current index in repo, or without repo only in repositories that have a saved index. Its state is that of the last attempt on this code, or stale or not_built, projects_inside counts the projects below it that its index normally holds too, and missing and warnings say what a build needs and what its index would lack. It goes by the language and project an index is attached for, so an index attached as prebuilt can already answer for files of a project named there. Set wait to hold until a running build finishes.",
         &[], &["repo","wait","environment"], &["indexers","builds","parser"];
-    CancelBuild, "cancel_index_build", "index cancel", "Stop the indexer's process group for a repository, and for Java also a Gradle daemon it started. Another process that leaves the group can continue. The parser's answers stay.",
+    CancelBuild, "cancel_index_build", "index cancel", "Stop the indexer for a repository and the processes it started. One that started a session of its own can continue, except a Gradle daemon of a Java build. The parser's answers stay.",
         &["repo"], &[], &["build"];
     InstallIndexer, "install_indexer", "index install", "Fetch a language's indexer at its pinned version, checked against its pinned checksum, into Review Master's own data directory. build_index does this itself when needed.",
         &["language"], &["environment"], &["indexer"];
     RemoveIndexer, "remove_indexer", "index remove", "Delete a fetched indexer. Indexes already attached stay.",
         &["language"], &[], &["language","removed"];
-    Find, "find_settings", "config search", "Find settings by words or keys, with sources and accepted values.",
-        &[], &["query","keys","repo","modified"], &["settings"];
+    Find, "find_settings", "config search", "Find settings. A query of words, a group or a shortcut such as ctrl+p gives each match's key, label and value. Name settings in keys for all about them, such as accepted values. With no input, the groups and how many settings each has.",
+        &[], &["query","keys","repo","modified"], &[];
     Change, "change_settings", "config set", "Apply a batch of settings together. Omit value to unset a key.",
         &["changes"], &["repo"], &["id","changes"];
-    GetSetting, "get_setting", "config get", "Show a setting and its source.", &["setting"], &["repo"], &["settings"];
+    GetSetting, "get_setting", "config get", "Show all about a setting, such as its source and accepted values.", &["setting"], &["repo"], &["settings"];
     Unset, "unset_setting", "config unset", "Remove a setting from this layer.", &["setting"], &["repo"], &["id","changes"];
-    SettingsList, "list_settings", "config list", "List settings and their sources.", &[], &["repo","modified"], &["settings"];
+    SettingsList, "list_settings", "config list", "Count the settings in each group, or list the modified ones.", &[], &["repo","modified"], &[];
     Schema, "settings_schema", "config schema", "Print the settings registry.", &[], &[], &["settings"];
     Log, "settings_log", "config log", "Read settings changes and their authors.", &[], &[], &["events"];
     Undo, "undo_settings", "config undo", "Undo a settings change by id or undo the latest.", &[], &["id"], &["id","changes"];
@@ -173,11 +182,11 @@ operations! {
     Guidelines, "get_guidelines", "guidelines", "Read the repository's rubric, review policy and default answers.",
         &["repo"], &[], &["rubric","suggested_note_words","policy","option_sets","guidance"];
     Submit, "submit_review", "submit", "Ask for a reading of a snapshot or comparison. Offer answers that explain what happens next.",
-        &["repo","head"], &["base","compare","mode","title","summary","agent","session","follows","items","options","key"], RECEIPT;
-    Amend, "amend_review", "amend", "Change whether the agent waits on the latest pending revision, or edit its title, summary or reading list. A whole submission works as input too: its code, author and answers stay as they are, and a value that differs from the review's is refused.",
-        &["review_id","revision"], &["mode","title","summary","items","repo","head","base","compare","agent","session","follows","options","key"], RECEIPT;
+        &["repo","head"], &["base","compare","mode","title","why","summary","agent","session","follows","items","options","key"], RECEIPT;
+    Amend, "amend_review", "amend", "Change whether the agent waits on the latest pending revision, or edit its title, reasons, summary or reading list. A whole submission works as input too: its code, author and answers stay as they are, and a value that differs from the review's is refused.",
+        &["review_id","revision"], &["mode","title","why","notes_why","summary","items","repo","head","base","compare","agent","session","follows","options","key"], RECEIPT;
     Revise, "submit_revision", "revise", "Send fixes on a new head while keeping threads and applicable check-offs.",
-        &["review_id","head"], &["base","compare","notes","items","options","addresses","repo","key"], RECEIPT;
+        &["review_id","head"], &["base","compare","why","notes","items","options","addresses","repo","key"], RECEIPT;
     Status, "get_review", "status", "Read a saved revision's list, choices, rules, answer and thread locations. An item with several ranges has progress: what the reader has ticked. Omit revision for the latest.",
         &["review_id"], &["revision","repo"], &["review","revision","threads","thread_state","pin_pending","url"];
     Wait, "wait_for_feedback", "wait", "Watch reviews or their submitting session for review feedback, or repo for standalone exploration. Use until=push for code the reader sends, including unanswered pushes when listening starts. Repeat with the returned cursor after events or timeouts. Keep a separate cursor per filter.",
@@ -200,7 +209,7 @@ operations! {
         &["repo"], &[], &["repo","title","items"];
     RemoveList, "remove_reading_list", "reading-list remove", "Remove a repository list containing only agent additions.",
         &["repo"], &["key"], &["removed"];
-    Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target.",
+    Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target. not_shown is the last show, if it did not reach the screen, for example because the reader stopped it.",
         &[], &["repo","review_id","view"], &["view","repo","snapshot","at","compare","files"];
     Show, "show", "show", "Open a repo by path and report navigation precision. Show quoted locations or a tour, set a comparison or filter files for a repo or review_id, optionally in a specific view.",
         &[], &["repo","review_id","view","agent","title","tour","locations","at","compare","files"], &["view","locations"];
@@ -220,10 +229,13 @@ fn field(name: &str) -> Value {
         }
         "keys" => json!({"type":"array","items":{"type":"string"}}),
         "language" => {
-            json!({"enum":crate::indexing::RECIPES.iter().map(|r| r.language).chain(["javascript"]).collect::<Vec<_>>(),"description":"Indexer language. A build or detach defaults to all, attach infers the producer."})
+            json!({"enum":crate::indexing::RECIPES.iter().map(|r| r.language).chain(["javascript"]).collect::<Vec<_>>(),"description":"Indexer language. A build defaults to all."})
         }
         "project" => {
             json!({"type":"string","description":"Project directory relative to the repository, or . for its root."})
+        }
+        "cursor" => {
+            json!({"type":["string","null"],"description":"The cursor your last wait returned, for the same filter. Omitted or null, as before the first event, starts from the beginning."})
         }
         "wait" => {
             json!({"type":["boolean","integer"],"minimum":0,"description":"Hold until no build is running, for this many seconds, or 60 when true. 60 is the most."})
@@ -234,9 +246,11 @@ fn field(name: &str) -> Value {
         "id" => json!({"type":"integer","minimum":1}),
         "modified" => json!({"type":"boolean"}),
         "mode" => {
-            json!({"enum":["blocking","non_blocking"],"description":"blocking: the reader will answer, and you wait for that before you go on. Right when someone asks for a review or says they will review it. non_blocking: for information, no answer is needed."})
+            json!({"enum":["blocking","non_blocking"],"description":"blocking: the reader will answer, and you wait for that before you go on. Right when someone asks for a review or says they will review it. non_blocking: you go on, and no answer is needed."})
         }
-        "compare" => json!({"enum":["direct","merge_base"]}),
+        "compare" => {
+            json!({"enum":["direct","merge_base"],"description":"merge_base (default): compare head against the commit where it left base, so later commits on base do not show. direct: against base itself."})
+        }
         "head" => {
             json!({"type":"string","description":"Commit, branch or tag to read, or WORKTREE for the working tree as it is now, uncommitted changes included."})
         }
@@ -248,7 +262,7 @@ fn field(name: &str) -> Value {
         }
         "status" => json!({"enum":["pending","responded","withdrawn","closed"]}),
         "until" => {
-            json!({"enum":["any","actionable","response","push"],"description":"What ends the wait. actionable (default): events the caller may need to act on, leaving out the caller's own actions and what they caused. push: only unanswered pushed selections, plus review closure or withdrawal when watching reviews. response: only an answer, a close or a withdrawal. any: every event."})
+            json!({"enum":["any","actionable","response","push"],"description":"What ends the wait. actionable (default): events the caller may need to act on, leaving out the caller's own actions and what they caused. push: only unanswered pushed selections, plus review closure or withdrawal when watching reviews. response: when watching reviews, only an answer, or a review that was closed, withdrawn or removed; nothing with repo. any: every event."})
         }
         "state" => json!({"enum":["addressed","declined","resolved","open"]}),
         "release" => {
@@ -256,7 +270,7 @@ fn field(name: &str) -> Value {
         }
         "review_id" | "follows" => json!({"type":"string","pattern":"^rv_[0-9a-f]+$"}),
         "exploration_id" => {
-            json!({"type":"string","pattern":"^[0-9a-f]{64}$","description":"Saved standalone snapshot from get_context."})
+            json!({"type":"string","pattern":"^[0-9a-f]{64}$","description":"Saved standalone snapshot, from rvw context or get_context."})
         }
         "anchor" => {
             let pair = json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}});
@@ -279,8 +293,11 @@ fn field(name: &str) -> Value {
             json!({"type":"boolean","description":"Set true instead of repo to list summaries across all repositories, without answers or discussion text."})
         }
         "revision" => json!({"type":"integer","minimum":1}),
+        "why" => {
+            json!({"type":"string","description":"Why the change is needed: what goes wrong today, for whom, and how one would notice. Take it from the request, the full commit messages or an issue. If they don't say, write that the reason isn't stated, and mark anything you infer from the code or tests as a guess. Leave this out only when the title already gives the reason or none is needed, as for a rename. The reader sees it first. Markdown."})
+        }
         "summary" => {
-            json!({"type":"string","description":"Why the whole change exists: what problem it solves and how someone would notice it. The task, commits and tests often say. Markdown."})
+            json!({"type":"string","description":"What changes overall, and what else to know before reading the code. The reason goes in why. Markdown."})
         }
         "notes" | "body" => json!({"type":"string","description":"Markdown."}),
         "option" => {
@@ -301,12 +318,12 @@ fn field(name: &str) -> Value {
             let range = |description: &str| json!({"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}},"description":description});
             json!({"type":"array","description":"Items in reading order. Consecutive items with the same section title appear together.","items":{"type":"object","additionalProperties":false,"required":["path"],"properties":{
                 "path":{"type":"string","description":"File, relative to the repository root."},
-                "note":{"type":"string","description":"For a reader who has not seen the task or your discussion and decides from this note. For a change: what happened before, what happens now, the reason and what could go wrong. Markdown, including tables, code fences and mermaid diagrams. HTML and images are dropped, so put code such as Vec<T> in backticks."},
+                "note":{"type":"string","description":"For a reader who has not seen the task or your discussion and decides from this note. For a change: what happened before, what happens now and what could go wrong. Markdown, including tables, code fences and mermaid diagrams. HTML and images are dropped, so put code such as Vec<T> in backticks."},
                 "lines":range("Ranges to read in head, such as [[12,30],[44,52]]. One-based and inclusive. Omit for the whole file."),
                 "base_lines":range("Ranges to read in base, for removed code."),
                 "section":{"type":"string","pattern":"\\S","description":"Optional section title. Omit for an ungrouped item."},
                 "id":{"type":"string","pattern":"^[A-Za-z0-9_-]*$","description":"Your name for the item. To keep the reader's tick, repeat it in a later list with the same path and lines. A change there can clear the tick."},
-                "symbol":{"type":"string"},"missing":{"type":"boolean"}
+                "missing":{"type":"boolean"}
             }}})
         }
         _ => json!({"type":"string"}),
@@ -322,24 +339,6 @@ impl Operation {
             && self
                 .fields()
                 .any(|f| matches!(f, "review_id" | "reviews" | "thread_id"))
-    }
-
-    /// Repeated JSON fields can silently select a different review or answer.
-    pub fn requires_unique_fields(&self) -> bool {
-        matches!(
-            self.action,
-            Action::Amend
-                | Action::AttachIndex
-                | Action::DetachIndex
-                | Action::BuildIndex
-                | Action::CancelBuild
-                | Action::Decide
-                | Action::Gate
-                | Action::Reply
-                | Action::StartThread
-                | Action::Status
-                | Action::List
-        )
     }
 
     pub fn viewer(&self) -> bool {
@@ -360,6 +359,26 @@ impl Operation {
                 | Action::Log
                 | Action::Undo
                 | Action::Guidance
+        )
+    }
+    /// Whether a call that succeeded may have changed something.
+    pub fn changes(&self) -> bool {
+        !matches!(
+            self.action,
+            Action::ListIndexers
+                | Action::Find
+                | Action::GetSetting
+                | Action::SettingsList
+                | Action::Schema
+                | Action::Log
+                | Action::Guidance
+                | Action::Guidelines
+                | Action::Status
+                | Action::Wait
+                | Action::List
+                | Action::GetList
+                | Action::Context
+                | Action::Gate
         )
     }
     pub fn settings(&self) -> bool {
@@ -396,17 +415,40 @@ impl Operation {
         }
         if self.action == Action::Amend {
             // The tool's description says what a submission's own fields do here.
-            for name in ["head", "base", "options"] {
+            for name in ["head", "base", "compare", "options"] {
                 schema["properties"][name]
                     .as_object_mut()
                     .unwrap()
                     .remove("description");
             }
+            schema["properties"]["why"]["description"] = json!(
+                "Why the whole change is needed, as on submit_review. The reason for this revision alone is notes_why. Markdown."
+            );
+            schema["properties"]["notes_why"]["description"] =
+                json!("Why this revision was needed, given as why on submit_revision. Markdown.");
         }
         if self.action == Action::Revise {
+            schema["properties"]["why"]["description"] = json!(
+                "Why this revision is needed, such as the comment or failure it answers. The reader sees it under this revision, after the reason for the whole change, which amend_review can edit. Markdown."
+            );
             schema["properties"]["base"]["description"] = json!(
                 "Commit, branch or tag to compare head against. Omit to keep the previous revision's base; null removes the comparison."
             );
+            schema["properties"]["compare"]["description"] = json!(
+                "merge_base: compare head against the commit where it left base, so later commits on base do not show. direct: against base itself. Omit to keep the previous revision's."
+            );
+        }
+        if matches!(self.action, Action::AttachIndex | Action::DetachIndex) {
+            let language = &mut schema["properties"]["language"];
+            language["enum"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(crate::indexing::PREBUILT));
+            language["description"] = json!(if self.action == Action::AttachIndex {
+                "Omit to infer it from the producer. prebuilt is the slot for a producer that is not known."
+            } else {
+                "Omit for all. prebuilt is the slot of files from a producer that is not known."
+            });
         }
         if self.action == Action::Wait {
             schema["properties"]["session"]["description"] = json!(
@@ -430,7 +472,7 @@ impl Operation {
                 let mut item = json!({"type":"object","additionalProperties":false,"required":["path","lines"],"properties":{
                     "path":{"type":"string"},"side":{"enum":["head","base"]},
                     "lines":{"type":"array","items":{"type":"integer","minimum":1},"minItems":2,"maxItems":2},
-                    "quote":{"type":"string","description":"Unique text starting on the first line. Unverified locations cannot be opened."}
+                    "quote":{"type":"string","description":"Unique text starting on the first line. It finds a place whose lines moved, and a note needs it. Without it a location opens by its lines."}
                 }});
                 let name = if self.action == Action::Show {
                     for key in ["reason", "narration"] {
@@ -451,14 +493,60 @@ impl Operation {
         schema
     }
 
+    /// Result fields that a reply can leave out.
+    fn sometimes(&self) -> &'static [&'static str] {
+        match self.action {
+            Action::AttachIndex => &["language", "project"],
+            Action::BuildIndex => &["note"],
+            Action::Find | Action::SettingsList => {
+                &["settings", "groups", "rejected", "warnings", "file_error"]
+            }
+            Action::GetSetting | Action::Schema | Action::Log => &["warnings", "file_error"],
+            Action::Change | Action::Unset | Action::Undo => {
+                &["restart", "message", "undo_of", "warnings"]
+            }
+            Action::Guidelines => &["descriptions", "repository", "warnings"],
+            Action::Submit => &["repository", "standing_instructions"],
+            Action::Amend => &["repository", "why", "notes_why"],
+            Action::Revise => &["repository"],
+            Action::Wait => &["retry_after_ms"],
+            Action::Context | Action::Show | Action::Annotate => &[
+                "repo",
+                "opening",
+                "offered",
+                "snapshot",
+                "at",
+                "compare",
+                "head_commit",
+                "base_commit",
+                "files",
+                "file",
+                "note",
+                "visible",
+                "selection",
+                "target",
+                "standing_instructions",
+            ],
+            _ => &[],
+        }
+    }
+
     pub fn output(&self) -> Value {
         let mut schema = json!({"type":"object","required":self.result,"properties":{}});
-        for key in self.result {
+        for key in self.result.iter().chain(self.sometimes()) {
             let ty = match (*key, self.action) {
                 ("locations" | "notes", _) => json!("array"),
                 ("files" | "snapshot", _) => json!("object"),
-                ("compare", Action::Context) => json!(["string", "integer"]),
-                ("id" | "documents" | "occurrences" | "skipped", _) => json!("integer"),
+                ("compare", _) => json!(["string", "integer"]),
+                ("file" | "head_commit" | "base_commit", _) => json!(["string", "null"]),
+                ("note", _) if self.viewer() => json!(["string", "null"]),
+                ("visible" | "selection" | "target", _) => json!(["object", "null"]),
+                ("undo_of", _) => json!(["integer", "null"]),
+                ("id" | "documents" | "occurrences" | "skipped" | "retry_after_ms", _) => {
+                    json!("integer")
+                }
+                ("groups" | "descriptions" | "repository", _) => json!("object"),
+                ("rejected", _) => json!("array"),
                 ("settings" | "changes", _) => json!("array"),
                 ("tools" | "guidelines" | "build" | "indexer", _) => json!("object"),
                 ("indexers" | "builds" | "parser" | "left_out", _) => json!("array"),
@@ -467,9 +555,11 @@ impl Operation {
                 ("revision", Action::Status) | ("reviews", Action::Wait) => json!("object"),
                 ("revision" | "suggested_note_words", _) => json!("integer"),
                 ("removed", Action::RemoveList | Action::DetachIndex | Action::RemoveIndexer)
-                | ("allowed" | "withdrawn" | "pin_pending" | "more" | "timed_out", _) => {
-                    json!("boolean")
-                }
+                | (
+                    "allowed" | "withdrawn" | "pin_pending" | "more" | "timed_out" | "restart"
+                    | "opening" | "offered",
+                    _,
+                ) => json!("boolean"),
                 (
                     "reviews" | "options" | "items" | "warnings" | "carried" | "threads" | "events"
                     | "removed",
@@ -484,23 +574,34 @@ impl Operation {
         }
         if self.viewer() {
             schema["properties"]["navigation"] = json!({"type":"array","items":{"type":"object"}});
-        }
-        if self.viewer() || self.action == Action::Submit {
-            schema["properties"]["standing_instructions"] = json!({"type":"string"});
-        }
-        if self.action == Action::BuildIndex {
-            schema["properties"]["note"] = json!({"type":"string"});
+            schema["properties"]["offered"]["description"] = json!(
+                "The person is typing in the window, so this is not open yet. A notice there offers it. If the notice goes and nobody opened it, the view ends too."
+            );
         }
         if self.action == Action::AttachIndex {
             schema["properties"]["skipped_files"] =
                 json!({"type":"array","items":{"type":"string"}});
+        }
+        if matches!(self.action, Action::Find | Action::SettingsList) {
+            for (name, text) in [
+                (
+                    "settings",
+                    "value_start replaces a long value, withheld says why a value is left out, and layer is left out for a default. Name a setting in keys for the rest.",
+                ),
+                (
+                    "groups",
+                    "With no input: settings per group. A group's name as a query finds these and any others that mention it.",
+                ),
+            ] {
+                schema["properties"][name]["description"] = json!(text);
+            }
         }
         if self.result == RECEIPT || self.action == Action::Status {
             schema["properties"]["next"] =
                 json!({"type":"string","description":"What is still expected of you."});
         }
         if self.result == RECEIPT {
-            schema["properties"]["session"] = json!({"type":"string"});
+            schema["properties"]["session"] = json!({"type":"string","description":"The name to go on under: the one this call gave. When it gave none, the name the review was submitted under, so that its agent can go on after reconnecting."});
         }
         let properties = if self.action == Action::Status {
             schema["properties"]["review"] = json!({
@@ -513,9 +614,11 @@ impl Operation {
             );
             schema["properties"]["revision"] = json!({
                 "type":"object","description":"The inspected revision and its delivered response, if any.",
-                "required":["revision","title","summary","notes","items","options","rules","warnings","response"],
+                "required":["revision","title","why","summary","notes_why","notes","items","options","rules","warnings","response"],
                 "properties":{
                     "revision":field("revision"),"title":field("title"),"summary":field("summary"),"notes":field("notes"),
+                    "why":{"type":"string","description":"Why the change is needed. Markdown."},
+                    "notes_why":{"type":"string","description":"Why this revision was needed. Markdown."},
                     "options":{"type":"array","description":"Repository choices appear in repository.options."},
                     "repository":{"type":"object"},"rules":{"type":["object","null"]},
                     "warnings":{"type":"array"},"response":{"type":["object","null"]}
@@ -555,11 +658,22 @@ impl Operation {
         schema
     }
 
-    /// Where a result breaks the declared format. Clients that validate
-    /// structured results reject the whole reply, so debug builds check
-    /// every result they return.
+    /// Where a result breaks the declared format, or has a field that the
+    /// format leaves out. Clients that validate structured results reject the
+    /// whole reply, and an agent learns the fields from the schema, so debug
+    /// builds check every result they return.
     pub fn mismatch(&self, result: &Value) -> Option<String> {
-        mismatch(&self.output(), result, "")
+        let schema = self.output();
+        let declared = &schema["properties"];
+        let fields = result.as_object().into_iter().flatten();
+        let extra: Vec<_> = fields
+            .map(|(key, _)| key.as_str())
+            .filter(|key| declared.get(key).is_none())
+            .collect();
+        if !extra.is_empty() {
+            return Some(format!("{} is not declared", extra.join(", ")));
+        }
+        mismatch(&schema, result, "")
     }
 
     pub fn tool(&self) -> Value {
@@ -627,6 +741,18 @@ mod tests {
             .to_owned()
     }
 
+    /// Any test that calls an operation in a debug build fails on such a field.
+    #[test]
+    fn a_result_field_the_schema_lacks_is_a_mismatch() {
+        let op = OPERATIONS.iter().find(|op| op.action == Action::RemoveList);
+        let check = |result| op.unwrap().mismatch(&result);
+        assert_eq!(check(json!({"removed":true})), None);
+        assert_eq!(
+            check(json!({"removed":true,"left":1})).unwrap(),
+            "left is not declared"
+        );
+    }
+
     /// An agent learns these from the schema alone, so losing one is a wrong call.
     #[test]
     fn input_schemas_state_the_conventions_an_agent_needs() {
@@ -641,16 +767,22 @@ mod tests {
         }
         assert!(description(Action::Show, "at").contains("working-tree"));
         assert!(description(Action::Submit, "base").contains("Omit for a reading of head alone"));
+        assert!(description(Action::Submit, "compare").contains("merge_base (default)"));
+        assert!(description(Action::Revise, "compare").contains("Omit to keep"));
+        assert!(description(Action::StartThread, "exploration_id").contains("rvw context"));
         let revise = description(Action::Revise, "base");
         assert!(revise.contains("Omit to keep the previous revision's base"));
         assert!(revise.contains("null removes"));
         assert!(description(Action::Submit, "head").contains("uncommitted changes included"));
+        assert!(description(Action::Revise, "why").starts_with("Why this revision"));
+        assert!(description(Action::Amend, "why").contains("whole change"));
+        assert!(description(Action::Amend, "notes_why").contains("this revision"));
         let until = description(Action::Wait, "until");
         for meaning in [
             "actionable (default)",
             "leaving out the caller's own actions and what they caused",
             "push: only unanswered pushed selections",
-            "response: only an answer, a close or a withdrawal",
+            "response: when watching reviews, only an answer, or a review that was closed, withdrawn or removed; nothing with repo",
             "any: every event",
         ] {
             assert!(until.contains(meaning), "{meaning}");

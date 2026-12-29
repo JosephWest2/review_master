@@ -22,7 +22,7 @@ new \App\Models\Report();
 \App\Models\find();
 //          ^ nothing; known failure: gets list find-method
 echo \App\Models\LIMIT;
-//               ^ nothing; known failure: gets list limit-var
+//               ^ nothing
 
 function save(\Other\User $user): \App\Models\User {}
 //                   ^ jump other-user

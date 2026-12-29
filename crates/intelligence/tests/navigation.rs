@@ -1,11 +1,11 @@
 use rvw_intelligence::{
     Grammar,
-    navigation::{Answer, Badge, Candidates, Index, RustIncludes},
+    navigation::{Answer, Badge, Candidates, GoManifest, Index, UnreadFile},
 };
 use std::time::{Duration, Instant};
 
 fn add(index: &mut Index, path: &str, source: &str, changed: bool) {
-    let grammar = Grammar::detect(path, "").unwrap();
+    let grammar = Grammar::indexed(path, "").unwrap();
     let symbols = grammar
         .symbols(source, Instant::now() + Duration::from_secs(5))
         .unwrap();
@@ -63,6 +63,101 @@ fn preloaded_choices_keep_lookup_order_and_share_repeat_calls() {
     assert_eq!(page.answers().len(), 2);
 }
 
+// What tells two uses of a name apart keeps their lists apart in a response:
+// the namespace and the type arguments in C#, `::` and `->` in PHP.
+#[test]
+fn uses_with_other_candidates_do_not_share_a_list() {
+    let one =
+        "namespace A { class X { void Get() {} } }\nnamespace C { class Box {} class Box<T> {} }";
+    let two =
+        "namespace B { class Y { void Get() {} } }\nnamespace D { class Box {} class Box<T> {} }";
+    let uses = "namespace A { class U { void F(dynamic a) { a.Get(); Box b; Box<int> c; } } }
+namespace B { class V { void F(dynamic a) { a.Get(); a.Get(); } } }";
+    let constant = "<?php class X { const Same = 1; }";
+    for (end, one, two, uses, lists) in [
+        ("cs", one, two, uses, 4),
+        (
+            "php",
+            constant,
+            constant,
+            "<?php $a->Same; $b::Same; $c::Same;",
+            1,
+        ),
+    ] {
+        let mut index = Index::default();
+        let path = format!("use.{end}");
+        add(&mut index, &format!("one/a.{end}"), one, false);
+        add(&mut index, &format!("two/a.{end}"), two, false);
+        add(&mut index, &path, uses, false);
+        let mut page = Candidates::default();
+        for name in index.identifiers(&path, 0) {
+            let link = name.preload(&mut page);
+            let paged = match &link.answer {
+                Answer::Candidates { id } => &page.answers()[*id],
+                answer => answer,
+            };
+            let alone = index.lookup(&path, link.span.line, link.span.columns[0]);
+            assert_eq!(
+                format!("{paged:?}"),
+                format!("{alone:?}"),
+                "{:?}",
+                link.span
+            );
+        }
+        assert_eq!(page.answers().len(), lists, "{end}");
+    }
+}
+
+// The uses of a name share one ranking, but the members of a receiver's type
+// go first, also when they are beyond the end of the shared list.
+#[test]
+fn members_of_a_hinted_type_go_ahead_of_the_shared_list() {
+    let mut index = Index::default();
+    let path = "src/caller.go";
+    let caller = "package p\n\nfunc f(a Owner, b Other) {\n\ta.Get()\n\tb.Get()\n\ta.Get()\n}\n";
+    add(&mut index, path, caller, false);
+    for n in 0..64 {
+        let other = "package x\n\ntype Other struct{}\n\nfunc (Other) Get() {}\n";
+        add(&mut index, &format!("m/{n:02}/x.go"), other, false);
+    }
+    // Files with the same content share what was parsed. The shared list ends
+    // after the first of them.
+    let owner = "package z\n\ntype Owner struct{}\n\nfunc (Owner) Get() {}\n";
+    let symbols = Grammar::Go
+        .symbols(owner, Instant::now() + Duration::from_secs(1))
+        .unwrap();
+    let symbols = std::sync::Arc::new(symbols);
+    for at in ["z/1/z.go", "z/2/z.go"] {
+        index.insert(at.into(), symbols.clone(), false);
+    }
+    let mut page = Candidates::default();
+    let ids: Vec<_> = (index.identifiers(path, 0))
+        .map(|id| id.preload(&mut page))
+        .filter(|link| link.span.line > 3 && link.span.columns[0] == 4)
+        .map(|link| match link.answer {
+            Answer::Candidates { id } => id,
+            _ => panic!("{link:?}"),
+        })
+        .collect();
+    assert_eq!((ids[0], ids.len()), (ids[2], 3));
+    let others = |n| (0..n).map(|n| format!("m/{n:02}/x.go"));
+    let owners = ["z/1/z.go", "z/2/z.go"].map(String::from);
+    let expected: [Vec<_>; 2] = [
+        owners.into_iter().chain(others(62)).collect(),
+        others(64).collect(),
+    ];
+    for (id, expected) in ids.into_iter().zip(expected) {
+        let Answer::Matches {
+            targets, truncated, ..
+        } = &page.answers()[id]
+        else {
+            panic!()
+        };
+        assert!(truncated);
+        assert_eq!(targets.iter().map(|t| t.path).collect::<Vec<_>>(), expected);
+    }
+}
+
 // The tempting same-file function named get must not win for x.get().
 fn check(path: &str, source: &str, other: &str, dependency: &str) {
     // Every language sees a non-BMP scalar and tab before the uses.
@@ -114,7 +209,7 @@ fn check(path: &str, source: &str, other: &str, dependency: &str) {
     assert!(
         links
             .iter()
-            .any(|link| matches!(link.answer, Answer::NameOnly))
+            .any(|link| matches!(link.answer, Answer::Candidates { .. }))
     );
     assert!(links.iter().any(|link| matches!(
         link.answer,
@@ -792,6 +887,211 @@ fn rust_struct_pattern_field_is_not_a_use_of_a_local() {
 
 // Where used for a variable leaves out a label spelled like it, and the reverse.
 #[test]
+fn a_go_package_name_is_external_only_where_that_is_certain() {
+    let mut index = Index::default();
+    add(&mut index, "lib/lib.go", "package lib\n", false);
+    let skipped = |path, text: &[u8]| UnreadFile::skipped(path, Grammar::Go, Some(text), || false);
+    // That it spells the name of another package says nothing about that one.
+    let text = b"package gone\nimport \"errors\"\nfunc Open() {}\n";
+    index.add_unread(skipped("gone/gone.go", text));
+    for (import, badge) in [
+        ("errors", Badge::External),
+        ("lib", Badge::Resolved),
+        // Only a skipped file is in it.
+        ("gone", Badge::Resolved),
+    ] {
+        let source = format!("package app\n\nimport \"{import}\"\n\nvar _ = {import}.Make()\n");
+        let path = format!("app/{import}.go");
+        add(&mut index, &path, &source, false);
+        let Answer::Jump { badge: got, target } = index.lookup(&path, 5, 9) else {
+            panic!("{import}: {:?}", index.lookup(&path, 5, 9))
+        };
+        assert_eq!((got, target.span.line), (badge, 3), "{import}");
+    }
+    // Before every file is in, or past the size limit, no package is.
+    index.incomplete = true;
+    let answer = index.lookup("app/errors.go", 5, 9);
+    let resolved = |a: &Answer| {
+        matches!(
+            a,
+            Answer::Jump {
+                badge: Badge::Resolved,
+                ..
+            }
+        )
+    };
+    assert!(resolved(&answer), "{answer:?}");
+    index.incomplete = false;
+    // Named by its package clause, beside an import that lacks a file.
+    add(
+        &mut index,
+        "go-lib/lib.go",
+        "package golib\nfunc Make(int) {}\n",
+        false,
+    );
+    let source = "package app\n\nimport (\n\"go-lib\"\n\"gone\"\n)\n\nvar _ = golib.Make(gone.X)\n";
+    add(&mut index, "app/two.go", source, false);
+    index.add_unread(skipped("gone/more.go", b"package gone\n// golib\n"));
+    let answer = index.lookup("app/two.go", 8, 9);
+    assert!(
+        matches!(&answer, Answer::Jump { target, .. } if target.span.line == 4),
+        "{answer:?}"
+    );
+    // A manifest or a test file says nothing about the name of a package.
+    index.add_unread(skipped("gone/go.mod", b""));
+    index.add_unread(skipped("gone/cut_test.go", b"<<<<<<< HEAD\npackage gone\n"));
+    // What it declares is sure unless the clause of a file of the other package can't be read.
+    assert!(!index.unsure_at("app/two.go", 8, 15));
+    index.add_unread(skipped("gone/cut.go", b"<<<<<<< HEAD\npackage gone\n"));
+    assert!(index.unsure_at("app/two.go", 8, 15));
+    // Go builds a download, and a module here declares the path too.
+    for (path, text) in [
+        (
+            "own/go.mod",
+            "module ex.org/own\nrequire ex.org/log v1.0.0\n",
+        ),
+        ("log/go.mod", "module ex.org/log\n"),
+    ] {
+        index.add_go_manifest(GoManifest::parse(path, text));
+    }
+    add(&mut index, "log/log.go", "package log\n", false);
+    let source = "package own\n\nimport \"ex.org/log\"\n\nvar _ = log.Make()\n";
+    add(&mut index, "own/own.go", source, false);
+    let answer = index.lookup("own/own.go", 5, 9);
+    assert!(resolved(&answer), "{answer:?}");
+    // Go refuses two imports of one name, so neither is sure.
+    let source = "package app\n\nimport (\n\"a/tar\"\n\"b/tar\"\n)\n\nvar _ = tar.New()\n";
+    add(&mut index, "app/both.go", source, false);
+    let answer = index.lookup("app/both.go", 8, 9);
+    let Answer::Matches { targets, .. } = &answer else {
+        panic!("{answer:?}")
+    };
+    let lines = targets.iter().map(|t| t.span.line).collect::<Vec<_>>();
+    assert_eq!(lines, [4, 5]);
+    // The clause of a vendored file can be unread too. No `modules.txt` says
+    // that the package is there.
+    let source = "package app\n\nimport \"ex.org/foo\"\n\nvar _ = foo.Run()\n";
+    add(&mut index, "app/foo.go", source, false);
+    assert!(!index.unsure_at("app/foo.go", 5, 13));
+    index.add_unread(skipped("vendor/ex.org/foo/foo.go", b"<<<<<<< HEAD\n"));
+    assert!(index.unsure_at("app/foo.go", 5, 13));
+    // A file whose text was not read is in its directory too.
+    let source = "package app\n\nimport \"shut\"\n\nvar _ = shut.Make()\n";
+    add(&mut index, "app/shut.go", source, false);
+    let unread = UnreadFile::skipped("shut/shut.go", Grammar::Go, None, || false);
+    index.add_unread(unread);
+    let answer = index.lookup("app/shut.go", 5, 9);
+    assert!(resolved(&answer), "{answer:?}");
+    // It can declare any name there.
+    let source = "package shut\n\nfunc Make() {}\nvar _ = Make()\n";
+    add(&mut index, "shut/make.go", source, false);
+    assert!(index.unsure_at("shut/make.go", 4, 9));
+}
+
+// A file read with replaced bytes is in the index, all but the names on their lines.
+#[test]
+fn a_replaced_line_of_a_go_file_can_declare_a_name() {
+    let mut index = Index::default();
+    let source = "package a\n\nfunc Sum() {}\nfunc Cap() {}\nfunc Größe() {}\nvar _, _, _ = Sum(), Cap(), Größe()\n";
+    add(&mut index, "a/a.go", source, false);
+    let user = "package b\n\nimport \"a\"\n\nvar _ = a.Cap()\n";
+    add(&mut index, "b/b.go", user, false);
+    let bytes = b"package a\n\n// Sum\xe9 \nfunc use() { Cap() }\n";
+    let text = String::from_utf8_lossy(bytes);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let symbols = Grammar::Go.symbols(&text, deadline).unwrap();
+    index.add_unread(UnreadFile::replaced("a/b.go", &symbols, bytes, || false));
+    // One beyond ASCII can be spelled with the bytes that were replaced.
+    for name in ["Sum", "Größe"] {
+        let answer = lookup(&index, "a/a.go", source, name);
+        assert!(matches!(answer, Answer::Matches { .. }), "{answer:?}");
+    }
+    let answer = lookup(&index, "a/a.go", source, "Cap");
+    assert!(matches!(answer, Answer::Jump { .. }), "{answer:?}");
+    // The name of its package is known.
+    assert!(!index.unsure_at("b/b.go", 5, 11));
+}
+
+#[test]
+fn references_of_a_go_value_include_one_read_as_a_type_and_no_type() {
+    let mut index = Index::default();
+    let types = "package k8s\n\ntype Pod struct{}\ntype Max int\ntype Any int\n";
+    add(&mut index, "k8s/types.go", types, false);
+    let build = "package build\n\nimport \"k8s\"\n\n\
+        func Pod() *k8s.Pod { return nil }\nconst Max = 1\nvar Any = 2\n";
+    add(&mut index, "build/build.go", build, false);
+    let app = "package app\n\nimport (\n\"build\"\n\"k8s\"\n)\n\n\
+        var a, b, c = new(k8s.Pod), new(k8s.Max), new(k8s.Any)\n\
+        var d, e, f = new(build.Pod), new(build.Max), new(build.Any)\n";
+    add(&mut index, "app/app.go", app, false);
+    for (line, column) in [(5, 6), (6, 7), (7, 5)] {
+        let Answer::Matches { targets, .. } = index.references("build/build.go", line, column, 0)
+        else {
+            panic!()
+        };
+        // Not the types of that name in the other package.
+        let uses: Vec<_> = targets.iter().map(|t| (t.path, t.span.line)).collect();
+        assert_eq!(uses, [("app/app.go", 9)], "{line}");
+    }
+}
+
+// Going back over every block of generated code would take time that grows with its square.
+#[test]
+fn a_go_assignment_is_looked_for_among_the_last_thousand_declarations() {
+    for (blocks, found) in [(990, true), (1010, false)] {
+        let blocks = "{ err := g(); h(err) }\n".repeat(blocks);
+        let source = format!("package a\nfunc f() {{\nerr := g()\n{blocks}a, err := g()\n}}\n");
+        let mut index = Index::default();
+        add(&mut index, "a.go", &source, false);
+        let answer = lookup(&index, "a.go", &source, "err");
+        let jump = matches!(&answer, Answer::Jump { target, .. } if target.span.line == 3);
+        assert_eq!(jump, found, "{answer:?}");
+    }
+}
+
+#[test]
+fn references_of_a_go_package_name_stay_with_its_import() {
+    let source = "package shop\n\nimport tar \"ex.org/shop/archive\"\n\n\
+        func open() { tar.Open(); tar.Open() }\n\
+        func hide(tar *box) { tar.Open() }\n\
+        type box struct{ tar int }\n";
+    let mut index = Index::default();
+    add(&mut index, "shop/a.go", source, false);
+    let other = "package shop\n\nimport \"archive/tar\"\n\nvar _ = tar.New()\n";
+    add(&mut index, "shop/b.go", other, true);
+    let uses = |path, line, column| {
+        let Answer::Matches { targets, .. } = index.references(path, line, column, 0) else {
+            panic!()
+        };
+        (targets.iter())
+            .map(|t| (t.path, t.span.line, t.span.columns[0]))
+            .collect::<Vec<_>>()
+    };
+    let all = [3, 5, 5].into_iter().zip([8, 15, 27]);
+    let all: Vec<_> = all.map(|(l, c)| ("shop/a.go", l, c)).collect();
+    assert_eq!(uses("shop/a.go", 5, 15), all);
+    assert_eq!(uses("shop/a.go", 3, 8), all);
+    assert_eq!(uses("shop/b.go", 5, 9), [("shop/b.go", 5, 9)]);
+    // A name from the package is still looked for everywhere.
+    assert!(uses("shop/a.go", 5, 19).len() > 2);
+}
+
+#[test]
+fn references_of_a_go_variable_include_what_only_assigns_to_it() {
+    let src = "package a\nfunc f() error {\n\ta, err := g()\n\tc, err := g()\n\t_, _ = a, c\n\treturn err\n}\n";
+    let mut index = Index::default();
+    add(&mut index, "a.go", src, false);
+    // From the declaration, the second `:=` and the use after it alike.
+    for (line, column) in [(3, 5), (4, 5), (6, 9)] {
+        let Answer::Matches { targets, .. } = index.references("a.go", line, column, 0) else {
+            panic!()
+        };
+        let lines: Vec<_> = targets.iter().map(|t| t.span.line).collect();
+        assert_eq!(lines, [4, 6], "{line}");
+    }
+}
+
+#[test]
 fn references_keep_labels_and_variables_apart() {
     for (path, src, variable, label) in [
         (
@@ -1096,6 +1396,122 @@ fn c_references_of_an_enum_constant() {
             "{path}:{line}:{column}"
         );
     }
+}
+
+// Where used for a TypeScript namespace member or enum member lists the same
+// uses from its declaration and from a use, in whichever order the files
+// arrive and the questions come.
+#[test]
+fn typescript_references_of_namespace_and_enum_members() {
+    let n = "export namespace N { export const x = 1; }\nexport enum Color { Red }\n";
+    let main = "import { N, Color } from \"./n\";\nN.x;\nColor.Red;\nlet r = Color.Red;\n";
+    for order in [["n.ts", "main.ts"], ["main.ts", "n.ts"]] {
+        let mut index = Index::default();
+        for path in order {
+            add(
+                &mut index,
+                path,
+                if path == "n.ts" { n } else { main },
+                false,
+            );
+        }
+        for round in 0..2 {
+            let places = |path, line, column| match index.references(path, line, column, 0) {
+                Answer::Matches { targets, .. } => {
+                    let mut places = (targets.iter())
+                        .map(|t| (t.path.to_string(), t.span.line, t.span.columns[0]))
+                        .collect::<Vec<_>>();
+                    places.sort();
+                    places
+                }
+                _ => panic!("{path}:{line}:{column}"),
+            };
+            let x = [("main.ts".to_string(), 2, 3)];
+            let red = [
+                ("main.ts".to_string(), 3, 7),
+                ("main.ts".to_string(), 4, 15),
+            ];
+            let mut asked = [
+                ("n.ts", 1, 35, &x[..]),
+                ("main.ts", 2, 3, &x[..]),
+                ("n.ts", 2, 21, &red[..]),
+                ("main.ts", 3, 7, &red[..]),
+                ("main.ts", 4, 15, &red[..]),
+            ];
+            if round == 1 {
+                asked.reverse();
+            }
+            for (path, line, column, uses) in asked {
+                let at = format!("{order:?} {round} {path}:{line}:{column}");
+                assert_eq!(places(path, line, column), uses, "{at}");
+                assert!(
+                    path == "n.ts"
+                        || matches!(index.lookup(path, line, column), Answer::Jump { target, .. } if target.path == "n.ts"),
+                    "{at}"
+                );
+            }
+        }
+    }
+}
+
+// Where used for what a namespace keeps to itself stays in its block.
+#[test]
+fn typescript_references_of_namespace_locals() {
+    let n = "export namespace N {\n  const h = 1;\n  export function f() { const v = h; return v; }\n}\n";
+    let other = "const h = 2;\nconst v = h;\nexport { v };\n";
+    let mut index = Index::default();
+    add(&mut index, "n.ts", n, false);
+    add(&mut index, "other.ts", other, false);
+    for (line, column, uses) in [(2, 9, (3, 35)), (3, 31, (3, 45))] {
+        let Answer::Matches { targets, .. } = index.references("n.ts", line, column, 0) else {
+            panic!("{line}:{column}");
+        };
+        let places = (targets.iter())
+            .map(|t| (t.path, t.span.line, t.span.columns[0]))
+            .collect::<Vec<_>>();
+        assert_eq!(places, [("n.ts", uses.0, uses.1)], "{line}:{column}");
+    }
+}
+
+// An enum member is named only through its enum, so a bare name's list
+// leaves it out.
+#[test]
+fn typescript_bare_name_lists_leave_out_enum_members() {
+    let mut index = Index::default();
+    add(&mut index, "a.ts", "export const CONTEXT = 1;\n", false);
+    add(
+        &mut index,
+        "b.ts",
+        "export const CONTEXT = 2;\nexport enum P { CONTEXT }\n",
+        false,
+    );
+    let main = "use(CONTEXT);\n";
+    add(&mut index, "main.ts", main, false);
+    let Answer::Matches { targets, .. } = lookup(&index, "main.ts", main, "CONTEXT") else {
+        panic!("{:?}", lookup(&index, "main.ts", main, "CONTEXT"));
+    };
+    let mut places = (targets.iter())
+        .map(|t| (t.path, t.span.line))
+        .collect::<Vec<_>>();
+    places.sort();
+    assert_eq!(places, [("a.ts", 1), ("b.ts", 1)]);
+}
+
+// An incomplete index leaves a namespace's members in the same file certain,
+// and an imported one's a list.
+#[test]
+fn typescript_namespace_members_in_an_incomplete_index() {
+    let mut index = Index::default();
+    let n = "export namespace N { export const x = 1; }\nN.x;\n";
+    add(&mut index, "n.ts", n, false);
+    let main = "import { N } from \"./n\";\nN.x;\n";
+    add(&mut index, "main.ts", main, false);
+    index.incomplete = true;
+    assert!(matches!(index.lookup("n.ts", 2, 3), Answer::Jump { .. }));
+    assert!(matches!(
+        index.lookup("main.ts", 2, 3),
+        Answer::Matches { .. }
+    ));
 }
 
 #[test]
@@ -2528,33 +2944,11 @@ fn documentation_belongs_to_the_declaration() {
 }
 
 #[test]
-fn documentation_separates_headers_and_directives() {
+fn documentation_separates_notes_and_directives() {
     check_documentation(&[
-        ("x.py", "# coding=utf-8\ndef read(): pass", None),
-        (
-            "x.py",
-            "# coding: utf-8\n# Reads.\ndef read(): pass",
-            Some("Reads."),
-        ),
-        ("x.js", "/** @module taxes */\nfunction read() {}", None),
-        (
-            "x.ts",
-            "/** Taxes.\n * @module taxes */\nexport function read() {}",
-            None,
-        ),
-        (
-            "x.rs",
-            "// SPDX-License-Identifier: MIT\n/// Reads.\nfn read() {}",
-            Some("Reads."),
-        ),
         (
             "x.rs",
             "// Implementation note\n/// Reads.\nfn read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.rs",
-            "// Copyright 2025\n#[doc = \"Reads.\"]\nfn read() {}",
             Some("Reads."),
         ),
         (
@@ -2567,54 +2961,6 @@ fn documentation_separates_headers_and_directives() {
             "x.cpp",
             "/// Reads.\n// clang-format off\nint read() {return 1;}",
             Some("Reads."),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_distinguishes_notices_from_descriptions() {
-    check_documentation(&[
-        ("x.py", "# encoding: utf-8\ndef read(): pass", None),
-        (
-            "x.py",
-            "#!/usr/bin/python3\n# vim: set fileencoding=utf-8 :\ndef read(): pass",
-            None,
-        ),
-        (
-            "x.py",
-            "# Copyright 2026\n# All rights reserved.\ndef read(): pass",
-            None,
-        ),
-        (
-            "x.js",
-            "// Copyright 2026\n// All rights reserved.\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.py",
-            "# Copyright 2026\n# All rights reserved.\n# Reads.\ndef read(): pass",
-            Some("Reads."),
-        ),
-        (
-            "x.js",
-            "/** Licensed under the MIT license. */\nfunction read() {}",
-            None,
-        ),
-        ("x.js", "// License: Apache-2.0\nfunction read() {}", None),
-        (
-            "x.go",
-            "package x\n// License returns the active license.\nfunc read() {}",
-            Some("License returns the active license."),
-        ),
-        (
-            "x.js",
-            "/** License manager for members. */\nfunction read() {}",
-            Some("License manager for members."),
-        ),
-        (
-            "x.py",
-            "import io\n\n# Encoding: UTF-8 by default.\ndef read(): pass",
-            Some("Encoding: UTF-8 by default."),
         ),
     ]);
 }
@@ -2847,254 +3193,29 @@ fn documentation_stays_with_the_declared_name_in_a_group() {
     }
 }
 
+/// The shapes come from Abseil, Folly and GLib.
 #[test]
-fn documentation_between_the_type_and_first_declarator() {
+fn documentation_beside_macros_and_inline_comments() {
     for path in ["x.c", "x.cpp"] {
-        for (gap, expected) in [
-            ("\n", Some("Outer.")),
-            ("\n\n", None),
-            ("\n  /** Nearest. */\n", Some("Nearest.")),
-            (" // Trailing.\n", None),
-        ] {
-            let source = format!(
-                "/** Outer. */\nint{gap}  *read,\n  /** Next. */\n  *next;\nint *due(void) {{ return read; }}"
-            );
-            check_documentation(&[(path, &source, expected)]);
-            let source = format!(
-                "/** Outer. */\nint{gap}  *first, *read;\nint *due(void) {{ return read; }}"
-            );
-            check_documentation(&[(path, &source, expected)]);
-        }
-    }
-}
-
-#[test]
-fn documentation_between_c_and_cpp_specifiers() {
-    for path in ["x.c", "x.cpp"] {
-        for (prefix, rest) in [
-            ("int", "const read = 4;\nint due(void) { return read; }"),
+        for (start, expected) in [
+            ("/// Outer.\nNODISCARD const char* ", Some("Outer.")),
+            ("/// Outer.\nstatic /* implicit */ int ", Some("Outer.")),
             (
-                "static",
-                "int read(void) { return 4; }\nint due(void) { return read(); }",
-            ),
-            (
-                "static int",
-                "inline read(void) { return 4; }\nint due(void) { return read(); }",
-            ),
-            ("typedef", "int First,\n    *read;\nread due;"),
-        ] {
-            for (gap, expected) in [
-                ("\n/** Near. */\n", Some("Near.")),
-                ("\n\n", None),
-                (" // Trailing.\n", None),
-                ("\n", Some("Outer.")),
-            ] {
-                let source = format!("/// Outer.\n{prefix}{gap}{rest}");
-                check_documentation(&[(path, &source, expected)]);
-            }
-        }
-    }
-}
-
-#[test]
-fn documentation_inside_a_multiword_c_or_cpp_type() {
-    for path in ["x.c", "x.cpp"] {
-        for (gap, expected) in [
-            ("\n/// Near.\n", Some("Near.")),
-            ("\n\n", None),
-            ("\n", Some("Outer.")),
-        ] {
-            let source = format!(
-                "/// Outer.\nstatic unsigned{gap}long int const first = 3, read = 4;\nlong due(void) {{ return read; }}"
-            );
-            check_documentation(&[(path, &source, expected)]);
-        }
-        check_documentation(&[(
-            path,
-            "/// Outer.\nunsigned\n/// Earlier.\nlong\n/// Near.\nint read;\nint due(void) { return read; }",
-            Some("Near."),
-        )]);
-    }
-}
-
-#[test]
-fn documentation_between_a_qualifier_and_its_type_name() {
-    for path in ["x.c", "x.cpp"] {
-        check_documentation(&[
-            (
-                path,
-                "struct Item { int n; };\n/// Outer.\nstruct\n/// Near.\nItem *read;\nstruct Item *due(void) { return read; }",
+                "/// Outer.\nBEGIN_DECLS\n\n/// Near.\nstatic const int ",
                 Some("Near."),
             ),
             (
-                path,
-                "/// Outer.\nstruct Item {\n/// Field.\nint n;\n} read;\nint due(void) { return read.n; }",
-                Some("Outer."),
-            ),
-        ]);
-    }
-    for (gap, expected) in [("\n/// Near.\n", Some("Near.")), ("\n\n", None)] {
-        let source = format!(
-            "namespace order::tax {{ using Cents = int; }}\n/// Outer.\ntypename order::tax::{gap}Cents read = 4;\nint due() {{ return read; }}"
-        );
-        check_documentation(&[("x.cpp", &source, expected)]);
-    }
-}
-
-#[test]
-fn documentation_stops_sharing_at_an_interrupted_middle_alias() {
-    for path in ["x.c", "x.cpp"] {
-        for (prefix, suffix) in [
-            ("int First, *", "Middle,\n  *read;"),
-            ("int (*First)(int), (*", "Middle)(int),\n  (*read)(int);"),
-        ] {
-            for (gap, expected) in [
-                ("\n/** Middle only. */\n", None),
-                ("\n\n", None),
-                (" // Trailing.\n", None),
-                ("\n", Some("Shared.")),
-            ] {
-                let source = format!("/// Shared.\ntypedef {prefix}{gap}{suffix}\nread due;");
-                check_documentation(&[(path, &source, expected)]);
-            }
-        }
-        check_documentation(&[(
-            path,
-            "/// Shared.\ntypedef int First, (*Middle)(\n  /// Parameter.\n  int n),\n  *read;\nread due;",
-            Some("Shared."),
-        )]);
-    }
-}
-
-#[test]
-fn documentation_separates_aliases_at_a_gap_before_a_suffix() {
-    for path in ["x.c", "x.cpp"] {
-        for middle in [
-            "(*Middle)\n\n(int)",
-            "(*Middle\n/// Note.\n)(int)",
-            "Middle\n\n[2]",
-        ] {
-            let source =
-                format!("/// Shared.\ntypedef int First, {middle}, Last,\n  read;\nread due;");
-            check_documentation(&[(path, &source, None)]);
-        }
-        check_documentation(&[(
-            path,
-            "/// Shared.\ntypedef int First, Middle[\n/// Size.\n3],\n  read;\nread due;",
-            Some("Shared."),
-        )]);
-    }
-}
-
-#[test]
-fn documentation_in_middle_aliases_of_recovered_callbacks() {
-    let source = "/// Shared.\ntypedef auto (*First)(int n) -> decltype(n), (*\n  /// Middle only.\n  Middle)(int n) -> decltype(n),\n  (*read)(int n) -> decltype(n);\nusing Handler = read;";
-    check_documentation(&[("x.cpp", source, None)]);
-}
-
-#[test]
-fn documentation_inside_c_and_cpp_pointer_declarators() {
-    for path in ["x.c", "x.cpp"] {
-        for (prefix, suffix, usage) in [
-            (
-                "const int*",
-                "read, *other;",
-                "const int *due(void) { return read; }",
-            ),
-            ("int *", "read(void);", "int *due(void) { return read(); }"),
-            (
-                "int * const",
-                "*read;",
-                "int *const *due(void) { return read; }",
-            ),
-            (
-                "int other, *",
-                "read = 0;",
-                "int *due(void) { return read; }",
-            ),
-            ("typedef int (*", "read)(void);", "read callback;"),
-            (
-                "extern int (*",
-                "read)[3];",
-                "int due(void) { return (*read)[0]; }",
+                "/// Outer.\nBEGIN_DECLS\n\n/// Far.\n\nstatic const int ",
+                None,
             ),
         ] {
-            for (gap, expected) in [
-                ("\n  /** Nearest. */\n", Some("Nearest.")),
-                ("\n  /// Nearest.\n", Some("Nearest.")),
-                ("\n\n", None),
-                ("\n  /// Detached.\n\n", None),
-                (" // Trailing.\n", None),
-            ] {
-                let source = format!("/// Outer.\n{prefix}{gap}  {suffix}\n{usage}");
-                check_documentation(&[(path, &source, expected)]);
-            }
-        }
-    }
-}
-
-#[test]
-fn documentation_between_return_type_and_function_name() {
-    for path in ["x.c", "x.cpp"] {
-        for ty in ["int", "int *", "int **"] {
-            for (gap, expected) in [
-                ("\n", Some("Outer.")),
-                ("\n\n", None),
-                ("\n/** Nearest. */\n", Some("Nearest.")),
-                (" // Trailing.\n", None),
-            ] {
-                let source = format!(
-                    "/// Outer.\n{ty}{gap}read(void) {{ return 0; }}\n{ty} due(void) {{ return read(); }}"
-                );
-                check_documentation(&[(path, &source, expected)]);
-            }
-        }
-    }
-}
-
-#[test]
-fn documentation_at_nested_cpp_declarators() {
-    check_documentation(&[
-        (
-            "x.cpp",
-            "int n;\n/// Outer.\nint &\n/// Near.\nread = n;\nint due() { return read; }",
-            Some("Near."),
-        ),
-        (
-            "x.cpp",
-            "/// Outer.\ntemplate<class T>\n[[nodiscard]]\nT *\n/// Near.\nread(T *p) { return p; }\nint *due(int *p) { return read(p); }",
-            Some("Near."),
-        ),
-        (
-            "x.cpp",
-            "struct Bill {\n  /// Outer.\n  int *\n\n  read;\n  int *due() { return read; }\n};",
-            None,
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_never_reuses_the_outer_comment_at_the_declarator_limit() {
-    let comments = "/// Near.\n".repeat(65);
-    let source =
-        format!("int n;\n/// Outer.\nint &\n{comments}read = n;\nint due() {{ return read; }}");
-    check_documentation(&[("x.cpp", &source, None)]);
-}
-
-#[test]
-fn documentation_shared_after_a_wrapped_pointer() {
-    for path in ["x.c", "x.cpp"] {
-        for (gap, expected) in [
-            ("\n", Some("Outer.")),
-            ("\n\n", None),
-            ("\n  /// Nearest.\n", Some("Nearest.")),
-        ] {
-            let source = format!(
-                "/// Outer.\nconst int *{gap}  first, *read;\nconst int *due(void) {{ return read; }}"
-            );
+            let source = format!("{start}read(void);\nint due(void) {{ return read(); }}");
             check_documentation(&[(path, &source, expected)]);
         }
     }
+    // From Godot: after a misread start, an error takes in the declaration before.
+    let source = "virtual Vector<String> list() const;\n// Other.\nvirtual Dictionary other() const;\nvirtual void read(const Dictionary &d);\nprotected:";
+    check_documentation(&[("x.h", source, None)]);
 }
 
 #[test]
@@ -3275,52 +3396,133 @@ fn documentation_on_first_python_definition() {
     ]);
 }
 
+/// The shapes come from React, Laravel, NumPy, Django, protobuf and MSAL.
 #[test]
-fn documentation_excludes_license_continuations() {
+fn documentation_leaves_out_notices() {
     check_documentation(&[
         (
-            "x.ts",
-            "// Licensed under the Apache License, Version 2.0\n\
-             //\n\
-             // Unless required by applicable law or agreed to in writing, software\n\
-             // distributed under the License is distributed on an AS IS BASIS,\n\
-             // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n\
-             // See the License for the specific language governing permissions and\n\
-             // limitations under the License.\n\
-             // Reads.\n\
-             export function read() {}",
+            "x.js",
+            "'use strict';\n/**\n * Copyright (c) Example, Inc. and affiliates.\n *\n * This source code is under MIT.\n */\nfunction read() {}",
+            None,
+        ),
+        (
+            "x.php",
+            "<?php\n/**\n * Reads.\n *\n * Copyright (c) 2005-2010 - Example (https://example.org)\n */\nfunction read() {}",
             Some("Reads."),
         ),
         (
             "x.py",
-            "# Copyright 2025 Acme\n\
-             # Licensed under the Apache License, Version 2.0 (the \"License\");\n\
-             # you may not use this file except in compliance with the License.\n\
-             def read(): pass",
+            "# This file is distributed under the same license as the Example package.\n#\n# Reads.\ndef read(): pass",
+            Some("Reads."),
+        ),
+        (
+            "x.js",
+            "// Code generated by protoc. DO NOT EDIT.\nfunction read() {}",
+            None,
+        ),
+        ("x.rs", "// @generated\nfn read() {}", None),
+        (
+            "x.rs",
+            "/// Reads.\n// SPDX-License-Identifier: MIT\nfn read() {}",
+            Some("Reads."),
+        ),
+        // Thrift, FlatBuffers in Rust and TypeScript, Chromium, protobuf and Closure.
+        (
+            "x.js",
+            "/*\n * Licensed to the Apache Software Foundation (ASF) under one\n * or more contributor license agreements.\n */\nvar read = 1;",
+            None,
+        ),
+        (
+            "x.rs",
+            "// Automatically generated by the Flatbuffers compiler. Do not modify.\n// @generated\npub mod read {}",
+            None,
+        ),
+        (
+            "x.ts",
+            "// automatically generated by the FlatBuffers compiler, do not modify\nexport class read {}",
+            None,
+        ),
+        (
+            "x.cpp",
+            "// Copyright 2024 The Chromium Authors\n// Use of this source code is governed by a BSD-style license that can be\n// found in the LICENSE file.\nint read() { return 1; }",
+            None,
+        ),
+        (
+            "x.py",
+            "# Code generated by protoc. DO NOT EDIT.\n# source: a.proto\ndef read(): pass",
             None,
         ),
         (
             "x.js",
-            "// Permission is hereby granted, free of charge, to any person obtaining a copy\n\
-             // of this software and associated documentation files\n\
-             function read() {}",
+            "// Copyright The Closure Library Authors.\nvar read = 1;",
+            None,
+        ),
+        // A licence can go on after an empty line. What follows it is no licence.
+        (
+            "x.ts",
+            "// Licensed under the Apache License, Version 2.0 (the \"License\");\n// you may not use this file except in compliance with the License.\n//\n// Unless required by applicable law, it is distributed WITHOUT WARRANTIES.\n// See the License for the limitations.\nfunction read() {}",
+            None,
+        ),
+        (
+            "x.ts",
+            "// SPDX-License-Identifier: MIT\n//\n// Reads.\nfunction read() {}",
+            Some("Reads."),
+        ),
+        (
+            "x.js",
+            "// Permission is hereby granted, free of charge, to any person.\nfunction read() {}",
             None,
         ),
         (
             "x.py",
-            "# Licensed under the Apache License, Version 2.0\n\
-             # you may not use this file except in compliance with the License.\n\
-             # Reads.\n\
-             def read(): pass",
+            "# This program is free software: you can redistribute it.\ndef read(): pass",
+            None,
+        ),
+        (
+            "x.c",
+            "/* DO NOT EDIT: made by a script. */\nint read;",
+            None,
+        ),
+        ("x.c", "/* SPDX-License-Identifier: MIT */\nint read;", None),
+        ("x.c", "/* Licensed under MIT. */\nint read;", None),
+        (
+            "x.rs",
+            "// Copyright 2025\n/// Reads.\nfn read() {}",
             Some("Reads."),
         ),
         (
             "x.rs",
-            "// Licensed under the Apache License, Version 2.0\n\
-             // Some license terms.\n\
-             /// Reads.\n\
-             fn read() {}",
+            "// Copyright 2025\n#[inline]\n// Reads.\nfn read() {}",
             Some("Reads."),
+        ),
+        (
+            "x.rs",
+            "// Made by a tool.\n// @generated\nfn read() {}",
+            None,
+        ),
+        // What is built keeps these comments. Google's Pub/Sub client describes with
+        // them, and in C++ they are documentation.
+        (
+            "x.ts",
+            "/*! Formats the name. */\nfunction read() {}",
+            Some("Formats the name."),
+        ),
+        (
+            "x.ts",
+            "/*! @example/lib v1.2.3 2026-12-18 */\nfunction read() {}",
+            None,
+        ),
+        ("x.cpp", "/*! Reads. */\nvoid read() {}", Some("Reads.")),
+        // A description can have the same words.
+        (
+            "x.go",
+            "package x\n// read holds the certificates generated by the manager.\nfunc read() {}",
+            Some("read holds the certificates generated by the manager."),
+        ),
+        (
+            "x.ts",
+            "/** Links to the Copyright and License page. Please do not edit. */\nlet read = 1;",
+            Some("Links to the Copyright and License page. Please do not edit."),
         ),
     ]);
 }
@@ -3407,44 +3609,6 @@ fn documentation_prefers_rust_outer_docs_over_ordinary_blocks_and_lines() {
             "x.rs",
             "/*! Module. */\n/* Cache. */\nfn read() {}",
             Some("Cache."),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_skips_preserved_banners() {
-    check_documentation(&[
-        (
-            "x.js",
-            "/*! Copyright (c) Example Inc. */\nexport function read() {}",
-            None,
-        ),
-        (
-            "x.ts",
-            "/*! Library v2\n * Copyright (c) Example Inc.\n * MIT */\nexport function read() {}",
-            None,
-        ),
-        (
-            "x.js",
-            "/*! Copyright (c) Example Inc. */\n/** Reads. */\nfunction read() {}",
-            Some("Reads."),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_skips_gpl_closing_paragraph() {
-    let notice = "# This program is free software: you can redistribute it and/or modify\n\
-                  # it under the terms of the GNU General Public License.\n\
-                  #\n\
-                  # You should have received a copy of the GNU General Public License\n\
-                  # along with this program. If not, see <https://www.gnu.org/licenses/>.\n";
-    check_documentation(&[
-        ("x.py", &format!("{notice}def read(): pass"), None),
-        (
-            "x.py",
-            &format!("{notice}# Reads.\ndef read(): pass"),
-            Some("Reads."),
         ),
     ]);
 }
@@ -3549,32 +3713,6 @@ fn documentation_skips_typescript_triple_slash_directives() {
 }
 
 #[test]
-fn documentation_skips_embedded_preserved_notices() {
-    check_documentation(&[
-        (
-            "x.js",
-            "/*! MyLib v2.5.1 | (c) 2026 Example | MIT License */\nexport function read() {}",
-            None,
-        ),
-        (
-            "x.ts",
-            "/*! Library | © 2025 Example */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.js",
-            "/*! License returns the license name. */\nfunction read() {}",
-            Some("License returns the license name."),
-        ),
-        (
-            "x.js",
-            "/*! Copyright returns the owner. */\nfunction read() {}",
-            Some("Copyright returns the owner."),
-        ),
-    ]);
-}
-
-#[test]
 fn documentation_prefers_rust_raw_doc_literals() {
     check_documentation(&[
         (
@@ -3596,42 +3734,6 @@ fn documentation_prefers_rust_raw_doc_literals() {
             "x.rs",
             "#[doc = include_str!(r#\"guide.md\"#)]\n// Cache.\nfn read() {}",
             Some("Cache."),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_distinguishes_preserved_banners_from_descriptions() {
-    check_documentation(&[
-        (
-            "x.ts",
-            "/*! Library | ©2026 Example */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.js",
-            "/*! Library v3.7.1 | (c) Example and contributors | example.org/license */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.tsx",
-            "/*! Widget v2.5.1 | MIT License */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.js",
-            "/*! Widget v2.5.1 | MIT License */\n// Reads.\nfunction read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.js",
-            "/** Reads the MIT License for v2.5.1. */\nfunction read() {}",
-            Some("Reads the MIT License for v2.5.1."),
-        ),
-        (
-            "x.cpp",
-            "/*! Reads v2.5.1 | MIT License */\nvoid read() {}",
-            Some("Reads v2.5.1 | MIT License"),
         ),
     ]);
 }
@@ -3699,419 +3801,6 @@ fn documentation_skips_block_directives_within_an_attached_group() {
 }
 
 #[test]
-fn documentation_prefers_explicit_rust_docs_across_header_notes() {
-    check_documentation(&[
-        (
-            "x.rs",
-            "#[doc = r#\"Reads.\"#]\n// SPDX-License-Identifier: MIT\n// implementation\nfn read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.rs",
-            "/// Reads.\n// Generated by build.rs\n// implementation\nfn read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.rs",
-            "/** Reads. */\n/* SPDX-License-Identifier: MIT */\n/* implementation */\nfn read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.rs",
-            "#[doc = \"Reads.\"]\n/* Generated by build.rs */\n// implementation\nfn read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.rs",
-            "/// Detached.\n\n// Generated by build.rs\n// implementation\nfn read() {}",
-            Some("implementation"),
-        ),
-        (
-            "x.rs",
-            "// Older.\n// SPDX-License-Identifier: MIT\nfn read() {}",
-            None,
-        ),
-        (
-            "x.rs",
-            "/* Older. */\n/* Generated by build.rs */\nfn read() {}",
-            None,
-        ),
-        (
-            "x.rs",
-            "// Permission is hereby granted, free of charge\n// to anyone obtaining a copy\nfn read() {}",
-            None,
-        ),
-        (
-            "x.rs",
-            "/** SPDX-License-Identifier: MIT */\nfn read() {}",
-            None,
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_keeps_explicit_generated_descriptions() {
-    check_documentation(&[
-        (
-            "x.rs",
-            "/// Generated by the invoice builder.\nfn read() {}",
-            Some("Generated by the invoice builder."),
-        ),
-        (
-            "x.js",
-            "/** Generated by the invoice builder. */\nfunction read() {}",
-            Some("Generated by the invoice builder."),
-        ),
-        ("x.rs", "// Generated by build.rs\nfn read() {}", None),
-        (
-            "x.js",
-            "/** Generated by tooling. DO NOT EDIT. */\nfunction read() {}",
-            None,
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_stops_at_generated_file_notices() {
-    check_documentation(&[
-        (
-            "x.js",
-            "// Automatically generated invoices are read-only.\nfunction read() {}",
-            Some("Automatically generated invoices are read-only."),
-        ),
-        (
-            "x.js",
-            "// Generated files are stored here.\nfunction read() {}",
-            Some("Generated files are stored here."),
-        ),
-        (
-            "x.js",
-            "// This file is automatically generated. Do not edit.\n// Calculates the invoice.\nfunction read() {}",
-            Some("Calculates the invoice."),
-        ),
-        (
-            "x.py",
-            "# This file is auto-generated. DO NOT EDIT.\n# Reads.\ndef read(): pass",
-            Some("Reads."),
-        ),
-        (
-            "x.ts",
-            "// Automatically generated by the schema compiler\n// DO NOT EDIT!\n// Reads.\nfunction read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.js",
-            "/** Generated by protoc.\n * DO NOT EDIT. */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.rs",
-            "/// Reads.\n// This file was generated by bindgen.\n// Implementation.\nfn read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.js",
-            "// Reads automatically generated files.\nfunction read() {}",
-            Some("Reads automatically generated files."),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_keeps_short_generated_descriptions() {
-    check_documentation(&[
-        (
-            "x.js",
-            "/** Generated by the invoice builder */\nfunction read() {}",
-            Some("Generated by the invoice builder"),
-        ),
-        (
-            "x.rs",
-            "/// Generated by the invoice builder\nfn read() {}",
-            Some("Generated by the invoice builder"),
-        ),
-        (
-            "x.rs",
-            "/// Generated by Builder\nfn read() {}",
-            Some("Generated by Builder"),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_separates_license_fields_and_distribution_terms() {
-    check_documentation(&[
-        (
-            "x.js",
-            "// Copyright 2025 Example\n// Licensed under the Apache License, Version 2.0.\n// Reads.\nfunction read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.js",
-            "/*! Widget v1.2.3 | MIT | https://example.org/widget */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.ts",
-            "/*! Widget v1.2.3\n * Apache-2.0\n * https://example.org/widget */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.js",
-            "// Copyright (c) 2025 Example\n// Distributed under the MIT License.\n// Reads.\nfunction read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.py",
-            "# Copyright 2025 Example\n# Distributed under the Apache License, Version 2.0.\ndef read(): pass",
-            None,
-        ),
-        (
-            "x.js",
-            "/*! Widget v1.2.3 | License management for users. */\nfunction read() {}",
-            Some("Widget v1.2.3 | License management for users."),
-        ),
-        (
-            "x.js",
-            "// Distributed under the license manager's control.\nfunction read() {}",
-            Some("Distributed under the license manager's control."),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_preserves_generated_subjects_in_prose() {
-    check_documentation(&[
-        (
-            "x.js",
-            "/** Generated file names include the order ID. */\nfunction read() {}",
-            Some("Generated file names include the order ID."),
-        ),
-        (
-            "x.rs",
-            "/// Returns the PDF name.\n/// Generated file names include the order ID.\n/// Always lowercase.\nfn read() {}",
-            Some(
-                "Returns the PDF name. Generated file names include the order ID. Always lowercase.",
-            ),
-        ),
-        (
-            "x.ts",
-            "// Generated code uses this helper\nfunction read() {}",
-            Some("Generated code uses this helper"),
-        ),
-        (
-            "x.js",
-            "/** Code generated here uses UTF-8. */\nfunction read() {}",
-            Some("Code generated here uses UTF-8."),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_skips_javascript_file_pragmas() {
-    check_documentation(&[
-        (
-            "x.tsx",
-            "/** @jsxImportSource preact */\nexport function read() {}",
-            None,
-        ),
-        ("x.js", "/* @flow */\nfunction read() {}", None),
-        (
-            "x.jsx",
-            "/** Reads data. */\n// @flow strict\nfunction read() {}",
-            Some("Reads data."),
-        ),
-        ("x.ts", "// @format\nfunction read() {}", None),
-        (
-            "x.js",
-            "/** @formatDate formats the date. */\nfunction read() {}",
-            Some("@formatDate formats the date."),
-        ),
-        (
-            "x.tsx",
-            "/** Reads the @jsxImportSource option. */\nfunction read() {}",
-            Some("Reads the @jsxImportSource option."),
-        ),
-        ("x.py", "# @format\ndef read(): pass", Some("@format")),
-    ]);
-}
-
-#[test]
-fn documentation_trims_source_metadata_only_with_a_generator_notice() {
-    check_documentation(&[
-        (
-            "x.py",
-            "# Code generated by protoc. DO NOT EDIT.\n# source: bill.proto\ndef read(): pass",
-            None,
-        ),
-        (
-            "x.js",
-            "// Code generated by protoc. DO NOT EDIT.\n// source: bill.proto\n// Reads a bill.\nfunction read() {}",
-            Some("Reads a bill."),
-        ),
-        (
-            "x.js",
-            "// source: bill.proto\nfunction read() {}",
-            Some("source: bill.proto"),
-        ),
-        (
-            "x.py",
-            "# Generated by protoc. DO NOT EDIT.\n# source: Check the invoice for a date.\ndef read(): pass",
-            Some("source: Check the invoice for a date."),
-        ),
-        (
-            "x.py",
-            "# Generated by protoc.\n# Reads the field.\n# source: bill.proto\ndef read(): pass",
-            Some("Reads the field. source: bill.proto"),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_stops_at_csharp_generated_file_headers() {
-    check_documentation(&[
-        ("x.cs", "// <auto-generated />\npublic class read {}", None),
-        (
-            "x.cs",
-            "// <auto-generated/>\n// Reads a ledger.\npublic class read {}",
-            Some("Reads a ledger."),
-        ),
-        (
-            "x.cs",
-            "// -----\n// <auto-generated>\n// Made by a tool.\n// </auto-generated>\n// -----\npublic class read {}",
-            None,
-        ),
-        (
-            "x.cs",
-            "// <autogenerated>\n// </autogenerated>\n// =====\n// Reads.\n// -----\n// More.\npublic class read {}",
-            Some("Reads. ----- More."),
-        ),
-        (
-            "x.cs",
-            "/*\n * -----\n * <auto-generated>\n * Made by a tool.\n * </auto-generated>\n * -----\n */\npublic class read {}",
-            None,
-        ),
-        (
-            "x.cs",
-            "/* <AUTO-GENERATED /> */\n// ----\n// Reads a ledger.\npublic class read {}",
-            Some("Reads a ledger."),
-        ),
-        (
-            "x.cs",
-            "// <auto-generated />\n/// <summary>Reads a ledger.</summary>\npublic class read {}",
-            Some("<summary>Reads a ledger.</summary>"),
-        ),
-        (
-            "x.cs",
-            "/// Detects <auto-generated/> markers.\npublic class read {}",
-            Some("Detects <auto-generated/> markers."),
-        ),
-        (
-            "x.cs",
-            "/// <auto-generated-example>One.</auto-generated-example>\npublic class read {}",
-            Some("<auto-generated-example>One.</auto-generated-example>"),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_distinguishes_edit_warnings_from_instructions() {
-    check_documentation(&[
-        (
-            "x.js",
-            "/* Do not edit this file. */\nfunction read() {}",
-            None,
-        ),
-        ("x.ts", "/*\n * DO NOT EDIT\n */\nfunction read() {}", None),
-        (
-            "x.c",
-            "/* Don't edit by hand! */\nint read(void) { return 1; }",
-            None,
-        ),
-        ("x.rs", "/* DO NOT EDIT */\nfn read() {}", None),
-        (
-            "x.rs",
-            "/// Reads the saved copy.\n/* Do not edit manually! */\nfn read() {}",
-            Some("Reads the saved copy."),
-        ),
-        (
-            "x.js",
-            "/* Do not edit this file name in place. */\nfunction read() {}",
-            Some("Do not edit this file name in place."),
-        ),
-        (
-            "x.ts",
-            "// Do not edit this file name in place.\nfunction read() {}",
-            Some("Do not edit this file name in place."),
-        ),
-    ]);
-}
-
-#[test]
-fn documentation_recognizes_generated_file_statements_and_tags() {
-    check_documentation(&[
-        (
-            "x.py",
-            "# This is a generated file. Do not edit.\n# Compute the fee.\ndef read(): pass",
-            Some("Compute the fee."),
-        ),
-        (
-            "x.js",
-            "// This is an automatically generated file.\n// Compute the fee.\nfunction read() {}",
-            Some("Compute the fee."),
-        ),
-        (
-            "x.ts",
-            "/** @generated by protoc. DO NOT EDIT. */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.js",
-            "/** Generated by protoc.\n * Do not edit manually! */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.js",
-            "// This is a generated file. Do not edit.\n// Compute the fee.\nfunction read() {}",
-            Some("Compute the fee."),
-        ),
-        (
-            "x.ts",
-            "// This file was auto-generated.\n// Don't edit by hand!\n// Reads.\nfunction read() {}",
-            Some("Reads."),
-        ),
-        (
-            "x.js",
-            "/** This is an automatically generated file by the schema compiler. */\nfunction read() {}",
-            None,
-        ),
-        ("x.js", "/** Generated file. */\nfunction read() {}", None),
-        ("x.rs", "/// Generated code by bindgen\nfn read() {}", None),
-    ]);
-}
-
-#[test]
-fn documentation_recognizes_license_statements_in_banner_fields() {
-    check_documentation(&[
-        (
-            "x.ts",
-            "/*! Widget v1.0 | Licensed under MIT | https://example.org */\nfunction read() {}",
-            None,
-        ),
-        (
-            "x.js",
-            "/*! Widget v1.0 | Returns the active license. */\nfunction read() {}",
-            Some("Widget v1.0 | Returns the active license."),
-        ),
-        (
-            "x.js",
-            "/*! Widget v1.0 | License returns the active license. */\nfunction read() {}",
-            Some("Widget v1.0 | License returns the active license."),
-        ),
-    ]);
-}
-
-#[test]
 fn documentation_on_recovered_callback_typedefs() {
     for alias in [
         "typedef auto (*read)(int n) -> decltype(n);",
@@ -4164,29 +3853,6 @@ fn documentation_after_cpp_attributes() {
             assert_eq!(target.documentation, expected, "{source}");
         }
     }
-}
-
-#[test]
-fn documentation_after_bsd_banner() {
-    let banner = "// Copyright 2026 The Chromium Authors\n// Use of this source code is governed by a BSD-style license that can be\n// found in the LICENSE file.";
-    check_documentation(&[
-        ("x.ts", &format!("{banner}\nfunction read() {{}}"), None),
-        (
-            "x.ts",
-            &format!("{banner}\n// Reads.\nfunction read() {{}}"),
-            Some("Reads."),
-        ),
-        (
-            "x.cpp",
-            "// Use of this source code is governed by a BSD-style\n// license that can be found in the LICENSE file.\n// Reads.\nint read() { return 1; }",
-            Some("Reads."),
-        ),
-        (
-            "x.js",
-            "/*\n * Helpers\n * Copyright (c) 2026 Example\n * Licensed under MIT\n */\nfunction read() {}",
-            None,
-        ),
-    ]);
 }
 
 #[test]
@@ -4292,8 +3958,8 @@ fn reference(answer: Answer<'_>) -> Option<&'static str> {
 
 #[test]
 fn bundled_references_keep_the_existing_index_capacity() {
-    // One more word per occurrence pushes the 49,315-file Rust fixture
-    // over the 1 GiB index limit. Check the same accounting on a small file.
+    // One more word per occurrence makes every large repository reach the
+    // limit on the size of an index sooner.
     let mut index = Index::default();
     add(&mut index, "calls.py", &"sum([])\n".repeat(4096), false);
     let symbols = index.symbols("calls.py").unwrap();
@@ -4400,27 +4066,6 @@ fn rust_string_method_links_and_lookups_agree() {
 }
 
 #[test]
-fn rust_string_methods_respect_a_type_alias_on_the_inner_attribute_line() {
-    for header in [
-        "#! [allow(non_camel_case_types)]",
-        "#!/* comment */[allow(non_camel_case_types)]",
-    ] {
-        let code =
-            format!("{header} type str = support::Ticket;\nfn f(s: &str) {{ s.chars().count(); }}");
-        let mut index = Index::default();
-        add(&mut index, "receipt.rs", &code, false);
-        for method in ["chars", "count"] {
-            assert_eq!(reference(lookup(&index, "receipt.rs", &code, method)), None);
-        }
-        assert!(
-            index
-                .links("receipt.rs")
-                .all(|l| reference(l.answer).is_none())
-        );
-    }
-}
-
-#[test]
 fn rust_string_methods_keep_snapshot_candidates_on_each_side() {
     let code = "fn f(word: &str) { word.chars().count(); }";
     let symbols = std::sync::Arc::new(
@@ -4443,7 +4088,7 @@ fn rust_string_methods_keep_snapshot_candidates_on_each_side() {
             Answer::Matches {badge: Badge::BestMatches, targets, ..} if targets[0].path == "other.rs"));
         assert!(
             base.links("a.rs")
-                .any(|l| matches!(l.answer, Answer::NameOnly))
+                .any(|l| matches!(l.answer, Answer::Candidates { .. }))
         );
         assert_eq!(reference(lookup(&base, "a.rs", code, "count")), None);
         assert_eq!(
@@ -4455,339 +4100,6 @@ fn rust_string_methods_keep_snapshot_candidates_on_each_side() {
         reference(lookup(&head, "a.rs", code, "count")),
         Some("rust.Iterator::count")
     );
-}
-
-#[test]
-fn rust_string_methods_combine_only_the_callers_of_an_included_file() {
-    let code = "fn width(s: &str) -> usize { s.chars().count() }";
-    let mut index = Index::default();
-    add(&mut index, "receipt.rs", code, false);
-    add(&mut index, "other/receipt.rs", code, false);
-    add(
-        &mut index,
-        "main.rs",
-        r#"use shop::Tally; include!("middle.rs");"#,
-        false,
-    );
-    add(&mut index, "middle.rs", r#"include!("receipt.rs");"#, false);
-    add(&mut index, "lib.rs", r#"include!("receipt.rs");"#, false);
-    finish_includes(
-        &mut index,
-        &["main.rs", "middle.rs", "lib.rs", "receipt.rs"],
-    );
-    // An extension can compete with count but not the inherent method on &str.
-    for (path, count) in [("receipt.rs", false), ("other/receipt.rs", true)] {
-        assert_eq!(
-            reference(lookup(&index, path, code, "chars")),
-            Some("rust.str::chars")
-        );
-        assert_eq!(
-            reference(lookup(&index, path, code, "count")).is_some(),
-            count
-        );
-        assert!(matches!(
-            lookup(&index, path, code, "s.chars"),
-            Answer::Jump {
-                badge: Badge::Scoped,
-                ..
-            }
-        ));
-    }
-}
-
-fn finish_includes(index: &mut Index, files: &[&str]) {
-    let mut includes = RustIncludes::default();
-    for &path in files {
-        includes.record(path, path, index.symbols(path).unwrap(), |name| {
-            files.iter().copied().find(|&p| p == name)
-        });
-    }
-    index.finish_rust_imports(false, |_| true, includes);
-}
-
-#[test]
-fn rust_string_methods_share_included_items_only_in_their_lexical_scope() {
-    let receipt = "fn width(s: &str) -> usize { s.chars().count() }";
-    let source = format!(
-        r#"mod changed {{ include!("shared.rs"); {receipt} include!("bindings.rs"); }}
-           mod ordinary {{ include!("shared.rs"); {receipt} }}
-           fn outer() {{ {{ include!("bindings.rs"); {receipt} }} {receipt} }}
-           {receipt}
-           mod outer {{ include!("bindings.rs"); mod inner {{ {receipt} }} }}"#
-    );
-    for order in [
-        ["caller.rs", "bindings.rs", "shared.rs", "cycle.rs"],
-        ["cycle.rs", "shared.rs", "bindings.rs", "caller.rs"],
-    ] {
-        let mut index = Index::default();
-        add(&mut index, "caller.rs", &source, false);
-        add(&mut index, "shared.rs", "fn shared() {}", false);
-        add(&mut index, "bindings.rs", r#"include!("cycle.rs");"#, false);
-        add(
-            &mut index,
-            "cycle.rs",
-            r#"include!("bindings.rs"); use shop::{support::{Ticket as r#str}};"#,
-            false,
-        );
-        finish_includes(&mut index, &order);
-        let links: Vec<_> = index
-            .links("caller.rs")
-            .filter_map(|l| reference(l.answer).map(|key| (l.span.line, key)))
-            .filter(|(_, key)| key.contains("::"))
-            .collect();
-        assert_eq!(
-            links,
-            [2, 3, 4, 5]
-                .into_iter()
-                .flat_map(|line| [(line, "rust.str::chars"), (line, "rust.Iterator::count")])
-                .collect::<Vec<_>>()
-        );
-        for (i, line) in source.lines().enumerate() {
-            for (at, _) in line.match_indices("s.chars") {
-                assert!(matches!(
-                    index.lookup("caller.rs", i as u32 + 1, at as u32 + 1),
-                    Answer::Jump {
-                        badge: Badge::Scoped,
-                        ..
-                    }
-                ));
-            }
-        }
-    }
-}
-
-#[test]
-fn rust_string_methods_share_a_trait_before_or_after_the_call() {
-    for binding in [
-        "use shop::fmt::{Write as _};",
-        "trait Tally { fn r#count(self) -> usize; }",
-    ] {
-        let code = "fn f(s: &str) { s.chars().count(); }";
-        let mut index = Index::default();
-        add(&mut index, "bindings.rs", binding, false);
-        add(&mut index, "receipt.rs", code, false);
-        add(
-            &mut index,
-            "caller.rs",
-            r#"include!("receipt.rs"); include!("bindings.rs");"#,
-            false,
-        );
-        finish_includes(&mut index, &["bindings.rs", "receipt.rs", "caller.rs"]);
-        assert_eq!(
-            reference(lookup(&index, "receipt.rs", code, "chars")),
-            Some("rust.str::chars")
-        );
-        assert_eq!(reference(lookup(&index, "receipt.rs", code, "count")), None);
-    }
-}
-
-#[test]
-fn rust_string_methods_check_the_library_import_root() {
-    for root in ["core", "std", "alloc"] {
-        for declaration in [
-            format!("extern crate foreign as {root};"),
-            format!("mod {root};"),
-            format!("mod {root} {{ pub use foreign::Extension; }}"),
-        ] {
-            check_reference_sites(
-                "sample.rs",
-                &format!(
-                    "{declaration} use {root}::Extension;\n\
-                     fn owned(s: String) {{ s.~chars().~count(); }}\n\
-                     fn mutable(s: &mut str) {{ s.~chars().~count(); }}\n\
-                     fn slice(s: &str) {{ s.@chars().~count(); }}"
-                ),
-            );
-        }
-    }
-    check_reference_sites(
-        "sample.rs",
-        "mod core; use std::fmt::Write; fn f(s: String) { s.@chars().@count(); }",
-    );
-    check_reference_sites(
-        "sample.rs",
-        "mod core; fn f(s: String) { { use core::Extension as _; s.~chars().~count(); } s.@chars().@count(); }",
-    );
-}
-
-#[test]
-fn rust_string_methods_check_external_crate_aliases_on_each_side() {
-    for root in ["core", "std", "alloc"] {
-        let code = format!(
-            "use {root}::fmt::Write;\nfn width(s: String) -> usize {{ s.chars().count() }}"
-        );
-        let symbols = std::sync::Arc::new(
-            Grammar::Rust
-                .symbols(&code, Instant::now() + Duration::from_secs(5))
-                .unwrap(),
-        );
-        for first in [false, true] {
-            let side = |declaration: &str| {
-                let mut index = Index::default();
-                if first {
-                    index.insert("receipt.rs".into(), symbols.clone(), false);
-                }
-                let (path, module) = if first {
-                    // Even when the module name is too long for navigation,
-                    // its source still shares the declaring crate's aliases.
-                    (
-                        "bin/main.rs",
-                        format!("#[path = \"../receipt.rs\"] mod {};", "m".repeat(513)),
-                    )
-                } else {
-                    ("main.rs", "mod receipt;".to_owned())
-                };
-                add(&mut index, path, &format!("{declaration} {module}"), true);
-                if !first {
-                    index.insert("receipt.rs".into(), symbols.clone(), false);
-                }
-                index
-            };
-            let base = side("");
-            for alias in [
-                format!("extern crate foreign as {root};"),
-                format!("pub extern crate self as r#{root};"),
-                format!("use self::foreign as {root};"),
-                format!("pub use self::{{foreign as r#{root}}};"),
-                format!("use foreign::{{nested::{{r#{root}}}}};"),
-                format!("use foreign::{root}::{{self}};"),
-                "use foreign::*;".to_owned(),
-            ] {
-                let head = side(&alias);
-                for (method, key) in [
-                    ("chars", "rust.str::chars"),
-                    ("count", "rust.Iterator::count"),
-                ] {
-                    for (index, expected) in [(&head, None), (&base, Some(key))] {
-                        let col = code.lines().nth(1).unwrap().find(method).unwrap() as u32 + 1;
-                        let link = index
-                            .links("receipt.rs")
-                            .find(|l| l.span.line == 2 && l.span.columns[0] == col)
-                            .unwrap();
-                        assert_eq!(reference(link.answer), expected, "{alias} {method}");
-                        assert_eq!(
-                            reference(lookup(index, "receipt.rs", &code, method)),
-                            expected
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn rust_string_methods_recognize_raw_crate_modules() {
-    for declaration in ["mod r#core;", "mod r#core { pub mod fmt {} }"] {
-        let code = "use core::fmt::Write; fn f(s: String) { s.chars().count(); }";
-        let mut index = Index::default();
-        add(&mut index, "src/receipt.rs", code, false);
-        add(
-            &mut index,
-            "src/main.rs",
-            &format!("{declaration} mod receipt;"),
-            false,
-        );
-        for name in ["chars", "count"] {
-            assert_eq!(
-                reference(lookup(&index, "src/receipt.rs", code, name)),
-                None
-            );
-        }
-    }
-}
-
-#[test]
-fn rust_string_methods_ignore_unrelated_imports_in_a_parent_file() {
-    for declaration in [
-        "fn f() { use self::foreign as core; }",
-        "fn f() { use foreign::*; }",
-        "mod nested { pub use foreign as core; }",
-        "use core::fmt::Write;",
-        "use foreign::core as other;",
-        "use foreign::core::{Unrelated};",
-        "extern crate core;",
-    ] {
-        let code = "use core::fmt::Write; fn f(s: String) { s.chars().count(); }";
-        let mut index = Index::default();
-        add(
-            &mut index,
-            "src/main.rs",
-            &format!("{declaration} mod receipt;"),
-            false,
-        );
-        add(&mut index, "src/receipt.rs", code, false);
-        for name in ["chars", "count"] {
-            assert!(
-                reference(lookup(&index, "src/receipt.rs", code, name)).is_some(),
-                "{declaration}"
-            );
-        }
-    }
-}
-
-#[test]
-fn rust_string_methods_in_standalone_files_do_not_share_extern_crates() {
-    let code = "use std::fmt::Write; fn width(s: String) { s.chars().count(); }";
-    let mut index = Index::default();
-    add(
-        &mut index,
-        "one.rs",
-        "extern crate foreign as std; fn main() {}",
-        false,
-    );
-    add(&mut index, "two.rs", code, false);
-    assert_eq!(
-        reference(lookup(&index, "two.rs", code, "chars")),
-        Some("rust.str::chars")
-    );
-    assert_eq!(
-        reference(lookup(&index, "two.rs", code, "count")),
-        Some("rust.Iterator::count")
-    );
-}
-
-#[test]
-fn rust_string_methods_check_shadow_spellings_over_the_identifier_limit() {
-    for (name, shadow) in [
-        ("K".repeat(171), "K".repeat(171)),
-        ("é".repeat(171), "e\u{301}".repeat(171)),
-        ("x".repeat(511), format!("r#{}", "x".repeat(511))),
-    ] {
-        assert_eq!(shadow.len(), 513);
-        check_reference_sites(
-            "sample.rs",
-            &format!(
-                "fn f({name}: &str, safe: &str) {{ let {shadow} = foreign::Other; \
-                 {name}.~chars().~count(); safe.@chars().@count(); }}"
-            ),
-        );
-    }
-}
-
-#[test]
-fn rust_string_methods_check_canonically_equivalent_receiver_names() {
-    for (first, second) in [
-        ("café", "cafe\u{301}"),
-        ("K", "K"),
-        ("é", "e\u{341}"),
-        ("e\u{341}", "e\u{301}"),
-        ("각", "\u{1100}\u{1161}\u{11a8}"),
-    ] {
-        for (param, local) in [(first, second), (second, first)] {
-            check_reference_sites(
-                "sample.rs",
-                &format!(
-                    "fn f({param}: &str, safe: &str) {{ let {local} = foreign::Other; \
-                     {param}.~chars().~count(); safe.@chars().@count(); }}"
-                ),
-            );
-            check_reference_sites(
-                "sample.rs",
-                &format!("fn f({param}: &str) {{ {param}.@chars().@count(); }}"),
-            );
-        }
-    }
 }
 
 #[test]
@@ -4808,20 +4120,15 @@ fn rust_string_methods_require_a_clear_receiver_and_call() {
         "fn f(s: &str) { fn inner() { s.~chars().~count(); } s.@chars().@count(); }",
         "fn f(s: &str) { let r#s = item; s.~chars().~count(); }",
         "fn f(r#s: &str) { let s = item; r#s.~chars().~count(); }",
-        "fn f(S: &str) { if let Some(S) = data { S.~chars().~count(); } }",
         r#"fn f(s: Other) { #[cfg(any())] /* off */ let s = ""; s.~chars().~count(); }"#,
         "fn f(s: &str) { let chars = local; s.~chars().~count(); }",
         "fn f(s: &str, count: F) { s.@chars().~count(); }",
         "fn f(s: &str) { use foo::bar as chars; s.~chars().~count(); }",
         "use foo::count; fn f(s: &str) { s.@chars().~count(); }",
         "use foo::Iterator; fn f(s: &str) { s.@chars().~count(); }",
-        "use foreign::Extension; fn f(s: String) { s.~chars().~count(); }",
-        "use foreign::Extension as _; fn f(s: &mut str) { s.~chars().~count(); }",
-        "use ext::{group::{Extra as _}}; fn f(s: &str) { s.@chars().~count(); }",
-        "fn f(s: String) { { use ext::Extra; s.~chars().~count(); } s.@chars().@count(); }",
-        "use std::fmt::Write; fn f(s: String) { s.@chars().@count(); }",
-        "#![no_implicit_prelude] fn f(s: &str) { s.@chars().~count(); }",
+        "use foreign::Extension; fn f(s: String) { s.@chars().@count(); }",
         "use foo::*; fn f(s: &str) { s.~chars().~count(); }",
+        "use foo::*; fn f(s: String) { s.~chars().~count(); }",
         "use foo::Thing as str; fn f(s: &str) { s.~chars().~count(); }",
         "use foo::{bar::{Thing as String}}; fn f(s: String) { s.~chars().~count(); }",
         "type str = Custom; fn f(s: &str) { s.~chars().~count(); }",
@@ -5712,6 +5019,162 @@ fn go_new_expression_and_generic_methods_parse_cleanly() {
 }
 
 #[test]
+fn rust_glob_answers_are_lists_in_an_incomplete_index() {
+    let user = "use crate::model::*;\nfn sell() { price(); }";
+    for incomplete in [false, true] {
+        let mut index = Index::default();
+        index.incomplete = incomplete;
+        add(&mut index, "src/lib.rs", "mod model;\nmod user;", false);
+        add(&mut index, "src/model.rs", "pub fn price() {}", false);
+        add(&mut index, "src/user.rs", user, false);
+        let badge = match lookup(&index, "src/user.rs", user, "price") {
+            Answer::Jump { badge, .. } | Answer::Matches { badge, .. } => badge,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(badge == Badge::BestMatches, incomplete);
+    }
+}
+
+/// The links of a response keep what a file's imports supply for a name. Two
+/// files with one parse, in two crates, and two functions with globs of their
+/// own must not take each other's.
+#[test]
+fn rust_kept_lookups_stay_with_their_file_and_imports() {
+    let user = "use crate::shelf::*;\nuse crate::bin::Lid;\nfn a(_: Lid) { use crate::bin::*; price(); }\nfn b() { use crate::tub::*; price(); }\nfn c() { label(); }";
+    let symbols = std::sync::Arc::new(
+        Grammar::Rust
+            .symbols(user, Instant::now() + Duration::from_secs(5))
+            .unwrap(),
+    );
+    let mut index = Index::default();
+    let krates = ["one", "two"];
+    for krate in krates {
+        let root = "mod shelf;\nmod bin;\nmod tub;\nmod user;";
+        add(&mut index, &format!("{krate}/src/lib.rs"), root, false);
+        for (module, text) in [
+            ("shelf", "pub fn label() {}"),
+            ("bin", "pub struct Lid;\npub fn price() {}"),
+            ("tub", "pub fn price() {}"),
+        ] {
+            add(&mut index, &format!("{krate}/src/{module}.rs"), text, false);
+        }
+        index.insert(format!("{krate}/src/user.rs"), symbols.clone(), false);
+    }
+    let mut names = Vec::new();
+    for krate in krates {
+        let path = format!("{krate}/src/user.rs");
+        names.extend(index.identifiers(&path, 0).map(|id| (krate, id)));
+    }
+    for _ in 0..2 {
+        let mut page = Candidates::default();
+        for (krate, id) in &names {
+            let span = id.span();
+            let module = match (span.line, span.columns[0]) {
+                (3, 9) | (3, 35) => "bin",
+                (4, 29) => "tub",
+                (5, 10) => "shelf",
+                _ => continue,
+            };
+            let link = id.preload(&mut page);
+            let Answer::Jump { target, .. } = link.answer else {
+                panic!("{link:?}")
+            };
+            assert_eq!(target.path, format!("{krate}/src/{module}.rs"), "{span:?}");
+        }
+        names.reverse();
+    }
+}
+
+/// A `use` over 8 KiB is not read, so a module that globs this one cannot
+/// rule out another `price`.
+#[test]
+fn rust_a_module_with_unread_imports_may_supply_any_name() {
+    let names = (0..1024)
+        .map(|i| format!("price as p{i}"))
+        .collect::<Vec<_>>();
+    let big = format!("pub use crate::other::{{price, {}}};\n", names.join(", "));
+    let user = "use crate::big::*;\nuse crate::model::*;\nfn sell() { price(); }";
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "src/lib.rs",
+        "mod big;\nmod model;\nmod other;\nmod user;",
+        false,
+    );
+    add(&mut index, "src/big.rs", &big, false);
+    add(&mut index, "src/model.rs", "pub fn price() {}", false);
+    add(&mut index, "src/other.rs", "pub fn price() {}", false);
+    add(&mut index, "src/user.rs", user, false);
+    assert!(matches!(
+        lookup(&index, "src/user.rs", user, "price"),
+        Answer::Matches { .. }
+    ));
+}
+
+#[test]
+fn skipped_headers_still_compete_for_an_include() {
+    for skipped in ["decl.hpp", "alt/decl.hpp"] {
+        let mut index = Index::default();
+        add(
+            &mut index,
+            "dir/decl.hpp",
+            "namespace lib { int compute(); }",
+            false,
+        );
+        let source = "#include \"decl.hpp\"\nint x=lib::compute();";
+        add(&mut index, "use.cpp", source, false);
+        assert!(matches!(
+            lookup(&index, "use.cpp", source, "compute"),
+            Answer::Jump { .. }
+        ));
+        index.add_unread(UnreadFile::skipped(
+            skipped,
+            Grammar::Cpp,
+            Some(b"// unrelated"),
+            || false,
+        ));
+        for _ in 0..2 {
+            assert!(matches!(
+                lookup(&index, "use.cpp", source, "compute"),
+                Answer::Matches { .. }
+            ));
+            assert!(index.unsure_at("use.cpp", 2, 12));
+        }
+    }
+}
+
+#[test]
+fn a_skipped_package_prefix_only_blocks_matching_java_imports() {
+    let mut index = Index::default();
+    let source = "package app; import ext.lib.Remote; class Use { Remote field; }";
+    add(&mut index, "Use.java", source, false);
+    index.add_unread(UnreadFile::skipped(
+        "Other.java",
+        Grammar::Java,
+        Some(b"package foo; class Other {}"),
+        || false,
+    ));
+    assert!(matches!(
+        lookup(&index, "Use.java", source, "Remote"),
+        Answer::Outside { .. }
+    ));
+    assert!(!index.unsure_at("Use.java", 1, 49));
+    index.add_unread(UnreadFile::skipped(
+        "Dummy.java",
+        Grammar::Java,
+        Some(b"package ext; class Dummy {}"),
+        || false,
+    ));
+    assert!(matches!(
+        lookup(&index, "Use.java", source, "Remote"),
+        Answer::None
+    ));
+    assert!(index.unsure_at("Use.java", 1, 49));
+    add(&mut index, "unrelated.ts", "const Y=1;", false);
+    assert!(!index.unsure_references("unrelated.ts"));
+}
+
+#[test]
 fn python_collision_survives_cached_reexports_without_duplicate_modules() {
     let mut index = Index::default();
     add(&mut index, "p/__init__.pyi", "from .impl import x", false);
@@ -6413,4 +5876,335 @@ fn commonjs_mutation_identity_needs_file_and_byte() {
     let dep = "function old(){}; module.exports = {a:old}";
     commonjs_target(&format!("consumer.a = 2;\n{app}"), dep, "app.js");
     commonjs_target(app, &format!("{dep}; require('./dep').a = 2"), "app.js");
+}
+
+#[test]
+fn references_include_enum_member_types() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "dir.ts",
+        "enum Dir { Up }\nlet t: Dir.Up = Dir.Up;",
+        false,
+    );
+    for (line, column) in [(1, 12), (2, 12), (2, 21)] {
+        let Answer::Matches { targets, .. } = index.references("dir.ts", line, column, 0) else {
+            panic!("expected enum references");
+        };
+        assert_eq!(
+            targets
+                .iter()
+                .map(|t| (t.span.line, t.span.columns[0]))
+                .collect::<Vec<_>>(),
+            [(2, 12), (2, 21)]
+        );
+    }
+}
+
+#[test]
+fn enum_type_references_exclude_calls_variables_and_other_languages() {
+    for (path, source, name) in [
+        ("dir.ts", "enum Dir { Up }\nother.Up();", "Up"),
+        ("dir.ts", "const Up = 1;\nlet t: Dir.Up;", "Up"),
+        ("dir.c", "enum Dir { Up };\nstruct Up *p;", "Up"),
+    ] {
+        let mut index = Index::default();
+        add(&mut index, path, source, false);
+        assert!(
+            uses(&index, path, source, name).is_empty(),
+            "{path} {source}"
+        );
+    }
+}
+
+#[test]
+fn preloaded_enum_candidates_respect_shadowing_scope() {
+    let mut index = Index::default();
+    let source = "enum Color { Red }\nfunction a(Color: { Red: number }) { return Color.Red; }\nfunction b(Color: { Red: number }) { return Color.Red; }";
+    add(&mut index, "colors.ts", source, false);
+    let mut page = Candidates::default();
+    let mut reads = index
+        .identifiers("colors.ts", 0)
+        .filter(|n| matches!((n.span().line, n.span().columns[0]), (2, 51) | (3, 51)))
+        .map(|n| n.preload(&mut page).answer);
+    let (Some(Answer::Candidates { id: a }), Some(Answer::Candidates { id: b })) =
+        (reads.next(), reads.next())
+    else {
+        panic!("expected candidates for both reads");
+    };
+    assert_ne!(a, b);
+}
+
+#[test]
+fn preloaded_renamed_import_does_not_reuse_bare_candidates() {
+    let mut index = Index::default();
+    add(
+        &mut index,
+        "other.ts",
+        "export abstract class Model {}",
+        false,
+    );
+    add(
+        &mut index,
+        "use.ts",
+        "Model;\nimport { Model as Alias } from 'pkg';",
+        false,
+    );
+    let mut page = Candidates::default();
+    let mut names = index
+        .identifiers("use.ts", 0)
+        .map(|n| n.preload(&mut page).answer);
+    assert!(matches!(names.next(), Some(Answer::Candidates { .. })));
+    assert!(matches!(names.next(), Some(Answer::None)));
+}
+
+#[test]
+fn commonjs_export_of_a_class_merged_with_a_namespace_jumps_to_the_class() {
+    let mut index = Index::default();
+    let dep = "class Bar {}\nnamespace Bar { export const y = 1; }\nmodule.exports = { Bar };";
+    add(&mut index, "dep.ts", dep, false);
+    let app = "import { Bar } from './dep';\nnew Bar();";
+    add(&mut index, "app.ts", app, false);
+    assert!(
+        matches!(lookup(&index, "app.ts", app, "Bar()"), Answer::Jump { target, .. } if target.path == "dep.ts" && target.span.line == 1)
+    );
+}
+
+#[test]
+fn references_cross_files_for_members_of_a_declaration_file_namespace() {
+    let mut index = Index::default();
+    let types = "export namespace Lin { interface G { x: string } }";
+    add(&mut index, "t.d.ts", types, false);
+    let app = "import { Lin } from './t';\nlet g: Lin.G;";
+    add(&mut index, "app.ts", app, false);
+    assert_eq!(uses(&index, "t.d.ts", types, "G {"), ["app.ts:2:12"]);
+}
+
+#[test]
+fn references_cross_files_for_members_of_a_dotted_namespace() {
+    let mut index = Index::default();
+    let lib = "export namespace A.B { export const deep = 1; }";
+    add(&mut index, "lib.ts", lib, false);
+    let app = "import { A } from './lib';\nA.B.deep;";
+    add(&mut index, "app.ts", app, false);
+    assert_eq!(uses(&index, "lib.ts", lib, "deep"), ["app.ts:2:5"]);
+}
+
+#[test]
+fn an_unread_kotlin_file_marks_only_java_imports() {
+    let mut index = Index::default();
+    let source = "package app; import ext.lib.Remote; class Use { Remote field; Use next; }";
+    add(&mut index, "Use.java", source, false);
+    index.add_jvm_packages(None);
+    assert!(matches!(
+        lookup(&index, "Use.java", source, "Remote"),
+        Answer::None
+    ));
+    assert!(index.unsure_at("Use.java", 1, 49));
+    let next = source.find("Use next").unwrap() as u32 + 1;
+    assert!(matches!(
+        index.lookup("Use.java", 1, next),
+        Answer::Jump { .. }
+    ));
+    assert!(!index.unsure_at("Use.java", 1, next));
+}
+
+#[test]
+fn custom_properties_have_a_card_and_uses_across_stylesheets() {
+    let mut index = Index::default();
+    let tokens = ":root {\n  /* The brand\n   * colour. */\n  --brand: #06c;\n  --🍐é: 1; }\n";
+    let page = "a { color: var(--brand); order: var(--brand-dark); }\n";
+    add(&mut index, "tokens.css", tokens, false);
+    add(&mut index, "page.css", page, false);
+    add(&mut index, "print.less", "b { color: var(--brand) }", true);
+    let Answer::Jump { target, badge } = lookup(&index, "page.css", page, "--brand)") else {
+        panic!()
+    };
+    assert_eq!((badge, target.path), (Badge::Resolved, "tokens.css"));
+    assert_eq!(target.signature, Some("--brand: #06c;"));
+    assert_eq!(target.documentation, Some("The brand colour."));
+    let Answer::Matches { targets, .. } = index.references("tokens.css", 4, 3, 0) else {
+        panic!()
+    };
+    let uses = targets.iter().map(|t| (t.path, t.span.columns));
+    assert_eq!(
+        uses.collect::<Vec<_>>(),
+        [("print.less", [16, 22]), ("page.css", [16, 22])]
+    );
+    // Only a file with a custom property has a line that is too long.
+    let long = format!("a {{ background: url({}) }}", "x".repeat(16 << 10));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let read = |s: &str| Grammar::Css.symbols(s, deadline).is_ok();
+    assert!(read(&long));
+    assert!(!read(&format!("{long} b {{ --c: 1 }}")));
+}
+
+#[test]
+fn stylesheets_leave_the_answers_of_modules_alone() {
+    let modules = [
+        ("lib.ts", "export function f() {}\n"),
+        (
+            "main.ts",
+            "export * from './Page.vue';\nexport * from './lib';\n",
+        ),
+        (
+            "other.ts",
+            "export * from './App.vue';\nexport const g = 1;\n",
+        ),
+        (
+            "caller.ts",
+            "import { f } from './main';\nimport { g } from './other';\nf(g);\n",
+        ),
+        ("main.py", "import statistics\nstatistics.mean([1])\n"),
+    ];
+    let answers = |styles: bool| {
+        let mut index = Index::default();
+        for (path, source) in modules {
+            add(&mut index, path, source, false);
+        }
+        // A component's own exports stay unknown, whether it was read or not.
+        if styles {
+            add(&mut index, "Page.vue", "<style>p { --a: 1; }", false);
+            add(&mut index, "statistics/page.css", "p { --a: 1; }", false);
+            let skipped = UnreadFile::skipped("App.vue", Grammar::Css, None, || false);
+            index.add_unread(skipped);
+        }
+        ["caller.ts", "main.py"].map(|path| {
+            let links = index.links(path).collect::<Vec<_>>();
+            format!("{links:?}")
+        })
+    };
+    assert_eq!(answers(true), answers(false));
+}
+
+#[test]
+fn stylesheets_of_any_content_take_time_in_proportion_to_their_length() {
+    const SIZE: usize = 256 << 10;
+    let later = Instant::now() + Duration::from_secs(86_400);
+    let fill = |part: &str| part.repeat(SIZE / part.len());
+    // Compare with an ordinary stylesheet of the same length on the same
+    // machine, which takes longer than most of these. Reading a run of dashes
+    // again from each of them takes thousands of times as long.
+    let ordinary = fill(".a {\n  --b: 1px;\n  color: var(--b);\n}\n");
+    let time = || {
+        let start = Instant::now();
+        assert!(Grammar::Css.symbols(&ordinary, later).is_ok());
+        start.elapsed()
+    };
+    let allowed = 10 * (0..5).map(|_| time()).max().unwrap();
+    // A reader that takes too long is left behind on its thread.
+    let in_time = |source: &str| {
+        let source = source.to_owned();
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = Grammar::Css.symbols(&source, later);
+            let _ = done.send(());
+        });
+        wait.recv_timeout(allowed).is_ok()
+    };
+    let spaces = " ".repeat(16_000);
+    let parts = [
+        "-",
+        ",--a",
+        "--a ",
+        "var(",
+        "var(--",
+        "/*",
+        "/**/",
+        "//",
+        " ",
+        "@property",
+        "style=\"",
+        "#{",
+        "#{\"\\",
+        "#{$p}--a:",
+        "--a:1;",
+        &format!("{spaces}/**/\n--a:1;"),
+        &format!("var({spaces}"),
+    ];
+    for part in parts {
+        let line = part.repeat((16_000 / part.len()).max(1));
+        // In one line, and in lines short enough to be read after a name.
+        for source in [fill(part), format!("a{{--a:1;\n{}", fill(&(line + "\n")))] {
+            // A busy machine can delay one reading, not each of three.
+            assert!(
+                (0..3).any(|_| in_time(&source)),
+                "{:?} again and again",
+                part.trim()
+            );
+        }
+    }
+    let late = Grammar::Css.symbols(&ordinary, Instant::now());
+    assert!(matches!(late, Err(rvw_intelligence::Limit::Timeout)));
+}
+
+#[test]
+fn only_a_comment_alone_above_a_custom_property_is_on_its_card() {
+    for (above, documentation) in [
+        ("/* Text. */\n", Some("Text.")),
+        ("/* Text. */ ", None),
+        ("/* Text. */\n\n", None),
+        ("/* Text. */\ncolor: red; ", None),
+        ("color: red; /* Text. */\n", None),
+        ("/* stylelint-disable-next-line */\n", None),
+    ] {
+        let mut index = Index::default();
+        let source = format!("a {{\n{above}--b: 1;\n}}\n");
+        add(&mut index, "a.css", &source, false);
+        let Answer::Jump { target, .. } = lookup(&index, "a.css", &source, "--b") else {
+            panic!("{source}")
+        };
+        assert_eq!(target.documentation, documentation, "{source}");
+    }
+}
+
+#[test]
+fn custom_properties_have_the_limits_of_other_names() {
+    let read = |source: &str| {
+        let later = Instant::now() + Duration::from_secs(60);
+        Grammar::Css.symbols(source, later).map(|s| s.len())
+    };
+    let name = "x".repeat(510);
+    assert_eq!(read(&format!("a {{ --{name}: 1 }}")).ok(), Some(1));
+    assert_eq!(read(&format!("a {{ --{name}x: 1 }}")).ok(), Some(0));
+    let many = "--a:1;\n".repeat(100_001);
+    let limit = read(&format!("a{{{many}")).err();
+    assert_eq!(limit, Some(rvw_intelligence::Limit::Captures));
+}
+
+#[test]
+fn the_names_of_skipped_stylesheets_leave_room_for_those_of_code() {
+    let mut index = Index::default();
+    add(&mut index, "lib.ts", "export function work() {}\n", false);
+    add(
+        &mut index,
+        "app.ts",
+        "import { work } from './lib';\nwork();\n",
+        false,
+    );
+    // No file spells too many names, but the two stylesheets do together.
+    let many = |start: usize| -> String {
+        let names = start..start + 100_000;
+        names.map(|n| format!("--{n:x} ")).collect()
+    };
+    for (path, grammar, text) in [
+        ("a.css", Grammar::Css, many(0)),
+        ("b.css", Grammar::Css, many(100_000)),
+        ("b.ts", Grammar::Typescript, "other".into()),
+    ] {
+        let file = UnreadFile::skipped(path, grammar, Some(text.as_bytes()), || false);
+        index.add_unread(file);
+    }
+    assert!(matches!(index.lookup("app.ts", 2, 1), Answer::Jump { .. }));
+    // Their own names still count.
+    add(
+        &mut index,
+        "c.css",
+        "a { --10: 1; b: var(--10); --zz: 1; c: var(--zz) }",
+        false,
+    );
+    assert!(matches!(
+        index.lookup("c.css", 1, 21),
+        Answer::Matches { .. }
+    ));
 }

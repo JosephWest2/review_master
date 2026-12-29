@@ -8,27 +8,38 @@ import {
   Show,
   untrack,
 } from "solid-js";
-import { type Comparison, request, type View } from "../api";
-import { type Command, control } from "../commands";
+import {
+  type Comparison,
+  type Interval,
+  request,
+  type Side,
+  type View,
+} from "../api";
+import { openRows } from "../Code";
+import { type Command, control, desktop, pressed } from "../commands";
 import { listening } from "../events";
 import type { Workspace } from "../explore";
+import type { Peeked } from "../Follow";
+import { sameSnapshot } from "../locations";
 import { interfaceScale, rowsInView } from "../look";
 import { fades } from "../motion";
 import { Keys } from "../Overlay";
 import type { Marker } from "../viewer/markers";
-import type { FileInfo } from "../viewer/rows";
+import { type Page, query } from "../viewer/rows";
 import type { Viewer } from "../viewer/target";
 import { Blurb } from "./Blurb";
 import {
   type Anchor,
-  answer,
   commentTarget,
   describe,
   moved,
+  outsideReview,
   peekAnchor,
+  place,
   post,
   reply,
   resolve,
+  standing,
   type Thread,
 } from "./model";
 import "./feedback.css";
@@ -41,26 +52,72 @@ interface Draft {
 }
 interface Open extends Draft {
   rect?: DOMRect;
+  // Where the box was opened. A draft's code can be at another line here.
+  now?: Anchor;
+  gone?: boolean;
+  // The file of the discussion is not there to open.
+  alone?: boolean;
+  // Opened from the left pane, which shows the previous revision.
+  left?: boolean;
 }
 // The end of a longer selection is on another line.
 function columnsOf({ lines, columns }: NonNullable<Anchor>): Marker["columns"] {
   if (!columns || lines?.[0] === lines?.[1]) return columns;
   return [columns[0]];
 }
+// A comment keeps the snapshot it was written on, and a reply its discussion.
 function key(d: Draft) {
+  if (d.thread) return d.thread;
   return JSON.stringify([
     d.destination.review_id,
     d.destination.revision,
     ...(d.destination.exploration_id ? [d.destination.exploration_id] : []),
-    d.thread ?? d.anchor,
+    d.anchor,
   ]);
+}
+type Drafts = Record<string, Draft & { body: string }>;
+// The desktop app has one window, whose drafts outlast it. A tab has its own.
+export const storage = desktop ? localStorage : sessionStorage;
+// The page of an earlier build kept those of the window like those of a tab. They must
+// not come back once they are discarded here.
+function keep(drafts: Drafts) {
+  storage.setItem("rvw.drafts", JSON.stringify(drafts));
+  if (desktop) sessionStorage.removeItem("rvw.drafts");
+}
+// Replies had a key for each snapshot, so a discussion can have several.
+function stored(): Drafts {
+  const all: Drafts = {};
+  const read = (from: Storage): Drafts => {
+    try {
+      return JSON.parse(from.getItem("rvw.drafts") ?? "{}");
+    } catch {
+      from.removeItem("rvw.drafts");
+      return {};
+    }
+  };
+  const old = { ...read(sessionStorage), ...read(storage) };
+  for (const d of Object.values(old)) {
+    try {
+      const other = all[key(d)];
+      const body = [other?.body, d.body].filter(Boolean).join("\n\n");
+      all[key(d)] = { ...d, body };
+    } catch {
+      // Not a draft. The others can still be read.
+    }
+  }
+  try {
+    if (desktop && sessionStorage.getItem("rvw.drafts")) keep(all);
+  } catch {
+    // Storage can be full. They stay where they are.
+  }
+  return all;
 }
 
 export function feedback(
   view: () => Workspace | undefined,
   snapshot: () => Comparison,
   viewer: () => Viewer | undefined,
-  source: () => FileInfo | undefined,
+  source: () => Page | undefined,
   active: () => boolean,
   refresh: () => Promise<void>,
   fail: (error: unknown) => void,
@@ -69,29 +126,35 @@ export function feedback(
     anchor: NonNullable<Anchor>,
     show: () => void,
   ) => void,
+  peeked: () => Peeked | undefined,
 ) {
   const [open, setOpen] = createSignal<Open>();
   const [push, setPush] = createSignal(false);
   const [pending, setPending] = createSignal(false);
   const [menu, setMenu] = createSignal(false);
-  const [drafts, setDrafts] = createSignal<
-    Record<string, Draft & { body: string }>
-  >(JSON.parse(sessionStorage.getItem("rvw.drafts") ?? "{}"));
+  const [drafts, setDrafts] = createSignal(stored());
   const [seen, setSeen] = createSignal<Record<string, number>>(
     JSON.parse(sessionStorage.getItem("rvw.seen") ?? "{}"),
   );
   // Keep the editor out of the marker update path. A keystroke writes
   // its tab-local draft. Closing the box refreshes the markers once.
   let saved = drafts();
-  const destination = (): Comparison => ({
-    review_id: snapshot().review_id,
-    revision: snapshot().revision,
-    exploration_id: snapshot().exploration_id,
+  const destination = (at = snapshot()): Comparison => ({
+    review_id: at.review_id,
+    revision: at.revision,
+    exploration_id: at.exploration_id,
   });
   const hold = () => !!view()?.entry?.hold_comments;
   const count = () => view()?.held_comments ?? 0;
   const threads = () => view()?.threads ?? [];
-  const current = () => threads().find((t) => t.id === open()?.thread);
+  const current = () => {
+    const d = open();
+    const t = threads().find((t) => t.id === d?.thread);
+    // The anchor still matches there, whatever became of it since.
+    return t && d?.left
+      ? { ...t, outdated: false, anchor: { ...t.anchor, data: d.anchor } }
+      : t;
+  };
   const canPublish = () =>
     view()?.entry?.review.status !== "withdrawn" && count() > 0;
   const unread = (t: Thread) =>
@@ -138,7 +201,7 @@ export function feedback(
     else delete next[key(d)];
     saved = next;
     try {
-      sessionStorage.setItem("rvw.drafts", JSON.stringify(next));
+      keep(next);
     } catch {
       fail("Drafts will only last until reload.");
     }
@@ -178,7 +241,7 @@ export function feedback(
       sessionStorage.setItem("rvw.seen", JSON.stringify(next));
     }
   });
-  function show(d: Draft, row?: number) {
+  function show(d: Omit<Open, "rect">, row?: number) {
     setMenu(false);
     setDrafts(saved);
     setPush(!!d.push);
@@ -196,35 +259,176 @@ export function feedback(
       d.anchor?.side === "head"
     );
   }
-  function create(anchor: Anchor, row?: number, push = false) {
-    let dest = destination();
-    const previous = snapshot().base_revision;
+  // Whether the draft was written on the snapshot on screen, on a side it shows.
+  const native = (d: Draft) => {
+    const { base_revision, revision, exploration_id } = snapshot();
+    return (
+      d.destination.exploration_id === exploration_id &&
+      d.destination.revision === revision &&
+      (d.anchor?.side !== "base" || base_revision === undefined)
+    );
+  };
+  // The other drafts of this review or repository, and where their code is here.
+  const [places, setPlaces] = createSignal<
+    Record<string, { anchor?: Anchor; gone?: boolean } | null>
+  >({});
+  createEffect(on(snapshot, () => setPlaces({})));
+  const [again, setAgain] = createSignal(0);
+  createEffect(() => {
+    const at = snapshot();
+    view();
+    const away = Object.values(drafts()).filter(
+      (d) =>
+        !d.thread && d.destination.review_id === at.review_id && !native(d),
+    );
+    if (!away.length) {
+      setPlaces({});
+      return;
+    }
+    again();
+    let retry: number;
+    const stop = new AbortController();
+    const found = (at: (i: number) => ReturnType<typeof places>[string]) => {
+      if (!stop.signal.aborted)
+        setPlaces(Object.fromEntries(away.map((d, i) => [key(d), at(i)])));
+    };
+    const asked = away.map((d) => ({ ...d.destination, anchor: d.anchor }));
+    request<ReturnType<typeof places>[string][]>(
+      "place_drafts",
+      { ...at, drafts: asked },
+      stop.signal,
+    )
+      .then((all) => found((i) => all[i]))
+      .catch(() => {
+        // Their text can still be read.
+        found(() => ({ gone: true }));
+        if (!stop.signal.aborted)
+          retry = window.setTimeout(() => setAgain((n) => n + 1), 5000);
+      });
+    // Each lookup that fails would otherwise add a timer of its own.
+    onCleanup(() => {
+      stop.abort();
+      clearTimeout(retry);
+    });
+  });
+  // Where the code of a comment draft is on screen. The left pane can show the
+  // revision it was written on, and the other side can have the code too.
+  function spots(d: Draft): Anchor[] {
+    if (d.thread || d.destination.review_id !== snapshot().review_id) return [];
+    const at = places()[key(d)];
+    const found = at && !at.gone ? [at.anchor ?? null] : [];
+    if (native(d)) return [d.anchor];
+    if (d.anchor && previousPane(d))
+      return [{ ...d.anchor, side: "base" }, ...found];
+    return found;
+  }
+  // The others have no line to be marked on.
+  const isLost = (d: Draft) => !!places()[key(d)]?.gone && !spots(d).length;
+  const lost = createMemo(() => Object.values(drafts()).filter(isLost));
+  // Those of this window for the review or repository on screen.
+  const unsent = createMemo(() =>
+    Object.values(drafts()).filter((d) =>
+      d.thread
+        ? threads().some((t) => t.id === d.thread)
+        : spots(d).length ||
+          isLost(d) ||
+          // Their places are still being looked up.
+          (d.destination.review_id &&
+            d.destination.review_id === snapshot().review_id),
+    ),
+  );
+  // Those that need the person come first. The order is that of the moment the
+  // list opened, so that a reply moves no row away from under the hand.
+  const [ranks, setRanks] = createSignal<Record<string, number>>({});
+  const [folded, setFolded] = createSignal(true);
+  const settled = (t: Thread) => ranks()[t.id] === 2;
+  // New ones come at the end.
+  const rank = (t: Thread) => ranks()[t.id] ?? 3;
+  const rows = createMemo<({ id: string; draft: Drafts[string] } | Thread)[]>(
+    () => [
+      ...unsent().map((draft, i) => ({ id: `draft-${i}`, draft })),
+      ...threads()
+        .filter((t) => !folded() || !settled(t))
+        .sort((a, b) => rank(a) - rank(b)),
+    ],
+  );
+  function pick(row: ReturnType<typeof rows>[number]) {
+    if (!("draft" in row)) return select(row);
+    const { draft } = row;
+    const thread = threads().find((t) => t.id === draft.thread);
+    if (thread) return select(thread);
+    const at = spots(draft)[0];
+    if (!at) return resume(draft);
+    close(false);
+    visit(snapshot(), at, () =>
+      resume(
+        draft,
+        at.lines
+          ? viewer()?.rows.loaded(at.side ?? "head", at.lines[0])
+          : undefined,
+        at,
+      ),
+    );
+  }
+  function openDraft(d: Draft) {
+    if (!d.anchor) return;
+    close(false);
+    const { lines, side } = d.anchor;
+    visit(d.destination, d.anchor, () =>
+      resume(
+        d,
+        lines ? viewer()?.rows.loaded(side ?? "head", lines[0]) : undefined,
+      ),
+    );
+  }
+  // The old side of a renamed file can go by either name.
+  const named = (a: Anchor) =>
+    describe(
+      a?.side === "base" && onPage(a)
+        ? { ...a, path: source()?.path ?? a.path }
+        : a,
+    );
+  const same = (a: Anchor, b: Anchor) =>
+    named(a) === named(b) && (a?.side ?? "head") === (b?.side ?? "head");
+  // The draft that was opened last. The key goes on to the next one there.
+  let latest: string | undefined;
+  // Peek can show code of another snapshot than the reader.
+  function create(at: Anchor, row?: number, push = false, shown = snapshot()) {
+    let dest = destination(shown);
+    let anchor = at;
+    const previous = shown.base_revision;
     // When comparing two revisions the left pane is the older head.
     if (anchor?.side === "base" && previous) {
       dest = { review_id: dest.review_id, revision: previous };
       anchor = { ...anchor, side: "head" };
     }
     const draft = { destination: dest, anchor, push };
-    show(saved[key(draft)] ?? draft, row);
+    // The places of the other drafts are those in the reader.
+    const others = sameSnapshot(shown, snapshot())
+      ? Object.values(saved).filter((d) => spots(d).some((a) => same(a, at)))
+      : [];
+    const turn = others.findIndex((d) => key(d) === latest) + 1;
+    const found = saved[key(draft)] ?? others[turn % others.length];
+    resume(found ?? draft, row, at);
   }
-  async function comment(push = false) {
+  function resume(d: Draft, row?: number, now?: Anchor) {
+    latest = key(d);
+    show({ ...d, now, gone: !now && places()[key(d)]?.gone }, row);
+  }
+  async function comment(push = false, button = false) {
     const v = viewer();
     if (!v) return;
-    const selection = v.selected();
+    const selection = v.marked();
     try {
-      const excerpt = peekAnchor(v.commandTarget().peek);
-      if (excerpt) return create(excerpt, undefined, push);
-      const result = commentTarget(v, selection);
+      const shown = peeked();
+      const excerpt = peekAnchor(v, shown);
+      if (excerpt) return create(excerpt, undefined, push, shown?.snapshot);
+      const result = commentTarget(v, button);
       if (!(result instanceof Promise)) {
         // Only c resumes a selection or reply just because it starts here.
         // p targets the code, leaving other drafts on the line alone.
-        const draftsHere = marks().filter(
-          (m) =>
-            m.localDraft &&
-            m.side === result.anchor?.side &&
-            m.line === result.anchor.lines?.[0],
-        );
-        if (!push && draftsHere.length === 1) draftsHere[0].open(result.row);
+        const draftsHere = draftsOn(result.anchor);
+        if (!push && draftsHere.length === 1) draftsHere[0](result.row);
         else create(result.anchor, result.row, push);
         return;
       }
@@ -232,7 +436,7 @@ export function feedback(
       // The selection may have been cleared or replaced while loading.
       if (
         viewer() === v &&
-        v.selected() === selection &&
+        v.marked() === selection &&
         !open() &&
         !document.querySelector("dialog[open]")
       )
@@ -250,12 +454,14 @@ export function feedback(
           : { path: page.previous ?? page.path, side: "base" },
       );
   }
-  function discussion(t: Thread, row?: number) {
+  function discussion(t: Thread, row?: number, left = false, alone = false) {
     show(
       {
         destination: destination(),
-        anchor: (t.outdated ? t.original : t.anchor).data,
+        anchor: place(t),
         thread: t.id,
+        left,
+        alone,
       },
       row,
     );
@@ -287,8 +493,29 @@ export function feedback(
     return t && at ? () => select(t, at) : undefined;
   }
   function select(t: Thread, at?: Comparison) {
-    const a = (at ? t.original : t.anchor).data;
-    if (!a || (!at && t.outdated)) return discussion(t);
+    const a = (at || t.outdated ? t.original : t.anchor).data;
+    if (!a) return discussion(t);
+    if (at || !t.outdated) return go(t, a, at);
+    // Its lines are gone. The rest of its file can still be here.
+    const here = snapshot();
+    const from = open();
+    const still = () => snapshot() === here && open() === from;
+    openRows(
+      query(here, { path: a.path }, { layout: "unified", changes_only: false }),
+    ).ready.then(
+      (page) => {
+        if (!still()) return;
+        const own = a.side ?? "head";
+        const side = page[own].lines ? own : page.after ? "head" : "base";
+        const last = page[side].lines;
+        const line = a.lines && last && Math.min(a.lines[0], last);
+        const lines: Interval | undefined = line ? [line, line] : undefined;
+        go(t, { path: a.path, side, lines });
+      },
+      () => still() && discussion(t, undefined, false, true),
+    );
+  }
+  function go(t: Thread, a: NonNullable<Anchor>, at?: Comparison) {
     close(false);
     const here = snapshot();
     // The submitted base may be hidden or replaced by a previous revision.
@@ -302,7 +529,7 @@ export function feedback(
       if (found)
         discussion(
           found,
-          a.lines
+          a.lines && !found.outdated
             ? viewer()?.rows.loaded(a.side ?? "head", a.lines[0])
             : undefined,
         );
@@ -324,10 +551,14 @@ export function feedback(
       const result = d.thread
         ? await reply(d.thread, body)
         : await post(d.destination, d.anchor, body, pushing, previousPane(d));
-      if (saved[key(d)]?.body === body) {
+      const sent = saved[key(d)]?.body === body;
+      if (sent) {
         save(d, "", false);
         setDrafts(saved);
       }
+      // The draft can have been opened again from Feedback meanwhile.
+      const now = open();
+      if (now && now !== d && sent && key(now) === key(d)) close();
       if (open() === d && !pushing) close();
       try {
         await refresh();
@@ -341,7 +572,15 @@ export function feedback(
         if (!result || !threads().some((t) => t.id === result.thread_id))
           return close();
         setPush(false);
-        setOpen({ ...d, thread: result.thread_id, push: false });
+        setOpen({
+          ...d,
+          destination: destination(),
+          thread: result.thread_id,
+          push: false,
+          now: undefined,
+          gone: false,
+          left: previousPane(d),
+        });
       }
     } catch (e) {
       fail(e);
@@ -363,17 +602,16 @@ export function feedback(
   const publish = () =>
     update(request("publish", { review_id: snapshot().review_id }));
 
+  const onPage = (anchor: Anchor) =>
+    !!anchor && [source()?.path, source()?.previous].includes(anchor.path);
   const marks = createMemo(() => {
-    const v = viewer(),
-      page = v?.rows.page;
-    if (!v || !page) return [];
-    const { base_revision, revision, review_id } = snapshot();
-    const matches = (anchor: Anchor) =>
-      anchor?.path === page.path || anchor?.path === page.previous;
+    const page = source();
+    if (!page) return [];
+    const { base_revision } = snapshot();
     const result: (Marker & { localDraft?: boolean })[] = [];
     function append(t: Thread, left = false) {
       const a = t.anchor.data;
-      if (t.outdated || !a?.lines || !matches(a)) return;
+      if (t.outdated || !a?.lines || !onPage(a)) return;
       const side = a.side ?? "head";
       if (
         left
@@ -382,8 +620,7 @@ export function feedback(
       )
         return;
       const last = t.comments.at(-1);
-      const draft =
-        drafts()[key({ destination: destination(), thread: t.id, anchor: a })];
+      const draft = drafts()[t.id];
       result.push({
         side: left ? "base" : side,
         line: a.lines[0],
@@ -394,39 +631,30 @@ export function feedback(
             : t.state === "resolved"
               ? "resolved"
               : "comment",
+        id: t.id,
         localDraft: !!draft,
         unread: unread(t),
         title: draft
           ? `Draft reply · ${draft.body.split("\n")[0]}`
           : `${last?.draft ? "Held" : last?.push ? "Push" : t.state} · ${last?.session ?? "You"} · ${last?.body.split("\n")[0]}`,
-        open: (row) => discussion(t, row),
+        open: (row) => discussion(t, row, left),
       });
     }
     for (const d of Object.values(drafts())) {
-      const a = d.anchor;
-      if (
-        d.destination.review_id !== review_id ||
-        d.thread ||
-        !a?.lines ||
-        !matches(a)
-      )
-        continue;
-      const left = previousPane(d);
-      if (
-        !left &&
-        (d.destination.exploration_id !== snapshot().exploration_id ||
-          d.destination.revision !== revision ||
-          (a.side === "base" && (!page?.comparison || !!base_revision)))
-      )
-        continue;
+      // Beside comments on the line of both sides, the draft comes first.
+      const all = spots(d);
+      const a = viewer()?.rows.input.layout === "split" ? all[0] : all.at(-1);
+      if (!a?.lines || !onPage(a)) continue;
+      if (a.side === "base" && !page.comparison) continue;
       result.push({
-        side: left ? "base" : a.side,
+        side: a.side ?? "head",
         line: a.lines[0],
         columns: columnsOf(a),
         kind: "draft",
+        id: key(d),
         localDraft: true,
         title: `Draft${d.push ? " push" : ""} · ${d.body.split("\n")[0]}`,
-        open: (row) => show(d, row),
+        open: (row) => resume(d, row, a),
       });
     }
     for (const t of threads()) append(t);
@@ -434,13 +662,35 @@ export function feedback(
     return result;
   });
 
+  // What opens each draft that starts on this line, replies included.
+  function draftsOn(at: Anchor) {
+    const starts = (side?: Side, line?: number) =>
+      side === at?.side && line === at?.lines?.[0];
+    const replies = marks().filter(
+      (m) => m.localDraft && drafts()[m.id ?? ""]?.thread,
+    );
+    return [
+      ...Object.values(drafts()).flatMap((d) => {
+        const a = spots(d).find(
+          (a) => onPage(a) && starts(a?.side, a?.lines?.[0]),
+        );
+        return a ? [(row?: number) => resume(d, row, a)] : [];
+      }),
+      ...replies.filter((m) => starts(m.side, m.line)).map((m) => m.open),
+    ];
+  }
+
+  // New only has no line left to point at in a file without new lines.
+  const emptied = () =>
+    !viewer() && source()?.total === 0 && !source()?.head.lines;
   function atTarget() {
     const v = viewer(),
       t = v?.target();
+    if (emptied()) return marks()[0]?.open(0);
     if (!v || !t) return;
-    const mark = marks().find(
-      (m) => m.line === t.cell.line && m.side === t.side,
-    );
+    const on = (side: Side, lines: number[]) =>
+      marks().find((m) => m.side === side && lines.includes(m.line));
+    const mark = on(t.side, [t.cell.line]) ?? on("base", v.oldLines(t.row));
     if (mark) mark.open(t.row);
     else fail("No comment on this line.");
   }
@@ -449,29 +699,62 @@ export function feedback(
   // Seven visible rows and a small margin on either side.
   const height = () => 62 * interfaceScale();
   let list!: HTMLDivElement;
-  const scroll = rowsInView(
+  const { scroll } = rowsInView(
     () => list,
     height,
     (row) => setStart(Math.max(0, row - 2)),
+    selected,
+    () => choose(0),
   );
+  // Scrolling takes the choice along, so that Enter opens a row in view.
+  function scrolled() {
+    const first = list.scrollTop / height();
+    const end = first + list.clientHeight / height();
+    setSelected((i) =>
+      Math.max(Math.round(first), Math.min(i, Math.round(end) - 1)),
+    );
+    scroll();
+  }
   function toggleMenu() {
     if (menu()) return close();
     prior = document.activeElement;
+    setDrafts(saved);
     setSelected(0);
-    setStart(0);
+    setFolded(true);
+    setRanks(
+      Object.fromEntries(threads().map((t) => [t.id, standing(t).rank])),
+    );
     setMenu(true);
+    // This is a new list, at its top.
+    scroll();
+    list.focus({ preventScroll: true });
+  }
+  function unfold() {
+    const first = rows().length;
+    setFolded(false);
+    choose(first - selected());
     list.focus({ preventScroll: true });
   }
   const listKey = control(
     {
       choose_next: () => choose(1),
       choose_previous: () => choose(-1),
-      open: () => select(threads()[selected()]),
+      open: () => pick(rows()[selected()]),
     },
-    () => !!threads()[selected()],
+    () => !!rows()[selected()],
   );
+  // The keys that scroll a page go through the list, from anywhere in its menu.
+  function pageKey(e: KeyboardEvent) {
+    const step = { Home: -Infinity, End: Infinity, PageUp: -6, PageDown: 6 }[
+      pressed(e)
+    ];
+    if (!step || e.defaultPrevented) return;
+    e.preventDefault();
+    choose(step);
+    list.focus({ preventScroll: true });
+  }
   function choose(step: number) {
-    const i = Math.max(0, Math.min(threads().length - 1, selected() + step));
+    const i = Math.max(0, Math.min(rows().length - 1, selected() + step));
     setSelected(i);
     const top = i * height();
     if (top < list.scrollTop) list.scrollTop = top;
@@ -512,7 +795,7 @@ export function feedback(
     },
     {
       id: "open_thread",
-      enabled: !!marks().length,
+      enabled: !!marks().length && (!!viewer() || emptied()),
       run: atTarget,
     },
     { id: "next_thread", enabled: !!threads().length, run: next },
@@ -547,7 +830,7 @@ export function feedback(
       <button
         type="button"
         disabled={!active() || !viewer()}
-        onClick={() => comment()}
+        onClick={() => comment(false, true)}
       >
         <Keys id="comment" first />
         Comment
@@ -561,11 +844,20 @@ export function feedback(
       >
         Feedback{hold() ? " · Holding" : ""}
         {count() ? ` · ${count()} held` : ""}
+        {lost().length ? ` · ${lost().length} outdated draft` : ""}
+        {lost().length > 1 ? "s" : ""}
       </button>
       <Show when={menu()}>
-        <div class="feedbackMenu" data-area="comments" ref={fades}>
+        <div
+          class="feedbackMenu"
+          data-area="comments"
+          ref={(menu) => {
+            fades(menu);
+            menu.addEventListener("keydown", pageKey);
+          }}
+        >
           <div class="feedbackHeading">
-            <b>Feedback · {threads().length}</b>
+            <b>Feedback · {unsent().length + threads().length}</b>
             <small>
               <Keys id="choose_previous" first />
               <Keys id="choose_next" first />
@@ -580,17 +872,41 @@ export function feedback(
             aria-label="Feedback"
             tabindex="0"
             ref={list}
-            aria-activedescendant={threads()[selected()]?.id}
+            aria-activedescendant={rows()[selected()]?.id}
             onKeyDown={listKey}
-            onScroll={scroll}
+            onScroll={scrolled}
           >
-            <div style={{ height: `${threads().length * height()}px` }}>
-              <Index each={threads().slice(start(), start() + 12)}>
-                {(t, i) => {
+            <div style={{ height: `${rows().length * height()}px` }}>
+              <Index each={rows().slice(start(), start() + 12)}>
+                {(row, i) => {
+                  // A draft reads as a discussion, where its code is now.
+                  const t = createMemo((): Thread => {
+                    const at = row();
+                    if (!("draft" in at)) return at;
+                    const { draft } = at;
+                    const { body, push } = draft;
+                    const thread = threads().find((t) => t.id === draft.thread);
+                    const anchor = thread
+                      ? place(thread)
+                      : (spots(draft)[0] ?? draft.anchor);
+                    const location = { data: anchor, summary: "" };
+                    const text = { by: "human", at: 0, draft: true } as const;
+                    return {
+                      id: at.id,
+                      revision: null,
+                      state: "open",
+                      claimed_by: null,
+                      addressed_in: null,
+                      outdated: thread?.outdated ?? isLost(draft),
+                      original: location,
+                      anchor: location,
+                      comments: [{ ...text, body, push: !!push }],
+                    };
+                  });
                   const first = () => t().comments[0];
-                  const answered = createMemo(() => answer(t()) >= 0);
-                  const label = () =>
-                    describe((t().outdated ? t().original : t().anchor).data);
+                  const stands = createMemo(() => standing(t()));
+                  const label = () => describe(place(t()));
+                  const held = () => t().comments.filter((c) => c.draft).length;
                   return (
                     <button
                       type="button"
@@ -600,14 +916,14 @@ export function feedback(
                       aria-selected={selected() === start() + i}
                       classList={{
                         current: selected() === start() + i,
-                        waitingPush: first().push && !answered(),
-                        answered: answered(),
+                        waitingPush: first().push && stands().rank === 1,
+                        answered: stands().rank === 0,
                       }}
                       style={{
                         height: `${height()}px`,
                         top: `${(start() + i) * height()}px`,
                       }}
-                      onClick={() => select(t())}
+                      onClick={() => pick(row())}
                     >
                       <b>
                         {first().push
@@ -616,22 +932,23 @@ export function feedback(
                             ? "Agent"
                             : "Comment"}
                       </b>
-                      <small class="cut" title={label()}>
+                      <small title={label()}>
                         {t().outdated
                           ? "Outdated · "
                           : moved(t())
                             ? "Moved · "
-                            : ""}
-                        {label()}
+                            : outsideReview(t())
+                              ? "Outside the review · "
+                              : ""}
+                        <span class="cut" dir="rtl">
+                          <bdi dir="ltr">{label()}</bdi>
+                        </span>
                       </small>
                       <strong>
-                        {first().draft
-                          ? "Held"
-                          : answered()
-                            ? "Answered"
-                            : first().push
-                              ? "Waiting"
-                              : "No answer"}
+                        {"draft" in row() ? "Draft" : stands().text}
+                        {held() > (first().draft ? 1 : 0)
+                          ? ` · ${held()} held`
+                          : ""}
                       </strong>
                       <div class="cut">
                         {first().body.trim() || t().original.quote}
@@ -641,10 +958,19 @@ export function feedback(
                 }}
               </Index>
             </div>
-            <Show when={!threads().length}>
-              <div class="hint">No comments</div>
+            <Show when={!rows().length}>
+              <div class="hint">
+                {threads().length ? "No open comments" : "No comments"}
+              </div>
             </Show>
           </div>
+          <Show when={folded() && threads().filter(settled).length}>
+            {(count) => (
+              <button type="button" onClick={unfold}>
+                Resolved ({count()})
+              </button>
+            )}
+          </Show>
           <Show when={active()}>
             <button type="button" onClick={file} disabled={!source()}>
               Comment on file
@@ -680,15 +1006,18 @@ export function feedback(
       {(d) => (
         <Blurb
           anchor={
-            d.anchor && previousPane(d)
+            d.anchor && d.left
               ? { ...d.anchor, side: "base" }
-              : d.anchor
+              : (d.now ?? d.anchor)
           }
+          lost={d.gone}
+          alone={d.alone}
           rect={d.rect}
           thread={current()}
-          original={openOriginal()}
+          original={d.gone ? () => openDraft(d) : openOriginal()}
           pending={pending()}
           active={active()}
+          ended={active() ? undefined : view()?.entry?.review.status}
           hold={hold()}
           canPush={!!d.anchor?.lines && !d.thread}
           push={push()}
@@ -713,6 +1042,8 @@ export function feedback(
     Controls,
     Popup,
     close,
+    unsent: () => unsent().length,
+    list: toggleMenu,
     visible: () => menu() || !!open(),
   };
 }

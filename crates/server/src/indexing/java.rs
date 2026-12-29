@@ -4,7 +4,7 @@
 use super::*;
 use crate::scip::Inputs;
 use anyhow::{Context, Result, bail, ensure};
-use rvw_git::{Reader, Snapshot};
+use rvw_git::Reader;
 use std::{
     cmp::Reverse,
     ffi::{OsStr, OsString},
@@ -32,7 +32,7 @@ const TOOLCHAIN: Cause = Cause {
     missing: "the JDK the project's Gradle toolchain asks for",
     supply: "Install that version, then build again.",
 };
-const COMPILES: Cause = Cause {
+pub(super) const COMPILES: Cause = Cause {
     text: "[error]*.java:[",
     missing: "source that compiles",
     supply: "Fix the error, or commit or stash unfinished work, then build again.",
@@ -144,7 +144,7 @@ pub(super) const JAVA: Recipe = Recipe {
 const OLDEST: u32 = 17;
 pub(super) const JDK: (&str, &str) = (
     "a JDK, version 17 or newer",
-    "scip-java compiles the project with it. Install one (https://adoptium.net) or set JAVA_HOME to one.",
+    "An index needs one (https://adoptium.net). It is found through JAVA_HOME, PATH and the usual directories.",
 );
 
 /// The saved files and ignored build inputs, as they are on disk. Removed
@@ -325,15 +325,6 @@ pub(super) fn copy(
 /// The directory that holds a copy, for what the build needs beside it.
 pub(super) fn work(root: &Path) -> &Path {
     root.ancestors().nth(2).unwrap()
-}
-
-/// What an index that leaves out many of the project's saved sources says.
-pub(crate) fn incomplete(saved: &Snapshot, project: &str, indexed: &[String]) -> Option<String> {
-    let found = projects(saved, Some(project));
-    let sources = found.iter().find(|p| p.recipe.language == "java")?.sources;
-    let held = |p: &&String| p.ends_with(".java") && saved.files().contains_key(*p);
-    let held = indexed.iter().filter(held).count();
-    (held * 10 < sources * 9).then(|| format!("scip-java saw {held} of the project's {sources} Java files. The others can belong to projects inside this one, which are indexed separately. If not, names in them are not in any index, and likely reasons are compiler settings of one execution, such as <fork>false</fork>, a profile or module that is not built, or compiled classes in the saved tree."))
 }
 
 /// Beside the script that scip-java writes as the compiler.

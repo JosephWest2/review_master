@@ -11,6 +11,21 @@ pub(super) struct Name {
     pub file: String,
 }
 
+/// Whether this symbol is a module that is defined by its whole file.
+pub(super) fn module(symbol: &str) -> bool {
+    symbol.starts_with("rust-analyzer ") && symbol.ends_with('/')
+        || symbol.starts_with("scip-python ") && symbol.ends_with("/__init__:")
+}
+
+/// The Python module around this one that has no `rest` in its name: "a" for
+/// "a.b" and "b".
+pub(super) fn outer_module(symbol: &str, rest: &str) -> Option<String> {
+    let (package, name) = symbol.strip_suffix("`/__init__:")?.split_once('`')?;
+    let name = name.strip_suffix(rest)?.strip_suffix('.')?;
+    let quote = if name.bytes().all(simple) { "" } else { "`" };
+    Some(format!("{package}{quote}{name}{quote}/__init__:"))
+}
+
 // Spaces in a package component are doubled. Descriptor names use backticks.
 fn component<'a>(input: &mut &'a str) -> Option<&'a str> {
     let mut skip = false;
@@ -50,6 +65,86 @@ pub(super) fn identity(mut symbol: &str) -> Option<(&str, &str)> {
     component(&mut symbol)?;
     let name = &start[..start.len() - symbol.len() - 1];
     Some((name, component(&mut symbol)?))
+}
+
+/// scip-python writes the whole signature, one parameter to a line, before the
+/// documentation. The card shows it as the declaration, and not once more below.
+/// Decorators stay where they are.
+pub(super) fn python_signature(info: &mut wire::Symbol) {
+    let Some(first) = info.documentation.first_mut() else {
+        return;
+    };
+    let Some((block, tail)) = first
+        .strip_prefix("```python\n")
+        .and_then(|text| text.split_once("\n```"))
+    else {
+        return;
+    };
+    let starts = |line: &str| {
+        ["def ", "async def ", "class "]
+            .iter()
+            .any(|k| line.starts_with(k))
+    };
+    let mut lines = block.lines();
+    let decorators: Vec<_> = lines.by_ref().take_while(|line| !starts(line)).collect();
+    let Some(line) = block.lines().nth(decorators.len()) else {
+        return;
+    };
+    let text = lines.map(str::trim).fold(line.to_owned(), |text, line| {
+        let tight = text.ends_with('(') || line.starts_with(')');
+        text + if tight { "" } else { " " } + line
+    });
+    info.signature = Some(wire::Signature { text });
+    *first = match decorators.is_empty() {
+        true => tail.trim_start().to_owned(),
+        false => format!("```python\n{}\n```{tail}", decorators.join("\n")),
+    };
+    if first.is_empty() {
+        info.documentation.remove(0);
+    }
+}
+
+/// The same name with another version of its package.
+pub(super) fn with_version(symbol: &str, version: &str) -> Option<String> {
+    let (_, old) = identity(symbol)?;
+    let at = old.as_ptr() as usize - symbol.as_ptr() as usize;
+    let rest = &symbol[at + old.len()..];
+    Some(format!("{}{version}{rest}", &symbol[..at]))
+}
+
+/// A name from rust-analyzer up to its package, and what follows the crate in
+/// that package: lib/, or test/ and others with the name of the crate.
+pub(super) fn rust_crate(symbol: &str) -> Option<(&str, &str)> {
+    let (package, version) = package(symbol)?;
+    let start = package.len() + version.len();
+    if package != "rust-analyzer cargo " {
+        return None;
+    }
+    let (kind, rest) = symbol[start..].split_once('/')?;
+    let code = match kind {
+        "lib" => rest,
+        "bin" | "test" | "example" | "bench" => rest.split_once('/')?.1,
+        _ => return None,
+    };
+    (!code.is_empty()).then_some((&symbol[..start], code))
+}
+
+/// The module and the type of a method in an impl block that names no trait.
+pub(super) fn inherent(symbol: &str) -> Option<(&str, String)> {
+    let (scope, mut rest) = symbol.rsplit_once("impl#[")?;
+    let of = identifier(&mut rest)?;
+    let plain = |c: char| c.is_alphanumeric() || c == '_';
+    let end = of.find(|c| !plain(c)).unwrap_or(of.len());
+    let whole = end > 0 && (end == of.len() || of[end..].starts_with('<'));
+    let method = rest.strip_prefix(']').is_some_and(|m| !m.starts_with('['));
+    (whole && method && scope.ends_with('/')).then(|| (scope, of[..end].to_owned()))
+}
+
+/// Whether two crates of a package were built from the same declaration, as
+/// from a tests/common/mod.rs, if both names are found in one place.
+pub(super) fn same_code(a: &str, b: &str) -> bool {
+    let a = rust_crate(a);
+    a.is_some() && a == rust_crate(b)
 }
 
 fn simple(b: u8) -> bool {
@@ -125,8 +220,13 @@ pub(super) fn name(mut key: &str) -> Option<Name> {
         if part == "impl" && suffix == b'#' && key.starts_with('[') {
             continue;
         }
-        if part == "crate" && key.is_empty() && !origin.is_empty() {
+        let root = part == "crate" || scheme == "rust-analyzer" && part == "lib";
+        if root && terminal.is_empty() && key.is_empty() && !origin.is_empty() {
             terminal = origin.replace('-', "_");
+            break;
+        }
+        // A Python module, which the descriptor before this one names.
+        if part == "__init__" && suffix == b':' && !terminal.is_empty() {
             break;
         }
         if typescript && key.is_empty() {

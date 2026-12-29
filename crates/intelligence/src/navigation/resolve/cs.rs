@@ -20,6 +20,12 @@ impl<'a> Site<'a> {
         namespace: &str,
     ) -> impl Iterator<Item = (&'a File, &'a Import)> + Clone {
         let facts = &self.file.symbols.csharp;
+        // A global directive can import a whole namespace without ever
+        // naming the use. Its absence is evidence too.
+        index.note(
+            index.spelled_unread(Grammar::CSharp, "global")
+                && index.spelled_unread(Grammar::CSharp, "using"),
+        );
         let globals = index.globals.get(namespace).into_iter().flatten();
         self.file
             .symbols
@@ -55,6 +61,7 @@ fn tally(_kind: usize) {
 // took and whether it raised doubt, so that replaying it changes no answer.
 struct Kept<T> {
     value: T,
+    unread: bool,
     work: usize,
     uncertain: bool,
 }
@@ -148,6 +155,13 @@ impl Index {
         if lookup.uncertain {
             return None;
         }
+        let g = f.symbols.grammar;
+        // An unread file could declare a nearer container on the path, or
+        // the type behind a `using` alias.
+        let unsure = (n.receiver.iter())
+            .flat_map(|path| path.split(['.', ':']))
+            .chain([&*n.name])
+            .any(|part| self.unsure_spelled(f, part));
         match binding {
             Binding::Definitions(mut hits) => {
                 if let ([hit], None) = (&hits[..], &n.receiver)
@@ -156,7 +170,7 @@ impl Index {
                     return Some(color);
                 }
                 hits.sort_by_key(|(other, _)| !std::ptr::eq(*other, f));
-                let badge = if self.incomplete || lookup.remaining == 0 {
+                let badge = if unsure || lookup.remaining == 0 {
                     Badge::BestMatches
                 } else if std::ptr::eq(hits.last()?.0, f) {
                     Badge::Scoped
@@ -165,7 +179,9 @@ impl Index {
                 };
                 Some(answer(hits, badge))
             }
-            Binding::Outside(origin, i) if !self.incomplete && lookup.remaining != 0 => {
+            Binding::Outside(origin, i)
+                if !unsure && !self.unsure_import(g, &n.name, i) && lookup.remaining != 0 =>
+            {
                 Some(Answer::Outside {
                     path: Some(&origin.path),
                     line: Some(i.line),
@@ -175,6 +191,85 @@ impl Index {
             }
             _ => None,
         }
+    }
+}
+
+impl Index {
+    // `Widget.Make()`, `Color.Red`: a member reached through its type's name
+    // answers with that type's own members, where the qualifier is surely the
+    // type and every declaration involved was read without a parse error.
+    // Anything less keeps the ranked list.
+    pub(super) fn csharp_type_member<'a>(
+        &'a self,
+        f: &'a File,
+        n: &'a Occurrence,
+    ) -> Option<Answer<'a>> {
+        let path = n.receiver.as_deref()?;
+        if f.symbols.parse_error || f.symbols.csharp.in_pattern_path(n.byte) {
+            return None;
+        }
+        let head = path.split('.').next()?;
+        // A local, parameter, member or type parameter in scope hides the type.
+        let hides = |d: &Definition| d.kind != Kind::Type || d.local;
+        if f.named(head).any(|d| hides(d) && d.scope.contains(&n.byte)) {
+            return None;
+        }
+        let site = Site {
+            file: f,
+            byte: n.byte,
+            in_using: false,
+            definition: false,
+        };
+        let mut lookup = Lookup {
+            index: self,
+            remaining: 1024,
+            uncertain: false,
+        };
+        let types = match lookup.simple(site, head, 0, Role::Read, false)? {
+            Binding::Definitions(h) if h.iter().any(|(_, d)| d.kind != Kind::Type) => return None,
+            Binding::Outside(..) => return None,
+            // One name: no need to look it up again.
+            Binding::Definitions(h) if head == path => h,
+            _ => match lookup.path(site, path)? {
+                Binding::Definitions(types) => types,
+                _ => return None,
+            },
+        };
+        if !lookup.read(path, &types) {
+            return None;
+        }
+        let scope = Binding::Definitions(types.clone()).container()?;
+        let count = f.symbols.csharp.arity(n.byte);
+        let Some(Binding::Definitions(mut hits)) =
+            lookup.member(site, &scope, &n.name, count, n.role)
+        else {
+            return None;
+        };
+        // Outside `nameof`, a type name cannot reach an instance member. The
+        // qualifier is then a value the index does not see, such as a property
+        // inherited from an outside class.
+        let names = &f.symbols.names;
+        let at = names.binary_search_by_key(&n.byte, |o| o.byte).ok()?;
+        let nameof = (at.checked_sub(path.split('.').count() + 1))
+            .is_some_and(|i| &*names[i].name == "nameof");
+        if !nameof && hits.iter().any(|(o, d)| !o.cs_static(d)) {
+            return None;
+        }
+        // A call may bind to an overload of a base class that was not read.
+        let method = hits.iter().any(|(_, d)| d.kind == Kind::Method);
+        if method && !lookup.bases_read(&types, 32) {
+            return None;
+        }
+        // Doubt about the qualifier or the member leaves other candidates.
+        if lookup.uncertain || lookup.remaining == 0 {
+            return None;
+        }
+        hits.sort_by_key(|(other, _)| !std::ptr::eq(*other, f));
+        let here = hits.iter().all(|(other, _)| std::ptr::eq(*other, f));
+        Some(answer(
+            hits,
+            if here { Badge::Scoped } else { Badge::Resolved },
+        ))
     }
 }
 
@@ -410,6 +505,7 @@ impl<'a> Lookup<'a> {
             }
         }
         let index = self.index;
+        index.unsure(Grammar::CSharp, name);
         let declared = (index.cs_declared.get(name)).and_then(|s| s.get(&Index::cs_key(scope)));
         let hits: Vec<_> = (declared.into_iter().flatten())
             .filter_map(|&(id, j)| {
@@ -456,6 +552,46 @@ impl<'a> Lookup<'a> {
         Some(binding)
     }
 
+    fn unread(&self, name: &str) -> bool {
+        self.index.unsure(Grammar::CSharp, component(name).0)
+    }
+
+    // Every declaration of the types `path` finds was read whole. A skipped
+    // file can hold another part or a nearer namesake only if it spells a
+    // name of the path or of the types, or imports a namespace for all files.
+    fn read(&self, path: &str, types: &[Hit<'a>]) -> bool {
+        !path.split(['.', ':']).any(|name| self.unread(name))
+            && !self.index.spells_all(Grammar::CSharp, "global using")
+            && types.iter().all(|(f, d)| {
+                !f.symbols.parse_error && !self.unread(&f.symbols.names[d.pos as usize].name)
+            })
+    }
+
+    // Every class the types derive from, all the way up, is in the snapshot
+    // and read whole. Any method of the name such a class declares already
+    // raises doubt in `member`. Later base entries can only be interfaces,
+    // whose static members a class's name does not reach.
+    fn bases_read(&mut self, types: &[Hit<'a>], depth: u32) -> bool {
+        types.iter().all(|&(file, d)| {
+            let byte = file.symbols.names[d.pos as usize].byte;
+            let Some(base) = file.symbols.csharp.base(byte) else {
+                return true;
+            };
+            let site = Site {
+                file,
+                byte,
+                in_using: false,
+                definition: false,
+            };
+            base.is_some_and(|base| match self.path(site, base) {
+                Some(Binding::Definitions(h)) => {
+                    depth > 0 && self.read(base, &h) && self.bases_read(&h, depth - 1)
+                }
+                _ => false,
+            })
+        })
+    }
+
     fn this_member(
         &mut self,
         site: Site<'a>,
@@ -496,6 +632,15 @@ impl<'a> Lookup<'a> {
         Some(binding)
     }
 
+    fn derived(&self, scope: &Scope) -> bool {
+        self.index.cs_derived.contains(scope)
+            || scope
+                .owner
+                .rsplit('.')
+                .next()
+                .is_some_and(|owner| self.index.unsure(Grammar::CSharp, component(owner).0))
+    }
+
     fn member(
         &mut self,
         site: Site<'a>,
@@ -517,7 +662,7 @@ impl<'a> Lookup<'a> {
             // Even a direct hit may not apply to the arguments or delegate.
             // Without tracing base chains any other type could supply a method.
             if (role == Role::Call || hits.iter().any(|(_, d)| d.kind == Kind::Method))
-                && self.index.cs_derived.contains(scope)
+                && self.derived(scope)
                 && self.index.candidates(site.file, name).any(|(other, d)| {
                     d.kind == Kind::Method
                         && d.owner.as_deref() != Some(name)
@@ -546,7 +691,7 @@ impl<'a> Lookup<'a> {
             }
             // An inherited member would win before we leave this type.
             // We don't resolve base chains, so keep possible members in the list.
-            if self.index.cs_derived.contains(scope)
+            if self.derived(scope)
                 && self
                     .index
                     .cs_inherited(site.file, name, count, role)
@@ -721,13 +866,15 @@ impl<'a> Lookup<'a> {
             && let Some(known) = map(&mut lock()).get(&key)
             && self.remaining >= known.work
         {
+            self.index.note(known.unread);
             self.remaining -= known.work;
             self.uncertain = known.uncertain;
             return known.value.clone();
         }
         let (before, doubt) = (self.remaining, self.uncertain);
-        let value = compute(self);
-        if !doubt && self.remaining != 0 {
+        let (value, unread) = unread::noting(|| compute(self));
+        self.index.note(unread);
+        if !doubt && self.remaining != 0 && !self.index.incomplete {
             let work = before - self.remaining;
             let uncertain = self.uncertain;
             let mut cache = lock();
@@ -740,6 +887,7 @@ impl<'a> Lookup<'a> {
                 key,
                 Kept {
                     value,
+                    unread,
                     work,
                     uncertain,
                 },

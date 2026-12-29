@@ -149,19 +149,24 @@ export async function behaviourSettings(page, root, env, rvw) {
     );
   // Wait until a click's own writes are saved and the list is read again after them.
   // The window has then gone on if it is going to.
+  // The route is set before the page loads, because a loaded page can send its
+  // next request past one that was only just set.
+  const checks = /\/owner\/check_(item|range)$/;
+  let write;
+  await page.route(checks, (route) => (write ? write(route) : route.continue()));
   const ticked = async (act, writes = 1, delay = 0) => {
     const again = ["inbox", "get_review"].map((name) =>
       page.waitForRequest((r) => !writes && r.url().includes(`/owner/${name}`)),
     );
-    const write = async (route) => {
+    write = async (route) => {
       await page.waitForTimeout(delay);
       const response = await route.fetch();
       writes--;
       await route.fulfill({ response });
     };
-    await page.route(/\/owner\/check_(item|range)$/, write, { times: writes });
     await act();
     for (const request of await Promise.all(again)) await (await request.response()).finished();
+    write = undefined;
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
   };
   await page.setViewportSize({ width: 1024, height: 677 });
@@ -210,13 +215,13 @@ export async function behaviourSettings(page, root, env, rvw) {
     await press("x");
     await current("guide");
     await live({ "review.after_check": "stay" });
-    await button("x Check off").waitFor();
+    await button("Check off").waitFor();
     await ticked(() => press("x"));
     await savedChecks(3);
     await press("j");
     await current("keep");
     await live({ "review.after_check": "always_next" });
-    await button("x Check off and next").waitFor();
+    await button("Check off and next").waitFor();
     // A box ticked and unticked again before the first write is saved stays.
     const twice = async () => {
       await box("keep").click();
@@ -248,14 +253,15 @@ export async function behaviourSettings(page, root, env, rvw) {
     await find(".signature").waitFor();
     const card = performance.now() - started;
     await press("v");
-    await find(".peek .excerpt [data-line]").nth(17).waitFor();
-    assert.equal(await find(".peek .excerpt [data-line]").count(), 18);
+    const linesInPeek = () =>
+      find(".peek .excerpt").evaluate((el) => {
+        const { lineHeight, paddingTop } = getComputedStyle(el);
+        return (el.offsetHeight - 2 * parseFloat(paddingTop)) / parseFloat(lineHeight);
+      });
+    await find(".peek .definition").waitFor();
+    assert.ok((await linesInPeek()) > 6);
     await press("Escape");
-    await live({
-      "viewer.hover_cards": false,
-      "viewer.peek_lines": 5,
-      "viewer.earlier_lists": 1,
-    });
+    await live({ "viewer.hover_cards": false, "viewer.peek_lines": 5 });
     await find(".signature").waitFor({ state: "detached" });
     await page.mouse.move(0, 0);
     await point(page, "count();", "count");
@@ -263,16 +269,23 @@ export async function behaviourSettings(page, root, env, rvw) {
     await page.waitForTimeout(Math.max(400, 3 * card));
     assert.equal(await find(".signature").count(), 0);
     await press("v");
-    await find(".peek .excerpt [data-line]").nth(4).waitFor();
-    assert.equal(await find(".peek .excerpt [data-line]").count(), 5);
+    await find(".peek .definition").waitFor();
+    assert.equal(Math.round(await linesInPeek()), 5);
     await press("Escape");
     await button("Search").click();
-    for (const text of ["Pears", "Apples", "Keep"]) {
+    const search = async (text) => {
       await find('.findBar input:not([type="checkbox"])').first().fill(text);
       await find(".locations").getByText(`Search · ${text}`).waitFor();
       await find(".locations .results button").first().waitFor();
-    }
-    assert.equal(await page.getByLabel("Earlier lists").locator("option").count(), 2);
+    };
+    for (const text of ["Pears", "Apples", "Keep"]) await search(text);
+    // The first option names the menu. A lower limit drops lists already closed.
+    const earlier = page.getByLabel("Earlier lists").locator("option");
+    assert.equal(await earlier.count(), 3);
+    await live({ "viewer.earlier_lists": 1 });
+    assert.equal(await earlier.count(), 2);
+    await search("Pears");
+    assert.equal(await earlier.count(), 2);
     await button("Close search").click();
 
     // Timers and alerts. Nothing here may reach the real desktop.
@@ -312,10 +325,17 @@ export async function behaviourSettings(page, root, env, rvw) {
     announce("Notice 2", "blocking");
     await shows(notices, [told, told]);
     set({ "notify.blocking": false, "notify.non_blocking": true });
+    // Nothing shows that the page has read the settings for one it does not tell.
+    const untold = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/owner/find_settings") &&
+        r.request().postDataJSON().keys?.[0] === "notify.blocking",
+    );
     announce("Notice 3", "blocking");
     announce("Notice 4", "non_blocking");
     told.push("New review · Notice 4");
     await shows(notices, [told, told]);
+    await (await untold).finished();
     // The review's repository can differ.
     set({ "notify.blocking": true, "notify.desktop_alerts": false }, "repo");
     announce("Notice 5", "blocking");
@@ -323,13 +343,44 @@ export async function behaviourSettings(page, root, env, rvw) {
       ["Blocking review · Notice 2", "Blocking review · Notice 5", told[1]],
       told,
     ]);
+    // A notice follows its review, and goes with it.
+    agent("amend", {
+      review_id: announced[1],
+      revision: 1,
+      title: "Notice 6",
+      mode: "non_blocking",
+    });
+    await shows(notices, [["Blocking review · Notice 5", told[1], "New review · Notice 6"], told]);
+    agent("withdraw", { review_id: announced[1] });
+    await shows(notices, [["Blocking review · Notice 5", told[1]], told]);
+    // It is away while an answer can still be undone.
+    const refreshed = (word) =>
+      agent("amend", { review_id: announced.at(-1), revision: 1, title: `Notice 5 ${word}` });
+    await page.evaluate((id) => {
+      const send = window.fetch;
+      window.answered = true;
+      window.fetch = async (url, ...rest) => {
+        const response = await send(url, ...rest);
+        if (!window.answered || !url.startsWith("/owner/inbox/")) return response;
+        const inbox = await response.json();
+        const at = inbox.queue.findIndex((e) => e.review.id === id);
+        inbox.history.push(...inbox.queue.splice(at, 1));
+        return Response.json(inbox);
+      };
+    }, announced.at(-1));
+    refreshed("once");
+    await shows(notices, [[told[1]], told]);
+    await page.evaluate(() => {
+      window.answered = false;
+    });
+    refreshed("again");
+    await shows(notices, [["Blocking review · Notice 5", told[1]], told]);
     // Only a working tree is looked at again.
     assert.ok(!(await page.evaluate(() => window.timers.includes(1500))));
     await press("Shift+l");
-    await find(".repos strong").getByText("choices", { exact: true }).click();
     await button("Explore choices").click();
     await page.waitForFunction(() => window.timers.includes(1500));
-    for (const id of announced) agent("withdraw", { review_id: id });
+    for (const id of announced) if (id !== announced[1]) agent("withdraw", { review_id: id });
 
     // Files, notes and the summary as the next review opens.
     set({
@@ -390,7 +441,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     const answer = async () => {
       await press("r");
       await press("1");
-      await button("Record response").click();
+      await button(/Record response/).click();
     };
     await answer();
     await page.waitForURL((url) => url.href.startsWith(waiting.url));
@@ -470,7 +521,184 @@ export async function behaviourSettings(page, root, env, rvw) {
       await title(leaves ? "Choice D" : "Choice F");
     }
     agent("withdraw", { review_id: waits.review_id });
+
+    // A page that starts in the launcher offers reviews once it has its settings,
+    // also when a change during the first read has started another.
+    await live({ "launcher.sort": "title", "launcher.flagged_only": false });
+    const extra = ["G", "H"].map((name) => submit(`Choice ${name}`));
+    extra.push(submit("Choice I", { mode: "non_blocking" }));
+    const held = [];
+    await page.route("**/owner/find_settings", async (route) => {
+      if (route.request().postDataJSON().keys?.includes("launcher.sort")) held.push(route);
+      else await route.continue();
+    });
+    // The time limits of a read run out only when the test says so.
+    const limits = await page.addInitScript(() => {
+      const start = window.setTimeout;
+      const held = {};
+      window.setTimeout = (run, ms, ...rest) => {
+        if (ms !== 3000 && ms !== 30_000) return start(run, ms, ...rest);
+        held[ms] = run;
+        return 0;
+      };
+      window.runOut = (ms) => held[ms]();
+    });
+    const runOut = (ms) => page.evaluate((ms) => window.runOut(ms), ms);
+    const until = async (count) => {
+      for (const end = Date.now() + 5000; held.length < count; await page.waitForTimeout(20))
+        assert.ok(Date.now() < end, `${held.length} of ${count} reads`);
+    };
+    const start = async (url) => {
+      // The page before this one can still be trying again.
+      await page.goto("about:blank");
+      held.length = 0;
+      await page.goto(url);
+      await until(1);
+    };
+    // Answer a read or let it fail, or let the page cancel it, and wait until the page knows.
+    const settle = async (route, how, act = () => route[how]()) => {
+      const over = page.waitForEvent(how === "abort" ? "requestfailed" : "requestfinished", {
+        predicate: (r) => r === route.request(),
+      });
+      await act();
+      await over;
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => setTimeout(done))),
+      );
+    };
+    // A change starts a newer read, which cancels the one under way.
+    const overtake = (values) =>
+      settle(held[0], "abort", async () => {
+        set(values);
+        await until(2);
+      });
+    const field = page.getByLabel("Search reviews and repositories");
+    const offers = async () => {
+      await field.fill("choice");
+      await field.press("Enter");
+      return find(".launcher .queue :is(.entry, select, button)").count();
+    };
+    const repository = find(".repos strong").getByText("choices", { exact: true });
+    const home = new URL("/", first.url).href;
+    const notice = find(".messages > div").filter({ hasText: "settings are in use" });
+    // Nothing is said about an overtaken read, and the newer one counts, also
+    // when the page had gone on without the older one.
+    for (const [late, mode] of [
+      [false, "non_blocking"],
+      [true, "blocking"],
+    ]) {
+      await start(home);
+      await find(".queue").getByText("Loading reviews…").waitFor();
+      assert.equal(await offers(), 0);
+      if (late) await runOut(3000);
+      await overtake({ "launcher.mode": mode, "launcher.show_resolved": false });
+      if (!late) assert.equal(await offers(), 0);
+      assert.equal(await notice.count(), late ? 1 : 0);
+      await held[1].continue();
+      await find(".launcher .entry").first().waitFor();
+      await notice.waitFor({ state: "detached" });
+      assert.equal(await field.inputValue(), "choice");
+      await field.fill("");
+      const titles = mode === "blocking" ? ["Choice G", "Choice H"] : ["Choice I"];
+      await shows(launcher, ["title", mode, "false", "false", titles]);
+    }
+    // Repositories wait where they would be under the reviews, and not beside them.
+    await start(home);
+    await repository.waitFor();
+    await page.setViewportSize({ width: 900, height: 677 });
+    await repository.waitFor({ state: "hidden" });
+    await held[0].continue();
+    await repository.waitFor();
+    await page.setViewportSize({ width: 1024, height: 677 });
+    // Without an answer it uses the defaults and says so, until a later read succeeds.
+    const defaults = ["newest", "any", "false", "false", ["Choice I", "Choice H", "Choice G"]];
+    const unread = find(".queue[aria-busy=false]").getByText("The reviews could not be read.");
+    const yours = ["title", "blocking", "false", "false", ["Choice G", "Choice H"]];
+    for (const lack of ["late", "lost", "failed"]) {
+      const inbox = Promise.withResolvers();
+      const next = Promise.withResolvers();
+      let reads = 0;
+      if (lack === "late")
+        await page.route(/\/owner\/inbox/, async (route) => {
+          if (!reads++) {
+            await inbox.promise;
+            return route.abort();
+          }
+          await next.promise;
+          await route.continue();
+        });
+      await start(home);
+      if (lack === "failed") await settle(held[0], "abort");
+      else await runOut(3000);
+      if (lack === "late") {
+        // Without the reviews there is none to count, whatever the settings are.
+        await notice.waitFor();
+        await find(".queue[aria-busy=true]").getByText("Loading reviews…").waitFor();
+        inbox.resolve();
+        await unread.waitFor();
+        next.resolve();
+      }
+      await shows(launcher, defaults);
+      await notice.getByText(/^Default settings are in use/).waitFor();
+      await repository.waitFor();
+      if (lack === "late") {
+        // Its answer still counts, so the daemon is not asked again meanwhile.
+        // The next poll starts after the one before it could have done that.
+        await page.waitForRequest((r) => r.url().endsWith("/owner/events"));
+        assert.equal(held.length, 1);
+      } else {
+        if (lack === "lost") await settle(held[0], "abort", () => runOut(30_000));
+        await until(2);
+      }
+      if (lack === "failed") {
+        // The next try is left alone too, also when the daemon tells of something else.
+        set({ "viewer.tab_width": 3 });
+        await find(".messages").getByText("changed Tab width").waitFor();
+        await page.waitForTimeout(50);
+        assert.equal(held.length, 2);
+      }
+      await held.at(-1).continue();
+      await shows(launcher, yours);
+      await notice.waitFor({ state: "detached" });
+    }
+    // A review being opened waits for the newer read as well. When that one fails
+    // there is one message, although two reads had been started.
+    for (const [how, change] of [
+      ["abort", { "viewer.open_summary": true }],
+      ["continue", { "launcher.sort": "oldest" }],
+    ]) {
+      await start(extra[0].url);
+      await overtake(change);
+      assert.equal(await find(".code .row, .document").count(), 0);
+      await settle(held[1], how);
+      await find(".code .row, .document").first().waitFor();
+      assert.equal(await find(".summary").count(), how === "continue" ? 1 : 0);
+      const failures = find(".messages > div").filter({ hasText: "Failed to fetch" });
+      assert.equal(await failures.count(), how === "continue" ? 0 : 1);
+    }
+    // A page that had its settings keeps them.
+    set({ "launcher.sort": "title" });
+    await until(3);
+    await settle(held[2], "abort");
+    await notice.getByText(/^Earlier settings are in use/).waitFor();
+    await limits.dispose();
+    await page.unroute("**/owner/find_settings");
+    await page.unroute(/\/owner\/inbox/);
+    // A browser that is not paired, or no longer, is told so once. It loads nothing.
+    const pairing = await page.evaluate(() => localStorage.getItem("rvw.browser"));
+    for (const session of ["", "revoked"]) {
+      await page.evaluate((session) => localStorage.setItem("rvw.browser", session), session);
+      await page.goto("about:blank");
+      await page.goto(home);
+      await find(".messages").getByText("Run rvw open --browser").first().waitFor();
+      await unread.waitFor();
+      await page.waitForTimeout(50);
+      assert.equal(await find(".messages > div").count(), 1);
+    }
+    await page.evaluate((session) => localStorage.setItem("rvw.browser", session), pairing);
+    for (const { review_id } of extra) agent("withdraw", { review_id });
   } finally {
+    await page.unroute(checks);
     await page.setViewportSize(size);
     // A key without a value goes back to its default.
     for (const [layer, all] of Object.entries(keys))

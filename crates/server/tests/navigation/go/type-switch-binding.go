@@ -76,7 +76,7 @@ func address(x any) string {
         return url
         //     ^ jump url-case
     case *url.URL:
-    //    ^ outside
+    //    ^ jump type-switch-binding.go:9
         return url.Host
         //     ^ jump url-case
     }

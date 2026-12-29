@@ -1,0 +1,15 @@
+/* entry: css.def.several-declarations */
+:root {
+    --paper: white;
+    /* ^ def light */
+}
+@media (prefers-color-scheme: dark) {
+    :root { --paper: black; }
+    /*         ^ def dark */
+}
+.note {
+    --paper: ivory;
+    /* ^ def note */
+    background: var(--paper);
+    /*                ^ list note, light, dark */
+}

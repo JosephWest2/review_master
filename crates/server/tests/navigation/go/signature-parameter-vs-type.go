@@ -25,16 +25,16 @@ type Handler func(message string) error
 
 type Clock interface {
     Wait(time time.Duration)
-    //        ^ outside
+    //        ^ jump signature-parameter-vs-type.go:8
 }
 
 type Timer func(time time.Duration)
-//                   ^ outside
+//                   ^ jump signature-parameter-vs-type.go:8
 
 // A function's own parameter is in scope in its body, not in its signature,
 // and a parameter of a function type in the signature names only itself.
 func Sleep(time ...time.Duration) int { return len(time) }
-//                 ^ outside
+//                 ^ jump signature-parameter-vs-type.go:8
 //                                                 ^ jump sleep-time
 //         ^ def sleep-time
 

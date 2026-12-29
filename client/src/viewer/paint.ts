@@ -1,7 +1,7 @@
 import type { Interval, Side } from "../api";
 import { tip } from "../commands";
 import type { Place } from "../navigation";
-import type { Cell, Page, Row, Token } from "./rows";
+import { type Cell, length, type Page, type Row, type Token } from "./rows";
 
 export function element(name: string, cls: string, text?: string) {
   const node = document.createElement(name);
@@ -55,12 +55,21 @@ export function highlight(
     if (word && word[1] < column) w++;
   }
 }
+// Paints the text of a row again, for colours that came after it.
+export function repaint(line: HTMLElement, row: Row) {
+  for (const box of line.querySelectorAll<HTMLElement>(".cell")) {
+    const cell = row[box.dataset.side as Side];
+    const ink = box.querySelector<HTMLElement>(".ink");
+    if (!cell || !ink) continue;
+    ink.replaceChildren();
+    highlight(ink, cell.text, cell.tokens, cell.words);
+  }
+}
 export function paintRow(
   row: Row,
   index: number,
   total: number,
   layout: "unified" | "split" | "single",
-  current?: Place["range"],
   open = false,
 ) {
   const line = element("div", "row");
@@ -69,20 +78,20 @@ export function paintRow(
   line.ariaPosInSet = String(index + 1);
   line.ariaSetSize = String(total);
   line.dataset.row = String(index);
+  if (row.left_out) {
+    const text = `${length(row.left_out)} unchanged lines`;
+    const mark = element("span", "leftOut", text);
+    mark.classList.toggle("open", open);
+    line.title = tip(`Click to ${open ? "fold" : "show"}`, "removed_lines");
+    line.ariaLabel = `${text}${open ? " shown below" : " left out"}. ${line.title}`;
+    line.append(mark);
+    return line;
+  }
   const labels: string[] = [];
   function cell(side: Side) {
     const c = row[side];
     const changed = row.changed && c;
-    const range = c?.selected || (layout === "unified" && row.base?.selected);
-    const box = element(
-      "div",
-      `cell ${changed ? side : ""}${range ? " range" : ""}`,
-    );
-    if (range && current && (layout !== "split" || side === current.side)) {
-      const line = row[current.side]?.line;
-      if (line && current.first <= line && line <= current.last)
-        box.classList.add("currentRange");
-    }
+    const box = element("div", `cell ${changed ? side : ""}`);
     box.dataset.side = side;
     line.append(box);
     if (!c) return;
@@ -98,7 +107,10 @@ export function paintRow(
       changed ? (side === "head" ? "+" : removed ? "" : "−") : "",
     );
     if (removed) {
-      const count = (row.removed_before ?? 0) + (row.removed_after ?? 0);
+      const count = [row.removed_before, row.removed_after].reduce(
+        (sum, lines) => sum + (lines ? length(lines) : 0),
+        0,
+      );
       const mark = element("span", "removed", "−" + count);
       if (row.removed_before) mark.classList.add("before");
       if (row.removed_after) mark.classList.add("after");
@@ -139,6 +151,32 @@ export function paintRow(
   return line;
 }
 
+// Marks the cells of a painted row that are in a listed range.
+export function paintRanges(
+  line: HTMLElement,
+  row: Row,
+  index: number,
+  layout: "unified" | "split" | "single",
+  marks: Page["marks"],
+  current?: Place["range"],
+) {
+  const listed = (side: Side) =>
+    !!marks?.[side].some(([first, last]) => first <= index && index <= last);
+  for (const box of line.querySelectorAll<HTMLElement>(".cell")) {
+    const side = box.dataset.side as Side;
+    const range = listed(side) || (layout === "unified" && listed("base"));
+    box.classList.toggle("range", range);
+    const at =
+      range && current && (layout !== "split" || side === current.side)
+        ? row[current.side]?.line
+        : undefined;
+    box.classList.toggle(
+      "currentRange",
+      !!at && !!current && current.first <= at && at <= current.last,
+    );
+  }
+}
+
 // Fenwick tree of extra pixels above the normal line height. Wrapped rows
 // are measured only in the rendered window. Unwrapped lookups stay O(1).
 export class Heights {
@@ -160,8 +198,8 @@ export class Heights {
   }
   measure(i: number, height: number) {
     if (!this.tree) return;
-    // offsetHeight rounds to whole pixels, and the count of removed lines
-    // makes a row slightly taller. Keep the exact pitch for one line.
+    // The count of removed lines makes a row slightly taller. Keep the exact
+    // pitch for one line.
     const extra = height < 1.1 * this.line ? 0 : height - this.line;
     const delta = extra - (this.extra(i + 1) - this.extra(i));
     if (delta)
@@ -181,13 +219,39 @@ export class Heights {
   }
 }
 
+// A browser cuts off an element that is too tall, in Chrome at about 33 million pixels
+// of the screen. Zoom, text size, wrapping and another screen all move that point, so
+// ask how tall the lines became. Calls back when their end is lost or comes back.
+export function watchEnd(
+  block: HTMLElement,
+  tall: () => number,
+  cut: (cut: boolean) => void,
+  signal: AbortSignal,
+) {
+  const observer = new ResizeObserver(([{ contentRect }]) => {
+    // The code is hidden, and has no height, while a file opens.
+    if (contentRect.height) cut(contentRect.height < tall() - 4);
+  });
+  observer.observe(block);
+  signal.addEventListener("abort", () => observer.disconnect());
+}
+
 // More rows than a window can show. A person's stylesheet can make the element
 // they scroll in as tall as all of them.
 export const mostRows = 2000;
 
 // The height rows are counted in. A person's stylesheet can leave none.
 export function lineHeight(host: HTMLElement) {
-  return Math.max(1, parseFloat(getComputedStyle(host).lineHeight) || 0);
+  let height = parseFloat(getComputedStyle(host).lineHeight);
+  // The word `normal` leaves the height to the font.
+  if (Number.isNaN(height)) {
+    const line = element("div", "");
+    line.style.cssText = "position: absolute; height: 1lh";
+    host.append(line);
+    height = line.getBoundingClientRect().height;
+    line.remove();
+  }
+  return Math.max(1, height);
 }
 
 export function wheelPixels(e: WheelEvent, host: HTMLElement) {
@@ -229,12 +293,14 @@ export function strip(
   const canvas = document.createElement("canvas");
   const vp = element("div", "viewport");
   root.replaceChildren(canvas, vp);
-  const { total, marks } = page;
+  const { total } = page;
+  let { marks } = page;
   const ranges: { row: number; side: Side; top: number; bottom: number }[] = [];
   // Leave the outer four pixels free for Find results.
   const amberLeft = 5;
   const amberWidth = 5;
-  function draw() {
+  function draw(next = marks) {
+    marks = next;
     ranges.length = 0;
     canvas.width = root.clientWidth;
     canvas.height = root.clientHeight;

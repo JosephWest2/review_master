@@ -9,7 +9,7 @@ use locations::{Place, places};
 use serde_json::json;
 use std::{collections::BTreeMap, io::Write, path::PathBuf};
 use windows::Window;
-pub(super) use windows::Windows;
+pub(super) use windows::{Shot, Windows, shot};
 
 fn filters(previous: &Value, patch: Option<&Value>) -> Result<Value> {
     let mut next = previous.clone();
@@ -227,13 +227,13 @@ impl Api {
             .reserve(&repo, review_id, v["view"].as_str())
             .await?;
         let opening = existing.is_none();
-        let window = if let Some(w) = existing {
+        let mut window = if let Some(w) = existing {
             w
         } else {
             let shot = if let Some(revision) = latest {
                 json!({"review_id":v["review_id"],"revision":revision})
             } else {
-                let mut input = json!({"repo":repo});
+                let mut input = json!({"repo":repo,"agent":true});
                 if let Some(at) = v.get("at") {
                     input["at"] = reference(at);
                 }
@@ -264,6 +264,9 @@ impl Api {
         windows::update_context(&mut result, shot.clone(), files.clone());
         result["view"] = json!(window.id);
         result["opening"] = json!(opening);
+        if window.waits() {
+            result["offered"] = json!(true);
+        }
         result["repo"] = json!(repo);
         result["at"] = name(&rev.payload["head"]);
         result["compare"] = shot["base_revision"]
@@ -276,7 +279,7 @@ impl Api {
         let payload = rev.payload.clone();
         result["navigation"] = tokio::task::spawn_blocking(move || {
             let reader = api.code.reader(&scope).map_err(read_error)?;
-            Ok::<_, Error>(api.navigation_status(&reader, &scope, &payload))
+            Ok::<_, Error>(api.navigation_status(&reader, &scope, &payload, false))
         })
         .await
         .map_err(|_| Error::Panic)??;
@@ -285,7 +288,10 @@ impl Api {
         if agent.trim().is_empty() {
             return Err(invalid("Give an agent name or omit it to use the session"));
         }
+        window.agent.clone_from(&agent);
         if action == Action::Show {
+            // It is about the one before.
+            result.as_object_mut().unwrap().remove("not_shown");
             let tour = v["tour"] == true;
             let list = if let Some(input) = v.get("locations") {
                 places(input, false, tour)?
@@ -295,6 +301,10 @@ impl Api {
                     .any(|k| v.get(*k).is_some())
             {
                 vec![]
+            } else if tour {
+                return Err(invalid(
+                    "A tour needs locations: its stops in order, each with path, lines, quote and narration",
+                ));
             } else {
                 return Err(invalid("Give locations or change the snapshot or filters"));
             };
@@ -304,8 +314,9 @@ impl Api {
             // checked comparison so cancelling just the jump leaves the
             // reader and subsequent queued commands on the same snapshot.
             let from = if opening { &shot } else { from };
-            let mut message = json!({"agent":agent,"session":session,"title":v["title"],"tour":tour,
-                "locations":checked,"from":from,"snapshot":shot,"files":v.get("files"),"filter":v.get("files").is_some()});
+            let mut message = json!({"repo":repo,"agent":agent,"session":session,"title":v["title"],"tour":tour,
+                "locations":checked,"from":from,"snapshot":shot,"files":v.get("files"),"filter":v.get("files").is_some(),
+                "compare":v.get("compare").is_some()});
             // Make the first screen one delivery. Later rows use the same
             // Markdown renderer on demand when the list scrolls.
             command = Some(

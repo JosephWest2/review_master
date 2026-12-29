@@ -8,13 +8,12 @@ variants and `macro_rules!` macros) jump within their file. From another file th
 `self.m()`, `Self::f()` and `Self::MAX` jump to a member of the enclosing `impl` in the same
 file. Any other method call or field access is a list. When the variable is declared with the
 type's name (`t: &Widget`, `t: &mut Widget`, `let v: Widget`), that type's methods come first.
-When the type is wrapped (`t: Box<Widget>`) or inferred (`let w = Widget::new()`), they do not. Qualified paths (`util::parse`, `Ticket::new`), glob imports from another file, `pub use`
-re-exports and registry crates give a list or nothing.
+When the type is wrapped (`t: Box<Widget>`) or inferred (`let w = Widget::new()`), they do not. Qualified paths (`util::parse`, `Ticket::new`) and registry crates give a list or nothing.
 
 Wrong today: `crate::` resolves against the wrong root in crates without `src/`. Macros are not expanded, and `mod` declarations and `#[path]` are not followed.
 
-Reference cards cover `str::chars`, `Iterator::count` and the primitive types, and the card is
-withheld wherever the crate could have replaced the standard library.
+Reference cards cover `str::chars`, `Iterator::count` and the primitive types. A card shows unless
+the file declares or imports the name, or, for the two methods, any file of the repository declares it.
 
 On this page: [Declarations](#declarations), [Uses](#uses), [Modules and use](#modules-and-use), [Reference cards](#reference-cards), [Documentation on hover](#documentation-on-hover), [Highlighting](#highlighting).
 
@@ -38,7 +37,7 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Modules and use](#m
 | Lifetime | `fn f<'s>(s: &'s str)` | `&'s` jumps to `<'s>` on the function, `impl` or type that declares it, not to the parameter `s`. Inside a macro call (`vec![s as &'s str]`) it is read as a plain name, so it can still jump to `s` or give a list. `'static` gets nothing. | Works | `rust.def.lifetimes` |
 | Loop label | `let outer = 1; 'outer: loop { break 'outer; }` | `break 'outer` jumps to `'outer:`, never to `let outer` or a `fn outer`. | Works | `rust.def.loop-labels` |
 | Items a macro creates | `bitflags! { struct Flags: u32 { const A = 1; } }` then `Flags::A` | No. Nothing, or a list of unrelated names spelled the same. † | Not supported | `rust.def.macro-generated-items` |
-| A line starting `#! [` | `#! [allow(dead_code)] use shop::Ticket as str;` | Read as an inner attribute, so the items on that line are coloured and navigable. | To be removed | `rust.def.spaced-inner-attribute-recovery` [#340](https://github.com/JosephWest2/review_master/issues/340) |
+| A line starting `#! [` | `#! [allow(dead_code)] use shop::Ticket as str;` | Read as a `#!` line, so the items on that line are missing. | Not supported | `rust.def.spaced-inner-attribute` |
 
 ## Uses
 
@@ -78,25 +77,21 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Modules and use](#m
 | `use` groups and aliases | `use crate::dep::{Work as Alias, Other};` | One level of braces and `as` work. A nested group drops the whole `use`: a list or nothing. † | Gap, to fix | `rust.imp.use-groups-and-aliases` [#321](https://github.com/JosephWest2/review_master/issues/321) |
 | `use` inside a block | `fn f() { use crate::other::run; run(); }` | Applies inside the block only. | Works | `rust.imp.block-local-use` |
 | `mod`, `#[path]` and `include!` | `#[path = "imp/unix.rs"] mod sys; use crate::sys::open;` | Not followed. A list or nothing. † | Gap, to fix | `rust.imp.module-path-conventions-only` [#320](https://github.com/JosephWest2/review_master/issues/320) |
+| A path with an escape | `"rece\u{6_9}pt.rs"` | The names around it keep their jumps, although the grammar does not know `_` in an escape. Only in a file that says `path` or `include`. | Works | `rust.def.escaped-path-recovery` |
 | The standard library | `use std::io::Read;` | An outside answer showing the `use` line, for `std`, `core` and `alloc`. | Works | `rust.imp.std-core-alloc-outside` |
 | A registry crate | `use serde::Serialize;` | A list of names spelled the same, or nothing. Never an outside answer. † | Limit | `rust.imp.external-registry-crates` |
-| Another crate in the repository | `use sibling_crate::Thing;` | A jump to the `pub` item, or to a `#[macro_export]` macro at the crate's root for `name!` and the `use` line, when the crate is the package's own library or a `path` dependency, including `workspace = true` and `package =` renames. An import in an inline module answers only inside it, and `as _` binds no name. As without this: a name reached through `pub use` ([#315](https://github.com/JosephWest2/review_master/issues/315)), a name a nested `use` group can bind ([#321](https://github.com/JosephWest2/review_master/issues/321)), and a crate whose `Cargo.toml` is unreadable, a list or nothing. † | Works | `rust.imp.workspace-path-dependencies` |
-| Glob import | `use super::*;` | In the same file (`mod tests { use super::*; … }`), a jump. From another file, not followed: a list or nothing. Every reference card in the file is withheld. † | Gap, to fix | `rust.imp.glob-use` [#315](https://github.com/JosephWest2/review_master/issues/315) |
-| `pub use` re-export | `lib.rs`: `pub use model::Ticket;`, elsewhere `use crate::Ticket;` | Not followed: a list containing the real `Ticket`. † | Gap, to fix | `rust.imp.pub-use-reexport` [#315](https://github.com/JosephWest2/review_master/issues/315) |
+| Another crate in the repository | `use sibling_crate::Thing;` | A jump to the `pub` item, or to a `#[macro_export]` macro at the crate's root for `name!` and the `use` line, when the crate is the package's own library or a `path` dependency, including `workspace = true` and `package =` renames. An import in an inline module answers only inside it, and `as _` binds no name. As without this: a name a nested `use` group can bind ([#321](https://github.com/JosephWest2/review_master/issues/321)), and a crate whose `Cargo.toml` is unreadable, a list or nothing. † | Works | `rust.imp.workspace-path-dependencies` |
+| Glob import | `use super::*;` | A jump when one glob supplies the name and nothing that hides it is in scope. A module in its own file is followed, also when a macro call declares it, as in `cfg_fs! { pub mod fs; }`. Two globs that can supply the name, or one that cannot be followed, give a list, and so does a macro's name. † | Works | `rust.imp.glob-use` |
+| `pub use` re-export | `lib.rs`: `pub use model::Ticket;`, elsewhere `use crate::Ticket;` | A jump to the declaration, through chains of named and glob `pub use` and across crates. A list where the module has a type and a function of that name, or its file uses `#[path]`. A derive argument or an attribute jumps only to a macro. † | Works | `rust.imp.pub-use-reexport` |
 
 ## Reference cards
 
 | Construct | Example | You get | Status | Entry |
 | --- | --- | --- | --- | --- |
 | `chars()` on a string | `fn w(label: &str) { label.chars() }` | A card for `str::chars` when the receiver is a literal, or a name typed `&str`, `String` or `&String`, or set from a literal. | Works | `rust.card.str-chars` |
-| `count()` after `chars()` | `label.chars().count()` | A card for `Iterator::count`. Withheld in a file that imports from anywhere other than the standard library. | Works | `rust.card.iterator-count` |
-| Primitive types | `u32` | A card, unless the crate could replace the prelude. † | To be removed | `rust.card.primitive-type-gating` [#343](https://github.com/JosephWest2/review_master/issues/343) |
-| Local names that hide a card | a local type `str`, `use … as str`, a trait import, a glob, `r#` spellings | No card. Nothing or a list instead. | Works | `rust.card.shadowing-trait-imports-and-spellings` |
-| A crate that could replace the standard library | `#![no_std]`, a dependency named `core`, `[lib] name = "core"`, Rust 2015 `extern crate` | Cards withheld in that crate, or on the whole side. † | To be removed | `rust.card.no-std-prelude` [#343](https://github.com/JosephWest2/review_master/issues/343)<br>`rust.card.cargo-dependency-and-library-names` [#343](https://github.com/JosephWest2/review_master/issues/343)<br>`rust.card.edition-2015-root-imports` [#343](https://github.com/JosephWest2/review_master/issues/343) |
-| A Cargo layout that cannot be checked | a missing `[[bin]]` file, an unseen workspace member, `.cargo/config.toml` `paths`, a symlink to a crate root | Cards withheld in the affected package, often on the whole side. Navigation is unchanged. † | To be removed | `rust.card.cargo-target-check` [#343](https://github.com/JosephWest2/review_master/issues/343)<br>`rust.card.cargo-workspace-and-local-packages` [#343](https://github.com/JosephWest2/review_master/issues/343)<br>`rust.card.cargo-config-redirects` [#343](https://github.com/JosephWest2/review_master/issues/343)<br>`rust.card.links-and-gitlinks` [#343](https://github.com/JosephWest2/review_master/issues/343) |
-| Modules and `include!` files | `mod x;`, `#[path]`, `include!("x.rs")` | Followed for cards only: a card is withheld when a module or include is missing or could change the name. Navigation is unchanged. | To be removed | `rust.card.module-tree-model` [#343](https://github.com/JosephWest2/review_master/issues/343)<br>`rust.card.include-scope-model` [#343](https://github.com/JosephWest2/review_master/issues/343) |
-| `include!` paths with escapes | `include!("rece\u{6_9}pt.rs");` | The path is read for cards. † | Works | `rust.def.escaped-path-recovery` |
-| Very large crates | a very large crate | Every method and primitive card on the side is withheld. Jumps and lists are unchanged. | Works | `rust.card.budgets-make-the-side-uncertain` |
+| `count()` after `chars()` | `label.chars().count()` | A card for `Iterator::count`. | Works | `rust.card.iterator-count` |
+| Local names that hide a card | a local type `str`, `use … as str`, a glob that may bring in `str`, a `fn chars` anywhere in the repository, `r#` spellings | No card. Nothing or a list instead. | Works | `rust.card.shadowing-trait-imports-and-spellings` |
+| Primitive types, and cards in any crate | `u32`, also with `#![no_std]` or a dependency named `core` | A card. Whether the crate replaces the standard library is not looked at, so a card can be wrong in one that does. | Works | `rust.card.standard-library-assumed` |
 
 ## Documentation on hover
 

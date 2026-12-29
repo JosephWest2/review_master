@@ -219,7 +219,7 @@ export async function placementProbe(page, review, window, phase, label, rates =
             await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
             if (path !== "main.ts") {
               await press("Control+p");
-              await page.getByRole("textbox", { name: "Find a file" }).fill(path);
+              await page.getByRole("combobox", { name: "Find a file" }).fill(path);
               await page.locator(".finder .option").filter({ hasText: path }).first().click();
               await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
             }

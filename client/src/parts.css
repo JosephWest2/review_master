@@ -7,7 +7,8 @@
 /* The first column keeps room for comment marks. */
 :root[data-hide~="line_numbers"] {
   & .canvas {
-    --first-gutter: 1.7rem;
+    --first-gutter: var(--mark-gutter);
+    --mark-room: calc(2.4rem - var(--mark-left));
   }
   & .number {
     font-size: 0;
@@ -21,6 +22,7 @@
 }
 :root[data-hide~="current_line"] :is(.canvas, .appearancePreview) {
   --current-line: transparent;
+  --current-fill: transparent;
 }
 :root[data-hide~="current_line_mark"] :is(.canvas, .appearancePreview) {
   --current-mark: transparent;

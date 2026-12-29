@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { point } from "./navigation.mjs";
+import { liveBody } from "./responses.mjs";
 
 const table = Object.values(
   JSON.parse(readFileSync(new URL("../client/src/shortcuts.json", import.meta.url), "utf8")),
@@ -45,6 +47,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
         mode: "non_blocking",
         items: paths.map((path, i) => ({
           path,
+          // Its command is only there with a note.
+          note: path.endsWith(".md") ? "Count again." : undefined,
           lines: i
             ? undefined
             : [
@@ -79,14 +83,28 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     for (const reply of reads) await (await reply).finished();
     await page.evaluate(() => new Promise(requestAnimationFrame));
   };
-  // A change from outside, once the settings window shows it.
+  // A change from outside, once the settings window shows it. That is the answer
+  // to the newest read of the list. An older one can still be on its way.
   const elsewhere = async (values) => {
-    const reply = page.waitForResponse(
-      (r) =>
-        r.url().endsWith("/owner/find_settings") && !Object.keys(r.request().postDataJSON()).length,
-    );
+    const lists = (r) => r.url().endsWith("/owner/find_settings") && r.postData() === "{}";
+    let newest;
+    const note = (r) => {
+      if (lists(r)) newest = r;
+    };
+    page.on("request", note);
+    const shown = page.waitForResponse(async (r) => {
+      if (!lists(r.request())) return false;
+      const rows = (await liveBody(r))?.settings ?? [];
+      return (
+        r.request() === newest &&
+        Object.entries(values).every(([id, value]) =>
+          isDeepStrictEqual(rows.find((s) => s.key === `shortcuts.${id}`)?.value, value),
+        )
+      );
+    });
     await live(() => config(values));
-    await (await reply).finished();
+    await shown;
+    page.off("request", note);
     await page.evaluate(() => new Promise(requestAnimationFrame));
   };
   // Whether the page left a key to the browser. `init` can say it is part of a composition.
@@ -134,6 +152,17 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     await row("Next item").waitFor();
   };
   await showKeys();
+  // No key names an empty text as its description.
+  const empty = await settings.locator("[aria-describedby]").evaluateAll(
+    (all) =>
+      all.filter((el) =>
+        el
+          .getAttribute("aria-describedby")
+          .split(" ")
+          .every((id) => !document.getElementById(id)?.textContent.trim()),
+      ).length,
+  );
+  assert.equal(empty, 0);
   await row("Next item").locator(".about strong").click();
   await page.keyboard.down("Alt");
   assert.deepEqual(await keys("Next item").allTextContents(), ["Alt-…", "+"]);
@@ -143,6 +172,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   assert.deepEqual(read("next_item"), ["Alt-n"]);
   // The other window shows the key, and only that key works.
   await other.locator("footer kbd").getByText("Alt-n", { exact: true }).waitFor();
+  await other.locator('footer [aria-keyshortcuts="Alt+n"]').waitFor();
   await other.getByText(/^Reader \d+ · Next item · Alt-n$/).waitFor();
   await other.keyboard.press("j");
   await other.keyboard.press("Alt+n");
@@ -160,7 +190,9 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   // Holding a key ends the recording once, and closes nothing after that.
   await hold("Escape");
   await keys("Next item").first().click();
-  await live(() => hold("q"));
+  await live(() => page.keyboard.down("q"));
+  await press("Shift");
+  await hold("q");
   assert.ok(await settings.isVisible());
   assert.deepEqual(read("next_item"), ["q"]);
   await live(() => config({ next_item: ["Alt-n"] }));
@@ -209,6 +241,22 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   assert.equal(await clash.count(), 0);
   await live(() => button("Remove x from Next item").click());
   // Replacing a key offers the old one to the command that had the new one.
+  // Also when the list has the new key before the save has answered.
+  const write = "**/owner/change_settings";
+  await page.route(
+    write,
+    async (route) => {
+      const list = page.waitForResponse(
+        (r) =>
+          r.url().endsWith("/owner/find_settings") &&
+          !Object.keys(r.request().postDataJSON()).length,
+      );
+      const response = await route.fetch();
+      await (await list).finished();
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
   await button("Change Alt-n for Next item").click();
   await live(() => press("x"));
   await live(() => clash.getByRole("button", { name: "Swap" }).click());
@@ -224,6 +272,14 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   }
   for (const name of ["Next item", "Check off"]) await live(() => button(`Reset ${name}`).click());
   assert.deepEqual(read("next_item"), ["j"]);
+  // A key given away and then taken back by a reset is a clash to settle again.
+  await button("Change j for Next item").click();
+  await live(() => press("x"));
+  await live(() => clash.getByRole("button", { name: "Swap" }).click());
+  await live(() => button("Reset Next item").click());
+  await clash.filter({ hasText: "j is also Check off. Swapping gives it x" }).waitFor();
+  await live(() => clash.getByRole("button", { name: "Swap" }).click());
+  assert.deepEqual([read("next_item"), read("check_off")], [["j"], ["x"]]);
   // Type the keys. One that does not exist says so.
   await button("Change j for Next item").click();
   await button("Type it").click();
@@ -234,16 +290,56 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   // What was not saved has no clash to settle.
   assert.equal(await button("Keep both").count(), 0);
   await button("Use current").click();
+  // A swap waits while the other command has a change that is being saved. When
+  // that is refused, its new key stays there to try again, and is not swapped away.
+  const previous = row("Previous item");
+  const swap = clash.getByRole("button", { name: "Swap" });
+  const refused = { status: 500, json: { error: { message: "Refused" } } };
+  await button("Change j for Next item").click();
+  await live(() => press("k"));
+  const answer = Promise.withResolvers();
+  await page.route(
+    write,
+    async (route) => {
+      await answer.promise;
+      await route.fulfill(refused);
+    },
+    { times: 1 },
+  );
+  await button("Add a key for Previous item").click();
+  await press("F9");
+  assert.ok(await swap.isDisabled());
+  answer.resolve();
+  await clash.getByText("It has a change that was not saved.").waitFor();
+  assert.equal(await clash.getByRole("button", { name: /Swap|Remove/ }).count(), 0);
+  assert.deepEqual(await keys("Previous item").allTextContents(), ["k", "F9", "+"]);
+  await live(() => previous.getByRole("button", { name: "Retry" }).click());
+  await live(() => swap.click());
+  await gone(clash);
+  assert.deepEqual([read("next_item"), read("previous_item")], [["k"], ["j", "F9"]]);
+  for (const name of ["Next item", "Previous item"])
+    await live(() => button(`Reset ${name}`).click());
+  await elsewhere({ previous_item: ["k", "F7"] });
   await button("Change j for Next item").click();
   await button("Type it").click();
-  await typed.fill("k x");
+  await typed.fill("k F7 x");
   await live(() => typed.press("Enter"));
   assert.match(await clash.first().textContent(), /^k is also Previous item\. Swapping gives it j/);
   assert.match(await clash.last().textContent(), /^x is also Check off\. Swapping gives it j/);
-  // The old key can be given away once.
-  await live(() => button("Swap").first().click());
-  assert.match(await clash.textContent(), /^x is also Check off\.Remove it there/);
-  await live(() => button("Reset Previous item").click());
+  // After a refused swap the old key is still there to give, from here alone.
+  const settle = (key, name) => clash.filter({ hasText: `${key} is also` }).getByText(name);
+  await page.route(write, (route) => route.fulfill(refused), { times: 1 });
+  await settle("k", "Swap").click();
+  await previous.getByText("k is still shared with Next item. Refused").waitFor();
+  assert.equal(await previous.getByRole("button", { name: "Retry" }).count(), 0);
+  assert.match(await clash.first().textContent(), /^k is also Previous item\. Swapping gives it j/);
+  // It is given away once.
+  await live(() => settle("F7", "Swap").click());
+  for (const key of ["k", "x"]) await live(() => settle(key, "Remove it there").click());
+  await gone(clash);
+  assert.deepEqual([read("previous_item"), read("check_off")], [["j"], []]);
+  for (const name of ["Previous item", "Check off", "Next item"])
+    await live(() => button(`Reset ${name}`).click());
   // A change from elsewhere while a key is recorded or typed is not lost.
   for (const typing of [false, true]) {
     await elsewhere({ next_item: ["j", "F4"] });
@@ -290,10 +386,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     assert.match(await clash.textContent(), new RegExp(`^${key} is also ${other}`));
     assert.deepEqual(await found.allTextContents(), rows);
   }
-  // Escape clears the search first, and the same key again changes nothing.
-  await search.focus();
-  await press("Escape");
-  assert.equal(await search.inputValue(), "");
+  // The same key again changes nothing.
+  await search.fill("");
   await button("Change e for Reveal file").click();
   await press("e");
   await live(() => config({ add_item: ["F8"] }));
@@ -321,12 +415,12 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
       pointed_down: ["n"],
       post: ["Ctrl-s", "Ctrl-p"],
       previous_match: ["Shift-F3", "k"],
-      settings: ["F2"],
+      settings: ["F2", "o"],
       tree_down: ["s"],
       tree_open: ["a"],
-      zoom_in: ["F10", "Ctrl-+"],
-      zoom_out: ["y"],
-      zoom_reset: ["F11"],
+      zoom_in: ["F10", "Ctrl-+", "F12", "Ctrl-ArrowUp"],
+      zoom_out: ["y", "F12"],
+      zoom_reset: ["F11", "Enter", "ArrowUp"],
     }),
   );
   await row("Next item").waitFor();
@@ -336,10 +430,15 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   for (const [name, clash] of [
     ["Previous match", "k is also Previous item."],
     ["Previous item", "k is also Previous match."],
-    ["Post comment, push or reply", /p is also Find a file\./],
-    ["Find a file", /p is also Post comment, push or reply\./],
+    ["Post comment, push, reply or answer", /p is also Find a file\./],
+    ["Find a file", /p is also Post comment, push, reply or answer\./],
   ])
     await row(name).getByText(clash).waitFor();
+  // A letter works beside a field and is typed in it.
+  await row("Settings").getByText("In a text field, o goes to the text.").waitFor();
+  assert.equal(await row("Settings").getByText("F2 goes to the text").count(), 0);
+  await row("Zoom out").getByText("In a text field, y goes to the text.").waitFor();
+  await row("Actual size").getByText("In a text field, Enter goes to the text.").waitFor();
   // A closing letter is typed in a field. Escape no longer closes anything,
   // also when pressed again.
   await search.fill("w");
@@ -354,7 +453,9 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await press("Escape");
   await press("Escape");
   assert.ok(await settings.isVisible());
-  assert.match(await button("F4 z Close").textContent(), /F4/);
+  const closing = button("Close", settings);
+  assert.match(await closing.textContent(), /F4/);
+  assert.equal(await closing.getAttribute("aria-keyshortcuts"), "F4 z");
   await press("F4");
   await gone(settings);
   // Space presses a focused button, also when it is a shortcut.
@@ -376,7 +477,7 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await press("F1");
   await page.getByLabel("Find a command").fill("Find a file");
   await press("Control+o");
-  const files = page.getByRole("textbox", { name: "Find a file" });
+  const files = page.getByRole("combobox", { name: "Find a file" });
   await files.waitFor();
   await files.fill("e");
   const chosen = () => page.locator(".finder .chosen").getAttribute("aria-label");
@@ -438,8 +539,29 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await press("F4");
   await press("c");
   const draft = page.locator(".blurb textarea");
-  await draft.fill("Weigh the pears");
+  // A field under a window takes text again when the window closes.
+  await draft.fill("Weigh the ");
+  await press("F1");
+  await palette.waitFor();
+  await press("F4");
+  await gone(palette);
+  await page.keyboard.type("pears");
+  assert.equal(await draft.inputValue(), "Weigh the pears");
   assert.match(await page.locator(".blurbActions").textContent(), /F4 Keep draft/);
+  if (window) {
+    // A comment keeps the keys that write and move in it.
+    await draft.fill("Weigh");
+    await strike("Enter", ["keyDown", "char", "keyUp"]);
+    await strike("Up");
+    await page.waitForFunction(
+      (el) => el.value === "Weigh\n" && el.selectionStart < 6,
+      await draft.elementHandle(),
+    );
+    await strike("Up", ["keyDown", "keyUp"], ["control"]);
+    assert.ok(await left({ key: "ArrowUp", ctrlKey: true }));
+    assert.equal(await scale(), start);
+    await draft.fill("Weigh the pears");
+  }
   await press("Control+s");
   await gone(draft);
   await press("t");
@@ -504,15 +626,16 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   // The launcher.
   await press("Shift+l");
   const launcher = page.getByLabel("Search reviews and repositories");
-  await launcher.fill("weigh");
+  await launcher.fill("wei");
   await press("F2");
   await settings.waitFor();
   await press("F4");
   await gone(settings);
-  await launcher.focus();
+  await page.keyboard.type("gh");
+  assert.equal(await launcher.inputValue(), "weigh");
   assert.ok(!(await left({ key: "o", ctrlKey: true })));
   await gone(launcher);
-  await current("code.js");
+  await shown("code.js");
   if (window) {
     const zoom = async (key, done, ...how) => {
       await strike(key, ...how);
@@ -521,12 +644,44 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     };
     await zoom("F10", (now) => now > start);
     await zoom("y", (now) => now === start);
+    // A key of two zoom commands does the first, as a letter does.
+    await zoom("F12", (now) => now > start);
+    await zoom("y", (now) => now === start);
+    // Any of them ends a middle-click scroll.
+    const box = await page.locator(".code").boundingBox();
+    const centre = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.click(...centre, { button: "middle" });
+    await page.locator(".autoscroll").waitFor();
+    await zoom("F10", (now) => now > start);
+    await gone(page.locator(".autoscroll"));
+    await zoom("y", (now) => now === start);
+    // An input method keeps its keys, and letting go of one does nothing. A message
+    // that is not a list changes none.
+    await window.evaluate((w) => {
+      for (const how of [{ type: "keyDown", isComposing: true }, { type: "keyUp" }])
+        w.webContents.emit("before-input-event", { preventDefault() {} }, { key: "F10", ...how });
+    });
+    assert.equal(await scale(), start);
+    await page.evaluate(() =>
+      document.dispatchEvent(new CustomEvent("rvw-zoom_keys", { detail: "F10" })),
+    );
     // The keys also work on a page that does not run the client.
     await page.goto(new URL("/health", review.url).href);
     await zoom("+", (now) => now > start, ["keyDown", "keyUp"], ["control", "shift"]);
     await zoom("F11", (now) => now === 1);
+    // They stay in use while a page waits for its settings.
+    const settled = Promise.withResolvers();
+    const find = "**/owner/find_settings";
+    await page.route(find, async (route) => {
+      await settled.promise;
+      await route.continue();
+    });
     await page.goBack();
+    await page.locator("#root > *").first().waitFor();
+    await zoom("F10", (now) => now > 1);
+    settled.resolve();
     await shown("code.js");
+    await page.unroute(find);
     await window.evaluate((w, start) => w.webContents.setZoomFactor(start), start);
   }
 
@@ -556,8 +711,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await showKeys();
   await live(() => button("Reset shortcuts").click());
   assert.deepEqual(read("next_item"), ["j"]);
-  // No two default keys clash.
-  assert.equal(await settings.getByText(/ is also /).count(), 0);
+  // The default keys have nothing to point out.
+  assert.equal(await settings.getByText(/ is also | goes to the text/).count(), 0);
   await press("Escape");
   await gone(settings);
   await press("k");
@@ -630,6 +785,8 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   const choose = async (name) => {
     await press("Control+Shift+p");
     await page.getByLabel("Find a command").fill(name);
+    // Some commands are there only once the page has the answer to the last one.
+    await palette.locator(".option").filter({ hasText: name }).first().waitFor();
     await press("Enter");
   };
   await press("Control+f");
@@ -663,9 +820,9 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
   await choose("Send future comments immediately");
   // From the repository to the review and a document.
   await press("Shift+l");
-  await page.locator(".repos button", { hasText: "pears" }).click();
   await button("Explore pears").click();
   await gone(launcher);
+  await offers();
   await press("Shift+l");
   await launcher.fill("weigh");
   await press("Enter");
@@ -706,7 +863,78 @@ export async function shortcuts(page, other, repo, env, rvw, window) {
     taken,
   );
   await live(() => change([{ key: "shortcuts.add_item" }]));
+  // A newer daemon has a command that this page does not know.
+  await other.route("**/owner/find_settings", async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const known = data.settings.find((s) => s.key === "shortcuts.answer_9");
+    if (known?.label)
+      data.settings.push({
+        ...known,
+        key: "shortcuts.answer_10",
+        label: "Answer 10",
+        value: ["x"],
+      });
+    await route.fulfill({ response, json: data });
+  });
+  await live(() => config({ add_item: ["F8"] }));
+  await other.getByLabel("Search settings").fill("answer 10");
+  await button("Change x for Answer 10", other).waitFor();
+  await other.unroute("**/owner/find_settings");
+  await live(() => change([{ key: "shortcuts.add_item" }]));
   await other.keyboard.press("Escape");
+  // Long shortcuts in large text do not fit in one row at the bottom.
+  const size = other.viewportSize();
+  const footer = other.locator("footer");
+  // The status does not take a row for itself where the hints fit.
+  await other.setViewportSize({ width: 600, height: 900 });
+  const { height } = await footer.boundingBox();
+  const hints = await footer
+    .locator("button")
+    .evaluateAll((all) => all.reduce((sum, el) => sum + el.getBoundingClientRect().width, 0));
+  await other.setViewportSize({ width: Math.ceil(hints) + 40, height: 900 });
+  assert.equal((await footer.boundingBox()).height, height);
+  await other.setViewportSize({ width: 1400, height: 900 });
+  const long = ["commands", "comment", "next_item", "check_off", "reveal_file"];
+  await live(() =>
+    change([
+      { key: "viewer.interface_scale", value: 150 },
+      ...long.map((id, i) => ({ key: `shortcuts.${id}`, value: [`Alt-Ctrl-Shift-F${i + 1}`] })),
+    ]),
+  );
+  await other.locator(".messages > div").first().waitFor();
+  // Any notices above it leave both rows in view, also in a narrow window and under
+  // the desktop title bar.
+  const bounds = window && (await window.evaluate((w) => w.getBounds()));
+  const resize = (width) => other.setViewportSize({ width, height: 900 });
+  for (const [at, narrow] of [
+    [other],
+    [other, () => resize(700)],
+    ...(window ? [[page, () => window.evaluate((w) => w.setSize(700, 900))]] : []),
+  ]) {
+    await narrow?.();
+    if (narrow) await at.waitForFunction(() => innerWidth === 700);
+    await at.locator("footer kbd").getByText("F1").waitFor();
+    assert.deepEqual(
+      await at.locator("footer button").evaluateAll((all) => {
+        const notices = document.querySelector(".messages")?.getBoundingClientRect().bottom ?? 0;
+        return all
+          .filter((el) => {
+            const box = el.getBoundingClientRect();
+            // A narrow window leaves some hints out.
+            if (!box.width) return false;
+            return box.right > innerWidth || box.bottom > innerHeight || box.top < notices - 1;
+          })
+          .map((el) => el.textContent);
+      }),
+      [],
+    );
+  }
+  await live(() =>
+    change([{ key: "viewer.interface_scale" }, ...long.map((id) => ({ key: `shortcuts.${id}` }))]),
+  );
+  await other.setViewportSize(size);
+  await window?.evaluate((w, bounds) => w.setBounds(bounds), bounds);
   // Later phases start from the settings that this one found.
   change([{ key: "viewer.panel_width" }]);
   assert.deepEqual(modified(), untouched);

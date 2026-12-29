@@ -1,17 +1,59 @@
-import { For, type JSX, onCleanup, onMount } from "solid-js";
-import { closes, keepOpen, keys, type Shortcut, shown } from "./commands";
+import {
+  createEffect,
+  createSignal,
+  For,
+  type JSX,
+  onCleanup,
+  onMount,
+} from "solid-js";
+import {
+  closes,
+  edits,
+  keepOpen,
+  keys,
+  type Shortcut,
+  shown,
+  spoken,
+  writable,
+} from "./commands";
 import { fadeOut } from "./motion";
 
-// The keys in use for a command, each followed by a space.
-export const Keys = (props: { id: Shortcut; first?: boolean }) => (
-  <For each={keys(props.id).slice(0, props.first ? 1 : undefined)}>
-    {(key) => (
-      <>
-        <kbd>{shown(key)}</kbd>{" "}
-      </>
-    )}
-  </For>
-);
+// Whether the focus is where text is typed.
+const [typing, setTyping] = createSignal(false);
+for (const event of ["focusin", "focusout"])
+  document.addEventListener(event, (e) =>
+    setTyping(event === "focusin" && writable(e.target as Element)),
+  );
+
+// The keys in use for a command, each followed by a space. A button has them as
+// its shortcuts, and not in its name.
+export function Keys(props: { id: Shortcut; first?: boolean }) {
+  let marks!: HTMLSpanElement;
+  onMount(() => {
+    const button = marks.closest("button");
+    if (!button) return;
+    marks.ariaHidden = "true";
+    createEffect(() =>
+      button.setAttribute("aria-keyshortcuts", spoken(props.id)),
+    );
+  });
+  return (
+    <span class="keys" ref={marks}>
+      <For
+        each={keys(props.id)
+          // Where text is typed, a letter does not close.
+          .filter((key) => props.id !== "close" || !typing() || !edits(key))
+          .slice(0, props.first ? 1 : undefined)}
+      >
+        {(key) => (
+          <>
+            <kbd>{shown(key)}</kbd>{" "}
+          </>
+        )}
+      </For>
+    </span>
+  );
+}
 
 export function Overlay(props: {
   title: string;
@@ -22,13 +64,19 @@ export function Overlay(props: {
   area?: string;
 }) {
   let dialog!: HTMLDialogElement;
-  // The browser turns Escape into a cancel event for the dialog on top, after a
-  // search field had the chance to clear itself. `keepOpen` stops it when the
-  // key does not close. Any other key has to be handled here, also when
-  // focus fell to the page because a control in the dialog went away.
+  // The browser turns Escape into a cancel event for the dialog on top. Only a
+  // search field would clear itself first, and closes the dialog here instead.
+  // `keepOpen` stops the event when the key does not close. Any other key has to
+  // be handled here, also when focus fell to the page because a control in the
+  // dialog went away.
   function key(e: KeyboardEvent) {
     keepOpen(e);
-    if (e.defaultPrevented || e.key === "Escape" || !closes(e)) return;
+    const search =
+      e.target instanceof HTMLInputElement &&
+      e.target.type === "search" &&
+      dialog.contains(e.target);
+    if (e.defaultPrevented || !closes(e) || (e.key === "Escape" && !search))
+      return;
     e.preventDefault();
     props.close();
   }
@@ -41,6 +89,14 @@ export function Overlay(props: {
     document.removeEventListener("keydown", key);
     fadeOut(dialog);
     dialog.close();
+    // Closing gives the focus back. Chrome then drops what is typed in a text
+    // field when the dialog had its own field focused and is removed at once,
+    // until the field gets the focus again.
+    const field = document.activeElement;
+    if (field instanceof HTMLElement && field.matches("input,textarea")) {
+      field.blur();
+      field.focus({ preventScroll: true });
+    }
   });
   return (
     <dialog

@@ -7,17 +7,28 @@ import {
   onMount,
   Show,
 } from "solid-js";
-import { closes, is } from "../commands";
+import { closes, is, types, writable } from "../commands";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { fadeOut } from "../motion";
 import { Keys } from "../Overlay";
-import { type Anchor, answer, describe, moved, type Thread } from "./model";
+import {
+  type Anchor,
+  answer,
+  describe,
+  moved,
+  outsideReview,
+  type Thread,
+} from "./model";
 
 export function Blurb(props: {
   anchor: Anchor;
   rect?: DOMRect;
   thread?: Thread;
+  // The code of this draft is not in the snapshot on screen.
+  lost?: boolean;
+  // The file of this thread is not the one on screen.
+  alone?: boolean;
   draft: string;
   hold: boolean;
   canPush: boolean;
@@ -25,6 +36,8 @@ export function Blurb(props: {
   heard: boolean;
   togglePush: (value: boolean, body: string) => void;
   active: boolean;
+  // Why nothing can be sent any more.
+  ended?: string;
   pending: boolean;
   close: () => void;
   change: (body: string) => void;
@@ -40,7 +53,11 @@ export function Blurb(props: {
   const published = () => props.thread?.comments.some((c) => !c.draft);
   const held = () => props.hold || (!!props.thread && !published());
   const label = () => describe(props.anchor);
-  const ready = () => !props.pending && (props.push || !!body().trim());
+  const ready = () =>
+    props.active && !props.pending && (props.push || !!body().trim());
+  // Of a review that takes no more comments, a draft can still be read,
+  // copied and discarded. One that is being written keeps its field.
+  const written = props.active || !!props.draft || props.push;
   const submit = () => {
     if (ready()) props.send(body());
   };
@@ -69,7 +86,7 @@ export function Blurb(props: {
         e.target instanceof Element &&
         !box.contains(e.target) &&
         !e.target.closest(
-          "dialog,.feedbackMenu,.feedbackButton,.commandsButton",
+          "dialog,.feedbackMenu,.feedbackButton,.commandsButton,.messages",
         )
       )
         props.close();
@@ -80,7 +97,47 @@ export function Blurb(props: {
       window.removeEventListener("resize", position);
       document.removeEventListener("pointerdown", outside, true);
     });
-    (input ?? box).focus({ preventScroll: true });
+    const focus = () => (input ?? box).focus({ preventScroll: true });
+    // A control with the focus can go away, for example when an agent resolves the
+    // thread. The field takes the focus then, and not when Tab has left the box.
+    let last: Element = box;
+    box.addEventListener("focusin", (e) => {
+      last = e.target as Element;
+    });
+    const controls = new MutationObserver(() => {
+      const now = document.activeElement;
+      if (
+        (now === document.body || now === last) &&
+        (!last.isConnected || last.matches(":disabled"))
+      )
+        focus();
+    });
+    controls.observe(box, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["disabled"],
+    });
+    // What is typed on the card, or on nothing, goes into the field.
+    const typing = (e: KeyboardEvent) => {
+      const { target } = e;
+      if (!input || !(target instanceof Element) || !types(e)) return;
+      const control = box.contains(target) && target !== box;
+      if (
+        control
+          ? writable(target) || e.key === " "
+          : target !== box && target !== document.body
+      )
+        return;
+      focus();
+      // A dialog can cover the card.
+      if (document.activeElement === input) e.stopPropagation();
+    };
+    window.addEventListener("keydown", typing, true);
+    onCleanup(() => {
+      controls.disconnect();
+      window.removeEventListener("keydown", typing, true);
+    });
+    focus();
     if (input) input.setSelectionRange(input.value.length, input.value.length);
   });
   createEffect(() => {
@@ -111,8 +168,8 @@ export function Blurb(props: {
       }}
     >
       <div class="blurbTitle bar">
-        <b class="cut" title={label()}>
-          {label()}
+        <b class="cut" dir="rtl" title={label()}>
+          <bdi dir="ltr">{label()}</bdi>
         </b>
         <Show when={props.next}>
           <button type="button" onClick={() => props.next?.()}>
@@ -123,6 +180,16 @@ export function Blurb(props: {
           <Icon name="close" />
         </button>
       </div>
+      <Show when={props.lost}>
+        <div class="threadState">
+          <span>Outdated</span>
+          <Show when={props.anchor}>
+            <button type="button" onClick={props.original}>
+              Open original
+            </button>
+          </Show>
+        </div>
+      </Show>
       <Show when={props.thread}>
         {(t) => (
           <>
@@ -138,14 +205,26 @@ export function Blurb(props: {
               <Show when={t().addressed_in}>
                 in revision {t().addressed_in}
               </Show>
-              <Show when={t().claimed_by}>Claimed by {t().claimed_by}</Show>
+              <Show when={t().claimed_by}>
+                <span>Claimed by {t().claimed_by}</span>
+              </Show>
               <Show when={t().intent}>
                 Original label · {t().intent?.replaceAll("_", " ")}
               </Show>
               <Show when={t().outdated}>
-                Outdated{t().revision ? ` · Revision ${t().revision}` : ""}
+                <span>
+                  Outdated{t().revision ? ` · Revision ${t().revision}` : ""}
+                  {props.alone ? " · Not in this file" : ""}
+                </span>
               </Show>
-              <Show when={moved(t())}>Moved</Show>
+              <Show when={moved(t())}>
+                <span>Moved</span>
+              </Show>
+              <Show when={outsideReview(t())}>
+                {(source) =>
+                  `Outside the review · ${source().commit?.slice(0, 8) ?? "Working tree"}`
+                }
+              </Show>
               <Show when={props.original}>
                 <button type="button" onClick={props.original}>
                   Open original
@@ -166,7 +245,11 @@ export function Blurb(props: {
               </Show>
             </div>
             <div ref={log} class="threadLog" aria-live="polite">
-              <Show when={t().outdated && t().original.quote}>
+              <Show
+                when={
+                  (t().outdated || outsideReview(t())) && t().original.quote
+                }
+              >
                 <pre>{t().original.quote}</pre>
               </Show>
               <Index each={t().comments}>
@@ -198,7 +281,7 @@ export function Blurb(props: {
           </>
         )}
       </Show>
-      <Show when={props.active}>
+      <Show when={written}>
         <textarea
           ref={input}
           rows={props.thread ? 2 : 4}
@@ -218,7 +301,7 @@ export function Blurb(props: {
             props.change(value);
           }}
         />
-        <Show when={props.push}>
+        <Show when={props.active && props.push}>
           <div class="listening" role="status">
             {/* Both lines keep their place, so the box fits either. */}
             <span classList={{ shown: props.heard }}>
@@ -227,6 +310,11 @@ export function Blurb(props: {
             <span classList={{ shown: !props.heard }}>
               No agent is listening. The next one will get this.
             </span>
+          </div>
+        </Show>
+        <Show when={props.ended}>
+          <div class="ended" role="status">
+            This review was {props.ended}. Nothing more can be sent to it.
           </div>
         </Show>
         <div class="blurbActions">
@@ -254,14 +342,14 @@ export function Blurb(props: {
             disabled={!ready()}
             onClick={submit}
           >
+            <Keys id="post" first />
             {props.push
               ? "Send now"
               : held()
                 ? "Hold"
                 : props.thread
                   ? "Reply"
-                  : "Post"}{" "}
-            <Keys id="post" first />
+                  : "Post"}
           </button>
         </div>
       </Show>

@@ -18,6 +18,8 @@ export interface Placement {
   fit?: (room: number) => void;
   // A card can float over the toolbar in a short reader.
   float?: boolean;
+  // A card above the name ends here, so that what is between them can be read.
+  roof?: number;
 }
 
 // A list keeps its distance from the name while it follows it, instead
@@ -60,8 +62,11 @@ export function paneOf(code: HTMLElement, side: string): Pane {
 
 // Clip both the hover and the pinned list to the same horizontal viewport.
 // Unwrapped lines move under the line numbers, in a pane or in Peek.
-export function visibleInk(host: HTMLElement, range: Range) {
-  const ink = range.getBoundingClientRect();
+export function visibleInk(
+  host: HTMLElement,
+  range: Range,
+  ink = range.getBoundingClientRect(),
+) {
   if (host.classList.contains("wrap")) return ink;
   const view = host.getBoundingClientRect();
   const line = range.startContainer.parentElement?.closest("code");
@@ -111,7 +116,7 @@ export function placeCard(
   name: DOMRect,
   pane: Pane,
   edge: (top: number, bottom: number, from: number) => number,
-  { width: least, wide = 560, fit, float, fullHeight }: Placement,
+  { width: least, wide = 560, fit, float, roof, fullHeight }: Placement,
   keep?: Kept,
 ): Kept | undefined {
   const style = card.style;
@@ -223,7 +228,8 @@ export function placeCard(
   style.left = `${left}px`;
   const top0 = float && shown ? margin : pane.top;
   const bottom0 = float && shown ? innerHeight - margin : pane.bottom;
-  const above = name.top - 8 - top0;
+  const lid = Math.min(name.top, roof ?? name.top);
+  const above = lid - 8 - top0;
   const below = bottom0 - name.bottom - 8;
   room(Math.max(above, below));
   if (fit) fit(Math.max(above, below));
@@ -234,7 +240,7 @@ export function placeCard(
     room(space);
     height = card.offsetHeight;
   }
-  const top = up ? name.top - 8 - height : name.bottom + 8;
+  const top = up ? lid - 8 - height : name.bottom + 8;
   put(clamp(top, top0, bottom0 - height), up, height);
   arrow(up ? "down" : "up", clamp(y0x(name) - left, 12, w - 12));
 }

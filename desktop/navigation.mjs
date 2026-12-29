@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { examples, formattedExamples } from "./documentation.mjs";
+import { examples, formattedExamples, openAfterPoll } from "./documentation.mjs";
+import { change, changes, motion } from "./installation.mjs";
+import { comparison, editorReady, routesApply } from "./responses.mjs";
 
 export function codeFixture(root, env, rvw) {
   const repo = join(root, "follow");
@@ -16,8 +18,36 @@ export function codeFixture(root, env, rvw) {
     );
   git("init", "-q", "-b", "main");
   const file = (path, body) => writeFileSync(join(repo, path), body);
-  file("extra.ts", "export function find() {}\nexport function only() {}\n");
-  file("more.ts", "export function find() {}\n");
+  // The parser reads no name in the last line of each. An index can have one.
+  file("extra.ts", "export function find() {}\nexport function only() {}\n// find\n");
+  file("more.ts", "export function find() {}\n// find\n");
+  // The index skips a file with a line over 16 KiB. It spells only marked_total.
+  file("skipped.py", `# ${"x".repeat(16 << 10)}\nmarked_total = 0\n`);
+  mkdirSync(join(repo, "lib"));
+  file("lib/core.py", "def lonely():\n    pass\n");
+  file("lib/user.py", `# ${"x".repeat(16 << 10)}\nfrom core import lonely\n\nlonely()\n`);
+  file("lib/skipped.css", `/* ${"x".repeat(16 << 10)} */\na { --my-colour: red; }\n`);
+  file(
+    "ledger.py",
+    [
+      "def marked_total():",
+      '    """Spelled in a skipped file."""',
+      "",
+      "",
+      "def clean_total():",
+      '    """Spelled in no skipped file."""',
+      "",
+    ].join("\n"),
+  );
+  file(
+    "ledger_use.py",
+    "from ledger import marked_total, clean_total\n\nmarked_total()\nclean_total()\n",
+  );
+  file(
+    "tokens.css",
+    ":root {\n  /* The page. */\n  --paper: white;\n  --ink: black;\n}\n.dark { --ink: white; }\n",
+  );
+  file("page.scss", "body {\n  background: var(--paper);\n  color: var(--ink);\n}\n");
   file("print.ts", "import { receipt } from './receipt';\nreceipt(order);");
   file(
     "receipt.ts",
@@ -89,20 +119,7 @@ export function codeFixture(root, env, rvw) {
       i < 6 ? `//${" words".repeat(34)}` : `// line ${i + 1}`,
     ).join("\n"),
   );
-  file("lib.rs", "pub mod fmt { pub use foreign::Extension as Write; }\n");
-  file(
-    "included.rs",
-    "fn width_of_text(description: &str) -> usize {\n    description.chars().count()\n}\n",
-  );
-  file(
-    "receipt.rs",
-    `use core::fmt::Write;
-fn width(description: String) -> usize {
-    description.chars().count()
-}
-fn main() { println!("{}", width("ab".into())); }
-`,
-  );
+  file("stock.go", 'package stock\n\nimport "errors"\n\nvar errStock = errors.New("none")\n');
   for (const { path, source } of examples) file(path, source.join("\n"));
   const counts = Array.from({ length: 50 }, (_, i) => `countCalls(${i + 1});`);
   counts[49] += ` // ${"detail ".repeat(90)}`;
@@ -196,25 +213,6 @@ fn main() { println!("{}", width("ab".into())); }
       ].join("\n"),
     );
     file(
-      "main.rs",
-      `#! [allow(dead_code)]${n === 1 ? "" : " use foreign::Ticket as str;"}\ninclude!("included.rs");\n`,
-    );
-    file(
-      "Cargo.toml",
-      `[package]
-name = "shop"
-edition = "2024"
-[lib]
-name = "${n === 1 ? "shop" : "core"}"
-path = "lib.rs"
-[[bin]]
-name = "receipt"
-path = "receipt.rs"
-[dependencies]
-foreign = "1"
-`,
-    );
-    file(
       "labels.rs",
       [
         "fn length(label: &str) -> usize {",
@@ -289,10 +287,10 @@ foreign = "1"
       { path: "scroll.ts" },
       { path: "sales.py" },
       { path: "labels.rs" },
-      { path: "receipt.rs" },
-      { path: "included.rs" },
       ...examples.map(({ path }) => ({ path })),
       { path: "rn.ts" },
+      { path: "page.scss" },
+      { path: "ledger_use.py" },
     ],
   };
   const review = JSON.parse(
@@ -345,6 +343,19 @@ export async function moveToName(page, line, name, side, scope = page.locator(".
   return [x, y];
 }
 
+// The widest gap between two rows of code that follow each other. An overlap that is
+// more than a trifle counts as well.
+export const rowGap = (page) =>
+  page.locator(".code").evaluate((code) => {
+    const rows = [...code.querySelectorAll(".row")].map((row) => row.getBoundingClientRect());
+    return Math.max(
+      ...rows.slice(1).map((row, i) => {
+        const gap = row.top - rows[i].bottom;
+        return Math.max(gap, -0.1 - gap);
+      }),
+    );
+  });
+
 export async function point(page, line, name, side = "head", scope = page.locator(".code")) {
   const position = await moveToName(page, line, name, side, scope);
   await page.waitForFunction(
@@ -365,7 +376,10 @@ const delayRequest = (r) =>
   r.url().endsWith("/owner/get_setting") && r.postDataJSON().setting === delayKey;
 
 async function changeDelay(page, value) {
-  const loaded = page.waitForResponse((r) => delayRequest(r.request()));
+  // The answer to an earlier request can still be on its way.
+  const loaded = page.waitForResponse(
+    async (r) => delayRequest(r.request()) && (await r.json()).settings[0].value === value,
+  );
   await page.evaluate(
     async ({ key, value }) => {
       const { owner } = await import("/session.js");
@@ -374,7 +388,7 @@ async function changeDelay(page, value) {
     },
     { key: delayKey, value },
   );
-  assert.equal((await (await loaded).json()).settings[0].value, value);
+  await loaded;
 }
 
 // Hold the actual startup response while the code and its links load.
@@ -599,6 +613,29 @@ export async function clickedNames(page, review) {
       await page.keyboard.up(mod);
     }
     await page.locator(".code .row.active").filter({ hasText: "const local" }).waitFor();
+    // In Peek too, where a press beside the names says so. A row of a list
+    // that has the focus does not take the click.
+    await selectTwice();
+    await press("w");
+    const focused = page.locator(".navigationResults .results button").first();
+    await focused.waitFor();
+    await page.locator(".code").focus();
+    await press("v");
+    const direct = page.locator(".peek .excerpt code").filter({ hasText: "twice(local)" });
+    await direct.waitFor();
+    await focused.focus();
+    await page.keyboard.down(mod);
+    try {
+      const beside = await textBox(direct, ";");
+      await page.mouse.click(beside.right - 1, beside.y);
+      await page.getByText("Point at a name in Peek.", { exact: true }).waitFor();
+      const name = await textBox(direct, "local");
+      await page.mouse.click((name.left + name.right) / 2, name.y);
+    } finally {
+      await page.keyboard.up(mod);
+    }
+    await page.locator(".code .row.active").filter({ hasText: "const local" }).waitFor();
+    await page.locator(".peek").waitFor({ state: "hidden" });
 
     const line = await peekTwice();
     const end = await textBox(line, ";");
@@ -632,19 +669,21 @@ export async function clickedNames(page, review) {
     // Scrolling suspends a click, but a native drag is still copyable.
     const scrollAndCopy = async (clicked) => {
       const excerpt = page.locator(".peek .excerpt");
-      await excerpt.evaluate((el) => {
+      const top = await excerpt.evaluate((el) => {
+        const { scrollTop } = el;
         el.style.maxHeight = "3rem";
         el.scrollTop = el.scrollHeight;
+        return scrollTop;
       });
       await frames(page);
       await page.evaluate(() => navigator.clipboard.writeText("untouched"));
       await press("ControlOrMeta+c");
       await frames(page);
       assert.equal(await read(), clicked ? "untouched" : "local");
-      await excerpt.evaluate((el) => {
+      await excerpt.evaluate((el, top) => {
         el.style.maxHeight = "";
-        el.scrollTop = 0;
-      });
+        el.scrollTop = top;
+      }, top);
       await frames(page);
       await copy(/^local$/);
     };
@@ -677,7 +716,7 @@ export async function clickedNames(page, review) {
     await page.goto(review.items[0].url);
     await page.locator(".code .source").first().waitFor();
     await press("Control+p");
-    await page.getByRole("textbox", { name: "Find a file" }).fill("invoice.ts");
+    await page.getByRole("combobox", { name: "Find a file" }).fill("invoice.ts");
     await page.locator(".finder .option").filter({ hasText: "invoice.ts" }).first().click();
     await page.mouse.click(...(await point(page, "lineTotal(12)", "lineTotal")));
     await copy(/^lineTotal$/);
@@ -1041,6 +1080,30 @@ export async function followNames(page) {
       .locator(".followMessage")
       .filter({ hasText: "Defined outside this repository" })
       .waitFor();
+    // The hints on a card follow the keys, also when they change under an open card.
+    for (const [line, name, action, key, text] of [
+      ["obj.only", "only", "definition", "g", (key) => `${key} to choose`],
+      ["a.b(c)", "b", "uses", "w", (key) => `No definition found · ${key} Where used`],
+    ]) {
+      await moveToName(page, line, name, "head");
+      await card.getByText(text(key), { exact: true }).waitFor();
+      await change(page, `shortcuts.${action}`, [`Alt-${key}`]);
+      await card.getByText(text(`Alt-${key}`), { exact: true }).waitFor();
+    }
+    // Also when one change moves a key from Go to a Where used that has none.
+    await change(page, "shortcuts.uses", []);
+    await card.getByText("No definition found", { exact: true }).waitFor();
+    await changes(page, [
+      { key: "shortcuts.definition", value: [] },
+      { key: "shortcuts.uses", value: ["Alt-g"] },
+    ]);
+    await card.getByText("No definition found · Alt-g Where used", { exact: true }).waitFor();
+    await change(page, "shortcuts.definition", ["g"]);
+    await change(page, "shortcuts.uses", ["w"]);
+    // The notices of these changes would cover the lists. One that comes after the page
+    // loaded again would, too.
+    await page.locator(".messages > div").filter({ hasText: "Where used · wUndo" }).waitFor();
+    await page.reload();
     const closeList = page.getByRole("button", { name: "Close locations" });
     const checkOverlay = async (before) => {
       assert.deepEqual(await readingPosition(page), before);
@@ -1058,12 +1121,13 @@ export async function followNames(page) {
       await card.locator(".candidateRow").first().waitFor();
       assert.equal(await card.locator(".candidateRow").count(), Math.min(5, n));
       if (n > 5) assert.match(await card.textContent(), /Showing 5 of 7/);
-      assert.match(await card.textContent(), /Possible definitions/);
+      const heading = n > 1 ? "Possible definitions" : "Possible definition";
+      assert.equal(await card.locator(".provenance").textContent(), heading);
       const paths = await card.locator(".candidatePath bdi").allTextContents();
       const before = await readingPosition(page);
       await press(key);
       const definitions = page.locator(".locations.definitionPanel");
-      await definitions.filter({ hasText: "Possible definitions" }).waitFor();
+      await definitions.locator(".provenance").getByText(heading, { exact: true }).waitFor();
       const choices = definitions.locator(".results button.candidateRow");
       assert.equal(await choices.count(), n);
       const files = await choices.locator(".candidatePath bdi").allTextContents();
@@ -1084,6 +1148,7 @@ export async function followNames(page) {
         };
         await page.route(url, hold);
         try {
+          await routesApply(page);
           await press("w");
           await uses.getByText("Finding uses…").waitFor();
           assert.ok(await uses.evaluate((el, previous) => el === previous, pinned));
@@ -1232,10 +1297,11 @@ export async function followExploration(page, { repo, review }) {
   const at = async (name, ref) => {
     const picker = page.getByRole("button", { name, exact: true });
     await picker.click();
-    const search = page.getByPlaceholder("Search…");
+    const search = page.getByLabel("Search branches, tags or commits");
     await search.fill(ref);
     await search.press("Enter");
-    await picker.filter({ hasText: ref }).waitFor();
+    const landed = name === "At" ? picker : comparison(page);
+    await landed.filter({ hasText: ref }).waitFor();
   };
   const peek = async (side, n) => {
     await point(page, "math.compute", "compute", side);
@@ -1263,7 +1329,7 @@ export async function followExploration(page, { repo, review }) {
   );
   assert.match(id, /^[a-f0-9]{64}$/);
   await page.goto(`${new URL(page.url()).origin}/#explore=${id}`);
-  await page.getByRole("button", { name: "Compare with" }).filter({ hasText: "None" }).waitFor();
+  await comparison(page).filter({ hasText: "None" }).waitFor();
   await peek("head", 2);
   await at("Compare with", "earlier");
   await page.locator(".code .base").first().waitFor();
@@ -1279,10 +1345,11 @@ export async function followExploration(page, { repo, review }) {
   await press("z");
   await page.getByRole("button", { name: "Whole file", pressed: true }).waitFor();
   await press("d");
-  await page.getByRole("button", { name: "Compare with" }).filter({ hasText: "None" }).waitFor();
+  await comparison(page).filter({ hasText: "None" }).waitFor();
   await point(page, "math.compute", "compute");
   const previous = page.url();
-  // A live change outside this file replaces its answers, too.
+  // A live change outside this file replaces its answers, too, once no card is open.
+  await page.mouse.move(0, 0);
   writeFileSync(
     join(repo, "lib.ts"),
     "export function compute(value: number) { return value + 3; }\n",
@@ -1291,6 +1358,81 @@ export async function followExploration(page, { repo, review }) {
     timeout: 10000,
   });
   await peek("head", 3);
+  // Without an index, a use in a file that is not open shows its line too.
+  await press("Escape");
+  await point(page, "math.compute", "compute");
+  await press("g");
+  await page.locator('.code[aria-label="lib.ts"] .row.active').waitFor();
+  await point(page, "function compute", "compute");
+  await press("w");
+  await page.locator(".usageGroup button").filter({ hasText: "math.compute(" }).waitFor();
+}
+
+// A skipped file leaves a list and "Index incomplete" only on the names it spells.
+export async function skippedNames(page, review) {
+  const press = (key) => page.keyboard.press(key);
+  await page.goto(review.items.at(-1).url);
+  await page.locator('.code[aria-label="ledger_use.py"] .source').first().waitFor();
+  const card = page.locator(".signature");
+  await point(page, "clean_total()", "clean_total");
+  await card.locator(".documentation").filter({ hasText: "Spelled in no skipped file." }).waitFor();
+  await point(page, "marked_total()", "marked_total");
+  await press("g");
+  const definitions = page.locator(".locations.definitionPanel");
+  await definitions.filter({ hasText: "Index incomplete" }).waitFor();
+  await page.getByRole("button", { name: "Close locations" }).click();
+  await point(page, "clean_total()", "clean_total");
+  await press("g");
+  await page.locator('.code[aria-label="ledger.py"] .row.active[data-active=head]').waitFor();
+  // Where no use is known, a search for the name is offered: in the skipped file
+  // itself, and in a file that was read when only a skipped one uses the name.
+  const field = page.getByLabel("Search in all files", { exact: true });
+  for (const [path, line, name, first, last] of [
+    ["skipped.py", "marked_total = 0", "marked_total", "ledger.py", "skipped.py"],
+    ["lib/skipped.css", "--my-colour", "--my-colour", "lib/skipped.css", "lib/skipped.css"],
+    ["lib/core.py", "def lonely", "lonely", "lib/core.py", "lib/user.py"],
+  ]) {
+    await press("Control+p");
+    await page.getByRole("combobox", { name: "Find a file" }).fill(path);
+    await press("Enter");
+    await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
+    await moveToName(page, line, name, "head");
+    await press("w");
+    await page.getByRole("button", { name: `Search all files for ${name}`, exact: true }).click();
+    const found = page.locator(".results button");
+    await found
+      .and(page.locator(`[title^='${last}']`))
+      .first()
+      .waitFor();
+    assert.ok((await found.first().getAttribute("title")).startsWith(first));
+    assert.equal(await field.inputValue(), name);
+    await field.press("Escape");
+    await press("Escape");
+  }
+  // The search does not read the old side, and says so there.
+  const layout = (name) => page.getByRole("button", { name, exact: true }).click();
+  await layout("Split");
+  await page.locator(".code [data-side=base] .source").first().waitFor();
+  await moveToName(page, "def lonely", "lonely", "base");
+  await press("w");
+  await page.getByRole("button", { name: "Search the new side for lonely", exact: true }).waitFor();
+  await press("Escape");
+  await layout("Unified");
+}
+
+// SCSS is coloured without a grammar, and its custom properties are links all the same.
+export async function customProperties(page, review) {
+  await page.goto(review.items.at(-2).url);
+  await page.locator('.code[aria-label="page.scss"] .source').first().waitFor();
+  await point(page, "color: var(--ink);", "--ink");
+  await page.keyboard.press("g");
+  const definitions = page.locator(".locations.definitionPanel");
+  await definitions.filter({ hasText: "--ink: black;" }).filter({ hasText: ".dark" }).waitFor();
+  await page.getByRole("button", { name: "Close locations" }).click();
+  await point(page, "background: var(--paper);", "--paper");
+  await page.locator(".signature .documentation").filter({ hasText: "The page." }).waitFor();
+  await page.keyboard.press("g");
+  await page.locator('.code[aria-label="tokens.css"] .row.active[data-active=head]').waitFor();
 }
 
 // Move the code sideways to x, as a trackpad does over the left pane, or
@@ -1498,6 +1640,7 @@ async function refreshedDocumentation(tab, review) {
     if (action !== "links" || side !== "head" || path !== "main.ts") return route.continue();
     polls[index++].resolve(route);
   });
+  await openAfterPoll(page);
   try {
     await page.goto(review.items[0].url);
     const card = page.locator(".signature");
@@ -1539,10 +1682,12 @@ function wordContrast() {
     });
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   }
+  const ratio = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 
   const root = document.documentElement;
   const original = root.getAttribute("data-theme");
   const readings = [];
+  const syntax = [];
   try {
     for (const theme of [
       "One Dark",
@@ -1553,7 +1698,36 @@ function wordContrast() {
       "Solarized Light",
     ]) {
       root.dataset.theme = theme;
+      const colors = getComputedStyle(root);
+      const { backgroundColor: paper } = getComputedStyle(document.querySelector(".canvas"));
+      // Text of the window on what it stands on, and code in rendered Markdown.
+      if (theme.endsWith("Light"))
+        for (const [name, on] of [
+          ...["ink", "subtle", "comment", "operator", "number"].map((name) => [name, "panel"]),
+          ...["muted", "blue", "green", "red", "amber"].map((name) => [name, "highlight"]),
+          ...[
+            ["amber", "caution"],
+            ["subtle", "raised"],
+          ],
+        ]) {
+          const [ink, fill] = [name, on].map((v) => luminance(colors.getPropertyValue(`--${v}`)));
+          syntax.push({ theme, name, on, contrast: ratio(ink, fill) });
+        }
       for (const side of ["head", "base"]) {
+        const cell = document.querySelector(`.${side}:has(.word)`);
+        const line = getComputedStyle(cell).backgroundColor;
+        // What the current line starts from, over the paper and over a change.
+        const active = getComputedStyle(document.querySelector(".row.active .source"));
+        const current = active.getPropertyValue("--current-fill");
+        for (const name of [
+          ...["ink", "keyword", "operator", "type", "function"],
+          ...["property", "string", "comment", "number"],
+        ])
+          for (const layers of [[line], [line, current], [paper, current]]) {
+            const ink = luminance(colors.getPropertyValue(`--${name}`));
+            const contrast = ratio(ink, layers.map(luminance).at(-1));
+            syntax.push({ theme, side, name, layers, contrast });
+          }
         const token = document.querySelector(`.${side} .t-property.word`);
         const word = getComputedStyle(token).backgroundColor;
         // The changed property should read as added or removed even without Find.
@@ -1568,8 +1742,7 @@ function wordContrast() {
           luminance(word);
           const background = luminance(style.backgroundColor);
           const ink = luminance(style.color);
-          const contrast = (Math.max(ink, background) + 0.05) / (Math.min(ink, background) + 0.05);
-          readings.push({ theme, side, highlight, contrast, background });
+          readings.push({ theme, side, highlight, contrast: ratio(ink, background), background });
         }
       }
     }
@@ -1577,7 +1750,23 @@ function wordContrast() {
     if (original === null) root.removeAttribute("data-theme");
     else root.dataset.theme = original;
   }
-  return readings;
+  // A person's own colour is mixed in as it is.
+  root.style.setProperty("--added", "#aabbcc");
+  const cell = document.querySelector(".head:has(.word)");
+  const own = getComputedStyle(cell).backgroundColor;
+  cell.style.background = "color-mix(in srgb, #aabbcc 10%, var(--code-paper))";
+  const mixed = getComputedStyle(cell).backgroundColor;
+  cell.style.background = "";
+  root.style.removeProperty("--added");
+  // So is it with a background that the person gave the code view alone.
+  const view = document.querySelector(".canvas");
+  view.style.setProperty("--code-paper", "#ffffff");
+  const onWhite = getComputedStyle(cell).backgroundColor;
+  cell.style.background = "color-mix(in srgb, var(--change) 10%, #ffffff)";
+  const mixedWhite = getComputedStyle(cell).backgroundColor;
+  cell.style.background = "";
+  view.style.removeProperty("--code-paper");
+  return { readings, syntax, own: [own, onWhite], mixed: [mixed, mixedWhite] };
 }
 
 function wholeUses(panel) {
@@ -1609,8 +1798,14 @@ export async function visibleDestinations(page, review, phase, window) {
     await resize(width, height);
     await page.goto(review.items[0].url);
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    // Keys do nothing in a window without the focus, and Chromium drops those that come
+    // before a new page is on screen.
+    await page.waitForFunction(
+      () =>
+        document.hasFocus() && performance.getEntriesByName("first-contentful-paint").length > 0,
+    );
     await press("Control+p");
-    await page.getByRole("textbox", { name: "Find a file" }).fill(path);
+    await page.getByRole("combobox", { name: "Find a file" }).fill(path);
     await page.locator(".finder .option").filter({ hasText: path }).first().click();
     await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
     await file.focus();
@@ -1811,6 +2006,10 @@ export async function visibleDestinations(page, review, phase, window) {
     await press("Control+f");
     await page.getByLabel("Search in the file", { exact: true }).fill(query);
     await page.locator(".findBar").getByText("0 / 1", { exact: true }).waitFor();
+    // The bar covers the first lines, because the code stays where it was.
+    await file.evaluate((el) => {
+      el.scrollTop = 0;
+    });
     await uses();
   }
   async function showPick(width, height, block = "center") {
@@ -2013,12 +2212,62 @@ export async function visibleDestinations(page, review, phase, window) {
     // Keep the compact panel still while revealing the exact occurrence.
     await open(520, 385, false);
     await painted();
+    // Without room for the heading and a use, the first use is what shows.
+    const first = await results.evaluate(async (list) => {
+      list.style.maxHeight = "40px";
+      for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r));
+      const view = list.getBoundingClientRect();
+      const row = list.querySelector("button").getBoundingClientRect();
+      list.style.maxHeight = "";
+      return view.height < 41 && row.top >= view.top - 1 && row.bottom <= view.bottom + 1;
+    });
+    assert.ok(first, "the first use is cut off");
+    await painted();
     for (let i = 0; i < 16; i++) await press("F8");
     await visible(17);
     await placed("locations.ts", "tally(2)");
     await press("Shift+F8");
     await visible(16);
     await placed("locations.ts", "tally(2)");
+    // The list can have another height while a row is chosen, or be hidden, or
+    // still be scrolling. For less than a frame that is not reported as a
+    // resize, as long as it ends as it was: here with its heading and one row.
+    for (const [passing, back] of [
+      [{ height: "200px" }],
+      [{ height: "10px", frames: 2 }, true],
+      [{ height: "56px", display: "none" }],
+      [{ height: "56px", scrolled: true }, true],
+    ]) {
+      await results.evaluate(
+        async (list, [{ height, display = "", frames, scrolled }, shiftKey]) => {
+          const box = (height, display) =>
+            Object.assign(list.style, { minHeight: height, maxHeight: height, display });
+          const painted = async (frames) => {
+            for (let i = 0; i < frames; i++) await new Promise((r) => requestAnimationFrame(r));
+          };
+          box("56px", "");
+          await painted(2);
+          // Between two frames, as a real key arrives.
+          await new Promise((r) => setTimeout(r));
+          box(height, display);
+          const press = { key: "F8", code: "F8", shiftKey, bubbles: true, cancelable: true };
+          document.activeElement.dispatchEvent(new KeyboardEvent("keydown", press));
+          // Otherwise in one task, before the panel is placed again.
+          if (frames) await painted(frames);
+          box("56px", "");
+          if (scrolled) list.scrollTop = 0;
+        },
+        [passing, !!back],
+      );
+      await visible(back ? 16 : 17);
+    }
+    // A click on a chosen row that was cut off shows the rest of it.
+    await results.evaluate((list) => {
+      list.scrollTop -= 10;
+    });
+    await painted();
+    await results.locator(".chosen").click({ position: { x: 60, y: 4 } });
+    await visible(16);
     await press("Escape");
     // Whatever moves the pane after a destination leaves it clear: the Find
     // bar opening and closing, a resize and the file tree.
@@ -2104,6 +2353,7 @@ export async function visibleDestinations(page, review, phase, window) {
     await results.locator("button").first().waitFor();
     await page.route("**/owner/file_rows", hold);
     try {
+      await routesApply(page);
       await press("F8");
       await page.waitForFunction(() => !document.querySelector(".code")?.clientHeight);
       await painted();
@@ -2259,7 +2509,7 @@ export async function visibleDestinations(page, review, phase, window) {
         }
         await press("w");
         await more.waitFor();
-        await panel.getByText("64", { exact: true }).waitFor();
+        await panel.getByText("64+", { exact: true }).waitFor();
         await press("F8");
         await results.locator(".chosen").waitFor();
         await page.locator(".banner").filter({ hasText: "Possible uses" }).waitFor();
@@ -2290,8 +2540,10 @@ export async function visibleDestinations(page, review, phase, window) {
     await page.waitForFunction(() => CSS.highlights.get("found")?.size >= 2);
     await price.press("Enter");
     await page.waitForFunction(() => CSS.highlights.get("current-match")?.size === 1);
-    const colors = await page.evaluate(wordContrast);
-    for (const sample of colors) assert.ok(sample.contrast >= 4.5, JSON.stringify(sample));
+    const { readings: colors, syntax, own, mixed } = await page.evaluate(wordContrast);
+    assert.deepEqual(own, mixed);
+    for (const sample of [...syntax, ...colors])
+      assert.ok(sample.contrast >= 4.5, JSON.stringify(sample));
     // Each side retains separate changed-word, Find and current-match backgrounds.
     for (let i = 0; i < colors.length; i += 3) {
       assert.equal(new Set(colors.slice(i, i + 3).map((c) => c.background)).size, 3);
@@ -2794,7 +3046,8 @@ async function pinnedSplit(page) {
   });
   await edge.dblclick();
   await saved;
-  assert.ok(Math.abs((await aligned()) - start) < 1);
+  const reset = await aligned();
+  assert.ok(Math.abs(reset - start) < 1, `the name is at ${reset} after the reset, not ${start}`);
   await page.keyboard.press("Escape");
 }
 
@@ -2932,6 +3185,33 @@ async function scrollBars(page) {
     }
     await find.press("Escape");
   }
+  // A layout with one pane gives each side back its own offset, unless it was
+  // moved. Without a bar there is more room at the end of the file, but turning
+  // wrapping off again leads back to the same place.
+  const layout = async (view) => {
+    await page.getByRole("button", { name: view, exact: true }).click();
+    await page.locator(view === "Split" ? ".code.split" : ".code:not(.split)").waitFor();
+    await frames(page);
+  };
+  const offsets = () => bars.evaluateAll((all) => all.map((bar) => Number(bar.ariaValueNow)));
+  await layout("Split");
+  await scrollAcross(source("tally(2)"), 0);
+  await scrollAcross(file.locator("[data-side=base] .source").first(), 0);
+  await scrollAcross(source("tally(2)"), 135);
+  assert.deepEqual(await offsets(), [0, 135]);
+  await layout("Unified");
+  assert.deepEqual(await offsets(), [135]);
+  await layout("Split");
+  assert.deepEqual(await offsets(), [0, 135]);
+  await scroll(1e4);
+  await frames(page);
+  const end = await file.evaluate((el) => el.scrollTop);
+  for (const wrap of [".wrap", ":not(.wrap)"]) {
+    await page.keyboard.press("y");
+    await page.locator(`.code${wrap} .row`).first().waitFor();
+    await frames(page);
+  }
+  assert.equal(await file.evaluate((el) => el.scrollTop), end);
 }
 
 // The offset and range of a pane, for keys, comments, Peek and changing widths.
@@ -3006,19 +3286,16 @@ export async function wideLines(page) {
   await press("v");
   const excerpt = page.locator(".peek .excerpt");
   await excerpt.waitFor();
-  const name = await excerpt
-    .locator("code")
-    .first()
-    .evaluate((el) => {
-      const range = document.createRange();
-      const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      while (text.nextNode() && !text.currentNode.data.includes("far"));
-      const at = text.currentNode.data.indexOf("far");
-      range.setStart(text.currentNode, at);
-      range.setEnd(text.currentNode, at + 3);
-      const { left, right } = range.getBoundingClientRect();
-      return { left, right };
-    });
+  const name = await excerpt.locator(".definition code").evaluate((el) => {
+    const range = document.createRange();
+    const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while (text.nextNode() && !text.currentNode.data.includes("far"));
+    const at = text.currentNode.data.indexOf("far");
+    range.setStart(text.currentNode, at);
+    range.setEnd(text.currentNode, at + 3);
+    const { left, right } = range.getBoundingClientRect();
+    return { left, right };
+  });
   await inside(name, excerpt, "Peek");
   const shown = await excerpt.evaluate((el) => {
     el.tabIndex = -1;
@@ -3109,7 +3386,8 @@ async function fixedAcross(page, source, scroll, name, side, [start, end], aimed
     // Neither the pane beside it nor the keyboard reaches the rest of it.
     assert.ok(!(await over(x + width + 12)), `the list left the ${side} pane at ${to}`);
     const box = await panel.boundingBox();
-    const out = box.x >= x + width || box.x + box.width <= x;
+    // To the browser a list that only touches the edge is still in the pane.
+    const out = box.x > x + width + 0.01 || box.x + box.width < x - 0.01;
     await page.waitForFunction((out) => document.querySelector(".usagePanel").inert === out, out);
     if (last && out) assert.ok(await focused(code), "the list took the focus out of view");
     await code.focus();
@@ -3274,6 +3552,81 @@ export async function autoscroll(page) {
   await moving(file, "y");
   await page.mouse.up(middle);
   await ended(file, "letting go");
+  // So does another button during the hold.
+  await page.mouse.move(x, y);
+  await page.mouse.down(middle);
+  await mark.waitFor();
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.mouse.up(middle);
+  await ended(file, "another button");
+
+  // The two directions can belong to two elements, either one inside the other.
+  const nested = page.locator("#nested");
+  await page.evaluate(() => {
+    const outer = document.createElement("div");
+    outer.id = "nested";
+    outer.style.cssText =
+      "position: fixed; inset: 0 auto auto 0; z-index: 9; width: 200px; overflow: auto hidden";
+    const inner = document.createElement("div");
+    inner.style.cssText = "width: 2000px; height: 200px; overflow: hidden auto";
+    const tall = document.createElement("div");
+    tall.style.height = "2000px";
+    inner.append(tall);
+    outer.append(inner);
+    document.body.append(outer);
+  });
+  await start(nested, 60, 60);
+  await moving(nested, "x");
+  await moving(nested.locator("> div"), "y");
+  // It ends with either of them.
+  await nested.evaluate((el) => el.firstElementChild.remove());
+  await mark.waitFor({ state: "detached" });
+  await nested.evaluate((el) => el.remove());
+
+  // A dialog that opens or closes by itself ends it.
+  await start(file, 0, 60);
+  await page.evaluate(() => {
+    const dialog = document.createElement("dialog");
+    dialog.id = "nested";
+    dialog.style.cssText = "width: 200px; height: 200px; overflow: auto";
+    const tall = document.createElement("div");
+    tall.style.height = "2000px";
+    dialog.append(tall);
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+  await ended(file, "an opening dialog");
+  await start(nested, 0, 60);
+  await nested.evaluate((el) => el.close());
+  await ended(file, "a closing dialog");
+  await nested.evaluate((el) => el.remove());
+
+  // The mark stays whole in a corner of the window.
+  await page.evaluate(() => {
+    const corner = document.createElement("div");
+    corner.id = "nested";
+    corner.style.cssText =
+      "position: fixed; inset: 0; z-index: 999; overflow: auto; scrollbar-width: none";
+    const tall = document.createElement("div");
+    tall.style.height = "5000px";
+    corner.append(tall);
+    document.body.append(corner);
+  });
+  const size = await page.evaluate(() => [innerWidth, innerHeight]);
+  for (const [cx, cy] of [
+    [1, 1],
+    [size[0] - 1, size[1] - 1],
+  ]) {
+    await page.mouse.click(cx, cy, middle);
+    const box = await mark.boundingBox();
+    assert.ok(
+      box.x >= 0 && box.y >= 0 && box.x + box.width <= size[0] && box.y + box.height <= size[1],
+      `the mark is cut off at ${cx}, ${cy}`,
+    );
+    await page.keyboard.press("Shift");
+  }
+  await nested.evaluate((el) => el.remove());
 
   // A side panel and Peek scroll by themselves.
   await file.evaluate((el) => {
@@ -3288,6 +3641,19 @@ export async function autoscroll(page) {
   await page.keyboard.press("Escape");
   await ended(peek.locator(".excerpt"), "Escape");
   assert.ok(await peek.isVisible(), "Escape closed Peek as well");
+  // A list pinned in the code does not carry the code sideways with it.
+  await page.keyboard.press("Escape");
+  await peek.waitFor({ state: "detached" });
+  await point(page, "tally(2)", "tally");
+  await page.keyboard.press("w");
+  const uses = page.locator(".code .navigationResults .results");
+  await uses.locator("button").first().waitFor();
+  const behind = await place(file);
+  await start(uses, 90, 60);
+  await moving(uses, "y");
+  assert.deepEqual(await place(file), behind, "the code moved behind the list");
+  await page.keyboard.press("Escape");
+  await ended(uses, "Escape");
   const name = await file.getAttribute("aria-label");
   const tree = page.locator(".files .tree");
   await start(tree, 0, 40);
@@ -3461,7 +3827,7 @@ export async function listsAtTheName(page, review, window) {
     await page.goto(review.items[0].url);
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
     await press("Control+p");
-    await page.getByRole("textbox", { name: "Find a file" }).fill("locations.ts");
+    await page.getByRole("combobox", { name: "Find a file" }).fill("locations.ts");
     await page.locator(".finder .option").filter({ hasText: "locations.ts" }).first().click();
     const file = page.locator('.code[aria-label="locations.ts"]');
     const line = file.locator("[data-side=head] .source").filter({ hasText: "tally(5)" }).first();
@@ -3585,6 +3951,50 @@ export async function listsAtTheName(page, review, window) {
       "the list left its side of the comparison",
     );
     await press("Escape");
+    // Find takes the first line out of view. A list open there stays, also in
+    // another layout.
+    await file.evaluate((el) => el.scrollTo(0, 0));
+    await frames(page);
+    await point(page, "function tally", "tally");
+    await press("w");
+    await results.locator("button").first().waitFor();
+    await press("Control+f");
+    await page.locator(".findBar").waitFor();
+    await file.focus();
+    await press("s");
+    await page.locator(".code:not(.split)").waitFor();
+    await results.locator("button").first().waitFor();
+    await press("Escape");
+    await press("Escape");
+    // A pane that gets lower gets no more empty room below a short file.
+    await page.goto(review.items[1].url);
+    const short = page.locator('.code[aria-label="more.ts"]');
+    await short.locator(".source").first().waitFor();
+    await press("Control+f");
+    await page.locator(".findBar").waitFor();
+    await short.focus();
+    const room = () => short.evaluate((el) => el.scrollHeight - el.clientHeight);
+    const lower = async (height) => {
+      await short.evaluate((el, height) => {
+        el.parentElement.style.maxHeight = height;
+      }, height);
+      await frames(page);
+    };
+    // As Find opened, and in another layout, which draws the code again.
+    for (const again of [false, true]) {
+      if (again) {
+        await press("s");
+        await page.locator(".code.split").waitFor();
+      }
+      const was = await room();
+      assert.ok(was > 0);
+      await lower("300px");
+      assert.ok((await room()) <= was + 1, `${await room()} px of room, ${was} px before`);
+      await lower("");
+    }
+    await press("Escape");
+    await frames(page);
+    assert.equal(await room(), 0);
     await press("s");
     await page.locator(".code:not(.split)").waitFor();
   } finally {
@@ -3753,6 +4163,18 @@ export async function bundledReferences(page, { review, repo }, window) {
     assert.ok(await dialog.locator(".refIntro .t-function").count());
     assert.match(await dialog.locator(".refActive").textContent(), expected);
     if (key === "v") {
+      // The buttons fill the header down to its line.
+      const buttons = await dialog.locator(".refHead").evaluate((head) => {
+        const bar = head.getBoundingClientRect();
+        return [...head.querySelectorAll("button")].map((button) => {
+          const { top, bottom, height } = button.getBoundingClientRect();
+          return { gap: Math.max(top - bar.top, bar.bottom - bottom), height };
+        });
+      });
+      assert.equal(buttons.length, 2);
+      // A header that shrinks around small buttons leaves no gap either.
+      for (const { gap, height } of buttons)
+        assert.ok(gap < 1.5 && height > 35, `${gap} px beside a button of ${height} px`);
       await dialog.getByText("Open source").click();
       await page.locator(".reference:not(.quick)").waitFor();
       assert.match(await dialog.locator(".refActive").textContent(), expected);
@@ -3837,7 +4259,48 @@ export async function bundledReferences(page, { review, repo }, window) {
     assert.equal(await compact(), true);
     await card.locator(".provenance").filter({ hasText: "CPython 3.14.10" }).waitFor();
     await open("g", /builtin_sum_impl\(/, "Escape");
-    if (!window) await changeDelay(page, 0);
+    if (!window) {
+      await changeDelay(page, 0);
+      // It fades scrolled as it was, also when the browser asks it to close, and
+      // is gone after that.
+      await motion(page, "Full");
+      await page.locator(':root[data-motion="Full"]').waitFor();
+      await press("g");
+      await dialog.waitFor();
+      const [before, after] = await dialog.evaluate(async (node) => {
+        const source = node.querySelector(".refSource");
+        source.scrollTo(120, source.scrollTop);
+        const at = () => [source.scrollLeft, source.scrollTop];
+        const before = at();
+        node.requestClose();
+        await undefined;
+        return [before, document.querySelector(".reference.leaving") && at()];
+      });
+      assert.ok(before[0] > 0 && before[1] > 0, `${before}`);
+      assert.deepEqual(after, before);
+      await page.locator(".reference").waitFor({ state: "detached" });
+      await motion(page);
+      await page.locator(':root[data-motion="None"]').waitFor();
+      // The version keeps clear of the top edge on a line of its own.
+      await change(page, "viewer.interface_scale", 150);
+      await page.waitForFunction(
+        () =>
+          getComputedStyle(document.documentElement).getPropertyValue("--interface-scale") ===
+          "1.5",
+      );
+      await resize(420, 900);
+      await point(page, "total =", "sum");
+      await card.waitFor();
+      await press("g");
+      await dialog.waitFor();
+      const above = await dialog.locator(".refHead").evaluate((head) => {
+        const version = head.querySelector(".provenance").getBoundingClientRect();
+        return version.top - head.getBoundingClientRect().top;
+      });
+      assert.ok(above > 5, `${above} px above the version`);
+      await press("Escape");
+      await change(page, "viewer.interface_scale");
+    }
 
     const rustCard = async (name, narrow) => {
       const form =
@@ -3882,28 +4345,6 @@ export async function bundledReferences(page, { review, repo }, window) {
     assert.equal(await dialog.count(), 0);
     await press("Escape");
 
-    // Both files are unchanged. On the head, the package library changes
-    // and the caller of include! imports a competing str.
-    for (const item of [review.items[7], review.items[8]]) {
-      await page.goto(item.url);
-      await page.locator(`.code[aria-label="${item.path}"] .source`).first().waitFor();
-      if (!(await page.locator(".code.split").count())) await press("s");
-      await page.locator(".code.split").waitFor();
-      await point(page, "fn width", "usize");
-      await card.waitFor();
-      for (const method of ["chars", "count"]) {
-        await point(page, "description.chars()", method, "base");
-        await card.locator(".provenance").filter({ hasText: "Rust 1.95" }).waitFor();
-        assert.ok((await card.locator("code").textContent()).includes(`::${method}(`));
-        await moveToName(page, "description.chars()", method, "head");
-        await card.locator(".provenance").filter({ hasText: "Unresolved" }).waitFor();
-        assert.equal(await page.evaluate(() => CSS.highlights.has("follow")), false);
-        assert.equal(await card.locator("code").textContent(), method);
-      }
-    }
-    await press("s");
-    await page.locator(".code:not(.split)").waitFor();
-
     await resize(610, 900);
     await explore("labels.rs");
     if (!window) await changeDelay(page, 400);
@@ -3914,6 +4355,14 @@ export async function bundledReferences(page, { review, repo }, window) {
     if (!window) await changeDelay(page, 0);
     await point(page, ".chars()", "chars");
     await rustCard("chars", true);
+    if (!window) {
+      await explore("stock.go");
+      await point(page, "errors.New", "errors");
+      await card.locator(".provenance").filter({ hasText: "External" }).waitFor();
+      assert.match(await card.textContent(), /"errors".*stock\.go · 3/);
+      await press("g");
+      await page.locator(".row.active").filter({ hasText: 'import "errors"' }).waitFor();
+    }
     await formattedExamples(page, review, resize, point);
   } finally {
     page.off("request", listen);
@@ -3933,7 +4382,7 @@ export async function setupPins(page, review, window, path = "invoice.ts") {
   await page.goto(review.items[0].url);
   await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
   await press("Control+p");
-  await page.getByRole("textbox", { name: "Find a file" }).fill(path);
+  await page.getByRole("combobox", { name: "Find a file" }).fill(path);
   await page.locator(".finder .option").filter({ hasText: path }).first().click();
   const file = page.locator(`.code[aria-label="${path}"]`);
   await file.locator(".source").first().waitFor();
@@ -4111,6 +4560,7 @@ async function fixedLists(page, review) {
   };
   await page.route("**/owner/navigation", hold);
   try {
+    await routesApply(page);
     await point(page, "countCalls(36)", "countCalls");
     await press("w");
     await panels.getByText("Finding uses…").waitFor();
@@ -4220,7 +4670,7 @@ async function fixedLists(page, review) {
     await excerpt.evaluate((el, above) => {
       el.style.paddingTop = above;
     }, above);
-    const inner = await textBox(excerpt.locator("[data-line] > code").first(), "countCalls");
+    const inner = await textBox(excerpt.locator(".definition > code"), "countCalls");
     await page.mouse.move((inner.left + inner.right) / 2, inner.y);
     await press("w");
     await panels.locator(".results button").first().waitFor();
@@ -4322,8 +4772,17 @@ export async function closingLetter(page, review, window) {
   await press("Control+p");
   const finder = page.getByLabel("Find a file", { exact: true }).locator("input");
   await finder.waitFor();
+  const opened = page.locator("dialog.lookup");
+  await opened.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+  const place = await finder.boundingBox();
   await press("q");
   assert.equal(await finder.inputValue(), "q");
+  // The field fills the window, which stays where it is while its list changes.
+  await finder.fill("no such file");
+  await page.waitForFunction(() => !document.querySelector(".finder .option"));
+  assert.deepEqual(await finder.boundingBox(), place);
+  const { width } = await opened.boundingBox();
+  assert.ok(place.width > width - 40, `the field takes ${place.width} of ${width} px`);
   await closed(finder, "Escape");
 
   await point(page, "twice(local)", "twice");
@@ -4332,23 +4791,20 @@ export async function closingLetter(page, review, window) {
   await press("q");
   // The dialog returns focus to the draft, which must not get the letter.
   await press("Control+Shift+p");
-  // Escape first clears the search, as the browser does it.
   await press("q");
-  await press("Escape");
-  assert.equal(await palette.getByRole("searchbox").inputValue(), "");
+  assert.equal(await palette.getByRole("combobox").inputValue(), "q");
+  await palette.getByRole("combobox").fill("");
   const close = palette.locator(".cap button");
-  await palette.getByRole("button", { name: /^Keep draft and close\s*Esc\s*q$/ }).waitFor();
+  await palette.getByRole("option", { name: "Keep draft and close", exact: true }).waitFor();
   await close.focus();
   for (let i = 0; i < 3; i++) await page.keyboard.down("q");
   await page.keyboard.up("q");
   await palette.waitFor({ state: "hidden" });
   assert.equal(await text.inputValue(), "q");
+  // Letters belong to the comment, also with the focus on a button of its box.
   await comment.getByRole("button", { name: "Close", exact: true }).focus();
-  await closed(comment);
-  await point(page, "twice(local)", "twice");
-  await press("c");
-  await text.waitFor();
-  assert.equal(await text.inputValue(), "q");
+  await press("q");
+  assert.equal(await text.inputValue(), "qq");
   await text.fill("");
   await closed(comment, "Escape");
 }
@@ -4659,7 +5115,7 @@ export async function peekNames(page, review) {
   const peek = page.locator(".peek");
   const panel = page.locator(".navigationResults");
   const word = async (line, name) => {
-    const row = peek.locator(".excerpt > [data-line] > code").filter({ hasText: line });
+    const row = peek.locator(".excerpt [data-line] > code").filter({ hasText: line });
     await row.waitFor();
     return textBox(row, name);
   };
@@ -4703,7 +5159,7 @@ export async function peekNames(page, review) {
   await peek.waitFor({ state: "hidden" });
 
   await press("Control+p");
-  await page.getByRole("textbox", { name: "Find a file" }).fill("print.ts");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("print.ts");
   await page.locator(".finder .option").filter({ hasText: "print.ts" }).first().click();
   await page.locator('.code[aria-label="print.ts"] .source').first().waitFor();
   if (!(await page.locator(".code.split").count())) await press("s");
@@ -4717,6 +5173,22 @@ export async function peekNames(page, review) {
   await frames(page);
   const line = "subtotal(order.net)";
   const box = await word(line, "subtotal");
+  // With nothing selected, a command for a line takes the one pointed at here.
+  await page.mouse.move(...center(box));
+  await press("c");
+  const comment = page.locator(".blurb");
+  await comment.locator(".blurbTitle b").getByText("receipt.ts · base line 4").waitFor();
+  await press("Escape");
+  await comment.waitFor({ state: "detached" });
+  const editor = "**/owner/open_editor";
+  await page.route(editor, (route) => route.fulfill({ body: "" }));
+  await routesApply(page);
+  await editorReady(page);
+  const edited = page.waitForRequest(editor);
+  await press("o");
+  const { path: file, line: row4 } = (await edited).postDataJSON();
+  assert.deepEqual([file, row4], ["receipt.ts", 4]);
+  await page.unroute(editor);
   const selection = () => page.evaluate(() => String(getSelection()));
   await page.mouse.move(box.left + 1, box.y);
   await page.mouse.down();
@@ -4795,7 +5267,157 @@ export async function peekNames(page, review) {
     .locator('.code[aria-label="receipt.ts"] .row.active[data-active=base]')
     .filter({ hasText: "function subtotal" })
     .waitFor();
+  await restingPointer(page, review);
   await peekLists(page, review);
+}
+
+// A pointer that Peek opened under does not take the keys for a line until it
+// moves there. They stay with the line that the reader is on.
+async function restingPointer(page, review) {
+  const press = (key) => page.keyboard.press(key);
+  const peek = page.locator(".peek");
+  const code = page.locator('.code[aria-label="counts.ts"]');
+  await page.goto(review.items[0].url);
+  await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+  await press("Control+p");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("counts.ts");
+  await page.locator(".finder .option").filter({ hasText: "counts.ts" }).first().click();
+  await code.locator(".source").first().waitFor();
+  await page.evaluate(() => {
+    navigator.clipboard.write = async ([item]) => {
+      window.copied = await (await item.getType("text/plain")).text();
+    };
+  });
+  const editor = "**/owner/open_editor";
+  await page.route(editor, (route) => route.fulfill({ body: "" }));
+  await routesApply(page);
+  // The line that each key acts on.
+  const targets = async () => {
+    const lines = [];
+    for (const key of ["c", "p"]) {
+      await press(key);
+      const title = await page.locator(".blurbTitle b").textContent();
+      lines.push(/^counts\.ts · head line (\d+)/.exec(title)?.[1]);
+      await press("Escape");
+      await page.locator(".blurb").waitFor({ state: "detached" });
+    }
+    await editorReady(page);
+    const edited = page.waitForRequest(editor);
+    await press("o");
+    lines.push(String((await edited).postDataJSON().line));
+    await page.evaluate(() => {
+      window.copied = undefined;
+    });
+    await press("l");
+    await page.waitForFunction(() => window.copied);
+    lines.push(/counts\.ts:(\d+) @/.exec(await page.evaluate(() => window.copied))?.[1]);
+    return lines;
+  };
+  const all = (line) => Array(4).fill(line);
+  const active = () => code.locator(".row.active [data-side=head] .number").first().textContent();
+  // Low in the pane, where Peek will be.
+  const box = await code.boundingBox();
+  const x = await code.evaluate(
+    (el) =>
+      el.querySelector("#row-1 [data-side=head] .source, #row-1 .source").getBoundingClientRect()
+        .left + 30,
+  );
+  const y = box.y + box.height * 0.9;
+  const under = (at = x) =>
+    page.evaluate(
+      ([x, y]) => document.elementFromPoint(x, y)?.closest(".peek [data-line]")?.dataset.line,
+      [at, y],
+    );
+  const open = async () => {
+    await press("v");
+    await peek.waitFor();
+    await frames(page);
+    assert.ok(await under(), "Peek is not under the pointer");
+  };
+  const toEnd = async () => {
+    await press("End");
+    await press("ArrowUp");
+    await code.locator(".row.active").filter({ hasText: "countCalls(1199)" }).waitFor();
+  };
+  for (const start of ["click", "arrow keys"]) {
+    await page.mouse.move(x, y);
+    if (start === "click") await page.mouse.click(x, y);
+    else {
+      await toEnd();
+    }
+    await frames(page);
+    const line = await active();
+    await open();
+    assert.notEqual(await under(), line);
+    assert.deepEqual(await targets(), all(line), `${start}, then a resting pointer`);
+    await page.mouse.move(x + 3, y);
+    if (start === "click") {
+      // A clicked name keeps the keys while it is in view, and Peek leaves it there.
+      assert.deepEqual(await targets(), all(line), "a clicked name beside Peek");
+      await code.evaluate((el) => el.scrollBy(0, -el.clientHeight));
+      await frames(page);
+    }
+    assert.deepEqual(await targets(), all(await under()), `${start}, then a moved pointer`);
+    // Scrolling Peek brings another line to a pointer that is used there.
+    const before = await under();
+    await page.mouse.wheel(0, 60);
+    await page.waitForFunction(
+      ([x, y, before]) =>
+        document.elementFromPoint(x, y)?.closest(".peek [data-line]")?.dataset.line !== before,
+      [x, y, before],
+    );
+    await frames(page);
+    assert.deepEqual(await targets(), all(await under()), `${start}, then a scrolled Peek`);
+    // New content comes under a resting pointer as well.
+    const shown = await peek.elementHandle();
+    const call = peek.locator(`[data-line="${await under()}"] > code`);
+    const name = await textBox(call, "countCalls");
+    await page.mouse.move((name.left + name.right) / 2, name.y);
+    await press("v");
+    await shown.waitForElementState("hidden");
+    await peek.waitFor();
+    await frames(page);
+    assert.ok(await under());
+    assert.deepEqual(await targets(), all(line), `${start}, then a second Peek`);
+    // The keyboard goes back to the reader until the pointer moves again.
+    await page.mouse.move(x, y);
+    await toEnd();
+    assert.deepEqual(await targets(), all(await active()), `${start}, then the keys`);
+    await press("Escape");
+    await peek.waitFor({ state: "hidden" });
+  }
+  // A press counts as well, without a move before it.
+  const { width } = await code.boundingBox();
+  await page.mouse.move(x + width / 2, y);
+  await toEnd();
+  await open();
+  await page.mouse.down();
+  await page.mouse.up();
+  assert.deepEqual(await targets(), all(await under(x + width / 2)), "a press at rest");
+  await press("Escape");
+  await peek.waitFor({ state: "hidden" });
+  await page.unroute(editor);
+
+  // A list goes on with its own name when that is scrolled away.
+  await press("Home");
+  await point(page, "countCalls(1)", "countCalls");
+  await press("w");
+  const panel = page.locator(".usagePanel");
+  await panel.locator(".results button").first().waitFor();
+  // The reader has gone to another line since.
+  await moveToName(page, "countCalls(2)", "countCalls", "head");
+  await page.mouse.move(8, 8);
+  await code.evaluate((el) => {
+    // Not so far that its line is no longer loaded.
+    el.scrollTop = 60 * Number.parseFloat(getComputedStyle(el).lineHeight);
+  });
+  await frames(page);
+  const asked = page.waitForRequest(
+    (r) => r.url().endsWith("/owner/navigation") && r.postDataJSON().action === "references",
+  );
+  await press("w");
+  assert.equal((await asked).postDataJSON().line, 2);
+  await press("Escape");
 }
 
 async function peekLists(page, review) {
@@ -4810,20 +5432,20 @@ async function peekLists(page, review) {
     await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
     if (path !== "main.ts") {
       await press("Control+p");
-      await page.getByRole("textbox", { name: "Find a file" }).fill(path);
+      await page.getByRole("combobox", { name: "Find a file" }).fill(path);
       await page.locator(".finder .option").filter({ hasText: path }).first().click();
       await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
     }
     if (!(await page.locator(".code.split").count())) await press("s");
     await page.locator(".code.split").waitFor();
   };
-  const earlier = async () => {
+  const read = async (ref) => {
     const at = page.getByRole("button", { name: "At", exact: true });
     await at.click();
-    const search = page.getByPlaceholder("Search…");
-    await search.fill("earlier");
+    const search = page.getByLabel("Search branches, tags or commits");
+    await search.fill(ref);
     await search.press("Enter");
-    await at.filter({ hasText: "earlier" }).waitFor();
+    await at.filter({ hasText: ref }).waitFor();
   };
   const recall = async (name, index = 0) => {
     const select = panels.last().getByLabel("Earlier lists");
@@ -4842,7 +5464,7 @@ async function peekLists(page, review) {
     await peek.waitFor();
   };
   const inPeek = async (line, name) => {
-    const row = peek.locator(".excerpt > [data-line] > code").filter({ hasText: line });
+    const row = peek.locator(".excerpt [data-line] > code").filter({ hasText: line });
     await row.waitFor();
     const box = await textBox(row, name);
     await page.mouse.move((box.left + box.right) / 2, box.y);
@@ -4864,7 +5486,7 @@ async function peekLists(page, review) {
   await ready();
   await away();
   for (let i = 0; i < 3; i++) await press("Escape");
-  await earlier();
+  await read("earlier");
   await uses("const cost = order.itemPrice", "itemPrice");
   await firstRow();
   await inPeek("const sum", "itemPrice");
@@ -4884,13 +5506,86 @@ async function peekLists(page, review) {
 
   // A first page from another snapshot cannot use this reader’s cached source lines.
   await open("main.ts");
+  await page.evaluate(() => {
+    navigator.clipboard.write = async ([item]) => {
+      window.copied = await (await item.getType("text/plain")).text();
+    };
+  });
+  const copied = async () => {
+    await page.evaluate(() => {
+      window.copied = undefined;
+    });
+    await press("l");
+    await page.waitForFunction(() => window.copied);
+    return page.evaluate(() => window.copied);
+  };
+  await change(page, "viewer.reference_format", "with_text");
   await uses("math.compute", "compute");
+  await moveToName(page, "math.compute", "compute", "head");
+  const source = await copied();
+  assert.match(source, /main\.ts:5 @ .*local \+ 2/s);
   await away();
   await press("Escape");
-  await earlier();
+  await read("earlier");
   await uses("local + 1", "compute");
   await recall("compute");
   await firstRow();
+  await inPeek("local + 2", "compute");
+  // A line here is copied and commented on where it comes from.
+  assert.equal(await copied(), source);
+  await change(page, "viewer.reference_format", "location");
+  const field = page.locator(".blurb textarea");
+  const write = async (text) => {
+    await press("c");
+    const found = await field.inputValue();
+    await field.fill(text);
+    await press("Escape");
+    await field.waitFor({ state: "detached" });
+    return found;
+  };
+  // A draft on the line with this number in the reader is about other code.
+  await moveToName(page, "local + 1", "compute", "head");
+  assert.equal(await write("Why one?"), "");
+  await page.locator(".code .marker.draft").waitFor();
+  await inPeek("local + 2", "compute");
+  assert.equal(await write("Why two?"), "");
+  await page.locator(".feedbackButton").filter({ hasText: "1 outdated draft" }).waitFor();
+  // Each is found again on its own code, also after the page has been loaded again.
+  await page.reload();
+  await page.getByRole("button", { name: "Submitted", exact: true }).click();
+  const draft = (text) => page.locator(`.code .marker.draft[aria-label*="${text}"]`);
+  // The first is marked only here, not on the page that goes. Then the server
+  // says where the one from the other comparison is.
+  const texts = ["Why two?", "Why one?"];
+  for (const text of texts) await draft(text).waitFor();
+  for (const text of texts) assert.equal(await draft(text).count(), 1);
+  await uses("local + 2", "compute");
+  await away();
+  await press("Escape");
+  await read("earlier");
+  await uses("local + 1", "compute");
+  await recall("compute");
+  await firstRow();
+  await inPeek("local + 2", "compute");
+  assert.equal(await write("Why two?"), "Why two?");
+  await moveToName(page, "local + 1", "compute", "head");
+  assert.equal(await write(""), "Why one?");
+  await inPeek("local + 2", "compute");
+  await press("c");
+  const post = "**/owner/comment";
+  await page.route(post, (route) => route.abort());
+  await routesApply(page);
+  const posted = page.waitForRequest(post);
+  await press("Control+Enter");
+  const { revision, exploration_id, anchor } = (await posted).postDataJSON();
+  assert.deepEqual(
+    [revision, exploration_id, anchor],
+    [1, undefined, { path: "main.ts", side: "head", lines: [5, 5] }],
+  );
+  await page.unroute(post);
+  await field.fill("");
+  await press("Escape");
+  await field.waitFor({ state: "detached" });
   await inPeek("local + 2", "compute");
   await press("w");
   await ready();
@@ -4898,6 +5593,87 @@ async function peekLists(page, review) {
   assert.doesNotMatch(await row.textContent(), /local \+ 1/);
   // The same name in two snapshots and in Peek has three distinct pins.
   assert.equal(await panels.count(), 3);
+  // Of two quick changes of the limit the last one counts, whichever answer
+  // comes first.
+  const settings = "**/owner/find_settings";
+  const reads = (request) => request.postDataJSON().keys?.includes("viewer.pin_limit");
+  const [read1, late, arrived] = Array.from({ length: 3 }, () => Promise.withResolvers());
+  let first = true;
+  await page.route(settings, async (route) => {
+    if (!reads(route.request()) || !first) return route.continue();
+    first = false;
+    const response = await route.fetch();
+    read1.resolve();
+    await late.promise;
+    // The reader can have cancelled it.
+    await route.fulfill({ response }).catch(() => {});
+    arrived.resolve();
+  });
+  await change(page, "viewer.pin_limit", 1);
+  await read1.promise;
+  const read3 = page.waitForResponse(
+    (r) => r.url().endsWith("/owner/find_settings") && reads(r.request()),
+  );
+  await change(page, "viewer.pin_limit", 3);
+  await (await read3).finished();
+  late.resolve();
+  await arrived.promise;
+  await page.unroute(settings);
+  await frames(page);
+  assert.equal(await panels.count(), 3);
+
+  // Over a list, w shows the uses of its name, also when the reader has another
+  // file or comparison open. The same commit can be another exploration the next
+  // time: "main" is sent as typed until the branches have arrived.
+  const definitions = async () => {
+    await open("main.ts");
+    const explored = page.waitForResponse("**/owner/explore");
+    await read("main");
+    const { exploration_id } = await (await explored).json();
+    await point(page, "obj.find", "find");
+    await press("g");
+    await ready();
+    return ["main.ts", 6, exploration_id];
+  };
+  const usesOfList = async () => {
+    await panels.last().locator(".candidateHeading").hover();
+    const asked = page.waitForRequest(
+      (r) => r.url().endsWith("/owner/navigation") && r.postDataJSON().action === "references",
+    );
+    await press("w");
+    const { path, line, exploration_id } = (await asked).postDataJSON();
+    await panels
+      .last()
+      .getByText(/Where used · find/)
+      .waitFor();
+    return [path, line, exploration_id];
+  };
+  let from = await definitions();
+  await row.click();
+  await page.locator('.code[aria-label="extra.ts"] .source').first().waitFor();
+  await frames(page);
+  assert.deepEqual(await usesOfList(), from);
+  from = await definitions();
+  await away();
+  await press("Escape");
+  await read("earlier");
+  await uses("math.compute", "compute");
+  await recall("Definitions · find");
+  assert.deepEqual(await usesOfList(), from);
+
+  // A sideways swipe over the results leaves the code where it is.
+  await open("receipt.ts");
+  await uses("subtotal(order.net)", "subtotal");
+  const across = () =>
+    page.locator(".code .row .ink").evaluateAll((all) => all.some((el) => el.style.transform));
+  await row.hover();
+  await page.mouse.wheel(75, 2);
+  await frames(page);
+  assert.equal(await across(), false);
+  await moveToName(page, "function subtotal", "function", "head");
+  await page.mouse.wheel(75, 2);
+  await frames(page);
+  assert.ok(await across());
 
   // A replacement Peek reuses the origin but mounts a new scrollable excerpt.
   await open("print.ts");
@@ -4923,7 +5699,7 @@ async function peekLists(page, review) {
     el.scrollTo(0, 0);
   });
   await frames(page);
-  const read = async () => {
+  const boxes = async () => {
     const name = await call();
     await away();
     return {
@@ -4935,16 +5711,16 @@ async function peekLists(page, review) {
       code: await page.locator(".code").evaluate((el) => el.scrollTop),
     };
   };
-  const before = await read();
+  const before = await boxes();
   await excerpt.evaluate((el) => el.scrollTo(70, 15));
   await frames(page);
-  const after = await read();
+  const after = await boxes();
   const seen = JSON.stringify({ before, after });
   assert.ok(await panels.getAttribute("data-arrow"), seen);
   assert.ok(Math.abs(before.list.y - after.list.y - 15) < 1, seen);
   assert.ok(Math.abs(before.name.y - after.name.y - 15) < 1, seen);
-  const across = before.name.left - after.name.left;
-  assert.ok(Math.abs(before.list.x - after.list.x - across) < 1, seen);
+  const moved = before.name.left - after.name.left;
+  assert.ok(Math.abs(before.list.x - after.list.x - moved) < 1, seen);
 
   // The list under the pointer closes first, even with a list pinned inside Peek.
   await open("print.ts");

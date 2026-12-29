@@ -133,3 +133,77 @@ pub(super) fn tidy(setting: &str, value: &mut Value) -> Result<()> {
     *value = json!(keys);
     Ok(())
 }
+
+// The keys of a command. Other settings have none.
+fn bound<'a>(setting: &str, value: &'a Value) -> Vec<&'a str> {
+    let list = value.as_array().filter(|_| setting.starts_with(PREFIX));
+    list.into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+// A plus between other characters joins a key, as in the settings window.
+// Elsewhere it is the key itself.
+fn joined(word: &str) -> String {
+    let mut text = String::new();
+    let mut chars = word.chars().peekable();
+    let mut previous = ' ';
+    while let Some(c) = chars.next() {
+        let joins = c == '+'
+            && (previous == '_' || previous.is_ascii_alphanumeric())
+            && chars.peek().is_some();
+        text.push(if joins { '-' } else { c });
+        previous = c;
+    }
+    text
+}
+
+/// A search for settings. As in the settings window, one character finds the
+/// commands on exactly that key, and a key with modifiers finds its command.
+pub(super) struct Query {
+    words: Vec<(String, Option<String>)>,
+    alone: Option<String>,
+}
+impl Query {
+    pub fn new(text: &str) -> Self {
+        let text = text.trim();
+        let mut chars = text.chars();
+        Self {
+            words: text
+                .split_whitespace()
+                .map(|word| (word.to_lowercase(), key(word).ok()))
+                .collect(),
+            alone: match (chars.next(), chars.next()) {
+                (Some(_), None) => key(text).ok(),
+                _ => None,
+            },
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+    pub fn is_key(&self, setting: &str, value: &Value) -> bool {
+        self.alone
+            .as_deref()
+            .is_some_and(|k| bound(setting, value).contains(&k))
+    }
+    pub fn finds(&self, text: &str, setting: &str, value: &Value) -> bool {
+        let keys = bound(setting, value);
+        self.words.iter().all(|(word, key)| {
+            let modified = key.as_deref().is_some_and(|k| {
+                MODIFIERS.iter().any(|(_, names)| {
+                    k.strip_prefix(names[0])
+                        .is_some_and(|rest| rest.starts_with('-'))
+                })
+            });
+            text.contains(word)
+                || key.as_deref().is_some_and(|k| keys.contains(&k))
+                // Ctrl-p is not part of Ctrl-PageDown, but ctrl alone finds both.
+                || !modified
+                    && keys
+                        .iter()
+                        .any(|k| k.to_lowercase().contains(&joined(word)))
+        })
+    }
+}

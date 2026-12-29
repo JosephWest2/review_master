@@ -8,37 +8,47 @@ use serde_json::{Value, json};
 
 mod items;
 
-/// Provided by the language index. Resolve against the supplied immutable
-/// bytes and return a single, one-based inclusive definition range.
-pub trait SymbolResolver: Send + Sync {
-    fn resolve(
-        &self,
-        path: &str,
-        contents: &[u8],
-        symbol: &str,
-        deadline: Instant,
-    ) -> Result<[usize; 2]>;
+/// Reads what is saved and writes nothing, for a capture that is not kept.
+struct Unsaved(Arc<dyn SnapshotStore>);
+
+impl SnapshotStore for Unsaved {
+    fn put(&self, _: &str, _: &[u8]) -> Result<()> {
+        Ok(())
+    }
+    fn get(&self, id: &str, limit: usize) -> Result<Vec<u8>> {
+        self.0.get(id, limit)
+    }
+    /// Nothing has to be fetched only to be saved.
+    fn contains(&self, _: &str) -> bool {
+        true
+    }
+    fn verification(&self, root: &Path) -> Option<Vec<u8>> {
+        self.0.verification(root)
+    }
+}
+
+impl Reader {
+    /// Snapshots from this reader name the files and the tree. The content of
+    /// changed files is not kept, so it cannot be read later.
+    pub fn unsaved(mut self) -> Self {
+        self.store = Arc::new(Unsaved(self.store));
+        self
+    }
 }
 
 #[derive(Clone)]
 pub struct Code {
     config: Option<Arc<dyn Configuration>>,
     policy: Option<Policy>,
-    symbols: Option<Arc<dyn SymbolResolver>>,
     store: Arc<dyn SnapshotStore>,
 }
 impl Code {
     pub fn new(store: Arc<dyn SnapshotStore>) -> Self {
         Self {
             store,
-            symbols: None,
             config: None,
             policy: None,
         }
-    }
-    pub fn with_symbols(mut self, symbols: Arc<dyn SymbolResolver>) -> Self {
-        self.symbols = Some(symbols);
-        self
     }
     pub fn with_configuration(mut self, config: Arc<dyn Configuration>) -> Self {
         self.config = Some(config);
@@ -110,7 +120,7 @@ fn invalid(e: anyhow::Error) -> core::Error {
     if exhausted(&e) {
         return core::Error::Descriptors;
     }
-    let message = e.to_string();
+    let message = e.downcast_ref().map_or_else(|| e.to_string(), core::misfit);
     if message.starts_with("git ") {
         return core::Error::Invalid(
             "Cannot read the local Git repository. Check for bad configuration or missing objects."
@@ -173,7 +183,11 @@ impl Operation<'_> {
         let mut op = self.reader.operation();
         op.deadline = self.deadline;
         let view = Comparison::build(&mut op, head, Some(base))?;
-        ensure!(!view.changes.is_empty(), "no changes between snapshots");
+        ensure!(
+            !view.changes.is_empty(),
+            "no changes between snapshots{}",
+            head.doubt()
+        );
         // The comparison accounts for worktree fingerprints even when bytes
         // were too large to store. Include both names of a policy rename.
         let paths: BTreeSet<_> = view
@@ -268,6 +282,8 @@ impl Operation<'_> {
             a.files == b.files
                 && a.fingerprints == b.fingerprints
                 && a.omitted_count == b.omitted_count
+                // A commit and a working tree list them in different orders.
+                && a.omitted.iter().collect::<BTreeSet<_>>() == b.omitted.iter().collect()
         };
         let number = revision.number;
         let advice = "which an amendment keeps. Leave it out, or send other code with submit_revision (rvw revise).";
@@ -278,6 +294,11 @@ impl Operation<'_> {
             ensure!(
                 same(&now, &head),
                 "head {name} is not the code in revision {number}, {advice}"
+            );
+            ensure!(
+                now.uncertain.is_empty(),
+                "head {name} may not be the code in revision {number}, {advice}{}",
+                now.doubt()
             );
             // Its history can differ, and with it the merge base.
             head = now;
@@ -340,6 +361,10 @@ impl Operation<'_> {
                 after["changing_count"] = json!(head.changing.len());
                 after["changing"] = json!(head.changing.iter().take(32).collect::<Vec<_>>());
             }
+            if !head.uncertain.is_empty() {
+                after["maybe_changed_count"] = json!(head.uncertain.len());
+                after["maybe_changed"] = json!(head.uncertain.iter().take(32).collect::<Vec<_>>());
+            }
         }
         Ok(Prepared {
             identity: (head.omitted_count == 0
@@ -361,7 +386,7 @@ impl Kind for Code {
     }
     fn schemas(&self) -> Schemas {
         let ranges = json!({"type":"array","items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":1}}});
-        let target = json!({"type":"object","required":["path"],"properties":{"path":{"type":"string"},"lines":ranges,"base_lines":ranges,"symbol":{"type":"string"},"missing":{"type":"boolean","readOnly":true}}});
+        let target = json!({"type":"object","required":["path"],"properties":{"path":{"type":"string"},"lines":ranges,"base_lines":ranges,"missing":{"type":"boolean","readOnly":true}}});
         Schemas {
             payload: json!({"type":"object","required":["head"],"properties":{"head":{"type":"string"},"base":{"type":["string","null"]},"compare":{"enum":["merge_base","direct"]}}}),
             anchor: json!({"type":["object","null"],"properties":{"path":{"type":"string"},"side":{"enum":["head","base"]},"lines":ranges["items"],"columns":ranges["items"]}}),
@@ -390,26 +415,43 @@ impl Kind for Code {
     }
     fn prepare(&self, request: Prepare<'_>) -> core::Result<Prepared> {
         let mut payload = request.payload;
+        let mut kept = None;
         // Resolve inheritance inside the store's revision plan so a keyed
         // retry has exactly the original input, even after another revision.
         if let Some(previous) = request.previous
             && let Some(fields) = payload.as_object_mut()
             && let Some(base) = previous.payload["base"].as_object()
         {
-            fields
-                .entry("base")
-                .or_insert_with(|| base["requested_commit"].clone());
+            fields.entry("base").or_insert_with(|| {
+                kept = Some(base);
+                base["requested_commit"].clone()
+            });
             fields
                 .entry("compare")
                 .or_insert_with(|| base["compare"].clone());
         }
-        self.reader(request.scope)
-            .and_then(|reader| reader.operation().prepare(payload, self.policy.as_ref()))
-            .map_err(invalid)
+        let reader = self.reader(request.scope).map_err(invalid)?;
+        let mut prepared = reader
+            .operation()
+            .prepare(payload, self.policy.as_ref())
+            .map_err(invalid)?;
+        // The commit of the revision before keeps the name that one gave it only
+        // while the name still means it. HEAD~1 is another commit after a fix.
+        if let Some(base) = kept
+            && let Some(name) = base["requested"].as_str()
+            && let Ok((id, reference)) = reader.operation().resolve(name)
+            && base["requested_commit"] == id
+        {
+            prepared.payload["base"]["requested"] = json!(name);
+            if let Some(reference) = reference {
+                prepared.payload["base"]["requested_ref"] = json!(reference);
+            }
+        }
+        Ok(prepared)
     }
     fn describes(&self, scope: &str, revision: &Revision, payload: Value) -> core::Result<()> {
         self.reader(scope)
-            .and_then(|reader| reader.operation().describes(revision, payload))
+            .and_then(|reader| reader.unsaved().operation().describes(revision, payload))
             .map_err(invalid)
     }
     fn legacy_requires_blocking(&self, scope: &str, revision: &Revision) -> core::Result<bool> {
@@ -435,11 +477,7 @@ impl Kind for Code {
         items: &mut [Item],
     ) -> core::Result<ItemChanges> {
         self.reader(scope)
-            .and_then(|reader| {
-                reader
-                    .operation()
-                    .items(revision, source, items, self.symbols.as_deref())
-            })
+            .and_then(|reader| reader.operation().items(revision, source, items))
             .map_err(invalid)
     }
     fn has_location(&self, target: &Value) -> bool {
@@ -490,7 +528,7 @@ impl Kind for Code {
             return Ok(());
         }
         let root = Path::new(scope);
-        if !repository_exists(root)? {
+        if repository_at(root)?.is_none() {
             return Err(core::Error::Permanent("repository no longer exists".into()));
         }
         let reader = self.reader(scope).map_err(|e| {
@@ -559,13 +597,20 @@ impl Reader {
             (op.worktree().map_err(invalid)?, None)
         } else {
             // Direct comparisons only need the named local commits.
-            let (id, reference) = op.resolve_local(name).map_err(invalid)?;
+            let (id, reference) = op.resolve(name).map_err(invalid)?;
             (op.commit(&id).map_err(invalid)?, reference)
         };
-        let mut side = op.save(&snapshot, name, reference).map_err(invalid)?;
+        // A branch is the same place whether its short or its full name was sent.
+        let name = reference.as_deref().unwrap_or(name);
+        let mut side = op.save(&snapshot, name, None).map_err(invalid)?;
         if name == "WORKTREE" {
             side["live"] = Value::Bool(true);
             side["checkout"] = json!(snapshot.checkout());
+            // There is none in a plain directory, nor while a commit is checked out.
+            let branch = op.text(&["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
+            if let Some(name) = branch.strip_prefix("refs/heads/") {
+                side["branch"] = json!(name);
+            }
         }
         Ok(side)
     }
@@ -595,20 +640,21 @@ impl Reader {
         details
     }
 
+    /// The names of branches and tags. When there are too many, only the local
+    /// branches, and at the end `refs/tags/..`, which Git allows no ref to be.
     pub fn refs(&self) -> core::Result<Vec<String>> {
-        let bytes = self
-            .operation()
-            .git(
-                &[
-                    "for-each-ref",
-                    "--format=%(refname)",
-                    "refs/heads",
-                    "refs/tags",
-                ],
-                &[],
-                4 << 20,
-            )
-            .map_err(invalid)?;
+        let read = |kinds: &[&str]| {
+            let args = [&["for-each-ref", "--format=%(refname)"], kinds].concat();
+            self.operation().git(&args, &[], MAX_OUTPUT)
+        };
+        let all = read(&["refs/heads", "refs/remotes", "refs/tags"]);
+        let bytes = match all {
+            Err(e) if e.root_cause().to_string() == command::TOO_LONG => {
+                read(&["refs/heads"]).map(|names| [&names, b"refs/tags/..".as_slice()].concat())
+            }
+            all => all,
+        }
+        .map_err(invalid)?;
         Ok(bytes
             .split(|b| *b == b'\n')
             .filter_map(|line| std::str::from_utf8(line).ok())

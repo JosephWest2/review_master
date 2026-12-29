@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { saved } from "./installation.mjs";
+import { comparison, layout, routesApply } from "./responses.mjs";
 
 function toolCall(name, args) {
   return {
@@ -39,6 +40,71 @@ function tools(root, env, rvw, session = "author") {
     return result.result.structuredContent;
   }
   return { repo, run, mcp };
+}
+
+// Holds what the reader loads while a person goes on. The route stays in place
+// between steps: a request can slip past one that comes and goes.
+async function heldLoads(page) {
+  const read = /\/owner\/(get_review|get_exploration|explore)$/;
+  // A look for changes on disk is no answer to a step.
+  const loads = (request) => read.test(request.url()) && !request.postDataJSON().refresh;
+  const through = (route) => route.continue();
+  let answer = through;
+  let started = 0;
+  let running = 0;
+  await page.route(read, async (route) => {
+    started++;
+    running++;
+    await answer(route);
+    // One that the reader has dropped has no response.
+    const response = await route.request().response();
+    await response?.finished();
+    running--;
+  });
+  await routesApply(page);
+  const take = (step) => (typeof step === "string" ? page.keyboard.press(step) : step());
+  // A step that asks for something, until it has asked.
+  const asks = (step) => async () => {
+    const asked = page.waitForRequest(loads);
+    await take(step);
+    await asked;
+  };
+  return {
+    asks,
+    loads,
+    // The first step starts a load, and the others come before it lands.
+    async during(first, ...steps) {
+      const done = Promise.withResolvers();
+      answer = async (route) => {
+        await done.promise;
+        await route.continue();
+      };
+      await asks(first)();
+      for (const step of steps) await take(step);
+      answer = through;
+      done.resolve();
+    },
+    async refuse(step) {
+      let refused = 0;
+      answer = (route) => {
+        refused++;
+        return route.fulfill({ status: 500, body: "{}" });
+      };
+      await step();
+      answer = through;
+      return refused;
+    },
+    // One load can lead to another. Wait until none has.
+    async quiet() {
+      for (let seen = -1; running || seen !== started; ) {
+        seen = started;
+        await page.evaluate(
+          () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+        );
+      }
+    },
+    end: () => page.unrouteAll({ behavior: "wait" }),
+  };
 }
 
 // Both waits describe the base pane. The thread stays on revision 1's head.
@@ -116,7 +182,14 @@ export async function previousRevisionPush(page, root, env, rvw, { agent }) {
     assert.deepEqual(thread.original.data, data);
     assert.deepEqual(thread.original.source, { ...data, side: "base", commit, content_id });
   }
-  assert.deepEqual(labels, Array(3).fill(`${path} · base line 1 · 1–8`));
+  // The marker in the left pane opens the discussion as it was written.
+  await button("Split").click();
+  await page.locator(".code.split .marker").first().click();
+  await page.getByText("You · Push").waitFor();
+  labels.push(await page.locator(".blurbTitle b").textContent());
+  assert.doesNotMatch(await page.locator(".threadState").textContent(), /Outdated|Moved/);
+  await page.keyboard.press("Escape");
+  assert.deepEqual(labels, Array(4).fill(`${path} · base line 1 · 1–8`));
   const ordinary = agent("wait", { reviews: [review_id] })
     .events.filter((e) => e.type === "thread.created")
     .at(-1).thread;
@@ -301,7 +374,19 @@ export async function publishedDiscussions(page, root, env, rvw, pair, { agent }
     const reply = page.locator(".reply").filter({ hasText: body });
     await reply.getByText("reader-helper", { exact: true }).waitFor();
     await page.keyboard.press("Escape");
-    if (reviewing) await page.getByRole("button", { name: /^Feedback.*1 held/ }).waitFor();
+    if (reviewing) {
+      await page.getByRole("button", { name: /^Feedback.*1 held/ }).waitFor();
+      continue;
+    }
+    // Two threads on one line take turns, starting with the unopened one.
+    const other = "Another question";
+    run(["thread", "start", "--input", "-"], { ...args, body: other });
+    const both = page.locator(`.code .marker[aria-label*="${other}"]`);
+    for (const text of [other, body]) {
+      await both.click();
+      await page.locator(".reply").filter({ hasText: text }).waitFor();
+      await page.keyboard.press("Escape");
+    }
   }
   agent("withdraw", { review_id });
 }
@@ -349,14 +434,14 @@ async function scrollStrip(page, code, marker) {
   assert.equal(await top(), 0);
   assert.equal(await page.locator(".annotationBox").count(), 0);
 
-  // A resize replaces the pressed marker. Keep dragging outside the strip
+  // The pressed marker can go away. Keep dragging outside the strip
   // and release over the source. Moving back without a button must do nothing.
   await marker.hover();
   await page.mouse.down();
   await page.mouse.move(x - 80, box.y + box.height * 0.2);
   const old = await marker.elementHandle();
   await strip.evaluate((el) => (el.style.height = "90%"));
-  await old.waitForElementState("hidden");
+  await old.evaluate((el) => el.remove());
   await page.mouse.move(x - 80, box.y + box.height * 0.45);
   await page.mouse.up();
   const middle = await top();
@@ -395,13 +480,12 @@ async function report(page, action, ready = () => true) {
   await sent;
 }
 
-function reported(page, text) {
-  return page.waitForResponse(
-    (r) =>
-      r.url().endsWith("/owner/viewer_state") &&
-      r.ok() &&
-      r.request().postDataJSON().context.target?.text === text,
-  );
+function reported(page, text, side) {
+  return page.waitForResponse((r) => {
+    if (!r.url().endsWith("/owner/viewer_state") || !r.ok()) return false;
+    const { target } = r.request().postDataJSON().context;
+    return target?.text === text && (!side || target.side === side);
+  });
 }
 
 async function settledTarget(page, code) {
@@ -576,8 +660,9 @@ export async function viewerActions(
   assert.deepEqual(result.locations[1].lines, [3, 3]);
   const panel = page.locator(".locations");
   await panel.getByText("Where it changed").waitFor();
-  await panel.getByText("corrected", { exact: true }).waitFor();
-  await panel.getByText("unverified", { exact: true }).waitFor();
+  // Only the place with a problem has a mark, which says what it is.
+  await panel.getByText("Its quote does not match one place here", { exact: true }).waitFor();
+  assert.equal(await panel.getByText(/^(found|corrected)$/).count(), 0);
   await panel.getByText("Vanished text").waitFor();
   t.diagnostic(
     `CLI start to painted list with reasons (${exploring ? "exploration" : "review"}) ${(await page.evaluate(() => window.painted)) - start} ms`,
@@ -633,12 +718,14 @@ export async function viewerActions(
     await press("Alt+ArrowLeft");
     await code.locator(".range").filter({ hasText: "日本語" }).waitFor();
   }
+  const name = "crates/server/src/settings/registry.rs";
+  const table = `| Where | Again | Meaning |\n|---|---|---|\n| \`${name}\` | \`${name}\` | Ordinary words |`;
   const notes = {
     ...target,
     agent: "Guide",
     set: "Overview",
     notes: [
-      { path, lines: [1, 2], quote: "日本語", body: "**Read** together" },
+      { path, lines: [1, 2], quote: "日本語", body: `**Read** together\n\n${table}` },
       { path, lines: [3, 3], quote: "new value", body: "Updated value" },
     ],
   };
@@ -650,6 +737,28 @@ export async function viewerActions(
     ["found", "found"],
   );
   await marks.nth(1).waitFor();
+  // The button counts them, and leads to the sets and who left them.
+  // Names and notes are there before the daemon has read them as Markdown.
+  const showsAtOnce = async (button, words) => {
+    const answer = Promise.withResolvers();
+    const hold = (route) => answer.promise.then(() => route.continue());
+    await page.route("**/owner/markdown", hold);
+    await button.click();
+    await page.locator(".annotationBox section").filter({ hasText: words }).waitFor();
+    answer.resolve();
+    await page.waitForFunction(() => !document.querySelector(".annotationBox .md-source"));
+    await page.unroute("**/owner/markdown", hold);
+  };
+  const counted = page.getByRole("button", { name: "Annotations · 2", exact: true });
+  await showsAtOnce(counted, /Guide.*Overview.*2 notes/s);
+  const sets = page.locator(".annotationBox section").filter({ hasText: "2 notes" });
+  await sets.getByRole("button", { name: "Hide", exact: true }).click();
+  await marks.first().waitFor({ state: "detached" });
+  await sets.getByRole("button", { name: "Show", exact: true }).click();
+  await marks.nth(1).waitFor();
+  await sets.getByRole("button", { name: "Step through set" }).click();
+  await panel.filter({ hasText: "Overview" }).getByText("Updated value").waitFor();
+  await panel.getByRole("button", { name: "Close locations" }).click();
   // Two nearby notes share a slot on this 5,000-line file. Both
   // descriptions must be reachable, with no control covering the other.
   const shared = page.locator('.threadMarks .annotation[aria-label*="Updated value"]');
@@ -657,16 +766,41 @@ export async function viewerActions(
   assert.match(await shared.getAttribute("aria-label"), /Read/);
   await scrollStrip(page, code, shared);
   for (const body of ["Read together", "Updated value"]) {
-    await shared.click();
+    await showsAtOnce(shared, /Overview.*(Read|Updated)/s);
     await page.locator(".annotationBox").filter({ hasText: body }).waitFor();
     await press("Escape");
   }
+  // The first note arrives, then goes, while the second one's button is pressed.
+  const second = { ...notes, notes: [notes.notes[1]] };
+  const read = page.locator('.threadMarks .annotation[aria-label*="Read"]');
+  const showing = async (set) => {
+    agent("annotate", set);
+    await read.waitFor({ state: set === notes ? "attached" : "detached" });
+  };
+  for (const [before, during] of [
+    [second, notes],
+    [notes, second],
+  ]) {
+    await showing(before);
+    await shared.hover();
+    await page.mouse.down();
+    await showing(during);
+    await page.mouse.up();
+    await page.locator(".annotationBox").filter({ hasText: "Updated value" }).waitFor();
+    await press("Escape");
+  }
+  await showing(notes);
   await press("n");
   await marks.first().waitFor({ state: "detached" });
   assert.equal(await strip.count(), 0);
   await press("n");
   await marks.first().click();
   await page.locator(".annotationBox strong").filter({ hasText: "Read" }).waitFor();
+  // A table with long code fits the box.
+  const [wide, room] = await page
+    .locator(".annotationBox table")
+    .evaluate((el) => [el.offsetWidth, el.parentElement.clientWidth]);
+  assert.ok(wide <= room, `table of ${wide}px in ${room}px`);
   await press("Escape");
   notes.notes[0].body = "Replacement";
   assert.deepEqual(
@@ -679,14 +813,33 @@ export async function viewerActions(
     const saved = readFileSync(file, "utf8");
     writeFileSync(file, saved.replace("new value", "inserted\nnew value"));
     await page.getByRole("button", { name: "Reload", exact: true }).click({ timeout: 12000 });
-    await code.locator(".row[aria-label*='line 4'] .annotation[aria-label*='corrected']").waitFor();
+    await code.locator(".row[aria-label*='line 4'] .annotation").waitFor();
     writeFileSync(file, saved.replace("new value", "lost"));
     await page.getByRole("button", { name: "Reload", exact: true }).click({ timeout: 12000 });
     await page.getByText("Unverified notes").waitFor();
-    assert.equal(await strip.count(), 1);
+    // Only one is left. It comes with the code, which can be after the notes.
+    await strip.waitFor();
     writeFileSync(file, saved);
   }
   const clear = { ...target, set: notes.set, clear: true };
+  // The mark stays on its command when another one comes before it.
+  const added = { ...notes, set: "Added" };
+  await press("Control+Shift+p");
+  await page.getByLabel("Find a command").fill("Hide annotations ·");
+  const hides = page.locator("dialog .option");
+  const marked = (set) => page.locator("dialog .chosen").filter({ hasText: set }).waitFor();
+  await marked("Overview");
+  agent("annotate", added);
+  await hides.nth(1).waitFor();
+  assert.match(await hides.first().textContent(), /Added/);
+  await marked("Overview");
+  // When its command goes, another one is marked.
+  agent("annotate", clear);
+  await marked("Added");
+  await press("Escape");
+  agent("annotate", { ...clear, set: added.set });
+  agent("annotate", notes);
+  await marks.first().waitFor();
   assert.deepEqual(mcp("annotate", clear).notes, []);
   await marks.first().waitFor({ state: "detached" });
   await strip.first().waitFor({ state: "detached" });
@@ -708,14 +861,14 @@ export async function viewerActions(
       const requested = page.waitForRequest(
         (r) => r.url().endsWith("/owner/file_rows") && r.postDataJSON().offset > 4000,
       );
+      const empty = reported(page, undefined);
       await strip.click();
       await requested;
       await page.locator(".annotationBox").getByText(far.body).waitFor();
       assert.ok(held);
       await press("Escape");
       await page.locator(".annotationBox").waitFor({ state: "detached" });
-      // Let the last input report settle while the viewport is still empty.
-      await page.waitForTimeout(200);
+      await empty;
       assert.equal(agent("context", target).target, null);
       loaded = reported(page, far.quote);
     } finally {
@@ -804,7 +957,17 @@ export async function viewerActions(
   await page.mouse.move(x, y);
   await page.mouse.up();
   assert.equal(await page.locator(".annotationBox").count(), 0);
-  await strip.click();
+  // An agent's other annotations come and go without replacing the marker
+  // being pressed, which would lose the click.
+  const two = { path: small, lines: [2, 2], quote: "row 2", body: "Read two" };
+  const nine = { path: small, lines: [9, 9], quote: "row 9", body: "Read nine" };
+  agent("annotate", { ...notes, notes: [two, nine] });
+  await strip.nth(1).waitFor();
+  await strip.first().hover();
+  await page.mouse.down();
+  agent("annotate", { ...notes, notes: [two] });
+  await strip.nth(1).waitFor({ state: "detached" });
+  await page.mouse.up();
   await page.locator(".annotationBox").getByText("Read two").waitFor();
   await press("Escape");
   await code.focus();
@@ -821,15 +984,18 @@ export async function viewerActions(
   await row("new value").waitFor();
 }
 
-async function viewerVisits(page, agent, url, review_id, path) {
+async function viewerVisits(page, root, agent, url, review_id, path) {
   // Hold the daemon's actual response while navigation and reports continue.
   let held = Promise.withResolvers();
+  let lost = false;
   const events = "**/owner/events";
   const intercept = async (route) => {
-    if (!held) return route.continue();
+    if (!held && !lost) return route.continue();
     const response = await route.fetch();
-    const { show } = await response.json();
-    if (show) {
+    const { show, ...json } = await response.json();
+    if (lost) return route.fulfill({ response, json });
+    // A poll that began while shows were lost can still bring one afterwards.
+    if (show && held) {
       const gate = Promise.withResolvers();
       held.resolve({ seq: show.seq, release: gate.resolve });
       await gate.promise;
@@ -837,12 +1003,12 @@ async function viewerVisits(page, agent, url, review_id, path) {
     await route.fulfill({ response });
   };
   await page.route(events, intercept);
-  const reported = (ready) =>
+  const reported = (ready, review = review_id) =>
     page.waitForResponse(
       (r) =>
         r.url().endsWith("/owner/viewer_state") &&
         r.ok() &&
-        r.request().postDataJSON().context.snapshot.review_id === review_id &&
+        (r.request().postDataJSON().context.snapshot.review_id ?? null) === review &&
         ready(r.request().postDataJSON()),
     );
   const submitted = () =>
@@ -886,9 +1052,56 @@ async function viewerVisits(page, agent, url, review_id, path) {
     const context = agent("context", { review_id, view });
     assert.equal(context.file, path);
     assert.deepEqual(context.files, {});
+    assert.deepEqual(context.not_shown.locations, ["selection-changes.txt:1"]);
     assert.equal(await page.locator(".agentBanner").count(), 0);
   }
-  await page.unroute(events, intercept);
+  // Who asks about another project in the same window hears nothing of it.
+  const elsewhere = join(root, "elsewhere");
+  mkdirSync(elsewhere);
+  writeFileSync(join(elsewhere, "lib.ts"), "let a = 1;\n");
+  const there = reported(({ context: c }) => c.snapshot.exploration_id, null);
+  await page.evaluate(async (repo) => {
+    const { owner } = await import("/session.js");
+    const { exploration_id } = await (await owner("explore", { repo })).json();
+    location.hash = `explore=${exploration_id}`;
+  }, elsewhere);
+  await there;
+  assert.equal(agent("context", { repo: elsewhere, view }).not_shown, undefined);
+  const back = submitted();
+  await page.goBack();
+  await back;
+  assert.ok(agent("context", { review_id, view }).not_shown);
+  await source("submitted version").waitFor();
+  // A key pressed after a show whose read failed counts once the show is sent again,
+  // or once a daemon that has started again and lost it answers.
+  held = undefined;
+  const location = { path, lines: [2, 2], quote: "shared line" };
+  const compared = (on) =>
+    reported(
+      ({ context: c }) =>
+        c.target?.text === location.quote && (c.snapshot.base_revision === 1) === on,
+    );
+  for (const [compare, loses, then] of [
+    [1, false, false],
+    [undefined, true, true],
+  ]) {
+    const failed = page.waitForResponse((r) => r.status() === 503);
+    const refuse = (route) => {
+      lost = loses;
+      return route.fulfill({ status: 503, body: "{}" });
+    };
+    await page.route("**/owner/get_review", refuse, { times: 1 });
+    agent("show", { review_id, view, compare, locations: [location] });
+    await failed;
+    const settled = compared(then);
+    await page.keyboard.press("d");
+    await settled;
+  }
+  lost = false;
+  await page.unrouteAll({ behavior: "wait" });
+  const alone = compared(false);
+  await page.keyboard.press("d");
+  await alone;
 }
 
 export async function viewerComparison(page, root, env, rvw, { agent, path }) {
@@ -905,7 +1118,7 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   agent("revise", { review_id, head: "WORKTREE" });
   write("live version");
   const source = (text) => page.locator(".code .source").filter({ hasText: text }).first();
-  await viewerVisits(page, agent, url, review_id, path);
+  await viewerVisits(page, root, agent, url, review_id, path);
   const earlier = source("earlier version");
   const compare = page.getByRole("button", { name: "Compare with", exact: true });
   const { view } = mcp("show", { review_id, compare: 1 });
@@ -932,7 +1145,8 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   // A strip jump has its own side even without a checked range in the file.
   const shared = { path, side: "base", lines: [2, 2], quote: "shared line", body: "Shared base" };
   agent("annotate", { review_id, view, set: "Shared", notes: [shared] });
-  const marked = reported(page, shared.quote);
+  // The same words on the other side were reported before.
+  const marked = reported(page, shared.quote, shared.side);
   await page.locator(".threadMarks .annotation").click();
   await marked;
   await page.locator(".annotationBox").getByText(shared.body).waitFor();
@@ -1016,6 +1230,51 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await range("submitted version").waitFor();
   await narration.getByText("Updated label").waitFor();
   await restored;
+  // A comparison or revision chosen while `d` loads wins, and a key pressed after it.
+  const { during, asks, quiet, end } = await heldLoads(page);
+  const stays = async (name, revision) => {
+    await page.locator("footer").getByText(`Revision ${revision}`).waitFor();
+    await comparison(page).filter({ hasText: name }).waitFor();
+    await quiet();
+    assert.equal((await compare.textContent()).trim(), name);
+  };
+  const pick = (revision) => () =>
+    page.getByLabel("Revision", { exact: true }).selectOption(revision);
+  const both = [base, { path, lines: [2, 2], quote: "shared line" }];
+  await during(
+    "d",
+    asks(() => agent("show", { review_id, view, compare: 1, title: "Both", locations: both })),
+  );
+  await stays("Revision 1", 2);
+  await press("d");
+  await stays("None", 2);
+  await during("d", asks(pick("1")));
+  await stays("None", 1);
+  await during(pick("2"), "d");
+  await stays("Revision 1", 2);
+  // The button says what was chosen before it has loaded.
+  await press("d");
+  await stays("None", 2);
+  // A layout chosen in between stays when the comparison is chosen again.
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const previous = () => button("Previous revision").click();
+  await during(
+    previous,
+    () => compare.filter({ hasText: "Revision 1" }).waitFor(),
+    () => button("New only").click(),
+    asks(previous),
+  );
+  await stays("Revision 1", 2);
+  await layout(page, "New only").waitFor();
+  await end();
+  await button("Split").click();
+  // A show loses to a step of the reader that the daemon hears of later.
+  await report(
+    page,
+    () => source("next line").click(),
+    (c) => c.target?.text === "next line",
+  );
+  // After the held loads, because the page reads the review again for a comment.
   run(["show", "--review", review_id, "--at", "working-tree"]);
   await commentOnEarlier("live version");
   const threads = agent("wait", { reviews: [review_id] })
@@ -1147,6 +1406,7 @@ export async function openingShow(browser, root, env, rvw, { agent }) {
   const { mcp } = tools(root, env, rvw);
   await overlappingLaunches(browser, root, env, agent, mcp);
   await openingDelivery(browser, root, env, agent, mcp);
+  await openingKey(browser, root, env, agent);
   for (const order of ["tree first", "open first", "reader click"]) {
     const { repo, location } = openingFixture(root, order);
     const files = { include: "txt$" };
@@ -1222,6 +1482,54 @@ export async function openingShow(browser, root, env, rvw, { agent }) {
     } finally {
       tree.resolve();
       open.resolve();
+      await page.close();
+    }
+  }
+}
+
+// What the show that opened the window points at comes just after the code. A key
+// that the reader pressed in between still counts.
+async function openingKey(browser, root, env, agent) {
+  const old = { path: "a.txt", side: "base", lines: [1, 1], quote: "Default file" };
+  for (const locations of [[old], [old, { path: "z.txt", lines: [1, 1], quote: "First line" }]]) {
+    const { repo } = openingFixture(root, `key first ${locations.length}`);
+    const git = (...args) => execFileSync("git", args, { cwd: repo, env });
+    git("init", "-q");
+    git("add", ".");
+    git("-c", "user.name=Example", "-c", "user.email=e@example.invalid", "commit", "-qm", "Start");
+    writeFileSync(join(repo, "a.txt"), "Changed file\n");
+    agent("show", { repo, compare: "HEAD", locations });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const code = Promise.withResolvers();
+    const sent = Promise.withResolvers();
+    let delivered = false;
+    try {
+      await page.route("**/owner/events", async (route) => {
+        if (delivered) return route.continue();
+        const response = await route.fetch();
+        delivered = !!(await response.json()).show;
+        if (delivered) {
+          sent.resolve();
+          await code.promise;
+        }
+        await route.fulfill({ response });
+      });
+      const file = readFileSync(join(env.HOME, "launch"), "utf8");
+      await page.goto(pathToFileURL(file).href, { waitUntil: "commit" });
+      await page.locator(".code .row").first().waitFor();
+      // A key that comes before the show has left the daemon ends it.
+      const late = page.waitForTimeout(10_000).then(() => assert.fail("The show did not come"));
+      await Promise.race([sent.promise, late]);
+      const loads = await heldLoads(page);
+      const list = async () => {
+        code.resolve();
+        await page.locator(".agentPlace").first().waitFor();
+      };
+      await loads.during("d", locations.length > 1 ? list : loads.asks(code.resolve));
+      await comparison(page).getByText("None").waitFor();
+    } finally {
+      code.resolve();
       await page.close();
     }
   }
@@ -1351,9 +1659,16 @@ async function startupRecovery(browser, env, agent, mcp, repo, path) {
         return route.continue();
       });
       const file = readFileSync(join(env.HOME, "launch"), "utf8");
-      const ready = persistent
-        ? page.waitForResponse((r) => r.url().endsWith("/owner/viewer_close") && r.ok())
-        : reported(page, "label 5");
+      // The retries come first, and have a time of their own.
+      let seen = 0;
+      const retried = page.waitForRequest(
+        (r) => r.url().endsWith(`/owner/${action}`) && ++seen === 4,
+      );
+      const ready = retried.then(() =>
+        persistent
+          ? page.waitForResponse((r) => r.url().endsWith("/owner/viewer_close") && r.ok())
+          : reported(page, "label 5"),
+      );
       await Promise.all([ready, page.goto(pathToFileURL(file).href, { waitUntil: "commit" })]);
       if (persistent) {
         assert.equal(attempts, 4, endpoint);
@@ -1940,6 +2255,309 @@ export async function checkedRanges(page, root, env, rvw, { agent }) {
   agent("withdraw", { review_id });
 }
 
+// Whatever loads, the toolbar shows a layout or comparison as soon as it is chosen.
+export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
+  const { repo } = tools(root, env, rvw);
+  const path = "selection-changes.txt";
+  const { review_id, url } = agent("submit", {
+    repo,
+    base: "HEAD~1",
+    head: "HEAD",
+    items: [
+      { path: "selection-peek.js" },
+      { path: "selection-additions.txt" },
+      { id: "slow", path },
+      { id: "old", path: "selection-offset.txt", base_lines: [[660, 660]] },
+    ],
+  });
+  await page.goto(url);
+  await page.locator(".code .row").first().waitFor();
+  const press = (key) => page.keyboard.press(key);
+  const button = (name) => page.locator(".segment").getByRole("button", { name, exact: true });
+  const on = (name) => page.locator('.segment [aria-pressed="true"]').getByText(name).waitFor();
+  const against = page.locator('.selector[aria-label="Compare with"]');
+  const compared = (yes) => against.filter({ [yes ? "hasNotText" : "hasText"]: "None" }).waitFor();
+  let gate = Promise.withResolvers();
+  await page.route("**/owner/file_rows", async (route) => {
+    await gate.promise;
+    await route.continue();
+  });
+  await routesApply(page);
+  const asks = (layout) =>
+    page.waitForRequest((r) => {
+      const input = r.url().endsWith("/owner/file_rows") && r.postDataJSON();
+      return input?.path === path && input.layout === layout;
+    });
+  // Its rows do not come yet. A choice does not wait for them, and asks for its own.
+  await Promise.all([asks("unified"), page.locator('[data-item="slow"] .itemLink').click()]);
+  await Promise.all([asks("split"), button("Split").click()]);
+  await on("Split");
+  for (const [choose, name] of [
+    [() => button("New only").click(), "New only"],
+    [() => button("Unified").click(), "Unified"],
+    [() => button("Changes only").click(), "Changes only"],
+    [() => button("Whole file").click(), "Whole file"],
+    [() => press("u"), "New only"],
+    [() => press("z"), "Changes only"],
+    [() => press("z"), "Whole file"],
+    [() => press("s"), "Split"],
+  ]) {
+    await choose();
+    await on(name);
+  }
+  // Without the comparison there is no layout to choose.
+  for (const yes of [false, true]) {
+    await press("d");
+    await compared(yes);
+    await button("Split").waitFor({ state: yes ? "visible" : "detached" });
+  }
+  gate.resolve();
+  await page.locator(".code.split .row").first().waitFor();
+  // The comparison itself is on its way. A key has nothing to act on once it is
+  // off, but a button also counts for the next one.
+  const loads = await heldLoads(page);
+  await loads.during(
+    "d",
+    () => compared(false),
+    () => button("New only").click(),
+    () => on("New only"),
+    "s",
+    () => on("New only"),
+  );
+  await button("New only").waitFor({ state: "detached" });
+  await loads.during(
+    "d",
+    () => compared(true),
+    () => on("New only"),
+    "z",
+    () => on("Changes only"),
+  );
+  await layout(page, "New only").waitFor();
+  await layout(page, "Changes only").waitFor();
+  // The comparison on screen can be chosen again while it is about to go.
+  await loads.during("d", async () => {
+    await against.click();
+    await page.locator(".picker .choices button").filter({ hasText: "HEAD~1" }).click();
+    await compared(true);
+  });
+  await comparison(page).getByText("HEAD~1").waitFor();
+  await loads.end();
+  // Only the rows of an old line say which new one it leads to.
+  // Without an answer to that, the file still opens.
+  for (const [key, chosen, line, status] of [
+    ["d", () => compared(false), 310],
+    ["u", () => on("New only"), 310],
+    ["u", () => on("New only"), 1, 500],
+  ]) {
+    await page.goto(url);
+    await page.locator(".code .row").first().waitFor();
+    gate = Promise.withResolvers();
+    await page.route("**/owner/file_rows", async (route) => {
+      await gate.promise;
+      if (status && route.request().postDataJSON().locate) await route.fulfill({ status });
+      else await route.continue();
+    });
+    await routesApply(page);
+    await page.locator('[data-item="old"] .itemLink').click();
+    await page.locator('[data-item="old"].current').waitFor();
+    await press(key);
+    await chosen();
+    gate.resolve();
+    await page.locator("footer").getByText(`head line ${line} `).waitFor();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  // A comparison that never comes holds up the next item, but not for good.
+  await page.goto(url);
+  await page.locator(".code .row").first().waitFor();
+  await page.route("**/owner/get_review", () => {});
+  await routesApply(page);
+  const unanswered = page.waitForRequest("**/owner/get_review");
+  await press("d");
+  await unanswered;
+  const second = page.locator(".items .item.current:nth-child(2)");
+  await press("j");
+  assert.equal(await second.count(), 0);
+  await page.evaluate(() => {
+    const now = performance.now.bind(performance);
+    performance.now = () => now() + 10_000;
+  });
+  await press("j");
+  await second.waitFor();
+  await page.locator(".messages").getByText("The comparison took too long.").waitFor();
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  // Back to a comparison that does not come either. A step that leads nowhere
+  // asks for it again, so that the page ends where the address says.
+  await page.locator('[data-item="old"] .itemLink').click();
+  await page.locator('[data-item="old"].current').waitFor();
+  await page.locator(".code .row").first().waitFor();
+  await press("d");
+  await compared(false);
+  await page.locator("footer").getByText("head line").waitFor();
+  await page.route("**/owner/get_review", () => {}, { times: 1 });
+  await routesApply(page);
+  const back = page.waitForRequest("**/owner/get_review");
+  await press("Alt+ArrowLeft");
+  await back;
+  await page.evaluate(() => {
+    const now = performance.now.bind(performance);
+    performance.now = () => now() + 10_000;
+  });
+  await press("j");
+  await compared(true);
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  // A number past any file is only outside of this one.
+  await press("Control+g");
+  await page.getByLabel("Line number").fill("9".repeat(20));
+  await press("Enter");
+  await page.locator(".messages").getByText("Range is outside the file").waitFor();
+  // Slow rows are waited for, as long as some come. With all of their requests the
+  // rows of `u` take longer than `d` waits for rows that never come.
+  await page.goto(url);
+  await page.locator(".code .row").first().waitFor();
+  await page.route("**/owner/file_rows", async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    await route.continue();
+  });
+  await routesApply(page);
+  await page.locator('[data-item="old"] .itemLink').click();
+  await page.locator('[data-item="old"].current').waitFor();
+  await press("u");
+  await press("d");
+  await compared(false);
+  await page.locator("footer").getByText("head line 310 ").waitFor({ timeout: 15000 });
+  await page.unrouteAll({ behavior: "wait" });
+  // Back leads out of this page, and can fail. The keys go on.
+  await page.goto(url);
+  await page.locator(".code .row").first().waitFor();
+  await page.route(/\/r\/rv_/, (route) => route.abort("aborted"));
+  await routesApply(page);
+  const failed = page.waitForEvent("requestfailed");
+  await press("Alt+ArrowLeft");
+  await failed;
+  await press("d");
+  await comparison(page).getByText("None").waitFor();
+  await page.unrouteAll({ behavior: "wait" });
+  agent("withdraw", { review_id });
+}
+
+// A page that the browser keeps comes back as it was left. Whatever it waited for
+// then is over. Playwright turns that cache off, so `open` starts a browser with it.
+export async function pagesBroughtBack(open, root, env, rvw, { agent }) {
+  const { repo } = tools(root, env, rvw);
+  const path = "selection-peek.js";
+  const submit = (title, ...paths) =>
+    agent("submit", {
+      repo,
+      base: "HEAD~1",
+      head: "HEAD",
+      title,
+      items: paths.map((path) => ({ path })),
+    });
+  const first = submit("First page", path);
+  const second = submit("Second page", "selection-offset.txt", "selection-additions.txt");
+  const config = (...args) => execFileSync(rvw, ["config", ...args], { env, cwd: repo });
+  const text = readFileSync(join(repo, path), "utf8");
+  execFileSync(rvw, ["open", "--browser"], { env, cwd: repo });
+  const browser = await open({ ignoreDefaultArgs: ["--disable-back-forward-cache"] });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    await page.addInitScript(() =>
+      window.addEventListener("pageshow", (e) => {
+        window.broughtBack = e.persisted;
+      }),
+    );
+    const file = readFileSync(join(env.HOME, "launch"), "utf8");
+    await page.goto(pathToFileURL(file).href, { waitUntil: "commit" });
+    await page.locator(".launcher").waitFor();
+    const press = (key) => page.keyboard.press(key);
+    const rows = () => page.locator(".code .row").first().waitFor();
+    const visit = async ({ url }) => {
+      await page.goto(url);
+      await rows();
+    };
+    // Goes to the other page and back. It has to be the same page again.
+    const returns = async (key, title) => {
+      await press(key);
+      await page.waitForFunction(
+        (title) => window.broughtBack === true && document.title.startsWith(title),
+        title,
+      );
+    };
+    const against = (name) => comparison(page).filter({ hasText: name }).waitFor();
+    const current = (n) => page.locator(`.items .item.current:nth-child(${n})`).waitFor();
+    await visit(first);
+    await visit(second);
+    // The page was left with the key itself.
+    await returns("Alt+ArrowLeft", "First page");
+    await returns("Alt+ArrowRight", "Second page");
+    await press("s");
+    await layout(page, "Split").waitFor();
+    await page.locator(".code.split").waitFor();
+    assert.equal(await page.title(), "Second page · Review Master");
+    // With a comparison on its way, and keys behind it.
+    const loads = /\/owner\/(get_review|get_exploration|explore)$/;
+    const leaves = async (...keys) => {
+      const hold = (route) =>
+        route.request().postDataJSON().watching === undefined ? undefined : route.continue();
+      await page.route(loads, hold);
+      await routesApply(page);
+      const asked = page.waitForRequest(loads);
+      const [start, ...others] = keys;
+      await (typeof start === "string" ? press(start) : start());
+      await asked;
+      for (const key of others) await press(key);
+      await page.goto(first.url, { waitUntil: "commit" });
+      await page.unroute(loads, hold);
+      await rows();
+    };
+    await leaves("d", "j", "s");
+    await returns("Alt+ArrowLeft", "Second page");
+    await against("HEAD~1");
+    await layout(page, "Split").waitFor();
+    for (const name of ["None", "HEAD~1"]) {
+      await press("d");
+      await against(name);
+    }
+    // On its way back to an item of its own: the address already names that one.
+    await press("j");
+    await current(2);
+    await rows();
+    await leaves("Alt+ArrowLeft");
+    await returns("Alt+ArrowLeft", "Second page");
+    await current(1);
+    await press("j");
+    await current(2);
+    // With a Reload.
+    config("set", "viewer.refresh_ms=500");
+    const id = await page.evaluate(
+      async ([repo, path]) => {
+        const { owner } = await import("/session.js");
+        const input = { path: `${repo}/${path}`, at: "WORKTREE", compare: "HEAD" };
+        return (await (await owner("explore", input)).json()).exploration_id;
+      },
+      [repo, path],
+    );
+    await visit({ url: new URL(`/#explore=${id}`, second.url).href });
+    const title = await page.title();
+    // A line on screen, or the page would go on by itself.
+    writeFileSync(join(repo, path), text.replace("\n", " // Changed\n"));
+    const reload = page.getByRole("button", { name: "Reload", exact: true });
+    await reload.waitFor({ timeout: 12000 });
+    await leaves(() => reload.click(), "d");
+    await returns("Alt+ArrowLeft", title);
+    await reload.waitFor();
+    await against("HEAD");
+    await press("d");
+    await against("None");
+  } finally {
+    await browser.close();
+    writeFileSync(join(repo, path), text);
+    config("unset", "viewer.refresh_ms");
+  }
+  for (const { review_id } of [first, second]) agent("withdraw", { review_id });
+}
+
 export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const { repo } = tools(root, env, rvw);
   const path = "selection-offset.txt";
@@ -1962,11 +2580,130 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const count = (tab, value) => tab.locator(".items .fold").getByText(value).waitFor();
   const at = (tab, value) => tab.locator(".banner").filter({ hasText: value }).waitFor();
 
+  const marked = (name) =>
+    page.locator(".items .rangeRow.current").filter({ hasText: name }).waitFor();
+
+  await page.locator(".code:focus .source").first().waitFor();
+  await marked("1");
+  // The entry's name has its ranges, also while they are listed below it.
+  const entry = page.locator('.itemLink[aria-current="true"]');
+  await entry.filter({ hasText: "−700 · 1, 100–101" }).waitFor();
+  // The key's default gives way to a command that the person gave it.
+  const config = (...args) => execFileSync(rvw, ["config", ...args], { env, cwd: repo });
+  config("set", 'shortcuts.new_side=["Shift-x"]');
+  await page.getByTitle("New only (Shift-x)").waitFor();
+  await page.keyboard.press("Shift+X");
+  await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
+  config("unset", "shortcuts.new_side");
+  await page.getByTitle("New only (u)").waitFor();
+  await page.keyboard.press("u");
+  await page.locator('[title^="New only"][aria-pressed="false"]').waitFor();
+  await marked("1");
+  await count(page, "0/3");
+  // Before any move the key ticks the first range, and pressing it again changes nothing.
+  for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+X");
+  await count(page, "1/3");
+  await box(page, "1").click();
+  await count(page, "0/3");
   // Going to a range marks it as current and ticks nothing.
   await row(page, "100–101").getByRole("button").click();
   await at(page, "Range 2 of 3");
-  await page.locator(".items .rangeRow.current").getByText("100–101").waitFor();
+  await marked("100–101");
   await count(page, "0/3");
+  // Without the comparison the reader is still at that range, and the key ticks it.
+  await page.keyboard.press("d");
+  await at(page, "Range 2 of 2");
+  await marked("100–101");
+  await page.keyboard.press("Shift+X");
+  await count(page, "1/3");
+  await box(page, "100–101").click();
+  await count(page, "0/3");
+  // Until its rows are there the code cannot take the focus from the box.
+  await page.locator(".code .row").first().waitFor();
+  await page.locator(".code").focus();
+  await page.keyboard.press("d");
+  await at(page, "Range 2 of 3");
+  // A base range is not there meanwhile, so the key has nothing to tick.
+  await row(page, "700").getByRole("button").click();
+  await at(page, "Range 3 of 3");
+  await page.locator("footer").getByText("base line 700").waitFor();
+  await page.keyboard.press("d");
+  await page.locator("footer").getByText("head line").waitFor();
+  await page.keyboard.press("Shift+X");
+  await count(page, "0/3");
+  await page.keyboard.press("d");
+  await at(page, "Range 3 of 3");
+  await marked("700");
+  // New only gives way to Split for an old line. Choosing it again hides the
+  // range and says so, also after a reload.
+  const pressed = (name) => page.locator('[aria-pressed="true"]').getByText(name).waitFor();
+  const code = page.locator(".code");
+  for (const key of ["u", "z"]) {
+    await code.focus();
+    await page.keyboard.press(key);
+    await at(page, "Range 3 of 3 · base line 700 · hidden");
+    await page.reload();
+    await at(page, "Range 3 of 3 · base line 700 · hidden");
+    await pressed("New only");
+  }
+  await pressed("Changes only");
+  // Another comparison of the file leaves it hidden, and a step to it shows it.
+  await page.keyboard.press("d");
+  await comparison(page).getByText("None").waitFor();
+  await page.keyboard.press("d");
+  await at(page, "Range 3 of 3 · base line 700 · hidden");
+  await page.keyboard.press("Shift+K");
+  await at(page, "Range 2 of 3");
+  await page.keyboard.press("Shift+J");
+  await at(page, "Range 3 of 3 · base line 700 · Split for old lines");
+  await code.focus();
+  await page.keyboard.press("d");
+  await page.getByText("Split for old lines").waitFor({ state: "detached" });
+  await page.keyboard.press("d");
+  await at(page, "Split for old lines");
+  await page.keyboard.press("u");
+  await at(page, "hidden");
+  // A comment on the old side of a changed line is on its new version.
+  const old = { path, side: "base", lines: [800, 800], quote: "stable 800", body: "The old total" };
+  const set = { review_id, set: "Old", notes: [old] };
+  agent("annotate", set);
+  await page.locator(".threadMarks .annotation").click();
+  await page.locator(".annotationBox").getByText("The old total").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator('.row[aria-label*="total = gross"] .marker.annotation').click();
+  await page.locator(".annotationBox").getByText("The old total").waitFor();
+  await page.keyboard.press("Escape");
+  agent("annotate", { ...set, notes: undefined, clear: true });
+  // The first click on its box shows it, and the second one ticks it.
+  await box(page, "700").click();
+  await page.locator(".messages").getByText("Showing the old lines.").waitFor();
+  await at(page, "Range 3 of 3 · base line 700 · Split for old lines");
+  await page.locator(".code.split .currentRange").waitFor();
+  await count(page, "0/3");
+  await box(page, "700").click();
+  await count(page, "1/3");
+  await box(page, "700").click();
+  await count(page, "0/3");
+  // A new line brings New only back.
+  await row(page, "1").getByRole("button").click();
+  await page.locator(".code:not(.split) .currentRange").waitFor();
+  assert.equal(await page.getByText("Split for old lines").count(), 0);
+  await row(page, "700").getByRole("button").click();
+  await code.focus();
+  await page.keyboard.press("s");
+  await at(page, "Range 3 of 3");
+  await marked("700");
+  // It is second in a snapshot whose file is too short for the range before it.
+  const file = join(repo, path);
+  const text = readFileSync(file, "utf8");
+  writeFileSync(file, text.split("\n").slice(0, 50).join("\n"));
+  await page.locator('.selector[aria-label="At"]').click();
+  await page.locator(".picker button").filter({ hasText: "Working tree" }).click();
+  await at(page, "Range 2 of 2 · base line 700");
+  writeFileSync(file, text);
+  await page.goto(url);
+  await row(page, "100–101").getByRole("button").click();
+  await at(page, "Range 2 of 3");
   // Tab reaches the box, Space ticks it and the focus stays there.
   await whole(page).focus();
   for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
@@ -1989,8 +2726,9 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await second.goto(pathToFileURL(file).href, { waitUntil: "commit" });
     await at(second, "Range 2 of 3");
     await count(second, "1/3");
-    await box(page, "100–101").click();
+    await second.keyboard.press("Shift+X");
     await count(second, "2/3");
+    await count(page, "2/3");
     // The page still shows the old list when it sends this tick.
     await page.route(
       "**/owner/check_range",
@@ -2006,6 +2744,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     );
     await box(page, "1").click();
     await page.locator(".messages").getByText("The item now points somewhere else").waitFor();
+    // The reader was at 100–101, which is gone.
+    await page.locator(".items .item.current").waitFor({ state: "detached" });
     await count(page, "0/3");
     agent("amend", { review_id, revision: 1, items });
     await row(page, "100–101").waitFor();
@@ -2018,23 +2758,561 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     }
     await whole(second).click();
     await count(page, "0/3");
+    // A press does nothing once another range has taken the row under it.
+    const amend = (first) => {
+      const lines = [first, item.lines[1]];
+      agent("amend", { review_id, revision: 1, items: [{ ...item, lines }, items[1]] });
+    };
+    await box(page, "1").hover();
+    await page.mouse.down();
+    amend([9, 9]);
+    await row(page, "9").waitFor();
+    // The reader's own range is still there, and with it the place in the list.
+    await marked("100–101");
+    await page.mouse.up();
+    assert.equal(await box(page, "9").isChecked(), false);
+    await box(page, "9").focus();
+    await page.keyboard.down("Space");
+    amend([1, 1]);
+    await row(page, "1").waitFor();
+    await page.keyboard.down("Space");
+    await page.keyboard.up("Space");
+    assert.equal(await box(page, "1").isChecked(), false);
+    await count(page, "0/3");
+    // Nor does it clear what another window ticked meanwhile.
+    await box(page, "1").hover();
+    await page.mouse.down();
+    await box(second, "1").click();
+    await count(page, "1/3");
+    await page.mouse.up();
+    assert.equal(await box(page, "1").isChecked(), true);
+    await box(page, "1").click();
+    await count(page, "0/3");
+    // The open code only takes over the marks. A comment being written stays.
+    await page.locator(".code").focus();
+    await page.keyboard.press("c");
+    const comment = page.locator(".blurb textarea");
+    await comment.fill("Which label?");
+    const mark = page.locator('.code .row[aria-label^="head line 104,"] .cell.range');
+    amend([104, 104]);
+    await mark.waitFor();
+    await marked("100–101");
+    assert.equal(await comment.inputValue(), "Which label?");
+    await comment.fill("");
+    await page.keyboard.press("Escape");
+    amend([1, 1]);
+    await mark.waitFor({ state: "detached" });
+    // An item opened from the list has a place without a chosen range. It stays the
+    // reader's, whatever comes before it or around it.
+    const lines = (...lines) =>
+      agent("amend", { review_id, revision: 1, items: [{ ...item, lines }, items[1]] });
+    lines([100, 101]);
+    await row(page, "1").waitFor({ state: "detached" });
+    for (const id of ["last", "many"]) await page.locator(`[data-item="${id}"] .itemLink`).click();
+    await marked("100–101");
+    // What is open beside the code does not notice.
+    const note = { path, lines: [100, 101], quote: "stable 100\nstable 101", body: "A pair" };
+    agent("annotate", { review_id, set: "Pairs", notes: [note] });
+    await page.locator(".code").focus();
+    await page.keyboard.press("Control+f");
+    const find = page.locator(".findBar");
+    await find.getByLabel("Search in the file").fill("stable 10");
+    const match = (n) => find.getByText(`${n} / 12`, { exact: true }).waitFor();
+    await match(0);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await match(2);
+    await page.locator(".threadMarks .annotation").click();
+    const strip = page.locator(".marks canvas").first();
+    const drawing = await strip.evaluate((canvas) => canvas.toDataURL());
+    const scrolled = await page.locator(".items").evaluateHandle((list) => {
+      list.style.maxHeight = "60px";
+      list.scrollTop = list.scrollHeight;
+      return { list, top: list.scrollTop };
+    });
+    lines([1, 1], [90, 120], [100, 101]);
+    await mark.waitFor();
+    await page.waitForFunction(
+      (before) => document.querySelector(".marks canvas").toDataURL() !== before,
+      drawing,
+    );
+    await marked("100–101");
+    await page.locator(".annotationBox").getByText("A pair").waitFor();
+    await page.keyboard.press("Escape");
+    await match(2);
+    await find.getByLabel("Search in the file").press("Enter");
+    await match(3);
+    // Rows that came in above the reader can only add to it.
+    const [top, now] = await scrolled.evaluate(({ list, top }) => {
+      const now = list.scrollTop;
+      list.style.maxHeight = "";
+      return [top, now];
+    });
+    assert.ok(top > 0 && now >= top, `the list went from ${top} to ${now}`);
+    // Find goes on from another item, also to a line that is not loaded.
+    await page.getByRole("button", { name: "Unified", exact: true }).click();
+    await find.getByLabel("Search in the file").fill("stable 80");
+    await find.getByText("0 / 11", { exact: true }).waitFor();
+    await page.locator('[data-item="last"] .itemLink').click();
+    await page.locator("footer").getByText("head line 300").waitFor();
+    await find.getByLabel("Search in the file").press("Enter");
+    await page.locator("footer").getByText("base line 800").waitFor();
+    await page.locator('[data-item="last"] .itemLink').click();
+    await page.locator("footer").getByText("head line 300").waitFor();
+    await find.getByText("0 / 11", { exact: true }).waitFor();
+    await find.getByLabel("Search in the file").press("Shift+Enter");
+    await page
+      .locator("footer")
+      .getByText(/head line 81\b/)
+      .waitFor();
+    await page.locator('[data-item="many"] .itemLink').click();
+    await page.keyboard.press("Escape");
+    // A place that an agent shows in this file is in front of an open note. What
+    // it says goes when the reader moves on.
+    const place = { path, lines: [150, 150], quote: "stable 150", reason: "Look here" };
+    const shown = page.locator(".agentBanner").getByText("Look here");
+    await page.locator(".threadMarks .annotation").click();
+    await page.locator(".annotationBox").getByText("A pair").waitFor();
+    agent("show", { review_id, locations: [place] });
+    await shown.waitFor();
+    await page.locator(".annotationBox").waitFor({ state: "detached" });
+    await code.focus();
+    const forms = [".wrap", ":not(.wrap)"];
+    if (await page.locator(".code.wrap").count()) forms.reverse();
+    for (const form of forms) {
+      await page.keyboard.press("y");
+      await page.locator(`.code${form} .active`).filter({ hasText: "stable 150" }).waitFor();
+    }
+    await shown.waitFor();
+    await row(page, "100–101").getByRole("button").click();
+    await shown.waitFor({ state: "detached" });
+    await marked("100–101");
+    // A reload before Back has loaded shows where it leads, and then so does Forward.
+    const many = page.url();
+    await page.locator('[data-item="last"] .itemLink').click();
+    await page.locator("footer").getByText("head line 300").waitFor();
+    const last = page.url();
+    assert.notEqual(last, many);
+    // Its entry now has a layout.
+    for (let i = 0; i < 2; i++) await page.keyboard.press("s");
+    const loading = page.waitForRequest("**/owner/get_review");
+    await page.route("**/owner/get_review", () => {});
+    await page.keyboard.press("Alt+ArrowLeft");
+    await loading;
+    await page.unroute("**/owner/get_review");
+    await page.reload();
+    await marked("100–101");
+    assert.equal(page.url(), many);
+    // Quick keys end where slow ones do: each acts on what those before it lead to.
+    const loads = await heldLoads(page);
+    const { during, asks } = loads;
+    // The second key also waits for the browser to say where the first one leads.
+    await during(() =>
+      page.evaluate(() => {
+        const press = (init) =>
+          document.dispatchEvent(new KeyboardEvent("keydown", { ...init, cancelable: true }));
+        press({ key: "ArrowRight", altKey: true });
+        press({ key: "s" });
+      }),
+    );
+    for (const again of [true, false]) {
+      await page.locator("footer").getByText("head line 300").waitFor();
+      assert.equal(page.url(), last);
+      await layout(page, "Split").waitFor();
+      if (!again) break;
+      // The entry has it too.
+      await page.goBack();
+      await marked("100–101");
+      await page.goForward();
+    }
+    await page.keyboard.press("s");
+    // Changes only hides an item's range that nobody chose, and says so. The entry
+    // that Forward returned to keeps that.
+    await code.focus();
+    await page.keyboard.press("z");
+    await at(page, "Range 1 of 1 · head line 300 · hidden");
+    await page.reload();
+    await at(page, "Range 1 of 1 · head line 300 · hidden");
+    // So does an item that opens like that.
+    await page.locator('[data-item="many"] .itemLink').click();
+    await page.locator('[aria-pressed="true"]').getByText("Whole file").waitFor();
+    await page.locator(".code .row").first().waitFor();
+    await page.keyboard.press("z");
+    await page.locator('[data-item="last"] .itemLink').click();
+    await at(page, "Range 1 of 1 · head line 300 · hidden");
+    await code.focus();
+    await page.keyboard.press("z");
+    await page.locator('[data-item="many"] .itemLink').click();
+    await row(page, "100–101").getByRole("button").click();
+    // The range survives opening the file again in any form.
+    for (const key of ["y", "y", "s", "s", "z", "z"]) {
+      await page.locator(".code").focus();
+      await page.keyboard.press(key);
+      await page.locator(".code .row").first().waitFor();
+      await marked("100–101");
+    }
+    const compared = (on) =>
+      comparison(page)
+        .filter({ [on ? "hasNotText" : "hasText"]: "None" })
+        .waitFor();
+    let sent = 0;
+    const again = page.waitForRequest(
+      (request) => request.url().endsWith("/owner/get_review") && ++sent === 2,
+    );
+    // Only the second `u` has a comparison to act on.
+    await during("d", "u", "d", "u");
+    await again;
+    await compared(true);
+    await layout(page, "New only").waitFor();
+    // Going elsewhere meanwhile keeps the comparison off, and drops a step. An item with
+    // old lines needs the comparison.
+    await during(
+      "d",
+      "k",
+      asks(() => page.locator('[data-item="last"] .itemLink').click()),
+    );
+    await compared(false);
+    await page.locator('[data-item="last"].current').waitFor();
+    const only = (value) => layout(page, value ? "Changes only" : "Whole file").waitFor();
+    await page.locator('[data-item="many"] .itemLink').click();
+    await page.keyboard.press("z");
+    await compared(true);
+    await only(true);
+    await page.keyboard.press("z");
+    await only(false);
+    // The entry of the next item never had the comparison.
+    await during("d", "j");
+    await page.locator('[data-item="last"].current').waitFor();
+    await compared(false);
+    await page.goBack();
+    await page.locator('[data-item="many"].current').waitFor();
+    await compared(false);
+    await page.goBack();
+    await compared(true);
+    // Back shows its entry as it was, whatever was on its way before.
+    await page.locator('[data-item="last"] .itemLink').click();
+    await page.locator('[data-item="last"].current').waitFor();
+    await during(
+      "d",
+      asks(() => page.goBack()),
+    );
+    await page.locator('[data-item="many"].current').waitFor();
+    await page.goForward();
+    await page.locator('[data-item="last"].current').waitFor();
+    await page.locator('[data-item="many"] .itemLink').click();
+    await compared(true);
+    await during("d", () => row(page, "100–101").getByRole("button").click());
+    await marked("100–101");
+    await compared(true);
+    // So does a place that an agent shows on the old side.
+    const gone = { path, side: "base", lines: [800, 800], quote: "stable 800", reason: "Was here" };
+    await during(
+      "d",
+      asks(() => agent("show", { review_id, compare: "base", locations: [gone] })),
+    );
+    await loads.quiet();
+    await page.locator("footer").getByText("base line 800").waitFor();
+    await page.goBack();
+    await marked("100–101");
+    // A key after the show leaves the comparison, for the same line of the new side.
+    const kept = { path, side: "base", lines: [700, 700], quote: "stable 700", reason: "Here" };
+    await saved(() => Number(!agent("context", { review_id }).snapshot.exploration_id), 1);
+    await during(() => agent("show", { review_id, locations: [kept] }), "d");
+    await compared(false);
+    await loads.quiet();
+    await page.locator("footer").getByText("head line 701").waitFor();
+    await page.goBack();
+    await page.locator("footer").getByText("base line 700").waitFor();
+    await compared(true);
+    await page.goBack();
+    await marked("100–101");
+    // One that fails is not asked for again.
+    const refused = await loads.refuse(async () => {
+      await page.keyboard.press("d");
+      await page.locator(".messages").getByText("Cannot complete get_review").waitFor();
+    });
+    assert.equal(refused, 1);
+    await loads.end();
+    // The base range that the item also has does not end New only.
+    await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
+    await page.keyboard.press("u");
+    // A reload keeps the range and what is on screen.
+    await page.locator(".code .number + .number").first().waitFor();
+    let far = await code.evaluate((el) => {
+      el.scrollTop = 200 * parseFloat(getComputedStyle(el).lineHeight) + 5;
+      return el.scrollTop;
+    });
+    await page.locator("#row-200 .source").first().waitFor();
+    await page.reload();
+    const stays = () =>
+      page.waitForFunction((far) => document.querySelector(".code")?.scrollTop === far, far);
+    await stays();
+    await marked("100–101");
+    // So do leaving the page and coming back, at the last place and not at the reload's.
+    far = await code.evaluate((el) => {
+      el.scrollTop += 1000;
+      return el.scrollTop;
+    });
+    await page.goto("about:blank");
+    await page.goBack();
+    await stays();
+    await marked("100–101");
+    // A link to the same address opens the place that its entry names.
+    const scroll = (top) => code.evaluate((el, top) => el.scrollTo(0, top), top);
+    await scroll(0);
+    await page.goto(page.url());
+    await stays();
+    // Forward returns to the last place too, once another entry has loaded.
+    far = 400;
+    await scroll(far);
+    await page.goto("about:blank");
+    const here = page.waitForEvent("load");
+    // Not at once, because the page has to answer before it goes.
+    await page.evaluate(() => void setTimeout(() => history.go(-2)));
+    await here;
+    await page.locator(".code .row").first().waitFor();
+    await page.goForward();
+    await stays();
+    await page.keyboard.press("Shift+X");
+    await count(page, "1/4");
+    assert.equal(await box(page, "100–101").isChecked(), true);
+    lines([100, 101]);
+    await row(page, "100–101").getByRole("button").click();
+    await at(page, "Range 1 of 2");
+    // Marks that could not be read come once the daemon answers again.
+    let asked = 0;
+    await page.route("**/owner/file_rows", (route) => {
+      if (route.request().postDataJSON().lines?.length === 2) asked++;
+      return route.abort();
+    });
+    lines([100, 101], [104, 104]);
+    await page.locator(".messages").getByText("Failed to fetch").waitFor();
+    assert.equal(await mark.count(), 0);
+    await page.route("**/owner/events", (route) => route.abort(), { times: 1 });
+    agent("amend", { review_id, revision: 1, title: "Lost" });
+    await page.locator(".messages").getByText("Reconnecting").waitFor();
+    // Losing the daemon is no reason to ask again.
+    assert.equal(asked, 1);
+    await page.unroute("**/owner/file_rows");
+    // The next poll is answered when there is something to tell.
+    agent("amend", { review_id, revision: 1, title: "Back" });
+    await mark.waitFor();
+    // A chosen range says its new number, and steps go on from it.
+    lines([1, 1], [50, 50], [100, 101]);
+    await at(page, "Range 3 of 4");
+    await page.keyboard.press("Shift+J");
+    await at(page, "Range 4 of 4");
+    // Of two ranges on the same lines, the key ticks the one on the reader's side,
+    // as soon as the list marks it. The rows around it can still be on their way.
+    const rest = Promise.withResolvers();
+    await page.route("**/owner/file_rows", async (route) => {
+      if (!route.request().postDataJSON().marks) await rest.promise;
+      await route.continue();
+    });
+    const same = { ...item, lines: [item.lines[0], ...item.base_lines] };
+    agent("amend", { review_id, revision: 1, items: [same, items[1]] });
+    await row(page, "700").nth(1).getByRole("button").click();
+    await marked("700Base");
+    await page.keyboard.press("Shift+X");
+    await count(page, "1/3");
+    rest.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+    assert.equal(await box(page, "700").last().isChecked(), true);
+    agent("amend", { review_id, revision: 1, items });
+    await row(page, "100–101").waitFor();
+    await count(page, "0/3");
+    // The list read after a check can arrive once a later tick is already saved.
+    const late = Promise.withResolvers();
+    let holding = true;
+    await page.route("**/owner/get_review", async (route) => {
+      const wait = holding;
+      const response = await route.fetch();
+      if (wait) await late.promise;
+      await route.fulfill({ response });
+    });
+    // The title comes with the list that the page reads after that tick. It comes
+    // no other way: what waits for news also waits for the list above.
+    await page.route("**/owner/check_range", async (route) => {
+      holding = false;
+      const response = await route.fetch();
+      agent("amend", { review_id, revision: 1, title: "Later" });
+      await route.fulfill({ response });
+    });
+    const check = page.waitForResponse("**/owner/check_item");
+    await whole(page).click();
+    await check;
+    await box(page, "1").click();
+    await page.locator(".toolbar h1").filter({ hasText: "Later" }).waitFor();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done))));
+    assert.equal(await page.locator(".items .fold").textContent(), "2/3");
+    late.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+    await whole(page).click();
+    await whole(page).click();
+    for (const tab of [page, second]) await count(tab, "0/3");
     // Quick clicks act on what the list shows and are saved in their order.
     for (const [slow, boxes, left] of [
       ["check_item", [whole(page), box(page, "1")], "2/3"],
       ["check_range", [box(page, "1"), whole(page)], "0/3"],
     ]) {
-      const delay = async (route) => {
-        await new Promise((done) => setTimeout(done, 800));
+      const sent = Promise.withResolvers();
+      const wait = async (route) => {
+        await sent.promise;
         await route.continue();
       };
-      await page.route(`**/owner/${slow}`, delay, { times: 1 });
+      await page.route(`**/owner/${slow}`, wait, { times: 1 });
       for (const click of boxes) await click.click();
+      await count(page, left);
+      sent.resolve();
       for (const tab of [page, second]) await count(tab, left);
     }
   } finally {
     await second.close();
   }
   agent("withdraw", { review_id });
+
+  // An amendment leaves a rendered document where the reader scrolled it.
+  for (const name of ["guide.md", "other.md"])
+    writeFileSync(join(repo, name), "A paragraph.\n\n".repeat(200));
+  // Blocks from one line to several times the height of the window.
+  const blocks = (i) => [
+    `## Part ${i}`,
+    "Words of a paragraph. ".repeat(i === 7 ? 900 : 9 * i),
+    Array.from({ length: i === 9 ? 150 : i }, (_, n) => `- point ${n}`).join("\n"),
+    `\`\`\`js\n${"call();\n".repeat(i === 1 ? 150 : i)}\`\`\``,
+    "---",
+  ];
+  const parts = Array.from({ length: 14 }, (_, i) => blocks(i + 1).join("\n\n"));
+  const small = `${"Two lines of text. ".repeat(8)}\n\n- point\n\n`;
+  writeFileSync(join(repo, "mixed.md"), `${parts.join("\n\n")}\n\n${small.repeat(20)}`);
+  const guide = { id: "guide", path: "guide.md", lines: [[201, 203]] };
+  const written = agent("submit", { repo, base: "HEAD", head: "WORKTREE", items: [guide] });
+  const amended = (change) =>
+    agent("amend", {
+      review_id: written.review_id,
+      revision: 1,
+      items: [{ ...guide, ...change }],
+    });
+  await page.goto(written.url);
+  const place = await page.locator(".document").evaluateHandle(async (document) => {
+    document.scrollTop = 1000;
+    // The browser moves it while it draws the blocks there.
+    for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+    return { document, block: document.querySelector("p"), top: document.scrollTop };
+  });
+  const stays = async () =>
+    assert.ok(
+      await place.evaluate((at) => at.block.isConnected && at.document.scrollTop === at.top),
+    );
+  const more = [
+    [1, 3],
+    [201, 203],
+  ];
+  amended({ lines: more });
+  await count(page, "0/2");
+  await marked("201–203");
+  await stays();
+  // Another file is another item, also with the same lines.
+  amended({ path: "other.md", lines: more });
+  await page.locator(".messages").getByText("The list changed.").waitFor();
+  await stays();
+  // In the source it is still the later range, and there the file opens.
+  amended({ lines: more });
+  await marked("201–203");
+  await page.keyboard.press("m");
+  await page.locator("footer").getByText("head line 201").waitFor();
+  await marked("201–203");
+  // A reload and Back leave it there too, whatever is above and in view.
+  const mixed = page.locator('.file[data-path="mixed.md"]');
+  await mixed.click();
+  await page.locator(".document h2").first().waitFor();
+  // Which block is at the top, and how far into it. Scrolling draws blocks, which
+  // can move others, so go on until the place holds for a few frames.
+  const top = (lines) => {
+    const { top } = document.querySelector(".document").getBoundingClientRect();
+    const blocks = [...document.querySelectorAll(".document article > *")];
+    const block = blocks.find((b) =>
+      lines ? b.dataset.lines === lines : b.getBoundingClientRect().bottom > top,
+    );
+    return [block.dataset.lines, top - block.getBoundingClientRect().top];
+  };
+  const scrollTo = (tag) =>
+    page.evaluate(async (tag) => {
+      const doc = document.querySelector(".document");
+      for (let still = 0; still < 5; still++) {
+        const [longest] = [...document.querySelectorAll(`.document article > ${tag}`)].sort(
+          (a, b) => b.textContent.length - a.textContent.length,
+        );
+        const block = longest?.getBoundingClientRect();
+        const by = block
+          ? (tag === "pre" ? block.bottom - 200 : block.top + block.height / 2) -
+            doc.getBoundingClientRect().top
+          : doc.scrollHeight - doc.clientHeight - doc.scrollTop;
+        if (Math.abs(by) >= 1) still = 0;
+        doc.scrollTop += by;
+        await new Promise(requestAnimationFrame);
+      }
+    }, tag);
+  // Blocks around the place are drawn in the first frames, and then it must hold.
+  const same = async (place, what, by = 0) => {
+    await page.locator(".document h2").first().waitFor({ state: "attached" });
+    await page.evaluate(async () => {
+      for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+    });
+    const [, into] = await page.evaluate(top, place[0]);
+    assert.ok(Math.abs(into - place[1] - by) <= 1, `${what}: from ${place[1] + by} to ${into}`);
+  };
+  let last;
+  // The middle of a long paragraph and list, the end of long code with what comes
+  // after it, and the end of the document.
+  for (const tag of ["p", "ul", "pre", "end"]) {
+    await scrollTo(tag);
+    last = await page.evaluate(top);
+    for (let i = 0; i < 2; i++) {
+      await page.reload();
+      await same(last, `${tag}, reload ${i + 1}`);
+    }
+  }
+  // Nor do another wrap setting and another comparison move it.
+  for (const key of ["y", "d", "y", "d"]) {
+    const heading = await page.locator(".document h2").first().elementHandle();
+    await page.keyboard.press(key);
+    await heading.waitForElementState("hidden");
+    await same(last, key);
+  }
+  const leave = async () => {
+    await page.locator('.file[data-path="other.md"]').click();
+    await page.locator(".document h2").waitFor({ state: "detached" });
+  };
+  await leave();
+  await page.goBack();
+  await page.locator(".document h2").first().waitFor({ state: "attached" });
+  await same(last, "Back");
+  // It does not pull back a reader who scrolls in the first frame.
+  await leave();
+  await page.evaluate(
+    () =>
+      new Promise((done) => {
+        new MutationObserver((_, watch) => {
+          if (!document.querySelector(".document h2")) return;
+          watch.disconnect();
+          requestAnimationFrame(() => {
+            document.querySelector(".document").scrollTop -= 50;
+            done();
+          });
+        }).observe(document.body, { childList: true, subtree: true });
+        history.back();
+      }),
+  );
+  await same(last, "scrolled first", -50);
+  // An item with lines stays rendered.
+  await page.locator('[data-item="guide"] .itemLink').click();
+  await page.locator(".document h2").waitFor({ state: "detached" });
+  await page.locator(".document p").first().waitFor();
+  await page.reload();
+  await page.locator(".document p").first().waitFor();
+  agent("withdraw", { review_id: written.review_id });
+  for (const name of ["guide.md", "other.md", "mixed.md"]) unlinkSync(join(repo, name));
 
   // A response waits for the checks made before it, so required reading sees them.
   const policy = (command, value) =>
@@ -2079,12 +3357,62 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     );
   const open = async () => {
     await page.goto(new URL("/", url).href);
-    await page.locator(".launcher").getByTitle(repo, { exact: true }).click();
     await page.getByRole("button", { name: "Explore thread-test" }).click();
   };
   list("set", input);
   await open();
   await row(page, "300").waitFor();
+  // Back leads to the launcher, and a reload stays there. What is open behind
+  // it does not take its place in the history.
+  const launcher = page.locator(".launcher");
+  const start = new URL("/", url).href;
+  await page.goBack();
+  await launcher.waitFor();
+  await page.reload();
+  await launcher.waitFor();
+  assert.equal(page.url(), start);
+  await page.goForward();
+  await row(page, "300").waitFor();
+  await page.goBack();
+  await launcher.waitFor();
+  await page.keyboard.press("Escape");
+  await launcher.waitFor({ state: "detached" });
+  await page.keyboard.press("d");
+  await page.waitForURL((next) => next.href !== start);
+  await page.goBack();
+  await launcher.waitFor();
+  assert.equal(page.url(), start);
+  await page.goForward();
+  await launcher.waitFor({ state: "detached" });
+  // This view loads a comparison in two steps, and a second key waits for both.
+  const against = page.locator('.selector[aria-label="Compare with"]');
+  await against.getByText("HEAD").waitFor();
+  const loads = await heldLoads(page);
+  let sent = 0;
+  const twice = page.waitForRequest(
+    (r) => loads.loads(r) && r.url().endsWith("explore") && ++sent === 2,
+  );
+  await loads.during("d", "d");
+  await twice;
+  await comparison(page).getByText("HEAD").waitFor();
+  // A list can name the comparison that `d` is about to take away.
+  // The daemon has to hear of the last step first, or the show loses to it.
+  const told = page.waitForRequest(
+    (r) => r.url().endsWith("/owner/viewer_state") && r.postDataJSON().context.target?.line === 2,
+  );
+  await page.keyboard.press("ArrowDown");
+  await (await told).response();
+  assert.equal(agent("context", { repo }).compare, "HEAD");
+  const places = [1, 2].map((n) => ({ path, lines: [n, n], quote: `stable ${n}` }));
+  await loads.during(
+    "d",
+    loads.asks(() => agent("show", { repo, compare: "HEAD", title: "Both", locations: places })),
+  );
+  await page.locator(".agentPlace").first().waitFor();
+  await loads.quiet();
+  assert.equal((await against.textContent()).trim(), "HEAD");
+  await loads.end();
+  await page.getByRole("button", { name: "Close locations" }).click();
   assert.equal(await page.locator(".items .rangeRow").count(), 3);
   await page.locator('[data-item="constructor"]').getByRole("checkbox").click();
   await page.locator('[data-item="constructor"].read').waitFor();
@@ -2095,5 +3423,32 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await open();
   await at(page, "Range 2 of 3");
   await page.locator('[data-item="__proto__"].current').waitFor();
+  // A file saved on disk reloads the view. The reader stays at the range.
+  await row(page, "300").getByRole("button").click();
+  await at(page, "Range 3 of 3");
+  const before = page.url();
+  writeFileSync(join(repo, "saved.txt"), "Saved");
+  await page.waitForURL((next) => next.href !== before);
+  await at(page, "Range 3 of 3");
+  await marked("300");
+  await page.keyboard.press("Shift+X");
+  await count(page, "2/3");
+  assert.equal(await box(page, "300").isChecked(), true);
+  // Once the file is too short for it, the key ticks no other range.
+  for (const name of ["1", "300"]) await box(page, name).click();
+  await count(page, "0/3");
+  writeFileSync(file, text.split("\n").slice(0, 200).join("\n"));
+  const short = page.url();
+  await page.getByRole("button", { name: "Reload", exact: true }).click({ timeout: 12000 });
+  await page.waitForURL((next) => next.href !== short);
+  await page.locator("footer").getByText("head line").waitFor();
+  await page
+    .locator(".banner")
+    .filter({ hasText: /^1 range no longer in the file$/ })
+    .waitFor();
+  await page.keyboard.press("Shift+X");
+  await count(page, "0/3");
+  writeFileSync(file, text);
+  unlinkSync(join(repo, "saved.txt"));
   list("set", { ...input, items: [] });
 }

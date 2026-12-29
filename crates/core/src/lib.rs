@@ -1,8 +1,10 @@
 //! Review state and behaviour shared by all kinds of review.
 //!
 //! Open one [Store] per daemon and clone it into request handlers. A single
-//! worker owns SQLite and runs deadlines even if there are no requests.
+//! worker does all the writing and runs deadlines even if there are no requests.
 //! All public operations complete after commit. A wait never occupies the worker.
+//! What a window reads has a connection of its own, so that it does not wait for
+//! the disk behind a write. [Store::read] decides which of the two answers.
 mod browsers;
 pub use browsers::*;
 mod effects;
@@ -25,9 +27,13 @@ pub use wait::*;
 use std::{
     cell::Cell,
     collections::BTreeMap,
+    ffi::CString,
+    io,
+    ops::ControlFlow,
     panic::{AssertUnwindSafe, catch_unwind},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, mpsc},
+    thread::JoinHandle,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -63,14 +69,19 @@ pub enum Error {
     Precondition(Precondition),
     #[error("A store operation panicked")]
     Panic,
-    #[error(
-        "Database schema version {found} is unsupported. This build supports version {supported}"
-    )]
+    #[error("The reviews are stored in schema version {found}, and this version of rvw reads up to {supported}.{}",
+        if found > supported { " A newer version wrote them, so use that one" } else { "" })]
     Schema { found: i64, supported: i64 },
     #[error("No such {0}")]
     Missing(Missing),
     #[error("Database schema is missing table {0}")]
     MissingTable(&'static str),
+    #[error("Another program is holding a lock on {}. Try again when it has finished, or close it",
+        .0.display())]
+    Locked(PathBuf),
+    /// See [`Error::file`].
+    #[error("{0}")]
+    File(String),
     #[error("Store worker stopped")]
     Stopped,
     #[error(transparent)]
@@ -115,6 +126,9 @@ pub enum Precondition {
 pub enum Conflict {
     #[error("The review changed during the operation")]
     Stale(Box<Summary>),
+    /// The revision the call named, and the latest one.
+    #[error("Revision {0} is not the latest. The latest is revision {1}.")]
+    Superseded(u32, u32),
     #[error("The repository reading list changed during the operation")]
     StaleList,
     #[error("The item now points somewhere else. Refresh the reading list.")]
@@ -127,8 +141,8 @@ pub enum Conflict {
     Answered,
     #[error("Another reply already answered this push")]
     PushAnswered,
-    #[error("Thread is not open")]
-    ThreadNotOpen,
+    #[error("Thread {0} is not open")]
+    ThreadNotOpen(String),
     #[error("Thread has no claim to release")]
     Unclaimed,
     #[error("Thread already in that state")]
@@ -191,6 +205,40 @@ fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 
 type Job = Box<dyn FnOnce(&mut Db) + Send>;
 
+thread_local! {
+    // When the job that the worker runs was asked for, and until when it waits for a lock.
+    static ASKED: Cell<Option<Instant>> = const { Cell::new(None) };
+    static UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Its time in the queue counts as waiting for a lock. Otherwise each job behind another
+/// that waits in vain would wait as long again, and the caller would have given up.
+fn job(f: impl FnOnce(&mut Db) + Send + 'static) -> Job {
+    let asked = Instant::now();
+    Box::new(move |db| {
+        ASKED.set(Some(asked));
+        f(db);
+        ASKED.set(None);
+    })
+}
+
+/// Waits like SQLite's own timeout, but by the clock. SQLite adds up the sleeps that it asks
+/// for, and on a busy machine each can take much longer.
+fn wait_for_lock(count: i32) -> bool {
+    let now = Instant::now();
+    if count == 0 {
+        // A lock that is held only for a moment stops no job, however late it comes.
+        let moment = now + Duration::from_millis(100);
+        let until = ASKED.get().unwrap_or(now) + BUSY_TIMEOUT;
+        UNTIL.set(Some(until.max(moment)));
+    }
+    let left = UNTIL.get().map_or(Duration::ZERO, |until| until - now);
+    std::thread::sleep(left.min(Duration::from_millis(1 << count.min(6))));
+    !left.is_zero()
+}
+
+type Look = Box<dyn FnOnce(&Reader) + Send>;
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tokio::task::spawn_blocking(f)
         .await
@@ -199,6 +247,107 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 
 const SCHEMA: i64 = 7;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
+impl Error {
+    /// Why a file could not be used and what to do about it. Every text about a
+    /// file comes from here, and none holds anything from inside the file.
+    pub fn file(action: &str, path: &Path, error: &io::Error) -> Self {
+        use io::ErrorKind::*;
+        let link = error.raw_os_error() == Some(libc::ELOOP);
+        let reason = match error.kind() {
+            _ if matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) => {
+                return Self::Descriptors;
+            }
+            _ if link => "it is a link. Put the file itself there",
+            NotFound => "it does not exist. Create it, or correct what names it",
+            PermissionDenied => {
+                "permission denied. Check the permissions of the file and its directory"
+            }
+            ReadOnlyFilesystem => "its file system is read-only. Make that writable",
+            StorageFull | QuotaExceeded => "the disk is full. Free some space and try again",
+            InvalidData => "it is not UTF-8 text. Save it as UTF-8",
+            IsADirectory => "it is a directory. Move that away",
+            AlreadyExists | NotADirectory => {
+                "a file or a broken link is in the way. Move it away or repair it"
+            }
+            _ => {
+                return Self::File(format!(
+                    "Cannot {action} {}: {error}. Check the file and its directory",
+                    path.display()
+                ));
+            }
+        };
+        Self::File(format!("Cannot {action} {}: {reason}", path.display()))
+    }
+}
+
+/// Whether this process can read and write a file or directory that is there.
+/// It asks without opening it, because closing a database file would drop the
+/// locks that SQLite holds on it.
+fn check_access(path: &Path) -> io::Result<()> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Ok(());
+    };
+    let name = CString::new(path.as_os_str().as_encoded_bytes())?;
+    let mode = libc::R_OK | libc::W_OK | if meta.is_dir() { libc::X_OK } else { 0 };
+    // SAFETY: the name is a valid C string for the whole call.
+    match unsafe { libc::access(name.as_ptr(), mode) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+/// The first of the database's files that is in SQLite's way, or its directory.
+fn obstacle(path: &Path) -> Option<Error> {
+    // SQLite keeps the others beside the file that a link leads to.
+    let target = path
+        .is_symlink()
+        .then(|| path.canonicalize().ok())
+        .flatten();
+    let path = target.as_deref().unwrap_or(path);
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(suffix);
+        let file = Path::new(&file);
+        let found = if file.is_dir() {
+            Err(io::ErrorKind::IsADirectory.into())
+        } else {
+            check_access(file)
+        };
+        if let Err(error) = found {
+            return Some(Error::file("open", file, &error));
+        }
+    }
+    let directory = path.parent()?;
+    let error = check_access(directory).err()?;
+    Some(Error::file("write to", directory, &error))
+}
+
+/// Name the database and what is wrong with it. A snapshot that another process
+/// has made old is also "busy", but then nothing holds a lock any more.
+fn name_database(path: &Path) -> impl FnOnce(Error) -> Error {
+    use ffi::ErrorCode::*;
+    move |error| {
+        let Error::Sql(rusqlite::Error::SqliteFailure(e, _)) = &error else {
+            return error;
+        };
+        let damaged = "it is damaged or not a database. Restore a backup, or move it away to start without your reviews";
+        match e.code {
+            DatabaseBusy if e.extended_code != ffi::SQLITE_BUSY_SNAPSHOT => {
+                Error::Locked(path.to_owned())
+            }
+            DiskFull => Error::file("write", path, &io::ErrorKind::StorageFull.into()),
+            // SQLite does not say which file it means.
+            CannotOpen | ReadOnly | PermissionDenied => {
+                obstacle(path).unwrap_or_else(|| Error::file("open", path, &io::Error::other(*e)))
+            }
+            NotADatabase | DatabaseCorrupt => {
+                Error::File(format!("Cannot use {}: {damaged}", path.display()))
+            }
+            _ => error,
+        }
+    }
+}
 
 fn open_database(path: &Path) -> Result<Connection> {
     let sql = Connection::open(path)?;
@@ -210,6 +359,9 @@ fn open_database(path: &Path) -> Result<Connection> {
 }
 
 fn connect(path: &Path) -> Result<Connection> {
+    // SQLite would give the files beside a read-only database the same mode, and
+    // they would still be in the way once the database is writable again.
+    check_access(path).map_err(|e| Error::file("open", path, &e))?;
     let mut sql = open_database(path)?;
     let retry = match sql.transaction_with_behavior(TransactionBehavior::Immediate) {
         Ok(tx) => {
@@ -237,6 +389,27 @@ fn connect(path: &Path) -> Result<Connection> {
         "CREATE TEMP TABLE waiting(session TEXT PRIMARY KEY, count INTEGER NOT NULL)",
     )?;
     Ok(sql)
+}
+
+/// A second connection, for reading beside the writer. Only WAL allows that.
+/// Without one, the worker answers everything. It is opened once and beside the
+/// writer's, so that both stay with the same file if another one replaces it.
+fn connect_reader(path: &Path, writer: &Connection) -> Option<Connection> {
+    let mode: String = writer
+        .pragma_query_value(None, "journal_mode", |r| r.get(0))
+        .ok()?;
+    if mode != "wal" {
+        return None;
+    }
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let sql = Connection::open_with_flags(path, flags).ok()?;
+    sql.busy_timeout(BUSY_TIMEOUT).ok()?;
+    // This also opens the log.
+    sql.table_exists(Some("main"), "reviews")
+        .ok()?
+        .then_some(sql)
 }
 
 // A VFS without shared-memory methods reports CANTOPEN. Other VFSes
@@ -423,18 +596,28 @@ fn prefer_wal(sql: &Connection) -> rusqlite::Result<()> {
 
 #[derive(Clone)]
 pub struct Store {
+    path: Arc<Path>,
     jobs: Arc<mpsc::Sender<Job>>,
+    looks: Option<mpsc::Sender<Look>>,
     changed: watch::Receiver<u64>,
+    // Where `changed` started, which no other run of the daemon has.
+    run: u64,
     listeners: Arc<Listeners>,
+}
+
+/// All that a read has at hand, on either connection. The rest of the state is
+/// the worker's own, as is the temporary table `waiting`.
+struct Reader {
+    sql: Connection,
+    kinds: Vec<Arc<dyn Kind>>,
+    now: Time,
 }
 
 struct Db {
     started: u64,
     effects: effects::Queue,
-    sql: Connection,
-    kinds: Vec<Arc<dyn Kind>>,
+    reader: Reader,
     settings: Settings,
-    now: Time,
     deliveries: BTreeMap<Id, Backoff>,
     claim_retry: Backoff,
     browser_retry: Backoff,
@@ -442,6 +625,66 @@ struct Db {
     changed: Cell<bool>,
     #[cfg(test)]
     panic_on_expire: Cell<bool>,
+}
+
+impl std::ops::Deref for Db {
+    type Target = Reader;
+    fn deref(&self) -> &Reader {
+        &self.reader
+    }
+}
+
+impl std::ops::DerefMut for Db {
+    fn deref_mut(&mut self) -> &mut Reader {
+        &mut self.reader
+    }
+}
+
+impl Db {
+    /// The one opened last has the highest number. Those that nobody opened have none
+    /// above 0.
+    fn use_scope(&self, scope: &str) -> rusqlite::Result<()> {
+        self.sql.execute(
+            "INSERT OR REPLACE INTO scopes(rowid,name)
+             SELECT max(0,(SELECT coalesce(max(rowid),0) FROM scopes))+1,?1 WHERE ?1 IS NOT
+             (SELECT name FROM scopes WHERE rowid>0 ORDER BY rowid DESC LIMIT 1)",
+            [scope],
+        )?;
+        Ok(())
+    }
+}
+
+impl Reader {
+    fn kind(&self, name: &str) -> Result<Arc<dyn Kind>> {
+        self.kinds
+            .iter()
+            .find(|k| k.name() == name)
+            .cloned()
+            .ok_or(Error::Missing(Missing::Kind))
+    }
+
+    /// Whether the worker has a deadline to act on before anything is read.
+    fn due(&self) -> Result<bool> {
+        Ok(self
+            .sql
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM responses WHERE due<=?1)
+                 OR EXISTS(SELECT 1 FROM threads WHERE expires<=?1)
+                 OR EXISTS(SELECT 1 FROM browsers WHERE expires<=?1)",
+            )?
+            .query_row([self.now], |r| r.get(0))?)
+    }
+
+    /// Answer from one state of the database, or hand the question back if it is
+    /// the worker's to answer.
+    fn look<T, F: FnOnce(&Self) -> Result<T>>(&self, f: F) -> Result<ControlFlow<T, F>> {
+        // Ends with the closure. An open one would keep the log from being reused.
+        let _state = self.sql.unchecked_transaction()?;
+        if self.due()? {
+            return Ok(ControlFlow::Continue(f));
+        }
+        f(self).map(ControlFlow::Break)
+    }
 }
 
 fn read_settings(sql: &Connection, after: Id, notices: bool) -> Result<Vec<Value>> {
@@ -477,6 +720,7 @@ impl Store {
     /// Release the daemon's last handle and wait for SQLite to checkpoint and
     /// close. The worker drops its notification sender after the connection.
     pub async fn shutdown(mut self) {
+        drop(self.looks);
         drop(self.jobs);
         while self.changed.changed().await.is_ok() {}
     }
@@ -497,7 +741,8 @@ impl Store {
         kinds: Vec<Arc<dyn Kind>>,
         restore: impl FnOnce(Vec<Value>) -> (Settings, T) + Send + 'static,
     ) -> Result<(Self, T)> {
-        let path = path.as_ref().to_owned();
+        let path: Arc<Path> = path.as_ref().into();
+        let file = path.clone();
         let (jobs, rx) = mpsc::channel::<Job>();
         let jobs = Arc::new(jobs);
         let callbacks = Arc::downgrade(&jobs);
@@ -507,20 +752,23 @@ impl Store {
                 .unwrap_or_default()
                 .as_micros() as u64,
         );
+        let run = *changed.borrow();
         let (ready, start) = oneshot::channel();
         std::thread::Builder::new()
             .name("review-store".into())
             .spawn(move || {
                 let init = || -> Result<(Db, T)> {
-                    let sql = connect(&path)?;
+                    let sql = connect(&file)?;
                     let (settings, restored) = restore(read_settings(&sql, 0, false)?);
                     let started = *notify.borrow();
                     let db = Db {
                         started,
                         effects: effects::Queue::load(&sql, callbacks, settings.effect_timeout_ms)?,
-                        sql,
-                        kinds,
-                        now: (settings.clock)(),
+                        reader: Reader {
+                            sql,
+                            kinds,
+                            now: (settings.clock)(),
+                        },
                         deliveries: BTreeMap::new(),
                         claim_retry: Backoff::default(),
                         browser_retry: Backoff::default(),
@@ -532,19 +780,29 @@ impl Store {
                     };
                     Ok((db, restored))
                 };
-                let (mut db, restored) = match init() {
+                let (mut db, restored) = match init().map_err(name_database(&file)) {
                     Ok(pair) => pair,
                     Err(error) => {
                         let _ = ready.send(Err(error));
                         return;
                     }
                 };
-                let _ = ready.send(Ok(restored));
+                let reader = db.start_reader(&file);
+                let (looks, reading) = reader.unzip();
+                let _ = ready.send(Ok((restored, looks)));
                 db.serve(rx);
+                // The last connection to close clears the log away, and the
+                // one that only reads cannot.
+                if let Some(thread) = reading {
+                    let _ = thread.join();
+                }
             })?;
-        let restored = start.await.map_err(|_| Error::Stopped)??;
+        let (restored, looks) = start.await.map_err(|_| Error::Stopped)??;
         let store = Self {
+            path,
             jobs,
+            looks,
+            run,
             changed,
             listeners: Default::default(),
         };
@@ -557,13 +815,15 @@ impl Store {
     ) -> Result<T> {
         let (send, recv) = oneshot::channel();
         self.jobs
-            .send(Box::new(move |db| {
+            .send(job(move |db| {
                 // Unwind through the transaction guard before answering the caller.
                 let result = guarded(|| f(db));
                 let _ = send.send(result);
             }))
             .map_err(|_| Error::Stopped)?;
-        recv.await.map_err(|_| Error::Stopped)?
+        recv.await
+            .map_err(|_| Error::Stopped)?
+            .map_err(name_database(&self.path))
     }
 
     async fn run<T: Send + 'static>(
@@ -573,11 +833,69 @@ impl Store {
         self.dispatch(move |db| db.transaction(f)).await
     }
 
-    /// Remember scopes even when the first operation just reads policy.
+    /// Read without waiting for a write to reach the disk. A write is in the
+    /// answer once it has been answered itself, or its event was seen. The worker
+    /// answers where there is no second connection, and when a deadline has
+    /// passed, because its effect belongs in the answer.
+    async fn read<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Reader) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let f = if let Some(looks) = &self.looks {
+            let (send, recv) = oneshot::channel();
+            looks
+                .send(Box::new(move |reader| {
+                    let _ = send.send(guarded(|| reader.look(f)));
+                }))
+                .map_err(|_| Error::Stopped)?;
+            let answer = recv.await.map_err(|_| Error::Stopped)?;
+            match answer.map_err(name_database(&self.path))? {
+                ControlFlow::Break(answer) => return Ok(answer),
+                ControlFlow::Continue(f) => f,
+            }
+        } else {
+            f
+        };
+        self.run(move |db| f(db)).await
+    }
+
+    /// Remember scopes even when the first operation just reads policy. A new one comes
+    /// after all that the person has opened.
     pub async fn register_scope(&self, scope: String) -> Result<()> {
+        let name = scope.clone();
+        let known = self.read(move |db| {
+            let mut found = db.sql.prepare("SELECT 1 FROM scopes WHERE name=?")?;
+            Ok(found.exists([name])?)
+        });
+        if known.await? {
+            return Ok(());
+        }
         self.run(move |db| {
+            db.sql.execute(
+                "INSERT OR IGNORE INTO scopes(rowid,name)
+                 SELECT coalesce(min(rowid),1)-1,? FROM scopes",
+                [scope],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// The person opened this repository. Only the order of a list depends on it, so
+    /// nobody waits for the write.
+    pub fn use_scope(&self, scope: String) {
+        let _ = self.jobs.send(job(move |db| {
+            let _ = guarded(|| db.transaction(|db| Ok(db.use_scope(&scope)?)));
+        }));
+    }
+
+    /// Wait for another program's lock, so that a caller can still refuse before
+    /// it changes anything outside the store.
+    pub async fn check_writable(&self) -> Result<()> {
+        self.dispatch(|db| {
             db.sql
-                .execute("INSERT OR IGNORE INTO scopes VALUES(?)", [scope])?;
+                .transaction_with_behavior(TransactionBehavior::Immediate)?
+                .commit()?;
             Ok(())
         })
         .await
@@ -679,12 +997,32 @@ impl Store {
         }
     }
 
+    /// Whether another program holds a lock on the database now, as the error
+    /// that opening it would end with. This does not wait.
+    pub fn locked(path: &Path) -> Option<Error> {
+        // As in connect, leave nothing beside a read-only database.
+        check_access(path).ok()?;
+        let write = || {
+            let mut sql = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            sql.busy_timeout(Duration::ZERO)?;
+            sql.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+            sql.transaction_with_behavior(TransactionBehavior::Immediate)
+                .map(drop)
+        };
+        let error = name_database(path)(write().err()?.into());
+        matches!(error, Error::Locked(_)).then_some(error)
+    }
+
     /// A launcher needs the last explicit choice before opening the daemon's store.
     pub fn saved_global_setting(path: &Path, key: &str) -> Result<Value> {
         if !path.try_exists()? {
             return Ok(Value::Null);
         }
         let read = |sql: &Connection| {
+            // An empty file is a new store to the daemon.
+            if !sql.table_exists(Some("main"), "events")? {
+                return Ok(None);
+            }
             sql.query_row(
                 "SELECT c.value->'new' FROM events e, json_each(e.data, '$.changes') c
                  WHERE e.name='settings.changed' AND c.value->>'scope'='' AND c.value->>'key'=?
@@ -705,10 +1043,11 @@ impl Store {
                 sql.busy_timeout(BUSY_TIMEOUT)?;
                 sql.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
                 sql.execute_batch("PRAGMA locking_mode=EXCLUSIVE; PRAGMA query_only=ON")?;
-                read(&sql)?
+                read(&sql)
             }
-            result => result?,
-        };
+            result => result,
+        }
+        .map_err(|e| name_database(path)(e.into()))?;
         let mut saved = saved.unwrap_or_default();
         normalize_saved_option_set(key, &mut saved);
         Ok(saved)
@@ -930,15 +1269,33 @@ impl Call {
 }
 
 impl Db {
-    fn kind(&self, name: &str) -> Result<Arc<dyn Kind>> {
-        self.kinds
-            .iter()
-            .find(|k| k.name() == name)
-            .cloned()
-            .ok_or(Error::Missing(Missing::Kind))
+    /// None leaves everything to the worker.
+    fn start_reader(&self, file: &Path) -> Option<(mpsc::Sender<Look>, JoinHandle<()>)> {
+        let mut reader = Reader {
+            sql: connect_reader(file, &self.sql)?,
+            kinds: self.kinds.clone(),
+            now: self.now,
+        };
+        let clock = self.settings.clock.clone();
+        let (looks, rx) = mpsc::channel::<Look>();
+        let thread = std::thread::Builder::new()
+            .name("review-reader".into())
+            .spawn(move || {
+                for look in rx {
+                    reader.now = clock();
+                    look(&reader);
+                }
+            });
+        Some((looks, thread.ok()?))
     }
 
     fn transaction<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        // The timers write their errors to the log.
+        let path = Path::new(self.sql.path().unwrap_or_default());
+        self.try_transaction(f).map_err(name_database(path))
+    }
+
+    fn try_transaction<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
         let tx = self.sql.unchecked_transaction()?;
         self.changed.set(false);
         let result = f(self)?;
@@ -950,6 +1307,7 @@ impl Db {
     }
 
     fn serve(&mut self, jobs: mpsc::Receiver<Job>) {
+        let _ = self.sql.busy_handler(Some(wait_for_lock));
         let mut delay = Duration::ZERO;
         let mut timer_failure = Backoff::default();
         loop {
@@ -1085,7 +1443,7 @@ impl Db {
                         eprintln!("Delivery failed for review {id}, retrying: {error}");
                         Backoff::default()
                     });
-                    retry.fail(self.now);
+                    retry.fail(self.reader.now);
                 }
             }
         }
@@ -1117,6 +1475,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicI64, Ordering};
 
     // The dot-file VFS can lock the database but has no shared-memory methods.
     fn moved_wal(interrupted: bool, version: i64) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -1199,6 +1558,121 @@ mod tests {
         retry
             .execute("INSERT INTO scopes VALUES('two')", [])
             .unwrap();
+    }
+
+    #[test]
+    fn a_failure_of_a_file_names_it_and_a_remedy() {
+        use io::ErrorKind::*;
+        let path = Path::new("/one/config.toml");
+        let text = |error: io::Error| Error::file("save", path, &error).to_string();
+        for (kind, part) in [
+            (NotFound, "Create it"),
+            (PermissionDenied, "Check the permissions"),
+            (ReadOnlyFilesystem, "read-only"),
+            (StorageFull, "Free some space"),
+            (QuotaExceeded, "Free some space"),
+            (InvalidData, "Save it as UTF-8"),
+            (IsADirectory, "is a directory"),
+            (AlreadyExists, "in the way"),
+            (NotADirectory, "in the way"),
+            (Other, "Check the file"),
+        ] {
+            let text = text(kind.into());
+            assert!(
+                text.starts_with("Cannot save /one/config.toml: ") && text.contains(part),
+                "{text}"
+            );
+        }
+        assert!(text(io::Error::from_raw_os_error(libc::ELOOP)).contains("is a link"));
+        let error = Error::file("save", path, &io::Error::from_raw_os_error(libc::EMFILE));
+        assert!(matches!(error, Error::Descriptors));
+    }
+
+    #[tokio::test]
+    async fn the_file_in_the_way_of_the_database_is_named_and_the_remedy_works() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reviews.sqlite");
+        let beside = |suffix| dir.path().join(format!("reviews.sqlite{suffix}"));
+        let open = async || Store::open(&path, vec![], Settings::default()).await;
+        let refused = async |file: &Path, reason: &str| {
+            let text = open().await.err().unwrap().to_string();
+            let named = format!(" {}: {reason}", file.display());
+            assert!(text.contains(&named), "{text}");
+        };
+        let works = async || open().await.unwrap().shutdown().await;
+        works().await;
+        fs::create_dir(beside("-wal")).unwrap();
+        refused(&beside("-wal"), "it is a directory").await;
+        fs::remove_dir(beside("-wal")).unwrap();
+        works().await;
+
+        let mode = |file: &Path, mode| {
+            fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(&path, 0o400);
+        // Root can write to it all the same.
+        if check_access(&path).is_ok() {
+            return;
+        }
+        refused(&path, "permission denied").await;
+        // Nothing with that mode stays behind.
+        mode(&path, 0o600);
+        works().await;
+        fs::write(beside("-wal"), "").unwrap();
+        mode(&beside("-wal"), 0);
+        refused(&beside("-wal"), "permission denied").await;
+        mode(&beside("-wal"), 0o600);
+        works().await;
+        // What an earlier version left there, one after the other.
+        let sql = Connection::open(&path).unwrap();
+        sql.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+        sql.execute("INSERT INTO scopes VALUES('kept')", [])
+            .unwrap();
+        drop(sql);
+        for suffix in ["-wal", "-shm"] {
+            mode(&beside(suffix), 0o400);
+        }
+        for suffix in ["-wal", "-shm"] {
+            refused(&beside(suffix), "permission denied").await;
+            mode(&beside(suffix), 0o600);
+        }
+        works().await;
+        mode(dir.path(), 0o500);
+        refused(dir.path(), "permission denied").await;
+        mode(dir.path(), 0o700);
+        works().await;
+        let sql = Connection::open(&path).unwrap();
+        let kept = sql.query_row("SELECT name FROM scopes", [], |r| r.get::<_, String>(0));
+        assert_eq!(kept.unwrap(), "kept");
+    }
+
+    #[tokio::test]
+    async fn a_database_that_cannot_be_used_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reviews.sqlite");
+        let open = || Store::open(&path, vec![], Settings::default());
+        let named = |error: Error, part: &str| {
+            let text = error.to_string();
+            assert!(
+                text.contains(path.to_str().unwrap()) && text.contains(part),
+                "{text}"
+            );
+        };
+        std::fs::write(&path, [b'x'; 8192]).unwrap();
+        named(open().await.err().unwrap(), "not a database");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        named(open().await.err().unwrap(), "is a directory");
+        std::fs::remove_dir(&path).unwrap();
+        let store = open().await.unwrap();
+        // SQLite reports this limit as it does a full disk.
+        let limit = |db: &mut Db| Ok(db.sql.pragma_update(None, "max_page_count", 1)?);
+        store.dispatch(limit).await.unwrap();
+        let error = store.register_scope("x".repeat(100_000)).await;
+        named(error.unwrap_err(), "Free some space");
+        store.shutdown().await;
     }
 
     #[test]
@@ -1425,5 +1899,185 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    /// A store in a file, and a clock that the test sets.
+    async fn stored() -> (tempfile::TempDir, Store, Arc<AtomicI64>) {
+        let dir = tempfile::tempdir().unwrap();
+        let time = Arc::new(AtomicI64::new(0));
+        let clock = time.clone();
+        let settings = Settings {
+            clock: Arc::new(move || clock.load(Ordering::SeqCst)),
+            ..Default::default()
+        };
+        let store = Store::open(dir.path().join("store"), vec![], settings)
+            .await
+            .unwrap();
+        (dir, store, time)
+    }
+
+    /// Two ends for a closure that stops on its way until the test goes on.
+    fn stop() -> (impl FnOnce(), oneshot::Receiver<()>, mpsc::Sender<()>) {
+        let (reached, there) = oneshot::channel();
+        let (go, wait) = mpsc::channel();
+        let stop = move || {
+            reached.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(30)).unwrap();
+        };
+        (stop, there, go)
+    }
+
+    fn new_scope(db: &Db) -> Result<usize> {
+        Ok(db.sql.execute("INSERT INTO scopes VALUES('new')", [])?)
+    }
+
+    fn scopes(db: &Reader) -> Result<i64> {
+        Ok(db
+            .sql
+            .query_row("SELECT count(*) FROM scopes", [], |r| r.get(0))?)
+    }
+
+    #[tokio::test]
+    async fn a_read_has_one_state_and_the_next_one_sees_the_write() {
+        let (_dir, store, _) = stored().await;
+        let (stop, there, go) = stop();
+        let reader = store.clone();
+        let read = tokio::spawn(async move {
+            let twice = move |db: &Reader| {
+                let before = scopes(db)?;
+                stop();
+                Ok((before, scopes(db)?))
+            };
+            reader.read(twice).await
+        });
+        there.await.unwrap();
+        // Answered while the read goes on.
+        store.run(new_scope).await.unwrap();
+        go.send(()).unwrap();
+        assert_eq!(read.await.unwrap().unwrap(), (0, 0));
+        assert_eq!(store.read(scopes).await.unwrap(), 1);
+        // A connection that only reads refuses the rest.
+        let write = |db: &Reader| Ok(db.sql.execute("DELETE FROM scopes", [])?);
+        assert!(store.read(write).await.is_err());
+        assert_eq!(store.read(scopes).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_is_recognized_and_renewed_beside_a_blocked_write() {
+        let (_dir, store, time) = stored().await;
+        let id = store.pair_browser([1; 32]).await.unwrap();
+        let (stop, there, go) = stop();
+        let writer = store.clone();
+        let write = tokio::spawn(async move {
+            writer
+                .run(move |_| {
+                    stop();
+                    Ok(())
+                })
+                .await
+        });
+        there.await.unwrap();
+        let day = 86_400_000;
+        time.store(day, Ordering::SeqCst);
+        for _ in 0..2 {
+            let found = store.authenticate_browser(id, [1; 32], true).await.unwrap();
+            assert!(found.is_some());
+        }
+        assert!(!write.is_finished());
+        go.send(()).unwrap();
+        write.await.unwrap().unwrap();
+        assert_eq!(store.browsers().await.unwrap()[0]["last_used"], day);
+    }
+
+    #[tokio::test]
+    async fn a_read_after_a_deadline_sees_its_effect() {
+        let (_dir, store, time) = stored().await;
+        store.pair_browser([1; 32]).await.unwrap();
+        let paired = |db: &Reader| Ok(db.sql.prepare("SELECT 1 FROM browsers")?.exists([])?);
+        assert!(store.read(paired).await.unwrap());
+        time.store(Time::MAX / 2, Ordering::SeqCst);
+        assert!(!store.read(paired).await.unwrap());
+    }
+
+    // Else the window waits for the next change to hear of this one.
+    #[tokio::test]
+    async fn an_answer_to_a_poll_never_claims_a_later_version() {
+        let (_dir, store, _) = stored().await;
+        let (stop, there, go) = stop();
+        let reader = store.clone();
+        let read = tokio::spawn(async move {
+            reader
+                .read(move |_| {
+                    stop();
+                    Ok(())
+                })
+                .await
+        });
+        there.await.unwrap();
+        let before = *store.changed.borrow();
+        let poller = store.clone();
+        let poll =
+            tokio::spawn(async move { poller.owner_events(None, None, Duration::ZERO).await });
+        // The poll runs until it waits for the read before it.
+        tokio::task::yield_now().await;
+        let change = |db: &Db| {
+            db.changed.set(true);
+            Ok(())
+        };
+        store.run(change).await.unwrap();
+        assert_ne!(*store.changed.borrow(), before);
+        go.send(()).unwrap();
+        assert_eq!(poll.await.unwrap().unwrap()["version"], before);
+        read.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn reading_does_not_keep_the_log_growing() {
+        let (dir, store, _) = stored().await;
+        let log = dir.path().join("store-wal");
+        for _ in 0..8 {
+            let write = |db: &Db| {
+                Ok(db
+                    .sql
+                    .execute("INSERT INTO scopes VALUES(hex(randomblob(2000000)))", [])?)
+            };
+            store.run(write).await.unwrap();
+            store.read(scopes).await.unwrap();
+        }
+        // Two of the eight, with what SQLite adds to a page.
+        assert!(std::fs::metadata(&log).unwrap().len() < 20_000_000);
+        // The connection that can clear the log away has to be the last one, also
+        // after a read that nobody waits for any more.
+        let (stop, there, go) = stop();
+        let reader = store.clone();
+        let read = tokio::spawn(async move {
+            let stopped = |_: &Reader| {
+                stop();
+                Ok(())
+            };
+            reader.read(stopped).await
+        });
+        there.await.unwrap();
+        read.abort();
+        assert!(read.await.is_err());
+        let mut end = std::pin::pin!(store.shutdown());
+        let early = tokio::time::timeout(Duration::from_millis(100), &mut end);
+        assert!(early.await.is_err());
+        go.send(()).unwrap();
+        end.await;
+        assert!(!log.exists());
+    }
+
+    #[tokio::test]
+    async fn without_a_log_the_worker_answers_everything() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = format!("file:{}/store?vfs=unix-dotfile", dir.path().display());
+        for path in [":memory:", &file] {
+            let store = Store::open(path, vec![], Settings::default())
+                .await
+                .unwrap();
+            assert!(store.looks.is_none());
+            assert_eq!(store.read(scopes).await.unwrap(), 0);
+        }
     }
 }

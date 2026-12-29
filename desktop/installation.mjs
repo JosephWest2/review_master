@@ -60,12 +60,13 @@ export async function saved(read, count) {
 // The suite runs with nothing moving. "Reset appearance" undoes this.
 export const motion = (page, value = "None") => change(page, "viewer.motion", value);
 
-export const change = (page, key, value) =>
-  page.evaluate(
-    async (changes) => {
-      const { owner } = await import("/session.js");
-      const reply = await owner("change_settings", { changes });
-      if (!reply.ok) throw Error(`A setting was not changed: ${reply.status}`);
-    },
-    [{ key, value }],
-  );
+export const change = (page, key, value) => changes(page, [{ key, value }]);
+
+export const changes = (page, values) =>
+  page.evaluate(async (changes) => {
+    const { owner } = await import("/session.js");
+    const reply = await owner("change_settings", { changes });
+    // Unread, the request does not count as finished.
+    await reply.text();
+    if (!reply.ok) throw Error(`A setting was not changed: ${reply.status}`);
+  }, values);

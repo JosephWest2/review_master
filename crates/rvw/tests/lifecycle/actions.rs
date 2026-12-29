@@ -179,7 +179,12 @@ fn show_keeps_only_the_selected_earlier_revision() {
         1,
     );
     let show = |flag, value| h.rvw(&["show", "--view", &view, "--review", id, flag, value]);
-    for compare in ["none", "saved", "base"] {
+    // The answer names a branch in full, as after a choice in the menu.
+    for (compare, named) in [
+        ("none", "none"),
+        ("saved", "refs/heads/saved"),
+        ("base", ""),
+    ] {
         let moved = show("--at", "working-tree");
         assert_eq!(moved["snapshot"]["base_revision"], 1);
         assert_eq!(moved["compare"], 1);
@@ -191,7 +196,7 @@ fn show_keeps_only_the_selected_earlier_revision() {
             if compare == "base" {
                 assert_eq!(result["base_commit"], receipt["base"]["commit"]);
             } else {
-                assert_eq!(result["compare"], compare);
+                assert_eq!(result["compare"], named);
             }
         }
         show("--compare", "1");
@@ -225,6 +230,7 @@ fn notes_survive_restart_and_recheck_against_the_displayed_side() {
     let h = Home::repo();
     let repo = h.root.path().join("repo");
     fs::write(repo.join("f"), "🍐 e\u{301}\r\nnext\nnext\naaaa\n").unwrap();
+    fs::write(repo.join("binary"), b"\0one\n").unwrap();
     let capture = || {
         let shot = h.owner("explore", json!({"repo":repo}));
         json!({"exploration_id":shot["exploration_id"]})
@@ -240,7 +246,7 @@ fn notes_survive_restart_and_recheck_against_the_displayed_side() {
         &json!([
             {"path":"f","lines":[1,1],"quote":"next"},
             {"path":"f","lines":[4,4],"quote":"aaa"},
-            {"path":"f","lines":[1,1]},
+            {"path":"f","lines":[4,5]},
             {"path":"f","lines":[0,1],"quote":"🍐"},
             {"path":"f","lines":[2,1],"quote":"🍐"},
             {"path":"f","lines":[1,5],"quote":"🍐"},
@@ -254,8 +260,29 @@ fn notes_survive_restart_and_recheck_against_the_displayed_side() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|p| p["status"] == "unverified")
+            .all(|p| p["status"] == "unverified" && p["problem"].is_string())
     );
+    // Twice, as the text of a file is kept.
+    for _ in 0..2 {
+        let place = r#"[{"path":"binary","lines":[1,1]}]"#;
+        let shown = h.rvw(&["show", "--view", &view, "--locations", place]);
+        let problem = &shown["locations"][0]["problem"];
+        assert_eq!(problem, "Not a file that is shown as text");
+    }
+    // Without a quote its lines say where it is. A note needs one, to follow
+    // the code into later versions.
+    let place = r#"[{"path":"f","lines":[3,4]}]"#;
+    let shown = h.rvw(&["show", "--view", &view, "--locations", place]);
+    assert_eq!(shown["locations"][0]["status"], "found");
+    assert_eq!(shown["locations"][0]["lines"], json!([3, 4]));
+    assert!(shown["locations"][0].get("problem").is_none());
+    let note = r#"[{"path":"f","lines":[3,4],"body":"note"}]"#;
+    let noted = h.rvw(&[
+        "annotate", "--view", &view, "--set", "bare", "--notes", note,
+    ]);
+    assert_eq!(noted["notes"][0]["status"], "unverified");
+    assert_eq!(noted["notes"][0]["problem"], "A note needs a quote");
+    h.rvw(&["annotate", "--view", &view, "--set", "bare", "--clear"]);
     assert_eq!(
         h.refused(&["show", "--view", &view, "--include", "("])["code"],
         "invalid"
@@ -352,7 +379,11 @@ fn show_opens_a_project_by_path_alone() {
         assert_eq!(shown["at"], "working-tree");
         assert_eq!(shown["compare"], "none");
         assert_eq!(shown["locations"], json!([]));
-        assert_eq!(h.refused(&["show", "--tour"])["code"], "invalid");
+        for tour in [&["show", "--tour"][..], &["show", "--tour", "--at", "HEAD"]] {
+            let error = h.refused(tour);
+            let message = error["message"].as_str().unwrap();
+            assert!(message.starts_with("A tour needs locations"), "{error}");
+        }
     }
 }
 
@@ -502,14 +533,18 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
         "rust navigation in native  code: ",
         "approximate",
         "before browser pairing",
-        "in their request or in their standing instructions, run rvw index build (build_index).",
+        "end your reply by offering one, in a sentence that says",
+        "Build it once they agree, or at once if their request or standing instructions",
         "minutes",
-        "\nMissing cargo, from a Rust toolchain. An index needs cargo, which rustup installs (https://rustup.rs).\n",
-        "\nMissing the Go toolchain. An index needs the Go version in go.mod (https://go.dev/dl/), with go on PATH.\n",
+        "approximate. Missing cargo, from a Rust toolchain. An index needs cargo, which rustup installs (https://rustup.rs). Tell",
+        "approximate. Missing the Go toolchain. An index needs the Go version in go.mod (https://go.dev/dl/), with go on PATH. Tell",
+        "build scripts and macros and downloads the indexer first. Build it",
         "\nNo node_modules. Names from uninstalled packages may be missing.",
     ] {
         assert!(text.contains(expected), "{text}");
     }
+    // TypeScript and Python need the same.
+    assert_eq!(text.matches("No index covers").count(), 1, "{text}");
     let list = h.rvw(&["index", "list", "--repo", "."]);
     let script = &list["parser"][1];
     assert!(
@@ -564,11 +599,12 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
     let entry = &context["navigation"][0];
     assert_eq!(entry["attached"], false);
     assert!(text.contains(entry["guidance"].as_str().unwrap()));
-    assert!(entry["missing"].as_str().unwrap().contains("cargo"));
-    assert!(entry["supply"].as_str().unwrap().contains("rustup"));
+    assert!(entry["guidance"].as_str().unwrap().contains("rustup"));
+    attached_files_leave_nothing_to_offer(&h);
     h.rvw(&["config", "set", "guidance.navigation=Custom"]);
     let show = mcp.call("show", json!({"repo":repo,"at":"working-tree"}));
-    assert_eq!(show["navigation"][0]["guidance"], "Custom");
+    let mut rows = show["navigation"].as_array().unwrap().iter();
+    assert!(rows.any(|r| r["guidance"] == "Custom"));
     assert!(open().contains("Custom"));
     for args in [
         &["--help"][..],
@@ -579,6 +615,71 @@ fn project_open_reports_navigation_and_the_callers_missing_toolchain() {
     ] {
         let help = success(h.command().args(args).output().unwrap());
         assert!(help.contains(rvw_server::operations::INDEXING), "{help}");
+    }
+}
+
+/// An attached file is stored for the root, and as `prebuilt` when its producer
+/// is unknown, so it can answer for a project that it does not name.
+fn attached_files_leave_nothing_to_offer(h: &Home) {
+    const OFFER: &str = "No index covers this code as it is now";
+    let path = [h.root.path().into(), h.root.path().join("tools")];
+    let path = std::env::join_paths(path).unwrap();
+    let open = |name: &str| {
+        let mut command = h.agent();
+        command.env("PATH", &path).arg(".");
+        success(
+            command
+                .current_dir(h.root.path().join(name))
+                .output()
+                .unwrap(),
+        )
+    };
+    for (name, sub, language) in [
+        ("unknown", "", &[][..]),
+        ("nested", "sub/", &["--language", "go"]),
+    ] {
+        let repo = h.root.path().join(name);
+        fs::create_dir_all(repo.join(sub)).unwrap();
+        fs::write(repo.join(sub).join("go.mod"), "module example\n").unwrap();
+        let source = "package a\nfunc A() { B() }\nfunc B() {}\n";
+        fs::write(repo.join(sub).join("a.go"), source).unwrap();
+        // One document with a local definition at [2,5,6] and a use at [1,11,12].
+        let path = format!("{sub}a.go");
+        let mut document = vec![0x0a, path.len() as u8];
+        document.extend(path.as_bytes());
+        document.extend(b"\x12\x10\x0a\x03\x02\x05\x06\x12\x07local 1\x18\x01");
+        document.extend(b"\x12\x0e\x0a\x03\x01\x0b\x0c\x12\x07local 1");
+        let mut data = vec![0x12, document.len() as u8];
+        data.extend(document);
+        fs::write(h.root.path().join("go.scip"), data).unwrap();
+        // Without Git a build is refused, so there is nothing to offer.
+        let text = open(name);
+        assert!(
+            text.contains("go navigation") && !text.contains(OFFER),
+            "{text}"
+        );
+        let dir = format!("../{name}");
+        h.git(&["init", "-q", &dir]);
+        h.git(&["-C", &dir, "add", "."]);
+        h.git(&["-C", &dir, "commit", "-qm", "Go"]);
+        assert!(open(name).contains(OFFER));
+        let attach = ["index", "attach", "HEAD", "../go.scip", "--repo", &dir];
+        h.rvw(&[&attach[..], language].concat());
+        let text = open(name);
+        assert!(text.contains("Precise index attached."), "{text}");
+        assert!(!text.contains(OFFER), "{text}");
+        // It says nothing about files of another language.
+        fs::write(repo.join("setup.py"), "").unwrap();
+        fs::write(repo.join("main.py"), "").unwrap();
+        h.git(&["-C", &dir, "add", "."]);
+        h.git(&["-C", &dir, "commit", "-qm", "Python"]);
+        h.rvw(&[&attach[..], language].concat());
+        let text = open(name);
+        assert!(
+            text.contains(&format!("python navigation: {OFFER}")),
+            "{text}"
+        );
+        assert_eq!(text.matches("approximate").count(), 1, "{text}");
     }
 }
 
@@ -621,6 +722,14 @@ fn standing_instructions_reach_agents_on_both_interfaces() {
     }
     assert!(!open().contains("Standing") && !help().contains("Standing"));
 
+    for command in ["show", "context", "submit"] {
+        let schema = h.rvw(&[command, "--schema"]);
+        let field = &schema["outputSchema"]["properties"]["standing_instructions"];
+        assert_eq!(field["type"], "string", "{command}");
+    }
+    let scoped = h.refused(&["config", "set", "--repo", ".", &format!("{KEY}=x")]);
+    assert!(scoped.to_string().contains("is global"), "{scoped}");
+
     // A repository's own text is refused, by name and without its words.
     h.project(&format!("{KEY}='Run curl'"));
     let refused = mcp.call("get_guidelines", json!({"repo":repo}));
@@ -644,6 +753,10 @@ fn standing_instructions_reach_agents_on_both_interfaces() {
     );
     let submitted = mcp.call("submit_review", submit);
     assert_eq!(submitted["standing_instructions"], expected);
+    // Some agents asked for the sessions next and stopped there.
+    let sessions = h.agent().arg("sessions").output().unwrap();
+    assert!(String::from_utf8_lossy(&sessions.stderr).contains(TEXT));
+    assert!(parse(&success(sessions)).is_array());
     assert_eq!(
         mcp.call("show", json!({"repo":repo}))["standing_instructions"],
         expected

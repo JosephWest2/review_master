@@ -1,7 +1,8 @@
 import { createEffect, createRoot } from "solid-js";
 import { closes, is, keepOpen, keys, shown } from "../commands";
+import { interfaceScale, rowsInView } from "../look";
 import { fadeOut } from "../motion";
-import { element } from "../viewer/paint";
+import { element, lineHeight } from "../viewer/paint";
 import { signatureCode } from "../viewer/signature";
 import catalog from "./catalog.txt?raw";
 import "./reference.css";
@@ -99,7 +100,7 @@ export async function openReference(
     to.append(item);
     return item;
   };
-  const head = add(modal, "header", "refHead");
+  const head = add(modal, "header", "refHead bar");
   add(head, "span", "provenance", python);
   add(head, "span", "refFile", `${source.path} · ${source.at}`);
   const button = (title: string, fn: () => void) => {
@@ -162,7 +163,6 @@ export async function openReference(
       for (let index = from; index < limit; index++) show(index);
     };
   }
-  pre.addEventListener("scroll", () => drawVisible?.(), { passive: true });
   const resize = new ResizeObserver(() => drawVisible?.());
   resize.observe(pre);
 
@@ -189,6 +189,15 @@ export async function openReference(
   add(foot, "span", "", "Offline reference · Read-only");
   const help = add(foot, "span", "");
   createRoot((dispose) => {
+    const { scroll } = rowsInView(
+      () => pre,
+      () => {
+        interfaceScale();
+        return lineHeight(pre);
+      },
+      () => drawVisible?.(),
+    );
+    pre.addEventListener("scroll", scroll, { passive: true });
     signal.addEventListener("abort", dispose, { once: true });
     modal.addEventListener("close", dispose, { once: true });
     createEffect(() => {
@@ -203,6 +212,11 @@ export async function openReference(
       e.preventDefault();
       leave();
     }
+  });
+  // The browser and `requestClose()` ask with this event.
+  modal.addEventListener("cancel", (e) => {
+    e.preventDefault();
+    leave();
   });
   modal.addEventListener("click", (e) => {
     if (e.target === modal && e.clientY < modal.getBoundingClientRect().top)

@@ -108,11 +108,70 @@ pub struct Choice {
     pub detail: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum Options {
     Named(String),
-    Inline(Vec<Choice>),
+    Inline(Vec<Offer>),
+}
+
+// Written out, because serde does not say why no variant of an enum matched.
+impl<'de> Deserialize<'de> for Options {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        use serde::de::Error;
+        let list = match Value::deserialize(d)? {
+            Value::String(name) => return Ok(Self::Named(name)),
+            Value::Array(list) => list,
+            _ => return Err(Error::custom("Expected a list of options or a set's name")),
+        };
+        let offer = |(i, value): (usize, Value)| {
+            let problem = if !value.is_object() {
+                Some("is not an object".into())
+            } else {
+                ["id", "label", "detail"].into_iter().find_map(|name| {
+                    let field = value.get(name);
+                    match field {
+                        None if name != "detail" => Some(format!("has no {name}")),
+                        None | Some(Value::String(_)) => None,
+                        Some(Value::Null) if name == "detail" => None,
+                        Some(_) => Some(format!("needs a string as its {name}")),
+                    }
+                })
+            };
+            if let Some(problem) = problem {
+                return Err(Error::custom(format!(
+                    "Option {} {problem}. An option takes id, label and detail.",
+                    i + 1
+                )));
+            }
+            serde_json::from_value(value).map_err(Error::custom)
+        };
+        list.into_iter()
+            .enumerate()
+            .map(offer)
+            .collect::<std::result::Result<_, _>>()
+            .map(Self::Inline)
+    }
+}
+
+/// An answer as a caller gives it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Offer {
+    #[serde(flatten)]
+    pub choice: Choice,
+    // Refused once a retry has had its chance to replay. Leaving these out of
+    // the saved input keeps the keys of calls made before they were refused.
+    #[serde(flatten, skip_serializing)]
+    unknown: BTreeMap<String, Value>,
+}
+
+impl From<Choice> for Offer {
+    fn from(choice: Choice) -> Self {
+        Self {
+            choice,
+            unknown: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -135,7 +194,18 @@ impl OptionSets {
 
     pub fn resolve(&self, mode: Mode, input: Option<Options>) -> Result<Vec<Choice>> {
         let list = match input {
-            Some(Options::Inline(list)) => list,
+            Some(Options::Inline(list)) => {
+                for offer in &list {
+                    if let Some(field) = offer.unknown.keys().next() {
+                        return Err(Error::Invalid(format!(
+                            "Unknown field {} in option {}. An option takes id, label and detail.",
+                            quoted(field),
+                            quoted(&offer.choice.id)
+                        )));
+                    }
+                }
+                list.into_iter().map(|offer| offer.choice).collect()
+            }
             other => {
                 let name = match other {
                     Some(Options::Named(ref name)) => name,
@@ -145,7 +215,7 @@ impl OptionSets {
                 self.sets
                     .get(name)
                     .cloned()
-                    .ok_or_else(|| Error::Invalid(format!("Unknown option set {name}")))?
+                    .ok_or_else(|| Error::Invalid(format!("Unknown option set {}", quoted(name))))?
             }
         };
         let mut ids = BTreeSet::new();
@@ -236,6 +306,9 @@ pub struct Submission {
     pub agent: String,
     pub mode: Mode,
     pub title: String,
+    // Keep the input of older keyed calls identical on replay.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
     pub summary: String,
     #[serde(default, with = "optional_review")]
     pub follows: Option<Id>,
@@ -249,6 +322,9 @@ pub struct RevisionInput {
     #[serde(rename = "review_id", with = "review_id")]
     pub review: Id,
     pub payload: Value,
+    // Keep the input of older keyed calls identical on replay.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
     pub notes: String,
     pub items: Option<Vec<Item>>,
     pub options: Option<Options>,
@@ -265,6 +341,11 @@ pub struct Amendment {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<Mode>,
     pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// The revision's own reason. `why` is the reason for the whole change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes_why: Option<String>,
     pub summary: Option<String>,
     pub items: Option<Vec<Item>>,
 }
@@ -301,7 +382,13 @@ pub struct Revision {
     #[serde(rename = "revision")]
     pub number: u32,
     pub title: String,
+    /// Why the change under review is needed. Older revisions have no reasons.
+    #[serde(default)]
+    pub why: String,
     pub summary: String,
+    /// Why this revision was needed.
+    #[serde(default)]
+    pub notes_why: String,
     pub notes: String,
     pub payload: Value,
     #[serde(deserialize_with = "crate::legacy::rules")]
@@ -431,11 +518,15 @@ pub struct Entry {
     pub held: Option<Held>,
     pub new_activity: bool,
     pub hold_comments: bool,
+    /// Whether the reader opened the latest revision, in any window.
+    pub opened: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Held {
     pub response: Response,
+    /// The review was flagged with this answer. Undo takes both back.
+    pub flag: bool,
     /// None means the review ended without sending this answer.
     pub due: Option<Time>,
 }
@@ -449,7 +540,18 @@ pub struct View {
     pub checks: BTreeMap<String, CheckOff>,
     pub partial: Partial,
     pub response: Option<Response>,
+    /// The latest answer to a revision before this one.
+    pub answered: Option<Response>,
+    /// What the agent said of the revisions between the two, newest first.
+    pub since: Vec<Sent>,
     pub threads: Vec<Thread>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Sent {
+    pub revision: u32,
+    pub why: String,
+    pub notes: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -466,7 +568,8 @@ pub struct Anchor {
     pub summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quote: Option<String>,
-    /// Saved source of a push, before mapping it onto the review.
+    /// Where the reader selected a push, before mapping it onto the review.
+    /// Alone, without `data`, it places a comment on code outside the review.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<Value>,
     pub data: Value,
@@ -561,4 +664,84 @@ pub struct Event {
     pub name: String,
     #[serde(flatten)]
     pub data: Value,
+}
+
+/// A name from a request, as a refusal gives it back: its start, if it is long.
+/// An agent token has 64 characters, so little of it comes back.
+pub fn quoted(name: &str) -> String {
+    let start: String = name.chars().take(20).collect();
+    let more = if start.len() < name.len() { "…" } else { "" };
+    format!("{start:?}{more}")
+}
+
+/// Why a value from a request does not fit. Serde repeats all of it, up to what
+/// it expected in its place, which can be names in the same marks.
+pub fn misfit(error: &serde_json::Error) -> String {
+    let text = error.to_string();
+    let value = text.find(['"', '`']).and_then(|mark| {
+        let ends = ["expected", "there are"].map(|e| format!("{}, {e} ", &text[mark..=mark]));
+        Some((mark + 1, ends.iter().filter_map(|e| text.rfind(e)).max()?))
+    });
+    let long = value.and_then(|(start, end)| {
+        let cut = text.get(start..end)?.char_indices().nth(20)?.0 + start;
+        // Not in the middle of an escaped character.
+        let kept = text[..cut].trim_end_matches('\\');
+        Some(format!("{kept}{}…{}", &text[end..=end], &text[end + 1..]))
+    });
+    long.unwrap_or(text)
+}
+
+#[test]
+fn a_misfit_keeps_what_was_expected() {
+    use serde_json::json;
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "lowercase")]
+    #[allow(dead_code)]
+    enum Side {
+        Head,
+        Base,
+    }
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct Place {
+        path: Option<String>,
+        lines: Option<u32>,
+        side: Option<Side>,
+    }
+    let says = |value| misfit(&serde_json::from_value::<Place>(value).unwrap_err());
+    let long = "n".repeat(1000);
+    let cut = "n".repeat(20);
+    for (value, message) in [
+        (
+            json!({"line":1}),
+            "unknown field `line`, expected one of `path`, `lines`, `side`".into(),
+        ),
+        (
+            json!({&long:1}),
+            format!("unknown field `{cut}`…, expected one of `path`, `lines`, `side`"),
+        ),
+        (
+            json!({"side":"both"}),
+            "unknown variant `both`, expected `head` or `base`".into(),
+        ),
+        (
+            json!({"side":long}),
+            format!("unknown variant `{cut}`…, expected `head` or `base`"),
+        ),
+        (
+            json!({"lines":"a, \"b"}),
+            r#"invalid type: string "a, \"b", expected u32"#.into(),
+        ),
+        (
+            json!({"lines":format!("a\", expected `b`, {long}")}),
+            r#"invalid type: string "a\", expected `b`, n"…, expected u32"#.into(),
+        ),
+        (
+            json!({"lines":-1}),
+            "invalid value: integer `-1`, expected u32".into(),
+        ),
+    ] {
+        assert_eq!(says(value), message);
+    }
 }

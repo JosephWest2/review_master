@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer as createPages } from "node:http";
+import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -10,7 +22,9 @@ import {
   checkedRanges,
   desktopOverlap,
   initialFeedback,
+  layoutsWhileLoading,
   openingShow,
+  pagesBroughtBack,
   previousRevisionPush,
   publishedDiscussions,
   rangeTicks,
@@ -21,14 +35,16 @@ import {
 import { behaviourSettings } from "./behaviour.mjs";
 import { exerciseClient, reviewSettings } from "./client.mjs";
 import {
+  awayDrafts,
   browserComments,
   desktopComment,
   feedbackList,
   fixture,
+  openWhileTyping,
   zoomComments,
 } from "./comments.mjs";
 import { diagrams } from "./diagrams.mjs";
-import { exploration } from "./exploration.mjs";
+import { exploration, filteredFiles, indexAfterCommit, lateColours } from "./exploration.mjs";
 import { flags, installation, mac, motion } from "./installation.mjs";
 import { controlsAndMotion } from "./motion.mjs";
 import {
@@ -36,6 +52,7 @@ import {
   clickedNames,
   closingLetter,
   codeFixture,
+  customProperties,
   followExploration,
   followNames,
   lateAnswers,
@@ -44,12 +61,17 @@ import {
   peekNames,
   pinnedLists,
   point,
+  skippedNames,
   startupDocumentation,
   visibleDestinations,
 } from "./navigation.mjs";
-import { fileNotes, noteReview } from "./notes.mjs";
+import { fileNotes, noteFromAnotherComparison, noteReview } from "./notes.mjs";
 import { resizePanes } from "./panes.mjs";
+import { parts } from "./parts.mjs";
+import { wholeFileInPeek } from "./peek.mjs";
+import { keepsThePlace } from "./place.mjs";
 import { placementProbe } from "./probe-placement.mjs";
+import { readReview } from "./reading.mjs";
 import { attachedNavigation } from "./scip.mjs";
 import { readingContext } from "./scroll.mjs";
 import { browserSelections } from "./selections.mjs";
@@ -59,8 +81,32 @@ import { ownStylesheet } from "./stylesheet.mjs";
 // Keep one installation and paired session. Only a workflow boundary resets
 // the watchdog. Playwright operations still have their own shorter deadlines.
 const phaseLimit = 90_000;
+const probing = process.env.RVW_PLACEMENT_PROBE;
 
-async function runPhases(report, run) {
+// What a page answers after a failure, each question with a limit of its own. Without any
+// answer a script hangs. Without a frame the browser does not draw it.
+async function pageState(page, limit = 1000) {
+  const state = {};
+  const frame = () => new Promise((done) => requestAnimationFrame(() => done(true)));
+  for (const [name, ask] of [
+    ["answers", () => page.evaluate(() => true)],
+    ["visibility", () => page.evaluate(() => document.visibilityState)],
+    ["frame", () => page.evaluate(frame)],
+    ["screenshot", () => page.screenshot().then(() => true)],
+    ["frameAfter", () => page.evaluate(frame)],
+  ]) {
+    let timer;
+    const late = new Promise((done) => {
+      timer = setTimeout(done, limit, `no answer in ${limit} ms`);
+    });
+    state[name] = await Promise.race([ask().catch(() => "failed"), late]);
+    clearTimeout(timer);
+  }
+  return state;
+}
+
+// `look` tells of the open pages once a phase has failed, before they are closed.
+async function runPhases(report, run, look = () => {}) {
   const expired = Promise.withResolvers();
   let current, since, timer;
   let timeout;
@@ -85,11 +131,26 @@ async function runPhases(report, run) {
     record("completed");
   } catch (error) {
     record("failed");
+    clearTimeout(timer);
+    await look();
     throw error;
   } finally {
     clearTimeout(timer);
   }
 }
+
+test("a failed phase reports a page that hangs", async () => {
+  const never = () => new Promise(() => {});
+  const page = { evaluate: never, screenshot: () => Promise.reject(Error("Closed")) };
+  const late = "no answer in 5 ms";
+  assert.deepEqual(await pageState(page, 5), {
+    answers: late,
+    visibility: late,
+    frame: late,
+    screenshot: "failed",
+    frameAfter: late,
+  });
+});
 
 test("a stalled phase fails even after several long successful workflows", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -110,12 +171,28 @@ test("a stalled phase fails even after several long successful workflows", async
   assert.match(reports.at(-1), /^stalled failed \d+ ms$/);
 });
 
-test("installed Review Master", async (t) => {
-  await runPhases(
-    (message) => t.diagnostic(message),
-    (phase) => installed(t, phase),
-  );
-});
+// The probe takes the place of the rest of the part it runs in.
+const chosen = probing ? "1" : process.env.RVW_TEST_PART;
+assert.ok(!chosen || parts[chosen], `There is no part ${chosen} of the desktop tests`);
+for (const part of chosen ? [chosen] : Object.keys(parts))
+  test(`installed Review Master, part ${part}`, async (t) => {
+    const left = new Set(parts[part]);
+    const pages = {};
+    await runPhases(
+      (message) => t.diagnostic(message),
+      (phase) =>
+        installed(t, part, pages, (name) => {
+          phase(name);
+          assert.ok(left.delete(name) || probing, `parts.mjs has no phase "${name}" to run here`);
+        }),
+      async () => {
+        for (const [name, page] of Object.entries(pages))
+          if (!page.isClosed())
+            t.diagnostic(`The ${name} page ${JSON.stringify(await pageState(page))}`);
+      },
+    );
+    if (!probing) assert.deepEqual([...left], [], "phases of this part that did not run");
+  });
 
 const buttonTitles = (page) =>
   page.evaluate(() =>
@@ -179,7 +256,8 @@ async function windowButtons(app, page, window) {
     "minimize",
     "close",
   ]);
-  // A hung or crashed page cannot answer, so the shell offers to close the window.
+  // A page that hangs, or crashed again soon after it was loaded again, cannot answer, so
+  // the shell offers to close the window.
   assert.deepEqual(
     await app.evaluate(
       ({ BrowserWindow, dialog }) =>
@@ -188,12 +266,13 @@ async function windowButtons(app, page, window) {
           const contents = window.webContents;
           const asked = [];
           contents.reload = () => asked.push("reloaded");
-          // The page crashes while the first question is open.
+          // The page crashes twice while the first question is open.
           dialog.showMessageBox = async (_window, { buttons }) => {
             asked.push(buttons);
             if (asked.length === 1) {
               contents.isCrashed = () => true;
-              contents.emit("render-process-gone", {}, { reason: "crashed" });
+              for (let n = 0; n < 2; n++)
+                contents.emit("render-process-gone", {}, { reason: "crashed" });
             }
             return { response: 0 };
           };
@@ -201,7 +280,7 @@ async function windowButtons(app, page, window) {
           setTimeout(resolve, 100, asked);
         }),
     ),
-    [["Wait", "Close window"], ["Reload", "Close window"], "reloaded"],
+    [["Wait", "Close window"], "reloaded", ["Reload", "Close window"], "reloaded"],
   );
   const closed = app.waitForEvent("close");
   await app
@@ -219,13 +298,686 @@ async function windowButtons(app, page, window) {
   await closed;
 }
 
-async function installed(t, phase) {
+// Runs in the app before its own code. A signal ends the page at once, while
+// forcefullyCrashRenderer only asks it to crash, and a system that collects crashes
+// can keep it for long after that.
+function troublePage(when) {
+  if (!when) return;
+  const { app } = require("electron");
+  // Reach the limit of the start when the page is in the state to test.
+  const later = globalThis.setTimeout;
+  let limit;
+  globalThis.setTimeout = (run, ms, ...rest) => {
+    if (ms !== 30_000) return later(run, ms, ...rest);
+    limit = run;
+  };
+  const moment = { empty: "did-start-loading", loading: "did-navigate" }[when];
+  app.on("web-contents-created", (_event, contents) =>
+    contents.once(moment ?? "did-finish-load", () => {
+      if (when.startsWith("load")) return process.kill(contents.getOSProcessId(), "SIGKILL");
+      if (when === "hung") contents.mainFrame.executeJavaScript("for (;;);");
+      limit();
+    }),
+  );
+}
+
+// A person who starts the app from an icon sees only the box. The stand-in for it
+// prints what it would show, because nobody is here to close it.
+async function refusedStart(t, root, env, executablePath, install) {
+  const rvw = join(root, "refused");
+  const data = join(root, "refused-data");
+  mkdirSync(data);
+  install(rvw);
+  const says = async (reason, extra = {}) => {
+    const run = promisify(execFile)(executablePath, flags, {
+      env: { ...env, ...extra },
+      timeout: 10000,
+    });
+    const { code, stdout, stderr } = await run.catch((error) => error);
+    // Electron ends with code 0 when it is asked to, as an app that opened does.
+    const wanted = `instead of saying "${reason}". It printed: ${stdout}${stderr}`;
+    assert.ok(!run.child.killed, `the app was ended after 10 s, ${wanted}`);
+    assert.equal(code, 1, `the app opened and closed ${wanted}`);
+    assert.ok(stdout, `the app showed no box ${wanted}`);
+    assert.deepEqual(JSON.parse(stdout), ["Could not open Review Master", reason]);
+    assert.ok(stderr.includes(`Could not open Review Master. ${reason}`), stderr);
+  };
+  await says(`Cannot run ${rvw}. Install Review Master again.`);
+  const script = (text) => writeFileSync(rvw, `#!/bin/sh\n${text}\n`, { mode: 0o700 });
+  script("echo 'rvw: The database is locked' >&2; exit 2");
+  await says("The database is locked");
+  // The daemon can also end after the command has found it.
+  script(`echo '${JSON.stringify(data)}'`);
+  const log = join(data, "daemon.log");
+  let greet = (socket) => socket.destroy();
+  const daemon = createServer((socket) => greet(socket)).listen(join(data, "daemon.sock"));
+  t.after(() => daemon.close());
+  await says(`rvw serve stopped. See ${log} and try again.`);
+  // Or it refuses to pair the window. A person sees its reason, but never a key.
+  let status, answer;
+  let health = (response) => response.end("ok\n");
+  const pages = createPages((request, response) => {
+    if (request.url !== "/pair") return health(response);
+    response.statusCode = status;
+    if (answer) response.end(answer);
+  });
+  await new Promise((done) => pages.listen(0, "127.0.0.1", done));
+  t.after(() => pages.close());
+  const origin = `http://127.0.0.1:${pages.address().port}`;
+  const ticket = `rvwt_${"a".repeat(64)}`;
+  greet = (socket) => {
+    socket.on("error", () => {});
+    socket.write(`greeting\n${JSON.stringify({ origin, ticket })}\n`);
+  };
+  const failure = (message) => JSON.stringify({ error: { code: "internal", message } });
+  for (const [code, text, reason] of [
+    [503, failure("The database is locked"), "The database is locked"],
+    [401, failure("Authentication required"), "rvw serve did not accept this window. Try again."],
+    [500, failure(`Cannot use ${ticket}`), `See ${log} and try again.`],
+    [500, "no JSON", `See ${log} and try again.`],
+  ]) {
+    [status, answer] = [code, text];
+    await says(reason);
+  }
+  answer = null;
+  for (const when of ["loading", "loaded", "hung"])
+    await says("The page of the window stopped working. Try again.", { RVW_TEST_PAGE: when });
+  const silent = `rvw serve is running but did not answer in time. See ${log} and try again. If that does not help, end that process.`;
+  await says(silent, { RVW_TEST_PAGE: "waiting" });
+  // An empty page is not a dead one.
+  health = () => {};
+  await says(silent, { RVW_TEST_PAGE: "empty" });
+  let window;
+  const pairing = greet;
+  greet = (socket) => {
+    window = socket;
+    pairing(socket);
+  };
+  health = (response) => {
+    window.destroy();
+    response.destroy();
+  };
+  await says(`rvw serve stopped. See ${log} and try again.`);
+  rmSync(join(data, "desktop"), { recursive: true });
+  writeFileSync(join(data, "desktop"), "");
+  await says(
+    `Cannot create ${join(data, "desktop")} (EEXIST). Check the permissions of its directory and the free space, and try again.`,
+  );
+}
+
+// The first whole line in view of a file made by `numbered`.
+const firstLine = (page) =>
+  page.locator(".code").evaluate((el) => {
+    const { left, top } = el.getBoundingClientRect();
+    const row = document.elementFromPoint(left + 150, top + 15).closest(".row");
+    return /Line -?\d+/.exec(row.textContent)[0];
+  });
+const numbered = (first, last) =>
+  Array.from({ length: last - first + 1 }, (_, i) => `Line ${first + i} \n`).join("");
+
+const place = (app) =>
+  app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds());
+
+// Another build takes the place of the daemon under an open window.
+async function updatedWhileOpen(phase, launch, { root, env, rvw, data, origin, folder, left }) {
+  const { port } = new URL(origin);
+  const start = (binary, port) =>
+    execFileSync(binary, ["desktop"], { env: { ...env, RVW_PORT: port }, encoding: "utf8" });
+  const cli = (...args) => execFileSync(rvw, args, { env, encoding: "utf8" });
+  phase("another build");
+  // The same version with other bytes is another build. The signature of a macOS
+  // program is part of its bytes, and nothing may follow it.
+  const newer = join(root, "newer");
+  copyFileSync(rvw, newer);
+  if (mac) execFileSync("codesign", ["--force", "--sign", "-", "--identifier", "newer", newer]);
+  else appendFileSync(newer, "newer");
+  assert.ok(!readFileSync(newer).equals(readFileSync(rvw)));
+  // macOS looks a new program over at its first start, which takes a while.
+  execFileSync(newer, ["--version"], { env });
+  const opened = async () => {
+    const { app, page } = await launch({ RVW_PORT: port });
+    let said = "";
+    app.process().stderr.on("data", (text) => {
+      said += text;
+    });
+    // Once the process has ended and all of its output is here.
+    const closed = once(app.process(), "close").then(() => said);
+    return { app, page, closed };
+  };
+
+  // The port of a daemon that ended can take a moment to be free.
+  const listen = async (server) => {
+    for (const end = Date.now() + 10_000; ; await new Promise((done) => setTimeout(done, 50))) {
+      try {
+        server.listen(port, "127.0.0.1");
+        return await once(server, "listening");
+      } catch (error) {
+        if (error.code !== "EADDRINUSE" || Date.now() > end) throw error;
+      }
+    }
+  };
+
+  // What a build that takes the place of the daemon does first.
+  const mark = join(data, "replacing");
+  const socket = join(data, "daemon.sock");
+  const ends = async () => {
+    writeFileSync(mark, "");
+    const daemon = connect(socket).resume();
+    daemon.write("stop\n");
+    await once(daemon, "close");
+  };
+
+  // Opens the folder in a new window and presses c. The window opens on its last page, which
+  // can show code too. Chromium drops keys until it has painted the page that takes its
+  // place, which can be later than the page has its lines.
+  const write = async (page) => {
+    const paint = await page.addInitScript(reportPaint);
+    await page.evaluate(() => {
+      window.before = true;
+    });
+    assert.match(cli(folder), /window/);
+    await page.waitForFunction(
+      () =>
+        !window.before &&
+        document.querySelector(".source[data-presented], .source [data-presented]"),
+      undefined,
+      { polling: 50 },
+    );
+    await paint.dispose();
+    await page.keyboard.press("c");
+    return page.locator(".blurb textarea");
+  };
+
+  phase("port taken during an update");
+  const { app, page, closed } = await opened();
+  // It opens where the last one was closed, at the line that a person read. Others came
+  // above it meanwhile.
+  assert.deepEqual(await place(app), left);
+  await page.locator(".source").filter({ hasText: "Line 200 " }).waitFor();
+  assert.equal(await firstLine(page), "Line 200");
+  const comment = await write(page);
+  await comment.pressSequentially("Written ");
+  await page.evaluate(() => {
+    window.before = true;
+  });
+  const goesOn = async (text) => {
+    await comment.pressSequentially(text);
+    // The window refuses every request until it has found the next daemon, also the import.
+    await page.waitForFunction(() =>
+      import("/session.js")
+        .then(({ owner }) => owner("inbox", { after: 0 }))
+        .then(
+          ({ ok }) => ok,
+          () => false,
+        ),
+    );
+    assert.equal(await page.evaluate(() => window.before), true);
+  };
+  // Whoever takes the port before the next daemon is there gets nothing.
+  await ends();
+  const asked = [];
+  const stranger = createPages((request, response) => {
+    // The browser of the other checks is open too.
+    if (/Electron/.test(request.headers["user-agent"])) asked.push(request.url);
+    response.end();
+  });
+  await listen(stranger);
+  try {
+    for (let i = 0; i < 3; i++) await page.waitForEvent("requestfailed");
+    await page.locator(".messages").getByText("Reconnecting").waitFor();
+  } finally {
+    stranger.closeAllConnections();
+    await new Promise((done) => stranger.close(done));
+    assert.deepEqual(asked, []);
+  }
+  start(rvw, port);
+  assert.ok(!existsSync(mark));
+  await goesOn("during ");
+  // The same build came back.
+  const notice = page.locator(".messages .bar").filter({ hasText: "was updated. Close this" });
+  assert.equal(await notice.count(), 0);
+
+  phase("app updated while open");
+  start(newer, port);
+  await goesOn("two updates");
+  const draft = "Written during two updates";
+  assert.equal(await comment.inputValue(), draft);
+  await notice.waitFor();
+  // The page of an earlier build kept its drafts in the session storage. The other one
+  // is damaged and full, and there is something in the first that is not a draft.
+  await page.evaluate(() => {
+    const drafts = { broken: null, ...JSON.parse(localStorage.getItem("rvw.drafts")) };
+    sessionStorage.setItem("rvw.drafts", JSON.stringify(drafts));
+    localStorage.setItem("rvw.drafts", "{");
+    for (let size = 2 ** 23, n = 0; size >= 1; n++) {
+      try {
+        localStorage.setItem(`full${n}`, "x".repeat(size));
+      } catch {
+        size /= 2;
+      }
+    }
+  });
+  const file = join(folder, "example.txt");
+  await comment.press("Escape");
+  assert.match(execFileSync(newer, [file], { env, encoding: "utf8" }), /window/);
+  await page.locator(".source").filter({ hasText: "Plain directory" }).first().waitFor();
+  await page.evaluate(() => {
+    for (const name of Object.keys(localStorage))
+      if (name.startsWith("full")) localStorage.removeItem(name);
+  });
+  // With room again, a change of a draft leaves no older copy that could come back.
+  await page.locator(".code .marker.draft").first().waitFor();
+  await page.keyboard.press("c");
+  await comment.press("End");
+  await comment.press("Backspace");
+  await comment.press("s");
+  assert.equal(await comment.inputValue(), draft);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("rvw.drafts")), null);
+  // While someone writes, the pages below would only be offered.
+  await comment.press("Escape");
+
+  phase("link opened during an update");
+  // A page that a link or a command asks for meanwhile waits for the next daemon. The
+  // hardest moment is the one at which the window learns of the end: the load begins
+  // before it, and its request comes after it. Or the request leaves just before it, and
+  // nobody is there any more.
+  // No such reviews exist, so that the page keeps the address.
+  // The first page also loses its script, as when the daemon ends during a load.
+  await page.route("**/assets/index-*.js", (route) => route.abort(), { times: 1 });
+  await app.evaluate(({ BrowserWindow }) => {
+    globalThis.failures = [];
+    BrowserWindow.getAllWindows()[0].webContents.on("did-fail-load", (_event, _code, description) =>
+      globalThis.failures.push(description),
+    );
+  });
+  // Runs `act` with the socket of the window to its daemon.
+  const withSocket = async (app, act, argument) => {
+    const sockets = await app.evaluateHandle(() =>
+      process
+        ._getActiveHandles()
+        .filter((it) => it.constructor.name === "Socket" && it.readable && it.writable),
+    );
+    const count = await sockets.evaluate((open) => open.length);
+    assert.equal(count, 1, "not only the socket to the daemon is open");
+    await app.evaluate(act, { sockets, argument });
+  };
+  // Opens a link when the daemon has ended, and lets the window learn of the end only
+  // once the request has failed.
+  const refused = async (app, path, then = () => {}) => {
+    await withSocket(app, (_electron, { sockets: [socket] }) => {
+      socket._handle.readStop();
+      globalThis.learn = () => socket._handle.readStart();
+    });
+    await ends();
+    then();
+    const failure = await app.evaluate(({ app, BrowserWindow }, link) => {
+      const failed = new Promise((done) => {
+        BrowserWindow.getAllWindows()[0].webContents.once(
+          "did-fail-load",
+          (_event, _code, text) => {
+            globalThis.learn();
+            done(text);
+          },
+        );
+      });
+      app.emit("second-instance", {}, [], "", { link });
+      return failed;
+    }, origin + path);
+    assert.equal(failure, "ERR_CONNECTION_REFUSED");
+  };
+  // Someone who begins to type while a page is on its way keeps the old page.
+  await page.evaluate(() => {
+    window.before = true;
+  });
+  const starts = await app.evaluateHandle(({ BrowserWindow }) => ({
+    load: new Promise((done) =>
+      BrowserWindow.getAllWindows()[0].webContents.once("did-start-navigation", () => done()),
+    ),
+  }));
+  await withSocket(app, (_electron, { sockets: [socket] }) => {
+    socket.prependOnceListener("end", () => socket.emit("data", Buffer.from("/r/rv_fff0\n")));
+  });
+  await ends();
+  await starts.evaluate(({ load }) => load);
+  await page.keyboard.press("c");
+  const offer = page.locator(".messages .bar").filter({ hasText: "Ready to open · rv_fff0" });
+  await offer.waitFor();
+  start(newer, port);
+  await goesOn(".");
+  assert.equal(await comment.inputValue(), `${draft}.`);
+  await comment.press("Backspace");
+  await comment.press("Escape");
+  await offer.getByLabel("Dismiss").click();
+  for (const [path, way] of [
+    ["/r/rv_fff1", "link"],
+    ["/r/rv_fff2", "command"],
+    ["/r/rv_fff3", "refused link"],
+  ]) {
+    if (way === "refused link") await refused(app, path);
+    else {
+      await withSocket(
+        app,
+        ({ app }, { sockets: [socket], argument: { path, way, origin } }) =>
+          socket.prependOnceListener("end", () => {
+            if (way === "link") app.emit("second-instance", {}, [], "", { link: origin + path });
+            else socket.emit("data", Buffer.from(`${path}\n`));
+          }),
+        { path, way, origin },
+      );
+      await ends();
+    }
+    start(newer, port);
+    // `waitForURL` would end at the refusal, which it can hear of only now.
+    await page.waitForFunction((path) => location.pathname === path, path);
+    await page.locator("#root > *").first().waitFor();
+    // One that waits leaves the old page as it is. It does not fail and load again.
+    if (way !== "refused link") assert.deepEqual(await app.evaluate(() => globalThis.failures), []);
+    // A page that takes the place of the old one says so too, until it was dismissed.
+    if (way === "link") await notice.getByLabel("Dismiss").click();
+    else assert.equal(await notice.count(), 0);
+  }
+
+  phase("daemon stopped under an open window");
+  // Left by a build that ended before its daemon was there.
+  writeFileSync(mark, "");
+  cli("stop");
+  assert.doesNotMatch(await closed, /Could not open/);
+
+  // Each time, the last window took the draft along.
+  const resumed = async () => {
+    const window = await opened();
+    assert.equal(await (await write(window.page)).inputValue(), draft);
+    return window;
+  };
+
+  phase("update that does not start");
+  const { app: last, page: waiting } = await resumed();
+  const short = 'ulimit -n 64 && exec "$0" desktop';
+  const options = { env: { ...env, RVW_PORT: port }, stdio: "pipe" };
+  assert.throws(() => execFileSync("sh", ["-c", short, newer], options), /open files/);
+  const missing = waiting.locator(".messages").getByText("The update did not start");
+  await missing.waitFor();
+  // It goes on with the next daemon, whoever starts it.
+  start(rvw, port);
+  await missing.waitFor({ state: "detached" });
+  assert.equal(await waiting.locator(".blurb textarea").inputValue(), draft);
+  await waiting.keyboard.press("Escape");
+  // It also says so where a page did not load, or lost its script. The mark goes once the
+  // window has seen it.
+  const fails = () => {
+    const daemon = createServer((window) => {
+      window.destroy();
+      daemon.close();
+      rmSync(mark, { force: true });
+    });
+    return daemon.listen(socket).unref();
+  };
+  // Asked through the app, because Playwright waits for the load that is held.
+  const text = () =>
+    last.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].webContents.mainFrame.executeJavaScript(
+        "document.body.innerText",
+      ),
+    );
+  for (const path of ["/r/rv_fff4", "/r/rv_fff8"]) {
+    if (path.endsWith("4")) await refused(last, path, fails);
+    else {
+      const lost = Promise.withResolvers();
+      await waiting.route(
+        "**/assets/index-*.js",
+        async (route) => {
+          await ends();
+          await once(fails(), "connection");
+          await route.abort();
+          lost.resolve();
+        },
+        { times: 1 },
+      );
+      await last.evaluate(({ app }, link) => {
+        app.emit("second-instance", {}, [], "", { link });
+      }, origin + path);
+      await lost.promise;
+    }
+    const end = Date.now() + 5000;
+    while (!(await text()).startsWith("The update did not start"))
+      assert.ok(Date.now() < end, `the window shows "${await text()}"`);
+    start(rvw, port);
+    await waiting.waitForFunction((path) => location.pathname === path, path);
+    await waiting.locator("#root > *").first().waitFor();
+  }
+  // A page that is still loading comes up, and says it itself. It says it once: the first
+  // build came back in between, which took back what there was to say before.
+  const held = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  await waiting.route(
+    "**/assets/index-*.js",
+    async (route) => {
+      const response = await route.fetch();
+      held.resolve();
+      await answer.promise;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await last.evaluate(({ app }, link) => {
+    app.emit("second-instance", {}, [], "", { link });
+  }, `${origin}/r/rv_fff7`);
+  await held.promise;
+  await waiting.evaluate(() => {
+    globalThis.told = new Promise((done) => document.addEventListener("rvw-stopped", done));
+  });
+  assert.throws(() => execFileSync("sh", ["-c", short, newer], options), /open files/);
+  await waiting.evaluate(() => globalThis.told.then(() => {}));
+  answer.resolve();
+  await missing.waitFor();
+  // Said again, as when the page is drawn just before its load ends, it is still there once.
+  await waiting.evaluate(() => {
+    globalThis.told = new Promise((done) => document.addEventListener("rvw-stopped", done));
+  });
+  await last.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0].webContents.emit("did-finish-load");
+  });
+  await waiting.evaluate(() => globalThis.told.then(() => {}));
+  assert.equal(await missing.count(), 1);
+  start(rvw, port);
+  await missing.waitFor({ state: "detached" });
+
+  phase("page that never loads");
+  await waiting.route("**/assets/index-*.js", (route) => route.abort());
+  let loads = 0;
+  waiting.on("request", (request) => {
+    if (request.isNavigationRequest()) loads++;
+  });
+  const gaveUp = last.evaluate(
+    ({ BrowserWindow }) =>
+      new Promise((done) => {
+        BrowserWindow.getAllWindows()[0].webContents.once("gave-up", () => done());
+      }),
+  );
+  // Not in step, because this process answers the requests of the page.
+  await Promise.all([gaveUp, promisify(execFile)(rvw, [folder], { env })]);
+  assert.equal(loads, 6);
+  await waiting.unroute("**/assets/index-*.js");
+  cli(folder);
+  await waiting.locator(".source").first().waitFor();
+  // That load worked, so another one can lose its script. The page that is opened next
+  // comes after the lost one is back, so that neither takes the place of the other.
+  await waiting.route("**/assets/index-*.js", (route) => route.abort(), { times: 1 });
+  await last.evaluate(({ app, BrowserWindow }, origin) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    globalThis.shown = [];
+    contents.on("did-navigate", (_event, url) => globalThis.shown.push(url.slice(-4)));
+    for (const id of ["fff5", "fff6"])
+      app.emit("second-instance", {}, [], "", { link: `${origin}/r/rv_${id}` });
+  }, origin);
+  await waiting.waitForFunction(() => location.pathname === "/r/rv_fff6");
+  await waiting.locator("#root > *").first().waitFor();
+  assert.deepEqual(await last.evaluate(() => globalThis.shown), ["fff5", "fff5", "fff6"]);
+
+  phase("update that refuses the window");
+  const session = await waiting.evaluate(async () => {
+    globalThis.owner = (await import("/session.js")).owner;
+    return localStorage.getItem("rvw.browser");
+  });
+  await ends();
+  const pages = createPages((request, response) => {
+    // The browser of the other checks would not ask again after a 401.
+    response.statusCode = /Electron/.test(request.headers["user-agent"]) ? 401 : 503;
+    response.end('{"error":{"code":"unauthorized","message":"Authentication required"}}');
+  });
+  await listen(pages);
+  const daemon = createServer((window) => {
+    window.on("error", () => {}).resume();
+    window.write(`greeting\n${JSON.stringify({ origin, ticket: "rvwt_" })}\n`);
+  }).listen(socket);
+  // A failure from here on ends the test, although both still listen.
+  pages.unref();
+  daemon.unref();
+  await waiting.locator(".messages").getByText("Close it and open it again").first().waitFor();
+  // What the person does next gives no other instruction.
+  const said = () => globalThis.owner("inbox", { after: 0 }).catch((error) => error.message);
+  assert.match(await waiting.evaluate(said), /Close it and open it again/);
+  // It has dropped its session, which a later phase revokes.
+  await waiting.evaluate((session) => localStorage.setItem("rvw.browser", session), session);
+  await last.close();
+  pages.closeAllConnections();
+  pages.close();
+  daemon.close();
+
+  phase("page that crashes, and update at another address");
+  const { app: crashing, page: written, closed: moved } = await resumed();
+  await written.keyboard.press("Escape");
+  // A page that crashes as it loads comes back by itself, and the command is answered. One
+  // that crashes again is not loaded for ever, and the next page still opens. A minute
+  // later, a page that crashes as it is left does not take the next one along.
+  await crashing.evaluate(({ BrowserWindow, dialog }) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    globalThis.questions = [];
+    // A question that is taken back is answered as if it was cancelled.
+    dialog.showMessageBox = (_window, { message, signal }) => {
+      globalThis.questions.push({ message, signal });
+      return new Promise((done) => signal.addEventListener("abort", () => done({ response: 0 })));
+    };
+    const reload = contents.reload.bind(contents);
+    globalThis.reloads = 0;
+    contents.reload = () => {
+      globalThis.reloads++;
+      reload();
+    };
+    globalThis.gone = 0;
+    contents.on("render-process-gone", () => globalThis.gone++);
+  });
+  const questions = () =>
+    crashing.evaluate(() =>
+      globalThis.questions.map(({ message, signal }) => [message, signal.aborted]),
+    );
+  const shows = () =>
+    crashing.evaluate(async ({ BrowserWindow }) => {
+      const contents = BrowserWindow.getAllWindows()[0].webContents;
+      const drawn = '!!document.querySelector("#root > *")';
+      return {
+        // The page can change the rest of its address.
+        folder: new URL(contents.getURL()).hash,
+        gone: globalThis.gone,
+        drawn: !contents.isCrashed() && (await contents.executeJavaScript(drawn)),
+      };
+    });
+  const another = join(root, "another");
+  mkdirSync(another);
+  let before = await shows();
+  for (const [target, moment, gone, drawn] of [
+    [another, "did-navigate", 1, true],
+    [folder, "did-navigate", 2, false],
+    [another, undefined, 2, true],
+    [folder, "next page is asked for", 3, true],
+  ]) {
+    await crashing.evaluate(({ BrowserWindow }, moment) => {
+      const contents = BrowserWindow.getAllWindows()[0].webContents;
+      const crash = () => process.kill(contents.getOSProcessId(), "SIGKILL");
+      if (moment === "did-navigate") contents.once(moment, crash);
+      if (moment !== "next page is asked for") return;
+      const now = performance.now.bind(performance);
+      performance.now = () => now() + 60_000;
+      const load = contents.loadURL;
+      contents.loadURL = (url) => {
+        contents.loadURL = load;
+        crash();
+        return contents.loadURL(url);
+      };
+    }, moment);
+    assert.match(cli(target), /window/);
+    const now = await shows();
+    assert.deepEqual([now.gone, now.drawn], [gone, drawn]);
+    assert.notEqual(now.folder, before.folder);
+    before = now;
+  }
+  // The question about the second crash went when the next page was there, and its answer
+  // did nothing to that page. macOS does not ask.
+  const second = ["The page stopped working.", true];
+  if (!mac) assert.deepEqual(await questions(), [second]);
+  assert.equal(await crashing.evaluate(() => globalThis.reloads), 0);
+  // Without a daemon the page cannot load again, and the window says so until it can.
+  await ends();
+  await crashing.evaluate(({ BrowserWindow }) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    const gone = new Promise((done) => contents.once("render-process-gone", () => done()));
+    process.kill(contents.getOSProcessId(), "SIGKILL");
+    return gone;
+  });
+  const waits = (await questions()).at(-1);
+  if (!mac) assert.match(waits.join(), /Review Master is not running.*,false/);
+  await crashing.evaluate(({ BrowserWindow }) => {
+    globalThis.back = new Promise((done) =>
+      BrowserWindow.getAllWindows()[0].webContents.once("whole", () => done()),
+    );
+  });
+  start(rvw, port);
+  await crashing.evaluate(() => globalThis.back);
+  assert.equal((await shows()).drawn, true);
+  // A page that hung for a while also answers for itself again.
+  await crashing.evaluate(({ BrowserWindow }) => {
+    for (const event of ["unresponsive", "responsive"])
+      BrowserWindow.getAllWindows()[0].emit(event);
+  });
+  const hung = ["The page is not responding.", true];
+  if (!mac) assert.deepEqual(await questions(), [second, [waits[0], true], hung]);
+  // After the crashes, Playwright can still name the page before. The window and the page
+  // say which one is there: the folder that was opened last. The page can change the rest
+  // of its address between the two answers, and only the part after "#" names the folder.
+  const shown = await crashing.evaluate(async ({ BrowserWindow }) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    return [contents.getURL(), await contents.mainFrame.executeJavaScript("location.href")];
+  });
+  const opens = (address) => {
+    const id = /#explore=(\w+)/.exec(address)?.[1];
+    return id && JSON.parse(readFileSync(join(data, "explorations", id), "utf8")).repo;
+  };
+  // Which page each one names, for a failure.
+  const known = { shown, playwright: written.url() };
+  const says = () =>
+    JSON.stringify(Object.entries(known).map(([who, at]) => [who, at, [at].flat().map(opens)]));
+  const [hash, inPage] = shown.map((address) => new URL(address).hash);
+  assert.equal(hash, inPage, says());
+  assert.equal(opens(shown[0]), realpathSync(folder), says());
+  await ends();
+  start(rvw, "0");
+  assert.match(await moved, /Could not open Review Master. .* has another address now. Open it/);
+  const saved = JSON.parse(readFileSync(join(data, "desktop/window.json"), "utf8"));
+  known.saved = saved.path;
+  const url = new URL(shown[0]);
+  // The page adds its place, if it has one yet.
+  assert.equal(saved.path.split("&place=")[0], url.pathname + url.hash, says());
+  cli("stop");
+  start(rvw, port);
+}
+
+async function installed(t, part, pages, phase) {
   const { root, prefix, env, runtime, executablePath, resources, rvw } = installation();
   const plain = join(root, "plain");
   mkdirSync(plain);
   writeFileSync(join(plain, "example.txt"), "Plain directory");
   const cli = (...args) => execFileSync(rvw, args, { encoding: "utf8", env, cwd: plain });
-  let app, browser;
+  let app, browser, tab;
   t.after(async () => {
     const started = performance.now();
     try {
@@ -266,12 +1018,26 @@ async function installed(t, phase) {
     );
   }
 
+  // Everything that the app asks of another machine comes here, also what Chromium asks
+  // by itself. Its own daemon is on this machine, and Chromium goes there directly.
+  const outside = [];
+  const others = createPages((request, response) => {
+    outside.push(request.url);
+    response.writeHead(502).end();
+  });
+  others.on("connect", (request, socket) => {
+    outside.push(request.url);
+    socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+  });
+  await new Promise((done) => others.listen(0, "127.0.0.1", done));
+  t.after(() => others.close());
+
   const actionTimeout = 5000;
   const launch = async (startup = false, extra = {}) => {
     app = await _electron.launch({
       executablePath,
       env: { ...env, ...extra },
-      args: flags,
+      args: [...flags, `--proxy-server=http://127.0.0.1:${others.address().port}`],
       chromiumSandbox: true,
       timeout: 15000,
     });
@@ -279,10 +1045,38 @@ async function installed(t, phase) {
     assert.ok(!app.process().spawnargs.some((arg) => /rvwt_|rvwb_/.test(arg)));
     const page = await app.firstWindow({ timeout: 10000 });
     page.setDefaultTimeout(actionTimeout);
+    pages.window = page;
     if (!startup) await page.locator("#root > *").first().waitFor();
     assert.equal(app.windows().length, 1);
     return page;
   };
+  // Draw the code in its own layer, as macOS does. It changes what the wheel
+  // hits at an edge. The app keeps the Linux default.
+  const args = [...flags, "--enable-prefer-compositing-to-lcd-text"];
+  const openBrowser = (options) =>
+    chromium.launch({ channel: "chrome", chromiumSandbox: true, env, args, ...options });
+  const openTab = async () => {
+    browser = await openBrowser();
+    tab = await browser.newPage();
+    pages.browser = tab;
+    tab.setDefaultTimeout(5000);
+  };
+  const pairBrowser = async () => {
+    const file = readFileSync(join(env.HOME, "launch"), "utf8");
+    assert.ok(file.startsWith(JSON.parse(cli("desktop"))) && !file.includes("rvwt_"));
+    await tab.goto(pathToFileURL(file).href, { waitUntil: "commit" });
+  };
+  if (part === "2") {
+    await openTab();
+    cli("open", "--browser");
+    await pairBrowser();
+    await tab.locator(".launcher .queue h2").waitFor();
+    await motion(tab);
+    const setup = { root, env, rvw, cli, browser, openBrowser, tab, pairBrowser };
+    await reviewsInBrowser(t, phase, setup);
+    return;
+  }
+
   // GNOME's settings are often installed on other desktops, with their default of
   // Close alone. "window buttons" checks that KDE still gets all three.
   const gsettings = (layout) =>
@@ -394,6 +1188,11 @@ async function installed(t, phase) {
       return nav.getAllEntries().map((entry) => new URL(entry.url).pathname);
     });
   assert.deepEqual(await history(), ["/"]);
+  await page.getByText("Reviews come from a coding agent").waitFor();
+  const headings = await page
+    .locator(".launcher h2")
+    .evaluateAll((all) => all.map((heading) => heading.getBoundingClientRect().top));
+  assert.ok(Math.abs(headings[0] - headings[1]) < 0.5, `the headings are at ${headings}`);
   assert.equal(await page.goBack(), null);
   await page.locator(".launcher .queue h2").waitFor();
   phase("whole-window zoom");
@@ -464,11 +1263,13 @@ async function installed(t, phase) {
     t.diagnostic(`Compact launcher ${JSON.stringify(state)}`);
     throw error;
   }
-  await launcher.evaluate((w) => w.webContents.setZoomFactor(1));
-  if (!mac) {
-    phase("window buttons");
-    await windowButtons(app, page, launcher);
-  }
+  // The next window has the size of this one. The steps in it need the side panel.
+  await launcher.evaluate((w) => {
+    w.webContents.setZoomFactor(1);
+    w.setSize(1280, 840);
+  });
+  phase("window buttons");
+  if (!mac) await windowButtons(app, page, launcher);
   await app.close();
   app = null;
 
@@ -477,7 +1278,7 @@ async function installed(t, phase) {
   phase("desktop startup overlap");
   const main = join(resources, "app/main.cjs");
   const original = readFileSync(main, "utf8");
-  const pair = "await pair(window.webContents, origin, ticket);";
+  const pair = "await pair(page, first.ticket);";
   assert.ok(original.includes(pair));
   const installMain = (source) => {
     writeFileSync(main, source);
@@ -487,7 +1288,7 @@ async function installed(t, phase) {
   installMain(
     original.replace(
       pair,
-      `const request = new Promise(resolve => socket.once("data", resolve)); ${pair} await request;`,
+      `const request = new Promise(resolve => first.socket.once("data", resolve)); ${pair} await request;`,
     ),
   );
   // A stand-in for a GNOME desktop with Close on the left.
@@ -495,6 +1296,24 @@ async function installed(t, phase) {
   page = await launch(true, { XDG_CURRENT_DESKTOP: "GNOME" });
   const source = (text) => page.locator(".source").filter({ hasText: text }).first().waitFor();
   const window = await app.browserWindow(page);
+  // Electron ignores a zoom until its main process has the first document, and
+  // Playwright can know of that document sooner. Nobody can press the keys that
+  // early: the window is hidden until the reader has loaded.
+  await window.evaluate(
+    ({ webContents }) =>
+      webContents.getURL() || new Promise((done) => webContents.once("did-navigate", () => done())),
+  );
+  // No client has run in this window yet, and it zooms.
+  assert.deepEqual(
+    await window.evaluate((w) =>
+      ["=", "0"].map((key) => {
+        const input = { type: "keyDown", key, control: true };
+        w.webContents.emit("before-input-event", { preventDefault() {} }, input);
+        return Math.round(w.webContents.getZoomFactor() * 100);
+      }),
+    ),
+    [110, 100],
+  );
   const startupTiming = await page.addInitScript(traceStartup);
   phase("startup folder to visible source");
   await checkHandoff(t, page, window, async (state, elapsed) => {
@@ -539,6 +1358,38 @@ async function installed(t, phase) {
   mkdirSync(other);
   writeFileSync(join(other, "a.txt"), "Another directory");
   writeFileSync(join(other, "b.txt"), "Selected file");
+  // The start page opens a typed path, one that the arrows choose, and one from the system.
+  // Keys that come before it is painted are lost.
+  const paint = await page.addInitScript(reportPaint);
+  const input = page.locator(".launcher input");
+  const startPage = async () => {
+    assert.match(cli("open"), /window/);
+    await page.locator(".launcher .queue:has(h2[data-presented])").waitFor();
+  };
+  await startPage();
+  await input.fill("~/../other");
+  await input.press("Enter");
+  await source("Another directory");
+  await startPage();
+  const row = page.locator(".launcher .repository");
+  const second = row.nth(1);
+  await second.waitFor();
+  for (let i = 0; i < 2; i++) await input.press("ArrowDown");
+  assert.match(await second.getAttribute("class"), /chosen/);
+  assert.equal(
+    await input.getAttribute("aria-activedescendant"),
+    await second.locator("button").first().getAttribute("id"),
+  );
+  const last = (await second.locator("strong").textContent()) === "other" ? other : plain;
+  await input.press("Enter");
+  await source(last === other ? "Another directory" : "Plain directory");
+  await app.evaluate(({ dialog }, folder) => {
+    dialog.showOpenDialog = async () => ({ filePaths: [folder] });
+  }, plain);
+  await startPage();
+  await page.getByRole("button", { name: "Open a folder…" }).click();
+  await source("Plain directory");
+  await paint.dispose();
   phase("normal folder to visible source");
   assert.match(cli(other), /window/);
   await source("Another directory");
@@ -549,6 +1400,9 @@ async function installed(t, phase) {
   await source("Another directory");
   assert.match(cli(join(other, "b.txt")), /window/);
   assert.match(cli("."), /window/);
+  await source("Plain directory");
+  // Each one can stop the page of the one before it.
+  for (let i = 0; i < 10; i++) assert.match(cli(i % 2 ? "." : other), /window/);
   await source("Plain directory");
   assert.match(cli("open"), /window/);
   await page.locator(".launcher .queue h2").waitFor();
@@ -597,21 +1451,7 @@ async function installed(t, phase) {
   await checkHandoff(t, page, window, async (state) => {
     // Layout and focus can precede the first frame, when Chromium can still
     // drop input. Tag the actual text before paint, as in measure.mjs.
-    const timing = await page.addInitScript(() => {
-      new MutationObserver(() => {
-        const text = document.querySelector(".source, .launcher .queue h2");
-        // Text is reported for its block: the ink, or its box when wrapped.
-        for (const el of [text, text?.querySelector(".ink")])
-          el?.setAttribute("elementtiming", "handoff");
-      }).observe(document, { childList: true, subtree: true });
-      new PerformanceObserver((list) => {
-        for (const entry of list.getEntries()) {
-          if (entry.identifier === "handoff" && entry.renderTime > 0) {
-            entry.element?.setAttribute("data-presented", "");
-          }
-        }
-      }).observe({ type: "element" });
-    });
+    const timing = await page.addInitScript(reportPaint);
     assert.match(cli("."), /window/);
     await page.waitForURL((url) => url.hash.startsWith("#explore="));
     state.directoryLoaded = true;
@@ -715,17 +1555,7 @@ async function installed(t, phase) {
 
   // A browser has its own session. Cross-site GETs never raise a window.
   phase("browser pairing and handoff");
-  // Draw the code in its own layer, as macOS does. It changes what the wheel
-  // hits at an edge. The app above keeps the Linux default.
-  const args = [...flags, "--enable-prefer-compositing-to-lcd-text"];
-  browser = await chromium.launch({ channel: "chrome", chromiumSandbox: true, env, args });
-  const tab = await browser.newPage();
-  tab.setDefaultTimeout(5000);
-  const pairBrowser = async () => {
-    const file = readFileSync(join(env.HOME, "launch"), "utf8");
-    assert.ok(file.startsWith(data) && !file.includes("rvwt_"));
-    await tab.goto(pathToFileURL(file).href, { waitUntil: "commit" });
-  };
+  await openTab();
   const headers = {
     "Sec-Fetch-Mode": "navigate",
     "Sec-Fetch-Site": "cross-site",
@@ -773,11 +1603,23 @@ async function installed(t, phase) {
   );
   assert.equal(await window.evaluate((w) => w.isVisible()), true);
   assert.equal(app.windows().length, 1);
+  // A reload and going back stay in the tab. They start the reader in the same page, which
+  // the browser has the place for.
+  const arrives = async (type) => {
+    await tab.locator("#root > *").first().waitFor();
+    const was = await tab.evaluate(() => performance.getEntriesByType("navigation")[0].type);
+    assert.equal(was, type);
+  };
+  await tab.reload();
+  await arrives("reload");
+  await tab.goBack();
+  await tab.goForward();
+  await arrives("back_forward");
   phase("desktop review");
   assert.doesNotMatch(readFileSync(join(data, "daemon.log"), "utf8"), /rvwt_|rvwb_/);
   const code = codeFixture(root, env, rvw);
   cli("open", code.review.review_id);
-  if (process.env.RVW_PLACEMENT_PROBE) {
+  if (probing) {
     // Opening the review navigates the window. Let it finish first.
     await page.waitForTimeout(3000);
     const runs = [await placementProbe(page, code.review, window, phase, "desktop")];
@@ -802,6 +1644,7 @@ async function installed(t, phase) {
   await listsAtTheName(page, code.review, window);
   phase("desktop Peek names");
   await peekNames(page, code.review);
+  await wholeFileInPeek(page, root, env, rvw);
   phase("desktop closing letter");
   await closingLetter(page, code.review, window);
   phase("desktop pinned lists");
@@ -809,6 +1652,9 @@ async function installed(t, phase) {
   assert.deepEqual(await page.pageErrors(), []);
   phase("installed reference");
   await bundledReferences(page, code, window);
+  phase("skipped file");
+  await skippedNames(page, code.review);
+  await customProperties(page, code.review);
   phase("zoom with a filter or a source target");
   const oldSize = await window.evaluate((w) => w.getContentSize());
   // Closing a list after zooming must leave the command on its source
@@ -1125,7 +1971,6 @@ async function installed(t, phase) {
   await pane.locator(".row").first().waitFor();
   sample.agent("withdraw", { review_id: sample.review.review_id });
   await window.evaluate((w, size) => w.setContentSize(...size), oldSize);
-  phase("desktop actions");
   phase("desktop opening context");
   const submission = fixture(root, env, rvw);
   await readingContext(page, code.repo, submission.agent, window);
@@ -1159,6 +2004,7 @@ async function installed(t, phase) {
   cli("config", "unset", "viewer.colors.background");
   phase("desktop comment");
   await desktopComment(page);
+  await openWhileTyping(page, cli, submission, join(root, "thread-test"), plain, reportPaint);
   phase("desktop actions");
   await viewerActions(page, root, env, rvw, submission, t);
   phase("desktop overlap");
@@ -1171,7 +2017,7 @@ async function installed(t, phase) {
   await feedbackList(page, root, submission);
   await checkWindow();
   phase("installed diagrams");
-  await diagrams(page, root, submission);
+  await diagrams(page, root, submission, window);
   phase("desktop stylesheet");
   await ownStylesheet(page, join(root, "restyled"), env, rvw, (...review) =>
     cli("open", "--without-stylesheet", ...review),
@@ -1211,8 +2057,6 @@ async function installed(t, phase) {
       return text.left >= box.left - 1 && text.right <= box.right + 1;
     }),
   );
-  // With a newer revision and long answers, only the answers should
-  // scroll. A vertical wheel must not move their text into the resize edge.
   const top = page.locator(".top");
   // On a single-row desktop header Undo must never intercept a click
   // intended for Settings or Summary, even beside a newer revision.
@@ -1224,7 +2068,7 @@ async function installed(t, phase) {
   }
   await page.keyboard.press("r");
   await page.locator("dialog .option").first().click();
-  await page.getByRole("button", { name: "Record response", exact: true }).click();
+  await page.getByRole("button", { name: "Record response" }).click();
   const undoButton = top.locator(".hold button");
   await undoButton.waitFor();
   assert.ok(
@@ -1246,45 +2090,10 @@ async function installed(t, phase) {
   // reports its new safe area. titleBar waits for both.
   await page.waitForFunction(() => innerWidth === 916);
   await titleBar(".top");
-  await top.locator(".answers").waitFor();
-  assert.ok(
-    await top.evaluate((el) => {
-      const answers = el.querySelector(".answers");
-      el.scrollTop = 120;
-      const label = answers.querySelector("bdi").getBoundingClientRect();
-      return (
-        answers.scrollWidth > answers.clientWidth &&
-        el.scrollWidth <= el.clientWidth + 1 &&
-        el.scrollTop === 0 &&
-        label.top >= 5
-      );
-    }),
-    "answer labels must stay clear of the resize edge",
-  );
-  // At 70% zoom the window buttons occupy more CSS pixels. Leave as
-  // much room for actions as when Back to repository is also present.
-  await window.evaluate((w) => {
-    w.setContentSize(640, 520);
-    w.webContents.setZoomFactor(0.7);
-  });
-  await page.waitForFunction(() => innerWidth > 912 && innerWidth < 916);
-  await top.locator(".answers").waitFor();
-  assert.ok(
-    await top.evaluate((el) => {
-      el.style.maxWidth = "42rem";
-      const answers = el.querySelector(".answers");
-      el.scrollTop = 120;
-      const label = answers.querySelector("bdi").getBoundingClientRect();
-      const clear =
-        el.scrollWidth > el.clientWidth &&
-        answers.scrollWidth > answers.clientWidth &&
-        el.scrollTop === 0 &&
-        label.top * 0.7 >= 5;
-      el.style.removeProperty("max-width");
-      return clear;
-    }),
-    "nested scrollbars must leave the answer text clear of the top edge",
-  );
+  // Long answers that do not fit beside the links give way to one button.
+  await top.getByRole("button", { name: "Respond", exact: true }).waitFor();
+  assert.equal(await top.locator(".answers").isVisible(), false);
+  assert.ok(await top.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   await window.evaluate((w) => w.setContentSize(600, 520));
   await window.evaluate((w) => w.webContents.setZoomFactor(2));
   await page.waitForFunction(() => innerWidth <= 310);
@@ -1321,8 +2130,9 @@ async function installed(t, phase) {
     });
   await search.focus();
   let closers = 0;
-  // The first three stops can be the window buttons.
-  for (let i = 0; i < 18; i++) {
+  // The first stops can be the window buttons, the resolved reviews and the
+  // repositories, with two buttons each.
+  for (let i = 0; i < 40; i++) {
     await page.keyboard.press("Shift+Tab");
     if (!(await page.locator(".launcher .resolve:focus").count())) continue;
     closers++;
@@ -1380,10 +2190,32 @@ async function installed(t, phase) {
       (node) => node.clientWidth > 0 && node.clientWidth >= node.scrollWidth,
     ),
   );
+  // It hangs over the right edge. The next one has its size and is in view.
+  const { workArea } = await app.evaluate(({ screen }) => screen.getPrimaryDisplay());
+  const right = workArea.x + workArea.width;
+  const size = { y: 50, width: 900, height: 500 };
+  await window.evaluate((w, bounds) => w.setBounds(bounds), { x: right - 500, ...size });
+  const left = { x: right - 900, ...size };
+  const read = join(root, "read");
+  mkdirSync(read);
+  writeFileSync(join(read, "long.txt"), numbered(1, 400));
+  assert.match(cli(read), /window/);
+  await source("Line 1 ");
+  await page.locator(".code").evaluate((el) => {
+    el.scrollTop = 199 * Number.parseFloat(getComputedStyle(el).lineHeight);
+  });
+  await page.locator(".source").filter({ hasText: "Line 200 " }).waitFor();
   await app.close();
   app = null;
+  writeFileSync(join(read, "long.txt"), numbered(-30, 400));
 
   installMain(original);
+  const relaunch = async (extra) => {
+    const page = await launch(false, extra);
+    return { app, page };
+  };
+  await updatedWhileOpen(phase, relaunch, { root, env, rvw, data, origin, folder: plain, left });
+  app = null;
   phase("browser review");
   // With the window closed the link and the CLI work in the browser alone.
   await tab.clearPageErrors();
@@ -1405,6 +2237,7 @@ async function installed(t, phase) {
   await listsAtTheName(tab, code.review);
   phase("browser Peek names");
   await peekNames(tab, code.review);
+  await wholeFileInPeek(tab, root, env, rvw);
   phase("browser pinned lists");
   await pinnedLists(tab, code.review);
   phase("browser late answers");
@@ -1416,12 +2249,58 @@ async function installed(t, phase) {
   await fileNotes(tab, notes);
   submission.agent("withdraw", { review_id: notes.review_id });
   code.withdraw();
+  const before = sessions().length;
+  phase("desktop relaunch and revocation");
+  env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative
+  // Only the first zoom keys come from this file.
+  rmSync(join(resources, "app/shortcuts.json"));
+  installMain(original);
+  // A screen can be gone by the next start.
+  const away = { path: "/", bounds: { x: 90000, y: 50, width: 900, height: 700 } };
+  writeFileSync(join(data, "desktop/window.json"), JSON.stringify(away));
+  const reopened = await launch();
+  assert.equal(reopened.url(), `${origin}/`);
+  // It opens as a new one, on the screen. macOS makes that no wider than the screen.
+  const fresh = await place(app);
+  const { bounds: whole } = await app.evaluate(({ screen }) => screen.getPrimaryDisplay());
+  assert.notDeepEqual([fresh.width, fresh.height], [away.bounds.width, away.bounds.height]);
+  assert.ok(
+    fresh.x < whole.x + whole.width && fresh.x + fresh.width > whole.x,
+    `a window at ${JSON.stringify(fresh)} on a screen of ${JSON.stringify(whole)}`,
+  );
+  assert.equal(sessions().length, before);
+  assert.equal(await owner(reopened), 200);
+  cli("sessions", "revoke", String(id));
+  assert.equal(await owner(reopened), 401);
+  assert.equal(await owner(tab), 200);
+  await app.close();
+  app = null;
+  assert.deepEqual(outside, [], "the app connected to other machines");
+  env.RVW_PORT = "0";
+  phase("desktop refused start");
+  await refusedStart(t, root, env, executablePath, (rvw) =>
+    installMain(
+      `require("electron").dialog.showErrorBox = (...box) => console.log(JSON.stringify(box));
+       (${troublePage})(process.env.RVW_TEST_PAGE);
+       ${original.replace('join(process.resourcesPath, "rvw")', JSON.stringify(rvw))}`,
+    ),
+  );
+}
+
+// No window has been open here, so links and the command use the browser alone.
+async function reviewsInBrowser(
+  t,
+  phase,
+  { root, env, rvw, cli, browser, openBrowser, tab, pairBrowser },
+) {
+  const submission = fixture(root, env, rvw);
   phase("resize reader panes");
   await resizePanes(tab, submission.review);
   await browserSelections(tab, submission, phase);
   phase("browser comments");
   await browserComments(tab, submission);
   await previousRevisionPush(tab, root, env, rvw, submission);
+  await noteFromAnotherComparison(tab, join(root, "thread-test"), submission);
   phase("browser actions");
   cli(join(root, "thread-test"));
   await pairBrowser();
@@ -1433,6 +2312,7 @@ async function installed(t, phase) {
   await openingShow(browser, root, env, rvw, submission);
   phase("browser link");
   const browserStart = performance.now();
+  const review = new URL("/r/rv_ab/Follow_Stock-Order_42", tab.url()).href;
   await tab.goto(review);
   await tab.locator("#root > *").first().waitFor();
   t.diagnostic(
@@ -1449,19 +2329,33 @@ async function installed(t, phase) {
   assert.doesNotMatch(await tab.locator(".messages").textContent(), /needs a Git working tree/);
   phase("exploration");
   await exploration(tab, root, env, rvw, pairBrowser, submission, phase);
+  phase("late colours");
+  await lateColours(tab, root, env, rvw, pairBrowser);
+  phase("keeping the place");
+  await keepsThePlace(tab, root, env, rvw);
+  phase("filtered files");
+  await filteredFiles(tab, root, env, rvw, pairBrowser);
+  phase("index after a commit");
+  await indexAfterCommit(tab, root, env, rvw, pairBrowser);
   phase("viewer comparison");
   await viewerComparison(tab, root, env, rvw, submission);
   phase("checked ranges");
   await checkedRanges(tab, root, env, rvw, submission);
+  phase("layouts while loading");
+  await layoutsWhileLoading(tab, root, env, rvw, submission);
+  phase("pages brought back");
+  await pagesBroughtBack(openBrowser, root, env, rvw, submission);
   phase("range ticks");
   await rangeTicks(browser, tab, root, env, rvw, submission);
   submission.agent("withdraw", { review_id: submission.review.review_id });
   phase("browser feedback before file selection");
   await initialFeedback(tab, root, submission);
   await feedbackList(tab, root, submission);
+  await awayDrafts(tab, root, submission);
   phase("published discussions");
   await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);
   phase("browser diagrams");
+  // The desktop window has shown that a return keeps the place.
   await diagrams(tab, root, submission);
   phase("browser behaviour settings");
   await behaviourSettings(tab, root, env, rvw);
@@ -1470,23 +2364,29 @@ async function installed(t, phase) {
     cli("open", "--without-stylesheet", ...review);
     await pairBrowser();
   });
-  const before = sessions().length;
-  phase("desktop relaunch and revocation");
-  env.RVW_PORT = "invalid"; // a running daemon's reported origin is authoritative
-  const reopened = await launch();
-  assert.equal(reopened.url(), `${origin}/`);
-  assert.equal(sessions().length, before);
-  assert.equal(await owner(reopened), 200);
-  cli("sessions", "revoke", String(id));
-  assert.equal(await owner(reopened), 401);
-  assert.equal(await owner(tab), 200);
-  await app.close();
-  app = null;
-  env.RVW_PORT = "0";
+  phase("browser reading a review");
+  await readReview(tab, root, env, rvw);
   phase("browser controls and motion");
   await controlsAndMotion(tab, root, env, rvw);
   phase("client");
   await exerciseClient(tab, rvw, root, env, phase);
+}
+
+// Runs in the page before its own code, and marks its first text once it is painted.
+function reportPaint() {
+  new MutationObserver(() => {
+    const text = document.querySelector(".source, .launcher .queue h2");
+    // Text is reported for its block: the ink, or its box when wrapped.
+    for (const el of [text, text?.querySelector(".ink")])
+      el?.setAttribute("elementtiming", "handoff");
+  }).observe(document, { childList: true, subtree: true });
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      if (entry.identifier === "handoff" && entry.renderTime > 0) {
+        entry.element?.setAttribute("data-presented", "");
+      }
+    }
+  }).observe({ type: "element" });
 }
 
 // Only instrument the disposable startup document. A row stream can be

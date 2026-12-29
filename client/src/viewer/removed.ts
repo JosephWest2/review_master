@@ -1,4 +1,4 @@
-import { tip } from "../commands";
+import { closes, closesCard, tip } from "../commands";
 import { element, paintRow } from "./paint";
 import { inkEdge, paneOf, placeCard } from "./popover";
 import type { Rows } from "./rows";
@@ -7,8 +7,8 @@ const shown = 12;
 
 // The rules in New only where lines were removed. Pointing at one shows
 // the lines in a card, and a click opens or folds them. The hit area is the
-// sign column and the rule, so names beside it keep their own clicks. Returns
-// whether an event is on one.
+// sign column and the rule, so names beside it keep their own clicks. A click on
+// a row for unchanged lines does the same. Returns whether an event is on one.
 export function removedMarks(
   host: HTMLElement,
   rows: Rows,
@@ -18,6 +18,8 @@ export function removedMarks(
   let over: HTMLElement | undefined;
   let card: HTMLElement | undefined;
   let timer: number | undefined;
+  // Counts what hides the card. Lines asked for before that show none.
+  let hidden = 0;
   function markAt(target: EventTarget | null) {
     if (target instanceof Element)
       return (
@@ -25,7 +27,12 @@ export function removedMarks(
         undefined
       );
   }
+  const leftOut = (target: EventTarget | null) =>
+    target instanceof Element
+      ? target.closest<HTMLElement>(".row:has(> .leftOut)")
+      : null;
   function hide() {
+    hidden++;
     clearTimeout(timer);
     card?.remove();
     card = undefined;
@@ -37,14 +44,14 @@ export function removedMarks(
   async function show(line: HTMLElement) {
     const runs = rows.runs(Number(line.dataset.row)).filter((r) => !r.open);
     if (!runs.length) return;
+    const before = hidden;
     // A failed preview only leaves the card out. A click reports the error.
     const removed = await Promise.all(
       runs.map((run) => rows.preview(run, shown)),
     ).catch(() => []);
-    const mark = line.querySelector(".removed");
-    if (over !== line || !mark || !removed.length) return;
+    const mark = line.querySelector<HTMLElement>(".removed");
+    if (hidden !== before || !mark || !removed.length) return;
     const lines = removed.flat().slice(0, shown);
-    hide();
     card = element("div", "removedCard");
     card.role = "tooltip";
     const digits = getComputedStyle(host).getPropertyValue("--digits");
@@ -77,6 +84,8 @@ export function removedMarks(
     ).length;
     const more = runs.reduce((sum, r) => sum + r.count, 0) - seen;
     if (more) hint.prepend(`${more} more · `);
+    const { comments } = mark.dataset;
+    if (comments) hint.prepend(`${comments} · `);
   }
   host.addEventListener(
     "pointerover",
@@ -91,14 +100,23 @@ export function removedMarks(
   );
   host.addEventListener("pointerleave", leave, { signal });
   host.addEventListener("scroll", hide, { signal });
+  // Like the card of a name, it goes before the key does anything else.
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      closesCard(e, card);
+      if (closes(e)) hide();
+    },
+    { capture: true, signal },
+  );
   host.addEventListener(
     "click",
     (e) => {
-      const line = markAt(e.target);
+      const line = markAt(e.target) ?? leftOut(e.target);
       if (line) toggle(Number(line.dataset.row));
     },
     { signal },
   );
   signal.addEventListener("abort", leave);
-  return (e: Event) => !!markAt(e.target);
+  return (e: Event) => !!(markAt(e.target) ?? leftOut(e.target));
 }

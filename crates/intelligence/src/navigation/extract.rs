@@ -1,5 +1,6 @@
 mod bindings;
 mod conditions;
+mod css;
 mod documentation;
 mod rust;
 use super::*;
@@ -7,7 +8,7 @@ use crate::{
     Limit,
     tree_sitter::{Node, Tree},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 // Only the parameters of the definition itself extend into its body.
 // In `int run(int (*f)(int n))`, f belongs to run, but n belongs to
@@ -184,6 +185,77 @@ fn cpp_direct_captures(
     Ok(None)
 }
 
+/// Whether a character beyond ASCII lies outside comments and literal text.
+/// Bytes of another encoding can read there as part of a name where a space
+/// was, or the reverse. In a comment or a string they change nothing else.
+/// They can also line up as a valid character, so any one counts.
+fn code_beyond_ascii(source: &str, tree: &Tree) -> bool {
+    let next = |from: usize| {
+        let mut rest = source.as_bytes()[from..].iter();
+        rest.position(|b| !b.is_ascii()).map(|i| from + i)
+    };
+    let Some(mut at) = next(0) else {
+        return false;
+    };
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        if node.end_byte() > at {
+            if node.start_byte() > at {
+                return true;
+            }
+            if literal_text(node.kind()) {
+                match next(node.end_byte()) {
+                    Some(following) => at = following,
+                    None => return false,
+                }
+            } else if cursor.goto_first_child() {
+                continue;
+            } else {
+                return true;
+            }
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return true;
+            }
+        }
+    }
+}
+
+/// The nodes that hold free text, in the grammars navigation reads. Their
+/// delimiters and interpolated expressions are nodes of their own.
+fn literal_text(kind: &str) -> bool {
+    matches!(
+        kind,
+        "comment"
+            | "line_comment"
+            | "block_comment"
+            | "html_comment"
+            | "hash_bang_line"
+            | "shebang"
+            | "string_content"
+            | "string_fragment"
+            | "multiline_string_fragment"
+            | "string_literal_content"
+            | "raw_string_content"
+            | "raw_string_literal_content"
+            | "interpreted_string_literal_content"
+            | "verbatim_string_literal"
+            | "nowdoc_string"
+            | "escape_sequence"
+            | "character"
+            | "character_literal"
+            | "character_literal_content"
+            | "char_literal"
+            | "rune_literal"
+            | "regex_pattern"
+            | "jsx_text"
+            | "text"
+            | "preproc_arg"
+    )
+}
+
 // Keep ancestry on the cursor walk instead of searching from the root
 // for each candidate in a file with many lambdas.
 fn cpp_tokens<'a>(
@@ -214,7 +286,120 @@ fn cpp_tokens<'a>(
     }
 }
 
+fn names_cpp(source: &str) -> bool {
+    ["template", "namespace", "decltype"]
+        .iter()
+        .any(|word| source.contains(word))
+}
+
+/// Whether a C++ parse holds syntax that only C++ has, and whether it uses a
+/// namespace in a way that could also be a C declaration.
+fn cpp_syntax(tree: &Tree, deadline: Instant) -> Result<(bool, bool), Limit> {
+    let mut cpp_only = false;
+    let mut namespace_use = false;
+    cpp_tokens(tree, deadline, |node, parents| {
+        let Some(parent) = parents.last() else { return };
+        match (node.kind(), parent.kind()) {
+            ("(", "condition_clause")
+                if !parent.has_error()
+                    && (parent.child_by_field_name("initializer").is_some()
+                        || parent
+                            .child_by_field_name("value")
+                            .is_some_and(|n| n.kind() == "declaration")) =>
+            {
+                cpp_only = true
+            }
+            ("namespace", "namespace_definition")
+            | ("template", "template_declaration")
+            | ("decltype", "decltype")
+            | ("[", "lambda_capture_specifier")
+            | (":", "for_range_loop") => cpp_only = true,
+            ("namespace", "namespace_alias_definition" | "using_declaration") => {
+                namespace_use = true;
+            }
+            _ => {}
+        }
+    })?;
+    Ok((cpp_only, namespace_use))
+}
+
+impl Symbols {
+    fn empty(grammar: Grammar) -> Self {
+        Self {
+            counted: Default::default(),
+            grammar,
+            package: String::new(),
+            csharp: Default::default(),
+            names: vec![],
+            definitions: HashMap::new(),
+            containers: vec![],
+            cpp: Default::default(),
+            imports: vec![],
+            js_exports: vec![],
+            js_ambient: vec![],
+            js_exports_cut: false,
+            commonjs: HashMap::new(),
+            member_writes: Vec::new(),
+            unsafe_loader: false,
+            parse_error: false,
+            misread: false,
+            replaced: false,
+            uncertain_bindings: false,
+            rust_uses: Vec::new(),
+            rust_unread: Vec::new(),
+            rust_open: 0,
+            rust_inline: Vec::new(),
+            rust_paths: Vec::new(),
+            rust_vague: Vec::new(),
+            rust_attributes: Vec::new(),
+            rust_module_paths: false,
+            rust_calls: HashMap::new(),
+            uncertain_names: HashSet::new(),
+            written_members: HashSet::new(),
+            js_this: HashMap::new(),
+            js_derived: HashSet::new(),
+            java_derived: vec![],
+            java_cases: vec![],
+            java_excluded: vec![],
+            js_dynamic_methods: HashSet::new(),
+            js_writes: HashSet::new(),
+            class_deletions: HashMap::new(),
+            php_defines: HashMap::new(),
+            php_captures: HashSet::new(),
+            php_const_imports: HashSet::new(),
+            declared_imports: Vec::new(),
+            python_stars: Vec::new(),
+            python_all: None,
+            python_deleted: Vec::new(),
+            python_defaults: Vec::new(),
+        }
+    }
+}
+
+/// The source line that starts at `start`, which declares a name.
+fn signature<'s>(source: &'s str, start: usize, pool: &mut Pool<'s>) -> Name {
+    let line = source[start..].split('\n').next().unwrap_or("").trim();
+    if line.len() > 320 {
+        line.chars().take(160).collect::<String>().into()
+    } else {
+        intern(pool, line)
+    }
+}
+
 impl Grammar {
+    /// The grammar navigation reads a file with. Where only custom properties
+    /// are read, that is CSS, whatever colours the file.
+    pub fn indexed(path: &str, first_line: &str) -> Option<Self> {
+        const STYLES: [&str; 6] = ["css", "less", "scss", "vue", "svelte", "astro"];
+        let grammar = Self::detect(path, first_line).filter(|g| g.navigable());
+        grammar.or_else(|| {
+            let (_, extension) = path.rsplit_once('.')?;
+            let styles = STYLES.iter().any(|s| extension.eq_ignore_ascii_case(s));
+            styles.then_some(Self::Css)
+        })
+    }
+
+    /// Whether navigation reads the syntax tree of this grammar.
     pub fn navigable(self) -> bool {
         use Grammar::*;
         matches!(
@@ -234,6 +419,9 @@ impl Grammar {
     }
 
     pub fn symbols(self, source: &str, deadline: Instant) -> Result<Symbols, Limit> {
+        if self == Grammar::Css {
+            return css::symbols(source, deadline);
+        }
         let tree = self.parse(source, deadline)?;
         self.extract(source, &tree, deadline)
     }
@@ -242,15 +430,12 @@ impl Grammar {
     /// as broken C. For ordinary array-heavy headers, prefer a clean C parse.
     /// Text alone never selects C++: confirm syntax after capture recovery.
     pub fn header_symbols(source: &str, deadline: Instant) -> Result<Symbols, Limit> {
-        let c = if source.contains("template")
-            || source.contains("namespace")
-            || source.contains("decltype")
-        {
+        let c = if names_cpp(source) {
             None
         } else {
             let tree = Grammar::C.parse(source, deadline)?;
             if !(tree.root_node().has_error()
-                || source.contains(['=', '*', '&']) && conditions::possible(&tree, deadline)?)
+                || source.contains('=') && conditions::possible(&tree, deadline)?)
             {
                 return Grammar::C.extract(source, &tree, deadline);
             }
@@ -264,7 +449,6 @@ impl Grammar {
         let clean_cpp = !tree.root_node().has_error();
         if !bindings.typedefs.is_empty()
             || !bindings.loops.is_empty()
-            || !bindings.uncertain.is_empty()
             || c.as_ref().is_some_and(|t| t.root_node().has_error()) && clean_cpp
         {
             return Grammar::Cpp.extract_tree(source, &cpp, recovered, bindings, deadline);
@@ -273,31 +457,7 @@ impl Grammar {
         // When macros or other errors break both parses, check the syntax
         // around the binding itself. A namespace alias can also be a C
         // declaration with a typedef named namespace, so prefer a clean C tree in that case.
-        let mut cpp_only = false;
-        let mut namespace_use = false;
-        cpp_tokens(tree, deadline, |node, parents| {
-            let Some(parent) = parents.last() else { return };
-            match (node.kind(), parent.kind()) {
-                ("(", "condition_clause")
-                    if !parent.has_error()
-                        && (parent.child_by_field_name("initializer").is_some()
-                            || parent
-                                .child_by_field_name("value")
-                                .is_some_and(|n| n.kind() == "declaration")) =>
-                {
-                    cpp_only = true
-                }
-                ("namespace", "namespace_definition")
-                | ("template", "template_declaration")
-                | ("decltype", "decltype")
-                | ("[", "lambda_capture_specifier")
-                | (":", "for_range_loop") => cpp_only = true,
-                ("namespace", "namespace_alias_definition" | "using_declaration") => {
-                    namespace_use = true;
-                }
-                _ => {}
-            }
-        })?;
+        let (cpp_only, namespace_use) = cpp_syntax(tree, deadline)?;
         if cpp_only {
             return Grammar::Cpp.extract_tree(source, &cpp, recovered, bindings, deadline);
         }
@@ -310,6 +470,42 @@ impl Grammar {
         } else {
             Grammar::C.extract(source, &c, deadline)
         }
+    }
+
+    /// The grammar to colour a `.h` file with until the index has read it, and
+    /// its parse. This is the choice `header_symbols` makes, without its
+    /// repairs of misread C++, which cost a parse or more and seldom change
+    /// the answer. A header whose C++ parse takes longer than `extra` is C.
+    pub fn header(source: &str, deadline: Instant, extra: Duration) -> Result<(Self, Tree), Limit> {
+        let c = if names_cpp(source) {
+            None
+        } else {
+            let tree = Grammar::C.parse(source, deadline)?;
+            if !tree.root_node().has_error() {
+                return Ok((Grammar::C, tree));
+            }
+            Some(tree)
+        };
+        let limit = deadline.min(Instant::now() + extra);
+        let cpp = Grammar::Cpp
+            .parse(source, limit)
+            .and_then(|tree| Ok((cpp_syntax(&tree, limit)?, tree)))
+            .ok();
+        if let Some(((true, _), tree)) = cpp {
+            return Ok((Grammar::Cpp, tree));
+        }
+        let c = match c {
+            Some(c) => c,
+            None => Grammar::C.parse(source, deadline)?,
+        };
+        Ok(match cpp {
+            Some(((_, namespace_use), cpp))
+                if c.root_node().has_error() && (namespace_use || !cpp.root_node().has_error()) =>
+            {
+                (Grammar::Cpp, cpp)
+            }
+            _ => (Grammar::C, c),
+        })
     }
 
     /// The tree must be the parse of this exact source and grammar.
@@ -347,44 +543,9 @@ impl Grammar {
     ) -> Result<Symbols, Limit> {
         let tree = alternate.as_ref().unwrap_or(tree);
         let mut out = Symbols {
-            grammar: self,
-            package: String::new(),
-            csharp: Default::default(),
-            names: vec![],
-            definitions: HashMap::new(),
-            containers: vec![],
-            cpp: Default::default(),
-            imports: vec![],
-            js_exports: vec![],
-            js_exports_cut: false,
-            commonjs: HashMap::new(),
-            member_writes: Vec::new(),
-            unsafe_loader: false,
             parse_error: tree.root_node().has_error(),
             uncertain_bindings: tree.root_node().has_error(),
-            rust_uses: Vec::new(),
-            rust_unread: Vec::new(),
-            rust_module_paths: false,
-            rust_exports: RustScope::default(),
-            uncertain_names: HashSet::new(),
-            // A caller can supply the imports for an included method call.
-            rust_methods: (self == Grammar::Rust
-                && (source.contains("chars") || source.contains("include")))
-            .then(Box::default),
-            written_members: HashSet::new(),
-            js_this: HashMap::new(),
-            js_derived: HashSet::new(),
-            java_derived: vec![],
-            java_cases: vec![],
-            java_excluded: vec![],
-            js_dynamic_methods: HashSet::new(),
-            js_writes: HashSet::new(),
-            class_deletions: HashMap::new(),
-            declared_imports: Vec::new(),
-            python_stars: Vec::new(),
-            python_all: None,
-            python_deleted: Vec::new(),
-            python_defaults: Vec::new(),
+            ..Symbols::empty(self)
         };
         if !self.navigable() {
             return Ok(out);
@@ -396,11 +557,6 @@ impl Grammar {
         if self == Grammar::Python {
             out.python_all = python::read_all(tree.root_node(), source);
             out.python_deleted = python::module_deletions(tree.root_node(), source);
-        }
-        if self == Grammar::Rust && out.uncertain_bindings {
-            // A parse error or truncated import list can hide any binding.
-            // Actual globs below have a known scope at each include! site.
-            out.rust_exports.prelude_overridden = true;
         }
         // C++ read with the C grammar: only C++ writes `::` outside comments,
         // strings and the operand lists of inline assembly.
@@ -428,16 +584,19 @@ impl Grammar {
         let mut shadows = Vec::new();
         let mut declared = Vec::new();
         let mut namespaces = Namespaces::default();
+        let mut external = false;
         let mut loop_writes = Vec::new();
-        let mut oversized_rust_names = Vec::new();
-        let mut rust_modules = rust::Modules::default();
+        let mut php_block_variables = Vec::new();
         let mut count = 0;
         let mut last = 0;
         let mut column = 1;
         let mut directive_end = 0;
+        let mut misread_end = 0;
         loop {
             let node = cursor.node();
             let kind = node.kind();
+            external |= matches!(kind, "import_statement" | "export_statement") && stack.len() == 1
+                || kind == "meta_property" && source[node.byte_range()].starts_with("import");
             count += 1;
             if count % 512 == 0 && Instant::now() >= deadline {
                 return Err(Limit::Timeout);
@@ -447,23 +606,12 @@ impl Grammar {
             }
             let field = cursor.field_name().unwrap_or("");
             if self == Grammar::Rust {
-                if kind == "mod_item" {
-                    if let Some(body) = node.child_by_field_name("body") {
-                        if let Some(methods) = &mut out.rust_methods {
-                            methods.inline_modules.push(range(body));
-                        }
-                    } else {
-                        out.rust_exports.modules = true;
-                        rust_modules.declare(node, &stack, source, &mut out);
-                    }
-                }
-                if kind == "macro_invocation"
-                    && let Some(methods) = &mut out.rust_methods
-                    && let Some(path) = rust::included_file(node, source)
+                if kind == "mod_item"
+                    && let Some(body) = node.child_by_field_name("body")
                 {
-                    methods.includes.push((rust::scope(&stack), path));
+                    out.rust_inline.push(range(body));
                 }
-                rust::record_root(&mut out, node, &stack, source);
+                out.rust_open |= rust::opens(node, &stack, source);
             }
             if self == Grammar::CSharp {
                 out.csharp.record(node, source, ty(kind))?;
@@ -513,9 +661,7 @@ impl Grammar {
                     }
                 }
             }
-            if self == Grammar::Rust && kind == "use_wildcard"
-                || self == Grammar::Go && kind == "dot"
-            {
+            if self == Grammar::Go && kind == "dot" {
                 out.uncertain_bindings = true;
             }
             if kind == "for_statement"
@@ -524,7 +670,19 @@ impl Grammar {
                 binding_scopes.insert(name, range(node));
             }
             if let Some(owner) = container(self, node, source) {
+                if let Some(name) = imports::unquote(owner) {
+                    let implicit = node
+                        .child_by_field_name("body")
+                        .is_some_and(implicit_exports);
+                    namespaces
+                        .modules
+                        .insert(node.start_byte(), (intern(&mut pool, name), implicit));
+                }
                 out.containers.push((range(node), intern(&mut pool, owner)));
+                for (name, body) in namespace_parts(node) {
+                    out.containers
+                        .push((body, intern(&mut pool, &source[name.byte_range()])));
+                }
             }
             if self == Grammar::Cpp
                 && matches!(
@@ -534,6 +692,20 @@ impl Grammar {
                 && cpp_directive(node, source)
             {
                 directive_end = node.end_byte();
+            }
+            // Type arguments stay on their type's line. Without a semicolon
+            // before it, the grammar reads the next signature's parameters as
+            // arguments of the type that ends the line above.
+            if kind == "type_arguments"
+                && resolve::family(self) == Grammar::Typescript
+                && stack
+                    .last()
+                    .is_some_and(|p| p.node.kind() == "generic_type")
+                && node
+                    .prev_sibling()
+                    .is_some_and(|name| name.end_position().row < node.start_position().row)
+            {
+                misread_end = misread_end.max(node.end_byte());
             }
             if self == Grammar::Cpp && node.has_error() {
                 cpp_misread(&mut out.cpp, node, source, &mut pool);
@@ -728,7 +900,8 @@ impl Grammar {
                     || is_name(kind)
                     || (self == Grammar::Go && kind == "iota")
                     || (self == Grammar::CSharp && kind == "implicit_parameter")
-                    || (self == Grammar::Rust && kind == "shorthand_field_identifier"))
+                    || (self == Grammar::Rust && kind == "shorthand_field_identifier")
+                    || (self == Grammar::Php && php_defined_name(node, &stack, source)))
                 && node.end_byte() > node.start_byte();
             if symbol && node.end_byte() - node.start_byte() <= 512 {
                 let token = &source[node.byte_range()];
@@ -767,14 +940,23 @@ impl Grammar {
                         qualified: false,
                     };
                     site.usage(&mut n, &mut pool);
-                    if let Some(methods) = &mut out.rust_methods {
-                        if let Some(raw) = token.strip_prefix("r#") {
-                            // The same binding can be spelled with or without r#.
-                            methods.uncertain.insert(intern(&mut pool, raw));
-                        }
+                    if self == Grammar::Rust {
+                        rust::namespace(&mut out, node, field, &stack, source);
                         if let Some(receiver) = site.rust_receiver(&n, &out.names) {
-                            methods.calls.insert(n.byte, receiver);
+                            out.rust_calls.insert(n.byte, receiver);
                         }
+                    }
+                    // A closure's `use ($x)` names the enclosing `$x`, even
+                    // where the closure assigns `$x`. With `use (&$x)` it
+                    // assigns that same `$x`.
+                    if self == Grammar::Php
+                        && let [.., closure, clause, variable] = &stack[..]
+                        && clause.node.kind() == "anonymous_function_use_clause"
+                        && variable.node.kind() == "variable_name"
+                        && let Some(scope) = closure.node.child_by_field_name("parameters")
+                    {
+                        n.body_start = closure.node.start_byte() as u32;
+                        (out.php_captures).insert((scope.start_byte() as u32, n.name.clone()));
                     }
                     site.reference_context(
                         &mut n,
@@ -782,7 +964,6 @@ impl Grammar {
                         &mut shadows,
                         &mut loop_writes,
                         &mut namespaces,
-                        &mut rust_modules,
                     );
                     if js
                         && matches!(kind, "identifier" | "shorthand_property_identifier_pattern")
@@ -805,6 +986,9 @@ impl Grammar {
                         out.cpp.directive_bytes.insert(n.byte);
                         out.cpp.directives.insert(n.name.clone());
                     }
+                    if node.start_byte() < misread_end {
+                        n.kind = OccurrenceKind::Unbound;
+                    }
                     if let Some(mut def) = site.binding(
                         &n,
                         &mut pool,
@@ -813,12 +997,10 @@ impl Grammar {
                         binding_scopes.remove(&n.byte),
                         &mut namespaces,
                     ) {
-                        if def.js_member && site.field == "key" {
-                            // The literal declares the property at this position.
+                        if def.js_member && site.field == "key" || js && def.kind == Kind::Module {
+                            // The literal declares the property at this position,
+                            // and `namespace a.b` declares `b`.
                             n.receiver = None;
-                        }
-                        if conditions.uncertain.contains(&n.byte) {
-                            def.uncertain_from = n.byte;
                         }
                         def.pos = out.names.len() as u32;
                         let defs = out.definitions.entry(n.name.clone()).or_default();
@@ -834,8 +1016,18 @@ impl Grammar {
                                 });
                             }
                         }
+                        if self == Grammar::Php && node.kind() == "string_content" {
+                            out.php_defines.insert(n.byte, php_define_reach(&stack));
+                        }
+                        if self == Grammar::Php
+                            && let Some(catch) = php_block_variable(&stack)
+                        {
+                            php_block_variables.push((n.name.clone(), def.pos, catch));
+                        }
                         defs.push(def);
                         n.kind = OccurrenceKind::Definition;
+                    } else if js && kind == "shorthand_property_identifier_pattern" {
+                        n.kind = OccurrenceKind::Unbound;
                     } else if self == Grammar::CSharp
                         && n.receiver.is_none()
                         && n.role != Role::Type
@@ -847,8 +1039,6 @@ impl Grammar {
                     }
                     out.names.push(n);
                 }
-            } else if symbol && out.rust_methods.is_some() {
-                oversized_rust_names.push(&source[node.byte_range()]);
             }
             if cursor.goto_first_child() {
                 stack.push(Edge { node, field });
@@ -857,6 +1047,30 @@ impl Grammar {
             while !cursor.goto_next_sibling() {
                 if !cursor.goto_parent() {
                     out.bind_declared(declared);
+                    // A quoted module in an external module is an augmentation.
+                    if external {
+                        out.js_ambient.clear();
+                    }
+                    // An unplaced package supplies no known namespace. Keep the
+                    // ordinary type lookup for the name after the dot.
+                    if matches!(self, Grammar::Typescript | Grammar::Tsx) {
+                        let packages: HashSet<_> = out
+                            .imports
+                            .iter()
+                            .filter(|i| !i.module.starts_with('.'))
+                            .map(|i| i.alias.as_str())
+                            .collect();
+                        for n in &mut out.names {
+                            if (n.role == Role::Type || n.kind == OccurrenceKind::TypeQualifier)
+                                && let Some(root) =
+                                    n.receiver.as_deref().and_then(|r| r.split('.').next())
+                                && packages.contains(root)
+                            {
+                                n.receiver = None;
+                                n.kind = OccurrenceKind::Unbound;
+                            }
+                        }
+                    }
                     // A bound helper in a variable names its target before the call.
                     for (target, pending) in call_writes.into_values() {
                         let byte = target.start_byte() as u32;
@@ -882,14 +1096,39 @@ impl Grammar {
                             out.uncertain_names.insert(n.name.clone());
                         }
                     }
-                    if let Some(methods) = &mut out.rust_methods
-                        && !methods.calls.is_empty()
-                        && (!oversized_rust_names.is_empty() || !source.is_ascii())
-                    {
-                        methods.check_spellings(&pool, &oversized_rust_names, deadline)?;
+                    // `foreach ($xs as &$x)`, `foreach ($xs as [$a, $b])` and
+                    // `catch (E $e)` declare the variable for their block.
+                    // Where the function assigns it elsewhere too (for a catch
+                    // variable, inside its clause), the block is one more
+                    // assignment of the function's variable.
+                    for (name, pos, catch) in php_block_variables {
+                        if Instant::now() >= deadline {
+                            return Err(Limit::Timeout);
+                        }
+                        let byte = out.names[pos as usize].byte;
+                        let Some(defs) = out.definitions.get_mut(&name) else {
+                            continue;
+                        };
+                        let outer = (defs.iter())
+                            .filter(|d| d.pos != pos && d.scope.contains(&byte))
+                            .filter(|d| {
+                                let at = out.names[d.pos as usize].byte;
+                                catch.as_ref().is_none_or(|clause| clause.contains(&at))
+                            })
+                            .map(|d| d.scope.clone())
+                            .min_by_key(|s| s.end - s.start);
+                        if let Some(scope) = outer
+                            && let Some(d) = defs.iter_mut().find(|d| d.pos == pos)
+                        {
+                            d.scope = scope;
+                        }
                     }
                     namespaces.suppress(&mut out.names, deadline)?;
                     suppress_shadowed_references(&mut out.names, shadows);
+                    const REPLACED: char = char::REPLACEMENT_CHARACTER;
+                    out.misread = source.contains(REPLACED)
+                        && (code_beyond_ascii(source, tree)
+                            || out.paths().any(|path| path.contains(REPLACED)));
                     return Ok(out);
                 }
                 stack.pop();
@@ -908,11 +1147,18 @@ fn intern<'s>(pool: &mut Pool<'s>, s: &'s str) -> Name {
 // time so A.B and A { export namespace B ... } share the same identity.
 #[derive(Default)]
 struct Namespaces {
+    modules: HashMap<usize, (Name, bool)>,
     ids: HashMap<(usize, usize, Name), usize>,
     owner: HashMap<usize, usize>,
     implicit: HashSet<usize>,
     bodies: Vec<(std::ops::Range<u32>, usize)>,
     exports: HashMap<usize, HashSet<Name>>,
+}
+
+fn implicit_exports(body: Node<'_>) -> bool {
+    !body.named_children(&mut body.walk()).any(|child| {
+        child.kind() == "export_statement" && child.child_by_field_name("declaration").is_none()
+    })
 }
 
 impl Namespaces {
@@ -951,10 +1197,7 @@ impl Namespaces {
         // modifier on a declaration leaves that default in place.
         if first
             && outer.iter().any(|e| e.node.kind() == "ambient_declaration")
-            && !body.named_children(&mut body.walk()).any(|child| {
-                child.kind() == "export_statement"
-                    && child.child_by_field_name("declaration").is_none()
-            })
+            && implicit_exports(body)
         {
             self.implicit.insert(body.start_byte());
         }
@@ -2128,6 +2371,89 @@ fn written_label(name: Node<'_>) -> bool {
             .and_then(|s| s.prev_sibling())
             .is_some_and(cut_short)
 }
+/// The quoted name in PHP's `define('NAME', …)`, which declares a global
+/// constant wherever the call is.
+fn php_defined_name(node: Node<'_>, stack: &[Edge<'_>], source: &str) -> bool {
+    let [.., call, _, argument, string] = stack else {
+        return false;
+    };
+    let text = |n: Node<'_>| &source[n.byte_range()];
+    node.kind() == "string_content"
+        && matches!(string.node.kind(), "string" | "encapsed_string")
+        && argument.node.kind() == "argument"
+        && call.node.kind() == "function_call_expression"
+        && (call.node.child_by_field_name("function")).is_some_and(|f| {
+            text(f)
+                .trim_start_matches('\\')
+                .eq_ignore_ascii_case("define")
+        })
+        && text(node).starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && (text(node).chars()).all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && string.node.named_child_count() == 1
+        && argument.node.prev_named_sibling().is_none()
+}
+/// Where a `define` is known to have run, given the ancestors of its name: the
+/// block that holds the call as a statement of its own, or else no more than
+/// the expression or statement, as in `defined('X') or define('X', 1);` and
+/// `if (!defined('X')) define('X', 1);`. A statement of the file itself always
+/// runs, so for that it is every byte.
+fn php_define_reach(stack: &[Edge<'_>]) -> std::ops::Range<u32> {
+    // Above the string, argument, arguments and call.
+    let mut outer = stack.iter().rev().skip(4).map(|e| e.node);
+    let Some(statement) = outer.next() else {
+        return 0..0;
+    };
+    let block = outer.next().filter(|b| {
+        matches!(
+            b.kind(),
+            "program"
+                | "compound_statement"
+                | "colon_block"
+                | "case_statement"
+                | "default_statement"
+        )
+    });
+    match block {
+        Some(b) if b.kind() == "program" => 0..u32::MAX,
+        // `namespace App { … }`
+        Some(_) if (outer.next()).is_some_and(|n| n.kind() == "namespace_definition") => {
+            0..u32::MAX
+        }
+        _ => range(block.unwrap_or(statement)),
+    }
+}
+/// Whether the name is a variable's or property's, `$x`. In a string, so is
+/// `x` in `"${x}"`, and `"$a[x]"` has a plain key: neither names a constant.
+fn php_variable(stack: &[Edge<'_>]) -> bool {
+    match stack {
+        [.., p] if p.node.kind() == "variable_name" => true,
+        [.., string, p] => {
+            matches!(
+                p.node.kind(),
+                "subscript_expression" | "dynamic_variable_name"
+            ) && matches!(
+                string.node.kind(),
+                "encapsed_string" | "heredoc_body" | "shell_command_expression"
+            ) && p.node.prev_sibling().is_none_or(|s| s.kind() != "{")
+        }
+        _ => false,
+    }
+}
+/// For a `foreach` value written `&$x` or inside `[$a, $b]` or `list($a, $b)`,
+/// `None`. For a catch variable, its clause.
+fn php_block_variable(stack: &[Edge<'_>]) -> Option<Option<std::ops::Range<u32>>> {
+    let mut nested = false;
+    for edge in stack.iter().rev() {
+        match edge.node.kind() {
+            "variable_name" | "pair" | "array_element_initializer" => {}
+            "by_ref" | "list_literal" => nested = true,
+            "foreach_statement" => return nested.then_some(None),
+            "catch_clause" => return Some(Some(range(edge.node))),
+            _ => return None,
+        }
+    }
+    None
+}
 /// The grammar can wrap the keyword in an ERROR or a declarator.
 /// Read the first token after export and attributes in the parsed statement.
 fn cpp_directive(mut node: Node<'_>, src: &str) -> bool {
@@ -2187,6 +2513,7 @@ fn ty(k: &str) -> bool {
     matches!(
         k,
         "class_declaration"
+            | "abstract_class_declaration"
             | "class_definition"
             | "class_specifier"
             | "struct_specifier"
@@ -2359,10 +2686,39 @@ fn container<'s>(g: Grammar, node: Node<'_>, src: &'s str) -> Option<&'s str> {
     if k == "impl_item" {
         return field_text(node, "type", src).map(simple);
     }
+    // A TypeScript namespace or ambient module owns its members.
+    if matches!(k, "internal_module" | "module") && resolve::family(g) == Grammar::Typescript {
+        return field_text(node, "name", src);
+    }
     if g == Grammar::Go && k == "method_declaration" {
         return field_text(node, "receiver", src).map(simple);
     }
     None
+}
+/// `namespace a.b { … }` is `b` inside `a`: its names, each with the bytes it
+/// contains. All end together, and `ts_members` tells them apart by where
+/// they start. Empty for a single name.
+fn namespace_parts(node: Node<'_>) -> Vec<(Node<'_>, std::ops::Range<u32>)> {
+    let mut names = Vec::new();
+    let mut path = node
+        .child_by_field_name("name")
+        .filter(|_| matches!(node.kind(), "internal_module" | "module"));
+    while let Some(p) = path.filter(|p| dotted(p.kind())) {
+        names.extend(p.named_child(p.named_child_count().saturating_sub(1) as u32));
+        path = p.named_child(0);
+    }
+    if names.is_empty() {
+        return Vec::new();
+    }
+    names.extend(path);
+    let whole = range(node);
+    let parts = names.into_iter().rev();
+    parts
+        .map(|name| (name, range(name).start..whole.end))
+        .collect()
+}
+fn dotted(k: &str) -> bool {
+    matches!(k, "nested_identifier" | "member_expression")
 }
 /// The names in each item of a namespace body that the parser misread,
 /// where a dropped declaration can be: outside function bodies that close.
@@ -2627,6 +2983,7 @@ impl<'t, 's> Site<'_, 't, 's> {
                 "method_definition"
                 | "field_definition"
                 | "public_field_definition"
+                | "abstract_method_signature"
                 | "class_static_block" => {
                     if self
                         .ancestors
@@ -2642,10 +2999,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                         return None;
                     }
                     let class = match class.node.kind() {
-                        "class_declaration" => {
+                        "class_declaration" | "abstract_class_declaration" => {
                             Some(class.node.child_by_field_name("name")?.start_byte() as u32)
                         }
-                        "class" | "abstract_class_declaration" => None,
+                        "class" => None,
                         _ => return None,
                     };
                     return Some(JsThis {
@@ -2820,7 +3177,6 @@ impl<'t, 's> Site<'_, 't, 's> {
         shadows: &mut Vec<(std::ops::Range<u32>, Name)>,
         loop_writes: &mut Vec<usize>,
         namespaces: &mut Namespaces,
-        rust_modules: &mut rust::Modules,
     ) {
         use Grammar::*;
         let family = resolve::family(self.grammar);
@@ -2847,54 +3203,16 @@ impl<'t, 's> Site<'_, 't, 's> {
                 )
                 | (Python, "delete_statement" | "global_statement" | "nonlocal_statement", _) => {
                     symbols.uncertain_names.insert(n.name.clone());
-                    n.kind = OccurrenceKind::Other;
-                    break;
-                }
-                // A capitalized pattern can be a constant or a new binding.
-                // Navigation deliberately doesn't choose one in this case.
-                (Rust, "match_pattern", "") | (Rust, "let_condition", "pattern")
-                    if self.field != "type"
-                        && n.name.starts_with(char::is_uppercase)
-                        && let Some(methods) = &mut symbols.rust_methods =>
-                {
-                    methods.uncertain.insert(n.name.clone());
-                    break;
-                }
-                (Rust, "extern_crate_declaration", _)
-                    if let Some(methods) = &mut symbols.rust_methods =>
-                {
-                    methods.uncertain.insert(n.name.clone());
+                    let alias = edge.node.kind() == "import_alias" && i + 2 == self.ancestors.len();
+                    n.kind = if alias {
+                        OccurrenceKind::Alias
+                    } else {
+                        OccurrenceKind::Other
+                    };
                     break;
                 }
                 (Rust, "attribute", _) if matches!(&*n.name, "path" | "r#path") => {
                     symbols.rust_module_paths = true;
-                    rust_modules.attribute(self, i);
-                    break;
-                }
-                (Rust, "attribute", _)
-                    if matches!(&*n.name, "no_std" | "r#no_std")
-                        && matches!(&self.ancestors[..i], [_, item] if item.node.kind() == "inner_attribute_item")
-                        && let Some(name) = edge.node.named_child(0) =>
-                {
-                    // A crate root can select the core prelude for its
-                    // children. In cfg_attr the first argument is the
-                    // condition, only a later one can set no_std.
-                    symbols.rust_exports.no_std |= self.node == name
-                        || matches!(&self.source[name.byte_range()], "cfg_attr" | "r#cfg_attr")
-                            && std::iter::successors(self.node.prev_sibling(), |s| {
-                                s.prev_sibling()
-                            })
-                            .find(|s| !s.is_extra())
-                            .is_some_and(|s| s.kind() == ",");
-                    break;
-                }
-                (Rust, "attribute", _)
-                    if &*n.name == "no_implicit_prelude"
-                        && let Some(methods) = &mut symbols.rust_methods =>
-                {
-                    methods
-                        .uncertain
-                        .extend(["String".into(), "Iterator".into()]);
                     break;
                 }
                 (Typescript, "for_in_statement", "left")
@@ -2940,7 +3258,10 @@ impl<'t, 's> Site<'_, 't, 's> {
                         self.ancestors[..i]
                             .iter()
                             .rev()
-                            .find(|e| matches!(e.node.kind(), "statement_block" | "program"))
+                            // The root of a misread file is an error node.
+                            .find(|e| {
+                                e.node.kind() == "statement_block" || e.node.parent().is_none()
+                            })
                             .map(|e| range(e.node))
                     } else {
                         body.map(range)
@@ -2988,6 +3309,32 @@ impl<'t, 's> Site<'_, 't, 's> {
                     if self.field == "attribute" && matches!(&*n.name, "mean" | "median") =>
                 {
                     symbols.uncertain_names.insert(n.name.clone());
+                    break;
+                }
+                (Typescript, "index_signature", "name") => {
+                    n.kind = OccurrenceKind::Unbound;
+                    break;
+                }
+                (Typescript, "nested_type_identifier", "module") => {
+                    // The start of a longer path is an ordinary member, which
+                    // an unplaced package answers as one outside.
+                    let start = self.field == "property"
+                        && (self.ancestors.last())
+                            .is_some_and(|p| p.node.kind() == "member_expression");
+                    // `i < a.length >> 1` is read as `i<a.length>` and `> 1`,
+                    // and `let as = a.length` as a cast with an error.
+                    let value = match &self.ancestors[..i] {
+                        [.., b, call, _] if call.node.kind() == "instantiation_expression" => {
+                            b.node.kind() == "binary_expression"
+                        }
+                        [.., cast] => cast.node.kind() == "as_expression" && cast.node.has_error(),
+                        [] => false,
+                    };
+                    n.kind = if start || value {
+                        OccurrenceKind::Other
+                    } else {
+                        OccurrenceKind::TypeQualifier
+                    };
                     break;
                 }
                 (Python, "import_statement" | "import_from_statement" | "case_pattern", _)
@@ -3198,6 +3545,9 @@ impl<'t, 's> Site<'_, 't, 's> {
             ("scoped_call_expression" | "scoped_property_access_expression", "name")
             | ("qualified_identifier", "name") => Some("scope"),
             ("qualified_type", "name") => Some("package"),
+            // `ns.Type` and `Color.Red` in a TypeScript type.
+            ("nested_type_identifier", "name") => Some("module"),
+            ("nested_identifier", "property") => Some("object"),
             ("selector_expression", "field") => Some("operand"),
             ("field_expression", "field") => Some(if self.grammar == Grammar::Rust {
                 "value"
@@ -3253,6 +3603,16 @@ impl<'t, 's> Site<'_, 't, 's> {
                 field_text(p, key, self.source)
             };
             n.receiver = Some(intern(pool, qualifier.unwrap_or("")));
+            // The qualifier of PHP's `Tax::RATE` has no field label. The
+            // receiver keeps the `::` that marks a constant, unlike the
+            // receiver of `Tax::$count` or `Tax::make()`.
+            if self.grammar == Grammar::Php
+                && k == "class_constant_access_expression"
+                && let Some(scope) = p.named_child(0)
+                && scope.byte_range().len() <= 512
+            {
+                n.receiver = Some(format!("{}::", &self.source[scope.byte_range()]).into());
+            }
         }
         // `$count` in `Counter::$count` is a static property, not a variable.
         if self.grammar == Grammar::Php
@@ -3397,6 +3757,8 @@ impl<'t, 's> Site<'_, 't, 's> {
             || n.receiver.is_some() && parent.field == "function"
         {
             Role::Call
+        } else if self.grammar == Grammar::Php && php_variable(self.ancestors) {
+            Role::Variable
         } else {
             Role::Read
         };

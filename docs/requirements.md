@@ -23,8 +23,12 @@ A feature that cannot work without setup is justified on this page, and its setu
 - Range ticks survive a new note, section or order. They go when the item's target changes. A new
   revision keeps them when the target and the text of each range are unchanged; they are not
   matched to ranges that moved.
-- A snapshot that left anything out or holds raw filtered changes cannot satisfy a blocking gate,
-  because an approval must cover every byte that will ship.
+- A snapshot that left anything out, or holds a file that may differ from what Git would commit
+  because a filter other than Git LFS applies to it, cannot satisfy a blocking gate. An approval
+  must cover every byte that will ship.
+- A file that Git calls unchanged is not listed as changed. Where only a filter program could
+  tell, the program is not run, and both the person and the agent are told that the file may have
+  changed.
 - Reviews and comments saved by an earlier version stay readable after an upgrade. A person's
   record of past reviews must not be lost to a schema change.
 
@@ -33,12 +37,22 @@ A feature that cannot work without setup is justified on this page, and its setu
 - What you are reading never changes under you. A new revision arriving mid-review shows a
   notice, and you switch when you choose.
 - A live update leaves a response you are typing, the code focus and the scroll position alone.
+- A changing working tree does not close what a person opened. The window goes on to the next
+  version once Peek and the lists are closed; a hover card or marked text holds it for up to a
+  minute, because a pointer can rest on a name for hours. While it stays it says so, without moving
+  the code, and who looks for a file or a text finds what is there now. When the open file itself
+  changed, it goes on only if no line on screen changes or moves.
+- The links of what a person opens or comes back to are ready first. A window that follows a
+  changing working tree goes after it, also when that window is the one in use. *Where used* there
+  comes first, but only until the files change again.
 - Nothing takes focus from a field you are typing in, such as a reply arriving or a notice
   appearing. Single letters are commands on the code, so stolen focus turns typing into commands.
 - A control fills the bar or row it sits in, and its hover colour shows the whole area that
   reacts. There is no dead space around a small button.
 - When rows change height (the window is resized, the font changes, wrapped lines are measured
   again), the row under the pointer stays where it is on screen.
+- When the interface size changes, a list keeps its first visible row, and its chosen row stays in
+  view if it was in view before.
 - Every action is reachable from the command palette, whatever happens to its key. In a browser
   tab some keys belong to the browser, and not every browser lets a page take them.
 - The client depends on nothing from the desktop shell, so everything also works in a paired

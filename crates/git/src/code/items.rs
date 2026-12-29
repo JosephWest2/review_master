@@ -22,8 +22,6 @@ type Range = [usize; 2];
 #[serde(deny_unknown_fields)]
 struct Target {
     path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    symbol: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lines: Vec<Range>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -33,6 +31,14 @@ struct Target {
 }
 impl Target {
     fn parse(value: &Value) -> Result<Self> {
+        let known = ["path", "lines", "base_lines", "missing"];
+        let mut names = value.as_object().into_iter().flat_map(|t| t.keys());
+        if let Some(name) = names.find(|name| !known.contains(&name.as_str())) {
+            anyhow::bail!(
+                "Unknown field {} in an item. An item takes path, note, lines, base_lines, section and id.",
+                rvw_core::quoted(name)
+            );
+        }
         let mut t: Self = serde_json::from_value(value.clone())?;
         t.path = t.path.trim_start_matches("./").to_owned();
         path_ok(&t.path)?;
@@ -77,7 +83,7 @@ impl Comparison<'_> {
         if target.whole() {
             return Ok(true);
         }
-        let file = self.render(op, &target.path)?;
+        let file = self.read(op, &target.path)?;
         let before = file.rows.iter().filter_map(|r| r.base).max().unwrap_or(0);
         let after = file.rows.iter().filter_map(|r| r.head).max().unwrap_or(0);
         Ok(target.lines.iter().all(|[_, end]| *end <= after)
@@ -97,7 +103,7 @@ impl Comparison<'_> {
         if target.whole() && !self.changes.contains_key(path) {
             return Ok(serde_json::to_string(&b)?);
         }
-        let file = self.render(op, path)?;
+        let file = self.read(op, path)?;
         if file.notices.iter().any(|n| {
             matches!(
                 n,
@@ -159,10 +165,13 @@ impl Comparison<'_> {
         result: &mut ItemChanges,
     ) -> Result<()> {
         for (side, shot) in [("head", Some(self.at)), ("base", self.base)] {
-            if let Some(shot) = shot
-                && shot.omitted_count > 0
-            {
+            let Some(shot) = shot else { continue };
+            if shot.omitted_count > 0 {
                 result.warnings.push(json!({"code":"paths_omitted","side":side,"count":shot.omitted_count,"paths":shot.omitted}));
+            }
+            if !shot.uncertain.is_empty() {
+                let paths: Vec<_> = shot.uncertain.iter().take(32).collect();
+                result.warnings.push(json!({"code":"maybe_changed","side":side,"count":shot.uncertain.len(),"paths":paths}));
             }
         }
         if self.base.is_none() {
@@ -184,8 +193,8 @@ impl Comparison<'_> {
             let mut added = BTreeSet::new();
             let mut removed = BTreeSet::new();
             if self.changes.contains_key(*path) {
-                let file = self.render(op, path)?;
-                for row in file.rows {
+                let file = self.read(op, path)?;
+                for row in &file.rows {
                     match (row.base, row.head) {
                         (None, Some(n)) => {
                             added.insert(n);
@@ -293,13 +302,15 @@ fn move_lines(
     if before == after {
         return Ok(true);
     }
-    let file = view.render(op, path)?;
+    let file = view.read(op, path)?;
+    let ends: BTreeSet<_> = ranges.iter().flatten().copied().collect();
     let mut map = BTreeMap::new();
     for row in file.split() {
         if let (Some(old), Some(new)) = (
             row.left.and_then(|r| r.base),
             row.right.and_then(|r| r.head),
-        ) {
+        ) && ends.contains(&old)
+        {
             map.insert(old, new);
         }
     }
@@ -330,7 +341,6 @@ impl Operation<'_> {
         revision: Option<&Revision>,
         source: ItemSource<'_>,
         items: &mut [Item],
-        symbols: Option<&dyn SymbolResolver>,
     ) -> Result<ItemChanges> {
         ensure!(items.len() <= MAX_FILES, "too many reading list items");
         let mut targets = vec![];
@@ -378,7 +388,7 @@ impl Operation<'_> {
         let mut result = ItemChanges::default();
         let paths: Vec<_> = targets
             .iter()
-            .filter(|(_, t)| t.symbol.is_some() || !t.whole() || previous.is_some())
+            .filter(|(_, t)| !t.whole() || previous.is_some())
             .map(|(_, t)| t.path.as_str())
             .collect();
         self.load(&head, paths.iter().filter_map(|p| view.entries(p).1))?;
@@ -396,22 +406,6 @@ impl Operation<'_> {
                     }
                 }
                 item.id.clone_from(id);
-            }
-            if let Some(symbol) = t.symbol.take() {
-                ensure!(
-                    t.whole() && !symbol.trim().is_empty(),
-                    "give either a symbol or ranges"
-                );
-                let entry = view.entries(&t.path).1.context("missing symbol path")?;
-                let bytes = self
-                    .blobs
-                    .get(&entry.id)
-                    .context("symbol source unavailable")?;
-                let resolver = symbols.context("symbol index unavailable; supply lines")?;
-                let [start, end] =
-                    resolver.resolve(view.canonical(&t.path), bytes, &symbol, self.deadline)?;
-                ensure!(start > 0 && start <= end, "invalid symbol range");
-                t.lines.push([start, end]);
             }
             let prior = prior.get(id);
             let before = prior.map(|p| Target::parse(&p.target)).transpose()?;
@@ -447,8 +441,13 @@ impl Operation<'_> {
             if !t.missing && !view.validate(self, t)? {
                 ensure!(
                     inherited || echoed_missing.is_some(),
-                    "unknown file or range outside {}",
-                    t.path
+                    "unknown file or range outside {}{}",
+                    t.path,
+                    if head.uncertain.contains(&t.path) {
+                        head.doubt()
+                    } else {
+                        String::new()
+                    }
                 );
                 t.missing = true;
             }
@@ -458,6 +457,7 @@ impl Operation<'_> {
                 let mut differs = |by_range| -> Result<bool> {
                     Ok(t.missing
                         || view.entries(&t.path).1.is_some_and(Entry::unavailable)
+                        || head.uncertain.contains(&t.path)
                         || match &old {
                             Some(old) => {
                                 history(old.content(self, before, by_range))?
@@ -696,26 +696,24 @@ impl Operation<'_> {
         };
         let previous = loc.previous;
         let mut anchor = loc.anchor(quote)?;
-        // Use the saved side that supplied the quote. A renamed file has
+        // Name the saved side the reader saw. A renamed file has
         // one display path, but a different source path on the base.
-        if anchor.quote.is_some() {
-            let mut source = anchor.data.clone();
-            let path = view.canonical(&target.path);
-            let (snapshot, path, side) = if base {
-                (
-                    view.base.context("missing base")?,
-                    view.base_path(path),
-                    "base",
-                )
-            } else {
-                (view.at, path, if previous { "base" } else { "head" })
-            };
-            source["path"] = json!(path);
-            source["side"] = json!(side);
-            source["commit"] = json!(snapshot.commit());
-            source["content_id"] = json!(entry.id);
-            anchor.source = Some(source);
-        }
+        let mut source = anchor.data.clone();
+        let path = view.canonical(&target.path);
+        let (snapshot, path, side) = if base {
+            (
+                view.base.context("missing base")?,
+                view.base_path(path),
+                "base",
+            )
+        } else {
+            (view.at, path, if previous { "base" } else { "head" })
+        };
+        source["path"] = json!(path);
+        source["side"] = json!(side);
+        source["commit"] = json!(snapshot.commit());
+        source["content_id"] = json!(entry.id);
+        anchor.source = Some(source);
         if let Some(id) = revision.and_then(|r| r.payload.get("exploration_id")) {
             anchor.data["content_id"] = json!(entry.id);
             anchor.data["exploration_id"] = id.clone();

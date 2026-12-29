@@ -23,7 +23,8 @@
   /* What 1rem is at the default interface size, scaled for code. */
   --code-unit: calc(1rem / var(--interface-scale, 1) * var(--code-scale, 1));
   --code-size: calc(0.98 * var(--code-unit));
-  --code-line: calc(1.56 * var(--code-unit) * var(--line-spacing, 1));
+  /* Whole pixels, so that the code stays where it is when lines come above it. */
+  --code-line: round(1.56 * var(--code-unit) * var(--line-spacing, 1), 1px);
   /* Its breakpoints count in the interface's own size, which @media cannot. */
   container: window / inline-size;
   overflow: hidden;
@@ -33,6 +34,7 @@
   scrollbar-color: var(--thumb) transparent;
   scrollbar-width: thin;
   --bar-height: 3.1rem;
+  --strip-width: max(30px, 2.25rem);
   /* How long a colour takes, how long and how far a thing moves. */
   --ease: 120ms;
   --move: 0s;
@@ -84,8 +86,11 @@ input,
 textarea,
 select {
   font: inherit;
-  color: inherit;
   min-width: 0;
+}
+/* A colour under the pointer comes before this one. */
+:where(button, input, textarea, select) {
+  color: inherit;
 }
 /* Everything that takes a click. A control with a look of its own sets the
    fill it rests on and the fills under the pointer and while it is pressed,
@@ -105,6 +110,13 @@ select {
   [type="color"],
   .pressable
 ):hover:not(:disabled) {
+  --ink: var(--deep-ink);
+  --muted: var(--deep-muted);
+  --blue: var(--deep-blue);
+  --green: var(--deep-green);
+  --red: var(--deep-red);
+  --amber: var(--deep-amber);
+  --subtle: var(--deep-ink);
   background-color: var(--over);
   &:active {
     background-color: var(--down);
@@ -130,6 +142,27 @@ select {
 :root {
   --hover-here: var(--hover);
   --press-here: var(--highlight);
+
+  /* The text of a control under the pointer or pressed. Its ground is darker there,
+     and in the light schemes these colours are not much darker than that. */
+  --deep-ink: color-mix(in srgb, var(--strong) var(--deepen, 0%), var(--ink));
+  --deep-muted: color-mix(
+    in srgb,
+    var(--strong) var(--deepen, 0%),
+    var(--muted)
+  );
+  --deep-blue: color-mix(in srgb, var(--strong) var(--deepen, 0%), var(--blue));
+  --deep-green: color-mix(
+    in srgb,
+    var(--strong) var(--deepen, 0%),
+    var(--green)
+  );
+  --deep-red: color-mix(in srgb, var(--strong) var(--deepen, 0%), var(--red));
+  --deep-amber: color-mix(
+    in srgb,
+    var(--strong) var(--deepen, 0%),
+    var(--amber)
+  );
 }
 :where(
   dialog,
@@ -161,6 +194,9 @@ select {
   .indexSource
 )[aria-expanded="true"] {
   --rest: var(--highlight);
+}
+:is(.current, .chosen) {
+  color: var(--strong);
 }
 /* Colours ease, and nothing here lays the page out. */
 :where(
@@ -331,10 +367,21 @@ pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.keys {
+  display: contents;
+}
+/* Heard, but not seen. */
+.spoken {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
 kbd {
   font-size: 0.82rem;
   padding: 0 0.35rem;
-  background: var(--hover);
+  background: var(--raised);
   color: var(--subtle);
   border-radius: 0.28rem;
   border: 1px solid var(--line);
@@ -406,10 +453,11 @@ kbd {
   position: relative;
 }
 .app {
+  position: relative;
   grid-template-columns: minmax(0, 1fr);
   height: 100dvh;
   display: grid;
-  grid-template-rows: var(--bar-height) minmax(0, 1fr) 2rem;
+  grid-template-rows: var(--bar-height) minmax(0, 1fr) minmax(2rem, auto);
 }
 aside {
   background: var(--panel);
@@ -532,8 +580,7 @@ header {
   flex: none;
 }
 .answers {
-  max-width: 57%;
-  overflow: auto;
+  overflow: hidden;
   /* Keep the revision and repository links inside their click targets. */
   min-width: 8rem;
   flex: 0 1 auto;
@@ -546,8 +593,12 @@ header {
 .answer + .answer {
   box-shadow: inset 1px 0 var(--edge);
 }
-.compact {
+.compact,
+.answers.tight {
   display: none;
+}
+.tight + .compact {
+  display: inline-flex;
 }
 .workspace {
   align-items: stretch;
@@ -603,8 +654,11 @@ main {
   max-height: var(--list-max, 49%);
   flex: 0 1 auto;
   min-height: 6rem;
-  padding-bottom: 0.5rem;
-  background: color-mix(in srgb, var(--paper) 55%, var(--panel));
+  /* The handle below lies over this. */
+  padding-bottom: 8px;
+  --list: color-mix(in srgb, var(--paper) 55%, var(--panel));
+  --row: transparent;
+  background: var(--list);
 }
 .reading:has(.items[hidden]) {
   height: auto;
@@ -648,12 +702,21 @@ main {
   /* End where the counts in the tree end. */
   padding-right: 1rem;
 }
+/* In a narrow panel a count goes below the title instead of cutting it off. */
+.cap > .heading {
+  flex-wrap: wrap;
+  align-content: center;
+  row-gap: 0;
+}
+.heading > .cut {
+  /* Beside the arrow, also where it has to be cut. */
+  max-width: calc(100% - 1.25rem);
+}
 .heading > svg {
   width: 0.8rem;
   height: 0.8rem;
 }
 .progress {
-  /* In a narrow panel, wrap before the heading is cut. */
   flex: 1 1 min-content;
   white-space: normal;
   text-align: right;
@@ -707,14 +770,38 @@ main {
 .itemLink small {
   font-size: 0.84rem;
 }
+/* It gives up its room before a mark such as "Changed" is out of view. */
+.itemLink .folder {
+  width: 2.5rem;
+  flex: 1 1 auto;
+  text-align: right;
+}
 .item.read,
 .rangeRow.read {
   color: var(--muted);
 }
+.item.current {
+  --row: var(--highlight);
+}
+/* A long name scrolls below it. Any fill can be see-through, so what is behind
+   the row is painted here again, down to the browser's own background. */
 .fold {
+  --fill: transparent;
+  position: sticky;
+  right: 0;
   padding: 0 0.4rem;
   font-size: 0.84rem;
   font-variant-numeric: tabular-nums;
+  background-image:
+    linear-gradient(var(--fill) 0 0), linear-gradient(var(--row) 0 0),
+    linear-gradient(var(--list) 0 0), linear-gradient(var(--panel) 0 0),
+    linear-gradient(var(--paper) 0 0), linear-gradient(Canvas 0 0);
+  &:hover {
+    --fill: var(--over);
+  }
+  &:active {
+    --fill: var(--down);
+  }
 }
 .fold svg {
   width: 0.8rem;
@@ -803,15 +890,17 @@ main {
 .file {
   position: absolute;
   width: 100%;
-  height: 1.6rem;
   font-size: 0.96rem;
-  padding: 0 1rem 0 0;
+  padding: 0 1rem 0 0.8rem;
   gap: 0.45rem;
   border-radius: 0;
   color: var(--subtle);
 }
 .file[data-status] {
   color: var(--ink);
+}
+.file.current {
+  color: var(--strong);
 }
 .fileSymbols {
   position: absolute;
@@ -827,9 +916,13 @@ main {
   height: 1.23rem;
   margin-right: 0;
 }
+/* Not padding, so that a person's own leaves the levels of the tree apart. */
+.file > :first-child {
+  margin-left: calc(0.9rem * var(--depth));
+}
 .file:not([aria-expanded]) .treeIcon {
   /* Reserve the same space as the folder disclosure arrow. */
-  margin-left: 0.9rem;
+  margin-left: calc(0.9rem * (var(--depth) + 1));
 }
 .file b {
   color: var(--amber);
@@ -844,7 +937,7 @@ main {
   text-decoration: line-through;
 }
 .tree:focus .cursor {
-  outline: 1px solid var(--blue);
+  outline: 1px solid var(--focus);
   outline-offset: -1px;
 }
 .dot {
@@ -881,30 +974,62 @@ main {
   overflow: auto;
   white-space: nowrap;
 }
+/* From here on there is room beside a note for the layout buttons and the name of
+   a file on one row. */
+@container window (width >= 101.5rem) {
+  .toolbar {
+    flex-basis: clamp(34rem, 100cqw - var(--panel-width) - 26.5rem, 53rem);
+  }
+}
+/* The bar wraps before it cuts a title shorter than this. Room that is left
+   goes to the title, up to its text, and to the row of the file. */
 .toolbar h1 {
   color: var(--ink);
-  max-width: min(18rem, 40%);
+  flex: 1 1 min(18rem, 40%);
+  max-width: max-content;
   padding-inline: var(--bar-inset);
 }
-/* The picker for each side, with "vs" between them. */
-.toolbar .selector:has(+ .selector) {
-  margin-right: 0.5rem;
+/* The path and what shows the file. It has the same width for each file, so that
+   the bar has as many rows for the next one and the code stays where it is. */
+.fileBar {
+  display: flex;
+  flex-wrap: wrap;
+  flex: 1 1 55rem;
+  min-width: 0;
 }
-.toolbar .selector + .selector {
-  margin-left: 0.5rem;
+/* They wrap together. A bar too narrow for all of them breaks between them. */
+.tools {
+  display: flex;
+  flex-wrap: wrap;
 }
-.bar :is(.segment, .answers, .hold, .pathSlot) {
+/* "vs" wraps with the picker after it. */
+.against {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding-left: 0.5rem;
+}
+.bar :is(.segment, .answers, .hold, .fileBar, .pathSlot, .tools, .against) {
   align-self: stretch;
 }
 .bar .answers {
   gap: 0;
 }
 .pathSlot {
-  flex: 1 1 8rem;
+  flex: 1 1 0;
   /* The file name always fits. The bar wraps before it would be cut. */
   min-width: min-content;
   display: flex;
   justify-content: center;
+}
+/* Here a short name still fits beside the commits. */
+@container window (max-width: 41.85rem) {
+  .fileBar {
+    display: contents;
+  }
+  .pathSlot {
+    flex-basis: 8rem;
+  }
 }
 .pathSlot > .path {
   /* Only the folders give up room, starting from the far end. */
@@ -966,12 +1091,44 @@ main {
   overflow: auto;
   max-height: 32%;
 }
+/* Over the code, which stays where it is. */
+.otherFiles {
+  position: relative;
+  flex: none;
+  z-index: 1;
+  height: 0;
+  container-type: inline-size;
+}
+.otherFiles .narrow {
+  display: none;
+}
+/* The first line can still be read, or scrolled into view. */
+@container (max-width: 48rem) {
+  .otherFiles .wide {
+    display: none;
+  }
+  .otherFiles .narrow {
+    display: inline;
+  }
+  .otherFiles .banner {
+    padding: 0 0.5rem;
+  }
+}
+.otherFiles .banner {
+  position: absolute;
+  top: 0;
+  right: 0;
+  max-width: 100%;
+  max-height: none;
+  border: solid var(--line);
+  border-width: 0 0 1px 1px;
+}
 .note {
   flex: 1 1 26rem;
   margin-left: auto;
   min-width: 0;
   max-width: 46rem;
-  max-height: min(24vh, 11rem);
+  max-height: 40vh;
   overflow: auto;
   align-items: start;
   padding: 0.65rem 1rem;
@@ -987,16 +1144,61 @@ main {
 .note:not(.expanded) {
   overflow: clip;
 }
+/* Peek needs the room for the code between them. */
+main:has(.peek) .note {
+  max-height: min(24vh, 11rem);
+}
 .note > div {
   flex: 1;
   min-width: 0;
+}
+/* Its place stays free for an item without one, so that the pickers, the path and
+   the buttons of the bar are where they were for the item before. */
+.readerHead.noted:not(:has(> .note))::after {
+  content: "";
+  flex: 1 1 26rem;
+  max-width: 46rem;
+}
+.noteActions {
+  position: sticky;
+  top: 0;
+  display: grid;
+  gap: 0.35rem;
+  justify-items: end;
 }
 .note button {
   font-size: 0.85rem;
   color: var(--muted);
   padding: 0;
-  position: sticky;
-  top: 0;
+}
+/* The last line in view fades while there are more below it, so that it is not
+   cut in half. The fade takes no room: a note that grew while a key scrolls it
+   would stop before its end. */
+.note.expanded {
+  container-type: scroll-state;
+}
+/* A diagram is drawn after the code is shown, and must not push it down then.
+   One from left to right gets the room of the lowest, because most are low. */
+.note.expanded:has([data-diagram="tall"]) {
+  height: 40vh;
+}
+.note.expanded [data-diagram="wide"]:not(details > *) {
+  min-height: 8.4rem;
+}
+@container scroll-state(scrollable: bottom) {
+  .note.expanded > div::after {
+    content: "";
+    display: block;
+    position: sticky;
+    bottom: -0.65rem;
+    height: 1.7rem;
+    margin-top: -1.7rem;
+    background: linear-gradient(transparent, var(--rest));
+    pointer-events: none;
+  }
+  .note.expanded:hover > div::after {
+    background: linear-gradient(transparent, var(--over));
+  }
 }
 /* An arrow turns with what it opens. */
 [data-icon="arrow"],
@@ -1010,11 +1212,12 @@ main {
   rotate: 180deg;
 }
 .empty {
+  outline-offset: 0.4rem;
   margin: 2rem;
   color: var(--muted);
 }
 .removedAll {
-  margin-left: 0.7rem;
+  margin-inline: 0.7rem;
 }
 .divider {
   margin: 0;
@@ -1045,8 +1248,10 @@ main {
   inset: auto;
   flex: 0 0 8px;
   width: auto;
-  margin-block: -4px;
+  /* Over the empty end of the list, so that the bar below keeps its height. */
+  margin-block: -8px 0;
   cursor: row-resize;
+  background-position: bottom;
   background-size: 100% 1px;
 }
 .divider:where(:active) {
@@ -1066,11 +1271,40 @@ main {
   inherits: true;
   initial-value: 0px;
 }
+/* From the left edge of the marks to the longest line number. */
+@property --mark-room {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 28px;
+}
 .canvas {
   background: var(--code-paper);
   font: calc(0.86 * var(--code-unit)) var(--mono);
   --split-handle: 8px;
-  --first-gutter: calc((var(--digits, 3) + 1.5) * 1ch + 1.2rem);
+  /* A comment and an agent note side by side end before the plus or minus,
+     which is in the middle of a column two units wide. */
+  --mark-gutter: max(1.7rem, 2.4rem - 0.7 * var(--code-unit));
+  --first-gutter: max(
+    var(--mark-gutter),
+    (var(--digits, 3) + 1.5) *
+    1ch +
+    1.2rem,
+    /* Two marks of 8px, however small the text is. */
+    var(--digits, 3) *
+    1ch +
+    0.51rem +
+    16px +
+    var(--mark-left)
+  );
+  /* Clear of the 4px stripe beside listed lines. */
+  --mark-left: 5px;
+  --mark-room: calc(
+    var(--first-gutter) -
+    var(--digits, 3) *
+    1ch -
+    0.45rem -
+    var(--mark-left)
+  );
   --split-min: calc(
     var(--first-gutter) +
     2 *
@@ -1223,6 +1457,28 @@ main {
   height: 4px;
   border-top-width: 2px;
 }
+/* Stands for the unchanged lines that Changes only leaves out. */
+.leftOut {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding-left: 0.9rem;
+  white-space: pre;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  background: var(--panel);
+  cursor: pointer;
+}
+.leftOut::before {
+  content: "▸ ";
+}
+.leftOut.open::before {
+  content: "▾ ";
+}
+.leftOut:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 8%, var(--panel));
+}
 :where(.cell.range) .number:first-child {
   box-shadow: inset 4px 0 var(--range);
 }
@@ -1266,8 +1522,13 @@ main {
 }
 .row.active[data-active="head"] [data-side="head"] .source,
 .row.active[data-active="base"] [data-side="base"] .source,
-.code:not(.split) .row.active .source {
-  background: linear-gradient(90deg, var(--current-line), transparent 80%);
+.code:not(.split) .row.active .source,
+.previewCurrent > :last-child {
+  background: linear-gradient(
+    90deg,
+    var(--current-fill, var(--current-line)),
+    transparent 80%
+  );
 }
 .row.active[data-active="head"] [data-side="head"] .sign,
 .row.active[data-active="base"] [data-side="base"] .sign,
@@ -1276,28 +1537,74 @@ main {
 }
 .head {
   --change: var(--added);
-  --line-tint: var(--added-tint, 10%);
+  --fill: var(
+    --added-fill,
+    color-mix(in srgb, var(--change) 10%, var(--code-paper))
+  );
+  --number-ink: var(--added-number, var(--change));
+  --line-tint: var(--added-tint, 100%);
   --word-highlight: var(--added-highlight);
   --strength: var(--added-strength, 20%);
   --underline: var(--added-underline);
 }
 .base {
   --change: var(--deleted);
-  --line-tint: var(--deleted-tint, 10%);
+  --fill: var(
+    --deleted-fill,
+    color-mix(in srgb, var(--change) 10%, var(--code-paper))
+  );
+  --number-ink: var(--deleted-number, var(--change));
+  --line-tint: var(--deleted-tint, 100%);
   --word-highlight: var(--deleted-highlight);
   --strength: var(--deleted-strength, 20%);
   --underline: var(--deleted-underline);
 }
+/* The scheme's own fills are for its own colours. A colour that a person chose
+   is mixed into the code background as it is. This looks at the colours of the
+   code view once, because a look for each row slows scrolling. */
+@container style(--code-paper: var(--stock-paper)) {
+  @container style(--added: var(--stock-green)) {
+    :is(.canvas > *, .appearancePreview) {
+      --added-fill: var(--stock-added);
+      --added-number: color-mix(in srgb, var(--added) 65%, var(--strong));
+    }
+  }
+  @container style(--added: var(--stock-red)) {
+    :is(.canvas > *, .appearancePreview) {
+      --added-fill: var(--stock-deleted);
+      --added-number: color-mix(in srgb, var(--added) 65%, var(--strong));
+    }
+  }
+  @container style(--deleted: var(--stock-red)) {
+    :is(.canvas > *, .appearancePreview) {
+      --deleted-fill: var(--stock-deleted);
+      --deleted-number: color-mix(in srgb, var(--deleted) 65%, var(--strong));
+    }
+  }
+  @container style(--deleted: var(--stock-green)) {
+    :is(.canvas > *, .appearancePreview) {
+      --deleted-fill: var(--stock-added);
+      --deleted-number: color-mix(in srgb, var(--deleted) 65%, var(--strong));
+    }
+  }
+  @container style(
+    --current-line: color-mix(in srgb, var(--stock-blue) 15%, transparent)
+  ) {
+    :is(.canvas > *, .appearancePreview) {
+      --current-fill: var(--stock-current);
+    }
+  }
+}
 :is(.head, .base) {
   background: color-mix(
     in srgb,
-    var(--change) var(--line-tint),
+    var(--fill) var(--line-tint),
     var(--code-paper)
   );
 }
 :is(.head, .base) .number {
   background: color-mix(in srgb, var(--change) 21%, var(--gutter));
-  color: var(--change);
+  color: var(--number-ink);
 }
 ::highlight(selection) {
   background: var(--selection);
@@ -1379,7 +1686,7 @@ main {
 .marks {
   grid-area: 1 / 2 / -1;
   position: relative;
-  width: max(30px, 2.25rem);
+  width: var(--strip-width);
   background: var(--strip);
   cursor: pointer;
   overflow: hidden;
@@ -1449,9 +1756,13 @@ footer.bar {
   --bar-row: 2rem;
   --bar-inset: 0.7rem;
   --bar-text: inherit;
+  /* Long shortcuts in large text take a second row. */
+  flex-wrap: wrap;
 }
+/* The status only takes the room that is left. */
 footer span {
-  margin-left: auto;
+  flex: 1 1 0;
+  text-align: right;
   padding-inline: var(--bar-inset);
 }
 .summary,
@@ -1581,6 +1892,10 @@ dialog.leaving {
 .indexes [role="status"] {
   color: var(--blue);
 }
+.indexes .failed {
+  color: var(--red);
+  white-space: pre-line;
+}
 .contents h2 {
   font-size: 1.28rem;
   margin-bottom: 0.5rem;
@@ -1591,6 +1906,9 @@ dialog.leaving {
 .reviewMode {
   flex-wrap: wrap;
   margin-bottom: 1rem;
+}
+.reason {
+  margin-bottom: 0.8em;
 }
 .markdown {
   overflow-wrap: anywhere;
@@ -1627,6 +1945,22 @@ pre {
 .markdown .md-link {
   color: var(--blue);
 }
+.markdown .md-link[role="link"] {
+  cursor: pointer;
+  text-decoration: underline;
+}
+.markdown sup {
+  line-height: 0;
+}
+.markdown sup > .md-link[role="link"] {
+  padding: 0 0.15em;
+  text-decoration: none;
+}
+.md-footnotes {
+  border-top: 1px solid var(--edge);
+  padding-top: 0.8em;
+  font-size: 0.9em;
+}
 /* Chromium backgrounds the drawing frame's process while the frame is hidden,
    and on macOS that slowed the first diagram past its deadlines. Keep it
    rendered in the viewport but transparent. */
@@ -1647,6 +1981,13 @@ pre {
   --width: clamp(100%, var(--drawing-width) + 1.5rem, 100cqw);
   width: var(--width);
   margin-inline: calc((100% - var(--width)) / 2);
+}
+.md-diagram.reserved pre {
+  position: sticky;
+  top: 0;
+  max-height: 100%;
+  margin: 0;
+  overflow: auto;
 }
 .diagram-view {
   overflow: auto;
@@ -1680,11 +2021,46 @@ pre {
   padding-left: 1rem;
   color: var(--subtle);
 }
+/* The name of a note. */
+.markdown .md-quote > strong {
+  display: block;
+}
+.markdown .md-front_matter {
+  color: var(--muted);
+  font-size: 0.85em;
+}
+/* A word breaks only when it is longer than a line. */
+.markdown td {
+  overflow-wrap: break-word;
+  max-width: min(50ch, 100cqw);
+}
 .markdown td,
 .markdown table {
   border: 1px solid var(--edge);
   border-collapse: collapse;
   padding: 0.4em;
+}
+/* A table that is wider than the prose uses the margins beside it, and then scrolls. */
+.tableView {
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1fr) minmax(min(75ch, 100cqw), max-content)
+    minmax(0, 1fr);
+  width: 100cqw;
+  margin: 0.8em calc((100% - 100cqw) / 2);
+  overflow: auto;
+}
+.markdown .tableView > table {
+  grid-column: 2;
+  justify-self: start;
+  margin: 0;
+}
+/* A box is narrower than a document. Code, such as a path, breaks to fit it. */
+:not(.document) > .markdown td:has(code) {
+  min-width: 8.5ch;
+}
+:not(.document) > .markdown td code {
+  overflow-wrap: anywhere;
 }
 .document {
   container-type: inline-size;
@@ -1692,6 +2068,10 @@ pre {
   flex: 1;
   min-height: 0;
   padding: 2rem;
+}
+/* It fills the pane, and has the keyboard whenever it opens. */
+.document:focus-visible {
+  outline: none;
 }
 .document article {
   max-width: 75ch;
@@ -1703,13 +2083,33 @@ pre {
   content-visibility: auto;
   contain-intrinsic-size: auto 2rem;
 }
+/* As high as above, where a block keeps the margins inside it. */
+.document article > .drawn {
+  content-visibility: visible;
+  contain: content;
+}
 dialog {
   width: min(40rem, 95vw);
   padding: 0;
   max-height: 90vh;
 }
+/* The field stays in place while the list below it changes. */
+:root dialog.lookup {
+  margin-top: 10vh;
+  max-height: 80vh;
+}
+.lookup .contents {
+  padding: 1rem;
+}
+.lookup input {
+  width: 100%;
+  margin-bottom: 0.5rem;
+}
 .reviewPolicy {
   margin-top: 1.6rem;
+}
+.reviewPolicy h2 {
+  scroll-margin-top: 1rem;
 }
 dialog::backdrop {
   background: var(--scrim);
@@ -1740,7 +2140,7 @@ textarea {
   padding: 0.6rem;
   border-bottom: 1px solid var(--line);
 }
-.option span:where(:first-of-type) {
+.option > span:where(:not(.keys)) {
   flex: 1;
 }
 .option > span {
@@ -1785,6 +2185,10 @@ textarea {
 .queue .flex {
   margin-bottom: 0.7rem;
   flex-wrap: wrap;
+}
+/* The headings of both columns stand on one line. */
+.launcherScroll .flex {
+  min-height: 2rem;
 }
 .queue select {
   border-radius: 1rem;
@@ -1837,7 +2241,7 @@ textarea {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.entry:hover:not(.current) {
+.entry:hover:not(.current, .chosen) {
   background: var(--raised);
 }
 .entry:not(:hover, :focus-within) .reviewFlag[aria-pressed="false"] {
@@ -1866,38 +2270,68 @@ textarea {
   border-top: 1px solid var(--edge);
   margin-top: 1rem;
 }
-.repos > button {
-  display: block;
-  text-align: left;
-  width: 100%;
-  --rest: var(--raised);
-  --over: color-mix(in srgb, var(--ink) 12%, var(--raised));
+/* Its two buttons fill it: one explores the repository, the other filters the reviews. */
+.repository {
+  display: flex;
   border: 1px solid var(--line);
-  padding: 1rem;
-  margin-top: 0.8rem;
   border-radius: 0.65rem;
+  margin-top: 0.8rem;
+  overflow: hidden;
+}
+.repository :where(button) {
+  --rest: var(--raised);
+  --over: color-mix(in srgb, var(--ink) 12%, var(--rest));
+  border-radius: 0;
+  padding: 0.8rem 1rem;
+}
+.repository :where(button:first-child) {
+  flex: 1;
+  justify-content: space-between;
+  text-align: left;
+  gap: 1rem;
+}
+.repository :where(button > span:last-child) {
+  color: var(--blue);
+}
+.repository :where(button + button) {
+  border-left: 1px solid var(--line);
 }
 .launcher header button {
   align-self: stretch;
   padding-inline: 1.3rem;
   border-radius: 0;
 }
-.repos > button[aria-pressed="true"] {
+.repository.chosen button {
   --rest: var(--highlight);
-  border-color: var(--blue);
+}
+.repos > .btn {
+  margin-top: 0.8rem;
+}
+.repository button[aria-pressed="true"] {
+  --rest: var(--highlight);
+  color: var(--blue);
 }
 /* It scrolls, so it cuts off shadows at its edges. The padding is the room
    that the notices' shadows need. */
 .messages {
   position: absolute;
-  right: 0;
-  bottom: 2rem;
+  /* Above the footer. */
+  grid-row: 1 / 3;
+  right: var(--strip-width);
+  bottom: 0;
   padding: 1.2rem 1rem 0.8rem 1.2rem;
   max-height: calc(32% + 2rem);
-  max-width: min(38.2rem, 100vw);
+  max-width: min(38.2rem, 100vw - var(--strip-width));
   overflow: auto;
   z-index: 8;
   pointer-events: none;
+}
+/* Beside an open Summary, where there is room for them. */
+@container window (width > 78rem) {
+  .app:has(.summary:not(.indexes)) .messages {
+    right: 47.5rem;
+    max-width: calc(100vw - 47.5rem);
+  }
 }
 .messages > div {
   --bar-row: 2.7rem;
@@ -1908,6 +2342,11 @@ textarea {
   pointer-events: auto;
 }
 /* A toast that goes away by itself leaves the code under it usable. */
+/* A drag that began beside a notice goes on under it. The notices come last in the
+   page, so a selection would run up to them. */
+:root:active .messages:not(:active) > div {
+  pointer-events: none;
+}
 .messages > .brief {
   pointer-events: none;
 }
@@ -1945,10 +2384,6 @@ textarea {
   }
 }
 @container window (max-width: 91.08rem) {
-  .answers {
-    max-width: 49%;
-  }
-
   .entry button:first-child {
     flex-wrap: wrap;
     gap: 0.4rem;
@@ -1962,7 +2397,10 @@ textarea {
     display: inline-flex;
   }
   .app {
-    grid-template-rows: minmax(var(--bar-height), auto) minmax(0, 1fr) 2rem;
+    grid-template-rows: minmax(var(--bar-height), auto) minmax(0, 1fr) minmax(
+        2rem,
+        auto
+      );
   }
   .bar {
     --bar-inset: 0.6rem;
@@ -1999,7 +2437,7 @@ textarea {
     box-shadow: 0 16px 30px #0007;
   }
   .launcher {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto auto auto;
     overflow: auto;
     align-content: start;
@@ -2010,10 +2448,17 @@ textarea {
   .launcher header input {
     margin-block: 1rem;
   }
+  .launcher header:not(:has(button)) {
+    padding-right: 1rem;
+  }
   .queue,
   .repos {
     padding: 1rem;
     overflow: visible;
+  }
+  /* They come below the reviews, which would push them down on arrival. */
+  .queue[aria-busy="true"] + .repos {
+    display: none;
   }
   footer > button:nth-child(n + 4):not(.indexSource) {
     display: none;
@@ -2024,6 +2469,12 @@ textarea {
     white-space: normal;
     overflow-wrap: anywhere;
     text-align: left;
+  }
+}
+/* Here a little less padding keeps the buttons of a Markdown file on one row. */
+@container window (38.5rem <= width <= 41.85rem) {
+  .toolbar .segment button {
+    padding-inline: 0.5rem;
   }
 }
 @container window (max-width: 33.24rem) {
@@ -2042,10 +2493,10 @@ textarea {
   max-height: var(--note-line, 1lh);
   overflow: clip;
 }
-.note .md-source {
+:is(.note, .summary, .annotationBox) .md-source {
   white-space: pre-wrap;
 }
-.note.measuring button {
+.note.measuring .noteActions {
   position: absolute;
 }
 .note .md-link {

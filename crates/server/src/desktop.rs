@@ -1,7 +1,7 @@
 //! The window owns one connection to the private control socket. Dropping
 //! either end disconnects it. Never acknowledge a handoff just for queueing it.
 use crate::Api;
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use std::{
     sync::{
         Arc, Mutex,
@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::UnixStream,
     sync::{mpsc, oneshot},
     time::timeout,
@@ -65,7 +65,18 @@ pub fn desktop_environment(command: &mut std::process::Command) {
     }
 }
 
-type Request = (String, oneshot::Sender<()>);
+/// What the window did with a page. While someone types in it, a notice offers
+/// the page instead.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shown {
+    Opened,
+    Offered,
+}
+
+type Request = (String, oneshot::Sender<Shown>);
+
+// As many as can ask at the same time, which the slots of the control socket limit.
+const WAITING: usize = 16;
 
 #[derive(Default, Clone)]
 pub(crate) struct Desktop(Arc<Mutex<Option<mpsc::Sender<Request>>>>);
@@ -79,7 +90,7 @@ impl Desktop {
             .is_some_and(|tx| !tx.is_closed())
     }
 
-    pub async fn show(&self, path: &str) -> bool {
+    pub async fn show(&self, path: &str) -> Option<Shown> {
         let (tx, rx) = oneshot::channel();
         let sent = self
             .0
@@ -87,7 +98,34 @@ impl Desktop {
             .unwrap()
             .as_ref()
             .is_some_and(|sender| sender.try_send((path.to_owned(), tx)).is_ok());
-        sent && matches!(timeout(Duration::from_secs(4), rx).await, Ok(Ok(())))
+        if !sent {
+            return None;
+        }
+        timeout(Duration::from_secs(4), rx).await.ok()?.ok()
+    }
+}
+
+// The command stops waiting after a while and opens a browser. A window that
+// needs longer on a busy machine is still the window, so it stays connected.
+async fn hand_over(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    mut requests: mpsc::Receiver<Request>,
+) -> Result<()> {
+    loop {
+        let (path, done) = tokio::select! {
+            _ = stream.read_u8() => return Ok(()), // EOF or unexpected input
+            Some(request) = requests.recv() => request,
+        };
+        if done.is_closed() {
+            continue;
+        }
+        stream.write_all(format!("{path}\n").as_bytes()).await?;
+        let shown = match stream.read_u8().await? {
+            b'+' => Shown::Opened,
+            b'-' => Shown::Offered,
+            _ => bail!("Window did not open the link"),
+        };
+        let _ = done.send(shown);
     }
 }
 
@@ -96,7 +134,7 @@ pub const WITHOUT_STYLESHEET: &str = "?stylesheet=off";
 
 impl Api {
     pub async fn desktop(&self, mut stream: BufReader<UnixStream>) -> Result<()> {
-        let (tx, mut rx) = mpsc::channel(8);
+        let (tx, rx) = mpsc::channel(WAITING);
         {
             let mut window = self.desktop.0.lock().unwrap();
             ensure!(
@@ -107,29 +145,10 @@ impl Api {
         }
         let welcome = serde_json::json!({"origin": self.origin, "ticket": self.desktop_ticket()?});
         stream.write_all(format!("{welcome}\n").as_bytes()).await?;
-        loop {
-            let (path, done) = tokio::select! {
-                _ = stream.read_u8() => break, // EOF or unexpected input
-                Some(request) = rx.recv() => request,
-            };
-            if done.is_closed() {
-                continue;
-            }
-            timeout(Duration::from_secs(4), async {
-                stream.write_all(format!("{path}\n").as_bytes()).await?;
-                ensure!(
-                    stream.read_u8().await? == b'+',
-                    "Window did not open the link"
-                );
-                Ok::<_, anyhow::Error>(())
-            })
-            .await??;
-            let _ = done.send(());
-        }
-        Ok(())
+        hand_over(stream, rx).await
     }
 
-    pub async fn open_window(&self, target: &str) -> bool {
+    pub async fn open_window(&self, target: &str) -> Option<Shown> {
         let path = if target.is_empty() || target == WITHOUT_STYLESHEET {
             format!("/{target}")
         } else if target.starts_with("view=vw_") || target.starts_with("explore=") {
@@ -142,7 +161,13 @@ impl Api {
         } else {
             format!("/r/{target}")
         };
-        self.desktop.show(&path).await
+        let shown = self.desktop.show(&path).await;
+        if shown == Some(Shown::Offered)
+            && let Some(view) = target.strip_prefix("view=")
+        {
+            self.offered(view);
+        }
+        shown
     }
 }
 
@@ -179,4 +204,42 @@ fn only_review_and_item_links() {
     ] {
         assert!(!review_link(link));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn opens_at_the_same_moment_all_reach_the_window() {
+    let (tx, rx) = mpsc::channel(WAITING);
+    let desktop = Desktop(Arc::new(Mutex::new(Some(tx))));
+    let (stream, mut window) = tokio::io::duplex(64);
+    tokio::spawn(hand_over(stream, rx));
+    tokio::spawn(async move {
+        let mut path = [0; 3];
+        while window.read_exact(&mut path).await.is_ok() {
+            window.write_all(b"+").await.unwrap();
+        }
+    });
+    let opens = (0..15).map(|_| desktop.show("/a"));
+    assert_eq!(
+        futures_util::future::join_all(opens).await,
+        [Some(Shown::Opened); 15]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_window_stays_the_window() {
+    let (tx, rx) = mpsc::channel(8);
+    let desktop = Desktop(Arc::new(Mutex::new(Some(tx))));
+    let (stream, mut window) = tokio::io::duplex(64);
+    tokio::spawn(hand_over(stream, rx));
+    let mut path = [0; 3];
+    assert_eq!(desktop.show("/a").await, None);
+    window.read_exact(&mut path).await.unwrap();
+    assert_eq!(&path, b"/a\n");
+    window.write_all(b"+").await.unwrap();
+    let (shown, ()) = tokio::join!(desktop.show("/b"), async {
+        window.read_exact(&mut path).await.unwrap();
+        window.write_all(b"-").await.unwrap();
+    });
+    assert_eq!(shown, Some(Shown::Offered));
+    assert_eq!(&path, b"/b\n");
 }

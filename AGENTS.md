@@ -110,7 +110,10 @@ own client, is in real use. So nothing from this project may touch the real envi
   and each round's new mechanism is what the next review should look at hardest.
 - A pull request merges, squashed, when a review finds no blockers, `make build test lint` passes
   on the head, and both the Linux check (workflow `CI`) and the macOS check (workflow `macOS`)
-  succeeded on the head commit. A skipped macOS check is not a pass.
+  succeeded on the head commit. Read `linux / ubuntu-24.04` and `macos / macos-latest`. Each
+  appears when the parts of its run have ended (the same name with `, checks`, `, desktop 1` or
+  `, desktop 2`) and succeeds only when all of them did. A skipped macOS check is not a pass: it
+  is named `macos`. A failed part can be run again alone, which also renews the result.
 - Linux runs on every push. macOS does not: once review has found no blockers, the agent that
   will merge adds the `ready-to-merge` label, which starts the macOS run. Each later push to a
   labelled pull request runs macOS again on the new head. The label does not touch the Linux run.
@@ -138,14 +141,17 @@ Run `make client` before using Cargo or rust-analyzer directly, including after 
 | `make parser-counts` | Prints how many parser support entries have each status, per page and in total. |
 | `make notices` | Generates `THIRD-PARTY-NOTICES.txt` with Rust, native library, grammar, query, JavaScript and runtime notices. |
 | `make desktop-install` | Installs the packaged Electron app and a relative command link under `PREFIX`. Use a temporary prefix during development. |
-| `make desktop-test` | Tests packaging, browser and desktop workflows in temporary profiles. |
+| `make desktop-test` | Tests packaging, browser and desktop workflows in temporary profiles. `PART=1` or `PART=2` runs one part alone. |
 | `make acceptance` | Builds a temporary installation, exercises the issue #1 workflow from a fresh home and checks the measurement report. |
 
-CI runs build, test, lint, notices, desktop tests and acceptance on Linux for every pull
-request push and every push to `main`. A newer push to a pull request cancels its run in
-progress. The same checks run on macOS once a day against `main`, on a pull request labelled
-`ready-to-merge`, and on request (`gh workflow run macos.yml -f ref=<branch>`). A failing daily
-run opens or comments on an issue assigned to the owner.
+CI runs build, test, lint, notices, desktop tests and acceptance on Linux for every pull request
+push and every push to `main`. The two parts of the desktop tests run at the same time as
+everything else, each in a job of its own. `desktop/parts.mjs` lists the phases of each part,
+and a new phase is added there. A newer push to a pull request cancels its run in progress. The
+same checks run on macOS once a day against `main`, on a pull request labelled `ready-to-merge`,
+and on request (`gh workflow run macos.yml --ref <branch>`). A run reports on the branch it was
+started from, so one started from `main` with `-f ref=<branch>` checks that branch but leaves
+its result on `main`. A failing daily run opens or comments on an issue assigned to the owner.
 Keep the Cargo, client and desktop lockfiles in version control. The desktop tests use
 Chrome and Electron. Linux needs Xvfb, xauth, xprop and working Chromium sandbox support.
 The acceptance script runs `make desktop-install` itself and limits the application's

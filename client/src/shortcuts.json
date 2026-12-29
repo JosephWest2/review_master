@@ -16,6 +16,7 @@
   },
   "Reviews": {
     "summary": ["Review summary", "code", ["i"], "description"],
+    "read_note": ["Show the whole note", "code", ["Shift-n"], "reading list item description"],
     "policy": ["Rubric and policy", "code", [], "guidelines"],
     "respond": ["Respond", "code", ["r"], "answer"],
     "answer_1": ["Choose answer 1", "respond", ["1"], "option"],
@@ -33,15 +34,17 @@
     "previous_item": ["Previous item", "code", ["k"], "up"],
     "next_range": ["Next range", "code", ["Shift-j"], "lines"],
     "previous_range": ["Previous range", "code", ["Shift-k"], "lines"],
+    "tick_range": ["Tick range", "code", ["Shift-x"], "read done mark lines"],
     "current_item": ["Return to current item", "code", ["b"], "back"],
     "check_off": ["Check off", "code", ["x"], "read done mark next"],
     "add_item": ["Add item", "code", [], "new"]
   },
   "Files": {
-    "find_file": ["Find a file", "code", ["Ctrl-p"], "open quick"],
+    "find_file": ["Find a file", "code", ["Ctrl-p"], "open quick finder"],
     "reveal_file": ["Reveal file", "code", ["e"], "explorer tree"],
     "filter_files": ["Filter files", "code", ["Shift-e"], "explorer tree include exclude"],
     "open_editor": ["Open in editor", "code", ["o"], "external"],
+    "reload": ["Reload what changed on disk", "code", [], "refresh working tree version"],
     "copy_reference": ["Copy line reference", "code", ["l"], "path location"],
     "tree_open": ["Open file or folder", "tree", ["Enter", "Space"], "explorer toggle"],
     "tree_up": ["File above", "tree", ["ArrowUp"], "explorer previous"],
@@ -60,7 +63,7 @@
     "changes_only": ["Toggle changes only", "code", ["z"], "diff fold context"],
     "next_change": ["Next change", "code", ["Alt-ArrowDown"], "diff hunk"],
     "previous_change": ["Previous change", "code", ["Alt-ArrowUp"], "diff hunk"],
-    "removed_lines": ["Show or fold removed lines", "code", ["Shift-u"], "diff deleted"],
+    "removed_lines": ["Show or fold lines left out", "code", ["Shift-u"], "diff deleted removed unchanged hidden expand"],
     "head_side": ["Target head side", "code", [], "diff split right new"],
     "base_side": ["Target base side", "code", [], "diff split left old"]
   },
@@ -107,7 +110,7 @@
     "feedback": ["Feedback", "code", ["t"], "threads list"],
     "comment": ["Comment on target", "code", ["c"], "line new"],
     "push": ["Push target to agent", "code", ["p"], "send"],
-    "post": ["Post comment, push or reply", "comment", ["Ctrl-Enter", "Ctrl-Shift-Enter"], "send submit"],
+    "post": ["Post comment, push, reply or answer", "comment", ["Ctrl-Enter", "Ctrl-Shift-Enter"], "send submit record response"],
     "comment_file": ["Comment on file", "code", [], "new"],
     "comment_review": ["Comment on review", "code", [], "new"],
     "open_thread": ["Open thread or draft at target", "code", [], "comment"],
@@ -119,8 +122,8 @@
     "annotations": ["Toggle annotations", "code", ["n"], "notes agent"]
   },
   "Lists and dividers": {
-    "choose_next": ["Next choice", "choices", ["ArrowDown", "j"], "down finder picker feedback"],
-    "choose_previous": ["Previous choice", "choices", ["ArrowUp", "k"], "up finder picker feedback"],
+    "choose_next": ["Next choice", "choices launcher", ["ArrowDown", "j"], "down finder picker feedback"],
+    "choose_previous": ["Previous choice", "choices launcher", ["ArrowUp", "k"], "up finder picker feedback"],
     "open": ["Open the choice", "choices launcher", ["Enter"], "run finder picker palette feedback"],
     "divider_left": ["Move divider left", "divider", ["ArrowLeft"], "resize width panel"],
     "divider_right": ["Move divider right", "divider", ["ArrowRight"], "resize width panel"],

@@ -43,7 +43,7 @@ fn query(g: Grammar) -> &'static Query {
     }
 }
 
-fn unquote(s: &str) -> Option<&str> {
+pub(super) fn unquote(s: &str) -> Option<&str> {
     let s = s.trim().trim_end_matches(';').trim();
     let quote = s.chars().next()?;
     if !matches!(quote, '\'' | '"' | '`') {
@@ -64,6 +64,7 @@ impl Symbols {
     ) -> Result<HashSet<&'s str>, Limit> {
         let mut receivers = HashSet::new();
         let mut angled = Vec::new();
+        let mut php_const_imports = HashSet::new();
         let mut cursor = QueryCursor::new();
         let mut check = |_: &crate::tree_sitter::QueryCursorState| crate::progress(deadline);
         let mut statements = cursor.captures_with_options(
@@ -223,6 +224,10 @@ impl Symbols {
                         scope: scope.clone(),
                         path: path.take(),
                         imported: imported.take(),
+                        reach: match self.grammar {
+                            Grammar::Rust => Reach::of(node, src),
+                            _ => Reach::Module,
+                        },
                     });
                 } else {
                     self.uncertain_bindings = true;
@@ -234,40 +239,44 @@ impl Symbols {
                     let Some(path) = field("argument") else {
                         continue;
                     };
-                    // A trait can add a method without importing its name,
-                    // even in a nested use list or with an anonymous alias.
-                    let root = path.trim_start_matches("::").split("::").next();
-                    let library_root = RUST_LIBRARIES
-                        .into_iter()
-                        .position(|name| Some(name) == root);
-                    if node.parent().is_some_and(|p| p.kind() == "source_file") {
-                        self.rust_exports.trait_import(library_root);
-                    }
-                    if let Some(methods) = &mut self.rust_methods {
-                        // Keep the root until lookup. A module or extern crate
-                        // declared later can shadow the standard library.
-                        let import = RustTraitImport {
-                            scope: node
-                                .parent()
-                                .filter(|p| p.kind() == "declaration_list")
-                                .map_or_else(
-                                    || scope.clone(),
-                                    |module| extract::scope_range(Rust, module),
-                                ),
-                            library_root,
-                        };
-                        if methods.trait_imports.last() != Some(&import) {
-                            methods.trait_imports.push(import);
-                        }
-                    }
                     let (prefix, items) = path
                         .split_once("::{")
                         .map_or(("", path), |(p, r)| (p, r.trim_end_matches('}')));
                     if items.contains(['{', '}']) {
                         // Not read, so a name it may bind is not looked up in
                         // other crates.
-                        let words = path.split(|c: char| !c.is_alphanumeric() && c != '_');
-                        (self.rust_unread).extend(words.map(|w| (scope.clone(), w.into())));
+                        // In an inline module, only there. A segment before
+                        // `::` binds nothing, unless `self` binds it.
+                        let inline =
+                            std::iter::successors(node.parent(), |p| p.parent()).find(|p| {
+                                p.kind() == "declaration_list"
+                                    && p.parent().is_some_and(|m| m.kind() == "mod_item")
+                            });
+                        let scope = match inline {
+                            Some(p) if scope.start == 0 => {
+                                p.start_byte() as u32..p.end_byte() as u32
+                            }
+                            _ => scope.clone(),
+                        };
+                        let flat = path.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let word = |c: char| c.is_alphanumeric() || c == '_';
+                        let mut rest = &flat[..];
+                        while let Some(start) = rest.find(word) {
+                            let end = rest[start..]
+                                .find(|c| !word(c))
+                                .map_or(rest.len(), |e| start + e);
+                            let (w, after) = (&rest[start..end], &rest[end..]);
+                            // `a as b` binds only `b`.
+                            if (flat.contains("self") || !after.starts_with("::"))
+                                && !after.starts_with(" as ")
+                            {
+                                self.rust_unread.push((scope.clone(), w.into()));
+                            }
+                            rest = after;
+                        }
+                        if path.contains('*') {
+                            self.rust_unread.push((scope.clone(), "*".into()));
+                        }
                         continue;
                     }
                     for item in items.split(',') {
@@ -446,11 +455,9 @@ impl Symbols {
                     }
                 }
                 Php if k == "namespace_use_declaration" => {
-                    // `use const` is skipped: PHP constants are not declarations yet.
+                    // Of a `use const` only the name is kept, and only where
+                    // it is not a global constant's own.
                     let kind = |n: Node<'_>| n.child_by_field_name("type").map(|t| t.kind());
-                    if kind(node) == Some("const") {
-                        continue;
-                    }
                     let group = node.child_by_field_name("body");
                     let prefix = group.and_then(|_| {
                         node.named_children(&mut node.walk())
@@ -459,8 +466,7 @@ impl Symbols {
                     });
                     let mut walk = node.walk();
                     for clause in group.unwrap_or(node).named_children(&mut walk) {
-                        if clause.kind() != "namespace_use_clause" || kind(clause) == Some("const")
-                        {
+                        if clause.kind() != "namespace_use_clause" {
                             continue;
                         }
                         function.set(kind(node).or(kind(clause)) == Some("function"));
@@ -477,6 +483,12 @@ impl Symbols {
                         let alias = clause
                             .child_by_field_name("alias")
                             .map_or(name, |a| &src[a.byte_range()]);
+                        if kind(node).or(kind(clause)) == Some("const") {
+                            if !ns.is_empty() {
+                                php_const_imports.insert(alias.into());
+                            }
+                            continue;
+                        }
                         add(ns, name, alias)
                     }
                 }
@@ -509,6 +521,7 @@ impl Symbols {
         }
         drop(statements);
         self.cpp.angled = angled;
+        self.php_const_imports = php_const_imports;
         if Instant::now() >= deadline {
             return Err(Limit::Timeout);
         }
@@ -746,7 +759,7 @@ fn alias(s: &str) -> (&str, &str) {
 }
 
 // Look only at macro tokens, including nested groups. Punctuation in a
-// comment or string must not turn a literal include! into an ordinary call.
+// comment or string must not turn a macro into an ordinary call.
 fn closure_tokens(args: Node<'_>) -> bool {
     let mut cursor = args.walk();
     let mut pipe = false;

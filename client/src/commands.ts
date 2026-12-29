@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import { behaviour, type Shortcut } from "./behaviour";
+import { answered, behaviour, type Shortcut } from "./behaviour";
 import sections from "./shortcuts.json";
 
 // The table names every command that has keys, by section. Each row holds its
@@ -9,10 +9,13 @@ const table = Object.assign({}, ...Object.values(sections)) as Record<
   [label: string, places: string, keys: string[], words: string]
 >;
 
+// A page can be older than the daemon and not know one of its commands.
+const about = (id: Shortcut) => table[id] ?? [id, "", [], ""];
+
 export type { Shortcut };
 export const mac = navigator.platform.startsWith("Mac");
 export const desktop = navigator.userAgent.includes("Electron");
-export const label = (id: Shortcut) => table[id][0];
+export const label = (id: Shortcut) => about(id)[0];
 export const keys = (id: Shortcut) => behaviour(`shortcuts.${id}`);
 
 export interface Command {
@@ -24,6 +27,15 @@ export interface Command {
   enabled?: boolean;
 }
 export const nameOf = (c: Command) => c.name ?? (c.id ? label(c.id) : "");
+// Whether each word is in a name, or in that of a command and its search words.
+export function finds(where: string | Command, text: string) {
+  const all =
+    typeof where === "string"
+      ? where
+      : [nameOf(where), where.id && about(where.id)[3]].join(" ");
+  const words = text.toLowerCase().split(/\s+/);
+  return words.every((word) => all.toLowerCase().includes(word));
+}
 
 // The one way the daemon writes a key. Ctrl is also Cmd. Shift counts for a
 // letter or a named key. For any other character it only helps to type it.
@@ -54,25 +66,51 @@ export const shown = (key: string) =>
     .replace(/\w+$/, (name) => symbols[name] ?? name)
     .replace("Ctrl-", mac ? "⌘-" : "Ctrl-");
 
+// The keys as aria-keyshortcuts writes them.
+export const spoken = (id: Shortcut) =>
+  keys(id)
+    .map((key) =>
+      key
+        .replace(/-?\+$/, (end) => end.replace("+", "Plus"))
+        .replace("Ctrl-", mac ? "Meta-" : "Control-")
+        .replace(/-(?=.)/g, "+"),
+    )
+    .join(" ");
+
 // Text that ends in the key of a command, if it has one.
 export function tip(text: string, id: Shortcut, before = " (", after = ")") {
   const [key] = keys(id);
   return key ? text + before + shown(key) + after : text;
 }
 
+// Keys that type nothing by themselves.
+export const silent =
+  /^(Alt|AltGraph|CapsLock|Control|Dead|Fn|FnLock|Meta|NumLock|Process|Shift|Unidentified)$/;
+
 // Keys that write or move in a text field.
-const edits = (key: string) =>
+export const edits = (key: string) =>
   /^(Shift-)?.$/u.test(key) ||
   (mac && /^Alt-(Shift-)?.$/u.test(key)) ||
   /(^|-)(Space|Backspace|Delete|ArrowLeft|ArrowRight|Home|End)$/.test(key) ||
   /^Ctrl-(Shift-)?[acvxyz]$/.test(key);
+// A press that writes one character, wherever there is a field for it.
+export const types = (e: KeyboardEvent) =>
+  [...e.key].length === 1 && !e.ctrlKey && !e.metaKey && edits(pressed(e));
+// These do too, but have a use beside a one-line field, as in a list. Only
+// zoom leaves them to the text.
+const lines = /(^|-)(Enter|ArrowUp|ArrowDown|PageUp|PageDown)$/;
+const writes = (id: Shortcut, key: string) =>
+  edits(key) || (about(id)[1] === "desktop" && lines.test(key));
+export const writable = (el: Element) =>
+  el.matches("textarea,input:not([type=checkbox],[type=radio])");
 const inText = ({ target }: Event) =>
   target instanceof HTMLElement &&
-  (target.matches("textarea,input:not([type=checkbox],[type=radio])") ||
-    target.isContentEditable);
+  (writable(target) || target.isContentEditable);
 
 export function is(e: KeyboardEvent, id: Shortcut, key = pressed(e)) {
-  return !e.isComposing && keys(id).includes(key) && !(edits(key) && inText(e));
+  return (
+    !e.isComposing && keys(id).includes(key) && !(writes(id, key) && inText(e))
+  );
 }
 
 // The first of some commands that a key is for.
@@ -84,6 +122,12 @@ export const choice = <T extends Shortcut>(e: KeyboardEvent, ...ids: T[]) =>
 export const closes = (e: KeyboardEvent) => is(e, "close");
 // Escape leaves a text field, and a letter does not.
 export const leaves = (e: KeyboardEvent) => closes(e) && !edits(pressed(e));
+// A card that is open takes a closing key alone. What is under it takes the next.
+export function closesCard(e: KeyboardEvent, card: unknown) {
+  if (!card || !closes(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+}
 
 // The browser closes a dialog on Escape unless its key press is prevented. It
 // also clears a search field, which stays.
@@ -105,8 +149,9 @@ const [recorder, setRecorder] = createSignal<(e: KeyboardEvent) => void>();
 export const record = (next?: (e: KeyboardEvent) => void) =>
   setRecorder(() => next);
 
-// Holding a key closes one thing, or is recorded once. Its repeats would
-// otherwise close the next, or be typed in the field that gets the focus back.
+// Holding a key closes one thing, checks off one entry, or is recorded once. Its
+// repeats would otherwise close the next, check off what nobody has read, or be
+// typed in the field that gets the focus back.
 // An Escape that closes may repeat.
 let held: string | undefined;
 // Sees each key before the rest of the window does.
@@ -115,12 +160,16 @@ export function firstKey(e: KeyboardEvent) {
     e.preventDefault();
     e.stopImmediatePropagation();
   };
-  if (!e.repeat)
-    held =
-      recorder() || (e.key !== "Escape" && closes(e))
-        ? e.key.toLowerCase()
-        : undefined;
-  else if (held === e.key.toLowerCase()) return stop();
+  // A held key goes on repeating after another modifier.
+  if (!e.repeat) {
+    if (!silent.test(e.key))
+      held =
+        recorder() ||
+        (e.key !== "Escape" && closes(e)) ||
+        choice(e, "check_off", "tick_range")
+          ? e.key.toLowerCase()
+          : undefined;
+  } else if (held === e.key.toLowerCase()) return stop();
   const recording = recorder();
   if (recording) {
     stop();
@@ -139,14 +188,19 @@ export const zoomBy = (id: Shortcut) =>
   document.dispatchEvent(new Event(`rvw-${id}`));
 // The window itself takes the zoom keys, because a page misses keys until it
 // has loaded and painted. Keys that a text field may need stay with the page.
+// The window uses the last command of a key, and the page the first. Until the
+// settings arrive, the window goes on with the keys it has.
 export function tellZoomKeys() {
+  if (!answered()) return;
   const taken = recorder()
     ? []
-    : zooms.flatMap((id) =>
-        keys(id)
-          .filter((key) => !edits(key))
-          .map((key) => [key, id.slice(5)]),
-      );
+    : zooms
+        .flatMap((id) =>
+          keys(id)
+            .filter((key) => !writes(id, key))
+            .map((key) => [key, id.slice(5)]),
+        )
+        .reverse();
   document.dispatchEvent(
     new CustomEvent("rvw-zoom_keys", { detail: JSON.stringify(taken) }),
   );
@@ -167,9 +221,12 @@ export function dispatch(commands: Command[], event: KeyboardEvent) {
           target.matches("button,a[href],summary"))))
   )
     return;
-  const command = commands.find(
+  const usable = commands.filter(
     (c) => c.id && c.enabled !== false && !inside(c.id) && is(event, c.id, key),
   );
+  // A default gives way to a key that the person chose.
+  const command =
+    usable.find((c) => c.id && !about(c.id)[2].includes(key)) ?? usable[0];
   if (!command) return;
   event.preventDefault();
   command.run();
@@ -191,7 +248,7 @@ export function control(
 
 // These share a key on purpose. Each press does the first that applies.
 const inTurn = ["close", "clear_selection", "focus_code", "cancel_drag"];
-const places = (id: Shortcut) => table[id][1].split(" ");
+const places = (id: Shortcut) => about(id)[1].split(" ");
 // The search bar and the comment box handle keys that act only there.
 const inside = (id: Shortcut) => /^(find|comment)$/.test(table[id][1]);
 // The search bar and the comment box add their keys to those of the reader.
@@ -200,8 +257,13 @@ const together = (a: string, b: string) =>
   a === b ||
   [a, b].some((place) => place === "everywhere" || place === "desktop") ||
   /^(code (find|comment)|(find|comment) code)$/.test(`${a} ${b}`);
-// Other commands that take the same key while this one applies.
-export function clashes(id: Shortcut, key: string) {
+// Other commands that take the same key while this one applies, by the keys
+// that `keys` gives for each.
+export function clashes(
+  id: Shortcut,
+  key: string,
+  keys: (id: Shortcut) => string[],
+) {
   return (Object.keys(table) as Shortcut[]).filter(
     (other) =>
       other !== id &&
@@ -210,6 +272,11 @@ export function clashes(id: Shortcut, key: string) {
       places(id).some((a) => places(other).some((b) => together(a, b))),
   );
 }
+
+// Whether a command that acts where text is typed cannot have this key there.
+export const typed = (id: Shortcut, key: string) =>
+  writes(id, key) &&
+  /everywhere|desktop|comment|find|launcher|choices/.test(about(id)[1]);
 
 // A page never sees these, or cannot stop what the browser does with them: they
 // open, close and change tabs and windows.

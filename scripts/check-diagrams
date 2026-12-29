@@ -45,6 +45,8 @@ for f in files:
 
 for f in files:
     prose = re.sub(r"```.*?```", "", f.read_text(), flags=re.S)
+    # A code span can wrap, but not past its paragraph.
+    prose = re.sub(r"(?<!`)(`+)(?!`)(?:(?!\n\s*\n).)+?(?<!`)\1(?!`)", "", prose, flags=re.S)
     for target in re.findall(r"\]\(([^)\s]+)\)", prose):
         if re.match(r"[a-z]+://", target):
             continue

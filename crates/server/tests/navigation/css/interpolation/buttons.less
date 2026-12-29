@@ -1,0 +1,6 @@
+// entry: css.def.interpolation
+.@{p}--btn:hover { color: red; }
+//       ^ plain text
+.a { --@{p}@{q}--gap: 1rem; margin: var(--btn); }
+//                ^ plain text
+//                                        ^ jump btn

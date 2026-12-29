@@ -63,6 +63,8 @@ test("the installed command uses the app's binary and notices", (t) => {
     "COPYRIGHT AND PERMISSION NOTICE (ICU 58 and later)",
     "queries/highlights-jsx.scm",
     "tree-sitter-markdown/queries/highlights.scm",
+    "onig_sys 69.9.3 / oniguruma/COPYING",
+    read("scripts/licenses/definitions").trim(),
     "=== rolldown ",
     "=== vite ",
     "=== mermaid ",
@@ -91,6 +93,12 @@ test("the installed command uses the app's binary and notices", (t) => {
     assert.ok(notices.includes(`=== ${name} `), `Missing font notice for ${name}`);
     assert.ok(notices.includes(read(`client/node_modules/${name}/LICENSE`).trim()));
   }
+  const [, adobe] = notices.split("=== @fontsource/source-code-pro ");
+  assert.ok(
+    adobe
+      .split("\n=== ")[0]
+      .includes("© 2023 Adobe (http://www.adobe.com/), with Reserved Font Name ‘Source’"),
+  );
 
   const runtime = "desktop/node_modules/electron/dist";
   const license = read(join(bundle, mac ? "electron-LICENSE" : "LICENSE"));

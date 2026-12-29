@@ -16,9 +16,10 @@ fn working_file(scope: &Path, path: &Path) -> Option<PathBuf> {
     if path
         .components()
         .any(|part| !matches!(part, Component::Normal(_)))
-        || (!scope.join(".git").exists()
-            && scope.join("HEAD").exists()
-            && scope.join("objects").exists())
+        || matches!(
+            rvw_git::repository_at(scope),
+            Ok(Some(rvw_git::Repository::Bare))
+        )
     {
         return None;
     }

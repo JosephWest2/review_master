@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { stallFileLinks } from "./documentation.mjs";
 import { atTheName, moveToName, point, rowKeys } from "./navigation.mjs";
-import { liveBody } from "./responses.mjs";
+import { liveBody, routesApply, settles } from "./responses.mjs";
 
 // Small wire fixture independent of the reader's decoder. The two identically
 // named exports are deliberately impossible to distinguish from obj's type.
@@ -22,6 +22,8 @@ function field(tag, value) {
 const file = (path, ...parts) => field(2, [...field(1, path), ...field(6, 2), ...parts.flat()]);
 const occurrence = (line, start, end, symbol, definition = false) =>
   field(2, [...field(1, [line, start, end]), ...field(2, symbol), ...field(3, Number(definition))]);
+/** An index with one definition, at the first word of the file. */
+export const exampleIndex = (path) => Buffer.from(file(path, occurrence(0, 0, 3, "local 1", true)));
 const symbol = (id, name, form, help) => [
   ...field(1, id),
   ...field(6, name),
@@ -32,13 +34,17 @@ const symbol = (id, name, form, help) => [
 function index(destination) {
   const id = "test npm example 1.0 find().";
   const remote = "test npm external 2.1 remote().";
+  // As scip-python writes a comment, after the signature and a line.
+  const help =
+    '```ts\nfind(): Item\n```\n\n---\n\n\nFinds the **current** item, e.g. "one". It looks in the cache first.';
   return Buffer.from([
     ...field(1, field(2, field(1, "example"))),
     ...file("main.ts", occurrence(5, 6, 10, id), occurrence(7, 0, 6, remote)),
     ...file(
       destination,
       occurrence(0, 16, 20, id, true),
-      field(3, symbol(id, "find", "find(): Item", "Finds the **current** item.")),
+      occurrence(destination === "extra.ts" ? 2 : 1, 3, 7, id),
+      field(3, symbol(id, "find", "find(): Item", help)),
     ),
     ...field(
       3,
@@ -93,12 +99,53 @@ async function delayReply(page, action, match, start, during) {
     await during();
     const arrived = page.waitForResponse((res) => res.request() === held);
     release.resolve();
-    await (await arrived).finished();
+    const response = await arrived;
+    // The reader drops the rest of a stream of rows, and Playwright can then wait
+    // for its end for ever. The answer to a later request comes after that body.
+    if (action === "file_rows") await page.evaluate(() => fetch("/").then((r) => r.text()));
+    else await response.finished();
     await paint(page);
   } finally {
     release.resolve();
     await page.unroute(pattern, hold);
   }
+}
+
+// Tell a key that never arrived from one with no name to act on, such as after
+// the desktop's own pointer crossed the window.
+async function explained(page, key, steps) {
+  await page.evaluate(() => {
+    const seen = [];
+    const stop = new AbortController();
+    window.explain = () => {
+      stop.abort();
+      return seen.slice(-20);
+    };
+    const note = (e) =>
+      seen.push(
+        [e.type, e.key, e.clientX, e.clientY, e.target.className]
+          .filter((part) => part !== undefined)
+          .join(" "),
+      );
+    for (const type of ["pointermove", "pointerout", "keydown", "blur", "resize"])
+      addEventListener(type, note, { capture: true, signal: stop.signal });
+  });
+  try {
+    await steps();
+  } catch (cause) {
+    const read = page.evaluate(() => ({
+      events: window.explain(),
+      name: CSS.highlights.get("follow")?.values().next().value?.toString(),
+      focus: [document.hasFocus(), document.activeElement?.className],
+      open: Array.from(
+        document.querySelectorAll(".signature, .usagePanel, .peek, .banner, dialog[open], footer"),
+        (node) => `${node.className || node.localName}: ${node.textContent.slice(0, 160)}`,
+      ),
+    }));
+    const state = await read.catch(String);
+    throw Error(`${key} failed: ${cause.message}\n${JSON.stringify(state, null, 1)}`, { cause });
+  }
+  await page.evaluate(() => window.explain());
 }
 
 async function changeDuringLookup(page, attach) {
@@ -108,32 +155,35 @@ async function changeDuringLookup(page, attach) {
     ["w", "more.ts", "extra.ts"],
     ["v", "extra.ts", "more.ts"],
   ]) {
-    await point(page, "obj.find", "find");
-    await page
-      .locator(".signature")
-      .filter({ hasText: `${current} · 1` })
-      .waitFor();
-    await delayReply(
-      page,
-      key === "w" ? "navigation" : "file_rows",
-      (input) => (key === "w" ? input.action === "references" : input.limit === 18),
-      () => page.keyboard.press(key),
-      async () => {
-        const updated = page.waitForResponse(
-          async (res) =>
-            res.url().endsWith("/owner/navigation") &&
-            res.request().postDataJSON().side === "head" &&
-            (await liveBody(res))?.links?.some((l) => l.answer.target?.path === next),
-        );
-        attach("HEAD", next);
-        await updated;
-        await paint(page);
-      },
-    );
-    if (key === "w") {
-      await page.locator(".usageFile").filter({ hasText: next }).waitFor();
-      await page.keyboard.press("Escape");
-    } else assert.equal(await page.locator(".peek").count(), 0);
+    await explained(page, key, async () => {
+      await point(page, "obj.find", "find");
+      await page
+        .locator(".signature")
+        .filter({ hasText: `${current} · 1` })
+        .waitFor();
+      await delayReply(
+        page,
+        key === "w" ? "navigation" : "file_rows",
+        (input) =>
+          key === "w" ? input.action === "references" : input.path === current && input.navigation,
+        () => page.keyboard.press(key),
+        async () => {
+          const updated = page.waitForResponse(
+            async (res) =>
+              res.url().endsWith("/owner/navigation") &&
+              res.request().postDataJSON().side === "head" &&
+              (await liveBody(res))?.links?.some((l) => l.answer.target?.path === next),
+          );
+          attach("HEAD", next);
+          await updated;
+          await paint(page);
+        },
+      );
+      if (key === "w") {
+        await page.locator(".usageFile").filter({ hasText: next }).waitFor();
+        await page.keyboard.press("Escape");
+      } else assert.equal(await page.locator(".peek").count(), 0);
+    });
   }
 }
 
@@ -155,10 +205,15 @@ async function earlyUses(page, review, run) {
     await page.keyboard.press("w");
     const panel = page.locator(".usagePanel");
     await panel.getByRole("button", { name: "More uses" }).waitFor();
-    assert.equal(await panel.locator(".locationCount").textContent(), "64");
+    assert.equal(await panel.locator(".locationCount").textContent(), "64+");
+    await panel.locator(".results button").first().hover();
+    await page.keyboard.press("v");
+    const peek = page.locator(".peek");
+    await peek.waitFor();
     run("detach", "HEAD");
     release.resolve();
     await panel.waitFor({ state: "hidden" });
+    await peek.waitFor({ state: "hidden" });
   } finally {
     release.resolve();
     await page.unroute(pattern, hold);
@@ -207,13 +262,15 @@ async function attachmentChanges(page, review, path, run) {
   const panel = page.locator(".usagePanel");
   const more = panel.getByRole("button", { name: "More uses" });
   const count = panel.locator(".locationCount");
+  const settled = settles(page, "/owner/navigation");
+  await oneIndex(page, more, panel);
   for (const change of ["none", "replace", "detach"]) {
     await point(page, "math.compute", "compute");
     await page.locator(".signature .provenance").getByText("Definition", { exact: true }).waitFor();
     const showUses = async () => {
       await page.keyboard.press("w");
       await more.waitFor();
-      assert.equal(await count.textContent(), "64");
+      assert.equal(await count.textContent(), "64+");
     };
     if (change === "none") {
       // The new list can also arrive *before* the updated file links.
@@ -246,18 +303,71 @@ async function attachmentChanges(page, review, path, run) {
       await panel.waitFor({ state: "hidden" });
       await pin();
     }
-    await page.getByRole("combobox", { name: "Earlier lists" }).selectOption("0");
+    // By its name. Lists that a change closes can come in either order.
+    const recall = async () => {
+      const lists = page.getByRole("combobox", { name: "Earlier lists" });
+      const uses = lists.locator("option").filter({ hasText: "Where used · compute" }).first();
+      await lists.selectOption(await uses.getAttribute("value"));
+    };
     if (change === "none") {
-      await panel.getByText("69", { exact: true }).waitFor();
+      await recall();
+      await panel.getByText("68", { exact: true }).waitFor();
     } else {
+      // Its rows are of the old index. More uses can find that out first.
+      const answer = Promise.withResolvers();
+      const hold = async (route) => {
+        const { action } = route.request().postDataJSON();
+        if (action === "attached" || action === "links") await answer.promise;
+        await route.continue();
+      };
+      // The links of the new index would tell of it too. A late event has them
+      // read again.
+      await settled();
+      await page.route("**/owner/navigation", hold);
+      await recall();
       await more.click();
       await panel.getByText("Index changed. Run Where used again.").waitFor();
       assert.equal(await count.textContent(), "64");
       assert.equal(await more.count(), 0);
+      answer.resolve();
+      await page.unroute("**/owner/navigation", hold);
+      await page.keyboard.press("Escape");
+      await recall();
+      await page.getByText("The index changed. Look up compute again.").waitFor();
+      assert.equal(await panel.count(), 0);
     }
     await page.keyboard.press("Escape");
   }
   await partialUses(page, path, run);
+}
+
+// A list opened while the parser's index was being built takes its next page
+// from the first index after that, and none from another one.
+async function oneIndex(page, more, panel) {
+  const pattern = "**/owner/navigation";
+  const parser = { 0: "pending", 64: "without-0a", 68: "without-0b" };
+  const answer = async (route) => {
+    const { action, offset } = route.request().postDataJSON();
+    if (action !== "references") return route.continue();
+    const response = await route.fetch();
+    const json = await response.json();
+    json.attachment += `:${parser[offset]}`;
+    json.answer.truncated = true;
+    await route.fulfill({ response, json });
+  };
+  await page.route(pattern, answer);
+  try {
+    await point(page, "math.compute", "compute");
+    await page.locator(".signature .provenance").getByText("Definition", { exact: true }).waitFor();
+    await page.keyboard.press("w");
+    await more.click();
+    await panel.locator(".locationCount").getByText("68+", { exact: true }).waitFor();
+    await more.click();
+    await panel.getByText("Index changed. Run Where used again.").waitFor();
+  } finally {
+    await page.unroute(pattern, answer);
+    await page.keyboard.press("Escape");
+  }
 }
 
 // The parser's uses in files an export omits stay marked as possible, row by
@@ -272,8 +382,9 @@ async function partialUses(page, path, run) {
   await page.keyboard.press("w");
   await panel.getByRole("button", { name: "More uses" }).click();
   await rows("uses.ts").first().waitFor();
-  for (const file of ["lib.ts", "main.ts"])
-    assert.doesNotMatch(await rows(file).first().textContent(), /Possible uses/);
+  assert.doesNotMatch(await rows("main.ts").first().textContent(), /Possible uses/);
+  // The definition is no use, as in the parser's list below.
+  assert.equal(await rows("lib.ts").count(), 0);
   for (const row of await rows("uses.ts").allTextContents()) assert.match(row, /Possible uses/);
   assert.equal(await panel.locator(".locationHeader .provenance").count(), 0);
   run("detach", "HEAD");
@@ -343,17 +454,22 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     writeFileSync(path, index(file));
     const result = run("attach", rev, path);
     rmSync(path);
-    assert.equal(result.occurrences, 3);
+    assert.equal(result.occurrences, 4);
     assert.equal(result.documents, 2);
     assert.equal(result.tool, "example");
   };
   const card = page.locator(".signature");
-  const attached = page.locator("footer").getByRole("button", { name: "SCIP", exact: true });
+  const attached = page.locator("footer").getByRole("button", { name: "Indexes · SCIP" });
   const press = (key) => page.keyboard.press(key);
   const requests = [];
   const watch = (req) => {
     if (req.url().endsWith("/owner/navigation")) requests.push(req.postDataJSON().action);
   };
+  // A page that is already loaded can send a request past a route that was only
+  // just set, and Playwright then never reports it. With one set before the page
+  // loads, every later route holds from the start.
+  const early = (route) => route.continue();
+  await page.route("**/owner/navigation", early);
   await page.goto(review.items[0].url);
   await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
   if (!(await page.locator(".code.split").count())) await press("s");
@@ -410,16 +526,18 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await point(page, "obj.find", "find");
     await card.waitFor({ state: "hidden" });
     // The declaration stays above its uses, in the same pop-up.
-    assert.match(await panel.locator(".usageDeclaration").textContent(), /find\(\): Item/);
+    // It has one signature and the first sentence, and leaves the room to them.
+    assert.match(
+      await panel.locator(".usageDeclaration").textContent(),
+      /^find\(\): Item(?!.*find\(\): Item).*1Finds the current item, e\.g\. "one"\.$/,
+    );
     assert.equal(await panel.locator(".locationHeader .provenance").count(), 0);
     assert.doesNotMatch(await panel.textContent(), /\bSCIP\b/);
     await attached.waitFor();
     const uses = await results.locator("button").allTextContents();
     assert.equal(uses.length, 2);
-    assert.match(uses[0], /Definition/);
-    assert.match(uses[0], /export function find\(\)/);
-    assert.match(uses[1], /obj\.find\(\)/);
-    assert.deepEqual(await results.locator(".usageFile").allTextContents(), ["more.ts", "main.ts"]);
+    assert.match(uses[0], /obj\.find\(\)/);
+    assert.deepEqual(await results.locator(".usageFile").allTextContents(), ["main.ts", "more.ts"]);
     // A filename heads its group. Only a line number precedes the excerpt.
     const gutters = await results.locator("button").evaluateAll((rows) =>
       rows.map((row) => {
@@ -433,25 +551,40 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
       JSON.stringify(gutters),
     );
     await press("F8");
-    await page.locator('.code[aria-label="more.ts"] .row.active').waitFor();
-    assert.match(await page.locator(".banner").textContent(), /^Where used · head · line 1\b/);
-    await page.goBack();
-    await page.locator('.code[aria-label="main.ts"] .row.active').waitFor();
+    const arrived = page.locator(".banner").filter({ hasText: /^Where used · head · line 6\b/ });
+    await arrived.waitFor();
     await page.getByRole("button", { name: "Close locations" }).click();
     // Index answers open in the same pop-up as the parser's.
     await point(page, "obj.find", "find");
     await card.filter({ hasText: "more.ts · 1" }).waitFor();
     await press("w");
-    await results.locator("button").nth(1).waitFor();
+    await results.locator("button").first().waitFor();
     await atTheName(page, panel);
-    await rowKeys(
-      page,
-      results.locator("button").first(),
-      /more\.ts/,
-      page.locator('.code[aria-label="more.ts"] .row.active'),
-    );
-    await page.goBack();
-    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    // Closing the list while a chosen row is checked again gives up on the row.
+    const checks = (req) =>
+      req.url().endsWith("/owner/navigation") && req.postDataJSON().action === "references";
+    const never = (route) => !checks(route.request()) && route.continue();
+    for (const key of ["Enter", "v"]) {
+      await page.route("**/owner/navigation", never);
+      const row = results.locator("button").first();
+      await row.hover();
+      await row.focus();
+      const asked = page.waitForRequest(checks);
+      await press(key);
+      await asked;
+      const stopped = page.waitForEvent("requestfailed", checks);
+      await press("Escape");
+      await stopped;
+      await panel.waitFor({ state: "hidden" });
+      await page.unroute("**/owner/navigation", never);
+      assert.equal(await page.locator('.code[aria-label="main.ts"]').count(), 1);
+      assert.equal(await page.locator(".peek").count(), 0);
+      await point(page, "obj.find", "find");
+      await card.filter({ hasText: "more.ts · 1" }).waitFor();
+      await press("w");
+      await results.locator("button").first().waitFor();
+    }
+    await rowKeys(page, results.locator("button").first(), /main\.ts/, arrived);
     if (await panel.isVisible())
       await page.getByRole("button", { name: "Close locations" }).click();
     await point(page, "obj.find", "find");
@@ -481,11 +614,260 @@ export async function attachedNavigation(page, { repo, review }, cli, root) {
     await attachmentChanges(page, review, path, run);
     await earlyGo(page, attach);
     await staleActions(page, review, run, attach);
+    await otherIndexes(page, review, run, attach);
   } finally {
     page.off("request", watch);
     run("detach", "HEAD");
     run("detach", "earlier");
     rmSync(path, { force: true });
+    await page.unroute("**/owner/navigation", early);
+  }
+}
+
+// A list from another comparison answers from that one's index. It stays, on
+// whichever side the index is, while the reader's own lists follow its index.
+async function otherIndexes(page, review, run, attach) {
+  const press = (key) => page.keyboard.press(key);
+  const panels = page.locator(".usagePanel");
+  const attached = page.locator("footer").getByRole("button", { name: "Indexes · SCIP" });
+  const read = async (ref) => {
+    const at = page.getByRole("button", { name: "At", exact: true });
+    await at.click();
+    const search = page.getByLabel("Search branches, tags or commits");
+    await search.fill(ref);
+    await search.press("Enter");
+    await at.filter({ hasText: ref }).waitFor();
+    await point(page, "obj.find", "find");
+    await attached.waitFor({ state: ref === "main" ? "visible" : "hidden" });
+  };
+  const uses = async () => {
+    await point(page, "obj.find", "find");
+    await press("w");
+    await panels.last().locator(".results button").first().waitFor();
+  };
+  const recall = async () => {
+    await page.locator(".commandsButton").click();
+    await page.getByLabel("Find a command").fill("Recall last");
+    await page.locator("dialog .option").first().waitFor();
+    await press("Enter");
+  };
+  run("detach", "earlier");
+  attach("HEAD", "more.ts");
+  for (const [from, to] of [
+    ["main", "earlier"],
+    ["earlier", "main"],
+  ]) {
+    await page.goto(review.items[0].url);
+    await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    await read(from);
+    await uses();
+    const files = await panels.locator(".usageFile").allTextContents();
+    await page.mouse.move(8, 8);
+    await press("Escape");
+    await panels.waitFor({ state: "hidden" });
+    await read(to);
+    await recall();
+    await panels.locator(".locationHeader strong").hover();
+    const again = [];
+    const watch = (req) => {
+      if (req.url().endsWith("/owner/navigation")) again.push(req.postDataJSON().action);
+    };
+    page.on("request", watch);
+    const answered = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/owner/navigation") &&
+        res.request().postDataJSON().action === "references",
+    );
+    await press("w");
+    await (await answered).finished();
+    await paint(page);
+    page.off("request", watch);
+    assert.deepEqual(again, ["references"], "the reader's index was read again");
+    assert.equal(await panels.count(), 1);
+    assert.deepEqual(await panels.locator(".usageFile").allTextContents(), files);
+  }
+  await uses();
+  assert.equal(await panels.count(), 2);
+  const changed = page.getByText("The index changed. Look up find again.", {
+    exact: true,
+  });
+  // A row that is being checked goes with its list, and that is said.
+  const checks = (req) =>
+    req.url().endsWith("/owner/navigation") && req.postDataJSON().action === "references";
+  const never = (route) => !checks(route.request()) && route.continue();
+  await page.route("**/owner/navigation", never);
+  const asked = page.waitForRequest(checks);
+  // The one at the name. The other has no name on screen to point at.
+  const own = page.locator('.usagePanel:not([data-arrow=""])');
+  await own.locator(".results button").first().click();
+  await asked;
+  run("detach", "HEAD");
+  await changed.waitFor();
+  assert.equal(await panels.count(), 1);
+  await page.unroute("**/owner/navigation", never);
+  assert.equal(await page.locator('.code[aria-label="main.ts"]').count(), 1);
+
+  // A recalled list and its Peek follow the index of their own comparison.
+  attach("HEAD", "more.ts");
+  await attached.waitFor();
+  await page.getByRole("button", { name: "Close locations" }).first().click();
+  await panels.waitFor({ state: "hidden" });
+  await uses();
+  await page.mouse.move(8, 8);
+  await press("Escape");
+  await read("earlier");
+  await recall();
+  await panels.locator(".results button").last().hover();
+  await press("v");
+  const peek = page.locator(".peek");
+  await peek.filter({ hasText: "more.ts" }).waitFor();
+  attach("earlier", "extra.ts");
+  await attached.waitFor();
+  await paint(page);
+  assert.equal(await panels.count(), 1);
+  assert.equal(await peek.count(), 1);
+  run("detach", "HEAD");
+  await changed.waitFor();
+  assert.equal(await panels.count(), 0);
+  // Called back from history, its rows are still those of the old index.
+  await press("Escape");
+  await changed.waitFor({ state: "detached" });
+  await recall();
+  await changed.waitFor();
+  assert.equal(await panels.count(), 0);
+  run("detach", "earlier");
+  attach("HEAD", "more.ts");
+  await press("Escape");
+  await parserFiles(page, { read, uses, recall, panels, changed });
+  await keptRows(page, {
+    read,
+    uses,
+    panels,
+    detach: () => run("detach", "HEAD"),
+  });
+  // What follows starts from the submitted comparison.
+  await page.mouse.move(8, 8);
+  await press("Escape");
+  await page.getByRole("button", { name: "Submitted", exact: true }).click();
+  await page.getByRole("button", { name: "At", exact: true }).filter({ hasText: "HEAD" }).waitFor();
+  if (!(await page.locator(".code.split").count())) await press("s");
+  await page.locator(".code.split .source").first().waitFor();
+}
+
+// Files that ran out of the parser's time are not an index of their own. A
+// list stays when one is read after all, or runs out in a newer build.
+async function parserFiles(page, { read, uses, recall, panels, changed }) {
+  const navigation = "**/owner/navigation";
+  for (const [then, now] of [
+    ["without-0a1b", null],
+    [null, "without-0a1b"],
+  ]) {
+    const asked = Promise.withResolvers();
+    const answer = async (route) => {
+      const { action, side } = route.request().postDataJSON();
+      if (!["references", "attached", "attachments"].includes(action)) return route.continue();
+      const response = await route.fetch();
+      const body = await response.json();
+      if (action === "references") body.attachment = then;
+      else body[side] = now;
+      await route.fulfill({ response, json: body });
+      if (action !== "references") asked.resolve();
+    };
+    await read("earlier");
+    await page.route(navigation, answer);
+    await uses();
+    await page.mouse.move(8, 8);
+    await page.keyboard.press("Escape");
+    await panels.waitFor({ state: "hidden" });
+    await page.unroute(navigation, answer);
+    await read("main");
+    await page.route(navigation, answer);
+    await recall();
+    await asked.promise;
+    await paint(page);
+    assert.equal(await panels.count(), 1, `${then}, then ${now}`);
+    assert.equal(await changed.count(), 0);
+    await page.unroute(navigation, answer);
+    await page.keyboard.press("Escape");
+    await panels.waitFor({ state: "hidden" });
+  }
+}
+
+// The rows of a list that such a change leaves open still open, as does the Peek
+// of one, with and without an attached index.
+async function keptRows(page, { read, uses, panels, detach }) {
+  const navigation = "**/owner/navigation";
+  const peek = page.locator(".peek");
+  const row = panels.locator(".results button").first();
+  let left;
+  const answer = async (route) => {
+    const { action } = route.request().postDataJSON();
+    const response = await route.fetch();
+    const body = await response.json();
+    const mark = (id) => [id, left].filter(Boolean).join(":") || null;
+    if ("attachment" in body) body.attachment = mark(body.attachment);
+    if (action === "attachments") for (const side in body) body[side] = mark(body[side]);
+    await route.fulfill({ response, json: body });
+  };
+  const settled = settles(page, "/owner/navigation");
+  // A page that is still reading links does not look for changes of them.
+  const change = async (now) => {
+    await settled();
+    left = now;
+    let told = false;
+    const links = page
+      .waitForResponse(
+        (res) =>
+          res.url().endsWith("/owner/navigation") &&
+          res.request().postDataJSON().action === "links",
+      )
+      .finally(() => {
+        told = true;
+      });
+    // A look that is under way when the window gets the focus is not repeated.
+    const again = () =>
+      page.evaluate(() => {
+        window.dispatchEvent(new Event("focus"));
+        return new Promise((done) => setTimeout(done, 300));
+      });
+    while (!told) await Promise.race([links, again()]);
+    await links;
+    await settled();
+  };
+  for (const attached of [true, false]) {
+    if (!attached) detach();
+    await read(attached ? "main" : "earlier");
+    await page.route(navigation, answer);
+    for (const now of ["without-0c2d", undefined]) {
+      const which = `${attached ? "attached" : "parser"}, then ${now}`;
+      // Only a page that has its links can notice a change of them.
+      await point(page, "obj.find", "find");
+      await page.locator(".signature").filter({ hasText: "more.ts" }).waitFor();
+      await change("without-0a1b");
+      await uses();
+      await change(now);
+      assert.equal(await panels.count(), 1, which);
+      await row.hover();
+      await page.keyboard.press("v");
+      await peek.waitFor().catch(() => assert.fail(`v did nothing: ${which}`));
+      await change("without-0e3f");
+      assert.equal(await peek.count(), 1, `Peek closed: ${which}`);
+      await row.click();
+      await panels
+        .locator('.results button[aria-current="true"]')
+        .waitFor()
+        .catch(() => assert.fail(`the row did not open: ${which}`));
+      await page.keyboard.press("Escape");
+      // The row was in this file too. Its lines are there before Back has loaded, which
+      // builds them again and closes the list that the next round has open by then.
+      const pane = await page.locator(".code .block").elementHandle();
+      await page.goBack();
+      await pane.waitForElementState("hidden");
+      await page.locator('.code[aria-label="main.ts"] .source').first().waitFor();
+    }
+    await page.unroute(navigation, answer);
+    left = undefined;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   }
 }
 
@@ -506,7 +888,10 @@ async function staleActions(page, review, run, attach) {
       const card = page.locator(".signature");
       await card.filter({ hasText: "more.ts · 1" }).waitFor();
       const row = page.locator(".usagePanel button[data-index]").first();
-      const open = page.getByRole("button", { name: "Open definition", exact: true });
+      const open = page.getByRole("button", {
+        name: "Open definition",
+        exact: true,
+      });
       if (action === "row") {
         await page.keyboard.press("w");
         await row.waitFor();
@@ -613,7 +998,7 @@ export async function repositoryIndexes(page, fixture) {
   const rust = panel.getByRole("region", { name: "Rust" });
   const python = panel.getByRole("region", { name: "Python" });
   const button = (scope, name) => scope.getByRole("button", { name, exact: true });
-  const source = (name) => button(page.locator("footer"), name);
+  const source = (name) => button(page.locator("footer"), `Indexes · ${name}`);
   const press = (key) => page.keyboard.press(key);
   const show = (scope, text) => scope.getByText(text).first().waitFor();
   // The shared fixture's policy and index pin notices can cover panel buttons.
@@ -630,7 +1015,7 @@ export async function repositoryIndexes(page, fixture) {
     put("mode", "wait");
     put("order.py", "def add(): pass\n");
     mkdirSync(join(repo, "lib"));
-    put("lib/setup.py", "");
+    put("lib/setup.cfg", "");
     put("lib/util.py", "def add(): pass\n");
     put("lib/python.scip", Buffer.from(file("util.py", occurrence(0, 4, 7, "local 1", true))));
     put("order.rs", "fn add() {}\nfn total() { add() }\n");
@@ -638,16 +1023,18 @@ export async function repositoryIndexes(page, fixture) {
     const base = commit();
     put(
       "order.rs",
-      "fn add() {}\nfn total() { add() }\nfn main() { total(); big(); pick(); tall() }\n",
+      "fn add() {}\nfn total() { add() }\nfn main() { total(); big(); pick(); tall(); raw() }\n",
     );
     put("other.rs", "fn pick() {}\n");
-    put("tall.rs", `fn tall() {}${"\n".repeat(100002)}`);
+    put("tall.rs", `fn tall() {}${"\n".repeat(500_002)}`);
+    put("raw.rs", "fn raw() {}\0");
     put("generated.rs", `fn big() {} fn pick() {} //${"x".repeat(2 ** 21)}`);
     commit();
     const def = occurrence(0, 3, 6, "local 1", true);
     const tall = "test cargo fruit 1.0 tall().";
     const big = "test cargo fruit 1.0 big().";
     const pick = "test cargo fruit 1.0 pick().";
+    const raw = "test cargo fruit 1.0 raw().";
     put(
       "rust.scip",
       Buffer.from([
@@ -658,10 +1045,12 @@ export async function repositoryIndexes(page, fixture) {
           occurrence(2, 21, 24, big),
           occurrence(2, 28, 32, pick),
           occurrence(2, 36, 40, tall),
+          occurrence(2, 44, 47, raw),
         ),
         ...file("generated.rs", occurrence(0, 3, 6, big, true), occurrence(0, 15, 19, pick, true)),
         ...file("other.rs", occurrence(0, 3, 7, pick, true)),
         ...file("tall.rs", occurrence(0, 3, 7, tall, true)),
+        ...file("raw.rs", occurrence(0, 3, 6, raw, true)),
       ]),
     );
     put("python.scip", Buffer.from(file("order.py", occurrence(0, 4, 7, "local 1", true))));
@@ -686,19 +1075,46 @@ export async function repositoryIndexes(page, fixture) {
         .textContent(),
       "Shift-i",
     );
+    // The arrow keys choose, and the words that Settings knows for a command find it.
+    const option = page.locator("dialog .option");
+    await page.keyboard.type("callers");
+    await option.filter({ hasText: "Where used" }).waitFor();
+    assert.equal(await option.count(), 1);
+    await page.getByLabel("Find a command").fill("comment on");
+    await option.nth(1).waitFor();
+    await press("ArrowDown");
+    assert.match(await page.locator("dialog .chosen").textContent(), /^Comment on file/);
+    await press("Enter");
+    await page.locator(".blurb textarea").waitFor();
     await press("Escape");
-    // A failed read can be retried without reopening the reader.
-    await page.route(
-      "**/owner/list_indexers",
-      (route) => route.fulfill({ status: 503, json: { error: { message: "Try again" } } }),
-      { times: 1 },
-    );
+    await page.locator(".blurb textarea").waitFor({ state: "detached" });
+    // A failed read can be retried without reopening the reader. A late notice
+    // of a changed file reads again too, so none is answered before the retry.
+    const reads = "**/owner/list_indexers";
+    const retried = Promise.withResolvers();
+    let refuse = true;
+    await page.route(reads, async (route) => {
+      if (refuse)
+        return route.fulfill({
+          status: 503,
+          json: { error: { message: "Try again" } },
+        });
+      await retried.promise;
+      return route.continue();
+    });
+    await routesApply(page);
     await press("Shift+i");
     await show(panel, "Try again");
     assert.equal(await panel.locator("button:focus").count(), 1);
-    await page.addLocatorHandler(dismiss, (button) => button.click(), { noWaitAfter: true });
+    await page.addLocatorHandler(dismiss, (button) => button.click(), {
+      noWaitAfter: true,
+    });
+    refuse = false;
     await button(panel, "Retry").click();
+    retried.resolve();
     await show(rust, "rust-analyzer 1.2.3 · Not installed");
+    assert.equal(await panel.getByRole("region", { name: "Go" }).count(), 0);
+    await page.unroute(reads);
     assert.equal(await panel.locator('[role="alert"]').count(), 0);
     await show(panel, "precise definitions");
     assert.equal(await button(panel, "head").getAttribute("aria-pressed"), "true");
@@ -746,10 +1162,14 @@ export async function repositoryIndexes(page, fixture) {
     await page.locator('.code[aria-label="order.rs"] .source').first().waitFor();
     await button(panel, "Cancel build").click();
     await show(rust, "cancelled");
+    const colour = () =>
+      rust.getByRole("status").evaluate((status) => getComputedStyle(status).color);
+    const cancelled = await colour();
     assert.equal(list()[0].state, "cancelled");
     put("mode", "fail");
     await button(rust, "Build").click();
     await show(rust, "Missing a default Rust toolchain");
+    assert.notEqual(await colour(), cancelled);
     assert.equal(list().length, 1);
     await show(rust, list()[0].error);
     put("mode", "ok");
@@ -758,7 +1178,10 @@ export async function repositoryIndexes(page, fixture) {
     await source("SCIP").waitFor();
     assert.equal(list().length, 1);
     await show(rust, "generated.rs:");
-    assert.match(await rust.textContent(), /Files skipped · 1.*git.diff_bytes/);
+    assert.match(
+      await rust.textContent(),
+      /Files skipped · 1.*over the 2097152 that an index reads/,
+    );
     await press("Escape");
     await point(page, "fn total", "add");
     await press("v");
@@ -767,6 +1190,10 @@ export async function repositoryIndexes(page, fixture) {
     await point(page, "fn main", "tall");
     await press("v");
     await show(page.locator(".peek"), "head · too large to display");
+    await press("Escape");
+    await point(page, "fn main", "raw");
+    await press("v");
+    await show(page.locator(".peek"), "head · cannot display binary content");
     await press("Escape");
     await point(page, "fn main", "big");
     await show(page.locator(".signature"), "too large to index");
@@ -834,39 +1261,55 @@ export async function repositoryIndexes(page, fixture) {
     await button(panel, "base").click();
     await show(rust, "No index");
     assert.equal(await rust.getByText(reused).count(), 0);
-    const baseBuild = page.waitForResponse(
-      (res) =>
-        res.url().endsWith("/owner/build_index") && res.request().postDataJSON().side === "base",
-    );
-    await button(rust, "Build").click();
-    const response = await baseBuild;
-    assert.ok(response.ok());
-    await response.finished();
-    await show(rust, reused);
-    await show(rust, "No index");
+    // A build covers the working tree, which would not help here.
+    await show(panel, "differs from the working tree");
+    assert.equal(await panel.getByRole("button", { name: /build/i }).count(), 0);
     await button(panel, "head").click();
     await show(rust, "Attached · current");
+    await button(rust, "Rebuild").click();
     await show(rust, reused);
     put("Cargo.lock", "after");
     await focus();
     await show(rust, "Attached · out of date");
     assert.equal(await rust.getByText(reused).count(), 0);
     await show(rust, list()[0].error);
+    await button(panel, "base").click();
+    await show(rust, "No index");
+    assert.equal(await rust.getByText(reused).count(), 0);
+    await button(panel, "head").click();
     await button(rust, "Rebuild").click();
     await show(rust, "Attached · current");
     await source("SCIP").waitFor();
     assert.equal(await rust.getByText(reused).count(), 0);
-    await button(rust, "Rebuild").click();
+    // The result outlives the panel that asked for it.
+    await delayReply(
+      page,
+      "build_index",
+      () => true,
+      () => button(rust, "Rebuild").click(),
+      reopen,
+    );
     await show(rust, reused);
-    await button(rust, "Detach").click();
-    await show(rust, "No index");
-    await source("Parser").waitFor();
     put("mode", "wait");
+    put("Cargo.lock", "again");
     await button(panel, "Build all projects").click();
     await show(python, "queued");
     await show(rust, "reading crates");
-    await button(panel, "Cancel build").click();
-    await show(python, "cancelled");
+    // A detach can wait for another import. The build can be cancelled meanwhile.
+    await delayReply(
+      page,
+      "detach_index",
+      () => true,
+      () => button(rust, "Detach").click(),
+      async () => {
+        await button(panel, "Cancel build").click();
+        await show(python, "cancelled");
+        assert.ok(await button(panel, "Build all projects").isDisabled());
+      },
+    );
+    await show(rust, "No index");
+    assert.equal(await rust.getByText(reused).count(), 0);
+    await source("Parser").waitFor();
     put("mode", "ok");
     await button(panel, "Build all projects").click();
     await show(python, "Attached · current");
@@ -876,6 +1319,9 @@ export async function repositoryIndexes(page, fixture) {
     const lib = python.getByRole("region", { name: "lib" });
     await show(lib, "Attached · current");
     assert.equal(list().length, 3);
+    // Both lack the same environment.
+    await show(python, "2 projects · No active Python");
+    assert.equal(await python.getByText("No active Python").count(), 1);
     await button(rust, "Detach").click();
     await show(rust, "No index");
     await button(panel, "Build all projects").click();
@@ -887,6 +1333,84 @@ export async function repositoryIndexes(page, fixture) {
     await show(lib, "No index");
     assert.ok(await button(python, "Rebuild").isEnabled());
     await show(python, "Attached · current");
+    await press("Escape");
+
+    // A page that follows the working tree, after an edit in another file. It looks
+    // often enough to lose a look and still be in time.
+    cli("config", "set", "viewer.refresh_ms=500");
+    await page.evaluate(async (repo) => {
+      const { owner } = await import("/session.js");
+      const { exploration_id } = await (await owner("explore", { repo })).json();
+      location.hash = `explore=${exploration_id}`;
+    }, repo);
+    await page.locator('.file[data-path="order.rs"]').click();
+    await source("SCIP").waitFor();
+    const saved = readFileSync(join(repo, "order.py"));
+    put("order.py", `${saved}# edited\n`);
+    await source("Parser").waitFor();
+    await press("Shift+i");
+    await rust.getByTitle("Built for an earlier state").waitFor();
+    put("mode", "wait");
+    await button(rust, "Rebuild").click();
+    await show(rust, "reading crates");
+    await press("Escape");
+    const building = page.locator("footer").getByText("Building index…");
+    await building.waitFor();
+    // In a narrow window the buttons still fit in one row beside it.
+    const rows = await page.locator("footer").evaluate((footer) => {
+      const others = [...footer.children].filter((el) => !el.matches("span") && el.offsetWidth);
+      const status = getComputedStyle(footer.querySelector(".cut"));
+      const widths = others.map((el) => el.getBoundingClientRect().width);
+      const room = parseFloat(status.paddingLeft) + parseFloat(status.paddingRight) + 1;
+      footer.style.width = `${widths.reduce((a, b) => a + b, room)}px`;
+      const tops = new Set(others.map((el) => el.offsetTop));
+      footer.style.width = "";
+      return tops.size;
+    });
+    assert.equal(rows, 1);
+    // Another run of the daemon, and what it says of builds.
+    const messages = page.locator(".messages");
+    let said = { running: false };
+    const events = "**/owner/events";
+    await page.route(events, async (route) => {
+      // The daemon does not hold the answer for a tab that nobody sees.
+      const postData = { ...route.request().postDataJSON(), unseen: true };
+      const response = await route.fetch({ postData });
+      const json = await response.json();
+      if (json.build) {
+        json.run = 1;
+        Object.assign(json.build, said);
+      }
+      // One can be under way when the route goes.
+      await route.fulfill({ response, json }).catch(() => {});
+    });
+    const cut = messages.getByText("The index build ended when Review Master restarted.");
+    await cut.waitFor();
+    assert.equal(await building.count(), 0);
+    await press("Escape");
+    await cut.waitFor({ state: "detached" });
+    said = { running: false, gave_up: true };
+    const old = messages.getByText("The index stays out of date for now.");
+    await old.waitFor();
+    said = { running: false };
+    await old.waitFor({ state: "detached" });
+    await page.unroute(events);
+    await building.waitFor();
+    index("cancel");
+    await building.waitFor({ state: "detached" });
+    put("mode", "fail");
+    index("build", "--language", "rust");
+    await show(page.locator(".messages"), "An index build failed.");
+    await button(page.locator(".messages"), "Show why").click();
+    await show(rust, "Missing a default Rust toolchain");
+    await press("Escape");
+    put("mode", "ok");
+    index("build", "--language", "rust");
+    await show(page.locator(".messages"), "The index is ready.");
+    await source("SCIP").waitFor();
+    put("order.py", saved);
+    await page.goto(review.items[0].url);
+    await source("SCIP").click();
 
     await page.route(
       "**/owner/remove_indexer",
@@ -910,7 +1434,7 @@ export async function repositoryIndexes(page, fixture) {
     index("attach", base, join(repo, "base.scip"), "--language", "rust");
     await button(panel, "base").click();
     await show(python, "No index");
-    await show(panel, base.slice(0, 9));
+    await show(panel, `Commit ${base.slice(0, 9)} · tree `);
     await show(rust, "Attached · current");
     await button(rust, "Detach").click();
     await show(rust, "No index");
@@ -918,7 +1442,8 @@ export async function repositoryIndexes(page, fixture) {
     await show(rust, "Attached · current");
     put("order.rs", "// checkout moved\n");
     await button(rust, "Detach").click();
-    await show(rust, "No index");
+    // The one of the edited state is left.
+    await rust.getByTitle("Built for an earlier state").waitFor();
     await show(python, "Attached · current");
     await source("Parser").waitFor();
     await press("Escape");
@@ -928,6 +1453,7 @@ export async function repositoryIndexes(page, fixture) {
     removal.resolve();
     server.close();
     await page.removeLocatorHandler(dismiss);
+    cli("config", "unset", "viewer.refresh_ms");
     cli("config", "unset", "index.rust");
     cli("config", "unset", "index.python");
   }

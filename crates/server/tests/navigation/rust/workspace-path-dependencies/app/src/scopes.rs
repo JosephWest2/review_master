@@ -2,7 +2,7 @@
 //
 // `as _` binds no name, so a `_` placeholder is not the trait.
 use shapes::Shape as _;
-// A glob from another file is not followed.
+// A glob from another crate.
 use geometry::nodes::*;
 
 pub fn placeholder() -> Vec<u8> {

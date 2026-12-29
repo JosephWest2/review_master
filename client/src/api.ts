@@ -1,5 +1,5 @@
 // Keep browser pairing and request policy in the same module used by handoff.js.
-import { owner } from "../public/session.js";
+import { owner, unpaired } from "../public/session.js";
 import type { Thread } from "./comments/model";
 import type { MarkdownEvent } from "./Markdown";
 
@@ -11,6 +11,9 @@ export class OwnerError extends Error {
     super(message);
   }
 }
+
+// How many requests for rows were answered.
+export let rowReplies = 0;
 
 export function transient(error: unknown) {
   return (
@@ -33,11 +36,12 @@ export async function response(
   signal?: AbortSignal,
 ) {
   const response = await owner(action, input, signal);
+  if (action === "file_rows") rowReplies++;
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new OwnerError(
       response.status === 401
-        ? "Run rvw open --browser to pair this browser."
+        ? unpaired
         : (body?.error?.message ??
             `Cannot complete ${action} (${response.status})`),
       response.status,
@@ -54,7 +58,6 @@ export interface Target {
   // Each checked stop has its own identity, even on a repeated visit to
   // the same lines. Browser history clones the target.
   checked?: { id: string; side: Side };
-  symbol?: string;
   missing?: boolean;
 }
 export interface Item {
@@ -80,6 +83,8 @@ export interface Answer {
 }
 export interface Entry {
   flagged: boolean;
+  // The latest revision was opened, in any window.
+  opened: boolean;
   review: {
     id: string;
     scope: string;
@@ -93,7 +98,7 @@ export interface Entry {
     items: { read: number; unread: number };
     updated: number;
   };
-  held: { response: Answer; due: number | null } | null;
+  held: { response: Answer; flag: boolean; due: number | null } | null;
   new_activity: boolean;
   hold_comments: boolean;
 }
@@ -106,18 +111,24 @@ interface Snapshot {
   compare?: "direct" | "merge_base";
   requested_commit?: string;
   live?: boolean;
+  // The one that is checked out in the working tree, if any.
+  branch?: string;
   requested: string;
   requested_ref?: string;
   commit: string | null;
   tree: string | null;
   untracked?: string[];
+  // The first paths it left out.
+  omitted?: string[];
   omitted_count?: number;
 }
 export type Rubric = string | Record<string, string>;
 export interface Revision {
   revision: number;
   title: string;
+  why: string;
   summary: string;
+  notes_why: string;
   notes: string;
   items: Item[];
   changed: string[];
@@ -150,6 +161,8 @@ export interface View {
   checks: Checks;
   partial?: Ticks;
   response: Answer | null;
+  answered: Answer | null;
+  since: { revision: number; why: string; notes: string }[];
   threads: Thread[];
   pin_pending: boolean;
 }
@@ -212,6 +225,24 @@ export function removeItem(destination: ListDestination, item: Item) {
     item: item.id,
     key: crypto.randomUUID(),
   });
+}
+/** An agent, and its session when that has another name. */
+export function by(author: { agent?: string; session?: string } = {}) {
+  // One without a name of its own gets a session of 32 random digits.
+  const [agent, session] = [author.agent, author.session].map((name) =>
+    name?.replace(/^(session-[0-9a-f]{8})[0-9a-f]{24}$/, "$1"),
+  );
+  return agent === session ? agent : `${agent} · ${session}`;
+}
+// By name, as the daemon lists them. It compares code points, JavaScript UTF-16.
+export function inOrder<T>(files: Map<string, T>) {
+  return new Map(
+    [...files].sort(([a], [b]) => {
+      let i = 0;
+      while (i < a.length && a[i] === b[i]) i++;
+      return (a.codePointAt(i) ?? -1) - (b.codePointAt(i) ?? -1);
+    }),
+  );
 }
 export function basename(path: string) {
   return path.split("/").at(-1) || path;

@@ -8,11 +8,13 @@ export interface Hit {
   start: number;
   end: number;
   preview?: string;
+  // For an old line, the new line it comes before.
+  before?: number;
 }
 export async function search<T>(
   input: object,
   signal: AbortSignal,
-  receive: (hits: T[]) => void,
+  receive: (hits: T[], percent: number) => void,
 ) {
   const response = await owner("search", input, signal);
   if (!response.ok || !response.body)
@@ -34,12 +36,12 @@ export async function search<T>(
           return [
             batch.limited ? "Result limit reached" : "",
             batch.skipped
-              ? `${batch.skipped} ${batch.skipped === 1 ? "file" : "files"} skipped`
+              ? `${batch.skipped} ${batch.skipped === 1 ? "file" : "files"} skipped, not text or too large`
               : "",
           ]
             .filter(Boolean)
             .join(" · ");
-        receive(batch.hits);
+        receive(batch.hits, batch.percent);
       }
     }
     throw Error("Search interrupted");

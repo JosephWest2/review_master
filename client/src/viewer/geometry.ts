@@ -105,10 +105,11 @@ export function rowHit(
 ) {
   function bind(side: Side) {
     const cell = row[side];
-    const source =
-      line.children[Number(split && side === "head")]?.querySelector("code");
-    const ink = source?.firstElementChild;
-    if (!cell || !source || !ink) return;
+    const box = split ? line.children[Number(side === "head")] : line;
+    const source = box?.querySelector("code");
+    if (!cell || !source) return;
+    // Peek has no box around the text.
+    const ink = source.querySelector(".ink") ?? source;
     let measure: ReturnType<typeof geometry> | undefined;
     let end: number | undefined;
     return (x: number, y: number, boundary: boolean) => {

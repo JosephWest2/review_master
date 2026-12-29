@@ -13,6 +13,7 @@ import {
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
 import { flags, installation, motion, saved } from "./installation.mjs";
 import { point } from "./navigation.mjs";
 import { liveBody } from "./responses.mjs";
@@ -315,7 +316,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
     await find(".top .answer").filter({ hasText: label }).click();
     await find("dialog textarea").fill(note);
     if (flag) await button("Flag this review").click();
-    await button("Record response").click();
+    await button(/Record response/).click();
   };
   const delivered = (cursor, revision, id, note) => {
     const result = agent("wait", { reviews: [review_id], until: "response", cursor });
@@ -481,11 +482,11 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   cli("config", "set", `${setting}=100`);
   assert.equal(delay(), 100);
   const notice = find(".messages > div").filter({
-    hasText: /author.*viewer\.signature_delay_ms.*100/,
+    hasText: /author.*Signature delay.*100/,
   });
   await notice.getByText("Undo", { exact: true }).click();
   await find(".messages > div")
-    .filter({ hasText: /browser:.*viewer\.signature_delay_ms/ })
+    .filter({ hasText: /^Reader \d+ changed Signature delay/ })
     .waitFor();
   assert.equal(delay(), before);
 
@@ -633,16 +634,19 @@ test("The budgets page records both repository sizes", () => {
   );
   assert.equal(rust.trim(), "—");
   assert.match(outcome.trim(), /^p95 (?:met|missed)\b/);
-  // The latest index and resolve runs recorded medians only.
-  for (const budget of ["Build the index cold", "Resolve every identifier"]) {
-    results(budget, / \d+(?:\.\d+)? median \|/g);
-  }
+  // The latest index and resolve runs recorded medians only, resolve on a slow real file.
+  results("Build the index cold", / \d+(?:\.\d+)? median \|/g);
+  assert.match(row("Resolve every identifier"), /`test_\w+\.py` · \d+(?:\.\d+)? median \|/);
   assert.match(
     row("Idle daemon memory"),
     /^\| Idle daemon memory \|[^|]+\| [\d.]+ MB \| [\d.]+ MB \|/,
   );
-  assert.match(
-    row("Client JavaScript at startup"),
-    /^\| Client JavaScript at startup[^|]*\|[^|]+\| [\d,]+ bytes\b/,
-  );
+  assert.match(row("Client JavaScript at startup"), /\| [\d,]+ bytes\b/);
+  const page = readFileSync("client/dist/index.html", "utf8");
+  const scripts = [...page.matchAll(/(?:src|href)="(\/assets\/[^"]+\.js)"/g)];
+  assert.ok(scripts.length);
+  const bytes = scripts
+    .map(([, path]) => gzipSync(readFileSync(`client/dist${path}`), { level: 9 }).length)
+    .reduce((sum, size) => sum + size);
+  assert.ok(bytes < 200_000, `Client JavaScript at startup is ${bytes} bytes`);
 });

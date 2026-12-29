@@ -26,6 +26,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 toml_edit = "0.25"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 rusqlite = "0.37"
 flate2 = "1"
 sha2 = "0.10"

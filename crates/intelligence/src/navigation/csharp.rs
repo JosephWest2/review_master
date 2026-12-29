@@ -141,14 +141,19 @@ pub(super) struct Facts {
     methods: HashMap<u32, Method>,
     this_calls: HashMap<u32, u32>,
     derived: Vec<u32>,
+    // A class's first base entry, the only one that can name a class.
+    bases: HashMap<u32, Option<String>>,
     // A join source and its right key run outside the preceding range variables.
     join_gaps: Vec<(Range<u32>, Range<u32>)>,
+    // `Owner.Name` in `{ Owner.Name: "x" }`, in source order. It starts from
+    // the matched value's members, never from a type.
+    pattern_paths: Vec<Range<u32>>,
     // Uses of implicit accessor bindings in source order.
     pub(super) implicit_accessors: Vec<u32>,
     // Uses that cannot name a primary-constructor parameter, in source order.
     pub(super) outside_primary: Vec<u32>,
-    // Name offsets of members eligible for using static.
-    static_imports: HashSet<u32>,
+    // Name offsets of static members, and whether using static brings them in.
+    statics: HashMap<u32, bool>,
 }
 
 pub(super) struct Method {
@@ -266,6 +271,11 @@ impl Facts {
         self.derived.iter().map(|byte| &self.scopes[byte])
     }
 
+    // None for a type that names no class it derives from.
+    pub fn base(&self, byte: u32) -> Option<Option<&str>> {
+        self.bases.get(&byte).map(Option::as_deref)
+    }
+
     pub fn namespaces(&self) -> impl Iterator<Item = &str> {
         self.scopes
             .values()
@@ -274,9 +284,13 @@ impl Facts {
     }
 
     pub fn estimated_bytes(&self) -> usize {
-        (self.arities.capacity() + self.static_imports.capacity() + self.this_calls.capacity()) * 16
+        (self.arities.capacity() + self.statics.capacity() + self.this_calls.capacity()) * 16
             + self.methods.capacity() * 24
             + self.join_gaps.capacity() * 16
+            + self.pattern_paths.capacity() * 8
+            + (self.bases.values().flatten())
+                .map(|b| 40 + b.len())
+                .sum::<usize>()
             + (self.derived.capacity()
                 + self.implicit_accessors.capacity()
                 + self.outside_primary.capacity())
@@ -334,21 +348,18 @@ impl Facts {
             self.methods.insert(byte, method);
         }
         // A using static brings extensions into extension lookup only.
-        if !self.is_extension(byte) {
-            self.record_static(node, src);
-        }
+        self.record_static(node, src, !self.is_extension(byte));
     }
 
-    fn record_static(&mut self, node: Node<'_>, src: &str) {
-        // Assembly boundaries and protected access are unknown to the index.
-        if node.kind() != "enum_member_declaration"
-            && !(modifier(node, src, "public")
-                && (modifier(node, src, "static") || modifier(node, src, "const")))
-        {
+    fn record_static(&mut self, node: Node<'_>, src: &str, import: bool) {
+        let member = node.kind() == "enum_member_declaration";
+        if !member && !modifier(node, src, "static") && !modifier(node, src, "const") {
             return;
         }
+        // Assembly boundaries and protected access are unknown to the index.
+        let import = import && (member || modifier(node, src, "public"));
         if let Some(name) = node.child_by_field_name("name") {
-            self.static_imports.insert(name.start_byte() as u32);
+            self.statics.insert(name.start_byte() as u32, import);
         } else if let Some(fields) = node
             .named_children(&mut node.walk())
             .find(|n| n.kind() == "variable_declaration")
@@ -357,10 +368,17 @@ impl Facts {
                 if field.kind() == "variable_declarator"
                     && let Some(name) = field.child_by_field_name("name")
                 {
-                    self.static_imports.insert(name.start_byte() as u32);
+                    self.statics.insert(name.start_byte() as u32, import);
                 }
             }
         }
+    }
+
+    pub fn in_pattern_path(&self, byte: u32) -> bool {
+        let end = self.pattern_paths.partition_point(|r| r.start <= byte);
+        self.pattern_paths[..end]
+            .last()
+            .is_some_and(|r| r.contains(&byte))
     }
 
     pub fn excluded_by_join(&self, declaration: u32, usage: u32) -> bool {
@@ -445,6 +463,14 @@ impl Facts {
         if kind == "using_directive" {
             self.directives.insert(start, node.end_byte() as u32);
         }
+        if kind == "subpattern"
+            && let Some(path) = node.named_child(0)
+            && path.kind() == "member_access_expression"
+        {
+            let range = path.byte_range();
+            self.pattern_paths
+                .push(range.start as u32..range.end as u32);
+        }
         if kind == "generic_name" {
             self.arities.insert(start, arity(node));
             return Ok(());
@@ -491,9 +517,13 @@ impl Facts {
         }
         if matches!(
             kind,
-            "property_declaration" | "field_declaration" | "enum_member_declaration"
+            "property_declaration"
+                | "field_declaration"
+                | "enum_member_declaration"
+                | "event_field_declaration"
+                | "event_declaration"
         ) {
-            self.record_static(node, src);
+            self.record_static(node, src, !kind.starts_with("event"));
             return Ok(());
         }
         if !is_type
@@ -517,7 +547,7 @@ impl Facts {
             }
             // A public nested type needs no static modifier.
             if !outer.owner.is_empty() && modifier(node, src, "public") {
-                self.static_imports.insert(name.start_byte() as u32);
+                self.statics.insert(name.start_byte() as u32, true);
             }
             if modifier(node, src, "file") {
                 inner.file_local = true;
@@ -527,11 +557,19 @@ impl Facts {
             if inner.owner.len() > 512 {
                 return Err(Limit::Captures);
             }
-            if node
-                .named_children(&mut node.walk())
-                .any(|n| n.kind() == "base_list")
-            {
+            let list = (node.named_children(&mut node.walk())).find(|n| n.kind() == "base_list");
+            if let Some(list) = list {
                 self.derived.push(name.end_byte() as u32);
+                let mut cursor = node.walk();
+                let mut parts = node.children(&mut cursor);
+                if kind == "class_declaration"
+                    || kind == "record_declaration" && !parts.any(|c| c.kind() == "struct")
+                {
+                    let first = list.named_child(0);
+                    let first = first.map(|t| t.child_by_field_name("type").unwrap_or(t));
+                    let base = first.and_then(|t| path(t, src));
+                    self.bases.insert(name.start_byte() as u32, base);
+                }
             }
             // Type parameters belong to the type too. Its own name is
             // declared in the enclosing scope.
@@ -577,9 +615,15 @@ impl File {
             .arity(self.symbols.names[d.pos as usize].byte)
     }
 
+    /// Whether the name of its type reaches the member.
+    pub(super) fn cs_static(&self, d: &Definition) -> bool {
+        let byte = self.symbols.names[d.pos as usize].byte;
+        d.kind == Kind::Type || self.symbols.csharp.statics.contains_key(&byte)
+    }
+
     pub(super) fn cs_static_import(&self, d: &Definition, count: u32, role: Role) -> bool {
         let byte = self.symbols.names[d.pos as usize].byte;
-        self.symbols.csharp.static_imports.contains(&byte)
+        self.symbols.csharp.statics.get(&byte) == Some(&true)
             && (count == 0 || self.cs_arity(d) == count)
             && !(role == Role::Call && d.kind == Kind::Type)
     }

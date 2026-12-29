@@ -1,6 +1,7 @@
 import type { Side } from "../api";
+import { keys, shown, tip } from "../commands";
 import { reference } from "../reference";
-import { candidateContent } from "./candidate";
+import { candidateContent, choicesTitle } from "./candidate";
 import { type Answer, badges, type Link } from "./links";
 import { element } from "./paint";
 import { inkEdge, paneOf, placeCard, visibleInk } from "./popover";
@@ -12,37 +13,38 @@ import type { CodeTarget, Preview } from "./target";
 // Alternatives are one-line previews and can use a narrower gap than a
 // full signature. Show as many as fit, at least one.
 function place(hint: HTMLElement, range: Range) {
-  const cell =
-    range.startContainer.parentElement?.closest<HTMLElement>(".cell");
-  const host = cell?.closest<HTMLElement>(".code");
-  const side = cell?.dataset.side ?? "head";
-  if (!cell || !host) return;
+  const name = range.startContainer.parentElement;
+  const host = name?.closest<HTMLElement>(".code, .excerpt");
+  const side = name?.closest<HTMLElement>(".cell")?.dataset.side ?? "head";
+  if (!host) return;
+  const inPeek = host.matches(".excerpt");
+  const pane = () => {
+    const pane = paneOf(host, side);
+    // Peek is low. A card for a name in it can reach over the code above.
+    return inPeek ? { ...pane, top: Math.min(6, pane.top) } : pane;
+  };
   const candidate = hint.classList.contains("candidateCard");
   // Choices are narrower than a signature's minimum width.
   if (candidate) hint.style.minWidth = `${Math.min(260, innerWidth - 16)}px`;
   // A card above or below the source has its own layout. Measure it so.
   const at = () =>
-    placeCard(
-      hint,
-      visibleInk(host, range),
-      paneOf(host, side),
-      inkEdge(host, side),
-      {
-        width: candidate ? 260 : 320,
-        // Peek occupies the area below this reader. A card can still use
-        // the code pane without covering the excerpt or its controls.
-        float: !document.querySelector(".peek"),
-        fit: candidate
-          ? (room) => {
-              for (let n = 5; n > 1; n--) {
-                showChoices(hint, n);
-                if (hint.offsetHeight <= room) return;
-              }
-              showChoices(hint, 1);
+    placeCard(hint, visibleInk(host, range), pane(), inkEdge(host, side), {
+      width: candidate ? 260 : 320,
+      // Peek occupies the area below this reader. A card can still use
+      // the code pane without covering the excerpt or its controls.
+      float: inPeek || !document.querySelector(".peek"),
+      // Leave the heading of Peek and the definition in view.
+      roof: host.closest(".peek")?.getBoundingClientRect().top,
+      fit: candidate
+        ? (room) => {
+            for (let n = 5; n > 1; n--) {
+              showChoices(hint, n);
+              if (hint.offsetHeight <= room) return;
             }
-          : undefined,
-      },
-    );
+            showChoices(hint, 1);
+          }
+        : undefined,
+    });
   hint.style.height = "";
   const was = hint.classList.contains("aboveSource");
   at();
@@ -60,9 +62,9 @@ function place(hint: HTMLElement, range: Range) {
   const code = hint.querySelector<HTMLElement>(".declaration");
   if (!code || code.scrollHeight <= code.clientHeight) return;
   const functions = code.querySelectorAll(".t-function");
-  const name = range.toString();
+  const text = range.toString();
   const symbol =
-    Array.from(functions).find((span) => span.textContent === name) ??
+    Array.from(functions).find((span) => span.textContent === text) ??
     (functions.length === 1 ? functions[0] : undefined);
   if (!symbol) return;
   const box = symbol.getBoundingClientRect();
@@ -85,6 +87,7 @@ function sameHover(a: Link, b: Link) {
   if (
     a.unavailable !== b.unavailable ||
     a.provisional !== b.provisional ||
+    a.incomplete !== b.incomplete ||
     a.documentation !== b.documentation
   )
     return false;
@@ -130,13 +133,13 @@ function alternatives(
 ) {
   const card = element("div", "candidateCard");
   const header = element("div", "candidateHeading");
-  const count = answer.total ?? answer.targets.length;
+  const count = `${answer.total ?? answer.targets.length}${answer.truncated ? "+" : ""}`;
   header.append(
     element("code", "cut", name),
     element(
       "span",
       "provenance",
-      answer.badge === "scip" ? "Multiple definitions" : "Possible definitions",
+      choicesTitle(answer.badge === "scip" ? "Multiple" : "Possible", count),
     ),
   );
   const choices = element("div", "candidateRows");
@@ -154,10 +157,11 @@ function alternatives(
   const footer = element("div", "candidateFoot");
   const summary = element("span", "");
   if (pending) summary.textContent = "Searching snapshot…";
-  else summary.dataset.total = `${count}${answer.truncated ? "+" : ""}`;
+  else summary.dataset.total = count;
   footer.append(summary);
   const open = element("span", "candidateOpen");
-  open.append(element("kbd", "", "g"), " Pin list");
+  const [key] = keys("definition");
+  if (key) open.append(element("kbd", "", shown(key)), " to choose");
   footer.append(open);
   card.append(header, choices, footer);
   return card;
@@ -189,7 +193,11 @@ function preview(link: Link, name: string, path: string, language?: string) {
     case "external":
       return signatureCard({
         form: a.signature || name,
-        tag: link.provisional ? "Checking…" : "External",
+        tag: link.provisional
+          ? "Checking…"
+          : a.saved
+            ? "No definition"
+            : "External",
         origin:
           a.origin ||
           (link.provisional
@@ -213,7 +221,9 @@ function preview(link: Link, name: string, path: string, language?: string) {
         return signatureCard({
           form: name,
           tag: "Unresolved",
-          origin: "No definition found · w Where used",
+          origin: link.incomplete
+            ? "Index incomplete · No definition found"
+            : tip("No definition found", "uses", " · ", " Where used"),
           language,
         });
       break;
@@ -229,7 +239,11 @@ function preview(link: Link, name: string, path: string, language?: string) {
 
 // Use the same scalar-to-DOM mapping as selection, including names
 // split across syntax and changed-word runs. No markup in the source.
-export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
+export function hover(
+  rows: Rows,
+  lines: Map<number, HTMLElement>,
+  underline = "follow",
+) {
   let visible: { hint: HTMLElement; range: Range; dirty: boolean } | undefined;
   function layoutChanged() {
     if (visible) visible.dirty = true;
@@ -237,6 +251,7 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
   let timer: number | undefined;
   let delay: number | undefined;
   let pending: { since: number; display: () => void } | undefined;
+  let redraw = () => {};
 
   // Only the card waits for settings. Count time already spent on this name.
   function setDelay(ms: number | undefined) {
@@ -265,7 +280,7 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
   }
   function clear() {
     hide();
-    if (last) CSS.highlights.delete("follow");
+    if (last) CSS.highlights.delete(underline);
     last = undefined;
   }
   function take(
@@ -328,10 +343,10 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
       link.answer.kind !== "name_only" &&
       link.answer.kind !== "none"
     )
-      CSS.highlights.set("follow", new Highlight(range));
+      CSS.highlights.set(underline, new Highlight(range));
     last = { node, side, link, rest };
     if (!rest) return;
-    const display = () => {
+    const display = (still = replace) => {
       pending = undefined;
       // Mouse movement can reach a visible window before it has keyboard
       // focus. A blocked preview must not leave a mark or a cached hit.
@@ -358,17 +373,26 @@ export function hover(rows: Rows, lines: Map<number, HTMLElement>) {
         hint.dataset.declaration = "";
       hint.role = "tooltip";
       // A better answer for the same name takes the place of the first one.
-      if (replace) hint.style.animation = "none";
+      if (still) hint.style.animation = "none";
       document.body.append(hint);
       visible = { hint, range, dirty: false };
       place(hint, visible.range);
     };
+    redraw = () => display(true);
     if (delay === 0 || replace) return display();
     pending = { since, display };
     setDelay(delay);
   }
+  // The card names keys, which can change while it is open.
+  function renew() {
+    if (!visible) return;
+    visible.hint.remove();
+    redraw();
+  }
   return {
     show,
+    shown: () => !!visible,
+    renew,
     take,
     clear,
     hide,

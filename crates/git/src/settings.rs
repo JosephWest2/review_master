@@ -28,17 +28,32 @@ impl Default for Budgets {
             timeout_ms: 8000,
             bytes: MAX_BYTES,
             files: MAX_FILES,
-            diff_bytes: 2 << 20,
-            diff_lines: 100_000,
+            // All that a snapshot holds of a file. The end of 500,000 lines can still be
+            // past what a browser draws, and then the page says so (`watchEnd`).
+            diff_bytes: MAX_FILE,
+            diff_lines: 500_000,
             file_bytes: MAX_FILE,
             cache_days: 30,
             untracked: 1000,
+            // A page looks at the working tree every few seconds, and each look keeps a
+            // copy of what changed, such as a log.
             extra_bytes: 1 << 20,
             stats_files: 256,
             batch_bytes: 8 << 20,
-            rename_pairs: 1024,
+            rename_pairs: 1_000_000,
             similarity: 50,
         }
+    }
+}
+
+impl Budgets {
+    pub(super) fn too_many_files(&self) -> anyhow::Error {
+        Refusal(format!(
+            "This repository has more than {},{:03} files and folders, which is more than Review Master opens.",
+            self.files / 1000,
+            self.files % 1000
+        ))
+        .into()
     }
 }
 
@@ -74,13 +89,17 @@ impl Policy {
                 .chain(path.match_indices('/').map(|(i, _)| &path[..i]))
                 .any(|p| paths.contains(p))
         };
-        head.files.iter().any(|(path, e)| {
-            matches(path) && (e.unavailable() || base.and_then(|b| b.files.get(path)) != Some(e))
-        }) || base.is_some_and(|b| {
-            b.files
-                .keys()
-                .any(|p| !head.files.contains_key(p) && matches(p))
-        })
+        // Nor can a file that may have changed.
+        head.uncertain.iter().any(|path| matches(path))
+            || head.files.iter().any(|(path, e)| {
+                matches(path)
+                    && (e.unavailable() || base.and_then(|b| b.files.get(path)) != Some(e))
+            })
+            || base.is_some_and(|b| {
+                b.files
+                    .keys()
+                    .any(|p| !head.files.contains_key(p) && matches(p))
+            })
     }
 }
 
@@ -97,14 +116,11 @@ impl Reader {
     }
 
     /// Linked worktrees share the main checkout's path or, for a bare
-    /// repository, the common Git directory itself.
+    /// repository or a submodule, the common Git directory itself. Never
+    /// follow that directory's core.worktree here: the place it names can
+    /// hold another repository by now. A submodule's checkout is its own scope.
     pub fn settings_scope(&self) -> Result<PathBuf> {
-        let Some(common) = &self.linked_common else {
-            // Reopening a bare scope for a file edit or undo bypasses the
-            // checkout checks in validate_root. Apply them to the directory itself.
-            if !self.root.join(".git").try_exists()? {
-                repository::validate_common(&self.root)?;
-            }
+        let Some(repository::Link::Worktree(common)) = &self.link else {
             return Ok(self.root.clone());
         };
         // A bare repository can itself be named .git. Ask Git about the
@@ -157,8 +173,6 @@ impl Reader {
     ) -> Result<ProjectFiles> {
         match revision {
             ProjectRevision::At { branch, commit } => {
-                // Revalidate a reopened bare directory before reading objects.
-                self.settings_scope()?;
                 self.operation().settings_tree(branch, commit)
             }
             ProjectRevision::Missing => Ok(ProjectFiles::missing(branch)),

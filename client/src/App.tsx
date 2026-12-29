@@ -10,10 +10,20 @@ import {
   onMount,
   Show,
   Switch,
+  untrack,
 } from "solid-js";
-import { AnswerButtons, Hold, Respond, ReviewPolicy, Summary } from "./Answers";
+import {
+  AnswerGroup,
+  Box,
+  Hold,
+  putBack,
+  Respond,
+  ReviewPolicy,
+  Summary,
+  summaryTexts,
+} from "./Answers";
 import { appearance } from "./Appearance";
-import { agents } from "./agents";
+import { agents, same } from "./agents";
 import {
   basename,
   type Choice,
@@ -22,12 +32,14 @@ import {
   checkItem,
   type Entry,
   type Inbox,
+  type Interval,
   type Item,
   type ItemRange,
   itemRanges,
   removeItem,
   request,
   response,
+  rowReplies,
   type Side,
   type Target,
   transient,
@@ -38,8 +50,10 @@ import {
   behaviour,
   loadBehaviour,
   readSettings,
+  retryBehaviour,
   shortcutOf,
   starting,
+  unread,
 } from "./behaviour";
 import { Code, type Display, markdown, openRows, refreshIndexes } from "./Code";
 import {
@@ -51,9 +65,11 @@ import {
   is,
   label,
   leaves,
+  pressed,
   shown,
   tellZoomKeys,
   tip,
+  writable,
   zoomBy,
 } from "./commands";
 import { feedback } from "./comments/Feedback";
@@ -65,12 +81,19 @@ import {
   sizes,
   splitWidth,
 } from "./Divider";
-import { Explorer, type ExplorerActions } from "./Explorer";
-import { type Notice, stream } from "./events";
-import { capture, type Exploration, loadView, type Workspace } from "./explore";
+import { Explorer, type ExplorerActions, type Page as Tree } from "./Explorer";
+import { type BuildState, type Notice, stream } from "./events";
+import {
+  capture,
+  type Exploration,
+  goesOn,
+  loadView,
+  type Workspace,
+} from "./explore";
 import { Finder } from "./Finder";
 import { followCode } from "./Follow";
-import { type Location, locationLists } from "./locations";
+import { linked } from "./linked";
+import { type Location, locationLists, sameSnapshot } from "./locations";
 import { compactWindow, interfaceScale } from "./look";
 import { searchTools } from "./Search";
 import { Selectors } from "./Selectors";
@@ -79,21 +102,46 @@ import "./explore.css";
 import { Icon } from "./Icon";
 import { Indexes } from "./Indexes";
 import { Launcher } from "./Launcher";
-import { readNotes } from "./Markdown";
+import { Markdown, readNotes } from "./Markdown";
 import { fades } from "./motion";
 import {
+  closedAt,
+  comeBack,
+  isCurrent,
   itemPlace,
+  leave,
+  left,
   link,
   type Place,
   type Position,
   remember,
+  returned,
+  sound,
+  update,
 } from "./navigation";
 import { Keys, Overlay } from "./Overlay";
+import { outdated } from "./outdated";
 import { Palette } from "./Palette";
 import { AddItem, Note, Reading } from "./Reading";
 import { records } from "./viewer/links";
-import { type FileInfo, query, type Rows } from "./viewer/rows";
-import { fullPath, reference, writeClipboard } from "./viewer/selection";
+import { howMany } from "./viewer/markers";
+import {
+  type FileInfo,
+  type Kind,
+  type Layout,
+  none,
+  type Opened,
+  overlaps,
+  type Page,
+  query,
+  Rows,
+} from "./viewer/rows";
+import {
+  fullPath,
+  peekLine,
+  reference,
+  writeClipboard,
+} from "./viewer/selection";
 import type { Viewer } from "./viewer/target";
 
 type Panel =
@@ -108,9 +156,26 @@ interface Message {
   text: string;
   toast?: "brief" | "failed" | "kept";
   appearance?: string[];
+  // The settings whose change was not saved. Settings takes it down.
+  unsaved?: string[];
+  // The daemon could not be reached. It goes once the daemon answers again.
+  unreached?: boolean;
+  // It offers the page that a command opens: a review, or "" for any other.
+  opens?: string;
+  // The handle that an agent has for that page.
+  offers?: string;
+  // The review it is about. It goes once that was opened or no longer waits.
+  review?: string;
+  dismissed?: () => void;
   action?: string;
   run?: () => void;
 }
+// Who changed a setting, as a person says it.
+const changer = (by: string) =>
+  by
+    .replace(/^command_line$/, "The command line")
+    .replace(/^browser:/, "Reader ")
+    .replace(/^agent:/, "Agent ");
 // A whole set of colours can change at once. `rvw config log` has them all.
 function some(texts: string[], most = 5) {
   const rest = texts.length - most;
@@ -127,15 +192,25 @@ export function App() {
   const waiting = () => inbox().queue.filter((e) => e.review.scope === scope());
   const payload = () => shot()?.revision.payload ?? rev()?.payload;
   const git = () => shot()?.git ?? true;
-  const [place, setFilePlace] = createSignal<Place>();
+  // Whether a side is the working tree, which can change.
+  const live = () => {
+    const { head, base } = shot()?.revision.payload ?? {};
+    return !!head?.live || !!base?.live;
+  };
+  const [place, setTarget] = createSignal<Place>();
+  // The place the file was opened at. An amendment changes only the target.
+  const [openedAt, setOpenedAt] = createSignal<Place>();
   // A jump within loaded rows changes the banner without reopening the file.
   const [arrival, setArrival] =
     createSignal<Pick<Place, "position" | "badge">>();
   function setPlace(next: Place) {
-    setArrival(next);
-    setFilePlace(next);
+    batch(() => {
+      setArrival(next);
+      setTarget(next);
+      setOpenedAt(next);
+    });
   }
-  const [source, setSource] = createSignal<FileInfo>();
+  const [source, setSource] = createSignal<Page>();
   const [viewer, setViewer] = createSignal<Viewer>();
   const [inbox, setInbox] = createSignal<Inbox>({
     queue: [],
@@ -163,6 +238,10 @@ export function App() {
     setArrivals(0);
   }
   createEffect(seenLauncher);
+  // Its repositories can have changed without an event.
+  createEffect(
+    on(launcher, (open) => open && refresh().catch(fail), { defer: true }),
+  );
   const [compact, setCompact] = createSignal(compactWindow());
   const [panelChoice, setSidebar] = createSignal<boolean>();
   const sidebar = () =>
@@ -184,7 +263,7 @@ export function App() {
     if (compactWindow()) setSidebar(false);
   };
   const [hidden, setHidden] = starting("viewer.hide_read");
-  const [summary, setSummary] = createSignal(false);
+  const [summary, setSummary] = createSignal<boolean | "note">(false);
   const [expanded, setExpanded] = createSignal(false);
   const [panel, setPanel] = createSignal<Panel>();
   const [choice, setChoice] = createSignal<Choice>();
@@ -207,35 +286,95 @@ export function App() {
   const [indexed, setIndexed] = createSignal<boolean>();
   const [indexes, setIndexes] = createSignal<Side>();
   const [indexChange, setIndexChange] = createSignal(0);
+  // When each of these last opened. The place that a load brings closes what was
+  // open when it was asked for. What a person opened since stays, and with it
+  // what they typed.
+  const openSince = { panel: 0, summary: 0, indexes: 0, launcher: 0, side: 0 };
+  const opens = { panel, summary, indexes, launcher, side: sidebar };
+  for (const name of Object.keys(opens) as (keyof typeof opens)[])
+    createEffect(() => {
+      if (opens[name]()) openSince[name] = performance.now();
+    });
+  // A build of an index, whoever started it, and what was said of the last one.
+  const [building, setBuilding] = createSignal("");
+  const builds = new Map<string, BuildState>();
+  function build(now: BuildState, restarted: boolean) {
+    setBuilding(
+      now.running
+        ? "Building index… · "
+        : now.waits
+          ? "Index build waiting… · "
+          : "",
+    );
+    const going = (state: BuildState) => state.running || state.waits;
+    const last = builds.get(now.repo);
+    builds.set(now.repo, now);
+    const failed = "An index build failed.";
+    const cut = "The index build ended when Review Master restarted.";
+    const old = "The index stays out of date for now.";
+    // None of them outlasts what it says.
+    const over = [...(going(now) ? [failed, cut] : []), now.gave_up ? "" : old];
+    if (messages().some((m) => over.includes(m.text)))
+      setMessages((items) => items.filter((m) => !over.includes(m.text)));
+    // The panel shows how each one ended.
+    if (!last || indexes()) return;
+    const { ended } = now;
+    const warn = (text: string) =>
+      toast(text, "failed", {
+        action: text === cut ? "Show" : "Show why",
+        run: () => setIndexes(statusSide),
+      });
+    if (restarted) {
+      if (going(last) && !going(now)) warn(cut);
+    } else if (now.gave_up && !last.gave_up) warn(old);
+    else if (ended && ended.id !== last.ended?.id) {
+      if (ended.failed) warn(failed);
+      else toast("The index is ready.");
+    }
+  }
   let statusSide: Side = "head";
   function toggleIndexes() {
     setSummary(false);
     if (indexes()) {
       setIndexes();
-      viewer()?.focus();
+      focusReader();
     } else setIndexes(statusSide);
   }
   function toggleSummary() {
     setIndexes();
-    setSummary(!summary());
+    setSummary(summary() !== true);
+  }
+  function wholeNote() {
+    setIndexes();
+    setSummary("note");
   }
   const [offline, setOffline] = createSignal("");
   const [messages, setMessages] = createSignal<Message[]>([]);
+  // Whether the reviews have been read at all.
+  const [initialized, setInitialized] = createSignal(false);
   const [ready, setReady] = createSignal(false);
   const [previousBase, setPreviousBase] = createSignal<string>();
+  const [touched, setTouched] = createSignal<{
+    at: Comparison;
+    ids: string[];
+  }>();
   const [explorer, setExplorer] = createSignal<ExplorerActions>();
   let compare: (() => void) | undefined;
   let started: Promise<void> | undefined;
   let navigation = 0,
     refreshId = 0,
-    initialized = false,
     checking = false,
     focusNext = false;
+  // What had the focus when a person asked for the content on its way.
+  let focusFrom: Element | null = null;
   const entry = () => view()?.entry;
   const review = () => entry()?.review;
   const rev = () => view()?.revision;
   const items = () => rev()?.items ?? [];
-  const path = () => place()?.target?.path;
+  // What depends only on the open file reads this. An amendment gives the
+  // place another target, which would run it again.
+  const path = createMemo(() => place()?.target?.path);
+  const checkedId = () => place()?.target?.checked?.id;
   // A jump keeps the reading-list position but does not make the new file
   // checkable. An amendment can also reuse the ID for a different target.
   const selectedItem = createMemo(() => {
@@ -247,12 +386,20 @@ export function App() {
       (i) => i.id === id && JSON.stringify(i.target) === JSON.stringify(target),
     );
   });
+  const selectedId = createMemo(() => selectedItem()?.id);
   const current = () => (place()?.item ? selectedItem() : undefined);
   const compared = createMemo(() =>
     place()?.base_revision === undefined
       ? !!payload()?.base
       : place()?.base_revision !== null,
   );
+  const num = () => rev()?.revision ?? 1;
+  const base = () =>
+    place()?.base_revision === undefined
+      ? payload()?.base?.requested
+      : place()?.base_revision
+        ? `Revision ${place()?.base_revision}`
+        : undefined;
   const destination = () =>
     review()
       ? { review_id: review()?.id ?? "", revision: num() }
@@ -266,6 +413,40 @@ export function App() {
     }),
     {},
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
+  // A version that was found while this one stays on screen. Another snapshot on
+  // screen ends it.
+  const [found, setFound] = createSignal<{
+    from: Comparison;
+    exploration_id?: string;
+    since: number;
+    stays: boolean;
+  }>();
+  const newer = () => {
+    const next = found();
+    return next?.from === snapshot() ? next : undefined;
+  };
+  // Who looks for a file or a text finds what is there now.
+  const newest = createMemo<Comparison>(
+    () => {
+      const next = newer();
+      const exploration_id = next?.exploration_id;
+      return next ? { ...snapshot(), exploration_id } : snapshot();
+    },
+    {},
+    { equals: sameSnapshot },
+  );
+  // The explorer reads another version than the one on screen when a person goes
+  // to it, not each time that one comes.
+  const [looked, setLooked] = createSignal<Record<"from" | "at", Comparison>>();
+  const goesTo = () => setLooked({ from: snapshot(), at: newest() });
+  const listed = createMemo<Comparison>(
+    () => {
+      const last = looked();
+      return last?.from === snapshot() ? last.at : snapshot();
+    },
+    {},
+    { equals: sameSnapshot },
   );
   // Only reload the tree when its query or the list's file membership
   // changes. In particular a check, title edit or note leaves it intact.
@@ -283,16 +464,35 @@ export function App() {
   // A base destination overrides New only for this visit, not the next file.
   const [baseVisit, setBaseVisit] = createSignal(false);
   const showingNew = () => newOnly() && !baseVisit();
-  const showingSplit = () => (newOnly() ? baseVisit() : split());
+  const splits = (now: Shown) => (now.newOnly ? now.baseVisit : now.split);
+  const layoutNow = () => ({
+    newOnly: newOnly(),
+    split: split(),
+    changes: changes(),
+    baseVisit: baseVisit(),
+  });
+  const showingSplit = () => splits(layoutNow());
   function arrive(next: Place) {
-    const base = next.range
-      ? next.range.side === "base"
+    const range = next.range ?? next.kept;
+    const base = range
+      ? range.side === "base"
       : !!next.target?.base_lines?.length ||
         (next.target?.base_lines?.length === 0 &&
           next.position?.side === "base");
-    setBaseVisit(base);
-    if (base && (newOnly() || next.item)) setChanges(false);
+    // A place that was shown before comes back as it was.
+    setBaseVisit(next.baseVisit ?? base);
+    if (
+      next.baseVisit === undefined &&
+      !next.changes &&
+      base &&
+      (newOnly() || next.item)
+    )
+      setChanges(false);
+    session.leave();
+    search.arrive(next.match);
+    if (summary() === "note") setSummary(false);
     setPlace(next);
+    if (next.opened) opened()[1](next.opened);
   }
   const layout = () => ({
     layout:
@@ -303,22 +503,45 @@ export function App() {
           : ("unified" as const),
     changes_only: compared() && changes(),
   });
-  // The runs of removed lines open in New only. They stay open in any
-  // layout, and fold with another file or comparison.
-  const fileKey = createMemo(() =>
-    JSON.stringify([snapshot(), place()?.target?.path]),
-  );
-  const opened = createMemo(on(fileKey, () => createSignal<number[]>([])));
-  const input = createMemo(() => {
+  // The lines that New only and Changes only leave out and were opened. They stay
+  // open in any layout and while the new file changes, and fold with another file.
+  // Back to a place opens those it had.
+  const opened = createMemo(on(path, () => createSignal(none)));
+  // Those that this layout leaves out, if any.
+  const used = (open: Opened, shown: Layout) =>
+    (shown.layout === "new" && open.removed.length) ||
+    (shown.changes_only && open.unchanged.length)
+      ? open
+      : undefined;
+  function inputAt(at: Comparison) {
     const target = place()?.target;
     if (!target) return;
     const shown = layout();
-    const runs = opened()[0]();
+    const open = opened()[0]();
     return {
-      ...query(snapshot(), target, shown, !place()?.item),
-      expanded: shown.layout === "new" && runs.length ? runs : undefined,
+      ...query(at, target, shown, !place()?.item),
+      expanded: used(open, shown),
     };
-  });
+  }
+  const input = createMemo(() => inputAt(snapshot()));
+  // Reads what another version shows here, so that the code does not go away
+  // until its rows are there.
+  async function readAhead(at: Comparison, kept?: number) {
+    const wanted = inputAt(at);
+    const here = viewer()?.position();
+    if (!wanted || !here) return;
+    const rows = openRows(wanted);
+    try {
+      const row = kept
+        ? await rows.destination("head", kept)
+        : await rows.destination(here.side, here.line);
+      if (kept && row !== undefined)
+        await rows.ensure(row - Rows.pageSize, row + Rows.pageSize);
+      return rows;
+    } catch {
+      // The page says itself what is wrong when it opens them.
+    }
+  }
   const active = () =>
     review()?.status === "pending" || review()?.status === "responded";
   const editable = () =>
@@ -333,8 +556,29 @@ export function App() {
   function notify(text: string, action?: string, run?: () => void) {
     setMessages((messages) => [...messages, { text, action, run }]);
   }
+  // Another build of the app has taken the place of the daemon. Each page says so
+  // once. The shell of the window stays the old one through a load, so there it is
+  // said again until the person has dismissed it.
+  let told = desktop && !!sessionStorage.getItem("rvw.updated");
+  function updated() {
+    if (told) return;
+    told = true;
+    const text = desktop
+      ? "Review Master was updated. Close this window and open it again to use the new version. Comment drafts are kept."
+      : "Review Master was updated. Reload this page to use the new version. Comment drafts are kept.";
+    const dismissed = () =>
+      desktop && sessionStorage.setItem("rvw.updated", "told");
+    setMessages((messages) => [...messages, { text, dismissed }]);
+  }
+  // Every read fails for the same reason in a browser that is not paired.
+  const repeats = (text: string) => !!offline() && text.endsWith(offline());
   const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
-  const fail = (e: unknown) => notify(reason(e));
+  // What it returns takes the message back.
+  const fail = (e: unknown) => {
+    const message = { text: reason(e), unreached: e instanceof TypeError };
+    setMessages((messages) => [...messages, message]);
+    return () => setMessages((items) => items.filter((m) => m !== message));
+  };
   // A new toast replaces the one on screen. A kept one stays until dismissed.
   // It comes first and in view, because the stack of notices can scroll.
   let notices!: HTMLElement;
@@ -361,13 +605,20 @@ export function App() {
   // The key and the button choose for this browser, until the setting changes.
   let wrapSetting = localStorage.getItem("rvw.wrap.setting") ?? "false";
   const look = appearance(
-    (text, key) => {
-      setMessages((messages) => messages.filter((m) => m.text !== text));
-      notify(text, "Show", () => {
-        look.find(key);
+    (text, keys) => {
+      const run = () => {
+        look.find(keys.length === 1 ? keys[0] : "");
         modal("settings");
-      });
+      };
+      setMessages((messages) => [
+        ...messages.filter((m) => m.unsaved?.join() !== keys.join()),
+        { text, unsaved: keys, action: "Show", run },
+      ]);
     },
+    (settled) =>
+      setMessages((messages) =>
+        messages.filter((m) => !m.unsaved || !settled(m.unsaved)),
+      ),
     scope,
     (on) => {
       if (String(on) === wrapSetting) return;
@@ -402,7 +653,19 @@ export function App() {
       });
       discussion = { id: navigation, show };
     },
+    () => follow.peeked(),
   );
+  // Goes by itself, unless nobody can see it or the pointer or the focus is on
+  // the notices. `rvw config undo` still takes the change back.
+  function passing(message: Message) {
+    const wait = () =>
+      setTimeout(() => {
+        if (document.hidden || notices.matches(":hover, :focus-within")) wait();
+        else setMessages((items) => items.filter((m) => m !== message));
+      }, behaviour("notify.setting_ms"));
+    wait();
+    return message;
+  }
   function setting(event: Notice) {
     if (event.file_diagnostics) {
       void look.refresh();
@@ -420,11 +683,9 @@ export function App() {
       return;
     if (event.changes?.some((c) => look.includes(c.key))) void look.load();
     if (event.changes?.length) void look.refresh();
-    if (event.changes?.some((c) => follow.keys.includes(c.key)))
-      follow.limits().catch(fail);
     if (event.changes?.some((c) => c.key === follow.setting))
       follow.settings().catch(fail);
-    if (event.changes?.some((c) => behaves(c.key))) loadBehaviour().catch(fail);
+    if (event.changes?.some((c) => behaves(c.key))) void loadBehaviour();
     if (event.name === "settings.warning") {
       notify(
         `Policy warning · ${event.repo ?? ""} ${JSON.stringify(event.warnings ?? event)}`,
@@ -452,25 +713,34 @@ export function App() {
         ...messages.filter(
           (m) => !m.appearance?.some((key) => keys.includes(key)),
         ),
-        {
+        passing({
           text: `Reader ${event.by.slice(8)} · ${text}`,
           appearance: keys,
           action: "Undo",
           run: () => act("undo_settings", { id: event.id }),
-        },
+        }),
       ]);
       return;
     }
     const text = some(
-      (changes ?? []).map(
-        (c) =>
-          `${c.key} → ${shorten(JSON.stringify(c.after))}${c.scope ? ` · ${c.scope}` : ""}`,
-      ),
+      (changes ?? []).map((c) => {
+        // The provider's address can hold a private path.
+        const value =
+          c.key === "assistant.address"
+            ? ""
+            : ` → ${shorten(typeof c.after === "string" ? c.after : JSON.stringify(c.after))}`;
+        return `${c.label ?? c.key}${value}${c.scope ? ` · ${c.scope}` : ""}`;
+      }),
     );
-    notify(`${event.by} changed ${text}`, "Undo", () =>
-      act("undo_settings", { id: event.id }),
-    );
+    const notice = passing({
+      text: `${changer(event.by)} changed ${text}`,
+      action: "Undo",
+      run: () => act("undo_settings", { id: event.id }),
+    });
+    setMessages((messages) => [...messages, notice]);
   }
+  const waits = (id: string) =>
+    inbox().queue.find((e) => e.review.id === id && !e.opened);
   async function announce({ review: r }: Entry) {
     const blocking = r.mode === "blocking";
     const keys = [
@@ -490,20 +760,116 @@ export function App() {
       // A review an agent waits on is worth a notice without its settings.
     }
     if (!told) return;
-    const title = `${blocking ? "Blocking review" : "New review"} · ${r.title}`;
-    notify(title, "Open", () => open({ review_id: r.id }));
+    if (!waits(r.id)) return;
+    const title = () => {
+      const { mode, title, latest_revision: n } = waits(r.id)?.review ?? r;
+      const kind = mode === "blocking" ? "Blocking review" : "New review";
+      return `${kind} · ${n > 1 ? `Revision ${n} · ` : ""}${title}`;
+    };
+    setMessages((messages) => [
+      ...messages.filter((m) => m.review !== r.id),
+      {
+        review: r.id,
+        get text() {
+          return title();
+        },
+        action: "Open",
+        run: () => open({ review_id: r.id }),
+      },
+    ]);
     if (
       alerts &&
       "Notification" in window &&
       Notification.permission === "granted"
     ) {
-      const alert = new Notification(title, { body: r.scope, tag: r.id });
+      const alert = new Notification(title(), { body: r.scope, tag: r.id });
       alert.onclick = () => {
         window.focus();
         open({ review_id: r.id });
       };
     }
   }
+  // A command such as `rvw open` brings another page into this window. While
+  // someone types, the rest of their text would run as keys there.
+  function typing() {
+    const field = document.activeElement;
+    return (
+      document.hasFocus() &&
+      (field instanceof HTMLTextAreaElement ||
+        (field instanceof HTMLInputElement && writable(field) && !!field.value))
+    );
+  }
+  // The page on its way here. Typing that begins before it arrives stops it.
+  let coming = "";
+  function opening(e: Event) {
+    const path = (e as CustomEvent<string>).detail;
+    coming = path;
+    if (typing()) {
+      e.preventDefault();
+      offer();
+    }
+  }
+  function typed() {
+    if (!coming || !typing()) return;
+    offer();
+    document.dispatchEvent(new Event("rvw-stay"));
+  }
+  function offer() {
+    const path = coming;
+    coming = "";
+    const id = /^\/r\/(rv_\w+)/.exec(path)?.[1] ?? "";
+    const { queue, history } = inbox();
+    const title = [...queue, ...history].find((e) => e.review.id === id)?.review
+      .title;
+    const view = /#view=(vw_\w+)/.exec(path)?.[1];
+    const go = () => location.assign(path);
+    setMessages((messages) => [
+      ...messages.filter((m) => m.opens === undefined),
+      {
+        text: `Ready to open · ${title ?? (id || "Another page")}`,
+        opens: id,
+        action: "Open",
+        offers: view,
+        run: () =>
+          view ? request("viewer_open", { view }).then(go, fail) : go(),
+      },
+    ]);
+    const say = (text: string) =>
+      setMessages((messages) =>
+        messages.map((m) =>
+          m.opens === id && m.offers === view ? { ...m, text } : m,
+        ),
+      );
+    const exploration_id = /#explore=(\w+)/.exec(path)?.[1];
+    type Who = { repo: string; agent: string; title?: string };
+    if (view)
+      request<Who>("viewer_offered", { view }).then(
+        ({ repo, agent, title: list }) => {
+          const what = [title ?? basename(repo), list].filter(Boolean);
+          say(`${agent} wants to show ${what.join(" · ")}`);
+        },
+        () => {},
+      );
+    else if (exploration_id)
+      request<{ repo: string }>("get_exploration", { exploration_id }).then(
+        ({ repo }) => say(`Ready to open · ${basename(repo)}`),
+        () => {},
+      );
+  }
+  // An agent hears that its page is offered for as long as this request lasts. It ends
+  // with the notice or with this page, and the notice ends with it.
+  const offered = createMemo(() => messages().find((m) => m.offers)?.offers);
+  createEffect(() => {
+    const view = offered();
+    if (!view) return;
+    const held = new AbortController();
+    onCleanup(() => held.abort());
+    request("viewer_offer", { view }, held.signal)
+      .catch(() => {})
+      .then(() =>
+        setMessages((messages) => messages.filter((m) => m.offers !== view)),
+      );
+  });
   // Only a response sent from this reader should take it back to the launcher.
   const deliveryKey = "rvw.awaitingDelivery";
   let awaitingDelivery = sessionStorage.getItem(deliveryKey);
@@ -533,7 +899,7 @@ export function App() {
   async function afterAnswer() {
     const place = behaviour("review.after_answer");
     if (place === "stay") return;
-    if (place === "next_review" && !initialized) {
+    if (place === "next_review" && !initialized()) {
       // After a reload the review can arrive before the queue.
       const here = navigation;
       await refresh().catch(fail);
@@ -562,7 +928,7 @@ export function App() {
     cursor = next.cursor;
     if (!next.arrivals && cursor !== seen) rememberSeen(cursor);
     setArrivals(next.arrivals);
-    if (initialized)
+    if (initialized())
       for (const item of next.queue) {
         const r = item.review;
         if (
@@ -579,8 +945,21 @@ export function App() {
         )
           void announce(item);
       }
-    initialized = true;
     setInbox(next);
+    setMessages((messages) =>
+      messages.filter((m) => {
+        const about = m.review || m.opens;
+        if (!about) return true;
+        const e = [...next.queue, ...next.history].find(
+          (e) => e.review.id === about,
+        );
+        // A command can also open a review that has its answer.
+        if (m.opens) return e?.review.status !== "withdrawn";
+        // An answer that can be undone brings the notice back.
+        return e?.review.status === "pending" && !e.opened;
+      }),
+    );
+    setInitialized(true);
     seenLauncher();
     if (
       updated &&
@@ -589,6 +968,7 @@ export function App() {
       shown?.revision === place()?.revision
     ) {
       const old = current();
+      const at = readerRange();
       const options = rev()?.options;
       if (
         options &&
@@ -596,15 +976,43 @@ export function App() {
           JSON.stringify(updated.view.revision.options)
       )
         updated.view.revision.options = options;
-      setView(updated.view);
+      batch(() => {
+        setView(updated.view);
+        if (old && !current()) amended(old, at);
+      });
       if (completed(updated.view.entry)) void afterAnswer();
-      if (old && !current())
-        notify("The list changed. Select an item again to check it off.");
     }
   }
-  async function act(action: string, data: object) {
+  // An amendment that leaves the reader's range in place keeps the item. The
+  // file stays open and only takes over the ranges.
+  function amended(old: Item, range: Place["range"]) {
+    const here = place();
+    const target = items().find((i) => i.id === old.id)?.target;
+    const lines = range?.side === "base" ? target?.base_lines : target?.lines;
+    if (
+      !here ||
+      !range ||
+      target?.path !== old.target.path ||
+      !lines?.some(([a, b]) => a === range.first && b === range.last)
+    ) {
+      notify("The list changed. Select an item again to check it off.");
+      return;
+    }
+    const next = {
+      ...here,
+      target,
+      kept: range,
+      // A rendered document has no line of its own to open again at.
+      position: here.position ?? { side: range.side, line: range.first },
+    };
+    setTarget(next);
+    update(state(next));
+    toast("The ranges of this item changed.");
+  }
+  async function act(action: string, data: object, done?: () => void) {
     try {
       await request(action, data);
+      done?.();
       await refresh();
     } catch (error) {
       fail(error);
@@ -615,14 +1023,32 @@ export function App() {
     document.querySelector<HTMLElement>(".reviewSettings :focus")?.blur();
     setPanel(undefined);
   }
+  // The code, the document or what is said in their place.
+  function focusReader() {
+    const reader =
+      viewer() ??
+      display()?.document ??
+      document.querySelector<HTMLElement>(".readingSurface > .empty");
+    reader?.focus();
+  }
+  function closeLauncher() {
+    setLauncher(false);
+    focusReader();
+  }
   function modal(name: Panel) {
     setSummary(false);
     setPanel(name);
   }
   function answer(option?: Choice) {
     setChoice(option);
+    // What is typed in a comment that is open is a draft from here on.
+    comments.close(false);
     modal("respond");
   }
+  const scrolled = (here: Place) => {
+    const doc = display()?.document;
+    if (doc || !display()) return doc?.scrolled() ?? here.scrolled;
+  };
   function state(here: Place, column?: number): Place {
     const position = viewer()?.position() ?? here.position;
     const active = position?.active;
@@ -643,6 +1069,11 @@ export function App() {
       changes: changes(),
       split: split(),
       newOnly: newOnly(),
+      baseVisit: baseVisit(),
+      rendered: rendered() ?? (display() ? documentMode() : undefined),
+      scrolled: scrolled(here),
+      opened: opened()[0](),
+      match: search.place(),
     };
   }
   // A selection can supply a different name than the pointer. Capture it
@@ -656,42 +1087,234 @@ export function App() {
   }
   function save(from?: Place) {
     const here = place();
-    if (here) remember(from ?? state(here), true);
+    if (here) update(from ?? state(here));
   }
+  type Shown = Pick<Place, "newOnly" | "split" | "changes" | "baseVisit">;
+  function show({ newOnly, split, changes, baseVisit }: Shown) {
+    if (newOnly !== undefined) setNewOnly(newOnly);
+    if (split !== undefined) setSplit(split);
+    if (changes !== undefined) setChanges(changes);
+    if (baseVisit !== undefined) setBaseVisit(baseVisit);
+  }
+  // The rendered document takes the keys that the code takes.
+  const reader = () => viewer() ?? display()?.document;
+  // These act on what is on screen. One that comes while something loads waits
+  // for it, and for those before it, so that quick presses end where slow ones
+  // do. The toolbar shows at once what they lead to. Buttons press them too.
+  interface Key {
+    kind: "layout" | "comparison" | "step" | "reload";
+    run: () => void;
+    // When it was pressed.
+    asked?: number;
+    look?: (now: Look) => Partial<Look>;
+    // A button says which layout, and that also holds for the next comparison.
+    button?: boolean;
+  }
+  // `on` is undefined where only a load can bring a comparison.
+  type Look = Required<Shown> & { on?: boolean; against?: string };
+  const [keys, setKeys] = createSignal<Key[]>([]);
+  // The load that is running, and the key it is for, which is still in `keys`.
+  let loading:
+    | {
+        id: number;
+        since: number;
+        // When a person or an agent chose the place that it brings.
+        asked: number;
+        key?: Key;
+        travels?: boolean;
+        // It only looks for changes yet, and then takes over what is on screen.
+        looks?: boolean;
+      }
+    | undefined;
+  // The revision that the running load was chosen for. Whatever runs next, or
+  // nothing, starts without one.
+  const [asked, setAsked] = createSignal<number>();
+  function runs(load?: NonNullable<typeof loading>) {
+    loading = load;
+    setAsked();
+  }
+  // What a load that starts now goes on with. Any other one is a new choice.
+  let acting: { key?: Key; asked?: number } | undefined;
+  const askedNow = () => acting?.asked ?? performance.now();
+  const busy = () => !!loading || keys().length > 0;
+  const lookNow = (): Look => ({
+    ...layoutNow(),
+    on: compared() || undefined,
+    against: base(),
+  });
+  const after = (now: Look, key: Key) => ({ ...now, ...key.look?.(now) });
+  const ahead = createMemo(() => keys().reduce(after, lookNow()));
+  const awaits = (kind: Key["kind"]) => keys().some((key) => key.kind === kind);
+  function press(key: Key) {
+    // A load that gets no answer does not hold up the next step for good.
+    const late =
+      loading &&
+      key.kind === "step" &&
+      performance.now() - loading.since > 10_000;
+    focusFrom = document.activeElement;
+    if (late) {
+      if (awaits("comparison"))
+        fail("The comparison took too long. Choose it again.");
+      stop();
+    }
+    setKeys((keys) => [...keys, { ...key, asked: askedNow() }]);
+    settle();
+    // The step led nowhere. Load the place that the address names again.
+    if (late && !loading && !launcher() && !isCurrent()) reopen();
+  }
+  const done = (key?: Key) =>
+    setKeys((keys) => (key ? keys.filter((other) => other !== key) : keys));
+  function settle() {
+    if (launcher()) setKeys([]);
+    for (let key = nextKey(); key; key = nextKey()) {
+      try {
+        goOn({ key, asked: key.asked }, key.run);
+      } finally {
+        if (!isFor(key)) done(key);
+      }
+    }
+  }
+  // The first one, unless it has to wait.
+  function nextKey(): Key | undefined {
+    const [key] = keys();
+    if (!loading || (loading.looks && key?.kind === "layout")) return key;
+  }
+  const isFor = (key: Key) => loading?.key === key;
+  function goOn<T>(from: NonNullable<typeof acting>, act: () => T) {
+    acting = from;
+    try {
+      return act();
+    } finally {
+      acting = undefined;
+    }
+  }
+  function landed() {
+    const key = loading?.key;
+    runs();
+    done(key);
+    settle();
+  }
+  function failed(id: number, error: unknown) {
+    fail(error);
+    if (loading?.id === id) landed();
+  }
+  // Another place overtakes a load and the steps after it. The layout and the
+  // comparison that were asked for still count there.
+  function moveOn() {
+    if (!acting) {
+      focusFrom = document.activeElement;
+      runs();
+      setReloading();
+      setKeys((keys) =>
+        keys.filter(({ kind }) => kind === "layout" || kind === "comparison"),
+      );
+      queueMicrotask(settle);
+    }
+    return ++navigation;
+  }
+  function begin() {
+    const load: NonNullable<typeof loading> = {
+      id: moveOn(),
+      since: performance.now(),
+      asked: askedNow(),
+      key: acting?.key,
+    };
+    runs(load);
+    return load;
+  }
+  // A comparison chosen by name takes the place of those before it. A layout
+  // stays, unless it came where they had left none to choose. A place with a
+  // layout of its own takes the place of all.
+  function drop(all = false) {
+    if (acting) return;
+    let now = lookNow();
+    setKeys((keys) =>
+      keys.filter((key) => {
+        const { on } = now;
+        now = after(now, key);
+        if (all || key.kind === "comparison") return false;
+        return key.button || on !== false;
+      }),
+    );
+  }
+  // A key turns a layout on or off, where there is a comparison.
+  function setLayout(button: boolean, next: (now: Shown) => Shown) {
+    press({
+      kind: "layout",
+      button,
+      look: (now) => (button || now.on !== false ? next(now) : {}),
+      run: () => {
+        if (button || compared()) preserve(() => show(next(layoutNow())));
+      },
+    });
+  }
+  interface Named {
+    name?: string;
+    run: () => void;
+  }
+  function compareWith({ name, run }: Named) {
+    drop();
+    moveOn();
+    press({
+      kind: "comparison",
+      look: () => ({ on: name !== undefined, against: name }),
+      run,
+    });
+  }
+  // Whether the rows of the place are there, or none will come.
+  let drawn = true;
+  // Whether the rows to come are those of a Reload.
+  let rereads = false;
+  let drew = () => {};
+  let afterLanding = () => {};
+  // Some rows never come. While others do, the daemon is only slow.
+  const drawing = () =>
+    new Promise<void>((done) => {
+      drew = done;
+      const wait = (seen: number) =>
+        setTimeout(
+          () => (rowReplies === seen ? done() : wait(rowReplies)),
+          2000,
+        );
+      wait(rowReplies);
+    });
+  const hasRows = ({ target }: Place) => !!target && !target.missing;
   function move(next: Place, initial = false, from?: Place) {
     const item = selectedItem();
     if (!next.item && item) next.reading = { id: item.id, target: item.target };
     // Filling in the explorer's default file must not cancel a pending open.
     if (!initial) {
-      navigation++;
+      moveOn();
       session.cancelOpeningJump();
       save(from);
-      dismissSidebar();
+      if (openSince.side <= askedNow()) dismissSidebar();
     }
     focusNext = !initial;
+    drawn = !hasRows(next);
     batch(() => {
       setExpanded(behaviour("viewer.expand_notes"));
       setRendered(startRendered(next.target));
       setDisplay();
       setReady(false);
-      if (next.changes !== undefined) setChanges(next.changes);
-      if (next.newOnly !== undefined) setNewOnly(next.newOnly);
+      show(next);
       arrive(next);
     });
-    remember(next, initial);
+    if (initial) update(next);
+    else remember(next);
   }
   function go(item: Item, itemJump = true, at: Partial<Place> = {}) {
+    round = Number.NEGATIVE_INFINITY;
     const { review_id, revision, base_revision } = snapshot();
+    // Its old lines bring the review's own comparison.
+    if (item.target.base_lines?.length && review_id) drop();
     if (
       item.target.base_lines?.length &&
       review_id &&
       base_revision !== undefined
     ) {
-      void open({
-        ...itemPlace({ review_id, revision }, item),
-        itemJump,
-        ...at,
-      });
+      const next = itemPlace({ review_id, revision }, item);
+      // An exploration gives the threads other places.
+      void open({ ...next, itemJump, ...at }, shot() ? undefined : "shown");
       return;
     }
     move({ ...itemPlace(snapshot(), item), itemJump, ...at });
@@ -701,85 +1324,153 @@ export function App() {
     const before = range.side === "base" ? (item.target.lines?.length ?? 0) : 0;
     return { ...range, index: before + range.index };
   }
-  function atRange({ index, side, first, last }: NonNullable<Place["range"]>) {
+  // Where the code already shows these lines, they stay.
+  function stays(path: string, side: Side, first: number, last?: number) {
+    const page = source();
+    const shown = side === "base" ? (page?.previous ?? page?.path) : page?.path;
+    return path === shown ? viewer()?.inView(side, first, last) : undefined;
+  }
+  // A path says that the item is from the snapshot on screen.
+  function atRange(range: NonNullable<Place["range"]>, path?: string) {
+    const { index, side, first, last } = range;
+    const offset = path ? stays(path, side, first, last) : undefined;
     return {
       range: { index, side, first, last },
       changes: false,
       split: split(),
+      baseVisit: undefined,
+      match: undefined,
       position: {
         side,
         line: first,
-        active: { side, line: first, column: 1, offset: 0 },
+        active: { side, line: first, column: 1, offset },
       },
     };
   }
   function goRange(item: Item, range: ItemRange) {
     batch(() => {
-      go(item, true, atRange(displayed(item, range)));
+      go(item, true, atRange(displayed(item, range), item.target.path));
       setRendered(false);
     });
   }
   function file(path: string) {
-    move({ ...snapshot(), target: { path } });
+    const item = selectedItem();
+    const reading = item && { id: item.id, target: item.target };
+    const next = { ...newest(), target: { path }, reading };
+    if (!newer()) return move(next);
+    dismissSidebar();
+    open(next);
   }
-  function showLayout(splitView: boolean) {
-    preserve(() => {
-      setNewOnly(false);
-      setSplit(splitView);
+  // The name that a file of the last commit has in the working tree. A
+  // comparison opens it under that name by itself.
+  async function newName(old: string) {
+    const here = place();
+    if (!here || compared() || !git() || !payload()?.head.live) return;
+    const { exploration_id } = await capture({
+      from: snapshot(),
+      compare: "HEAD",
     });
-  }
-  function showNew(value: boolean) {
-    preserve(() => {
-      setBaseVisit(false);
-      setNewOnly(value);
+    const { files } = await request<{ files: FileInfo[] }>("file_tree", {
+      exploration_id,
+      include: `^${old.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}$`,
     });
+    const file = files.find((f) => f.previous === old);
+    if (!file) return;
+    const { path } = file;
+    return { path, open: () => move({ ...here, target: { path } }) };
   }
+  // Without a value, these turn it on or off.
+  function showSplit(on?: boolean) {
+    setLayout(on !== undefined, (now) => ({
+      newOnly: false,
+      split: on ?? !splits(now),
+    }));
+  }
+  function showNew(on?: boolean) {
+    setLayout(on !== undefined, (now) => ({
+      newOnly: on ?? !(now.newOnly && !now.baseVisit),
+      baseVisit: false,
+    }));
+  }
+  function showChanges(on?: boolean) {
+    setLayout(on !== undefined, (now) => ({ changes: on ?? !now.changes }));
+  }
+  // Also while the code is drawn again and is about to take it.
+  const focusInCode = () =>
+    document.activeElement?.classList.contains("code") ||
+    (focusNext && document.activeElement === document.body);
   function preserve(
     action: () => void,
-    focused = document.activeElement?.classList.contains("code") ?? false,
-    position?: Position,
+    focused = focusInCode(),
+    at?: Pick<Place, "position" | "scrolled">,
   ) {
     const here = place();
     if (!here) return;
     batch(() => {
+      const kept = readerRange();
+      const was = showing();
       action();
+      const next = { ...state(here), kept, ...at };
+      update(next);
+      if (showing() === was) return;
       focusNext = focused;
-      const next = state(here);
-      if (position) next.position = position;
+      drawn = !hasRows(next);
       setPlace(next);
-      remember(next, true);
     });
   }
+  // The file opens again, at the same place, only when this changes.
+  const showing = () => JSON.stringify([input(), wrap(), rendered()]);
   // Open the runs, or fold them if they are all open. A click made before
   // the last one is answered adds to it, and one answer then shows both.
-  let expanding:
-    | { file: ReturnType<typeof opened>; runs: number[] }
-    | undefined;
+  let expanding: { file: ReturnType<typeof opened>; open: Opened } | undefined;
   async function expandRemoved(
-    keys: number[],
+    kind: Kind,
+    keys: Interval[],
     place?: (next: Rows) => Promise<Position | undefined>,
+    show?: boolean,
   ) {
     const from = input();
     if (!from) return;
     const file = opened();
-    const [runs, setRuns] = file;
-    const before = expanding?.file === file ? expanding.runs : runs();
-    const others = before.filter((n) => !keys.includes(n));
-    const open = keys.some((n) => !before.includes(n));
-    const mine = { file, runs: open ? [...others, ...keys] : others };
+    const [last, setOpen] = file;
+    const base = source()?.before?.id;
+    const before = expanding?.file === file ? expanding.open : last();
+    // The runs of another old file have other lines.
+    const known = before.base === base ? before : none;
+    const runs = known[kind];
+    // A change can have split a run. Its other part stays as it is.
+    const others = keys.reduce<Interval[]>(
+      (runs, [first, last]) =>
+        runs.flatMap(([a, b]) =>
+          [
+            [a, Math.min(b, first - 1)] as Interval,
+            [Math.max(a, last + 1), b] as Interval,
+          ].filter(([a, b]) => a <= b),
+        ),
+      runs,
+    );
+    const opens =
+      show ?? keys.some((key) => !runs.some((run) => overlaps(run, key)));
+    const open = {
+      ...known,
+      base,
+      [kind]: opens ? [...others, ...keys] : others,
+    };
+    const mine = { file, open };
     expanding = mine;
     const current = () => expanding === mine && opened() === file;
     try {
       const next = openRows({
         ...from,
-        expanded: mine.runs.length ? mine.runs : undefined,
+        expanded: used(open, from),
       });
       await next.ready;
       const position = await place?.(next);
       if (!current()) return;
       // Another layout can have replaced the code the place was taken from.
-      if (input() === from) preserve(() => setRuns(mine.runs), true, position);
-      else preserve(() => setRuns(mine.runs));
+      if (input() === from)
+        preserve(() => setOpen(open), true, position && { position });
+      else preserve(() => setOpen(open));
     } catch (e) {
       if (current()) fail(e);
     } finally {
@@ -788,16 +1479,22 @@ export function App() {
   }
   // Whether newly opened content takes the keyboard.
   function takeFocus() {
+    const now = document.activeElement;
+    // Another control that got the focus meanwhile keeps it.
+    const moved =
+      now !== document.body && now !== focusFrom && focusFrom?.isConnected;
     const take =
       focusNext &&
+      !(moved && !now?.classList.contains("code")) &&
       !comments.visible() &&
       !panel() &&
       !launcher() &&
-      !document.activeElement?.matches("input,textarea");
+      !now?.matches("input,textarea");
     if (take) focusNext = false;
     return take;
   }
-  function comparison(base_revision?: number | null) {
+  // `seek` goes to what differs, instead of keeping the place.
+  function comparison(base_revision?: number | null, seek = false) {
     const { review_id, revision } = snapshot();
     const submitted = { review_id, revision, base_revision };
     // Only Submitted resets both sides. Copy an earlier head as the base
@@ -805,23 +1502,39 @@ export function App() {
     if (shot() && base_revision !== undefined)
       choose(
         base_revision === null ? { compare: null } : { restore: submitted },
+        seek,
       );
-    else changeSnapshot(submitted);
+    else changeSnapshot({ ...submitted, seek });
   }
   let interrupted: { seq: number; id: number; failures: number } | undefined;
-  async function open(
-    route: Partial<Place>,
-    mode?: "replace" | "restore" | "startup" | { show: number },
+  // "shown" is another comparison of the revision on screen, which events keep
+  // current.
+  type Opening = "restore" | "startup" | "shown";
+  function open(route: Partial<Place>, mode?: Opening) {
+    drop(mode === "restore" || route.review_id !== review()?.id);
+    // A person who goes to a place sees its line, whatever Find covers since.
+    if (route.position)
+      route = { ...route, position: { ...route.position, findBar: undefined } };
+    return load(route, mode);
+  }
+  async function load(
+    route: Partial<Place> & { seek?: boolean },
+    mode?: Opening | "replace" | { show: number },
+    late?: Promise<void>,
   ) {
     const restore = mode === "restore";
     const startup = mode === "startup";
+    if (restore || startup) route = sound(route);
     const replace = restore || startup || mode === "replace";
     const seq = typeof mode === "object" ? mode.show : undefined;
     const retry = interrupted?.seq === seq ? interrupted : undefined;
     // A file choice during reconnect cancels only the interrupted command.
     if (retry && retry.id !== navigation) return;
     follow.close();
-    const id = ++navigation;
+    // What came after the first delivery still does.
+    const { id, asked } = retry
+      ? goOn({ asked: loading?.asked }, begin)
+      : begin();
     // Before registration there is no show for the event stream to replay.
     // Retry only the failed read, keeping the same navigation and snapshot.
     async function read<T>(load: () => Promise<T>): Promise<T> {
@@ -852,11 +1565,19 @@ export function App() {
       }
       if (!route.review_id && !route.exploration_id) {
         setLauncher(true);
+        landed();
         return;
       }
       let observed = refreshId;
-      let { view: data, shot: exploration } = await read(() => loadView(route));
+      const shown = mode === "shown" ? view() : undefined;
+      let { view: data, shot: exploration } = shown
+        ? { view: shown, shot: undefined }
+        : await read(() => loadView(route));
+      await late;
       if (navigation !== id) return;
+      if (late && route.position)
+        route.position = { baseId: "", ...route.position };
+      if (late) route.position = viewer()?.position() ?? route.position;
       const git = exploration?.git !== false;
       let layoutSetting = git ? undefined : "unified";
       let markdownSetting = openMarkdown;
@@ -923,6 +1644,21 @@ export function App() {
         if (navigation !== id) return;
       }
       const revision = data.revision;
+      let change: Place["change"];
+      if (route.seek && route.target) {
+        const { path } = route.target;
+        const { files, first } = await changedAround(snapshot, path);
+        if (navigation !== id) return;
+        const to = files.some((f) => f.path === path || f.previous === path)
+          ? path
+          : first?.changed && first.path;
+        const item = revision.items.find((i) => i.target.path === to);
+        const reading = item && { id: item.id, target: item.target };
+        if (to) {
+          route = { target: { path: to }, reading };
+          change = "first";
+        }
+      }
       const target = route.item
         ? revision.items.find((i) => i.id === route.item)
         : (revision.items.find((item) => !checked(data.checks, item)) ??
@@ -941,15 +1677,22 @@ export function App() {
           ? {
               ...snapshot,
               target: initial,
+              change,
               item: route.item,
               itemJump: route.itemJump,
               range: route.range,
+              kept: route.kept,
               position: route.position,
               reading: route.reading,
               badge: route.badge,
               changes: route.changes,
               split: route.split,
               newOnly: route.newOnly,
+              baseVisit: route.baseVisit,
+              rendered: route.rendered,
+              scrolled: route.scrolled,
+              opened: route.opened,
+              match: route.match,
             }
           : target
             ? {
@@ -970,52 +1713,71 @@ export function App() {
       if (route.item && !target)
         notify("This item is no longer on the reading list.");
       if (!restore && !replace) save();
-      if (!restore) remember(next, replace);
-      dismissSidebar();
+      if (restore) {
+        returned(next);
+        locations.returned(next);
+      } else if (replace && !startup) update(next);
+      else remember(next, startup);
+      if (openSince.side <= asked) dismissSidebar();
       setPreviousBase(undefined);
-      focusNext =
-        !place() ||
-        !replace ||
-        restore ||
-        document.activeElement?.classList.contains("code") === true;
+      focusNext = !place() || !replace || restore || focusInCode();
+      drawn = !hasRows(next);
       batch(() => {
         if (layoutSetting) {
           setNewOnly(layoutSetting === "new");
           setSplit(layoutSetting === "split");
           setChanges(layoutSetting === "changes_only");
         }
-        if (next.changes !== undefined) setChanges(next.changes);
-        if (next.newOnly !== undefined) setNewOnly(next.newOnly);
-        if (next.split !== undefined) setSplit(next.split);
+        show(next);
         setShot(exploration);
         setPending();
         setWatchError("");
         setView(data);
         openMarkdown = markdownSetting;
         setRendered(
-          initial?.lines || initial?.base_lines || next.range
-            ? false
-            : startRendered(next.target),
+          next.rendered ??
+            (initial?.lines || initial?.base_lines || next.range
+              ? false
+              : startRendered(next.target)),
         );
         setExpanded(behaviour("viewer.expand_notes"));
         setReady(false);
         if (seq === undefined) session.navigate(next);
         arrive(next);
-        setLauncher(false);
-        setSummary(
-          behaviour("viewer.open_summary") &&
-            !!route.review_id &&
-            another &&
-            !restore,
-        );
-        setIndexes();
-        closePanel();
+        if (openSince.launcher <= asked) setLauncher(false);
+        if (openSince.summary <= asked && openSince.indexes <= asked) {
+          setSummary(
+            behaviour("viewer.open_summary") &&
+              !!route.review_id &&
+              another &&
+              !restore &&
+              openSince.panel <= asked,
+          );
+          setIndexes();
+        }
+        if (openSince.panel <= asked) closePanel();
       });
       if (completed(data.entry)) void afterAnswer();
+      // Opening the newest revision answers its notice. Other windows hear of it.
+      if (
+        route.review_id &&
+        revision.revision === data.entry?.review.latest_revision
+      )
+        setMessages((messages) =>
+          messages.filter(
+            (m) => ![m.review, m.opens].includes(route.review_id),
+          ),
+        );
+      landed();
       document.title = `${revision.title} · Review Master`;
       // A show can open a review directly on a custom comparison.
       if (route.review_id && (!here || !route.exploration_id))
-        request("opened", { review_id: route.review_id }).catch(fail);
+        request("opened", {
+          review_id: route.review_id,
+          revision: revision.revision,
+          // Then nobody chose it.
+          agent: startup && !!session.requested,
+        }).catch(fail);
       if (revision.revision > 1) {
         request<View>("get_review", {
           ...snapshot,
@@ -1037,23 +1799,24 @@ export function App() {
           throw error;
         }
         if (startup && session.requested) session.abandon();
-        fail(error);
         if (!view()) setLauncher(true);
+        failed(id, error);
       }
     }
   }
   async function explore(repo: string) {
-    const id = ++navigation;
+    const load = begin();
     try {
       const result = await capture({ repo });
-      if (navigation === id) await open(result);
+      if (loading === load) await goOn(load, () => open(result));
     } catch (e) {
-      fail(e);
+      failed(load.id, e);
     }
   }
   function changeSnapshot(
-    next: Comparison,
+    next: Comparison & { seek?: boolean },
     mode?: "replace" | { show: number },
+    kept?: ReturnType<Viewer["carried"]>,
   ) {
     const here = place();
     if (!here) return;
@@ -1062,122 +1825,355 @@ export function App() {
     const target = here.target?.checked
       ? { path: source()?.path ?? here.target.path }
       : here.target;
-    return open(
+    const position = kept?.position ?? viewer()?.position() ?? here.position;
+    let match = search.place();
+    if (match && kept) {
+      const line = kept.line(match.side as Side, match.line);
+      match = line ? { ...match, line } : undefined;
+    }
+    const { checked, lines, base_lines } = here.target ?? {};
+    // Only the rows say which new line an old one leads to, and where a Reload
+    // finds the line again. Without them it is the one of its number.
+    const old = position
+      ? (rereads && position.same) ||
+        ([position.side, position.active?.side].includes("base") &&
+          (position.baseId === undefined || !compared()))
+      : base_lines?.length;
+    const side = checked?.side ?? (lines?.length ? undefined : "base");
+    const line = side && (side === "base" ? base_lines : lines)?.[0]?.[0];
+    const shown = line ? { side, line, baseId: "" } : undefined;
+    rereads = mode === "replace";
+    return load(
       {
         ...next,
         item: here.item,
         reading: here.reading,
+        range: here.range,
+        kept: here.kept,
+        baseVisit: baseVisit(),
+        scrolled: scrolled(here),
+        match,
         target,
-        position: viewer()?.position() ?? here.position,
+        position: position ?? shown,
       },
       mode,
+      old && !drawn ? drawing() : undefined,
     );
   }
   let lastComparison: Comparison | undefined;
   let lastScope: string | undefined;
-  async function choose(selection: {
-    at?: string;
-    compare?: string | null;
-    restore?: Comparison;
-  }) {
+  let lastBase: string | undefined;
+  function keepComparison(from?: Comparison) {
+    lastScope = scope();
+    lastComparison = from;
+    lastBase = base();
+  }
+  async function choose(
+    selection: {
+      at?: string;
+      compare?: string | null;
+      restore?: Comparison;
+    },
+    seek = false,
+  ) {
     follow.close();
-    const from = snapshot(),
-      id = ++navigation;
+    const from = snapshot();
+    const load = begin();
     try {
       const result = await capture({ from, ...selection });
-      if (id !== navigation || snapshot() !== from) return;
-      lastScope = scope();
-      if (selection.compare === null && compared()) lastComparison = from;
-      else lastComparison = undefined;
-      changeSnapshot({
-        review_id: from.review_id,
-        revision: from.revision,
-        exploration_id: result.exploration_id,
-        base_revision: selection.at
-          ? (from.base_revision ?? undefined)
-          : selection.restore?.base_revision,
-      });
+      if (loading !== load) return;
+      keepComparison(
+        selection.compare === null && compared() ? from : undefined,
+      );
+      goOn(load, () =>
+        changeSnapshot({
+          review_id: from.review_id,
+          revision: from.revision,
+          exploration_id: result.exploration_id,
+          base_revision: selection.at
+            ? (from.base_revision ?? undefined)
+            : selection.restore?.base_revision,
+          seek,
+        }),
+      );
     } catch (e) {
-      fail(e);
+      failed(load.id, e);
     }
   }
-  function toggleComparison() {
-    if (compared()) {
-      lastScope = scope();
-      lastComparison = snapshot();
-      comparison(null);
-    } else if (
-      lastComparison &&
+  const submittedBase = (): Named => ({
+    name: rev()?.payload.base?.requested,
+    run: () => comparison(),
+  });
+  const earlier = (n: number, seek = false): Named => ({
+    name: `Revision ${n}`,
+    run: () => comparison(n, seek),
+  });
+  // The comparison that `d` turns on.
+  function nextComparison(): Named {
+    const last = lastComparison;
+    if (
+      last &&
       lastScope === scope() &&
-      lastComparison.review_id === snapshot().review_id &&
-      lastComparison.revision === snapshot().revision
-    ) {
-      if (shot() || lastComparison.exploration_id)
-        choose({ restore: lastComparison });
-      else changeSnapshot(lastComparison);
-    } else if (review() && !shot() && rev()?.payload.base) comparison();
-    else if (review() && !shot() && num() > 1) comparison(num() - 1);
-    else choose({ compare: "HEAD" });
+      last.review_id === snapshot().review_id &&
+      last.revision === snapshot().revision
+    )
+      return {
+        name: lastBase,
+        run: () => {
+          if (shot() || last.exploration_id) choose({ restore: last });
+          else changeSnapshot(last);
+        },
+      };
+    if (review() && !shot() && rev()?.payload.base) return submittedBase();
+    if (review() && !shot() && num() > 1) return earlier(num() - 1);
+    return { name: "HEAD", run: () => choose({ compare: "HEAD" }) };
+  }
+  function swapComparison() {
+    press({
+      kind: "comparison",
+      look: ({ on }) =>
+        on
+          ? { on: false, against: undefined }
+          : { on: true, against: base() ?? nextComparison().name },
+      run: () => {
+        if (!compared()) return nextComparison().run();
+        keepComparison(snapshot());
+        comparison(null);
+      },
+    });
   }
   createEffect(() => {
     const from = snapshot();
     const current = shot();
     const watching = path();
-    if (
-      !current ||
-      ![current.revision.payload.head, current.revision.payload.base].some(
-        (s) => s?.live,
-      )
-    )
-      return;
+    // It was said of the file that was open before.
+    setPending();
+    if (!current || !live()) return;
     let stopped = false,
       running = false;
+    // While Changed on disk waits, only what brings these lines back can change the
+    // screen. So the page looks less and less often, and at once when nothing that a
+    // person has open or marked holds it any more, or when they rest at other lines.
+    const every = behaviour("viewer.refresh_ms");
+    let pause = every;
+    let again = 0;
+    let held = false;
+    // The lines on screen at the last look, and a moment ago.
+    let looked = "";
+    let passing = "";
+    function waits(exploration_id: string, holds: boolean) {
+      setPending(exploration_id);
+      held = holds;
+      pause = Math.min(2 * pause, Math.max(60_000, every));
+      again = performance.now() + pause;
+    }
+    // Peek, a list, a jump that waits for the index, a card and marked text would
+    // go with the next version, which can come every few seconds. A pointer can
+    // rest on a name for hours, and text can stay marked, so those two hold it up
+    // for a minute. When the open file changed they wait for Reload, as marked ranges
+    // do, which have the line numbers of this version.
+    function reads(changed: boolean) {
+      if (follow.waits() || follow.peeked() || locations.pins().length)
+        return true;
+      const { lines, base_lines } = input() ?? {};
+      if (changed && (lines?.length || base_lines?.length || viewer()?.marks()))
+        return true;
+      if (!changed && Date.now() - (newer()?.since ?? 0) > 60_000) return false;
+      const marked = viewer()?.marked();
+      return (
+        !!document.querySelector(".signature") ||
+        // Not the text that is selected in a field.
+        (marked ? !marked.clicked : !(getSelection()?.isCollapsed ?? true))
+      );
+    }
     const timer = setInterval(async () => {
       if (
         running ||
         document.hidden ||
-        pending() ||
         comments.visible() ||
         launcher() ||
         panel()
       )
         return;
+      const lines = String(viewer()?.seen());
+      const rests = lines !== looked && lines === passing;
+      passing = lines;
+      if (
+        pending() &&
+        performance.now() < again &&
+        (held ? reads(true) : !rests)
+      )
+        return;
+      looked = lines;
       running = true;
       try {
         const id = navigation;
-        const result = await capture({ from, refresh: true, watching });
-        if (stopped || id !== navigation) return;
+        const seen = viewer()?.seen();
+        const result = await capture({ from, refresh: true, watching, seen });
+        if (stopped || id !== navigation || busy()) return;
         if (result.unchanged) {
           setWatchError("");
+          setPending();
+          setFound();
+          pause = every;
           return;
         }
         setWatchError("");
-        if (result.changed || comments.visible())
-          setPending(result.exploration_id);
-        else
-          changeSnapshot(
-            { ...from, exploration_id: result.exploration_id },
-            "replace",
-          );
+        const { exploration_id, changed = false } = result;
+        if (comments.visible()) waits(exploration_id, true);
+        else {
+          const since = newer()?.since;
+          // A pointer that passes a name does not bring the notice.
+          const stays = since !== undefined;
+          setFound({ from, exploration_id, since: since ?? Date.now(), stays });
+          const holds = reads(changed);
+          if (changed && (holds || !result.seen_at))
+            return waits(exploration_id, holds);
+          if (!changed) {
+            setPending();
+            pause = every;
+          }
+          if (holds) return;
+          const next = { ...from, exploration_id };
+          // First, or the rows ask for an index that starts from nothing.
+          await goesOn(from, next);
+          const rows = await readAhead(next, result.seen_at);
+          const kept =
+            rows && seen && result.seen_at
+              ? viewer()?.carried(rows, seen, result.seen_at)
+              : undefined;
+          // Scrolled meanwhile, it only looks again.
+          const same = String(viewer()?.seen()) === String(seen);
+          if (changed && !kept && same && !stopped && id === navigation)
+            waits(exploration_id, false);
+          if (
+            (changed && !kept) ||
+            stopped ||
+            id !== navigation ||
+            busy() ||
+            comments.visible() ||
+            launcher() ||
+            panel() ||
+            reads(changed)
+          )
+            await goesOn(next, from);
+          // Nobody asked for it, so it closes nothing.
+          else goOn({ asked: 0 }, () => changeSnapshot(next, "replace", kept));
+        }
       } catch (e) {
         if (!stopped) setWatchError(String(e));
       } finally {
         running = false;
       }
-    }, behaviour("viewer.refresh_ms"));
+    }, every);
     onCleanup(() => {
       stopped = true;
       clearInterval(timer);
     });
   });
+  // The navigation that a Reload under way belongs to.
+  const [reloading, setReloading] = createSignal<number>();
+  // What was found when the button came can be old by now, or a file that was
+  // only half written. Look again, which takes seconds in a large repository.
+  const reloads = () => reloading() !== undefined || awaits("reload");
+  async function reload() {
+    if (reloads() && !acting) return;
+    // Back and Forward show their place first.
+    if (loading && !isCurrent()) {
+      const run = () => payload()?.head.live && void reload();
+      return press({ kind: "reload", run });
+    }
+    const from = snapshot();
+    const load = begin();
+    load.looks = true;
+    let mine = load.id;
+    setReloading(mine);
+    // A comment that is open closes now, and keeps its draft.
+    comments.close(false);
+    try {
+      const { unchanged, exploration_id } = await capture({
+        from,
+        refresh: true,
+      });
+      if (loading !== load) return;
+      if (unchanged) {
+        setPending();
+        setFound();
+        landed();
+        return;
+      }
+      const opening = goOn(load, () =>
+        changeSnapshot({ ...from, exploration_id }, "replace"),
+      );
+      mine = navigation;
+      setReloading(mine);
+      await opening;
+    } catch (e) {
+      failed(load.id, e);
+    } finally {
+      // It can have been stopped and another one started.
+      if (reloading() === mine) setReloading();
+    }
+  }
+  const ReloadButton = () => (
+    <button
+      type="button"
+      class="link"
+      aria-disabled={reloads()}
+      onClick={reload}
+    >
+      {reloads() ? "Reloading…" : "Reload"}
+    </button>
+  );
+  // What a person opens meanwhile would close when the new code comes, and the
+  // rest of their typing would run as keys. It stops the Reload, and the button
+  // stays. What still waits for the Reload would do the same, so it goes too,
+  // except for a layout, which closes only a comment.
+  //
+  // An answer, a comment and a new entry of the list are for the revision on
+  // screen, so they stop any load that would bring another one.
+  createEffect(
+    on(
+      () => [
+        comments.visible(),
+        panel() === "respond" || panel() === "add",
+        !!panel(),
+        launcher(),
+        session.open(),
+        !!summary(),
+        !!indexes(),
+      ],
+      (now, before) => {
+        const since = now.map((open, i) => open && !before?.[i]);
+        const writes = loading && (since[0] || since[1]);
+        if (writes || (reloading() !== undefined && since.includes(true))) {
+          // A new version that comes by itself is not missed.
+          if (writes && loading?.asked)
+            toast("Stopped opening another page, to keep this one.");
+          // The browser has not gone to the other entry yet.
+          refused = !!loading?.travels && isCurrent();
+          drop(comments.visible());
+          moveOn();
+          // Back had already gone to the entry of the other place.
+          const here = place();
+          if (here && !isCurrent() && !comeBack()) remember(state(here));
+        }
+      },
+    ),
+  );
   function visit(at: Comparison, location: Location, from?: Place) {
     const { target, column = 1, lastColumn, badge } = location;
     const side = target.base_lines ? "base" : "head";
     const line = (target.base_lines ?? target.lines)?.[0]?.[0] ?? 1;
+    const here = place(),
+      v = viewer(),
+      page = v?.rows.page;
+    const same = JSON.stringify(at) === JSON.stringify(snapshot());
+    const offset = same ? stays(target.path, side, line) : undefined;
     const position = {
       side,
       line,
-      active: { side, line, column, lastColumn, offset: 0 },
+      active: { side, line, column, lastColumn, offset },
     } as const;
     const next: Place = {
       ...at,
@@ -1188,13 +2184,10 @@ export function App() {
       changes: false,
       badge: badge && [badge, side, `line ${line}`].join(" · "),
     };
-    if (JSON.stringify(at) !== JSON.stringify(snapshot())) {
+    if (!same) {
       open(next);
       return;
     }
-    const here = place(),
-      v = viewer(),
-      page = v?.rows.page;
     if (
       badge &&
       here &&
@@ -1205,8 +2198,10 @@ export function App() {
     ) {
       const row = v.rows.loaded(side, line);
       if (row !== undefined) {
-        navigation++;
+        moveOn();
+        follow.close();
         save(from);
+        session.leave();
         // The first arrival banner takes height from the code viewport.
         // Scroll against the space the destination will actually have.
         setArrival(next);
@@ -1220,13 +2215,15 @@ export function App() {
       setRendered(false);
     });
   }
-  const locations = locationLists(() => place()?.target?.checked?.id, visit);
+  const locations = locationLists(checkedId, visit);
   const follow = followCode(
     snapshot,
     viewer,
     locations,
     originFor,
     visit,
+    (side) => payload()?.[side]?.omitted ?? [],
+    (name) => search.all(name),
     fail,
   );
   createEffect(
@@ -1238,69 +2235,152 @@ export function App() {
   );
   const search = searchTools(
     snapshot,
+    newest,
     path,
     viewer,
     compared,
     showingNew,
     locations,
     follow,
+    // Find reads the source, and all of it.
     () => {
-      setRendered(false);
-      setChanges(false);
+      const doc = display()?.document;
+      const at = doc?.scrolled();
+      const file = path();
+      const before = { rendered: rendered(), changes: changes() };
+      const position: Position | undefined = doc &&
+        at && { side: doc.side, line: at.line, offset: 0, passive: true };
+      preserve(
+        () => {
+          if (doc || !display()) setRendered(false);
+          setChanges(false);
+        },
+        false,
+        position && { position },
+      );
+      if (!doc) return;
+      // Near its end the source cannot stand at the line of the document. Lines
+      // that wrap get their heights, and the source its place, in a frame.
+      const top = () => document.querySelector(".code")?.scrollTop ?? 0;
+      let stood: number | undefined;
+      const stand = () => {
+        stood = top();
+      };
+      afterLanding = () => {
+        stand();
+        requestAnimationFrame(() => requestAnimationFrame(stand));
+      };
+      return () => {
+        if (path() !== file || rendered() !== false) return;
+        // Whoever read on in the source goes on from there. A line or two is
+        // not reading on, and nor is scrolling down to a line further up.
+        const now = viewer()?.position();
+        const moved = top() - (stood ?? top());
+        const stayed =
+          !now ||
+          !at ||
+          Math.abs(now.line - at.line) < 2 ||
+          Math.abs(moved) < 40 ||
+          (moved > 0 && now.line < at.line);
+        return () =>
+          preserve(
+            () => {
+              setRendered(before.rendered);
+              setChanges(before.changes);
+            },
+            true,
+            stayed ? { scrolled: at } : undefined,
+          );
+      };
     },
     fail,
   );
   const session = agents(
     snapshot,
-    () => place()?.target,
+    scope,
+    path,
+    checkedId,
     () => current()?.note,
     viewer,
+    source,
     explorer,
     locations,
     search.stop,
-    async ({ snapshot: shot, seq }, target) => {
+    async ({ snapshot: shot, seq, compare, opening }, target) => {
+      const running = loading?.key;
+      // Keys come after the comparison that the window opened with, and after
+      // a show that is sent again.
+      if (
+        (compare || target?.base_lines) &&
+        !opening &&
+        interrupted?.seq !== seq
+      )
+        drop();
       if (target) {
         setChanges(false);
-        await open({ ...shot, target }, { show: seq });
-      } else {
-        lastScope = scope();
-        lastComparison = compared() ? snapshot() : undefined;
+        await load({ ...shot, target }, { show: seq });
+      } else if (running || !same(shot, snapshot())) {
+        keepComparison(compared() ? snapshot() : undefined);
         await changeSnapshot(shot, { show: seq });
       }
     },
     fail,
   );
-  createEffect(() =>
-    viewer()?.markers([...comments.marks(), ...session.marks()]),
-  );
+  const marks = () => [...comments.marks(), ...session.marks()];
+  createEffect(() => viewer()?.markers(marks()));
+  const oldComments = () => {
+    const old = marks().filter((mark) => mark.side === "base");
+    return old.length ? howMany(old) : "";
+  };
   function switchTo(n: number) {
     const item = place()?.item;
     open({ review_id: review()?.id, revision: n, item });
+    setAsked(n);
   }
   const ranges = () => (current() ? (display()?.ranges ?? []) : []);
   function rangeLabel() {
-    const range = display()?.current;
-    if (!range || !current()) return;
-    const { index, side, first, last } = range;
-    const lines = first === last ? `line ${first}` : `lines ${first}–${last}`;
-    return `Range ${index + 1} of ${ranges().length} · ${side} ${lines}`;
+    const { current: chosen, hidden, gone } = display() ?? {};
+    // An item that opened with none of its ranges in view is at its first.
+    const at = () => (readerRange() ? rangeHere() : ranges()[0]);
+    const range = chosen ?? (hidden ? at() : undefined);
+    const label = [];
+    if (range && current()) {
+      const { index, side, first, last } = range;
+      const lines = first === last ? `line ${first}` : `lines ${first}–${last}`;
+      label.push(`Range ${index + 1} of ${ranges().length} · ${side} ${lines}`);
+      if (hidden) label.push("hidden");
+    }
+    if (current() && gone)
+      label.push(
+        `${gone} ${gone === 1 ? "range" : "ranges"} no longer in the file`,
+      );
+    return label.join(" · ");
+  }
+  // Opening an item selects the first visible requested row, which
+  // can be a later range (or none at all) in changes-only mode.
+  function openingRange() {
+    const { document, opening } = display() ?? {};
+    return ranges().find(({ side, first, last }) => {
+      if (document) return side === document.side && first === document.first;
+      const cell = opening?.[side];
+      return cell?.selected && first <= cell.line && cell.line <= last;
+    });
+  }
+  const readerRange = () => place()?.range ?? place()?.kept ?? openingRange();
+  // The range that a step to the next one starts from. This snapshot may not
+  // have the reader's range. Another is not in its place.
+  function rangeHere() {
+    const at = readerRange();
+    return ranges().find(
+      (r) => r.side === at?.side && r.first === at.first && r.last === at.last,
+    );
   }
   function stepRange(direction: number) {
     const here = place();
     const list = ranges();
     if (!here || list.length < 2) return;
-    // Opening an item selects the first visible requested row, which
-    // can be a later range (or none at all) in changes-only mode.
-    const view = display();
-    const opening = view?.opening;
-    const previous =
-      view?.current?.index ??
-      list.findIndex(({ side, first, last }) => {
-        if (view?.document)
-          return side === view.document.side && first === view.document.first;
-        const cell = opening?.[side];
-        return cell?.selected && first <= cell.line && cell.line <= last;
-      });
+    const from = rangeHere();
+    const previous = from ? list.indexOf(from) : -1;
     const index =
       previous < 0
         ? direction > 0
@@ -1310,7 +2390,7 @@ export function App() {
     const range = list[index];
     if (!range) return;
     batch(() => {
-      move({ ...here, ...atRange(range) });
+      move({ ...here, ...atRange(range, here.target?.path) });
       setRendered(false);
     });
   }
@@ -1323,9 +2403,105 @@ export function App() {
         return item;
     }
   }
+  const notRead = () =>
+    items().filter((item) => !checked(ticks().checks, item)).length;
+  function unticked() {
+    const item = current();
+    const at = rangeHere();
+    if (!item || !at) return;
+    const { checks, partial } = ticks();
+    const range = itemRanges(item, checks, partial).find(
+      (r) => r.side === at.side && r.first === at.first && r.last === at.last,
+    );
+    return range && !range.read ? { item, range } : undefined;
+  }
   function step(direction: number) {
-    const item = nextItem(direction);
-    if (item) go(item);
+    press({
+      kind: "step",
+      run: () => {
+        if (!items().length) return void stepFile(direction);
+        const item = nextItem(direction);
+        if (item) return go(item);
+        const end = `This is the ${direction > 0 ? "last" : "first"} entry`;
+        toast(notRead() ? `${end} · ${notRead()} not read` : end);
+      },
+    });
+  }
+  // Some of the changed files around the open one, in the order of the explorer.
+  // The daemon compares all files again for each request, so one is enough for
+  // many steps, and no step needs more than one.
+  let part: { at: Comparison; here: string; page: Tree } | undefined;
+  let asking: { at: Comparison; here: string; page: Promise<Tree> } | undefined;
+  function changedAround(at: Comparison, here: string) {
+    if (asking?.here === here && sameSnapshot(asking.at, at))
+      return asking.page;
+    const page = request<Tree>("file_tree", {
+      ...at,
+      changed_only: true,
+      around: here,
+      limit: 1024,
+    });
+    const mine = { at, here, page };
+    asking = mine;
+    page
+      .then((page) => {
+        if (asking === mine) part = { at, here, page };
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (asking === mine) asking = undefined;
+      });
+    return page;
+  }
+  // The changed file before or after this one, if this page tells. Without the
+  // file it tells nothing, unless it was read for it: the file can have another
+  // name elsewhere in the list.
+  function besides(
+    { files, offset, position, next }: Tree,
+    here: string,
+    direction: number,
+    own: boolean,
+  ) {
+    let at = files.findIndex((f) => f.path === here);
+    if (at < 0) at = files.findIndex((f) => f.previous === here);
+    let after = at + 1;
+    if (at < 0) {
+      if (!own || position === null) return;
+      // It has not changed, and the steps start from where it would be.
+      at = after = position - offset;
+    }
+    const to = direction > 0 ? after : at - 1;
+    const known = direction > 0 ? next === null : offset === 0;
+    if (files[to] || known) return { path: files[to]?.path };
+  }
+  // Without a list, the changed files are what there is to go through.
+  async function nextFile(direction: number) {
+    const [at, here] = [snapshot(), path() ?? ""];
+    const kept = part && sameSnapshot(part.at, at) ? part : undefined;
+    const found =
+      (kept && besides(kept.page, here, direction, kept.here === here)) ??
+      besides(await changedAround(at, here), here, direction, true);
+    return found?.path;
+  }
+  async function stepFile(
+    direction: number,
+    change: Place["change"] = "first",
+  ) {
+    if (!compared()) return;
+    const load = begin();
+    try {
+      const next = await nextFile(direction);
+      if (loading !== load) return;
+      if (next)
+        goOn(load, () =>
+          move({ ...snapshot(), target: { path: next }, change }),
+        );
+      else
+        toast(`This is the ${direction > 0 ? "last" : "first"} changed file`);
+      landed();
+    } catch (e) {
+      failed(load.id, e);
+    }
   }
   // Check writes go out one after another, in click order. The list shows
   // them at once, so the next click acts on what the reader sees.
@@ -1354,6 +2530,14 @@ export function App() {
     }
     return { checks, partial };
   });
+  // Going round to the top is not expected, so a press that follows at once is not
+  // for the entry that is there now.
+  let round = Number.NEGATIVE_INFINITY;
+  const rested = () => performance.now() - round > 1000;
+  function tick() {
+    const item = current();
+    if (item && rested()) check(item, true, true);
+  }
   async function check(
     item: Item,
     read: boolean,
@@ -1372,10 +2556,12 @@ export function App() {
       read &&
       (range ? range.side === "base" : item.target.base_lines?.length) &&
       !item.target.missing &&
-      (current()?.id !== item.id || !viewer()?.rows.page?.marks?.base.length)
+      // Old lines can only be read, and checked off, in the source.
+      (current()?.id !== item.id || documentMode() || !display()?.oldRanges)
     ) {
       if (range) goRange(item, range);
       else go(item);
+      toast("Showing the old lines. Check again once read.");
       return;
     }
     const here = place();
@@ -1395,6 +2581,9 @@ export function App() {
     try {
       await save;
       await refresh();
+      // This list has every earlier write too. One whose own refresh is slower
+      // must not show over it.
+      setWrites((all) => all.slice(all.indexOf(write) + 1));
       if (
         onward &&
         here === place() &&
@@ -1402,7 +2591,13 @@ export function App() {
         checked(ticks().checks, item)
       ) {
         const next = nextItem(1, true);
+        const above = items().find((i) => !checked(ticks().checks, i));
         if (next) go(next);
+        else if (above) {
+          go(above);
+          round = performance.now();
+          toast(`${notRead()} left, from the top`);
+        }
       }
     } catch (e) {
       fail(e);
@@ -1427,20 +2622,41 @@ export function App() {
       const input = query(snapshot(), item.target, layout());
       const timer = setTimeout(() => openRows(input), 0);
       onCleanup(() => clearTimeout(timer));
+    } else if (ready() && compared() && !items().length && !live()) {
+      // A working tree has another version every few seconds, so it waits for a step.
+      const [at, shown] = [snapshot(), layout()];
+      let stopped = false;
+      onCleanup(() => {
+        stopped = true;
+      });
+      // A step says what is wrong when it reads them.
+      untrack(() => nextFile(1)).then(
+        (path) => {
+          if (path && !stopped) openRows(query(at, { path }, shown, true));
+        },
+        () => {},
+      );
     }
   });
   createEffect(() => {
     const list = items();
     const at = list.findIndex((i) => i.id === selectedItem()?.id);
-    if (!ready() || at < 0) return;
-    const nearby = [
-      ...list.slice(at + 1, at + 4),
-      ...list.slice(Math.max(0, at - 3), at),
-    ];
+    if (!ready()) return;
+    const nearby =
+      at < 0
+        ? []
+        : [
+            ...list.slice(at + 1, at + 4),
+            ...list.slice(Math.max(0, at - 3), at),
+          ];
+    const data = reviewing();
     const abort = new AbortController();
     onCleanup(() => abort.abort());
     void readNotes(
-      nearby.filter((i) => !i.note_events).map((i) => i.note),
+      nearby
+        .filter((i) => !i.note_events)
+        .map((i) => i.note)
+        .concat(data ? summaryTexts(data) : []),
       abort.signal,
     );
   });
@@ -1458,6 +2674,74 @@ export function App() {
   function toggleDocument() {
     preserve(() => setRendered(!documentMode()));
   }
+  // A link in a document opens a file of the same snapshot, or goes to a heading.
+  async function openLink(to: string) {
+    const doc = display()?.document;
+    const from = path();
+    if (!doc || !from) return;
+    setMessages((items) => items.filter((m) => m.toast !== "failed"));
+    const at = linked(from, to);
+    if (!at) return toast(`${to} is outside this repository`, "failed");
+    const { heading, line } = at;
+    if (at.path === from && !line) {
+      save();
+      if (!doc.to(heading))
+        return toast(`No heading “${heading}” in this file`, "failed");
+      moveOn();
+      session.leave();
+      const here = place();
+      if (here) remember(state(here));
+      return;
+    }
+    const id = navigation;
+    const none = "This file is not in this version";
+    const find = async (path: string) => {
+      const target: Target = { path, lines: line ? [[line, line]] : undefined };
+      const page = await openRows(query(snapshot(), target, layout())).ready;
+      // A comparison also has files that are deleted, or have another name now.
+      if (doc.side === "head" && (!page.after || page.path !== path))
+        throw Error(none);
+      return target;
+    };
+    const missing = (e: Error): undefined => {
+      if (e.message !== none) throw e;
+    };
+    const name = at.path || "This repository";
+    let target: Target | undefined;
+    let why = `${name} is not in this version`;
+    try {
+      if (at.path) target = await find(at.path).catch(missing);
+      if (!target) {
+        const folder = at.path && `${at.path}/`;
+        target = await find(`${folder}README.md`).catch(missing);
+        if (!target) {
+          const inside = await request<{ files: FileInfo[] }>("file_tree", {
+            ...snapshot(),
+            include: `^${folder.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}`,
+            limit: 100,
+          });
+          if (inside.files.some((file) => file.status !== "Deleted"))
+            why = `${name} has no README.md`;
+        }
+      }
+    } catch (e) {
+      why = `${name}: ${reason(e)}`;
+    }
+    if (navigation !== id) return;
+    if (!target) return toast(why, "failed");
+    const found = target;
+    batch(() => {
+      const reads = markdown(found.path) && !line;
+      // Its lines can be outside the changes.
+      move({
+        ...snapshot(),
+        target: found,
+        heading,
+        ...(!reads && { changes: false }),
+      });
+      if (markdown(found.path)) setRendered(reads);
+    });
+  }
   let copyId = 0;
   function copyLocation(withReference: boolean) {
     const file = path();
@@ -1470,7 +2754,14 @@ export function App() {
       const doc = display()?.document;
       const rows = v?.rows ?? doc?.rows;
       if (!rows || !data) return;
-      text = reference(scope(), data, rows, v?.referenceSelection(), doc?.line);
+      text = reference(
+        scope(),
+        data,
+        rows,
+        v?.referenceSelection(),
+        doc?.line,
+        follow.peeked(),
+      );
     } else text = Promise.resolve(fullPath(scope(), file));
     writeClipboard(text)
       .then(() => text)
@@ -1519,23 +2810,36 @@ export function App() {
     const aim = v?.commandTarget();
     const excerpt =
       aim?.clicked && aim.peek ? search.peekWord(aim)?.source : undefined;
+    const shown = follow.peeked();
+    const pointed = excerpt
+      ? undefined
+      : peekLine(v?.referenceSelection(), shown);
     const line =
       excerpt?.line ??
+      pointed?.lines[0] ??
       v?.target()?.cell.line ??
       position?.active?.line ??
       position?.line ??
       display()?.document?.line();
-    const path = excerpt?.path ?? editorPath();
+    const peeked = excerpt ?? pointed;
+    const path = peeked?.path ?? editorPath();
     const file = basename(path ?? "");
+    const at = peeked && shown?.snapshot;
+    const input = { ...(at ?? snapshot()), path, line };
     const control = new AbortController();
     let started = false;
     toast(`Opening ${file}…`);
+    // An editor chosen just now counts, even while the choice is being saved.
+    const waits = `Opening ${file} once the settings are saved…`;
+    const wait = window.setTimeout(
+      () => toast(waits, "kept"),
+      behaviour("notify.brief_ms"),
+    );
+    await look.saved();
+    clearTimeout(wait);
+    setMessages((items) => items.filter((m) => m.text !== waits));
     try {
-      const { body } = await response(
-        "open_editor",
-        { ...snapshot(), path, line },
-        control.signal,
-      );
+      const { body } = await response("open_editor", input, control.signal);
       // Each reply stays open while its editor may still fail. Watch the
       // newest three, because a browser limits its connections.
       if (watching.push(control) > 3) watching.shift()?.abort();
@@ -1562,23 +2866,57 @@ export function App() {
       if (i >= 0) watching.splice(i, 1);
     }
   }
+  // The entries that a comparison of two revisions touches, once the tree is there.
+  function touchedHere() {
+    const known = touched();
+    if (!snapshot().base_revision) return;
+    return known && sameSnapshot(known.at, snapshot()) ? known.ids : [];
+  }
   function change(direction: number) {
     locations.seek();
-    viewer()?.change(direction);
+    // On into the next file, where no list says which that is.
+    const on = compared() && !items().length;
+    const v = viewer();
+    if (v ? v.change(direction, !on) || !on : !on || !drawn) return;
+    // A second press while the first one looks for the file does not skip it.
+    const from = path();
+    press({
+      kind: "step",
+      run: () => {
+        if (path() === from)
+          void stepFile(direction, direction > 0 ? "first" : "last");
+      },
+    });
   }
   const checkOff = () =>
     behaviour("review.after_check") === "stay"
       ? "Check off"
       : "Check off and next";
   function commands(): Command[] {
-    const compareOn = compared();
+    // A load or a key can bring the comparison that a layout is chosen for.
+    const compareOn = compared() || busy();
     return [
       ...comments.commands(),
       ...follow.commands(search.peekWord),
       ...session.commands(),
       ...search.commands(),
       { id: "find_file", run: () => modal("finder") },
-      ...(viewer()?.commands() ?? []),
+      ...(reader()?.commands() ?? []),
+      {
+        id: "comment",
+        enabled: documentMode() && editable(),
+        run() {
+          toggleDocument();
+          toast(
+            tip(
+              "Comments are on the source. Press",
+              "comment",
+              " ",
+              " at a line.",
+            ),
+          );
+        },
+      },
       {
         id: "copy_reference",
         enabled: !!viewer() || documentMode(),
@@ -1603,6 +2941,11 @@ export function App() {
         run: toggleSummary,
       },
       {
+        id: "read_note",
+        enabled: !!current()?.note,
+        run: () => (summary() === "note" ? setSummary(false) : wholeNote()),
+      },
+      {
         id: "settings",
         run: () => modal("settings"),
       },
@@ -1612,6 +2955,14 @@ export function App() {
         run: () => modal("policy"),
       },
       { id: "respond", run: () => answer(), enabled: canAnswer() },
+      {
+        name: "Undo answer",
+        enabled: (entry()?.held?.due ?? 0) > Date.now(),
+        run: () => {
+          const now = entry();
+          if (now) undo(now);
+        },
+      },
       { id: "add_item", run: () => modal("add"), enabled: editable() },
       { id: "next_item", run: () => step(1) },
       { id: "previous_item", run: () => step(-1) },
@@ -1626,6 +2977,14 @@ export function App() {
         run: () => stepRange(-1),
       },
       {
+        id: "tick_range",
+        enabled: !!unticked(),
+        run: () => {
+          const at = unticked();
+          if (at && rested()) check(at.item, true, false, at.range);
+        },
+      },
+      {
         id: "current_item",
         run: () => {
           const item = selectedItem();
@@ -1635,10 +2994,7 @@ export function App() {
       {
         id: "check_off",
         name: checkOff(),
-        run: () => {
-          const item = current();
-          if (item) check(item, true, true);
-        },
+        run: tick,
         enabled: !!current(),
       },
       {
@@ -1646,11 +3002,16 @@ export function App() {
         run: openEditor,
         enabled: !editorReason(),
       },
+      {
+        id: "reload",
+        run: () => void reload(),
+        enabled: live(),
+      },
       { id: "reveal_file", run: () => reveal() },
       { id: "filter_files", run: () => reveal(true) },
       {
         id: "comparison",
-        run: toggleComparison,
+        run: swapComparison,
         enabled: git(),
       },
       {
@@ -1676,17 +3037,17 @@ export function App() {
       },
       {
         id: "split",
-        run: () => showLayout(!showingSplit()),
+        run: () => showSplit(),
         enabled: compareOn,
       },
       {
         id: "new_side",
-        run: () => showNew(!showingNew()),
+        run: () => showNew(),
         enabled: compareOn,
       },
       {
         id: "changes_only",
-        run: () => preserve(() => setChanges(!changes())),
+        run: () => showChanges(),
         enabled: compareOn,
       },
       {
@@ -1710,9 +3071,9 @@ export function App() {
         run: () => modal("line"),
         enabled: !!viewer(),
       },
-      { id: "focus_code", run: () => viewer()?.focus() },
-      { id: "back", run: () => history.back() },
-      { id: "forward", run: () => history.forward() },
+      { id: "focus_code", run: () => reader()?.focus() },
+      { id: "back", run: () => travel("back") },
+      { id: "forward", run: () => travel("forward") },
       { id: "commands", run: () => modal("commands") },
       ...(["zoom_in", "zoom_out", "zoom_reset"] as const).map((id) => ({
         id,
@@ -1736,69 +3097,239 @@ export function App() {
     }
     if (!launcher() && !comments.visible() && search.key(e)) return;
     if (closes(e)) {
-      const close = comments.visible()
-        ? comments.close
-        : launcher() && view()
-          ? () => setLauncher(false)
-          : indexes()
-            ? toggleIndexes
-            : summary()
-              ? () => setSummary(false)
-              : undefined;
+      const close =
+        launcher() && view()
+          ? closeLauncher
+          : comments.visible()
+            ? comments.close
+            : indexes()
+              ? toggleIndexes
+              : summary()
+                ? () => setSummary(false)
+                : undefined;
       if (close) {
         e.preventDefault();
         close();
         return;
       }
-      const covered = compactWindow() && sidebar();
-      dismissSidebar();
-      if (
-        leaves(e)
-          ? document.activeElement?.matches("input,select,textarea")
-          : covered
-      )
-        viewer()?.focus();
+      if (compactWindow() && sidebar()) {
+        // It covers the code, and a list there takes the next press.
+        e.preventDefault();
+        dismissSidebar();
+        focusReader();
+        return;
+      }
+      // The key still does what it does without one.
+      setMessages((items) => items.filter((m) => m.toast !== "failed"));
+      if (leaves(e) && document.activeElement?.matches("input,select,textarea"))
+        focusReader();
     }
-    // The browser scrolls a focused Peek with the arrow keys, whichever
-    // commands have them.
+    // The browser scrolls a focused Peek with these keys, whichever commands
+    // have them.
     if (
-      e.key.startsWith("Arrow") &&
+      /^(Arrow.+|Page(Up|Down)|Home|End)$/.test(e.key) &&
       e.target instanceof Element &&
       e.target.matches(".excerpt")
     )
       return;
-    if (!launcher() && view()) dispatch(commands(), e);
+    // It also scrolls a long note, and a box over the code, while the focus is on
+    // something inside. A few
+    // pixels are only rounding.
+    const note =
+      e.target instanceof Element &&
+      e.target.closest(".note.expanded, .summary:not(.indexes) .contents");
+    if (
+      note &&
+      note.scrollHeight > note.clientHeight + 4 &&
+      /^(Arrow(Up|Down)|Page(Up|Down)|Home|End)$/.test(pressed(e))
+    )
+      return;
+    // A held key does not go on once it is let go.
+    if (e.repeat && keys().length) return;
+    if (launcher() || !view()) return;
+    // A list or panel with the focus scrolls with its own keys while a document
+    // is open.
+    const elsewhere =
+      e.target instanceof Element &&
+      !e.target.matches("body,.document,.document *");
+    const own = elsewhere ? (display()?.document?.commands() ?? []) : [];
+    dispatch(
+      commands().filter((c) => !own.some(({ id }) => id === c.id)),
+      e,
+    );
   }
-  const back = (e: PopStateEvent) => open(e.state ?? link(), "restore");
+  // The browser answers later, and only where there is somewhere to go.
+  function travel(way: "back" | "forward") {
+    press({
+      kind: "step",
+      run: () => {
+        refused = false;
+        const { canGoBack, canGoForward } = window.navigation ?? {};
+        if (way === "back" ? canGoBack : canGoForward) begin().travels = true;
+        history[way]();
+      },
+    });
+  }
+  let refused = false;
+  function back(e: PopStateEvent) {
+    if (refused) {
+      refused = false;
+      const here = place();
+      if (here && !comeBack()) remember(state(here));
+      return;
+    }
+    // The place on screen, which a stopped load came back to.
+    if (isCurrent() && !loading && !launcher()) return;
+    const here = place();
+    if (here) leave(state(here));
+    const restore = () => open(left() ?? e.state ?? link(), "restore");
+    if (loading?.travels) goOn(loading, restore);
+    else restore();
+  }
+  // Nothing that was asked for is on its way any more.
+  function stop() {
+    // One that gets no answer does not hold up the next step too.
+    asking = undefined;
+    drop(true);
+    moveOn();
+  }
+  const reopen = () => open(left() ?? history.state ?? link(), "restore");
+  // The browser can bring a page back as it was when it was left. What it still
+  // waited for then belongs to that visit.
+  function comesBack(e: PageTransitionEvent) {
+    // One that has nothing to show yet goes on starting.
+    if (!e.persisted || (!view() && !launcher())) return;
+    // It can have been on its way to another of its own entries.
+    if (loading && !launcher() && !isCurrent()) reopen();
+    else stop();
+  }
+  function leaving() {
+    // Back leads out of this page. It can also fail, and then the keys work.
+    if (loading?.travels) stop();
+    const here = place();
+    if (!here) return;
+    const last = state(here);
+    leave(last);
+    // The window opens again there.
+    if (desktop && isCurrent())
+      document.dispatchEvent(
+        new CustomEvent("rvw-left", { detail: JSON.stringify(last) }),
+      );
+  }
+  // The place that the window was closed at, as the code is now.
+  async function reopened(kept: Place) {
+    const { target, review_id, revision, base_revision } = kept;
+    if (!kept.exploration_id) return open(kept, "startup");
+    let { exploration_id } = kept;
+    const load = begin();
+    try {
+      const from = { review_id, revision, base_revision, exploration_id };
+      const now = await capture({ from, refresh: true });
+      if (loading !== load) return;
+      if (now.exploration_id) exploration_id = now.exploration_id;
+      if (now.exploration_id && target) {
+        const as = { layout: "unified", changes_only: false } as const;
+        const file = { path: target.path };
+        const rows = openRows(query({ ...from, exploration_id }, file, as));
+        // Only a file that is gone counts. The page says what else is wrong.
+        const gone = await rows.ready.then(
+          () => false,
+          (e) => reason(e) === "This file is not in this version",
+        );
+        if (loading !== load) return;
+        if (gone) {
+          notify(`${target.path} is gone since the window was closed.`);
+          return open({ ...from, exploration_id }, "startup");
+        }
+      }
+    } catch {
+      // Opening the version it had says whether that is there.
+      if (loading !== load) return;
+    }
+    open({ ...kept, exploration_id }, "startup");
+  }
   onMount(() => {
     void look.load();
-    follow.limits().catch(fail);
     window.addEventListener("resize", resize);
     window.addEventListener("keydown", resize, true);
     window.addEventListener("keydown", firstKey, true);
     follow.settings().catch(fail);
-    started = loadBehaviour().catch(fail);
+    started = loadBehaviour();
     document.addEventListener("keydown", key);
     window.addEventListener("popstate", back);
+    window.addEventListener("beforeunload", leaving);
+    window.addEventListener("pageshow", comesBack);
     window.addEventListener("focus", seenLauncher);
     document.addEventListener("visibilitychange", seenLauncher);
     const controller = new AbortController();
+    document.addEventListener("rvw-updated", updated, {
+      signal: controller.signal,
+    });
+    document.addEventListener(
+      "rvw-stopped",
+      (e) => {
+        // The window can say it again at the end of a load.
+        const text = (e as CustomEvent<string>).detail;
+        setMessages((messages) => [
+          ...messages.filter((m) => m.text !== text),
+          { text, unreached: true },
+        ]);
+      },
+      { signal: controller.signal },
+    );
+    document.addEventListener("rvw-open", opening, {
+      signal: controller.signal,
+    });
+    for (const event of ["focusin", "input"])
+      document.addEventListener(event, typed, { signal: controller.signal });
     window.addEventListener(
       "focus",
       () => {
         setIndexChange((n) => n + 1);
         // A stale index can become current again while the parser is answering.
-        const rows = viewer()?.rows;
-        rows?.links.check(rows.input).catch(() => {});
+        viewer()
+          ?.rows.links.check()
+          .catch(() => {});
       },
       { signal: controller.signal },
     );
-    stream(controller.signal, refresh, setting, setOffline, session, (repo) => {
-      const affected = !repo || repo === scope();
-      refreshIndexes(viewer(), affected);
-      if (affected) setIndexChange((n) => n + 1);
-    });
-    open(history.state ?? link(), "startup");
+    const connection = (message: string) => {
+      if (!message && offline()) {
+        setMessages((messages) => messages.filter((m) => !m.unreached));
+        if (!desktop)
+          outdated().then(
+            (old) => old && updated(),
+            () => {},
+          );
+      }
+      setOffline(message);
+      if (!message) retryBehaviour();
+      // The daemon answers, and does not send the interrupted show again.
+      if (!message && interrupted && loading?.id === interrupted.id) landed();
+    };
+    stream(
+      controller.signal,
+      refresh,
+      setting,
+      connection,
+      session,
+      (repo) => {
+        const affected = !repo || repo === scope();
+        refreshIndexes(viewer(), affected);
+        follow.check();
+        if (affected) setIndexChange((n) => n + 1);
+      },
+      build,
+    );
+    // A link to the same address opens the place it names. The browser can give
+    // it the state of the entry it replaces.
+    const kept = !history.state && closedAt();
+    const named = history.state ?? link();
+    if (kept) void reopened(sound(kept));
+    else {
+      const last = pageLoad?.type !== "navigate" && left();
+      open(last || named, "startup");
+    }
     onCleanup(() => {
       navigation++;
       controller.abort();
@@ -1807,20 +3338,18 @@ export function App() {
       window.removeEventListener("keydown", firstKey, true);
       document.removeEventListener("keydown", key);
       window.removeEventListener("popstate", back);
+      window.removeEventListener("beforeunload", leaving);
+      window.removeEventListener("pageshow", comesBack);
       window.removeEventListener("focus", seenLauncher);
       document.removeEventListener("visibilitychange", seenLauncher);
     });
   });
-  const undo = (review_id: string) => act("undo_response", { review_id });
-  const num = () => rev()?.revision ?? 1;
+  const undo = ({ review: { id: review_id }, held }: Entry) =>
+    act("undo_response", { review_id }, () => {
+      if (held) putBack(review_id, held);
+    });
   const latest = () => review()?.latest_revision ?? 1;
   const stale = () => num() !== latest();
-  const base = () =>
-    place()?.base_revision === undefined
-      ? payload()?.base?.requested
-      : place()?.base_revision
-        ? `Revision ${place()?.base_revision}`
-        : undefined;
   return (
     <div class="app">
       <Show when={view()}>
@@ -1903,7 +3432,7 @@ export function App() {
                       class="summaryToggle"
                       aria-label="Summary"
                       title="Summary"
-                      aria-expanded={summary()}
+                      aria-expanded={summary() === true}
                       onClick={toggleSummary}
                     >
                       <Icon name="summary" />
@@ -1912,7 +3441,7 @@ export function App() {
                     <Show when={entry()?.held}>
                       <Hold
                         entry={reviewData().entry}
-                        undo={() => undo(reviewData().entry.review.id)}
+                        undo={() => undo(reviewData().entry)}
                       >
                         <span class="answerDivider" aria-hidden="true" />
                       </Hold>
@@ -1933,16 +3462,7 @@ export function App() {
                       }
                     >
                       <span class="answerDivider" aria-hidden="true" />
-                      <div class="answers">
-                        <AnswerButtons view={reviewData()} choose={answer} />
-                      </div>
-                      <button
-                        type="button"
-                        class="btn compact"
-                        onClick={() => answer()}
-                      >
-                        Respond
-                      </button>
+                      <AnswerGroup view={reviewData()} choose={answer} />
                     </Show>
                   </>
                 )}
@@ -1976,6 +3496,13 @@ export function App() {
                 data-area="side-panel"
                 hidden={!sidebar()}
                 inert={!sidebar()}
+                onPointerEnter={goesTo}
+                onInput={goesTo}
+                // A press can bring the focus, and must not change the rows
+                // under it.
+                onFocusIn={(e) => {
+                  if (!e.currentTarget.matches(":hover")) goesTo();
+                }}
               >
                 <Show when={!review() && waiting().length}>
                   <section class="waiting">
@@ -2014,15 +3541,22 @@ export function App() {
                     items={items()}
                     checks={ticks().checks}
                     partial={ticks().partial}
-                    range={current() ? display()?.current : undefined}
+                    range={rangeHere()}
                     changed={data().revision.changed}
+                    touched={touchedHere()}
                     threads={data().threads}
-                    selected={selectedItem()?.id}
+                    selected={selectedId()}
                     editable={editable()}
                     hidden={hidden()}
                     toggle={() => setHidden(!hidden())}
-                    open={go}
-                    openRange={goRange}
+                    open={(item, keyboard) => {
+                      go(item, keyboard);
+                      explorer()?.show(item.target.path);
+                    }}
+                    openRange={(item, range) => {
+                      goRange(item, range);
+                      explorer()?.show(item.target.path);
+                    }}
                     check={(item, read, range) =>
                       check(item, read, false, range)
                     }
@@ -2045,7 +3579,14 @@ export function App() {
                   </button>
                 </Show>
                 <Explorer
-                  snapshot={snapshot()}
+                  snapshot={listed()}
+                  shown={sameSnapshot(listed(), snapshot())}
+                  chosen={JSON.stringify([
+                    snapshot().review_id,
+                    snapshot().revision,
+                    payload()?.head.requested,
+                    base(),
+                  ])}
                   comparison={compared()}
                   scope={scope()}
                   defer={deferTree()}
@@ -2055,10 +3596,12 @@ export function App() {
                   bind={(api) => {
                     setExplorer(api);
                   }}
-                  first={(path) => {
+                  first={(path, changed) => {
+                    const change = changed ? "first" : undefined;
                     if (!place()?.target)
-                      move({ ...snapshot(), target: { path } }, true);
+                      move({ ...snapshot(), target: { path }, change }, true);
                   }}
+                  touched={(ids) => setTouched({ at: listed(), ids })}
                 />
               </aside>
               <Show when={sidebar()}>
@@ -2069,7 +3612,10 @@ export function App() {
                 />
               </Show>
               <main>
-                <div class="readerHead">
+                <div
+                  class="readerHead"
+                  classList={{ noted: items().some((item) => item.note) }}
+                >
                   <div class="toolbar bar">
                     <h1 class="cut" title={rev()?.title}>
                       {rev()?.title}
@@ -2081,7 +3627,7 @@ export function App() {
                             class="selector btn"
                             aria-label="Revision"
                             title={`Versions of this review the agent has sent. ${latest()} is the newest.`}
-                            value={num()}
+                            value={asked() ?? num()}
                             onChange={(e) =>
                               switchTo(Number(e.currentTarget.value))
                             }
@@ -2093,7 +3639,10 @@ export function App() {
                               )}
                             >
                               {(n) => (
-                                <option value={n} selected={n === num()}>
+                                <option
+                                  value={n}
+                                  selected={n === (asked() ?? num())}
+                                >
                                   Revision {n}
                                 </option>
                               )}
@@ -2105,7 +3654,7 @@ export function App() {
                       <Show when={num() > 1}>
                         <button
                           type="button"
-                          onClick={() => comparison(num() - 1)}
+                          onClick={() => compareWith(earlier(num() - 1, true))}
                         >
                           Previous revision
                         </button>
@@ -2116,9 +3665,16 @@ export function App() {
                       payload={payload() as View["revision"]["payload"]}
                       git={git()}
                       base={base()}
-                      choose={choose}
-                      revision={comparison}
-                      focus={() => viewer()?.focus()}
+                      shown={ahead().against}
+                      busy={awaits("comparison")}
+                      choose={(selection) => {
+                        const { at, compare } = selection;
+                        const run = () => void choose(selection);
+                        if (at !== undefined) run();
+                        else compareWith({ name: compare ?? undefined, run });
+                      }}
+                      revision={(n) => compareWith(earlier(n, true))}
+                      focus={focusReader}
                       bind={(fn) => {
                         compare = fn;
                       }}
@@ -2132,109 +3688,122 @@ export function App() {
                       <button
                         type="button"
                         class="link"
-                        onClick={() => comparison()}
+                        onClick={() => compareWith(submittedBase())}
                       >
                         Submitted
                       </button>
                     </Show>
-                    <div class="pathSlot">
-                      <button
-                        type="button"
-                        class="path"
-                        title={path()}
-                        aria-description={
-                          path() ? "Copy the full path" : undefined
-                        }
-                        onClick={() => copyLocation(false)}
-                      >
-                        <Show when={path()?.includes("/")}>
-                          <span class="folders">
-                            <bdi dir="ltr">
-                              {`${path()?.split("/").slice(0, -1).join(" / ")} /`}
-                            </bdi>
+                    <div class="fileBar">
+                      <div class="pathSlot">
+                        <button
+                          type="button"
+                          class="path"
+                          title={path()}
+                          aria-description={
+                            path() ? "Copy the full path" : undefined
+                          }
+                          onClick={() => copyLocation(false)}
+                        >
+                          <Show when={path()?.includes("/")}>
+                            <span class="folders">
+                              <bdi dir="ltr">
+                                {`${path()?.split("/").slice(0, -1).join(" / ")} /`}
+                              </bdi>
+                            </span>
+                          </Show>
+                          <span class="name">
+                            {basename(path() ?? "Files")}
                           </span>
+                          <Show when={path()}>
+                            <Icon name="copy" />
+                          </Show>
+                        </button>
+                      </div>
+                      <div class="tools">
+                        <Show when={markdown(path())}>
+                          <button type="button" onClick={toggleDocument}>
+                            {documentMode() ? "Source" : "Rendered"}
+                          </button>
                         </Show>
-                        <span class="name">{basename(path() ?? "Files")}</span>
-                        <Show when={path()}>
-                          <Icon name="copy" />
+                        <Show
+                          when={
+                            (compared() || ahead().on || awaits("layout")) &&
+                            !documentMode()
+                          }
+                        >
+                          <div class="segment" aria-busy={awaits("layout")}>
+                            <button
+                              type="button"
+                              aria-pressed={!ahead().newOnly && !ahead().split}
+                              onClick={() => showSplit(false)}
+                            >
+                              Unified
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={!!splits(ahead())}
+                              onClick={() => showSplit(true)}
+                            >
+                              Split
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={
+                                ahead().newOnly && !ahead().baseVisit
+                              }
+                              title={tip("New only", "new_side")}
+                              onClick={() => showNew(true)}
+                            >
+                              New only
+                            </button>
+                          </div>
+                          <div class="segment" aria-busy={awaits("layout")}>
+                            <button
+                              type="button"
+                              aria-pressed={!ahead().changes}
+                              onClick={() => showChanges(false)}
+                            >
+                              Whole file
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={ahead().changes}
+                              onClick={() => showChanges(true)}
+                            >
+                              Changes only
+                            </button>
+                          </div>
                         </Show>
-                      </button>
+                        <button
+                          type="button"
+                          aria-label="Open in editor"
+                          title={editorReason() || undefined}
+                          aria-description={
+                            editorReason() ||
+                            (payload()?.head.live && !pending()
+                              ? tip(
+                                  "Open the file from the working tree",
+                                  "open_editor",
+                                )
+                              : `${tip("Open the file from the working tree", "open_editor")}. You’re reading a snapshot. The file may differ.`)
+                          }
+                          class="editorTip"
+                          disabled={!!editorReason()}
+                          onClick={openEditor}
+                        >
+                          <Icon name="editor" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Wrap lines"
+                          title="Wrap lines"
+                          aria-pressed={wrap()}
+                          onClick={toggleWrap}
+                        >
+                          <Icon name="wrap" />
+                        </button>
+                      </div>
                     </div>
-                    <Show when={markdown(path())}>
-                      <button type="button" onClick={toggleDocument}>
-                        {documentMode() ? "Source" : "Rendered"}
-                      </button>
-                    </Show>
-                    <Show when={compared() && !documentMode()}>
-                      <div class="segment">
-                        <button
-                          type="button"
-                          aria-pressed={!newOnly() && !split()}
-                          onClick={() => showLayout(false)}
-                        >
-                          Unified
-                        </button>
-                        <button
-                          type="button"
-                          aria-pressed={showingSplit()}
-                          onClick={() => showLayout(true)}
-                        >
-                          Split
-                        </button>
-                        <button
-                          type="button"
-                          aria-pressed={showingNew()}
-                          title={tip("New only", "new_side")}
-                          onClick={() => showNew(true)}
-                        >
-                          New only
-                        </button>
-                      </div>
-                      <div class="segment">
-                        <button
-                          type="button"
-                          aria-pressed={!changes()}
-                          onClick={() => preserve(() => setChanges(false))}
-                        >
-                          Whole file
-                        </button>
-                        <button
-                          type="button"
-                          aria-pressed={changes()}
-                          onClick={() => preserve(() => setChanges(true))}
-                        >
-                          Changes only
-                        </button>
-                      </div>
-                    </Show>
-                    <button
-                      type="button"
-                      aria-label="Open in editor"
-                      title={editorReason() || undefined}
-                      aria-description={
-                        editorReason() ||
-                        (payload()?.head.live && !pending()
-                          ? tip(
-                              "Open the file from the working tree",
-                              "open_editor",
-                            )
-                          : `${tip("Open the file from the working tree", "open_editor")}. You’re reading a snapshot. The file may differ.`)
-                      }
-                      class="editorTip"
-                      disabled={!!editorReason()}
-                      onClick={openEditor}
-                    >
-                      <Icon name="editor" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Wrap lines"
-                      title="Wrap lines"
-                      aria-pressed={wrap()}
-                      onClick={toggleWrap}
-                    >
-                      <Icon name="wrap" />
-                    </button>
                   </div>
                   <Show when={current()?.note} keyed>
                     <Note
@@ -2242,6 +3811,7 @@ export function App() {
                       events={current()?.note_events}
                       expanded={expanded()}
                       expand={setExpanded}
+                      whole={wholeNote}
                     />
                   </Show>
                 </div>
@@ -2257,32 +3827,54 @@ export function App() {
                 <Show when={watchError()}>
                   <div class="banner">{watchError()}</div>
                 </Show>
-                <Show when={pending()}>
-                  <div class="banner">
-                    Changed on disk{" "}
-                    <button
-                      type="button"
-                      class="link"
-                      onClick={() =>
-                        changeSnapshot(
-                          { ...snapshot(), exploration_id: pending() },
-                          "replace",
-                        )
-                      }
-                    >
-                      Reload
-                    </button>
-                  </div>
-                </Show>
                 <session.Banner />
                 <search.Bar />
+                {/* It is there before its text, so that a reader is told of that. */}
+                <div class="otherFiles" role="status" aria-atomic="false">
+                  <Show when={pending()}>
+                    <div class="banner">
+                      Changed on disk <ReloadButton />
+                    </div>
+                  </Show>
+                  <Show when={newer()?.stays && !pending()}>
+                    <div class="banner">
+                      <span class="wide">
+                        Other files changed on disk. This is the version before.
+                      </span>
+                      <span class="narrow">Older version</span> <ReloadButton />
+                    </div>
+                  </Show>
+                </div>
                 <Code
-                  place={place() as Place}
-                  badge={arrival()?.badge ?? rangeLabel()}
+                  place={openedAt() as Place}
+                  badge={[
+                    arrival()?.badge ?? rangeLabel(),
+                    compared() && newOnly() && baseVisit() && !documentMode()
+                      ? "Split for old lines"
+                      : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                  oldComments={oldComments()}
                   input={input()}
+                  offline={!!offline()}
+                  renamed={newName}
+                  onward={() =>
+                    (locations.list()?.locations.length ?? 0) > 1
+                      ? tip(
+                          "",
+                          "next_location",
+                          ". ",
+                          " goes on to the next result.",
+                        )
+                      : ""
+                  }
                   wrap={wrap()}
                   rendered={rendered()}
                   editorPath={setEditorPath}
+                  openEditor={editorReason() ? undefined : openEditor}
+                  openLink={openLink}
+                  say={(text) => toast(text, "failed")}
                   source={setSource}
                   viewer={(v) => {
                     // Leaving a file dismisses its comments. Arriving in the
@@ -2308,6 +3900,11 @@ export function App() {
                   moved={follow.moved}
                   beginJump={locations.beginJump}
                   landed={() => {
+                    drawn = true;
+                    rereads = false;
+                    drew();
+                    afterLanding();
+                    afterLanding = () => {};
                     if (discussion?.id === navigation) discussion.show();
                     discussion = undefined;
                   }}
@@ -2316,18 +3913,34 @@ export function App() {
                 </Code>
                 <follow.Panel />
               </main>
-              <Show when={indexes() && snapshot()} keyed>
-                {(shot) => (
-                  <Indexes
-                    snapshot={shot}
-                    side={indexes() ?? "head"}
-                    compared={compared()}
-                    changed={indexChange()}
-                    close={toggleIndexes}
-                  />
+              {/* A new version stays in the same panel, which keeps the focus. */}
+              <Show when={indexes()}>
+                <Indexes
+                  snapshot={snapshot()}
+                  side={indexes() ?? "head"}
+                  compared={compared()}
+                  changed={indexChange()}
+                  close={toggleIndexes}
+                />
+              </Show>
+              <Show when={summary() === "note" && current()?.note} keyed>
+                {(text) => (
+                  <Box
+                    title={`Note · ${basename(path() ?? "")}`}
+                    label="Whole note"
+                    close={() => setSummary(false)}
+                    focus
+                  >
+                    {/* A refresh sends the same document again. */}
+                    <Markdown
+                      atOnce
+                      text={text}
+                      events={untrack(() => current()?.note_events)}
+                    />
+                  </Box>
                 )}
               </Show>
-              <Show when={summary()}>
+              <Show when={summary() === true}>
                 <Summary
                   view={data() as View}
                   close={() => setSummary(false)}
@@ -2355,17 +3968,19 @@ export function App() {
               <button type="button" onClick={() => search.start("all")}>
                 Search
               </button>
-              <button type="button" onClick={() => step(1)}>
+              <button
+                type="button"
+                disabled={!items().length && !compared()}
+                onClick={() => step(1)}
+              >
                 <Keys id="next_item" first />
                 Next
               </button>
               <button
                 type="button"
                 disabled={!current()}
-                onClick={() => {
-                  const item = current();
-                  if (item) check(item, true, true);
-                }}
+                onKeyDown={(e) => e.repeat && e.preventDefault()}
+                onClick={tick}
               >
                 <Keys id="check_off" first />
                 {checkOff()}
@@ -2375,6 +3990,8 @@ export function App() {
                 Explorer
               </button>
               <span class="cut">
+                {/* In here it takes no room from the buttons, which could wrap. */}
+                <output>{building()}</output>
                 {status()} {review() ? ` · Revision ${num()}` : ""}
               </span>
               <Show when={git()}>
@@ -2385,11 +4002,9 @@ export function App() {
                   aria-expanded={!!indexes()}
                   onClick={toggleIndexes}
                 >
-                  {indexed() === undefined
-                    ? "Indexes"
-                    : indexed()
-                      ? "SCIP"
-                      : "Parser"}
+                  Indexes
+                  {indexed() !== undefined &&
+                    (indexed() ? " · SCIP" : " · Parser")}
                 </button>
               </Show>
             </footer>
@@ -2400,6 +4015,11 @@ export function App() {
                 <Respond
                   view={data() as View}
                   option={choice()}
+                  unsent={comments.unsent()}
+                  drafts={() => {
+                    closePanel();
+                    comments.list();
+                  }}
                   close={closePanel}
                   saved={() => saving}
                   sent={(submitted) => {
@@ -2417,7 +4037,7 @@ export function App() {
                 />
               </Match>
               <Match when={panel() === "finder"}>
-                <Finder snapshot={snapshot()} open={file} close={closePanel} />
+                <Finder snapshot={newest()} open={file} close={closePanel} />
               </Match>
               <Match when={panel() === "commands"}>
                 <Palette
@@ -2450,7 +4070,11 @@ export function App() {
                       e.preventDefault();
                       const dialog = e.currentTarget;
                       const form = new FormData(dialog);
-                      const line = Number(form.get("line"));
+                      // Past any file, but still a number for the daemon.
+                      const line = Math.min(
+                        Number(form.get("line")),
+                        Number.MAX_SAFE_INTEGER,
+                      );
                       const side =
                         form.get("side") === "base" ? "base" : "head";
                       const v = viewer();
@@ -2461,14 +4085,21 @@ export function App() {
                       v.rows
                         .destination(side, line)
                         .then((i) => {
-                          if (!dialog.isConnected || viewer() !== v) return;
-                          closePanel();
-                          if (i === undefined)
-                            notify("Line hidden by Changes only.");
-                          else {
-                            locations.seek();
-                            v.jump(i, side);
+                          if (!dialog.isConnected) return;
+                          if (viewer() !== v) {
+                            dialog.inert = false;
+                            return;
                           }
+                          closePanel();
+                          locations.seek();
+                          // A line out of view is a step that Back undoes.
+                          const here = place();
+                          if (here && v.inView(side, line) === undefined) {
+                            save();
+                            remember(state(here));
+                          }
+                          if (i !== undefined) v.jump(i, side);
+                          else v.open({ side, line, column: 1 }).catch(fail);
                         })
                         .catch((error) => {
                           if (dialog.isConnected) {
@@ -2512,9 +4143,11 @@ export function App() {
         <Launcher
           settings={() => modal("settings")}
           inbox={inbox()}
+          loaded={initialized()}
+          failed={!initialized() && !!offline()}
           active={review()?.id ?? shot()?.repo}
           explore={explore}
-          close={() => setLauncher(false)}
+          close={closeLauncher}
           open={(review_id) => open({ review_id })}
           resolve={(review_id) => act("close_review", { review_id })}
           setFlag={(review_id, flagged) =>
@@ -2548,10 +4181,21 @@ export function App() {
             <span>{offline()}</span>
           </div>
         </Show>
-        <For each={messages()}>
+        <Show when={!repeats(unread()) && unread()}>
+          <div class="bar" ref={fades}>
+            <span>{unread()}</span>
+          </div>
+        </Show>
+        <For
+          each={messages().filter(
+            (m) => m.text !== offline() && (!m.review || waits(m.review)),
+          )}
+        >
           {(message) => {
-            const dismiss = () =>
+            const dismiss = () => {
               setMessages((items) => items.filter((m) => m !== message));
+              message.dismissed?.();
+            };
             return (
               <div
                 class="bar"
@@ -2568,14 +4212,21 @@ export function App() {
                     class="link"
                     onClick={() => {
                       message.run?.();
-                      dismiss();
+                      // The page that opens takes an offer along.
+                      if (!message.unsaved && !message.offers) dismiss();
                     }}
                   >
                     {message.action}
                   </button>
                 </Show>
                 <Show when={message.toast !== "brief"}>
-                  <button type="button" aria-label="Dismiss" onClick={dismiss}>
+                  <button
+                    type="button"
+                    aria-label="Dismiss"
+                    // Whoever types goes on.
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={dismiss}
+                  >
                     <Icon name="close" />
                   </button>
                 </Show>

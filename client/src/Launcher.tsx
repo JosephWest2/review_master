@@ -1,21 +1,33 @@
-import { createMemo, createSignal, For, on, onMount, Show } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  on,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import { Flag, Hold } from "./Answers";
-import { basename, type Entry, type Inbox } from "./api";
-import { starting } from "./behaviour";
+import { basename, by, type Entry, type Inbox } from "./api";
+import { answered, starting } from "./behaviour";
 import { Count } from "./Count";
-import { is } from "./commands";
+import { choice, desktop } from "./commands";
 import { Icon } from "./Icon";
 import { Keys } from "./Overlay";
 
 export function Launcher(props: {
   inbox: Inbox;
+  loaded: boolean;
+  // The reviews could not be read, and there are none from before.
+  failed: boolean;
   settings: () => void;
   active?: string;
   explore: (repo: string) => void;
   close: () => void;
   open: (id: string) => void;
   resolve: (id: string) => void;
-  undo: (id: string) => void;
+  undo: (entry: Entry) => void;
   setFlag: (id: string, flagged: boolean) => void;
 }) {
   const [search, setSearch] = createSignal("");
@@ -55,10 +67,55 @@ export function Launcher(props: {
         : (time(b) - time(a)) * (sort() === "newest" ? 1 : -1),
     );
   }
+  // The settings decide which reviews come first, or at all.
+  const ready = () => props.loaded && answered();
+  // A typed path opens a folder that is not in the list yet.
+  const repositories = createMemo(() => {
+    const found = props.inbox.repositories.filter(matches);
+    const path = search().trim();
+    return /^[/~]/.test(path) && !found.includes(path)
+      ? [...found, path]
+      : found;
+  });
   const pending = createMemo(() => entries(props.inbox.queue));
   const history = createMemo(() => entries(props.inbox.history));
+  // Enter opens the row that was typed in full, such as a path, or the first
+  // one, until the arrows choose another. New reviews can come in above it, so
+  // it is known by its review or path. With nothing typed, it opens no project
+  // that was not chosen.
+  const [picked, setPicked] = createSignal("");
+  const rows = createMemo(() => [
+    ...[...pending(), ...(resolved() || search() ? history() : [])].map(
+      (e) => e.review.id,
+    ),
+    ...repositories(),
+  ]);
+  const chosen = () => {
+    if (!ready()) return;
+    const all = rows();
+    return (
+      [picked(), search().trim()].find((row) => all.includes(row)) ??
+      all.find((row) => search().trim() || row.startsWith("rv_"))
+    );
+  };
+  const prefix = createUniqueId();
+  const rowId = (row: string) => `${prefix}-${encodeURIComponent(row)}`;
+  function choose(step: number) {
+    const all = rows();
+    const at = all.indexOf(chosen() ?? "") + step;
+    const row = all[Math.max(0, Math.min(at, all.length - 1))];
+    if (!row) return;
+    setPicked(row);
+    document.getElementById(rowId(row))?.scrollIntoView({ block: "nearest" });
+  }
   let input!: HTMLInputElement;
-  onMount(() => input.focus());
+  onMount(() => {
+    input.focus();
+    const folder = (e: Event) =>
+      props.explore((e as CustomEvent<string>).detail);
+    document.addEventListener("rvw-folder", folder);
+    onCleanup(() => document.removeEventListener("rvw-folder", folder));
+  });
   function reviews(values: () => Entry[]) {
     return (
       <For each={values().map((e) => e.review.id)}>
@@ -66,16 +123,26 @@ export function Launcher(props: {
           const entry = () => values().find((e) => e.review.id === id);
           const r = () => entry()?.review;
           return (
-            <div class="entry" classList={{ current: props.active === id }}>
-              <button type="button" onClick={() => props.open(id)}>
+            <div
+              class="entry"
+              classList={{
+                current: props.active === id,
+                chosen: chosen() === id,
+              }}
+            >
+              <button
+                type="button"
+                id={rowId(id)}
+                onClick={() => props.open(id)}
+              >
                 <span class="cut">
                   <Show when={entry()?.new_activity}>
                     <span class="dot" /> New activity ·{" "}
                   </Show>
                   {r()?.title}
                   <small class="cut">
-                    {basename(r()?.scope ?? "")} · {r()?.agent} · {r()?.session}{" "}
-                    · Revision {r()?.latest_revision}
+                    {basename(r()?.scope ?? "")} · {by(r())} · Revision{" "}
+                    {r()?.latest_revision}
                   </small>
                 </span>
                 <Show when={r()?.mode === "blocking"}>
@@ -87,13 +154,17 @@ export function Launcher(props: {
                     r()?.latest_revision ? (
                       "Held"
                     ) : (
-                      <Count
-                        n={r()?.items.read ?? 0}
-                        total={
-                          (r()?.items.read ?? 0) + (r()?.items.unread ?? 0)
-                        }
-                        unit="read"
-                      />
+                      <Show
+                        when={(r()?.items.read ?? 0) + (r()?.items.unread ?? 0)}
+                      >
+                        {(total) => (
+                          <Count
+                            n={r()?.items.read ?? 0}
+                            total={total()}
+                            unit="read"
+                          />
+                        )}
+                      </Show>
                     )
                   ) : (
                     r()?.status
@@ -120,7 +191,7 @@ export function Launcher(props: {
               />
               <Show when={!!entry()?.held?.due && entry()}>
                 {(value) => (
-                  <Hold entry={value()} undo={() => props.undo(id)} />
+                  <Hold entry={value()} undo={() => props.undo(value())} />
                 )}
               </Show>
               <Show
@@ -160,13 +231,20 @@ export function Launcher(props: {
           type="search"
           aria-label="Search reviews and repositories"
           placeholder="Jump to a review or a repository…"
-          onInput={(e) => setSearch(e.currentTarget.value)}
+          aria-controls={`${prefix}-rows`}
+          aria-activedescendant={chosen() && rowId(chosen() ?? "")}
+          onInput={(e) => {
+            setSearch(e.currentTarget.value);
+            setPicked("");
+          }}
           onKeyDown={(e) => {
-            if (is(e, "open")) {
-              e.preventDefault();
-              const first = pending()[0] ?? history()[0];
-              if (first) props.open(first.review.id);
-            }
+            const id = choice(e, "open", "choose_previous", "choose_next");
+            if (!id) return;
+            e.preventDefault();
+            const row = chosen();
+            if (id !== "open") choose(id === "choose_next" ? 1 : -1);
+            else if (row?.startsWith("rv_")) props.open(row);
+            else if (row) props.explore(row);
           }}
         />
         <Show when={props.active}>
@@ -176,61 +254,90 @@ export function Launcher(props: {
           </button>
         </Show>
       </header>
-      <div class="launcherScroll">
-        <div class="queue">
-          <div class="flex">
-            <h2>Reviews</h2>
-            <small>{pending().length} open</small>
-            <select
-              aria-label="Blocking filter"
-              value={mode()}
-              onChange={(e) =>
-                setMode(e.currentTarget.value as ReturnType<typeof mode>)
-              }
-            >
-              <option value="any">Any mode</option>
-              <option value="blocking">Blocking</option>
-              <option value="non_blocking">Non-blocking</option>
-            </select>
-            <Flag
-              label="Flagged"
-              pressed={flaggedOnly()}
-              toggle={() => {
-                if (!flaggedOnly()) setResolved(true);
-                setFlaggedOnly(!flaggedOnly());
-              }}
-            />
-            <Show when={repo()}>
-              <button type="button" class="link" onClick={() => setRepo("")}>
-                {basename(repo())} ×
-              </button>
-            </Show>
-            <select
-              aria-label="Sort reviews"
-              value={sort()}
-              onChange={(e) =>
-                setSort(e.currentTarget.value as ReturnType<typeof sort>)
-              }
-            >
-              <option value="newest">Newest</option>
-              <option value="oldest">Oldest</option>
-              <option value="title">Title</option>
-            </select>
-          </div>
-          {reviews(pending)}
-          <Show when={!pending().length}>
-            <p class="hint">No pending reviews</p>
-          </Show>
-          <button
-            type="button"
-            class="resolved"
-            aria-expanded={resolved() || !!search()}
-            onClick={() => setResolved(!resolved())}
+      <div class="launcherScroll" id={`${prefix}-rows`}>
+        <div class="queue" aria-busy={!ready() && !props.failed}>
+          <Show
+            when={ready()}
+            fallback={
+              <p class="hint">
+                {props.failed
+                  ? "The reviews could not be read."
+                  : "Loading reviews…"}
+              </p>
+            }
           >
-            <Icon name="arrow" />
-            Resolved · {history().length}
-          </button>
-          <Show when={resolved() || search()}>{reviews(history)}</Show>
+            <div class="flex">
+              <h2>Reviews</h2>
+              <small>{pending().length} open</small>
+              <select
+                aria-label="Blocking filter"
+                value={mode()}
+                onChange={(e) =>
+                  setMode(e.currentTarget.value as ReturnType<typeof mode>)
+                }
+              >
+                <option value="any">Any mode</option>
+                <option value="blocking">Blocking</option>
+                <option value="non_blocking">Non-blocking</option>
+              </select>
+              <Flag
+                label="Flagged"
+                pressed={flaggedOnly()}
+                toggle={() => {
+                  if (!flaggedOnly()) setResolved(true);
+                  setFlaggedOnly(!flaggedOnly());
+                }}
+              />
+              <Show when={repo()}>
+                <button type="button" class="link" onClick={() => setRepo("")}>
+                  {basename(repo())} ×
+                </button>
+              </Show>
+              <select
+                aria-label="Sort reviews"
+                value={sort()}
+                onChange={(e) =>
+                  setSort(e.currentTarget.value as ReturnType<typeof sort>)
+                }
+              >
+                <option value="newest">Newest</option>
+                <option value="oldest">Oldest</option>
+                <option value="title">Title</option>
+              </select>
+            </div>
+            {reviews(pending)}
+            <Show when={!pending().length}>
+              <p class="hint">
+                <Show
+                  when={
+                    search() ||
+                    props.inbox.queue.length + props.inbox.history.length
+                  }
+                  fallback={
+                    <>
+                      Reviews come from a coding agent. Connect yours with{" "}
+                      <code>rvw install</code>, then ask it for a review of its
+                      work.
+                    </>
+                  }
+                >
+                  {search() && !history().length
+                    ? "Nothing matches"
+                    : "No pending reviews"}
+                </Show>
+              </p>
+            </Show>
+            <button
+              type="button"
+              class="resolved"
+              aria-expanded={resolved() || !!search()}
+              onClick={() => setResolved(!resolved())}
+            >
+              <Icon name="arrow" />
+              Resolved · {history().length}
+            </button>
+            <Show when={resolved() || search()}>{reviews(history)}</Show>
+          </Show>
         </div>
         <div class="repos">
           <div class="flex">
@@ -247,29 +354,53 @@ export function Launcher(props: {
               <Icon name="settings" />
             </button>
           </div>
-          <small>Choose a repository to filter reviews</small>
-          <Show when={repo()}>
-            <button
-              type="button"
-              class="link"
-              onClick={() => props.explore(repo())}
-            >
-              Explore {basename(repo())}
-            </button>
-          </Show>
-          <For each={props.inbox.repositories.filter(matches)}>
+          <For each={repositories()}>
             {(path) => (
-              <button
-                type="button"
-                title={path}
-                aria-pressed={repo() === path}
-                onClick={() => setRepo(repo() === path ? "" : path)}
-              >
-                <strong>{basename(path)}</strong>
-                <small class="cut">{path}</small>
-              </button>
+              <div class="repository" classList={{ chosen: chosen() === path }}>
+                <button
+                  type="button"
+                  id={rowId(path)}
+                  title={path}
+                  aria-label={`Explore ${basename(path)}`}
+                  onClick={() => props.explore(path)}
+                >
+                  <span class="cut">
+                    <strong>{basename(path)}</strong>
+                    <small class="cut">{path}</small>
+                  </span>
+                  <span>Explore</span>
+                </button>
+                <Show when={props.inbox.repositories.includes(path)}>
+                  <button
+                    type="button"
+                    title="Show only its reviews"
+                    aria-label={`Show only reviews of ${basename(path)}`}
+                    aria-pressed={repo() === path}
+                    onClick={() => setRepo(repo() === path ? "" : path)}
+                  >
+                    <Icon name="filter" />
+                  </button>
+                </Show>
+              </div>
             )}
           </For>
+          <Show when={ready() && !repositories().length}>
+            <p class="hint">
+              {search() && "Nothing matches. "}Type the path of a folder above
+              to open it, or run <code>rvw .</code> in it.
+            </p>
+          </Show>
+          <Show when={desktop}>
+            <button
+              type="button"
+              class="btn"
+              onClick={() =>
+                document.dispatchEvent(new Event("rvw-choose_folder"))
+              }
+            >
+              Open a folder…
+            </button>
+          </Show>
         </div>
       </div>
     </section>

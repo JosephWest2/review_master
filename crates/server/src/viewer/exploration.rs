@@ -3,7 +3,7 @@ use crate::operations::Action;
 use rvw_core::{Anchor, Kind, Target, Thread};
 use serde_json::{Map, json};
 use std::{
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -34,13 +34,69 @@ impl Exploration {
     }
 }
 
+/// How long an exploration counts as shown after a page last read it. A visible
+/// page reads its own every few seconds. Going back to an older one offers the
+/// current working tree at once.
+const SHOWN: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Its time says when it was last read, to the hour.
+fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut file = std::fs::File::open(path)?;
+    if !recent(&file.metadata()?, Duration::from_secs(60 * 60)) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+    let mut bytes = vec![];
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn recent(file: &std::fs::Metadata, limit: Duration) -> bool {
+    // A time in the future counts as recent.
+    let age = file.modified().map(|t| t.elapsed().unwrap_or_default());
+    age.is_ok_and(|age| age < limit)
+}
+
+/// The saved trees on both sides of a review or an exploration.
+pub(super) fn trees(payload: &Value) -> impl Iterator<Item = String> {
+    ["head", "base"]
+        .map(|side| payload[side]["tree"].as_str().map(str::to_owned))
+        .into_iter()
+        .flatten()
+}
+
+/// Trees of this repository's explorations: those in `held`, and those that a
+/// page read lately.
+pub(super) fn shown(
+    directory: &Path,
+    repo: &str,
+    held: &HashSet<String>,
+) -> std::io::Result<(HashSet<String>, HashSet<String>)> {
+    let entries = match std::fs::read_dir(directory.join("explorations")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        entries => entries?,
+    };
+    let (mut now, mut lately) = (HashSet::new(), HashSet::new());
+    for entry in entries {
+        let entry = entry?;
+        let named = entry.file_name().to_str().is_some_and(|n| held.contains(n));
+        if (named || recent(&entry.metadata()?, SHOWN))
+            && let Ok(shot) = serde_json::from_slice::<Exploration>(&std::fs::read(entry.path())?)
+            && shot.repo == repo
+        {
+            let found = if named { &mut now } else { &mut lately };
+            found.extend(trees(&shot.payload));
+        }
+    }
+    Ok((now, lately))
+}
+
 impl Api {
     pub(crate) async fn exploration(&self, id: &str) -> Result<Exploration> {
         if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(invalid("Invalid exploration id"));
         }
         let path = self.directory.join("explorations").join(id);
-        let bytes = tokio::task::spawn_blocking(move || std::fs::read(path))
+        let bytes = tokio::task::spawn_blocking(move || read(&path))
             .await
             .map_err(|_| Error::Panic)?
             .map_err(|_| invalid("Reopen this directory with rvw"))?;
@@ -114,6 +170,14 @@ struct Open {
     #[serde(default)]
     refresh: bool,
     watching: Option<String>,
+    // The first and last line of its new side that the page shows. The answer says where
+    // they begin now, if those very lines are still there.
+    seen: Option<[usize; 2]>,
+    // The version that the page goes on to, which it got from a refresh.
+    follows: Option<String>,
+    // An agent asks, so the person has not opened the repository.
+    #[serde(default)]
+    agent: bool,
 }
 
 fn root(path: &Path) -> Result<(PathBuf, PathBuf)> {
@@ -139,6 +203,16 @@ impl Api {
     pub(crate) async fn explore(&self, input: Value) -> Result<Value> {
         let set_base = input.get("compare").is_some();
         let mut open: Open = decode(input)?;
+        // A person types it on the start page, where no shell reads it first.
+        if let Some(repo) = &mut open.repo
+            && let Ok(rest) = Path::new(repo).strip_prefix("~")
+            && let Some(home) = std::env::home_dir()
+        {
+            *repo = home.join(rest).to_string_lossy().into_owned();
+        }
+        if let (Some(from), Some(id)) = (&mut open.from, &open.follows) {
+            return self.go_on(from, id).await;
+        }
         let report = open.path.is_some().then(|| self.clone());
         let permit = self
             .viewer
@@ -151,6 +225,15 @@ impl Api {
             let (repo, rev) = self.viewer_subject(from).await?;
             (repo, Some(rev), None)
         } else {
+            // One in the reader's list or typed there. Its parent would be opened and
+            // listed instead.
+            if let (None, Some(repo)) = (&open.path, &open.repo)
+                && !Path::new(repo).exists()
+            {
+                return Err(invalid(format!(
+                    "{repo} is not there. It was moved or deleted, or its disk is not mounted."
+                )));
+            }
             let path = open
                 .path
                 .or_else(|| open.repo.map(PathBuf::from))
@@ -164,6 +247,9 @@ impl Api {
                     Action::GetList,
                 )
                 .await?;
+            if !open.agent {
+                self.store.use_scope(repo.clone());
+            }
             let relative = absolute
                 .strip_prefix(&repo)
                 .map_err(|_| invalid("Choose a path in this repository"))?;
@@ -180,11 +266,14 @@ impl Api {
         };
         let code = self.code.clone();
         let directory = self.directory.join("explorations");
+        let (watcher, scope) = (self.clone(), repo.clone());
+        let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let reader = code.reader(&repo).map_err(read_error)?;
-            let git = rvw_git::repository_exists(Path::new(&repo)).map_err(Error::Io)?;
-            let bare = git && !Path::new(&repo).join(".git").try_exists()?;
+            let found = rvw_git::repository_at(Path::new(&repo)).map_err(Error::Io)?;
+            let git = found.is_some();
+            let bare = found == Some(rvw_git::Repository::Bare);
             if !git
                 && (open.at.as_deref().is_some_and(|s| s != "WORKTREE") || open.compare.is_some())
             {
@@ -209,6 +298,14 @@ impl Api {
             } else if open.refresh && payload["base"]["live"] == true {
                 payload["base"] = reader.capture("WORKTREE")?;
             }
+            if open.refresh && git {
+                let live = |side: &&str| payload[*side]["live"] == true;
+                let tree = ["head", "base"].iter().find(|s| live(s));
+                if let Some(tree) = tree.and_then(|s| payload[*s]["tree"].as_str()) {
+                    let _runtime = runtime.enter();
+                    watcher.looked(&scope, tree);
+                }
+            }
             if open.refresh && previous.as_ref().is_some_and(|r| r.payload == payload) {
                 return Ok(json!({"unchanged":true}));
             }
@@ -217,6 +314,7 @@ impl Api {
             }
             let mut target = None;
             let mut changed = false;
+            let mut kept = None;
             if path.as_ref().is_some_and(|s| !s.is_empty())
                 || open.watching.is_some()
                 || open.line.is_some()
@@ -232,15 +330,15 @@ impl Api {
                     let name = if is_base || head.files().contains_key(&path) {
                         path
                     } else {
+                        let prefix = format!("{path}/");
+                        let mut names = head.files().keys();
+                        let Some(name) = names.find(|name| name.starts_with(&prefix)) else {
+                            return Err(invalid(format!("{path} is not here, or Git ignores it")));
+                        };
                         if open.line.is_some() {
                             return Err(invalid("Choose a file for a line number"));
                         }
-                        let prefix = format!("{path}/");
-                        head.files()
-                            .keys()
-                            .find(|name| name.starts_with(&prefix))
-                            .cloned()
-                            .ok_or_else(|| invalid("Path is missing or ignored in this snapshot"))?
+                        name.clone()
                     };
                     let mut value = json!({"path":name});
                     if let Some(n) = open.line {
@@ -256,10 +354,21 @@ impl Api {
                     changed = head.files().get(&name) != old_head.files().get(&name)
                         || base.as_ref().and_then(|s| s.files().get(&name))
                             != old_base.as_ref().and_then(|s| s.files().get(&name));
+                    if let (true, Some(lines)) = (changed, open.seen) {
+                        // Without an answer the page waits for its reader.
+                        kept = reader
+                            .kept_lines(&old_head, &head, &name, lines)
+                            .unwrap_or_default();
+                    }
                 }
             }
-            let navigation = report.map(|api| api.navigation_status(&reader, &repo, &payload));
+            let fresh = payload["head"]["requested"] == "WORKTREE";
+            let navigation =
+                report.map(|api| api.navigation_status(&reader, &repo, &payload, fresh));
             let mut result = json!({"changed":changed});
+            if let Some(line) = kept {
+                result["seen_at"] = json!(line);
+            }
             if let Some(status) = navigation {
                 result["repo"] = json!(repo);
                 result["navigation"] = status;
@@ -280,6 +389,26 @@ impl Api {
             }
             result["exploration_id"] = json!(id);
             Ok(result)
+        })
+        .await
+        .map_err(|_| Error::Panic)?
+    }
+
+    /// Builds the index of a version from that of the one the page leaves.
+    async fn go_on(&self, from: &mut Map<String, Value>, id: &str) -> Result<Value> {
+        let (repo, old) = self.viewer_subject(from).await?;
+        let new = self.exploration(id).await?;
+        if new.repo != repo {
+            return Err(invalid("Choose a version of this repository"));
+        }
+        let api = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let reader = api.code.reader(&repo).map_err(read_error)?;
+            let versions = [&old.payload, &new.payload];
+            let owner = Arc::downgrade(&api.viewer);
+            let background = &api.viewer.background;
+            background.follow(&repo, &reader, versions, api.directory.clone(), owner);
+            Ok(json!({}))
         })
         .await
         .map_err(|_| Error::Panic)?
@@ -398,6 +527,64 @@ impl Api {
         .map_err(|_| Error::Panic)?
     }
 
+    /// Where the code of each draft is in the snapshot on screen. A draft keeps
+    /// the snapshot it was written on. It is found by the rule for posted
+    /// comments, so it never moves to other code. `gone` is a draft whose code is
+    /// not here, and null one of another repository.
+    pub(crate) async fn place_drafts(&self, mut v: Value) -> Result<Value> {
+        let drafts: Vec<Map<String, Value>> = decode(v["drafts"].take())?;
+        let fields = v
+            .as_object_mut()
+            .ok_or_else(|| invalid("Expected a JSON object"))?;
+        let (repo, to) = self.viewer_subject(fields).await?;
+        let mut work = vec![];
+        for mut draft in drafts {
+            let anchor = draft.remove("anchor").unwrap_or_default();
+            // What cannot be read any more is not here either.
+            work.push(match self.viewer_subject(&mut draft).await {
+                Ok((scope, _)) if scope != repo => None,
+                Ok((_, from)) => Some(Some((from, anchor))),
+                Err(_) => Some(None),
+            });
+        }
+        let code = self.code.clone();
+        let permit = self
+            .viewer
+            .drafts
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("viewer remains open");
+        // Dropped with the request, when nobody waits for the answer any more.
+        let asked = Arc::new(());
+        let asks = Arc::downgrade(&asked);
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let place = |(from, data)| -> Result<_> {
+                let Ok(anchor) = code.anchor(&repo, Some(&from), data) else {
+                    return Ok(None);
+                };
+                relocate(&code, &repo, &from, &to, &anchor)
+            };
+            let mut places = vec![];
+            for draft in work {
+                if asks.strong_count() == 0 {
+                    break;
+                }
+                places.push(match draft {
+                    None => Value::Null,
+                    Some(draft) => match draft.map(place).transpose()?.flatten() {
+                        Some(anchor) => json!({"anchor":anchor.data}),
+                        None => json!({"gone":true}),
+                    },
+                });
+            }
+            Ok(json!(places))
+        })
+        .await
+        .map_err(|_| Error::Panic)?
+    }
+
     pub(crate) async fn exploration_comment(&self, mut v: Value) -> Result<Value> {
         let id: String = decode(v["exploration_id"].take())?;
         let shot = self.exploration(&id).await?;
@@ -440,10 +627,10 @@ impl Api {
                         "Push lines from the submitted review. This selection is outside it.",
                     ));
                 }
-                // An excursion may show text outside both submitted sides.
-                anchor.data["lines"] = Value::Null;
-                anchor.data["columns"] = Value::Null;
-                anchor.summary = anchor.data["path"].as_str().unwrap_or_default().into();
+                // Keep the comment on the review as a whole. Its source says
+                // where the reader wrote it, without a place the review lacks.
+                anchor.data = Value::Null;
+                anchor.summary = "Outside the review".into();
             }
             Ok::<_, Error>(anchor)
         })
@@ -477,4 +664,25 @@ fn relocate(
     data.remove("exploration_id");
     data.remove("content_id");
     code.remap_exploration(repo, from, to, &bare)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_mistyped_path_is_named() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        std::fs::write(repo.join("lib.rs"), "").unwrap();
+        let api = crate::Api::open(root.path(), 0, "a".repeat(64)).await;
+        let api = api.unwrap();
+        for line in [None, Some(3)] {
+            let open = json!({"path":repo.join("lob.rs"),"line":line});
+            let error = api.explore(open).await.unwrap_err().to_string();
+            assert_eq!(error, "lob.rs is not here, or Git ignores it");
+        }
+        api.shutdown().await;
+    }
 }

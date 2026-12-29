@@ -2,9 +2,19 @@
 //! Build metadata carries the executable hash and bound port. Every future
 //! CLI must be able to send "stop\n" and wait for ".\n" after listener
 //! shutdown (the original scaffold sent "." followed by EOF).
-use std::{env, fs::File, io, path::Path, sync::Arc, time::Duration};
+use std::{
+    env,
+    ffi::OsStr,
+    fs::File,
+    io,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use rvw_server::Shown;
 use semver::Version;
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -17,12 +27,45 @@ use tokio::{
 pub const HANDSHAKES: usize = 16;
 pub const QUEUE: usize = 4;
 pub const TIMEOUT: Duration = Duration::from_secs(5);
+/// Longer than the 5 s that the store waits for a lock, so that the answer can
+/// still say so.
+const REPLY: Duration = Duration::from_secs(10);
+/// Begins an answer that is the reason of a refusal.
+const REFUSED: &str = "error ";
+
+/// What the daemon writes for a command. A refusal has no final newline. A
+/// command from before there were refusals takes it for a reply that was cut
+/// off, and fails.
+fn answer(result: Result<String>) -> String {
+    match result {
+        Ok(text) => format!("{text}\n"),
+        Err(e) => format!("{REFUSED}{e:#}").replace('\n', " "),
+    }
+}
 
 pub struct Build {
     version: Version,
     hash: String,
+    /// The file to start this build from.
+    pub program: Option<PathBuf>,
     pub port: std::sync::OnceLock<u16>,
     pub repair: Option<u16>,
+}
+
+/// The rvw program to start a daemon from. An update can replace the file while
+/// this process runs. Linux then adds " (deleted)" to the path of the old file.
+pub fn program() -> Result<PathBuf> {
+    let path = env::current_exe()?;
+    let name = path.as_os_str().as_bytes();
+    let replaced = (name.strip_suffix(b" (deleted)")).map(|p| PathBuf::from(OsStr::from_bytes(p)));
+    let found = [Some(&path), replaced.as_ref()];
+    if let Some(path) = found.into_iter().flatten().find(|p| p.is_file()) {
+        return Ok(path.clone());
+    }
+    bail!(
+        "The rvw program is no longer at {}, perhaps after an update. Install Review Master there again and retry. If it is somewhere else now, run its rvw install and restart this agent.",
+        replaced.unwrap_or(path).display()
+    )
 }
 
 impl Build {
@@ -31,6 +74,7 @@ impl Build {
         Self {
             version: version.parse().unwrap(),
             hash: hash.into(),
+            program: None,
             port: 0.into(),
             repair: None,
         }
@@ -65,12 +109,27 @@ impl Build {
         Ok(*self.port.get_or_init(|| port))
     }
 
+    /// The build on disk, which a daemon would be started from.
     pub fn current() -> Result<Self> {
+        Self::of(program()?)
+    }
+
+    /// The build of this process, also after its file was replaced.
+    pub fn own() -> Result<Self> {
+        if cfg!(target_os = "linux") {
+            Self::of("/proc/self/exe".into())
+        } else {
+            Self::current()
+        }
+    }
+
+    fn of(program: PathBuf) -> Result<Self> {
         let mut hasher = blake3::Hasher::new();
-        hasher.update_reader(File::open(env::current_exe()?)?)?;
+        hasher.update_reader(File::open(&program)?)?;
         Ok(Self {
             version: env!("CARGO_PKG_VERSION").parse()?,
             hash: hasher.finalize().to_string(),
+            program: Some(program),
             port: Default::default(),
             repair: None,
         })
@@ -80,19 +139,31 @@ impl Build {
         format!("{}+{}.{bound_port}\n", self.version, self.hash)
     }
 
+    /// Whether the file is a whole program. While an update copies it, it can
+    /// crash. A system that hands it to a shell can run it as an empty script.
+    async fn runs(&self) -> bool {
+        let Some(program) = &self.program else {
+            return true;
+        };
+        let mut command = tokio::process::Command::from(crate::daemon_command(program));
+        let output = command.arg("--version").kill_on_drop(true).output();
+        // As long as the start itself may take, for a system that checks it first.
+        let output = timeout(crate::daemon::START, output).await;
+        matches!(output, Ok(Ok(o)) if o.status.success() && o.stdout.starts_with(b"rvw "))
+    }
+
     fn can_reuse(&self, daemon: &Version) -> bool {
         use std::cmp::Ordering;
-        match daemon.cmp_precedence(&self.version) {
-            Ordering::Greater => true,
-            Ordering::Less => false,
-            Ordering::Equal => daemon
-                .build
-                .as_str()
-                .rsplit_once('.')
-                .is_some_and(|(hash, port)| hash == self.hash && port.parse::<u16>().is_ok()),
-        }
+        daemon.cmp_precedence(&self.version) == Ordering::Greater
+            // The program on disk can also be older than this process.
+            || (daemon.build.as_str().rsplit_once('.'))
+                .is_some_and(|(hash, port)| hash == self.hash && port.parse::<u16>().is_ok())
     }
 }
+
+/// Tells the window that the daemon ends for another one. Without it the window
+/// goes with the daemon.
+pub const REPLACING: &str = "replacing";
 
 pub fn port_error(port: u16) -> String {
     format!(
@@ -101,8 +172,29 @@ pub fn port_error(port: u16) -> String {
     )
 }
 
+fn unanswered() -> anyhow::Error {
+    anyhow!(
+        "rvw serve is running but did not answer. Try again, and if that does not help, end that process"
+    )
+}
+
 // Hold the startup lock across this exchange. None requests an explicit stop.
 pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
+    if let Some(running) = exchange(socket, desired, false).await? {
+        return Ok(running);
+    }
+    // The daemon stays until there is a program to take its place. It would not
+    // hold the connection for as long as that can take.
+    if let Some(build) = desired
+        && !build.runs().await
+    {
+        return Ok(true);
+    }
+    Ok(exchange(socket, desired, true).await?.unwrap_or(false))
+}
+
+/// None if the daemon has to be replaced and may not be yet.
+async fn exchange(socket: &Path, desired: Option<&Build>, replace: bool) -> Result<Option<bool>> {
     timeout(TIMEOUT, async {
         let mut stream = match UnixStream::connect(socket).await {
             Ok(stream) => stream,
@@ -112,16 +204,21 @@ pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
                     io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
                 ) =>
             {
-                return Ok(false);
+                return Ok(Some(false));
             }
             Err(e) => return Err(e.into()),
         };
         let daemon = Version::parse(line(&mut stream).await?.trim_end())?;
+        let dir = socket.parent().context("Missing daemon directory")?;
+        let mark = dir.join(REPLACING);
         if let Some(build) = desired {
             if build.can_reuse(&daemon) {
-                return Ok(true);
+                return Ok(Some(true));
             }
-            let port = build.port(socket.parent().context("Missing daemon directory")?)?;
+            if !replace {
+                return Ok(None);
+            }
+            let port = build.port(dir)?;
             let bound = daemon
                 .build
                 .as_str()
@@ -132,16 +229,20 @@ pub async fn running(socket: &Path, desired: Option<&Build>) -> Result<bool> {
                     .await
                     .with_context(|| port_error(port))?;
             }
+            // On a full disk the window closes, and the new daemon can still start.
+            let _ = std::fs::write(mark, "");
+        } else {
+            let _ = std::fs::remove_file(mark);
         }
         stream.write_all(b"stop\n").await?;
         ensure!(
             matches!(line(&mut stream).await?.as_str(), ".\n" | "."),
             "unexpected daemon response"
         );
-        Ok(false)
+        Ok(Some(false))
     })
     .await
-    .context("daemon did not respond")?
+    .map_err(|_| unanswered())?
 }
 
 async fn line(stream: &mut UnixStream) -> io::Result<String> {
@@ -177,7 +278,7 @@ async fn handle(
         let _ = api.desktop(stream).await;
         return None;
     }
-    timeout(TIMEOUT, async {
+    timeout(REPLY, async {
         match line.as_str() {
             "stop\n" => Some(stream.into_inner()),
             "http\n" => {
@@ -193,10 +294,10 @@ async fn handle(
                     "sessions" => api.sessions().await,
                     _ if command.starts_with("open ") => {
                         let target = &command[5..];
-                        if api.open_window(target).await {
-                            Ok("window".to_owned())
-                        } else {
-                            api.grant(target)
+                        match api.open_window(target).await {
+                            Some(Shown::Opened) => Ok("window".to_owned()),
+                            Some(Shown::Offered) => Ok("offered".to_owned()),
+                            None => api.grant(target),
                         }
                     }
                     _ if command.starts_with("launched ")
@@ -212,12 +313,8 @@ async fn handle(
                         api.revoke(Some(command[7..].parse().ok()?)).await
                     }
                     _ => api.grant(command.strip_prefix("pair ")?),
-                }
-                .ok()?;
-                stream
-                    .write_all(format!("{result}\n").as_bytes())
-                    .await
-                    .ok()?;
+                };
+                stream.write_all(answer(result).as_bytes()).await.ok()?;
                 None
             }
         }
@@ -276,15 +373,54 @@ pub async fn http(dir: &Path) -> Result<(u16, UnixStream)> {
 }
 
 pub async fn endpoint(dir: &Path, command: &str) -> Result<String> {
-    timeout(TIMEOUT, async {
+    timeout(REPLY, async {
         let (_, mut stream) = connect(dir).await?;
         stream.write_all(format!("{command}\n").as_bytes()).await?;
         let mut response = String::new();
         BufReader::new(stream.take(2 << 20))
             .read_line(&mut response)
             .await?;
+        if let Some(reason) = response.strip_prefix(REFUSED) {
+            bail!("{reason}");
+        }
         ensure!(response.ends_with('\n'), "Incomplete control socket reply");
         Ok(response.trim_end().to_owned())
     })
-    .await?
+    .await
+    .map_err(|_| unanswered())?
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_daemon_that_does_not_answer_is_named() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let _silent = UnixListener::bind(&socket).unwrap();
+    let command = endpoint(dir.path(), "sessions").await.map(|_| true);
+    for result in [running(&socket, None).await, command] {
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(
+            error.contains("rvw serve is running") && !error.contains("deadline"),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_fails_in_this_command_and_in_older_ones() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let listener = UnixListener::bind(dir.path().join("daemon.sock")).unwrap();
+    let reply = async |result| {
+        let daemon = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.write_all(b"0.1.0+hash.1\n").await.unwrap();
+            line(&mut stream).await.unwrap();
+            stream.write_all(answer(result).as_bytes()).await.unwrap();
+        };
+        tokio::join!(endpoint(dir.path(), "revoke all"), daemon).0
+    };
+    assert_eq!(reply(Ok("done".into())).await.unwrap(), "done");
+    let error = reply(Err(anyhow!("one\ntwo"))).await.unwrap_err();
+    assert_eq!(error.to_string(), "one two");
+    // Older commands accept any reply that ends with a newline.
+    assert!(!answer(Err(anyhow!("one\n"))).ends_with('\n'));
 }

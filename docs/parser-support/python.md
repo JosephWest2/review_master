@@ -89,7 +89,6 @@ On this page: [Declarations](#declarations), [Uses](#uses), [Imports](#imports),
 | `#` comments above | `class A:` `    # Reads.` `    def read(self): pass` | The comment, when it sits at the definition's column. | Works | `py.doc.comment-alignment` |
 | Attribute and module docstrings | `RATE = 0.2` then `"""Tax rate."""` | Not read: nothing, or the comment above. † | Limit | `py.doc.attribute-docstrings` |
 | Docstring sections | `:param x:`, `Args:` | Not formatted: the lines run together into one paragraph. † | Limit | `py.doc.docstring-fields-unformatted` |
-| Encoding line | `# -*- coding: utf-8 -*-` above `def read(): pass` | Not shown. | To be removed | `py.doc.notice-encoding-declaration` [#341](https://github.com/JosephWest2/review_master/issues/341) |
 | Tool comments | `# type: ignore`, `# noqa`, `# fmt: off` | Skipped, so the comment above shows. `# pylint: disable-next=` and `# fmt: skip` are shown as text. | Limit | `py.doc.tool-directives` |
 
 ## Highlighting

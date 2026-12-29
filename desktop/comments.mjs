@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { change } from "./installation.mjs";
 import { point as pointAtName } from "./navigation.mjs";
+import { routesApply } from "./responses.mjs";
 import { selectionFiles } from "./selections.mjs";
 
 // Runs in the packaged application's disposable installation, in CI on
@@ -56,7 +58,7 @@ export function fixture(root, env, rvw) {
   const paths = commit("head", "new value");
   const agent = (op, body, session = "author") =>
     JSON.parse(
-      execFileSync(rvw, [op, "--json", "--input", "-"], {
+      execFileSync(rvw, [...op.split(" "), "--json", "--input", "-"], {
         ...cwd,
         env: { ...env, RVW_SESSION: session },
         input: JSON.stringify(body),
@@ -125,6 +127,115 @@ export async function desktopComment(page) {
   await marker.click();
   assert.equal(await field.inputValue(), "");
   await close();
+}
+
+// A command that opens another page while someone writes only offers it.
+export async function openWhileTyping(page, cli, { agent, path }, repo, folder, reportPaint) {
+  const field = page.locator(".blurb textarea");
+  const here = page.url();
+  await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
+  await page.keyboard.press("c");
+  await field.waitFor();
+  const another = page.locator(".messages .bar").filter({ hasText: /Another page|wants to show/ });
+  const dismiss = async () => {
+    await another.getByLabel("Dismiss").click();
+    await another.waitFor({ state: "detached" });
+  };
+  // Also with nothing written yet.
+  assert.match(cli("open"), /typing/);
+  await dismiss();
+  // A project is named.
+  cli(folder);
+  const project = page.locator(".messages .bar").filter({ hasText: `open · ${basename(folder)}` });
+  await project.getByLabel("Dismiss").click();
+  await page.keyboard.type("Half a ");
+  assert.equal(await field.inputValue(), "Half a ");
+  // The offer of a review leaves its own notice alone, and goes when the review does.
+  const { review_id } = agent("submit", {
+    repo,
+    head: "HEAD",
+    title: "Soon withdrawn",
+    items: [{ path }],
+    mode: "blocking",
+  });
+  const about = page.locator(".messages .bar").filter({ hasText: "Soon withdrawn" });
+  await about.filter({ hasText: "Blocking review" }).waitFor();
+  assert.match(cli("open", review_id), /typing/);
+  await about.filter({ hasText: "Ready to open" }).waitFor();
+  assert.equal(await about.filter({ hasText: "Blocking review" }).count(), 1);
+  agent("withdraw", { review_id });
+  await about.filter({ hasText: "Ready to open" }).waitFor({ state: "detached" });
+  // An agent hears it too.
+  const { opening, offered, view } = agent("context", { repo: folder });
+  assert.deepEqual([opening, offered], [true, true]);
+  // The notice says which agent, and what.
+  await another.filter({ hasText: `wants to show ${basename(folder)}` }).waitFor();
+  // Until the page is open, each answer says so.
+  const again = agent("context", { repo: folder, view });
+  assert.deepEqual([again.opening, again.offered], [false, true]);
+  // Once the notice is gone, so is the page, and the agent hears it. The daemon notices the
+  // end of a request.
+  const gone = async (view) => {
+    for (const end = Date.now() + 5000; ; await new Promise((done) => setTimeout(done, 50))) {
+      try {
+        const { offered } = agent("context", { repo: folder, view });
+        assert.ok(Date.now() < end, `still there, offered: ${offered}`);
+      } catch (error) {
+        if (!/no longer showing/.test(error.stdout)) throw error;
+        return;
+      }
+    }
+  };
+  await dismiss();
+  await gone(view);
+  // A link in a paired browser takes the place of the notice.
+  const offers = () => {
+    const { offered, view } = agent("context", { repo: folder });
+    assert.equal(offered, true);
+    return view;
+  };
+  const replaced = offers();
+  await page.evaluate(async () => {
+    const { owner } = await import("/session.js");
+    await owner("open_link", { path: "/r/rv_fff0" });
+  });
+  await gone(replaced);
+  assert.match(cli("open"), /typing/);
+  assert.equal(page.url(), here);
+  await page.keyboard.type("text");
+  assert.equal(await field.inputValue(), "Half a text");
+  const offer = page.locator(".messages .bar").filter({ hasText: "Ready to open" });
+  await offer.getByRole("button", { name: "Open", exact: true }).click();
+  await page.locator(".launcher .queue h2").waitFor();
+  await page.goBack();
+  await page.locator(".code .marker.draft").first().click();
+  assert.equal(await field.inputValue(), "Half a text");
+  await field.fill("");
+  // Nobody has to say that the page with the notice went away. The pages after it take keys
+  // once they are painted.
+  const paint = await page.addInitScript(reportPaint);
+  for (const leave of ["goBack", "reload"]) {
+    const left = offers();
+    await another.waitFor();
+    await field.press("Escape");
+    await field.waitFor({ state: "detached" });
+    await page[leave]();
+    await gone(left);
+    if (leave === "goBack") await page.goForward();
+    await page.locator(".source[data-presented], .source [data-presented]").first().waitFor();
+    await page.locator(".source").filter({ hasText: "label 2" }).first().hover();
+    await page.keyboard.press("c");
+    await field.waitFor();
+  }
+  await paint.dispose();
+  // Opened, it is a page like any other.
+  const last = offers();
+  await another.getByRole("button", { name: "Open", exact: true }).click();
+  await page.locator(".source").filter({ hasText: "Plain directory" }).first().waitFor();
+  const open = agent("context", { repo: folder, view: last });
+  assert.deepEqual([open.opening, open.offered], [false, undefined]);
+  await page.goBack();
+  await page.locator(".source").filter({ hasText: "label 2" }).first().waitFor();
 }
 
 // With a push editor open, the line follows a wait that starts and one that stops.
@@ -216,6 +327,12 @@ export async function browserComments(
   await page.getByText(/Draft push · Line one/).waitFor();
   await draft.click();
   assert.equal(await push.isChecked(), true);
+  const height = () => field.evaluate((n) => n.offsetHeight / innerHeight);
+  const low = await height();
+  await field.fill("Long\n".repeat(80));
+  const high = await height();
+  assert.ok(low < 0.2 && high > 0.3 && high < 0.4, `${low} to ${high} of the window`);
+  await field.fill("Line one\nLine two");
   await push.uncheck();
   assert.equal(await field.inputValue(), "Line one\nLine two");
   await field.press("Control+Enter");
@@ -299,6 +416,19 @@ export async function browserComments(
   await page.getByRole("button", { name: "Reopen", exact: true }).click();
   await state.getByText("open", { exact: true }).waitFor();
   assert.doesNotMatch(await state.textContent(), /by agent/);
+  // The button is gone. The next letters belong to the reply, not to shortcuts.
+  const typesOn = async () => {
+    const before = await field.inputValue();
+    await page.keyboard.type("rq");
+    assert.equal(await field.inputValue(), before.replace(/g$/, "rqg"));
+    await press("Backspace");
+    await press("Backspace");
+  };
+  await typesOn();
+  await page.locator(".threadLog").click();
+  await typesOn();
+  await page.evaluate(() => document.activeElement.blur());
+  await typesOn();
   await field.press("Escape");
   agent("reply", { thread_id, state: "declined", body: "No change needed" });
   await code.locator(".marker.unread").waitFor();
@@ -308,8 +438,11 @@ export async function browserComments(
   await page.getByRole("button", { name: "Resolve", exact: true }).click();
   await page.getByText("resolved", { exact: true }).first().waitFor();
   assert.doesNotMatch(await state.textContent(), /by agent/);
+  // An agent takes away the button that has the focus.
+  await page.getByRole("button", { name: "Reopen", exact: true }).focus();
   agent("reply", { thread_id, state: "open" });
   await page.locator(".threadState strong").filter({ hasText: "open" }).waitFor();
+  assert.equal(await field.evaluate((n) => document.activeElement === n), true);
   await state.getByText("by agent author", { exact: true }).waitFor();
   assert.equal(await field.inputValue(), "Still typin!g");
   await field.press("Control+Enter");
@@ -438,7 +571,7 @@ export async function browserComments(
   await press("Shift+ArrowDown");
   await press("p");
   await push.uncheck();
-  await page.getByRole("button", { name: /^Hold / }).waitFor();
+  await page.getByRole("button", { name: "Hold", exact: true }).waitFor();
   await push.check();
   // An older daemon behind an open window does not say who listens.
   const polls = "**/owner/events";
@@ -473,6 +606,10 @@ export async function browserComments(
   await page
     .getByText("Agents can read your 2 held comments once this response is recorded.")
     .waitFor();
+  const described = await page
+    .getByRole("button", { name: "Record response" })
+    .evaluate((el) => document.getElementById(el.getAttribute("aria-describedby"))?.textContent);
+  assert.match(described, /your 2 held comments once/);
   await press("Escape");
   assert.ok(!author().some((t) => t.comments[0].body.startsWith("Whole")));
   await feedback.click();
@@ -488,6 +625,8 @@ export async function browserComments(
   assert.ok(events.every((e) => !("intent" in e.thread)));
 
   await code.focus();
+  // The first one closes the thread, and what is marked counts until the second.
+  await press("Escape");
   await press("Escape");
   const held = source("label 3999");
   await held.hover();
@@ -499,6 +638,7 @@ export async function browserComments(
   assert.equal(await field.inputValue(), "Held line");
   assert.equal(await push.isChecked(), false);
   await field.press("Control+Enter");
+  await field.waitFor({ state: "detached" });
   await feedback.filter({ hasText: "1 held" }).waitFor();
   await code.locator(".marker.draft").click();
   await preserveReply(held, "Private reply");
@@ -516,13 +656,47 @@ export async function browserComments(
     await page.locator(".code:not(.wrap) .row").first().waitFor();
   }
   // Peek has its own selection. Neither key should target the call underneath.
+  const open = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/owner/viewer_state") &&
+      r.request().postDataJSON().context.target?.text.startsWith("function twice"),
+  );
   await page.goto(review.items.at(-1).url);
+  await open;
+  // What an agent says about a place goes when the reader follows a name from it.
+  const place = { path: "selection-peek.js", lines: [3, 3], quote: "const result" };
+  const { review_id } = review;
+  agent("show", { review_id, locations: [{ ...place, reason: "Look here" }] });
+  await page.locator(".agentBanner").waitFor();
+  await pointAtName(page, "twice(20)", "twice");
+  await press("g");
+  await page.locator(".agentBanner").waitFor({ state: "detached" });
   await pointAtName(page, "twice(20)", "twice");
   await press("v");
   const twice = page
     .locator(".peek .excerpt code")
     .filter({ hasText: "function twice" })
     .getByText("twice", { exact: true });
+  // Ending at the start of a line leaves that line out.
+  const call = page.locator('.peek .excerpt [data-line="3"] > code > *').first();
+  await page.mouse.move(...(await boundary(twice, 0)));
+  await page.mouse.down();
+  await page.mouse.move(...(await boundary(call, 0)), { steps: 5 });
+  await page.mouse.up();
+  await press("c");
+  assert.equal(
+    await page.locator(".blurbTitle b").textContent(),
+    "selection-peek.js · head lines 1–2 · 10–1",
+  );
+  await field.press("Escape");
+  // A triple click takes the whole line, also on the last row.
+  await call.click({ clickCount: 3 });
+  await press("c");
+  assert.equal(
+    await page.locator(".blurbTitle b").textContent(),
+    "selection-peek.js · head line 3 · 1–25",
+  );
+  await field.press("Escape");
   for (const key of ["c", "p"]) {
     await page.mouse.move(...(await boundary(twice, 0)));
     await page.mouse.down();
@@ -610,8 +784,11 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
       await press("s");
       await page.locator(".code:not(.split) .row").first().waitFor();
     }
-    await page.mouse.move(240, 336);
-    await uncover(240, 336, split ? "base" : "head", path, split ? "Split" : "Unified");
+    // The keys leave the change that the file opened at.
+    await page.mouse.move(700, 342);
+    // In the middle of a line at both sizes, as the edges are only certain to a pixel.
+    await page.mouse.move(240, 342);
+    await uncover(240, 342, split ? "base" : "head", path, split ? "Split" : "Unified");
     await zoom("-", 1.25);
   }
   await open();
@@ -620,7 +797,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await press("ArrowDown");
   await press("s");
   await labels.locator(".active[data-row='1']").waitFor();
-  await page.mouse.move(240, 336);
+  await page.mouse.move(240, 342);
   await zoom("=", 1.5);
   await press("c");
   await page.locator(".blurb textarea").waitFor();
@@ -637,6 +814,8 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   const y = Math.floor(box.y + box.height / 2);
   await page.mouse.click(x, y);
   await page.locator(`.code[aria-label="${file}"] .row`).first().waitFor();
+  await page.mouse.move(700, 336);
+  await page.mouse.move(x, y);
   const line = await uncover(x, y, "head", file, "Sidebar");
   const captureCopy = () =>
     page.evaluate(() => {
@@ -668,7 +847,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   // would drop out of view and expose a different line under the mouse.
   await zoom("-", 1.25);
   await open();
-  await page.mouse.move(240, 336);
+  await page.mouse.move(240, 342);
   await press("Control+g");
   await page.getByLabel("Line number", { exact: true }).fill("23");
   await press("Enter");
@@ -677,7 +856,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await zoom("=", 1.5);
   await page.waitForFunction(() => document.elementFromPoint(200, 280)?.closest(".cell"));
   await zoom("-", 1.25);
-  await page.waitForFunction(() => document.elementFromPoint(240, 336)?.closest("aside"));
+  await page.waitForFunction(() => document.elementFromPoint(240, 342)?.closest("aside"));
   await press("c");
   const editor = page.locator(".blurb textarea");
   await editor.fill("Keyboard destination after zoom");
@@ -697,7 +876,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await zoom("0", 1);
   await open();
   await captureCopy();
-  await page.mouse.move(690, 420);
+  await page.mouse.move(690, 430);
   await press("Home");
   await press("ArrowDown");
   await labels.locator(".active").filter({ hasText: "second line" }).waitFor();
@@ -705,7 +884,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await zoom("-", 1);
   await page.mouse.wheel(0, 120);
   await page.waitForFunction(() => document.querySelector(".code").scrollTop >= 119);
-  const hovered = await postUnderPointer([690, 420], "head", path, "Scrolled after zoom");
+  const hovered = await postUnderPointer([690, 430], "head", path, "Scrolled after zoom");
   await press("Shift+ArrowDown");
   await press(process.platform === "darwin" ? "Meta+c" : "Control+c");
   await page.waitForFunction(() => window.copied);
@@ -716,7 +895,7 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   // A busy renderer can finish the whole zoom round trip before the frame
   // that checks the pointer again. Hold that frame until zoom is back at 100%.
   await open();
-  await page.mouse.move(690, 420);
+  await page.mouse.move(690, 430);
   await press("Home");
   await press("ArrowDown");
   await labels.locator(".active").filter({ hasText: "second line" }).waitFor();
@@ -728,15 +907,15 @@ export async function zoomComments(page, { agent, review, path }, zoom, resize) 
   await press("Escape");
   await page.mouse.wheel(0, 120);
   await page.waitForFunction(() => document.querySelector(".code").scrollTop >= 119);
-  await postUnderPointer([690, 420], "head", path, "Scrolled after a quick zoom round trip");
+  await postUnderPointer([690, 430], "head", path, "Scrolled after a quick zoom round trip");
   // Wrapped rows are taller than a line. With the mouse resting on the code
   // while wrap mode opens a new viewer, a resize or a late zoom recheck must
   // leave the same line under it, and so must a zoom after a click.
   await open();
-  await page.mouse.move(690, 420);
+  await page.mouse.move(690, 430);
   await press("y");
   await page.locator(".code.wrap").waitFor();
-  const under = (y = 420) =>
+  const under = (y = 430) =>
     page.evaluate((y) => document.elementFromPoint(690, y).closest(".row").dataset.row, y);
   const frames = () =>
     page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -817,6 +996,142 @@ async function zoomBackBeforeNextFrame(page, zoom) {
 }
 
 // The same list in the installed reader and a paired browser.
+// Drafts written on other snapshots than the one on screen.
+export async function awayDrafts(page, root, { agent }) {
+  const repo = join(root, "away-drafts");
+  mkdirSync(repo);
+  const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+  const lines = Array.from({ length: 30 }, (_, i) => `const row${i} = ${i};\n`);
+  const commit = (name, text) => {
+    writeFileSync(join(repo, name), text);
+    git("add", "-A");
+    git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "Change");
+  };
+  git("init", "-qb", "main");
+  commit("before.js", lines.join(""));
+  git("mv", "before.js", "after.js");
+  lines[20] = "const row20 = 'new';\n";
+  commit("after.js", lines.join(""));
+  const { review_id, url } = agent("submit", {
+    repo,
+    head: "HEAD",
+    base: "HEAD~1",
+    mode: "non_blocking",
+    items: [{ path: "after.js" }],
+  });
+  const revise = (text) => {
+    commit("after.js", text);
+    agent("revise", { review_id, head: "HEAD", base: "main~2", notes: "More" });
+  };
+  const press = (key) => page.keyboard.press(key);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const field = page.locator(".blurb textarea");
+  const row = (text, side = "head") =>
+    page.locator(`.code [data-side=${side}] .source`).filter({ hasText: text }).first();
+  const opens = async (key, line, side) => {
+    await row(line, side).hover();
+    await press(key);
+    return field.inputValue();
+  };
+  const write = async (line, text, side) => {
+    assert.equal(await opens("c", line, side), "");
+    await field.fill(text);
+    await press("Escape");
+    await field.waitFor({ state: "detached" });
+  };
+  const revision = (n) => page.getByLabel("Revision", { exact: true }).selectOption(String(n));
+  await page.goto(url);
+  await button("Split").click();
+  await write("row9 =", "Posted");
+  await opens("c", "row9 =");
+  await field.press("Control+Enter");
+  await field.waitFor({ state: "detached" });
+  await write("row20 = 20", "Old side", "base");
+  await write("row9 =", "Beside a comment");
+  await write("row5 =", "From the first\nin two lines");
+  // A lookup that fails is tried again. Here the time until then is cut short.
+  await page.evaluate(() => {
+    const start = window.setTimeout;
+    window.setTimeout = (run, ms, ...rest) =>
+      ms === 5000 ? window.retries.push(run) : start(run, ms, ...rest);
+    window.retries = [];
+  });
+  lines.push("added(1);\n");
+  revise(lines.join(""));
+  await page.route("**/owner/place_drafts", (route) => route.fulfill({ status: 500, body: "{}" }));
+  await revision(2);
+  await page.locator(".feedbackButton").filter({ hasText: "3 outdated drafts" }).waitFor();
+  await write("row5 =", "From the second");
+  await page.unroute("**/owner/place_drafts");
+  await page.waitForFunction(() => window.retries.length);
+  await page.evaluate(() => {
+    for (const run of window.retries) run();
+  });
+  await page.locator(".feedbackButton").filter({ hasNotText: "outdated" }).waitFor();
+  // Answering says how many are not sent, and leads to them where they are now.
+  await press("r");
+  await page.getByText("4 drafts not sent.").waitFor();
+  assert.ok(await page.getByRole("button", { name: "Record response" }).isVisible());
+  await button("Show in Feedback").click();
+  const listed = page.locator(".feedbackRows button").filter({ hasText: "Draft" });
+  assert.equal(await listed.count(), 4);
+  assert.equal(await listed.filter({ hasText: "Outdated" }).count(), 0);
+  await listed.filter({ hasText: "Old side" }).click();
+  assert.equal(await field.inputValue(), "Old side");
+  await page.locator(".blurbTitle b").getByText("base line 21").waitFor();
+  await press("Escape");
+  await field.waitFor({ state: "detached" });
+  // The old side of a renamed file, whichever name its place has.
+  for (const key of ["c", "p"]) {
+    assert.equal(await opens(key, "row20 = 20", "base"), "Old side", key);
+    await press("Escape");
+  }
+  // Beside the comment that stands on both sides, the first click opens the draft.
+  await button("Compare with").click();
+  await page.locator(".picker button").filter({ hasText: "Revision 1" }).first().click();
+  await button("Submitted").waitFor();
+  await button("Unified").click();
+  await page.locator(".code:not(.split) .source").first().waitFor();
+  await page.locator(".code .row").filter({ hasText: "row9 =" }).locator(".marker.draft").click();
+  assert.equal(await field.inputValue(), "Beside a comment");
+  await press("Escape");
+  await button("Submitted").click();
+  await button("Submitted").waitFor({ state: "detached" });
+  // With two drafts from elsewhere on a line, the key takes them in turn.
+  lines.push("added(2);\n");
+  revise(lines.join(""));
+  await revision(3);
+  await row("added(2)").waitFor({ state: "attached" });
+  await page.locator(".code .marker.draft").first().waitFor();
+  const both = [await opens("c", "row5 =")];
+  await press("Escape");
+  both.push(await opens("c", "row5 ="));
+  await press("Escape");
+  assert.deepEqual(both.toSorted(), ["From the first\nin two lines", "From the second"]);
+  // In a withdrawn review a draft can be read and discarded, and not posted. One
+  // that is being written stays in its box.
+  await opens("c", "row12 =");
+  await page.keyboard.type("Half");
+  agent("withdraw", { review_id });
+  await page.locator(".top .response").filter({ hasText: "withdrawn" }).waitFor();
+  await page.keyboard.type(" and the rest");
+  assert.equal(await field.inputValue(), "Half and the rest");
+  await page.locator(".blurb").getByText("This review was withdrawn.").waitFor();
+  await press("Escape");
+  await page.locator(".code .marker.draft").first().click();
+  assert.match(await field.inputValue(), /^From the /);
+  assert.ok(await page.locator(".blurbActions .primary").isDisabled());
+  await field.fill("");
+  await press("Escape");
+  // Beyond the limit the explorer says that a new file can be a renamed one.
+  const limit = (value) => change(page, "git.rename_pairs", value);
+  await limit(0);
+  await page.reload();
+  await revision(1);
+  await page.locator(".hint").getByText("There may be more renames").waitFor();
+  await limit(1_000_000);
+}
+
 export async function feedbackList(page, root, { agent }) {
   const repo = join(root, "thread-test");
   const path = "backoff.js";
@@ -871,6 +1186,21 @@ export async function feedbackList(page, root, { agent }) {
     await page.locator(".code").focus();
     await press("t");
     await list.waitFor();
+    // Large text in a narrow window does not make the menu scroll sideways.
+    const viewport = page.viewportSize();
+    if (viewport) {
+      await page.setViewportSize({ width: 320, height: 700 });
+      const wider = await page.locator(".feedbackMenu").evaluate((menu) => {
+        const { style } = document.documentElement;
+        const before = style.getPropertyValue("--interface-scale");
+        style.setProperty("--interface-scale", "1.5");
+        const wider = menu.scrollWidth - menu.clientWidth;
+        style.setProperty("--interface-scale", before);
+        return wider;
+      });
+      assert.equal(wider, 0);
+      await page.setViewportSize(viewport);
+    }
     await press("Escape");
     assert.ok(await page.locator(".code").evaluate((el) => el === document.activeElement));
     await source("function delay").hover();
@@ -881,8 +1211,14 @@ export async function feedbackList(page, root, { agent }) {
     const post = page.locator(".blurbActions .primary");
     const focused = (el) => el === document.activeElement;
     assert.ok(await post.evaluate(focused));
-    await press("t");
-    await list.waitFor();
+    // A letter goes to the comment, also from a button of its box.
+    const listFromBox = async () => {
+      await press("Control+Shift+p");
+      await page.getByLabel("Find a command").fill("Feedback");
+      await press("Enter");
+      await list.waitFor();
+    };
+    await listFromBox();
     await press("Escape");
     assert.ok((await post.isVisible()) && (await post.evaluate(focused)));
     assert.equal(await field.inputValue(), "Still editing");
@@ -918,12 +1254,31 @@ export async function feedbackList(page, root, { agent }) {
       .waitFor();
     await button("Resolve").click();
     await page.locator(".threadState strong").filter({ hasText: "resolved" }).waitFor();
+    // The list says where each comment is that the footer counts as held.
+    await field.fill("Is that per client?");
+    await field.press("Control+Enter");
+    await field.waitFor({ state: "detached" });
+    await press("t");
+    assert.equal(await rows.count(), 2);
+    await button("Resolved (1)").click();
+    const current = list.locator(".current");
+    await current.getByText("Resolved · 1 held", { exact: true }).waitFor();
+    await press("Home");
+    await current.getByText("Held", { exact: true }).waitFor();
+    await button("Comment on file").focus();
+    await press("End");
+    await current.getByText("Resolved · 1 held", { exact: true }).waitFor();
+    assert.ok(await list.evaluate(focused));
+    await button("Publish held comments (2)").waitFor();
+    await press("Enter");
+    await button("Reopen").click();
     await press("Escape");
     for (const layout of ["Split", "New only", "Unified"]) {
       await button(layout).click();
       await source("Math.min").waitFor();
       await press("t");
-      await rows.nth(2).filter({ hasText: "Answered" }).click();
+      // What needs the person comes first.
+      await rows.first().filter({ hasText: "Answered" }).click();
       await topic.filter({ hasText: "head line 4" }).waitFor();
       await press("Escape");
     }
@@ -947,16 +1302,34 @@ export async function feedbackList(page, root, { agent }) {
     await postOn("review", "Whole change");
     await choose("Whole change", "Whole review");
     await source("function delay").waitFor();
+    // Nothing in the box after its empty field takes the focus, so Tab leaves the box.
+    await press("Tab");
+    await page.evaluate(() => new Promise((done) => setTimeout(done, 50)));
+    assert.equal(await field.evaluate(focused), false);
+    await field.focus();
     await press("Escape");
+    // Opened again from Feedback while its post is under way, it closes with that.
+    const posted = Promise.withResolvers();
+    await page.route("**/owner/comment", (route) => posted.promise.then(() => route.continue()));
+    await routesApply(page);
+    await press("t");
+    await button("Comment on review").click();
+    await field.fill("Sent once");
+    await field.press("Control+Enter");
+    await press("Escape");
+    await press("t");
+    await rows.filter({ hasText: "Sent once" }).click();
+    assert.equal(await field.inputValue(), "Sent once");
+    posted.resolve();
+    await field.waitFor({ state: "detached" });
+    await page.unroute("**/owner/comment");
     await postOn("file", "Retry policy file");
     // Choosing another thread must leave the original draft on its line.
     const push = page.getByRole("checkbox", { name: "Push" });
     for (const kind of ["comment", "push", "reply"]) {
       const line = kind === "reply" ? "Math.min" : "function delay";
       if (kind === "reply") {
-        await press("t");
-        await rows.nth(2).click();
-        await topic.filter({ hasText: "head line 4" }).waitFor();
+        await choose("How long", /head line 4$/);
       } else {
         await source(line).hover();
         await press(kind === "push" ? "p" : "c");
@@ -965,11 +1338,15 @@ export async function feedbackList(page, root, { agent }) {
       await field.fill(draft);
       for (const method of ["click", "Enter"]) {
         await post.focus();
-        await press("t");
-        await list.waitFor();
-        if (method === "click") await rows.nth(1).click();
+        await listFromBox();
+        const other = rows.filter({ hasText: "Should this limit" });
+        if (method === "click") await other.click();
         else {
-          await press("ArrowDown");
+          const all = await rows.allTextContents();
+          for (const text of all) {
+            if (text.includes("Should this limit")) break;
+            await press("ArrowDown");
+          }
           await press("Enter");
         }
         await page.locator(".reply").filter({ hasText: "Should this limit" }).waitFor();
@@ -1001,6 +1378,18 @@ export async function feedbackList(page, root, { agent }) {
       await press("Escape");
     }
     await button("Unified").click();
+    // Unsent text goes along to a newer revision, a reply as well.
+    await choose("How long", /head line 4$/);
+    await field.fill("Unsent reply");
+    await press("Escape");
+    await source("function delay").hover();
+    await press("c");
+    await field.fill("Unsent comment");
+    await press("Escape");
+    await press("t");
+    await button("Comment on file").click();
+    await field.fill("Unsent on file");
+    await press("Escape");
     writeFileSync(file, `// Retry policy\n${code}`);
     agent("revise", { review_id, head: "WORKTREE", notes: "Label the policy" });
     await page.locator(".top .link").filter({ hasText: "newer revision 2" }).click();
@@ -1014,19 +1403,107 @@ export async function feedbackList(page, root, { agent }) {
     await page.locator(".finder .option").first().click();
     await source("function twice").waitFor();
     await press("t");
-    await rows.nth(2).filter({ hasText: "Moved" }).click();
+    await rows.filter({ hasText: "How long" }).filter({ hasText: "Moved" }).waitFor();
+    // The draft of the reply leads to its discussion.
+    await rows.filter({ hasText: "Unsent reply" }).click();
     await topic.filter({ hasText: "head line 5" }).waitFor();
     await source("Math.min").waitFor();
+    assert.equal(await field.inputValue(), "Unsent reply");
+    await field.fill("");
+    await press("Escape");
+    // The file does not wait for the places of its drafts.
+    await page
+      .locator(".code .row")
+      .filter({ hasText: "function delay" })
+      .locator(".marker.draft")
+      .waitFor();
+    await source("function delay").hover();
+    await press("c");
+    assert.equal(await field.inputValue(), "Unsent comment");
+    await press("Escape");
+    // A refresh leaves an open box on the lines it was opened on.
+    await source("function delay").click({ position: { x: 200, y: 5 } });
+    await press("Shift+ArrowDown");
+    await press("c");
+    await topic.filter({ hasText: "head lines 2–3" }).waitFor();
+    const placed = async (act) => {
+      const answer = page.waitForResponse("**/owner/place_drafts");
+      await act();
+      await (await answer).finished();
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+    };
+    await placed(() => agent("add-items", { review_id, revision: 2, items: [{ path }] }));
+    await topic.filter({ hasText: "head lines 2–3" }).waitFor();
+    assert.equal(await field.inputValue(), "");
+    await press("Escape");
+    await press("Escape");
+    // Compared with the revision they were written on, they open on the new
+    // side too, once it is placed. On the old side the draft is at its own line.
+    await button("Compare with").click();
+    await placed(() =>
+      page.locator(".picker button").filter({ hasText: "Revision 1" }).first().click(),
+    );
+    await button("Submitted").waitFor();
+    await button("Split").click();
+    const pane = (side) =>
+      page.locator(`.code.split [data-side=${side}] .source`).filter({ hasText: "function delay" });
+    for (const [side, line] of [
+      ["head", 2],
+      ["base", 1],
+    ])
+      for (const key of ["c", "p"]) {
+        await pane(side).hover();
+        await press(key);
+        await topic.filter({ hasText: `${side} line ${line}` }).waitFor();
+        assert.equal(await field.inputValue(), "Unsent comment", `${key} on the ${side} side`);
+        await press("Escape");
+      }
+    await pane("head").hover();
+    await press("c");
+    await field.fill("");
+    await press("Escape");
+    await press("t");
+    await button("Comment on file").click();
+    assert.equal(await field.inputValue(), "Unsent on file");
+    await field.fill("");
+    await press("Escape");
+    await button("Unified").click();
+    await button("Submitted").click();
+    await button("Submitted").waitFor({ state: "detached" });
+    await press("t");
+    await rows.filter({ hasText: "How long" }).click();
     await button("Open original").click();
     await topic.filter({ hasText: "head line 4" }).waitFor();
     await press("Escape");
+    // An agent can leave out the side.
+    agent("thread start", {
+      review_id,
+      revision: 2,
+      anchor: { path, lines: [5, 5] },
+      body: `Is this right?${"\n\nA long explanation.".repeat(40)}`,
+    });
     writeFileSync(file, "// Replaced\n");
     agent("revise", { review_id, head: "WORKTREE", notes: "Remove old implementation" });
     await page.locator(".top .link").filter({ hasText: "newer revision 3" }).click();
     await source("Replaced").waitFor();
     await press("t");
-    await rows.nth(2).filter({ hasText: "Outdated" }).click();
+    // Its lines are gone, and the file has only one left.
+    await rows.filter({ hasText: "Why was this helper" }).click();
+    await source("function twice").waitFor();
+    await press("Escape");
+    await press("t");
+    await rows.filter({ hasText: "How long" }).filter({ hasText: "Outdated" }).click();
     await page.locator(".threadLog pre").filter({ hasText: "Math.min" }).waitFor();
+    assert.ok(await source("Replaced").isVisible());
+    await press("Escape");
+    await choose("Is this right?", /head line 5$/);
+    // The conversation makes room for what is written.
+    await field.fill("Long\n".repeat(80));
+    const height = await field.evaluate((n) => n.offsetHeight / innerHeight);
+    assert.ok(height > 0.3, `${height} of the window`);
+    await field.fill("");
     await press("Escape");
   } finally {
     agent("withdraw", { review_id });

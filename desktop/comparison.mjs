@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { saved } from "./installation.mjs";
+import { comparison } from "./responses.mjs";
 
 export async function reviewComparison(page, repo, agent, path) {
   const write = (text) => writeFileSync(join(repo, path), `${text}\n`);
@@ -43,14 +45,24 @@ export async function reviewComparison(page, repo, agent, path) {
   await page.locator(".picker").waitFor({ state: "hidden" });
   assert.ok(await source("live edit").isVisible(), await page.locator(".code").textContent());
   assert.equal(await source("third snapshot").count(), 0);
-  assert.equal((await button("At").textContent()).trim(), "Working tree");
+  assert.equal((await button("At").textContent()).trim(), "Working tree main");
+  const field = page.getByLabel("Search branches, tags or commits");
   // The refs will insert branches between Working tree and Revision 2.
   const release = Promise.withResolvers();
-  await page.route("**/owner/refs", (route) => release.promise.then(() => route.continue()), {
-    times: 1,
-  });
+  // The tip of a picker asks for refs too, when the pointer rests on it.
+  const hold = async (route) => {
+    if (!route.request().postDataJSON().details) await release.promise;
+    await route.continue();
+  };
+  await page.route("**/owner/refs", hold);
   try {
     await button("Compare with").click();
+    // Until they are there, only an exact name comes before the text itself.
+    await page.keyboard.type("REVISION 1");
+    assert.match(await selected.textContent(), /Revision 1/);
+    await field.fill("Revision");
+    assert.equal(await selected.getAttribute("title"), "Revision");
+    await field.fill("");
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowDown");
     assert.match(await selected.textContent(), /Revision 2/);
@@ -58,9 +70,91 @@ export async function reviewComparison(page, repo, agent, path) {
     release.resolve();
   }
   await page.locator('.picker [title="refs/heads/main"]').waitFor();
+  await page.unroute("**/owner/refs", hold);
   assert.match(await selected.textContent(), /Revision 2/);
   await page.keyboard.press("Enter");
   await source("second snapshot").waitFor();
+  // A part of its name finds a revision, in any case.
+  await button("Compare with").click();
+  await page.locator('.picker [title="refs/heads/main"]').waitFor();
+  await page.keyboard.type("ision 1");
+  assert.match(await selected.textContent(), /Revision 1/);
+  await page.keyboard.press("Enter");
+  await source("first snapshot").waitFor();
+  // The exact name of a branch comes before Revision 1, also where that is
+  // chosen, and the highlighted row is the one that Enter takes.
+  execFileSync("git", ["branch", "1", "main"], { cwd: repo });
+  await button("Compare with").click();
+  const branch = page.locator('.picker [title="refs/heads/1"]');
+  await branch.waitFor();
+  await page.keyboard.type("1");
+  assert.equal(await selected.getAttribute("title"), "refs/heads/1");
+  await page.keyboard.press("Enter");
+  await comparison(page).getByText("1", { exact: true }).waitFor();
+  execFileSync("git", ["branch", "-D", "1"], { cwd: repo });
+  // A remote branch is found by its name, before a local one that contains it.
+  // Without such a remote branch the text goes to Git.
+  const refs = [
+    "refs/remotes/origin/main",
+    "refs/heads/merge-origin/main",
+    "refs/remotes/origin/ABC-1",
+    "refs/remotes/origin/HEAD",
+    "refs/tags/release/0",
+    ...Array.from({ length: 230 }, (_, i) => `refs/heads/release/${i}`),
+  ];
+  const update = (command, end) =>
+    execFileSync("git", ["update-ref", "--stdin"], {
+      cwd: repo,
+      input: refs.map((ref) => `${command} ${ref}${end}\n`).join(""),
+    });
+  update("create", " main");
+  // This name at the end says that others were too many to list. The menu says so
+  // where a person sees it, above the rows that scroll.
+  const partial = async (route) => {
+    const response = await route.fetch();
+    const names = await response.json();
+    const json = Array.isArray(names) ? [...names, "refs/tags/.."] : names;
+    await route.fulfill({ response, json });
+  };
+  await page.route("**/owner/refs", partial);
+  await button("Compare with").click();
+  await page.locator('.picker [title="refs/heads/main"]').waitFor();
+  await page.unroute("**/owner/refs", partial);
+  const told = page.getByText("There are too many names. Only the local branches are listed.");
+  assert.ok(
+    await told.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const at = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      const { scrollHeight, clientHeight } = document.querySelector(".picker .choices");
+      return at === el && el.scrollWidth <= el.clientWidth && scrollHeight > clientHeight;
+    }),
+  );
+  await field.fill("..");
+  assert.equal(await page.locator('.picker [title="refs/tags/.."]').count(), 0);
+  assert.equal(await page.locator('.picker [title^="refs/remotes/"]').count(), 0);
+  for (const [text, first] of [
+    ["gin/main", "gin/main"],
+    ["origin/main", refs[0]],
+    // To Git a remote alone is its main branch.
+    ["origin", "refs/remotes/origin/HEAD"],
+    ["head", "HEAD"],
+  ]) {
+    await field.fill(text);
+    assert.equal(await selected.getAttribute("title"), first);
+  }
+  // Many branches leave room for the revisions.
+  await field.fill("re");
+  const rows = page.locator(".picker .choices button");
+  assert.equal(await rows.filter({ hasText: "release/" }).count(), 200);
+  await rows.filter({ hasText: "Revision 2" }).waitFor();
+  // Two of one name say which they are.
+  await field.fill("release/0");
+  await rows.filter({ hasText: /tags\/release\/0$/ }).waitFor();
+  await rows.filter({ hasText: /heads\/release\/0$/ }).waitFor();
+  await field.fill("origin/main");
+  await page.keyboard.press("Enter");
+  await comparison(page).getByText("origin/main", { exact: true }).waitFor();
+  update("delete", "");
   await compare("Revision 1");
   await source("first snapshot").waitFor();
   await button("Previous revision").click();
@@ -76,21 +170,38 @@ export async function reviewComparison(page, repo, agent, path) {
   await button("Reload").click({ timeout: 12000 });
   await source("later edit").waitFor();
   assert.ok(await source("second snapshot").isVisible());
+  const title = page.locator(".blurbTitle b");
   for (const text of ["second snapshot", "later edit"]) {
     await source(text).hover();
     await page.keyboard.press("c");
     const field = page.locator(".blurb textarea");
+    const side = text === "later edit" ? "head" : "base";
+    assert.equal(await title.textContent(), `${path} · ${side} line 1`);
     await field.fill(text);
     await field.press("Control+Enter");
     await field.waitFor({ state: "detached" });
   }
   const threads = agent("wait", { reviews: [review_id] })
     .events.filter((e) => e.type === "thread.created")
-    .map((e) => [e.thread.revision, e.thread.original.quote]);
-  assert.deepEqual(threads, [
-    [2, "second snapshot"],
-    [3, "later edit"],
-  ]);
+    .map((e) => e.thread);
+  assert.deepEqual(
+    threads.map((t) => [t.revision, t.original.quote]),
+    [
+      [2, "second snapshot"],
+      [3, "later edit"],
+    ],
+  );
+  // The live text is outside the review. Its discussion and the agent name
+  // the place the editor did.
+  const { data, source: written } = threads[1].original;
+  assert.equal(data, null);
+  assert.deepEqual([written.path, written.side, written.lines], [path, "head", [1, 1]]);
+  await page.getByRole("button", { name: /^Feedback/ }).click();
+  await page.getByRole("option").filter({ hasText: "Outside the review" }).click();
+  await page.locator(".threadState").getByText("Outside the review · Working tree").waitFor();
+  assert.equal(await title.textContent(), `${path} · head line 1`);
+  await page.locator(".threadLog pre").getByText("later edit").waitFor();
+  await page.keyboard.press("Escape");
   await page.locator(".items input").click();
   await page.locator(".progress").filter({ hasText: "1/1" }).waitFor();
   await saved(() => agent("status", { review_id }).review.items.read, 1);

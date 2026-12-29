@@ -18,7 +18,7 @@ import { OwnerError, request } from "./api";
 import { shortcutOf } from "./behaviour";
 import { ColorField, type Colors } from "./ColorField";
 import { shown as shownKey } from "./commands";
-import { withoutStylesheet } from "./look";
+import { overruled, withoutStylesheet } from "./look";
 import { ShortcutField } from "./ShortcutField";
 
 export interface Setting {
@@ -101,7 +101,9 @@ function hint(s: Setting) {
 // A value can be a whole stylesheet or guide.
 export function shorten(value: string) {
   const text = value.replace(/\s+/g, " ");
-  return text.length > 80 ? `${text.slice(0, 80)}…` : text || "empty";
+  // A cut can fall inside an emoji, which takes two places.
+  const start = text.slice(0, 80).replace(/[\ud800-\udbff]$/, "");
+  return text.length > 80 ? `${start}…` : text || "empty";
 }
 
 // Whether the browser drops all of a stylesheet's text.
@@ -117,13 +119,41 @@ function words(value: string) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-// A button about to disappear hands focus to the field it belongs to,
-// or to the search field.
-function leave(button: HTMLElement) {
-  button
-    .closest("fieldset, dialog")
-    ?.querySelector<HTMLElement>("input, select, textarea, .shortcut button")
-    ?.focus();
+// The registry names an option as it is stored, for agents. Its menu has words.
+function described(s: Setting) {
+  const options: unknown[] = Array.isArray(s.accepted) ? s.accepted : [];
+  // The group says this once.
+  if (s.description === "Applies in the reader.") return "";
+  return s.description.replace(/\w+_\w+/g, (name) =>
+    options.includes(name) ? `“${words(name)}”` : name,
+  );
+}
+
+// Hands the focus to the field of a row, or to the search field.
+function leave(from: HTMLElement) {
+  const field = (area: string) =>
+    from
+      .closest(area)
+      ?.querySelector<HTMLElement>("input, select, textarea, .shortcut button");
+  // The reader can have scrolled on since.
+  (field("fieldset") ?? field("dialog"))?.focus({ preventScroll: true });
+}
+
+// What has the focus can go away, such as a button that did its work or a row
+// that was removed elsewhere.
+function keepFocus(el: HTMLElement) {
+  let last: HTMLElement | undefined;
+  let row: HTMLElement | null = null;
+  el.addEventListener("focusin", (e) => {
+    last = e.target as HTMLElement;
+    row = last.closest("fieldset");
+  });
+  const watch = new MutationObserver(() => {
+    if (last && !last.isConnected && document.activeElement === document.body)
+      leave(row?.isConnected ? row : el);
+  });
+  watch.observe(el, { childList: true, subtree: true });
+  onCleanup(() => watch.disconnect());
 }
 
 // A one-line field that can hold line breaks, which an input would drop.
@@ -141,7 +171,9 @@ export const line = {
 
 export function settingsWindow(
   Preview: Component,
-  notSaved: (text: string, key: string) => void,
+  // Tells outside this window what is not saved, until the list here shows it.
+  notSaved: (text: string, keys: string[]) => void,
+  takeDown: (settled: (keys: string[]) => boolean) => void,
 ) {
   const [all, setAll] = createStore<Setting[]>([]);
   const [edits, setEdits] = createSignal<Record<string, Edit>>({});
@@ -150,6 +182,9 @@ export function settingsWindow(
   // The setting being typed in. Its text is not an edit until it is submitted.
   const [typingIn, setTypingIn] = createSignal("");
   const [selected, setSelected] = createSignal("Appearance");
+  // The error of a refused reset. Its Retry would only read the settings, and to
+  // reset them then could undo a later change. The reset button is still there.
+  const [notReset, setNotReset] = createSignal("");
   const fail = (e: unknown) => setError(message(e));
   let open = false;
   let version = 0;
@@ -167,7 +202,8 @@ export function settingsWindow(
       );
     try {
       const data = await find();
-      let rows = data.settings.filter((s) => s.control);
+      // One without a field is listed while the file has a value to correct.
+      let rows = data.settings.filter((s) => s.control || s.rejected);
       const found = new Set(rows.map((s) => s.key));
       const lost = [typingIn(), ...Object.keys(edits())].filter(
         (key, i, keys) => key && !found.has(key) && keys.indexOf(key) === i,
@@ -180,6 +216,16 @@ export function settingsWindow(
       }
       if (id !== version) return open && latest;
       setAll(reconcile(rows, { key: "key" }));
+      // The other writer can choose the same value after the conflict too.
+      for (const [key, { conflict, refused }] of Object.entries(edits()))
+        if (conflict && refused && isSaved([refused], rows)) discard(key);
+      // No row shows that several settings were not reset.
+      const changed = new Set(
+        rows.filter((s) => s.layer !== "default").map((s) => s.key),
+      );
+      takeDown(
+        (keys) => keys.length === 1 || !keys.some((key) => changed.has(key)),
+      );
       setError(data.file_error ?? "");
       return true;
     } catch (e) {
@@ -193,26 +239,69 @@ export function settingsWindow(
     all.filter((s) => !s.gone || edits()[s.key] || typingIn() === s.key),
   );
   const byKey = createMemo(() => new Map(all.map((s) => [s.key, s])));
+  // The keys of each command, with the changes still being saved. A change
+  // without a value is a reset.
+  const bound = createMemo(
+    () =>
+      new Map(
+        all.flatMap((s) => {
+          const id = shortcutOf(s.key);
+          const { pending } = edits()[s.key] ?? {};
+          const keys = pending ? (pending.value ?? s.default) : s.value;
+          return id ? [[id, [...(keys as string[])]]] : [];
+        }),
+      ),
+  );
   const failed = () => shown().filter((s) => edits()[s.key]?.error);
   function report(key: string, label: string, error: string) {
-    notSaved(`${label} was not saved. ${error}`, key);
+    notSaved(`${label} was not saved. ${error}`, [key]);
   }
   function discard(key: string) {
     const next = { ...edits() };
     delete next[key];
     setEdits(next);
   }
-  // Another writer can have made the same change.
-  function isSaved({ key, value }: Change) {
-    const s = byKey().get(key);
-    return (
-      !!s && JSON.stringify(s.value) === JSON.stringify(value ?? s.default)
+  // Another writer can have made the same changes. Edits that followed them
+  // then go on from there.
+  function isSaved(changes: Change[], rows: Setting[]) {
+    const saved = changes.flatMap(
+      ({ key, value }) =>
+        rows.find(
+          (s) =>
+            s.key === key &&
+            (value === undefined
+              ? s.layer === "default"
+              : JSON.stringify(s.value) === JSON.stringify(value)),
+        ) ?? [],
     );
+    if (saved.length < changes.length) return false;
+    for (const { key, revision } of saved) {
+      const edit = edits()[key];
+      if (edit) edit.base.revision = revision;
+    }
+    return true;
   }
-  // Consecutive edits share their starting revision. Only a successful
-  // write from this window advances it, never a refresh from outside.
+  // A closed window has no list to compare with, so the settings are read.
+  async function areSaved(changes: Change[]) {
+    try {
+      const rows = (await refresh())
+        ? all
+        : (
+            await request<{ settings: Setting[] }>("find_settings", {
+              keys: changes.map((c) => c.key),
+            })
+          ).settings;
+      return isSaved(changes, rows);
+    } catch {
+      return false;
+    }
+  }
+  // Consecutive edits share their starting revision. Only a change that this
+  // window asked for advances it, never another one from outside.
   let writes = Promise.resolve();
-  function save(changes: Change[], draft?: Draft, base?: Base) {
+  // What another row gives cannot be sent again from this one. The clash there
+  // still offers it, with the keys as they are by then.
+  function save(changes: Change[], draft?: Draft, base?: Base, given?: string) {
     const submitted = { ...edits() };
     let label = "";
     for (const change of changes) {
@@ -243,25 +332,37 @@ export function settingsWindow(
         for (const { key, new: saved, after } of result.changes) {
           if (submitted[key]) submitted[key].base.revision = result.id;
           // Show what was saved even when the refresh below fails.
-          setAll((s) => s.key === key && s.revision < result.id, {
-            value: after,
-            layer: saved === null ? "default" : "user",
-            revision: result.id,
-          });
+          setAll(
+            (s) => s.key === key && s.revision < result.id,
+            (s) => ({
+              value: after,
+              color_hex: undefined,
+              modified: JSON.stringify(after) !== JSON.stringify(s.default),
+              layer: saved === null ? "default" : "user",
+              revision: result.id,
+            }),
+          );
         }
         await refresh();
       } catch (e) {
         const conflict = e instanceof OwnerError && e.status === 409;
-        const current = conflict && (await refresh());
-        if (changes.length > 1) {
-          fail(e);
-          if (!open) notSaved(`Settings were not reset. ${message(e)}`, "");
-        } else if (!(current && isSaved(first)))
+        if (conflict && (await areSaved(changes))) {
+          // Nothing is left to save.
+        } else if (changes.length > 1) {
+          const text = `Settings were not reset. ${message(e)}`;
+          setError(text);
+          setNotReset(all.length ? text : "");
+          if (!all.length)
+            notSaved(
+              text,
+              changes.map((c) => c.key),
+            );
+        } else
           failure = {
             base: submitted[first.key].base,
             draft,
-            error: message(e),
-            refused: first,
+            error: given ? `${given} ${message(e)}` : message(e),
+            refused: given ? undefined : first,
             conflict,
           };
       }
@@ -270,7 +371,7 @@ export function settingsWindow(
         if (next[key] !== submitted[key]) continue;
         if (failure) {
           next[key] = failure;
-          if (!open) report(key, label, failure.error ?? "");
+          if (!all.length) report(key, label, failure.error ?? "");
         } else delete next[key];
       }
       setEdits(next);
@@ -283,6 +384,7 @@ export function settingsWindow(
     // Names the setting, for a label that repeats on every row.
     name?: string;
     always?: boolean;
+    before?: () => void;
   }) {
     const rows = () =>
       props.rows.filter((s) => props.name || !s.separate_reset);
@@ -292,6 +394,7 @@ export function settingsWindow(
     const needed = () =>
       rows().some((s) => s.layer !== "default" || edits()[s.key]?.error);
     function reset(button: HTMLElement) {
+      props.before?.();
       const next = { ...edits() };
       for (const s of rows()) delete next[s.key];
       setEdits(next);
@@ -330,7 +433,18 @@ export function settingsWindow(
       const pending = edit()?.pending ?? edit()?.refused;
       return pending ? (pending.value ?? s.default) : s.value;
     });
+    // The keys of a command before the last change made in this row, until its
+    // clashes are settled.
+    const [before, setBefore] = createSignal<string[]>();
+    function remember() {
+      // The settings store changes its arrays in place.
+      if (shortcutOf(s.key)) setBefore([...(s.value as string[])]);
+    }
     const colors = s.accepted as Colors;
+    const property =
+      s.control === "color"
+        ? colors.property
+        : s.key.replace("viewer.", "").replaceAll("_", "-");
     const follow =
       s.control === "color" &&
       (colors.follows ? "Follow line" : "Follow scheme");
@@ -389,6 +503,8 @@ export function settingsWindow(
       if (current?.refused) save([current.refused], current.draft);
     }
     function commit(field: HTMLInputElement | HTMLTextAreaElement) {
+      // The browser also reports text that an arrow key already submitted.
+      if (!typing()) return;
       try {
         const parsed =
           s.control === "number"
@@ -430,6 +546,12 @@ export function settingsWindow(
       const n = whole(e.currentTarget.value);
       if (!by || e.isComposing || Number.isNaN(n)) return;
       e.preventDefault();
+      // Submit what was typed first. The browser would otherwise compare the
+      // next text with what the field held before it, and report no change.
+      if (typing()) {
+        e.currentTarget.blur();
+        e.currentTarget.focus();
+      }
       const next = Math.min(range.maximum, Math.max(range.minimum, n + by));
       change(next, String(next));
     }
@@ -454,10 +576,11 @@ export function settingsWindow(
               rows={[s]}
               label={follow || "Reset"}
               name={follow ? `${follow} for ${s.label}` : `Reset ${s.label}`}
+              before={remember}
             />
           </div>
           <div id={description}>
-            {s.description} {hint(s)}
+            {described(s)} {hint(s)}
             <Show when={s.overrides}>
               {(count) => (
                 <div>
@@ -477,6 +600,18 @@ export function settingsWindow(
                 </div>
               )}
             </For>
+            <Show when={overruled(`--${property}`)}>
+              <div>
+                This is set by{" "}
+                <button
+                  type="button"
+                  class="link"
+                  onClick={() => setQuery("viewer.stylesheet")}
+                >
+                  Your own CSS
+                </button>
+              </div>
+            </Show>
             <Show when={s.control === "css" && withoutStylesheet}>
               <div>
                 This window was opened without your CSS. Open Review Master
@@ -499,22 +634,12 @@ export function settingsWindow(
                   <button
                     type="button"
                     class="btn"
-                    onClick={(e) => {
-                      leave(e.currentTarget);
-                      discard(s.key);
-                    }}
+                    onClick={() => discard(s.key)}
                   >
                     Use current
                   </button>
                   <Show when={edit()?.refused}>
-                    <button
-                      type="button"
-                      class="btn"
-                      onClick={(e) => {
-                        leave(e.currentTarget);
-                        retry();
-                      }}
-                    >
+                    <button type="button" class="btn" onClick={retry}>
                       {edit()?.conflict ? "Use mine" : "Retry"}
                     </button>
                   </Show>
@@ -688,15 +813,34 @@ export function settingsWindow(
               <ShortcutField
                 id={id()}
                 setting={s}
-                description={description}
+                // Most have nothing to say but where they apply.
+                description={
+                  described(s) ||
+                  s.overrides ||
+                  s.rejected?.length ||
+                  edit()?.error
+                    ? description
+                    : undefined
+                }
                 value={list()}
                 base={base()}
-                save={(value, base) => change(value, undefined, base)}
-                give={(id, edit) => {
-                  const key = `shortcuts.${id}`;
-                  const keys = byKey().get(key)?.value as string[];
-                  save([{ key, value: edit(keys) }]);
+                before={before()}
+                setBefore={setBefore}
+                save={(value, base) => {
+                  remember();
+                  change(value, undefined, base);
                 }}
+                keys={(id) => bound().get(id) ?? []}
+                give={(id, value, failed) =>
+                  save(
+                    [{ key: `shortcuts.${id}`, value }],
+                    undefined,
+                    undefined,
+                    failed,
+                  )
+                }
+                saving={(id) => !!edits()[`shortcuts.${id}`]?.pending}
+                unsaved={(id) => !!edits()[`shortcuts.${id}`]?.refused}
               />
             )}
           </Match>
@@ -735,7 +879,11 @@ export function settingsWindow(
   function Controls(props: { first: boolean; children?: JSX.Element }) {
     let main!: HTMLDivElement;
     open = true;
-    void refresh();
+    // The settings arrive above a heading that already has the focus.
+    void refresh().then(() => {
+      const heading = main.querySelector("[data-first]");
+      if (heading === document.activeElement) heading?.scrollIntoView();
+    });
     onCleanup(() => {
       open = false;
       for (const s of failed())
@@ -860,7 +1008,7 @@ export function settingsWindow(
           </select>
           <Reset always rows={all} label="Reset all settings" />
         </div>
-        <div class="settingsMain">
+        <div class="settingsMain" ref={keepFocus}>
           <div class="settingsNotes">
             <Show when={error()}>
               <div class="warning" role="alert">
@@ -876,9 +1024,11 @@ export function settingsWindow(
                     </button>
                   )}
                 </For>
-                <button type="button" class="link" onClick={refresh}>
-                  Retry
-                </button>
+                <Show when={error() !== notReset()}>
+                  <button type="button" class="link" onClick={refresh}>
+                    Retry
+                  </button>
+                </Show>
               </div>
             </Show>
             <div role="status">
@@ -924,7 +1074,19 @@ export function settingsWindow(
                         label={`Reset ${name.toLowerCase()}`}
                       />
                     </div>
-                    <Show when={previewed.includes(name)}>
+                    <Show when={name === "Shortcuts"}>
+                      <p>
+                        A shortcut applies in the reader unless it says
+                        otherwise.
+                      </p>
+                    </Show>
+                    <Show when={name === "Assistant"}>
+                      <p>
+                        The assistant is not built yet, so nothing uses these
+                        settings.
+                      </p>
+                    </Show>
+                    <Show when={name === group() && previewed.includes(name)}>
                       <Preview />
                     </Show>
                     <For each={names(rows(), "section")}>
@@ -951,5 +1113,13 @@ export function settingsWindow(
       </>
     );
   }
-  return { Controls, refresh, fail, find: setQuery, choose: setSelected };
+  return {
+    Controls,
+    refresh,
+    fail,
+    find: setQuery,
+    choose: setSelected,
+    // Settles once the changes made so far are saved or refused.
+    saved: () => writes,
+  };
 }

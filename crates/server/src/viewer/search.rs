@@ -6,8 +6,13 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use regex::{Regex, RegexBuilder};
+use rvw_git::Snapshot;
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::{
+    cmp::Reverse,
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 use tokio::sync::mpsc;
 
 #[derive(Default, Deserialize)]
@@ -23,6 +28,8 @@ struct Query {
     regex: bool,
     path: Option<String>,
     directory: String,
+    /// The open file. The folders around it are searched first.
+    near: String,
     changed_only: bool,
     files_only: bool,
 }
@@ -213,43 +220,65 @@ impl Api {
     }
 }
 
-struct Results<'a> {
-    tx: &'a Sender,
-    pattern: Pattern,
-    pending: Vec<Value>,
-    remaining: usize,
-    deadline: Instant,
+/// The part of a line that a list shows, with the byte `at`.
+fn preview(text: &str, at: usize) -> String {
+    let start = text.floor_char_boundary(at.saturating_sub(64));
+    text[start..].chars().take(180).collect()
 }
 
-impl Results<'_> {
-    fn flush(&mut self) -> Result<()> {
-        if !self.pending.is_empty() {
-            send(self.tx, json!({"hits":std::mem::take(&mut self.pending)}))?;
-        }
-        Ok(())
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Lines {
+    side: Which,
+    places: Vec<Use>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Use {
+    path: String,
+    line: usize,
+    column: usize,
+}
+
+/// The text at each place, for the parser's uses, which are only positions. It
+/// comes from the same snapshot, so the name is still there.
+pub(super) fn source_lines(reader: &Reader, revision: &Revision, req: Lines) -> Result<Vec<u8>> {
+    if req.places.len() > 256 {
+        return Err(invalid("Ask for at most 256 lines"));
     }
-    fn check(&self) -> Result<()> {
-        if self.tx.is_closed() || Instant::now() > self.deadline {
-            return Err(invalid("Search stopped. Narrow the query."));
+    let (head, base) = reader.saved(revision).map_err(read_error)?;
+    let snapshot = match req.side {
+        Which::Head => &head,
+        Which::Base => base.as_ref().ok_or_else(|| invalid("No base snapshot"))?,
+    };
+    let mut lines = vec![None; req.places.len()];
+    let mut paths: Vec<_> = req.places.iter().map(|p| p.path.as_str()).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    while !paths.is_empty() {
+        let mut bytes = 0;
+        let size = |path: &str| snapshot.files().get(path).map_or(0, |e| e.size);
+        let more = paths.iter().skip(1).take_while(|path| {
+            bytes += size(path);
+            bytes < 2 << 20
+        });
+        let batch: Vec<_> = paths.drain(..1 + more.count()).collect();
+        let texts = reader.text_batch(snapshot, &batch).map_err(read_error)?;
+        for (at, text) in req.places.iter().zip(&mut lines) {
+            let Some(source) = texts.get(at.path.as_str()) else {
+                continue;
+            };
+            let line = std::str::from_utf8(source)
+                .ok()
+                .and_then(|source| source.lines().nth(at.line.checked_sub(1)?));
+            *text = line.and_then(|line| {
+                let (start, _) = line.char_indices().nth(at.column.checked_sub(1)?)?;
+                Some(preview(line, start).trim().to_owned())
+            });
         }
-        Ok(())
     }
-    fn line(&mut self, path: &str, line: usize, text: &str) -> Result<()> {
-        if let Some(m) = self.pattern.find(text) {
-            let column = text[..m.start()].chars().count();
-            let start = text.floor_char_boundary(m.start().saturating_sub(64));
-            let preview = text[start..].chars().take(180).collect::<String>();
-            self.pending
-                .push(json!({"path":path,"side":"head","line":line,"start":column,
-                "end":column+m.as_str().chars().count(),"preview":preview}));
-            self.remaining -= 1;
-            if self.pending.len() >= 128 {
-                self.flush()?;
-                self.check()?;
-            }
-        }
-        Ok(())
-    }
+    json(json!({ "lines": lines }))
 }
 
 // Borrow the open file's cached rows, including deletions, without rebuilding
@@ -262,6 +291,9 @@ fn file_matches(rows: &[rvw_git::Row], path: &str, pattern: Pattern, tx: &Sender
         line: usize,
         start: usize,
         end: usize,
+        // The new line that an old one comes before.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        before: Option<usize>,
     }
     #[derive(Serialize)]
     struct Batch<'a> {
@@ -270,12 +302,16 @@ fn file_matches(rows: &[rvw_git::Row], path: &str, pattern: Pattern, tx: &Sender
     let mut batch = Batch { hits: Vec::new() };
     let mut remaining = 100_000;
     let deadline = Instant::now() + Duration::from_secs(30);
+    let mut next = 1;
     'scan: for row in rows {
         if tx.is_closed() || Instant::now() > deadline {
             return Err(invalid("Search stopped. Narrow the query."));
         }
         let (side, line) = match (row.head, row.base) {
-            (Some(n), _) => ("head", n),
+            (Some(n), _) => {
+                next = n + 1;
+                ("head", n)
+            }
             (_, Some(n)) => ("base", n),
             _ => continue,
         };
@@ -293,6 +329,7 @@ fn file_matches(rows: &[rvw_git::Row], path: &str, pattern: Pattern, tx: &Sender
                 line,
                 start: column,
                 end,
+                before: row.head.is_none().then_some(next),
             });
             remaining -= 1;
             if remaining == 0 {
@@ -314,54 +351,37 @@ fn file_matches(rows: &[rvw_git::Row], path: &str, pattern: Pattern, tx: &Sender
     send_bytes(tx, last)
 }
 
-fn scan(
-    reader: &Reader,
-    view: &Comparison<'_>,
+/// The most results of a search over all files.
+const RESULTS: usize = 10_000;
+/// How many batches are read at once at most.
+const LANES: usize = 8;
+
+struct Scan<'a> {
+    reader: &'a Reader,
+    snapshot: &'a Snapshot,
     q: Query,
     pattern: Pattern,
     lacks: Option<Regex>,
-    tx: &Sender,
-) -> Result<()> {
-    let mut out = Results {
-        tx,
-        pattern,
-        pending: vec![],
-        remaining: 10_000,
-        deadline: Instant::now() + Duration::from_secs(30),
-    };
-    let mut skipped = 0;
-    let dir = q.directory.trim_matches('/');
-    let mut files = view
-        .at
-        .files()
-        .iter()
-        .filter(|(name, _)| {
-            (dir.is_empty()
-                || name
-                    .strip_prefix(dir)
-                    .is_some_and(|rest| rest.starts_with('/')))
-                && (!q.changed_only
-                    || view
-                        .changed_paths()
-                        .is_some_and(|changes| changes.contains_key(*name)))
-        })
-        .peekable();
-    let mut first = true;
-    while files.peek().is_some() && out.remaining > 0 {
-        out.check()?;
-        let mut paths = vec![];
-        let mut bytes = 0;
-        let limit = if first { 64 } else { 512 };
-        for (path, entry) in files.by_ref().take(limit) {
-            paths.push(path.as_str());
-            bytes += entry.size.min(reader.budgets().diff_bytes as u64);
-            if bytes >= reader.budgets().batch_bytes.min(2 << 20) as u64 {
-                break;
-            }
+    tx: &'a Sender,
+    deadline: Instant,
+}
+
+impl Scan<'_> {
+    fn check(&self) -> Result<()> {
+        if self.tx.is_closed() || Instant::now() > self.deadline {
+            return Err(invalid("Search stopped. Narrow the query."));
         }
-        let batch = reader.text_batch(view.at, &paths).map_err(read_error)?;
+        Ok(())
+    }
+
+    /// The matches in these files, and how many files hold no text.
+    fn read(&self, paths: &[&str]) -> Result<(Vec<Value>, usize)> {
+        let (mut hits, mut skipped) = (vec![], 0);
+        self.check()?;
+        let batch = self.reader.text_batch(self.snapshot, paths);
+        let batch = batch.map_err(read_error)?;
         for path in paths {
-            out.check()?;
+            self.check()?;
             let Some(text) = batch
                 .get(path)
                 .filter(|data| !data.contains(&0))
@@ -370,34 +390,117 @@ fn scan(
                 skipped += 1;
                 continue;
             };
-            if q.files_only {
-                if out.pattern.is_match(text) && !lacks.as_ref().is_some_and(|re| re.is_match(text))
-                {
-                    out.pending.push(json!(path));
+            if self.q.files_only {
+                let lacks = self.lacks.as_ref();
+                if self.pattern.is_match(text) && !lacks.is_some_and(|re| re.is_match(text)) {
+                    hits.push(json!(path));
                 }
-            } else if out.pattern.is_match(text) || q.regex {
+            } else if self.q.regex || self.pattern.is_match(text) {
                 for (index, line) in text.lines().enumerate() {
                     if index % 512 == 0 {
-                        out.check()?;
+                        self.check()?;
                     }
-                    out.line(path, index + 1, line)?;
-                    if out.remaining == 0 {
-                        break;
+                    if let Some(m) = self.pattern.find(line) {
+                        let start = line[..m.start()].chars().count();
+                        hits.push(json!({"path":path,"side":"head","line":index + 1,
+                            "start":start,"end":start+m.as_str().chars().count(),
+                            "preview":preview(line, m.start())}));
+                    }
+                    if hits.len() == RESULTS {
+                        return Ok((hits, skipped));
                     }
                 }
             }
-            if out.remaining == 0 {
+        }
+        Ok((hits, skipped))
+    }
+}
+
+fn scan(
+    reader: &Reader,
+    view: &Comparison<'_>,
+    q: Query,
+    pattern: Pattern,
+    lacks: Option<Regex>,
+    tx: &Sender,
+) -> Result<()> {
+    let reader = &reader.of_many();
+    let dir = q.directory.trim_matches('/');
+    let mut files: Vec<_> = view
+        .at
+        .files()
+        .iter()
+        .filter(|(name, entry)| {
+            // A link or a submodule has no text of its own to skip.
+            matches!(entry.mode, 0o100644 | 0o100755)
+                && (dir.is_empty()
+                    || name
+                        .strip_prefix(dir)
+                        .is_some_and(|rest| rest.starts_with('/')))
+                && (!q.changed_only
+                    || view
+                        .changed_paths()
+                        .is_some_and(|changes| changes.contains_key(*name)))
+        })
+        .map(|(name, entry)| (name.as_str(), entry.size))
+        .collect();
+    let folder = q.near.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let shared = |path: &str| {
+        let folders = path.split('/').zip(folder.split('/'));
+        folders.take_while(|(a, b)| a == b).count()
+    };
+    files.sort_by_key(|(path, _)| Reverse(shared(path)));
+    let scan = Scan {
+        reader,
+        snapshot: view.at,
+        q,
+        pattern,
+        lacks,
+        tx,
+        deadline: Instant::now() + Duration::from_secs(30),
+    };
+    let budgets = reader.budgets();
+    // Most of the time goes to Git and to checking what it read, so several
+    // batches are read at once. Their matches are sent in the order of the files.
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|threads| {
+        let mut reading = VecDeque::new();
+        let (mut next, mut read, mut percent) = (0, 0, 0);
+        let (mut remaining, mut skipped) = (RESULTS, 0);
+        while remaining > 0 {
+            while next < files.len() && reading.len() < cores.min(LANES) {
+                let limit = if next == 0 { 64 } else { 512 };
+                let mut bytes = 0;
+                let batch = files[next..].iter().take(limit).take_while(|(_, size)| {
+                    let room = bytes < budgets.batch_bytes.min(2 << 20) as u64;
+                    bytes += size.min(&(budgets.diff_bytes as u64));
+                    room
+                });
+                let paths: Vec<_> = batch.map(|(path, _)| *path).collect();
+                next += paths.len();
+                let scan = &scan;
+                reading.push_back(threads.spawn(move || (paths.len(), scan.read(&paths))));
+            }
+            let Some(batch) = reading.pop_front() else {
                 break;
+            };
+            let (count, found) = batch.join().map_err(|_| invalid("Search failed"))?;
+            let (mut hits, missed) = found?;
+            hits.truncate(remaining);
+            remaining -= hits.len();
+            skipped += missed;
+            read += count;
+            let done = read * 100 / files.len();
+            if !hits.is_empty() || done > percent {
+                percent = done;
+                send(tx, json!({"hits":hits,"percent":percent}))?;
             }
         }
-        out.flush()?;
-        first = false;
-    }
-    out.flush()?;
-    send(
-        tx,
-        json!({"done":true,"limited":out.remaining==0,"skipped":skipped}),
-    )
+        send(
+            tx,
+            json!({"done":true,"limited":remaining==0,"skipped":skipped}),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -425,7 +528,7 @@ mod tests {
                 base: Some(3),
                 head: None,
                 text: format!("🦀{}", "x".repeat(count)),
-                ending: String::new(),
+                ending: "",
             };
             let (tx, mut rx) = mpsc::channel(32);
             file_matches(&[row], "f", pattern.clone(), &tx).unwrap();
@@ -439,6 +542,7 @@ mod tests {
                     let hits = batch["hits"].as_array().unwrap();
                     assert_eq!(hits.len(), (total - seen).min(4096));
                     assert_eq!(hits[0]["side"], "base");
+                    assert_eq!(hits[0]["before"], 1);
                     assert_eq!(hits[0]["start"], seen + 1);
                     seen += hits.len();
                     assert_eq!(hits.last().unwrap()["end"], seen + 1);
@@ -502,6 +606,46 @@ mod tests {
     }
 
     #[test]
+    fn batches_that_are_read_at_once_come_in_order() {
+        let root = tempfile::tempdir().unwrap();
+        let objects = tempfile::tempdir().unwrap();
+        let store = Arc::new(DirectoryStore::new(objects.path()).unwrap());
+        let reader = Reader::new(root.path(), store).unwrap();
+        // Each large file nearly fills a batch. The small ones after them end sooner.
+        for i in 0..12 {
+            let lines = if i % 3 == 0 { 290_000 } else { 1 };
+            let text = "filler\n".repeat(lines) + "pear\n";
+            fs::write(root.path().join(format!("f{i:02}")), text).unwrap();
+        }
+        // The page shows a file of this size, but a search does not read it.
+        let large = "filler\n".repeat(300_000) + "pear\n";
+        fs::write(root.path().join("large"), large).unwrap();
+        let head = reader.snapshot("WORKTREE").unwrap();
+        let view = reader.compare(&head, None).unwrap();
+        let q: Query = decode(json!({"text":"pear"})).unwrap();
+        let (re, lacks) = q.patterns().unwrap();
+        let (tx, mut rx) = mpsc::channel(32);
+        scan(&reader, &view, q, re, lacks, &tx).unwrap();
+        drop(tx);
+        let (mut paths, mut percents) = (vec![], vec![]);
+        while let Ok(chunk) = rx.try_recv() {
+            for batch in records(&chunk) {
+                if batch["done"] == true {
+                    assert_eq!(batch["skipped"], 1);
+                    continue;
+                }
+                percents.push(batch["percent"].as_u64().unwrap());
+                let hits = batch["hits"].as_array().unwrap().iter();
+                paths.extend(hits.map(|hit| hit["path"].as_str().unwrap().to_owned()));
+            }
+        }
+        let expected: Vec<_> = (0..12).map(|i| format!("f{i:02}")).collect();
+        assert_eq!(paths, expected);
+        assert!(percents.len() > 2 && percents.is_sorted());
+        assert_eq!(percents.last(), Some(&100));
+    }
+
+    #[test]
     fn search_uses_saved_bytes_and_reports_scalar_columns() {
         let root = tempfile::tempdir().unwrap();
         let objects = tempfile::tempdir().unwrap();
@@ -517,6 +661,7 @@ mod tests {
         fs::write(root.path().join("empty"), "").unwrap();
         fs::write(root.path().join("binary"), b"other\x00text").unwrap();
         fs::write(root.path().join("invalid"), b"other\xfftext").unwrap();
+        std::os::unix::fs::symlink("g", root.path().join("link")).unwrap();
         fs::write(root.path().join("literal"), "a.*b").unwrap();
         fs::write(root.path().join("deleted"), "pear").unwrap();
         let before = reader.snapshot("WORKTREE").unwrap();
@@ -538,6 +683,8 @@ mod tests {
             loop {
                 for batch in records(&rx.try_recv().unwrap()) {
                     if batch["done"] == true {
+                        // The binary and the invalid file at most, not the link.
+                        assert!(batch["skipped"].as_u64() <= Some(2), "{batch}");
                         return hits;
                     }
                     hits.extend(batch["hits"].as_array().unwrap().iter().cloned());
@@ -564,6 +711,11 @@ mod tests {
             run(json!({"text":"pear","files_only":true})),
             vec![json!("g"), json!("lib/f")]
         );
+        // First the folders around the open file.
+        assert_eq!(
+            run(json!({"text":"pear","files_only":true,"near":"lib/new/file"})),
+            vec![json!("lib/f"), json!("g")]
+        );
         assert_eq!(
             run(json!({"lacks":"PeAr","files_only":true})),
             vec![json!("empty"), json!("literal")]
@@ -576,6 +728,12 @@ mod tests {
             run(json!({"text":"PEAR","lacks":"PeArS","files_only":true})),
             vec![json!("g")]
         );
+        // Nobody reads the answer any more.
+        let q: Query = decode(json!({"text":"pear"})).unwrap();
+        let (re, lacks) = q.patterns().unwrap();
+        let (tx, rx) = mpsc::channel(8);
+        drop(rx);
+        assert!(scan(&reader, &view, q, re, lacks, &tx).is_err());
         assert!(
             run(json!({"text":"pear","lacks":"pears","files_only":true,"changed_only":true}))
                 .is_empty()

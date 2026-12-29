@@ -6,9 +6,9 @@ use shapes::Circle;
 use geometry::rotate;
 // The dependency key is `tools-impl`; code names the library, `tools`.
 use tools::tidy;
-// A re-export (#315). Another crate cannot name the private `mod outline`.
+// A re-export. Another crate cannot name the private `mod outline`.
 use shapes::{outline, Square as _};
-//           ^ jump outline-fn; known failure: gets list outline-fn
+//           ^ jump outline-fn
 // The package's own library, from its binary.
 use app::helper;
 // Taken from the registry, so not the copy under vendor/.
@@ -28,7 +28,7 @@ fn main() {
     helper();
 //  ^ jump helper
     outline();
-//  ^ jump outline-fn; known failure: gets list outline-fn
+//  ^ jump outline-fn
     let _ = Serialize;
 //          ^ list vendored-serialize
     let _ = Thing;

@@ -53,10 +53,15 @@ fn cross_repository_inbox_matches_reader_counts_without_acknowledging_activity()
             .unwrap()
             .to_owned()
     };
+    // The first one that the person opens comes before those of agents, whatever its path.
+    let first = || h.owner("inbox", json!({}))["repositories"][0].take();
+    h.rvw(&["config", "log"]);
+    h.owner("explore", json!({"repo":here}));
     let pending = submit(&here, "Pending");
     let claimed = comment(&pending);
     h.rvw(&["reply", &claimed, "--claim"]);
     let answered = submit(&other, "Answered");
+    assert_eq!(first(), json!(here));
     let thread = comment(&answered);
     let view = h.owner("get_review", json!({"review_id":answered}));
     h.owner(
@@ -168,12 +173,61 @@ fn cross_repository_inbox_matches_reader_counts_without_acknowledging_activity()
         false
     );
     fs::rename(&other, here.with_file_name("moved")).unwrap();
+    // Exploring one that is gone says so, and does not list its parent.
+    let repositories = h.owner("inbox", json!({}))["repositories"].take();
+    let error = h.owner_status("explore", json!({"repo":other}), 400);
+    assert!(error.to_string().contains("is not there"), "{error}");
+    assert_eq!(h.owner("inbox", json!({}))["repositories"], repositories);
+    // The one opened last comes first, and one that is gone last, however late it was used.
+    let names = |v: &Value| v["repositories"].as_array().unwrap().clone();
+    assert_eq!(
+        names(&h.owner("inbox", json!({}))).last(),
+        Some(&json!(other))
+    );
+    // A file that was typed on the start page is there.
+    let file = here.join("typed.txt");
+    fs::write(&file, "text").unwrap();
+    let id = h.owner("explore", json!({"repo":file}))["exploration_id"].take();
+    let typed = h.owner("get_exploration", json!({"exploration_id":id}));
+    assert_eq!(typed["target"]["path"], "typed.txt", "{typed}");
+    // Opening it does not wait for that to be stored. Another write comes after it.
+    let order = || {
+        h.owner("set_flag", json!({"review_id":pending,"flagged":true}));
+        names(&h.owner("inbox", json!({})))
+    };
+    assert_eq!(order()[0], json!(here));
+    // Only what the person opens moves, also one that is in the list already. What an
+    // agent does in a project moves none, and one that it adds comes after the others.
+    let clone = |name: &str| {
+        let path = here.with_file_name(name);
+        h.git(&["clone", "-q", "--no-local", ".", path.to_str().unwrap()]);
+        path
+    };
+    let (berry, cherry, added) = (clone("berry"), clone("cherry"), clone("added"));
+    h.owner("explore", json!({"repo":berry}));
+    h.owner("explore", json!({"repo":cherry}));
+    submit(&added, "Added");
+    // It fails without a browser, after it has read the project.
+    for args in [&["context"][..], &["annotate", "--set", "notes", "--clear"]] {
+        let mut agent = h.agent();
+        agent.env("PATH", h.root.path()).current_dir(&berry);
+        assert!(!agent.args(args).output().unwrap().status.success());
+    }
+    assert_eq!(
+        order()[..4],
+        [&cherry, &berry, &here, &added].map(|p| json!(p))
+    );
+    h.owner("explore", json!({"repo":here}));
+    assert_eq!(
+        order()[..4],
+        [&here, &cherry, &berry, &added].map(|p| json!(p))
+    );
     assert_eq!(
         list(json!({"all_repositories":true}))["reviews"]
             .as_array()
             .unwrap()
             .len(),
-        5
+        6
     );
 }
 

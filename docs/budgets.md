@@ -25,7 +25,7 @@ milliseconds unless a row says otherwise.
 | Open a comment blurb at the pointer | Next frame | 11.64 / 17.64 / 28.64 | 8.39 / 15.27 / 15.77 | 0 / 0 | 2026-12-13, a77cdb08 |
 | Show an agent's location list | 100 ms from the tool call to the list on screen | 18.20 / 33.39 / 47.21 | 13.88 / 21.25 / 47.47 | 0 / 0 | 2026-12-13, a77cdb08 |
 | Build the index cold, seconds | 10 s (5,000 files) or 90 s (50,000 files), UI not blocked | 1.06 median | 5.54 median | not recorded | 2026-12-15, 51cb8579 |
-| Resolve every identifier in a 5,000-line file | 20 ms, off the first-paint path | 5.50 median | 3.78 median | not recorded | 2026-12-15, 51cb8579 |
+| Resolve every identifier in a 5,000-line file, with its lists | 20 ms, off the first-paint path; about 29 on the slower machine used here | SymPy `test_polytools.py` · 19.0 median | — | [below](#links-of-a-file) | 2026-12-26, b1491ea7 |
 | Ready parser definition jump, key to DOM | Next frame, no request | 1.50 / 5.20 / 13.00 | 1.30 / 4.50 / 7.10 | 0 / 0 | 2026-12-13, a77cdb08 |
 | Ready indexed definition jump, key to DOM | One request, 50 ms at p95 | TypeScript fixture · 27.55 / 57.20 / 102.40 | — | p95 missed in 3 of 3 runs | 2026-12-22, 0496c616 |
 | Fetched definition list, key to presentation | 50 ms at p95 | 36.70 / 41.20 / 67.20 | 36.50 / 49.10 / 108.90 | p95 met on both | 2026-12-13, a77cdb08 |
@@ -35,6 +35,13 @@ milliseconds unless a row says otherwise.
 - The note was timed from the click to its paint on a review of two prometheus commits (665 to
   3,315-line Go files), with software drawing and other jobs running: next, back and cold entries.
   With two more busy processes it took 15.70 / 104.20 / 164.80 over 20 entries.
+- `j` without a reading list, in a review of 25 changed files among 50,000 (2026-12-28, e342d058, a
+  4-core Xeon at 2.10 GHz, headless Chrome at 1280×720, from the key to the frame with the rows):
+  41 / 44 / 53 over 24 steps, before 214 / 227 / 259. It keeps the budget of a prefetched file.
+- With very many changed files the first `j` waits for one request (3dee7dc6, same machine, two
+  runs right after opening a review, one in a working tree, in ms): 30,000 files 25 and 162, and 187.
+  50,000 files 32 and 115, and 286. Before #1069 it was 97 to 201 and 181, and 140 to 305 and 297.
+  A working tree misses the 150 ms of a cold file, because the daemon compares all files first.
 - Indexed jumps used a three-source-file TypeScript fixture on the same i5-13600KF, Linux release build and headless Chrome at 1440×900, capped at three CPU cores and 5 GB of memory with no swap. Each run measured 30 warm jumps after five warmups.
 - With TypeScript and Python indexes attached (2026-12-22, 021ee684), the daemon resolved
   and encoded all links in a 5,000-line TypeScript file in 4.15 / 8.85 / 12.93 ms over 60
@@ -59,35 +66,230 @@ milliseconds unless a row says otherwise.
   warmups took 38.90 / 71.60 / 84.20, 41.00 / 109.00 / 109.60 and 41.20 / 84.80 / 87.80 ms.
   All three missed the 50 ms p95 target. Where used, key to first results in the DOM,
   took 25.50 / 47.80 / 50.20, 23.40 / 56.20 / 67.40 and 32.20 / 71.50 / 72.70 ms.
-- The index and resolve rows are medians only: five fresh runs per tree, with no p95, maximum
-  or misses recorded.
+- The index row is a median only: five fresh runs per tree, with no p95, maximum or misses recorded.
+- `index.rebuild_seconds` at 30, with an edit every two minutes (2026-12-28, 4-core cloud Linux). It
+  leaves 0.5% without the setting.
+
+  | Project | The index answers | A build takes | Processor time | Peak memory |
+  | --- | --- | --- | --- | --- |
+  | rust-analyzer `7a714337`, 2,403 files | 36 to 37% | 46 s | 318 s in ten minutes | 3.7 GB |
+  | cobra `7e34714` (Go), 17,000 lines | 74% | 1 to 2 s | 19 s in eight minutes | 0.2 GB |
+
 - With a SCIP index built by `rvw index build` on rust-analyzer `adef9486`, resolving and
   encoding all 6,555 links in `config.rs` (4,389 lines) took 12.31 / 12.55 / 12.59 ms
   after switching files and 9.13 / 9.35 / 10.26 ms on repeat. All 61 requests in each
   case finished within 20 ms (Linux release, three cores, 2026-12-22, `820f027a`).
-- Resolve on large test files, repeated passes after a full index, median / p95: EF Core 9.0.0
-  `PropertyEntryTest.cs` (4,890 lines) 11.1 / 11.5, kubernetes `scheduling_queue_test.go`
-  (12,715) 15.2 / 16.3, django `admin_views/tests.py` (9,245) 17.6 / 17.9, rust-analyzer
-  `nodes.rs` (10,786) 14.7 / 16.7; under 20 per 5,000 lines in each. 2026-12-21, e7669734.
-- With a Java index attached, all 17,655 links in Commons Lang 3.17.0 `ArrayUtilsTest.java`
-  (6,580 lines) took 11.2 / 11.4 / 12.3 ms over 60 requests after five warmups, 8.5 per
-  5,000 lines at the median (Linux release, three cores, 2026-12-23).
+- Links of a Go file whose 5,000 calls all have their definition in another module (2026-12-28, a
+  4-core machine 1.5 times slower than that of the budget, two files in turn). 20 ms there are 29 here.
+  With two, four and eight indexes it is 26 to 28 ms of work, 18 on the budget machine. With one, when
+  the parser finds the other module, it is 31 to 33, **1 to 2 over there**. The first reading is 41 to
+  49, **7 to 13 over there**, once for each file. Over HTTP it is 51, 46, 46 and 48 ms, against 33, 37,
+  43 and 41 when the names were called external. Two large files of opentelemetry-go with 25
+  indexes took 32 ms, as before.
+- A file without a grammar (2026-12-26, a 4-core Xeon at 2.10 GHz, slower than the machine above,
+  headless Chromium, 10 cold files each, median / max in ms). The rows keep the budget for a cold
+  file, and the colours have none.
+
+  | File | Text, before | Text | Colours |
+  | --- | --- | --- | --- |
+  | Ruby, 1,700 lines | 40 / 45 | 42 / 46 | 120 / 134 |
+  | Ruby, 5,000 lines | 39 / 43 | 42 / 44 | 251 / 268 |
+  | Kotlin, 1,700 lines | 39 / 40 | 40 / 52 | 85 / 101 |
+  | Kotlin, 5,000 lines | 40 / 43 | 39 / 54 | 185 / 203 |
+  | SCSS, 1,700 lines | 40 / 44 | 44 / 53 | 319 / 356 |
+  | Scala, 5,000 lines | 42 / 48 | 45 / 54 | 1,290 / 1,334 |
+
+  The limit is 10 seconds of processor time. On that machine Scala 2.13.15's `Contexts.scala`
+  (101 KB) needs the most, 4.3 s. `Types.scala` (241 KB) needs 2.0 s, also with twelve busy
+  processes beside it, where it takes 7 s by the clock.
+
+  A page asks for colours in short requests, because a browser opens six connections to the
+  daemon and the text of a file may need one. The table is older than that and was measured with
+  other files. In one comparison with a generated 5,000-line Ruby file, the short requests moved
+  its colours from about 300 to 400 ms, so expect about 0.1 s more than the table for a file that
+  takes longer than 0.1 s. With twenty files open that use up their time, on the same
+  4 cores (2026-12-26), four helpers run at most and all files have their colours after 101 s. The
+  text of a cold 1,500-line Rust file takes 99 to 117 ms beside them, and 65 to 81 ms alone.
+- Large text files have no budget of their own. The limits of the view (16 MB, 500,000 lines, 2 MB for
+  a line) come from these numbers (2026-12-28, #1089, a 4-core machine 1.5 times slower than that of the
+  budget, headless Chrome). Each file has one changed line, unless the table says otherwise.
+
+  | File | Open | A jump to rows not read yet | Daemon, highest |
+  | --- | --- | --- | --- |
+  | 3 MB, 200,000 lines | 36 to 135 ms | 56 ms | 128 MB |
+  | 6 MB, 400,000 lines | 212 ms | 54 ms | 164 MB |
+  | 14 MB, 480,000 lines | 78 to 278 ms | 30 to 67 ms | 115 MB |
+  | The same, all lines in another order | 3.3 s | 58 to 67 ms | 188 MB |
+  | One line of 1.5 / 2 / 5 MB | 1.2 to 1.6 / 1.9 / 4.4 s | | |
+
+  The comparison alone took 0.1 to 0.2 s with a line added to each of 100,000 records or every
+  second of 480,000 equal lines changed, and 1.2 to 3.1 s with 500,000 lines in another order.
+  The daemon is back at 32 MB after 80 s idle. It keeps one such file beside smaller ones. Two that are
+  read in turn, as in two windows, are compared again for each page. So is the file for each comment
+  on it when a revision comes: 10 comments took 3.5 s in 3 MB of YAML and 3.1 s in 8 MB of JSON.
+
+  Untracked files keep their limit of 1 MB, because the page looks every 2.5 s and each look at a
+  changed file keeps a copy: a growing log of 3.6 MB wrote 38 MB in 30 s.
+- Finding moved files (2026-12-29, #1116, a 4-core machine 1.5 times slower than that of the budget,
+  release build, median of nine). A comparison is built for each file that is opened, so the daemon
+  keeps the last 16 answers. The limits are a million pairs and 64 MB of files.
+
+  | Comparison | Files shown, before | Now | The first time | Again (before) |
+  | --- | --- | --- | --- | --- |
+  | 40 moved files | 80 | 40 | 5 ms | 0.0 ms (0.0) |
+  | vite 5.4.0 to 6.0.0 | 665 | 655 | 14 ms | 0.9 ms (0.6) |
+  | webpack 4.47.0 to 5.99.9 | 6,765 | 6,726 | 125 ms | 4.6 ms (4.1) |
+  | 10,000 moved files, 58 MB | 20,000 | 10,000 | 0.72 s | 14 ms (11) |
+  | 1,000 files with one name, 31 MB | 2,000 | 1,000 | 0.33 s | 1.0 ms (0.8) |
+
+  The first time takes up to 18, 23 and 44 MB more at its peak for the last three.
 - Scroll: the budget counts main-thread work, the part the harness can attribute to the
   application. No row was blank in 720 samples per tree.
+- Very large repositories (2026-12-28, 2452e1ab, a 4-core machine slower than the one above, median
+  of three to five, before #1088 in brackets). Linux has 87,913 files here and Kibana 54,928. A common
+  word has its first result after 70 to 90 ms, as before. A rare name misses the budget, because all
+  files before it have to be read.
+
+  | | Linux | Kibana |
+  | --- | --- | --- |
+  | *Find a file*: `fork.c` first in the list, typed in 0.8 s | 0.36 s (4.4) | — |
+  | Search all files, to the end | 3.6 s (11.0) | 1.5 s (4.4) |
+  | First result of a rare name | 2.0 s (5.9) | 0.6 s (1.8) |
+  | Daemon after a search | 27 MB (24) | 28 MB (24) |
+  | Page after *Find a file* | 57 MB (45) | — |
+- Peek scrolls the whole file (2026-12-26, 87e8fa3a, a 4-core Xeon at 2.30 GHz, slower than the machine
+  above, headless Chrome). It keeps the budgets for opening and scrolling the reader. Generated
+  TypeScript, median / p95 / max in ms: 21 repeated opens from the key to the next frame, and 237
+  frames of 120 pixels each.
+
+  | File | Open, before | Open | Scroll Peek | Scroll the reader |
+  | --- | --- | --- | --- | --- |
+  | 5,000 lines | 19.2 / 20.1 / 21.3 | 20.9 / 25.6 / 27.6 | 4.06 / 4.79 / 6.94 | 4.23 / 5.13 / 9.85 |
+  | 30,000 lines | 19.3 / 21.3 / 22.4 | 20.6 / 22.0 / 24.0 | 3.88 / 4.71 / 13.03 | 4.38 / 5.59 / 7.43 |
+
+  The first open of the longer file took 243 ms before and 234 ms now, because the daemon reads it then.
+  No frame was blank.
 - The location list is the viewer's share of the assistant's budget, run over MCP `show` with no
   model. The provider's time before the tool call is outside the budget.
 - Idle memory is the daemon alone after 75 s without activity, during which the in-memory index
-  is released; the next navigation request rebuilds it.
+  and the files read last are released; the next request reads them again.
+- Idle memory after more use, on another machine (4-core cloud Linux, glibc 2.39, 2026-12-25,
+  `2e88b36b`), median / max of five runs in MB, before that commit and with it: a review of three
+  files 24.7 / 24.9 and 24.8 / 25.2, 2,000 indexed Rust files 117.1 / 119.2 and 27.5 / 28.0,
+  8,000 files 102.7 / 200.9 and 27.7 / 28.7, 60 TypeScript files of 400 lines read heavily
+  45.7 / 46.6 and 34.9 / 36.5. The first page after the rest took 12 to 40 ms, before 5 to 6.
+- With a precise index of rust-analyzer and its window left open after ten edits, the daemon was at
+  38.6 MB after 100 s of rest, and at 46.7 before it also gave back what the open window's checks free
+  (2026-12-28, one run each, same kind of machine). The program itself is 25 MB of that.
+- After 20 submissions of 5,000 lines in a repository of 50,000 files, one after another and with
+  nobody reading, the daemon idles at 21 MB (2026-12-26, #116, same kind of machine).
+
+## Index size
+
+One side of a comparison is indexed up to an estimated 2.5 GiB, which is enough for the whole of
+Kubernetes. Files go in by the order of their paths, stylesheets last
+([their part](parser-support/css.md#custom-properties)), and those after the cap have no navigation
+([what a reader sees](parser-support/every-language.md#large-and-unreadable-files)). Indexing a
+project's own source before its tests was considered and not chosen (#559).
+
+| One side | Files indexed | Peak memory | Build |
+| --- | --- | --- | --- |
+| Kubernetes 1.34.0 | 16,133 | 1,376 MB | 18.2 s |
+| Go 1.24.0 | 10,508 | 848 MB | 10.4 s |
+| TypeScript 5.7.2 | 37,598 | 990 MB | 34.5 s |
+| CPython 3.13.1 | 3,016 | 487 MB | 7.6 s |
+| Django 5.1.4 | 2,944 | 174 MB | 2.1 s |
+
+A file that is the same in several sides or comparisons is held once. The daemon keeps the indexes
+of two comparisons for a minute after the last request. While it builds one, it drops the other,
+large or small, if no window shows it and all indexes together are estimated above 5 GiB (twice the
+cap of a side). Going back builds it again. A build ends about 3 seconds after no window
+shows its comparison or waits for it.
+
+| The whole daemon | Peak memory, before | Peak memory | Going back to the first |
+| --- | --- | --- | --- |
+| Kubernetes 1.33.0 to 1.34.0 | 1,913 MB | 1,909 MB | — |
+| Linux 6.6 to 6.12, both sides over the cap | 3,207 MB | 3,206 MB | — |
+| Kubernetes, then Linux in the same window | 5,012 MB | 3,876 MB | 32.6 s, before 0.1 s |
+| Linux, then Kubernetes in the same window | 5,046 MB | 3,915 MB | — |
+| Kubernetes and Linux, each in a window | 5,015 MB | 4,987 MB | At once |
+| Two reviews of Kubernetes, one line each | 1,779 MB | 1,775 MB | 0.1 s |
+| Two reviews of Elasticsearch, one line each | 1,830 MB | 1,829 MB | 0.1 s |
+| Linux 6.6 to 6.12, then a review of 6.12 | — | 3,649 MB | At once |
+| Kubernetes 1.33.0 to 1.34.0, then a review of Elasticsearch | 3,681 MB | 3,406 MB | 0.1 s |
+| A review of Linux 6.12, then one of Kubernetes | 4,053 MB | 3,788 MB | 0.1 s |
+
+Two very large comparisons that are both on screen still take 5 GB. With 4 GB of memory left for the
+daemon, the system then ends it, and the window closes. After 76 s without a request it is back at
+36 MB. A window closed 4 s into the build of Linux costs 9 s of processor time after that, before
+105 s. Measured on the machine below in one or two runs each, 2026-12-26. Before: 78d56ab0, the two
+reviews of one repository af8bc0ed, the last two rows 7652a519. Now: 627706c9, Linux alone e7b1e148,
+and at 117266ce the last two rows and Kubernetes and Linux in the same window.
+
+The machine is a 4-core cloud Linux with 15 GB. The table of one side was measured on it on
+2026-12-26 at 4e862eea, as the median of three runs.
+
+## Links of a file
+
+What the app does for a file: resolve every name and rank the list of candidates of each. The time
+is the median of warm passes of the `navigation` example in `crates/server`, in ms. Over HTTP the
+encoding comes on top. A page ends after 40 ms of work, so the first one takes 45 to 65 ms for a large
+file, depending on the machine and on how much it holds.
+
+| File | Lines | All links | All pages over HTTP |
+| --- | --- | --- | --- |
+| SymPy 1.13.3 `test_polytools.py` | 3,771 | 19 | 36 |
+| SymPy `test_solveset.py` | 3,548 | 20 | 32 |
+| SymPy `test_solvers.py` | 2,703 | 11 | 22 |
+| Kubernetes 1.34.0 `kubelet_test.go` | 4,594 | 28 | 38 |
+| Kubernetes `core/validation/validation_test.go` | 29,433 | 114 | 184 |
+| Lucene.NET 4.8.0-beta17 `CheckIndex.cs` | 2,540 | 10 | 22 |
+| Lucene.NET `TestSort.cs` | 2,017 | 8 | 16 |
+| rust-analyzer 2025-12-15 `nodes.rs` | 10,083 | 32 | 71 |
+| TypeScript 5.7.2 `compiler/utilities.ts` | 12,098 | 102 | 120 |
+
+The machine is the one above, about 1.5 times slower than that of the budget, so 20 ms there are
+about 29 here (2026-12-26; C# and HTTP at 4e8a2484, the rest at b1491ea7). **The budget is not
+reached everywhere.** In C# projects as large as the class libraries of Mono 6.12, 248 of 297 files
+with 2,500 lines or more take longer than that, or than that per 5,000 lines, `ListView.cs` 128 ms.
+In Kubernetes it is 1 to 17 of 262 files with 2,000 lines or more here, depending on how busy the
+machine is, and 86 on another machine. In the `src` of TypeScript it is 2 to 6 of 40. SymPy, Django,
+rust-analyzer and Lucene.NET have none.
+
+Most of what is left is going once through all declarations of names as common as `Name` or `x`, up to
+5 ms for one name. Avoiding that needs lists ranked ahead in the index, which costs memory and time
+to build.
 
 ## Other budgets
 
 | Budget | Target | Latest | Measured |
 | --- | --- | --- | --- |
-| Client JavaScript at startup, compressed | Under 200 KB | 65,537 bytes at gzip level 9 | 2026-12-15, 5d2ecaa5 |
+| Client JavaScript at startup, compressed | Under 200 KB | 133,997 bytes at gzip level 9 | 2026-12-26, 87e8fa3a |
 | Setup from install to first review | One command, `rvw install`, no configuration | Passes in every `make acceptance` run | — |
 
 The JavaScript figure counts the startup bundle. It leaves out Electron, CSS, separately loaded
 frames and the server binary.
+
+## A working tree that changes
+
+These have no budget yet. A reader opens a hover card, *Where used* and a definition over and over for
+ten minutes. Meanwhile a script saves three files every 4 s, now and then changes 1,000 or 3,000, and
+commits (2026-12-27, a 4-core Xeon, headless Chromium, both builds side by side, so the times are high;
+median / p95 / max).
+
+| | Go, 14,000 files, before | Now, 8e8f29c2 | Rust, 50,000 files, before | Now |
+| --- | --- | --- | --- | --- |
+| *Where used* answered, of those opened | 8 of 23 | 53 of 53 | 7 of 25 | 56 of 56 |
+| *Where used*, s | 2.0 / 5.0 / 5.0 | 1.9 / 5.0 / 12.5 | 2.0 / 3.5 / 3.5 | 3.5 / 5.0 / 5.0 |
+| Jumps, of the presses of `g` | 3 of 22 | 47 of 53 | 9 of 25 | 56 of 56 |
+| Hover card, ms | 21 / 32 / 35 | 17 / 26 / 33 | 20 / 40 / 43 | 17 / 37 / 68 |
+| Check that finds a change, ms | 607 / 826 / 1,119 | 548 / 716 / 1,000 | 1,290 / 1,578 / 1,743 | 1,254 / 1,525 / 6,954 |
+| Index of a new version, s | 4.5 / 6.0 / 13.2 | 1.9 / 5.1 / 12.0 | 3.4 / 4.6 / 6.6 | 2.5 / 3.7 / 4.8 |
+| Processor, of one core | 95 % | 44 % | 111 % | 79 % |
+| Memory at its peak, MB | 1,389 | 1,290 | 1,182 | 1,189 |
+
+*Where used* on a version that has just come waits for its index. In Go `g` opens a choice instead of
+jumping while 3,000 untracked files leave the index incomplete: the 6 others, and some before.
 
 ## Not yet measured
 

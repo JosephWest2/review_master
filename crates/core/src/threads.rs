@@ -97,7 +97,7 @@ impl Store {
     }
 
     pub async fn repository_threads(&self, scope: String) -> Result<Vec<Thread>> {
-        self.run(move |db| {
+        self.read(move |db| {
             let mut stmt = db
                 .sql
                 .prepare("SELECT id FROM threads WHERE scope=? AND review IS NULL ORDER BY id")?;
@@ -154,7 +154,7 @@ impl Store {
                         // Readers can post an old draft. An agent must address the
                         // exact current revision, including after preparation below.
                         if matches!(writer, Writer::Agent(_)) && n != review.latest_revision {
-                            return Err(Conflict::Stale(Box::new(review)).into());
+                            return Err(Conflict::Superseded(n, review.latest_revision).into());
                         }
                         let mut revisions = vec![db.revision(id, n)?];
                         for number in n + 1..=review.latest_revision {
@@ -180,7 +180,9 @@ impl Store {
                 CommentAnchor::Quoted(quoted) => quoted,
             };
             if !push {
-                original.source = None;
+                if !original.data.is_null() {
+                    original.source = None;
+                }
             } else if original.quote.is_none() {
                 return Err(Error::Invalid(
                     "Point at a line or select code to push".into(),
@@ -331,7 +333,7 @@ impl Store {
             }
             if input.release || (input.claim && t.claimed_by.is_none()) {
                 if t.state != State::Open {
-                    return Err(Conflict::ThreadNotOpen.into());
+                    return Err(Conflict::ThreadNotOpen(thread_id::format(id)).into());
                 }
                 if input.release && t.claimed_by.is_none() {
                     return Err(Conflict::Unclaimed.into());
@@ -355,7 +357,7 @@ impl Store {
             }
             if let Some(state) = input.state {
                 if matches!(state, State::Addressed | State::Declined) && t.state != State::Open {
-                    return Err(Conflict::ThreadNotOpen.into());
+                    return Err(Conflict::ThreadNotOpen(thread_id::format(id)).into());
                 }
                 db.transition(&t, state, None, &call.actor(), None)?;
             }
@@ -474,7 +476,9 @@ impl Db {
                 r.get(0)
             })?)
     }
+}
 
+impl Reader {
     pub(super) fn review_threads(&self, id: Id, n: u32, human: bool) -> Result<Vec<Thread>> {
         let mut stmt = self.sql.prepare(
             "SELECT id FROM threads t WHERE review=? AND revision<=?
@@ -535,7 +539,9 @@ impl Db {
             comments,
         })
     }
+}
 
+impl Db {
     fn map_anchor(&self, id: Id, n: u32, mapped: Option<Anchor>) -> Result<()> {
         self.sql.execute(
             "INSERT INTO anchors VALUES(?,?,?)",
@@ -554,8 +560,8 @@ impl Db {
             if thread.review != Some(review) {
                 return Err(Error::Missing(Missing::ReviewThread));
             }
-            if thread.state != State::Open {
-                return Err(Conflict::ThreadNotOpen.into());
+            if !matches!(thread.state, State::Open | State::Addressed) {
+                return Err(Conflict::ThreadNotOpen(thread_id::format(id)).into());
             }
             thread.available(session)?;
         }
@@ -634,7 +640,8 @@ impl Db {
         by: &str,
         cause: Option<&str>,
     ) -> Result<()> {
-        if state == t.state {
+        // An addressed thread can be addressed again, in a later revision.
+        if state == t.state && revision.is_none() {
             return Err(Conflict::Unchanged.into());
         }
         let addressed_in = if state == State::Resolved {

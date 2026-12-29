@@ -1,12 +1,15 @@
 import {
+  createEffect,
   createSignal,
   For,
+  Index,
   type JSX,
   onCleanup,
   onMount,
   Show,
 } from "solid-js";
 import {
+  type Answer,
   type Choice,
   checked,
   type Entry,
@@ -16,6 +19,7 @@ import {
   type View,
 } from "./api";
 import { is } from "./commands";
+import { storage } from "./comments/Feedback";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
 import { fades } from "./motion";
@@ -47,6 +51,41 @@ export function AnswerButtons(props: {
         </button>
       )}
     </For>
+  );
+}
+// All answers side by side, or one button for them where they do not fit.
+export function AnswerGroup(props: {
+  view: View;
+  choose: (option?: Choice) => void;
+}) {
+  let group!: HTMLDivElement;
+  onMount(() => {
+    const header = group.parentElement;
+    const fit = () => {
+      // Their own width only shows while they are there.
+      group.classList.remove("tight");
+      group.classList.toggle("tight", group.scrollWidth > group.clientWidth);
+    };
+    const resize = new ResizeObserver(fit);
+    createEffect(() => {
+      // An amendment can bring longer ones.
+      void props.view.revision.options;
+      fit();
+    });
+    // The space between the controls changes with what is beside them.
+    for (const node of [header, header?.querySelector(".spacer")])
+      if (node) resize.observe(node);
+    onCleanup(() => resize.disconnect());
+  });
+  return (
+    <>
+      <div class="answers" ref={group}>
+        <AnswerButtons view={props.view} choose={props.choose} />
+      </div>
+      <button type="button" class="btn compact" onClick={() => props.choose()}>
+        Respond
+      </button>
+    </>
   );
 }
 export function Hold(props: {
@@ -87,14 +126,50 @@ export function Hold(props: {
   );
 }
 
+// What was written with an answer, for the next time the dialog opens. It outlasts
+// the window like a comment that is not sent.
+const noteKey = (id: string) => `rvw.note.${id}`;
+const answerKey = (id: string) => `rvw.undone.${id}`;
+function store(key: string, text?: string | null) {
+  try {
+    if (text) storage.setItem(key, text);
+    else storage.removeItem(key);
+  } catch {
+    // Storage can be full. The text stays in the field.
+  }
+}
+// An answer that was undone. A newer note stays.
+export function putBack(
+  id: string,
+  { response: { option, note, revision }, flag }: NonNullable<Entry["held"]>,
+) {
+  if (storage.getItem(noteKey(id))) return;
+  store(noteKey(id), note);
+  store(answerKey(id), JSON.stringify({ revision, option: option.id, flag }));
+}
+// It belongs to its own revision only.
+function undone({ entry, revision }: View) {
+  const saved = storage.getItem(answerKey(entry.review.id));
+  const answer = saved && JSON.parse(saved);
+  if (answer?.revision === revision.revision)
+    return answer as { option: string; flag: boolean };
+}
+
 export function Respond(props: {
   view: View;
   option?: Choice;
+  unsent: number;
+  drafts: () => void;
   close: () => void;
   saved: () => Promise<unknown>;
   sent: (submitted: View) => void;
 }) {
-  const [choice, setChoice] = createSignal(props.option);
+  const id = props.view.entry.review.id;
+  const before = undone(props.view);
+  const [choice, setChoice] = createSignal(
+    props.option ??
+      props.view.revision.options.find((o) => o.id === before?.option),
+  );
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const selected = () =>
@@ -105,9 +180,17 @@ export function Respond(props: {
         o.detail === choice()?.detail,
     );
   let note!: HTMLTextAreaElement;
-  const [flag, setFlag] = createSignal<boolean>();
+  let submit!: HTMLButtonElement;
+  const [flag, setFlag] = createSignal<boolean | undefined>(
+    before?.flag || undefined,
+  );
   const flagged = () => flag() ?? props.view.entry.flagged;
   function key(e: KeyboardEvent) {
+    if (is(e, "post")) {
+      e.preventDefault();
+      if (!e.repeat) submit.click();
+      return;
+    }
     const i = answers.findIndex((id) => is(e, id));
     const option = props.view.revision.options[i];
     if (option) {
@@ -135,6 +218,8 @@ export function Respond(props: {
         note: note.value || null,
         flag: flag(),
       });
+      store(noteKey(id));
+      store(answerKey(id));
       props.sent(submitted);
     } catch (e) {
       setError(String(e));
@@ -173,6 +258,13 @@ export function Respond(props: {
             <button
               type="button"
               class="option"
+              // An answer that Undo put back is chosen already.
+              data-first={
+                !props.option &&
+                option === (selected() ?? props.view.revision.options[0])
+                  ? true
+                  : undefined
+              }
               aria-pressed={selected() === option}
               onClick={() => setChoice(option)}
             >
@@ -188,34 +280,125 @@ export function Respond(props: {
         </For>
         <label>
           Note (optional)
-          <textarea data-first={props.option ? true : undefined} ref={note} />
+          <textarea
+            data-first={props.option ? true : undefined}
+            ref={note}
+            value={storage.getItem(noteKey(id)) ?? ""}
+            onInput={() => store(noteKey(id), note.value)}
+          />
         </label>
-        <Flag
-          label="Flag this review"
-          pressed={flagged()}
-          toggle={() => setFlag(!flagged())}
-        />
         <Show when={props.view.held_comments > 0}>
-          <small>
+          <small id="held-hint">
             Agents can read your {props.view.held_comments} held{" "}
             {props.view.held_comments === 1 ? "comment" : "comments"} once this
             response is recorded.
           </small>
         </Show>
+        <Show when={props.unsent}>
+          <small>
+            {props.unsent} {props.unsent === 1 ? "draft" : "drafts"} not sent.{" "}
+            <button type="button" class="link" onClick={props.drafts}>
+              Show in Feedback
+            </button>
+          </small>
+        </Show>
         <div role="alert">{error()}</div>
-        <button
-          type="submit"
-          class="btn primary"
-          disabled={busy() || !selected() || !!required(props.view)}
-        >
-          Record response
-        </button>
+        <div class="flex">
+          <Flag
+            label="Flag this review"
+            pressed={flagged()}
+            toggle={() => setFlag(!flagged())}
+          />
+          <span class="spacer" />
+          <button
+            type="submit"
+            ref={submit}
+            class="btn primary"
+            aria-describedby={
+              props.view.held_comments > 0 ? "held-hint" : undefined
+            }
+            disabled={busy() || !selected() || !!required(props.view)}
+          >
+            <Keys id="post" first />
+            Record response
+          </button>
+        </div>
       </form>
     </Overlay>
   );
 }
 
+// Text over the code, until it is closed.
+export function Box(props: {
+  title: string;
+  label: string;
+  close: () => void;
+  children: JSX.Element;
+  // Whether the keys scroll it as soon as it opens. The focus goes back to where
+  // it was.
+  focus?: boolean;
+}) {
+  let contents!: HTMLDivElement;
+  const from = document.activeElement;
+  onMount(() => props.focus && contents.focus());
+  onCleanup(() => {
+    if (
+      props.focus &&
+      from instanceof HTMLElement &&
+      contents.parentElement?.contains(document.activeElement)
+    )
+      from.focus({ preventScroll: true });
+  });
+  return (
+    <section class="summary" ref={fades} aria-label={props.label}>
+      <div class="cap bar">
+        <span class="cut">{props.title}</span>
+        <button type="button" onClick={props.close}>
+          <Keys id="close" />
+          Close
+        </button>
+      </div>
+      <div class="contents" tabindex="-1" ref={contents}>
+        {props.children}
+      </div>
+    </section>
+  );
+}
+
+function Given(props: { answer: Answer; title: string }) {
+  return (
+    <>
+      <h3>
+        {props.title} · <bdi>{props.answer.option.label}</bdi>
+      </h3>
+      <Show when={props.answer.agent_session}>
+        <small>
+          Recorded by agent session <bdi>{props.answer.agent_session}</bdi>
+        </small>
+      </Show>
+      <Markdown atOnce text={props.answer.note ?? ""} />
+    </>
+  );
+}
+
 type ReviewMode = Entry["review"]["mode"];
+
+// What Summary shows, to read before it opens.
+export const summaryTexts = ({
+  revision: r,
+  answered,
+  since,
+  response,
+}: View) => [
+  answered?.note ?? "",
+  r.notes_why,
+  r.notes,
+  ...since.flatMap((sent) => [sent.why, sent.notes]),
+  r.why,
+  r.summary,
+  ...r.options.map((option) => option.detail ?? ""),
+  response?.note ?? "",
+];
 
 export function Summary(props: {
   view: View;
@@ -238,104 +421,128 @@ export function Summary(props: {
     }
   }
   return (
-    <section class="summary" ref={fades} aria-label="Review summary">
-      <div class="cap bar">
-        <span class="cut">Summary · From {props.view.entry.review.agent}</span>
-        <button type="button" onClick={props.close}>
-          <Keys id="close" />
-          Close
-        </button>
-      </div>
-      <div class="contents">
-        <h2>{revision().title}</h2>
-        <Show
-          when={
-            review().status === "pending" &&
-            review().latest_revision === revision().revision &&
-            !props.view.entry.held
-          }
-        >
-          <div class="flex reviewMode">
-            <Show
-              when={!blocking() || revision().blocking_required === false}
-              fallback={
-                <small>
-                  {revision().blocking_required
-                    ? "Policy requires a blocking review for this revision."
-                    : "The saved policy for this revision is unavailable."}
-                </small>
-              }
-            >
-              <small class="spacer" role="status">
-                {blocking()
-                  ? "The agent waits for your answer."
-                  : "The agent can continue without an answer."}
+    <Box
+      title={`Summary · From ${props.view.entry.review.agent}`}
+      label="Review summary"
+      close={props.close}
+    >
+      <h2>{revision().title}</h2>
+      <Show
+        when={
+          review().status === "pending" &&
+          review().latest_revision === revision().revision &&
+          !props.view.entry.held
+        }
+      >
+        <div class="flex reviewMode">
+          <Show
+            when={!blocking() || revision().blocking_required === false}
+            fallback={
+              <small>
+                {revision().blocking_required
+                  ? "Policy requires a blocking review for this revision."
+                  : "The saved policy for this revision is unavailable."}
               </small>
-              {/* A press in progress belongs to the action the reader saw. */}
-              <Show when={targetMode()} keyed>
-                {(mode) => (
-                  <button
-                    type="button"
-                    class="btn"
-                    disabled={changing()}
-                    onClick={() => changeMode(mode)}
-                  >
-                    {mode === "blocking"
-                      ? "Make blocking"
-                      : "Make informational"}
-                  </button>
-                )}
-              </Show>
+            }
+          >
+            <small class="spacer" role="status">
+              {blocking()
+                ? "The agent waits for your answer."
+                : "The agent can continue without an answer."}
+            </small>
+            {/* A press in progress belongs to the action the reader saw. */}
+            <Show when={targetMode()} keyed>
+              {(mode) => (
+                <button
+                  type="button"
+                  class="btn"
+                  disabled={changing()}
+                  onClick={() => changeMode(mode)}
+                >
+                  {mode === "blocking" ? "Make blocking" : "Make non-blocking"}
+                </button>
+              )}
             </Show>
-          </div>
-        </Show>
-        <Markdown text={revision().summary} />
-        <Show when={revision().notes}>
-          <h3>Revision {revision().revision}</h3>
-          <Markdown text={revision().notes} />
-        </Show>
-        <h3>
-          {revision().repository_options ? "Repository answers" : "Answers"}
-        </h3>
-        <For each={revision().options}>
-          {(option) => (
-            <div class="option">
-              <span>
-                <bdi>{option.label}</bdi>
-                <Markdown text={option.detail ?? ""} />
-              </span>
-            </div>
-          )}
-        </For>
-        <Show when={props.view.response}>
+          </Show>
+        </div>
+      </Show>
+      <Show when={revision().revision > 1}>
+        <Show when={props.view.answered}>
           {(answer) => (
+            <Given
+              answer={answer()}
+              title={`${answer().agent_session ? "Answer" : "Your answer"} to revision ${answer().revision}`}
+            />
+          )}
+        </Show>
+        <Index
+          each={[
+            {
+              revision: revision().revision,
+              why: revision().notes_why,
+              notes: revision().notes,
+            },
+            ...props.view.since,
+          ]}
+        >
+          {(sent) => (
             <>
-              <h3>
-                {answer().agent_session ? "Response" : "Your response"} ·{" "}
-                <bdi>{answer().option.label}</bdi>
-              </h3>
-              <Show when={answer().agent_session}>
-                <small>
-                  Recorded by agent session <bdi>{answer().agent_session}</bdi>
-                </small>
+              <h3>New in revision {sent().revision}</h3>
+              <Show when={sent().why.trim()}>
+                <div class="reason">
+                  <Markdown atOnce text={sent().why} />
+                </div>
               </Show>
-              <Markdown text={answer().note ?? ""} />
+              <Show
+                when={sent().notes.trim() || sent().why.trim()}
+                fallback={<small>The agent did not say what changed.</small>}
+              >
+                <Markdown atOnce text={sent().notes} />
+              </Show>
+            </>
+          )}
+        </Index>
+        <h3>The whole review</h3>
+      </Show>
+      <Show when={revision().why.trim()}>
+        <div class="reason">
+          <Markdown atOnce text={revision().why} />
+        </div>
+      </Show>
+      <Markdown atOnce text={revision().summary} />
+      <h3>
+        {revision().repository_options ? "Repository answers" : "Answers"}
+      </h3>
+      <For each={revision().options}>
+        {(option) => (
+          <div class="option">
+            <span>
+              <bdi>{option.label}</bdi>
+              <Markdown atOnce text={option.detail ?? ""} />
+            </span>
+          </div>
+        )}
+      </For>
+      <Show when={props.view.response}>
+        {(answer) => (
+          <Given
+            answer={answer()}
+            title={answer().agent_session ? "Response" : "Your response"}
+          />
+        )}
+      </Show>
+      <small>
+        <Show when={revision().payload.stats}>
+          {(stats) => (
+            <>
+              {stats().files} files · +{stats().added ?? "?"} −
+              {stats().removed ?? "?"} ·{" "}
             </>
           )}
         </Show>
-        <small>
-          <Show when={revision().payload.stats}>
-            {(stats) => (
-              <>
-                {stats().files} files · +{stats().added ?? "?"} −
-                {stats().removed ?? "?"} ·{" "}
-              </>
-            )}
-          </Show>
-          Revision {revision().revision}
-        </small>
-      </div>
-    </section>
+        Revision {revision().revision}
+      </small>
+    </Box>
   );
 }
 function Advice(props: { title: string; rubric?: Rubric | null }) {

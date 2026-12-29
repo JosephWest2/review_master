@@ -21,7 +21,7 @@ impl Index {
         let receiver = inner.or(n.receiver.as_deref());
         if g != Grammar::Cpp
             || f.symbols.parse_error
-            || self.incomplete
+            || self.unsure(g, &n.name)
             || n.kind != OccurrenceKind::Reference
             || inner.is_none() && n.qualified != receiver.is_some_and(|r| !r.is_empty())
             || cpp.nested.contains(&n.byte)
@@ -64,8 +64,12 @@ impl Index {
             return None;
         }
         // Another file's declaration is visible only through an include.
-        if !std::ptr::eq(f, other) && !self.included(f).contains(&self.paths[&other.path]) {
-            return None;
+        if !std::ptr::eq(f, other) {
+            let (included, unread) = self.included(f);
+            if !included.contains(&self.paths[&other.path]) {
+                self.note(*unread);
+                return None;
+            }
         }
         // The standard library is not read, so what a project adds to `std`
         // is never all of it.
@@ -105,8 +109,9 @@ impl Index {
     /// The files `f` includes, directly or through other files, as far as
     /// each path resolves: from the including file's directory, then from
     /// each directory above it, as an include root would.
-    fn included<'a>(&'a self, f: &'a File) -> &'a HashSet<usize> {
+    fn included<'a>(&'a self, f: &'a File) -> &'a (HashSet<usize>, bool) {
         f.included.get_or_init(|| {
+            let mut unread = false;
             let mut seen = HashSet::new();
             let mut stack = vec![f];
             while let Some(file) = stack.pop() {
@@ -115,8 +120,19 @@ impl Index {
                     let dir = directory(&file.path);
                     let mut dirs =
                         std::iter::successors(Some(dir), |d| (!d.is_empty()).then(|| directory(d)));
-                    let found = dirs.find_map(|d| self.paths.get(&modules::relative(d, path)?));
-                    if let Some(&id) = found.or_else(|| self.only_file_ending(path))
+                    // A skipped header still wins the directory search and
+                    // still competes with suffix matches from include roots.
+                    let found = dirs.find_map(|d| {
+                        let candidate = modules::relative(d, path)?;
+                        if self.unread_paths.contains(candidate.as_str()) {
+                            unread = true;
+                            Some(None)
+                        } else {
+                            self.paths.get(&candidate).map(Some)
+                        }
+                    });
+                    if let Some(&id) =
+                        found.unwrap_or_else(|| self.only_file_ending(path, &mut unread))
                         && compatible(f, &self.files[id])
                         && seen.insert(id)
                     {
@@ -124,13 +140,13 @@ impl Index {
                     }
                 }
             }
-            seen
+            (seen, unread)
         })
     }
 
     /// The one file whose path ends with `path`, as from an include root
     /// such as `include/`.
-    fn only_file_ending(&self, path: &str) -> Option<&usize> {
+    fn only_file_ending(&self, path: &str, unread: &mut bool) -> Option<&usize> {
         let by_name = self.by_file_name.get_or_init(|| {
             let mut by_name = HashMap::<_, Vec<_>>::new();
             for (path, &id) in &self.paths {
@@ -140,6 +156,10 @@ impl Index {
             by_name
         });
         let suffix = format!("/{path}");
+        if self.unread_paths.iter().any(|p| p.ends_with(&suffix)) {
+            *unread = true;
+            return None;
+        }
         let mut hits = (by_name.get(path.rsplit('/').next()?)?.iter())
             .filter(|&&id| self.files[id].path.ends_with(&suffix));
         hits.next().filter(|_| hits.next().is_none())

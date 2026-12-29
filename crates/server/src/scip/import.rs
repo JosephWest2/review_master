@@ -1,17 +1,19 @@
 //! Translate SCIP to private lookup tables once, against saved Git blobs.
 //! An export may come from a different checkout and often omits source text.
-use super::{Limit, display, wire};
+use super::{Limit, display, packages::Directories, wire};
 use crate::indexing::parent;
 use anyhow::{Context, Result, ensure};
 use prost::{Message, bytes::Bytes};
 use rusqlite::{Connection, params};
-use rvw_git::{Reader, Snapshot};
+use rvw_git::{Entry, Reader, Snapshot};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs::File,
     io::Read,
+    iter::Peekable,
     os::unix::fs::OpenOptionsExt,
     path::Path,
+    sync::Arc,
 };
 
 // Bound retained strings independently of the record count. Charge each
@@ -46,11 +48,12 @@ impl std::error::Error for Mismatch {}
 struct Source<'a> {
     lines: Vec<&'a str>,
     encoding: i32,
-    java: bool,
+    /// A tab counts up to the next stop, as in javac.
+    tabs: bool,
     units: HashMap<usize, Vec<(usize, usize)>>,
 }
 impl<'a> Source<'a> {
-    fn new(text: &'a str, encoding: i32, java: bool) -> Result<Self> {
+    fn new(text: &'a str, encoding: i32, tabs: bool) -> Result<Self> {
         ensure!(
             (0..=3).contains(&encoding),
             "Unknown SCIP position encoding"
@@ -60,9 +63,8 @@ impl<'a> Source<'a> {
                 .split('\n')
                 .map(|s| s.strip_suffix('\r').unwrap_or(s))
                 .collect(),
-            // scip-java states none and counts as Java does, in UTF-16.
-            encoding: if java && encoding == 0 { 2 } else { encoding },
-            java,
+            encoding,
+            tabs,
             units: HashMap::new(),
         })
     }
@@ -74,7 +76,7 @@ impl<'a> Source<'a> {
             .get(row)
             .ok_or(Mismatch("SCIP line outside the file"))?;
         let units = self.units.entry(row).or_insert_with(|| {
-            let tabs = self.java && s.contains('\t');
+            let tabs = self.tabs && s.contains('\t');
             if s.is_ascii() && !tabs {
                 return vec![];
             }
@@ -140,14 +142,169 @@ struct Symbol {
     declaration: String,
     conflicting: bool,
     external: bool,
+    /// Defined by a library too, if it is defined here.
+    elsewhere: bool,
+    /// A definition here is no specialization, which has "<" after the name.
+    primary: bool,
     described: bool,
+    /// It has a place whose text was checked.
+    used: bool,
+    /// The text at a place can be another than the final name.
+    differs: bool,
+    /// It has a definition on the name of a macro.
+    expanded: bool,
+    /// The file that is this module.
+    file: Option<usize>,
+}
+impl Symbol {
+    /// Library references often have no display name or declaration. A
+    /// standard descriptor still provides an independent spelling.
+    fn name(&self) -> &str {
+        if self.name.is_empty() {
+            spelling(&self.display.terminal)
+        } else {
+            &self.name
+        }
+    }
+
+    fn rename(&mut self, name: String) {
+        self.differs |= self.used && self.name() != name;
+        self.name = name;
+    }
 }
 
-struct Import {
-    limit: Limit,
+struct Macro {
+    word: String,
+    /// It stands for its own name, as in "#define errno errno". A local on
+    /// it can really be called that.
+    own: bool,
+}
+
+type Documents = BTreeMap<String, (u64, Bytes)>;
+
+/// The next files that fit one read, each with its size.
+fn batch<T>(
+    entries: &mut Peekable<impl Iterator<Item = (String, (u64, T))>>,
+    reader: &Reader,
+) -> Vec<(String, (u64, T))> {
+    let mut batch = Vec::new();
+    let mut size = 0;
+    while let Some((_, (n, _))) = entries.peek() {
+        if !batch.is_empty()
+            && (batch.len() >= 256 || size + n > reader.budgets().batch_bytes as u64)
+        {
+            break;
+        }
+        size += n;
+        batch.extend(entries.next());
+    }
+    batch
+}
+
+fn contents<T>(
+    batch: &[(String, (u64, T))],
+    reader: &Reader,
+    snapshot: &Snapshot,
+) -> Result<Vec<Option<Arc<[u8]>>>> {
+    let names: Vec<_> = batch.iter().map(|(name, _)| name.as_str()).collect();
+    reader.contents(snapshot, &names)
+}
+
+/// The names of the macros in an index, by "path:line:column" of the #define.
+/// An indexer names a definition that a macro produced after the macro's
+/// output, and puts it where the macro is used. scip-clang also links that use
+/// to the macro, whose symbol is this place. When the snapshot has the same
+/// word in both places, the indexer read the line as it is saved.
+fn macros(
+    docs: &Documents,
+    reader: &Reader,
+    snapshot: &Snapshot,
+) -> Result<HashMap<String, Macro>> {
+    let mut places = BTreeMap::<String, (u64, BTreeSet<(usize, usize)>)>::new();
+    for (_, record) in docs.values() {
+        if !record.windows(2).any(|w| w == b"`!") {
+            continue;
+        }
+        for site in wire::Document::decode(record.clone())?.occurrences {
+            let symbol = wire::Occurrence::decode(site)?.symbol;
+            if symbol.ends_with("`!")
+                && let Some(name) = display::name(&symbol)
+                && let Some((rest, column)) = name.terminal.rsplit_once(':')
+                && let Some((path, line)) = rest.rsplit_once(':')
+                && let (Ok(line @ 1..), Ok(column @ 1..)) = (line.parse(), column.parse())
+                && let Some(entry) = snapshot.files().get(path)
+            {
+                let file = places.entry(path.to_owned()).or_default();
+                file.0 = entry.size;
+                file.1.insert((line, column));
+            }
+        }
+    }
+    let mut words = HashMap::new();
+    let mut entries = places.into_iter().peekable();
+    while entries.peek().is_some() {
+        let batch = batch(&mut entries, reader);
+        let blobs = contents(&batch, reader, snapshot)?;
+        for ((path, (_, places)), blob) in batch.into_iter().zip(blobs) {
+            let text = blob.as_deref().and_then(|b| std::str::from_utf8(b).ok());
+            let lines: Vec<_> = text.unwrap_or_default().split('\n').collect();
+            for (line, column) in places {
+                if let Some((before, name)) = lines
+                    .get(line - 1)
+                    .and_then(|l| l.split_at_checked(column - 1))
+                    && before.split_whitespace().collect::<String>() == "#define"
+                {
+                    let end = name.find(|c: char| !c.is_alphanumeric() && c != '_');
+                    let (word, body) = name.split_at(end.unwrap_or(name.len()));
+                    let own = body.trim() == word;
+                    let word = word.to_owned();
+                    words.insert(format!("{path}:{line}:{column}"), Macro { word, own });
+                }
+            }
+        }
+    }
+    Ok(words)
+}
+
+/// Where a document uses macros that are named by the place of their #define.
+fn expansions(occurrences: &[Bytes]) -> Result<HashMap<[usize; 4], Vec<String>>> {
+    let mut found = HashMap::<_, Vec<_>>::new();
+    for record in occurrences {
+        let site = wire::Occurrence::decode(record.clone())?;
+        if site.symbol.ends_with("`!")
+            && let Some(name) = display::name(&site.symbol)
+        {
+            found.entry(site.bounds()?).or_default().push(name.terminal);
+        }
+    }
+    Ok(found)
+}
+
+/// How scip-go names a module that it knows by its path.
+const GO_PATH: &str = "scip-go gomod /";
+
+struct Import<'a> {
+    /// The names of saved Go modules by their path.
+    modules: HashMap<String, String>,
+    limit: &'a Limit,
+    macros: HashMap<String, Macro>,
+    /// Review Master built the index and compares the sources itself.
+    built: bool,
+    /// Symbols with a definition that is not where the index says.
+    misplaced: Vec<usize>,
+    /// Symbols with a definition whose column cannot be read.
+    unread: Vec<usize>,
+    /// The first definition whose name is not the text there, by file.
+    withheld: BTreeMap<usize, usize>,
+    /// The first misplaced definition that is worth a report, by file.
+    reported: BTreeMap<usize, usize>,
     strings: Strings,
     typescript: bool,
+    python: bool,
+    clang: bool,
     java: bool,
+    /// The columns of documents that do not state how they count.
+    encoding: i32,
     globals: HashMap<String, usize>,
     locals: HashMap<String, usize>,
     symbols: Vec<Symbol>,
@@ -160,9 +317,17 @@ pub(super) fn spelling(word: &str) -> &str {
         .trim_matches('\x60')
 }
 
-impl Import {
-    fn intern(&mut self, key: String) -> Result<usize> {
+impl Import<'_> {
+    fn intern(&mut self, mut key: String) -> Result<usize> {
         ensure!(!key.is_empty() && key.len() <= 8192, "Invalid SCIP symbol");
+        // Its own index has the other name.
+        if key.starts_with(GO_PATH)
+            && let Some((package, _)) = display::identity(&key)
+            && let Some(path) = package.strip_prefix("gomod ")
+            && let Some(name) = self.modules.get(path)
+        {
+            key = key.replacen(path, name, 1);
+        }
         let local = key.starts_with("local ");
         let names = if local {
             &mut self.locals
@@ -173,7 +338,7 @@ impl Import {
             return Ok(id);
         }
         let id = self.symbols.len();
-        self.limit.check(id as u64 + 1)?;
+        self.limit.count(id as u64 + 1)?;
         let display = if local {
             display::Name::default()
         } else {
@@ -198,19 +363,24 @@ impl Import {
         if self.typescript {
             display::typescript_signature(&mut info);
         }
+        if self.python {
+            display::python_signature(&mut info);
+        }
         let id = self.intern(info.symbol)?;
         let sym = &mut self.symbols[id];
         sym.external |= external;
         sym.described |= !external;
         if !info.display_name.is_empty() {
-            // scip-java names an enum constant with its arguments.
-            let name = match info.display_name.split_once('(') {
-                Some((name, _)) if self.java => name,
-                _ => spelling(&info.display_name),
-            };
+            let mut name = spelling(&info.display_name);
+            // scip-java shows an enum constant with its arguments: MAY(5).
+            let own = spelling(&sym.display.terminal);
+            if !own.is_empty() && name.strip_prefix(own).is_some_and(|s| s.starts_with('(')) {
+                name = own;
+            }
             sym.conflicting |= !sym.name.is_empty() && sym.name != name;
             self.strings.charge(name.len())?;
-            sym.name = name.to_owned();
+            let name = name.to_owned();
+            sym.rename(name);
         }
         if let Some(signature) = info.signature {
             let form = clipped(signature.text.trim(), 1024);
@@ -229,6 +399,67 @@ impl Import {
         Ok(())
     }
 
+    /// Mark the names defined here that a library defines too, and return the
+    /// namespaces of the standard library that this source adds to. The index
+    /// does not say which definition a use means.
+    fn elsewhere(&mut self) -> Vec<usize> {
+        let listed = |key: &str| {
+            let id = self.globals.get(key);
+            id.is_some_and(|&id| self.symbols[id].external)
+        };
+        let (mut std, mut others) = (Vec::new(), Vec::new());
+        for (key, &id) in self.globals.iter().filter(|_| self.clang) {
+            let Some((scheme, package)) = display::package(key) else {
+                continue;
+            };
+            let library = key[scheme.len() + package.len()..].starts_with("std/");
+            if listed(key) {
+                if library && key.ends_with('/') {
+                    std.push(id);
+                } else {
+                    others.push(id);
+                }
+            } else if !self.symbols[id].primary
+                && key.rfind('/').is_some_and(|end| listed(&key[..=end]))
+            {
+                // scip-clang does not list a template that the library
+                // declares before it defines it, such as std::tuple_size. Only
+                // the "<" of a specialization shows that there is one.
+                others.push(id);
+            }
+        }
+        for id in others {
+            self.symbols[id].elsewhere = true;
+        }
+        std
+    }
+
+    /// scip-python calls the module of "from . import types" just "types", as
+    /// it does the standard library's, and gives a package installed from its
+    /// own source another version. Such a name is left to the parser, and the
+    /// list of the module it can mean lacks it. Pairs of both.
+    fn uncertain_modules(&self) -> Vec<(usize, usize)> {
+        let python = self
+            .globals
+            .iter()
+            .filter(|(key, _)| key.starts_with("scip-python ") && display::module(key));
+        let names: HashMap<_, Vec<_>> = python.fold(HashMap::new(), |mut names, (_, &id)| {
+            let name = self.symbols[id].display.terminal.as_str();
+            names.entry(name).or_insert_with(Vec::new).push(id);
+            names
+        });
+        let mut found = Vec::new();
+        for (name, ids) in &names {
+            for &id in ids.iter().filter(|&&id| self.symbols[id].file.is_some()) {
+                let tails = name.match_indices('.').map(|(dot, _)| &name[dot + 1..]);
+                let short = tails.filter_map(|tail| names.get(tail)).flatten();
+                let same = ids.iter().filter(|&&other| other != id);
+                found.extend(short.chain(same).map(|&other| (other, id)));
+            }
+        }
+        found
+    }
+
     fn document(
         &mut self,
         conn: &Connection,
@@ -241,7 +472,11 @@ impl Import {
         if supplied && doc.text != text {
             Err(Mismatch("SCIP source text differs from the snapshot"))?;
         }
-        let mut source = Source::new(text, doc.position_encoding, self.java)?;
+        let encoding = match doc.position_encoding {
+            0 => self.encoding,
+            stated => stated,
+        };
+        let mut source = Source::new(text, encoding, self.java)?;
         for sym in doc.symbols {
             self.describe(sym, false)?;
         }
@@ -253,10 +488,20 @@ impl Import {
         let mut previous = None;
         let mut put = conn.prepare_cached(
             "INSERT INTO sites VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
-            ON CONFLICT(file,line,col,last,sym) DO UPDATE SET def=max(def,excluded.def)",
+            ON CONFLICT(file,line,col,last,sym) DO UPDATE SET def=max(def,excluded.def),
+            word=iif(excluded.word='','',word)",
         )?;
-        for record in doc.occurrences {
-            let site = wire::Occurrence::decode(record)?;
+        let mut missing =
+            conn.prepare_cached("INSERT OR IGNORE INTO sites VALUES(?1,0,1,1,?2,0,NULL,NULL)")?;
+        // Without a word to check, for a module.
+        let mut named =
+            conn.prepare_cached("INSERT OR IGNORE INTO sites VALUES(?1,?2,?3,?4,?5,?6,NULL,NULL)")?;
+        let mut unnamed = conn.prepare_cached("INSERT OR IGNORE INTO unnamed VALUES(?1,?2)")?;
+        let mut used = None;
+        let mut placed = false;
+        let mut first_misplaced = None;
+        for record in &doc.occurrences {
+            let site = wire::Occurrence::decode(record.clone())?;
             if site.symbol.is_empty() {
                 continue;
             }
@@ -264,25 +509,75 @@ impl Import {
             let (Some((first, i)), Some((last, j))) =
                 (source.column(line, a)?, source.column(end, b)?)
             else {
+                // Line zero: a list of uses lacks something in this file.
+                let sym = self.intern(site.symbol)?;
+                missing.execute(params![id, sym])?;
+                if site.roles & 1 != 0 {
+                    self.unread.push(sym);
+                }
                 continue;
             };
-            if end != line || first >= last || j - i > 512 {
-                continue;
-            }
-            let word = &source.lines[line][i..j];
-            if word.chars().any(char::is_whitespace)
+            let def = site.roles & 1 != 0;
+            let module = display::module(&site.symbol);
+            // No name is on several lines.
+            let word = if end == line {
+                &source.lines[line][i..j]
+            } else {
+                ""
+            };
+            if word.len() > 512
+                || word.chars().any(char::is_whitespace)
                 || !word.chars().any(|c| c.is_alphanumeric() || c == '_')
             {
+                // An operator, or "Style as S" in an import. rust-analyzer
+                // also puts an operator on the spaces around it, and a module
+                // on its whole file. Those are no uses.
+                let mut rows = line..=end;
+                let written = |row: usize| {
+                    let text = source.lines[row];
+                    let from = if row == line { i } else { 0 };
+                    let to = if row == end { j } else { text.len() };
+                    !text[from..to].trim().is_empty()
+                };
+                if !def && rows.any(written) {
+                    missing.execute(params![id, self.intern(site.symbol)?])?;
+                } else if def && module && (line, a) == (0, 0) {
+                    // The file is the module. An empty span stands for it, as
+                    // in an answer of the parser.
+                    let sym = self.intern(site.symbol)?;
+                    self.symbols[sym].file = Some(id);
+                    let first = clipped(source.lines[0].trim(), 256);
+                    lines.execute(params![id, 1, first])?;
+                    named.execute(params![id, 1, 1, 0, sym, true])?;
+                }
                 continue;
             }
-            let def = site.roles & 1 != 0;
+            // "import a.b" names a and a.b, each at its own word. A relative
+            // name is left whole, and so to the parser.
+            let (mut first, mut word) = (first, word);
+            while let Some((before, rest)) = word.split_once('.')
+                && (module && word.is_ascii() && !before.is_empty())
+            {
+                if let Some(key) = display::outer_module(&site.symbol, rest) {
+                    let (sym, to) = (self.intern(key)?, first + before.len());
+                    named.execute(params![id, line + 1, first + 1, to, sym, false])?;
+                }
+                (first, word) = (first + before.len() + 1, rest);
+            }
             let property = self.typescript && site.symbol.ends_with(':');
+            let derive = site.symbol.starts_with("rust-analyzer ") && site.symbol.ends_with(':');
+            let local = site.symbol.starts_with("local ");
             let sym = self.intern(site.symbol)?;
             let evidence = &mut self.symbols[sym];
             let mut name = spelling(word);
             if self.typescript {
                 name = name.trim_matches(['\'', '"']);
             }
+            // "models" is django.db.models, and "crate" the crate around it.
+            let known = evidence.name();
+            let whole = known.strip_suffix(name).is_some_and(|s| s.ends_with('.'));
+            let known = (module && (whole || word == "crate")).then(|| known.to_owned());
+            name = known.as_deref().unwrap_or(name);
             // scip-typescript links the class name in "new Rows()" to the
             // constructor keyword. scip-java declares every constructor,
             // implicit ones too, on the class name. Only accept the owner.
@@ -296,7 +591,13 @@ impl Import {
                     "<constructor>"
                 };
             }
-            if def && !supplied && evidence.name.is_empty() {
+            // A member that has a symbol of its file only, such as a field in
+            // "A & { field: string }", has none at all where others use it.
+            if self.typescript && !def && local && !evidence.described {
+                unnamed.execute(params![name, id])?;
+            }
+            let mut expanded = false;
+            if def && !supplied {
                 // Some exporters (including scip-typescript) omit both
                 // source and display name. A descriptor with a different
                 // name might be synthetic. Don't make it a jump target.
@@ -307,9 +608,49 @@ impl Import {
                     && terminal
                         .strip_prefix(name)
                         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-                if !terminal.is_empty() && terminal != name && !numbered {
-                    continue;
+                let unnamed = evidence.name.is_empty();
+                let differs = if unnamed {
+                    !terminal.is_empty() && terminal != name && !numbered
+                } else {
+                    name != evidence.name
+                };
+                // scip-clang gives a local no name, and puts one that a macro
+                // declares on the macro's word. That is not what it is called.
+                let nameless = unnamed && terminal.is_empty();
+                if differs || nameless {
+                    if used.is_none() && !self.macros.is_empty() {
+                        used = Some(expansions(&doc.occurrences)?);
+                    }
+                    let here = used.as_ref().and_then(|m| m.get(&[line, a, end, b]));
+                    let mut here = here.into_iter().flatten();
+                    expanded = here.any(|p| {
+                        let found = self.macros.get(p);
+                        found.is_some_and(|m| m.word == word && !(nameless && m.own))
+                    });
                 }
+                if differs && !unnamed {
+                    self.withheld.entry(id).or_insert(line + 1);
+                }
+                if differs {
+                    if !expanded && unnamed {
+                        continue;
+                    }
+                    if !expanded && self.built {
+                        self.misplaced.push(sym);
+                        // rust-analyzer names the function of a derive macro
+                        // after the macro. Nothing is wrong there.
+                        if !derive {
+                            self.reported.entry(id).or_insert(line + 1);
+                        }
+                        first_misplaced.get_or_insert(line + 1);
+                        continue;
+                    }
+                    if !expanded {
+                        Err(Mismatch("SCIP definition differs from the snapshot"))
+                            .with_context(|| format!("line {}", line + 1))?;
+                    }
+                }
+                placed |= !differs && !nameless;
             }
             if previous != Some(line) {
                 lines.execute(params![
@@ -319,14 +660,20 @@ impl Import {
                 ])?;
                 previous = Some(line);
             }
-            if def {
-                if !(supplied || evidence.name.is_empty() || name == evidence.name) {
-                    Err(Mismatch("SCIP definition differs from the snapshot"))
-                        .with_context(|| format!("line {}", line + 1))?;
+            if def && !expanded {
+                if self.clang && !evidence.primary {
+                    // The "<" can be on a later line. After a comment inside
+                    // one, take the cautious answer.
+                    let more = source.lines[line + 1..].iter().copied();
+                    let after = std::iter::once(&source.lines[line][j..]).chain(more);
+                    let mut after = after.map(str::trim_start);
+                    let next = after.find(|text| !text.is_empty() && !text.starts_with("//"));
+                    let special = |text: &str| text.starts_with('<') || text.starts_with("/*");
+                    evidence.primary = !next.is_some_and(special);
                 }
                 if evidence.name.is_empty() {
                     self.strings.charge(name.len())?;
-                    evidence.name = name.to_owned();
+                    evidence.rename(name.to_owned());
                 }
                 if evidence.declaration.is_empty() {
                     let declaration = clipped(source.lines[line].trim(), 512);
@@ -334,7 +681,15 @@ impl Import {
                     evidence.declaration = declaration.to_owned();
                 }
             }
-            let check = (!supplied).then_some(name);
+            if expanded {
+                evidence.expanded = true;
+            } else if !supplied {
+                let known = evidence.name();
+                evidence.differs |= !known.is_empty() && known != name;
+                evidence.used = true;
+            }
+            // Empty: a macro's name, decided on once all definitions are in.
+            let check = (!supplied).then_some(if expanded { "" } else { name });
             let note = (!site.documentation.is_empty()).then(|| docs(&site.documentation));
             put.execute(params![
                 id,
@@ -347,6 +702,12 @@ impl Import {
                 note
             ])?;
         }
+        // With no definition in its place, the uses are not to be trusted
+        // either, and a list must not count this file as read.
+        if let (Some(line), false) = (first_misplaced, placed) {
+            Err(Mismatch("SCIP definition differs from the snapshot"))
+                .with_context(|| format!("line {line}"))?;
+        }
         Ok(())
     }
 }
@@ -357,13 +718,17 @@ pub(super) struct Stats {
     pub documents: usize,
     pub occurrences: usize,
     pub skipped: Vec<String>,
+    /// Where files that were kept have a name left to the parser. At most ten,
+    /// and how many more there are.
+    pub misplaced: Vec<String>,
 }
 
-pub(super) fn read_index(file: impl Read, size: u64, limit: Limit) -> Result<Bytes> {
-    limit.check(size)?;
+pub(super) fn read_index(file: impl Read, size: u64, limit: &Limit) -> Result<Bytes> {
+    limit.count(size)?;
     let mut bytes = Vec::with_capacity(size as usize);
-    file.take(limit.value as u64 + 1).read_to_end(&mut bytes)?;
-    limit.check(bytes.len() as u64)?;
+    file.take(limit.ceiling as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    limit.count(bytes.len() as u64)?;
     Ok(bytes.into())
 }
 
@@ -385,14 +750,32 @@ fn rebase(project: &str, mut path: &str) -> Option<String> {
     })
 }
 
+/// Code that cgo writes into Go's build cache, such as a0/a01f…-d. The name is
+/// a hash of its content, so it never changes.
+fn go_cache(path: &str) -> bool {
+    let mut parts = path.rsplit('/');
+    let name = parts.next().and_then(|name| name.strip_suffix("-d"));
+    name.is_some_and(|hash| {
+        hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && parts.next() == Some(&hash[..2])
+    })
+}
+
+fn saved_source(entry: &Entry) -> bool {
+    matches!(entry.mode, 0o100644 | 0o100755) && !entry.unavailable()
+}
+
 pub(super) fn compile(
     path: &Path,
-    project: &str,
+    (root, project): (&Path, &str),
+    built: bool,
     reader: &Reader,
     snapshot: &Snapshot,
     conn: &mut Connection,
-    limits: [Limit; 4],
+    limits: &[Limit; 4],
 ) -> Result<Stats> {
+    let reader = &reader.of_many();
     ensure!(
         path.is_absolute(),
         "Give an absolute path to a local SCIP file"
@@ -404,9 +787,15 @@ pub(super) fn compile(
         .context("Cannot open the SCIP file")?;
     let metadata = file.metadata()?;
     ensure!(metadata.is_file(), "Give a regular SCIP file");
-    let bytes = read_index(file, metadata.len(), limits[0])?;
+    let bytes = read_index(file, metadata.len(), &limits[0])?;
     let index = wire::read(bytes, limits).context("Cannot read SCIP")?;
-    let mut input = BTreeMap::new();
+    // A project inside another can be one that the configuration leaves out.
+    // An index that says so keeps it from being built again and again.
+    ensure!(
+        !index.documents.is_empty() || built && project != ".",
+        "No documents in this SCIP index"
+    );
+    let mut input = Documents::new();
     let mut skipped = Vec::new();
     let mut paths = Vec::new();
     for (path, data) in index.documents {
@@ -414,6 +803,15 @@ pub(super) fn compile(
             skipped.push(format!("{path}: outside the repository"));
             continue;
         };
+        if index.tool == "scip-go" && go_cache(&path) {
+            continue;
+        }
+        ensure!(
+            !path.starts_with("../"),
+            "The index has a file outside the repository, {}. Leave it out, such as by removing a \
+             reference to its project, or open a directory that holds both. Then build again.",
+            rvw_git::diagnostic(&path)
+        );
         ensure!(
             !path.is_empty()
                 && path.len() <= 4096
@@ -424,11 +822,7 @@ pub(super) fn compile(
         paths.push(path.clone());
         // Indexers also export generated files, such as C# obj/ sources.
         // The reader cannot show what the snapshot does not hold.
-        let Some(entry) = snapshot
-            .files()
-            .get(&path)
-            .filter(|e| matches!(e.mode, 0o100644 | 0o100755) && !e.unavailable())
-        else {
+        let Some(entry) = snapshot.files().get(&path).filter(|e| saved_source(e)) else {
             skipped.push(format!("{path}: not a saved source file in this snapshot"));
             continue;
         };
@@ -442,18 +836,39 @@ pub(super) fn compile(
     conn.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-4096;
         CREATE TABLE attachment AS SELECT hex(randomblob(16)) AS id;
         CREATE TABLE globals(id INTEGER PRIMARY KEY, symbol TEXT UNIQUE);
-        CREATE TABLE files(id INTEGER PRIMARY KEY,path TEXT UNIQUE,skipped INTEGER DEFAULT 0);
-        CREATE TABLE symbols(id INTEGER PRIMARY KEY,signature TEXT,help TEXT,origin TEXT,name TEXT,owner TEXT,fallback_path TEXT);
+        CREATE TABLE files(id INTEGER PRIMARY KEY,path TEXT UNIQUE,skipped INTEGER DEFAULT 0,parser INTEGER DEFAULT 0);
+        CREATE TABLE symbols(id INTEGER PRIMARY KEY,signature TEXT,help TEXT,origin TEXT,name TEXT,owner TEXT,fallback_path TEXT,elsewhere INTEGER);
         CREATE TABLE excerpts(file INTEGER,line INTEGER,preview TEXT,PRIMARY KEY(file,line)) WITHOUT ROWID;
         CREATE TABLE sites(file INTEGER,line INTEGER,col INTEGER,last INTEGER,sym INTEGER,def INTEGER,word TEXT,note TEXT,
             PRIMARY KEY(file,line,col,last,sym)) WITHOUT ROWID;
+        CREATE TABLE unnamed(name TEXT,file INTEGER,PRIMARY KEY(name,file)) WITHOUT ROWID;
         CREATE INDEX missing ON sites(sym) WHERE line=0;
         CREATE INDEX uses ON sites(sym,def DESC,file,line,col);")?;
     let transaction = conn.transaction()?;
     let mut import = Import {
+        modules: if index.tool == "scip-go" {
+            super::packages::go_modules(root, reader, snapshot)?
+        } else {
+            HashMap::new()
+        },
         typescript: index.tool == "scip-typescript",
+        python: index.tool == "scip-python",
+        clang: index.tool == "scip-clang",
         java: index.tool == "scip-java",
-        limit: limits[2],
+        // Clang counts bytes. scip-python is JavaScript and counts as that does,
+        // which is also how Java does.
+        encoding: match index.tool.as_str() {
+            "scip-clang" => 1,
+            "scip-python" | "scip-java" => 2,
+            _ => 0,
+        },
+        limit: &limits[2],
+        macros: macros(&input, reader, snapshot)?,
+        built,
+        misplaced: Vec::new(),
+        unread: Vec::new(),
+        withheld: BTreeMap::new(),
+        reported: BTreeMap::new(),
         strings: Strings::default(),
         globals: HashMap::new(),
         locals: HashMap::new(),
@@ -466,28 +881,17 @@ pub(super) fn compile(
     let mut entries = input.into_iter().peekable();
     let mut id = 0;
     while entries.peek().is_some() {
-        let mut batch = Vec::new();
-        let mut size = 0;
-        while let Some((_, (n, _))) = entries.peek() {
-            if !batch.is_empty()
-                && (batch.len() >= 256 || size + n > reader.budgets().batch_bytes as u64)
-            {
-                break;
-            }
-            size += n;
-            batch.push(entries.next().unwrap());
-        }
-        let names = batch
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>();
-        let blobs = reader.contents(snapshot, &names)?;
+        let batch = batch(&mut entries, reader);
+        let blobs = contents(&batch, reader, snapshot)?;
         for ((name, (size, record)), bytes) in batch.into_iter().zip(blobs) {
             // The reader returns None for saved regular blobs over its read limit.
             let Some(bytes) = bytes else {
                 // Line zero records presence only. No excerpt, so it cannot appear
                 // in a use list. Never trust coordinates in a blob we cannot read.
-                transaction.execute("INSERT INTO files VALUES(?,?,1)", params![id, name])?;
+                transaction.execute(
+                    "INSERT INTO files(id,path,skipped) VALUES(?,?,1)",
+                    params![id, name],
+                )?;
                 let mut mark = transaction.prepare(
                     "INSERT INTO sites VALUES(?,0,1,1,?,?,NULL,NULL)
                     ON CONFLICT DO UPDATE SET def=max(def,excluded.def)",
@@ -500,13 +904,14 @@ pub(super) fn compile(
                 }
                 id += 1;
                 skipped.push(format!(
-                    "{name}: {size} bytes exceed git.diff_bytes={}. Too large for navigation. Definitions open at the top of this file.",
+                    "{name}: {size} bytes, over the {} that an index reads. Too large for navigation. Definitions open at the top of this file.",
                     reader.budgets().diff_bytes
                 ));
                 continue;
             };
+            // Old source and tests of encodings. The columns would not fit.
             let Ok(text) = std::str::from_utf8(&bytes) else {
-                skipped.push(format!("{name}: not UTF-8"));
+                skipped.push(format!("{name}: not UTF-8 text"));
                 continue;
             };
             let mut doc = wire::Document::decode(record)?;
@@ -516,9 +921,11 @@ pub(super) fn compile(
                 Err(e) if e.downcast_ref::<Mismatch>().is_some() => {
                     // The reader numbers files by position, so the next
                     // document takes this id.
+                    import.withheld.remove(&id);
+                    import.reported.remove(&id);
                     transaction.execute_batch(&format!(
                         "DELETE FROM sites WHERE file={id}; DELETE FROM excerpts WHERE file={id};
-                        DELETE FROM files WHERE id={id};"
+                        DELETE FROM unnamed WHERE file={id}; DELETE FROM files WHERE id={id};"
                     ))?;
                     skipped.push(format!("{name}: {e:#}"));
                 }
@@ -526,6 +933,31 @@ pub(super) fn compile(
             }
         }
     }
+    super::within(limits)?;
+    // The places left could be the wrong ones. The parser answers for the name.
+    for sym in &import.misplaced {
+        transaction.execute("DELETE FROM sites WHERE sym=?", [sym])?;
+    }
+    // Any definition left would look like the only one.
+    for sym in &import.unread {
+        transaction.execute(
+            "DELETE FROM sites WHERE sym=?1 AND EXISTS (SELECT 1 FROM sites WHERE sym=?1 AND def=1)",
+            [sym],
+        )?;
+    }
+    for (short, module) in import.uncertain_modules() {
+        transaction.execute("DELETE FROM sites WHERE sym=? AND def=0", [short])?;
+        transaction.execute(
+            "INSERT OR IGNORE INTO sites VALUES(?1,0,1,1,?2,0,NULL,NULL)",
+            params![import.symbols[module].file, module],
+        )?;
+    }
+    for sym in import.elsewhere() {
+        transaction.execute("UPDATE sites SET def=0 WHERE sym=?", [sym])?;
+        import.symbols[sym].declaration.clear();
+    }
+    let mut differing = Vec::new();
+    let mut expanded = Vec::new();
     {
         // A size-limited export can retain uses but omit the declaring
         // document. Distinguish packages represented in the export from
@@ -539,6 +971,11 @@ pub(super) fn compile(
                 packages.entry(scheme).or_default().insert(package);
             }
         }
+        let directories = if import.typescript {
+            Some(Directories::new(reader, snapshot, root, project)?)
+        } else {
+            None
+        };
         let mut save = transaction.prepare("INSERT INTO globals VALUES(?,?)")?;
         for (key, &id) in &import.globals {
             save.execute(params![id, key])?;
@@ -551,9 +988,25 @@ pub(super) fn compile(
                 }
                 _ => symbol.display.file.is_empty(),
             };
+            // Another project of this repository can own the declaration.
+            let file = &mut symbol.display.file;
+            if let Some(path) = directories
+                .as_ref()
+                .and_then(|d| d.file(snapshot, key, file))
+            {
+                *file = format!("/{path}/");
+                symbol.external = false;
+            }
         }
-        let mut write = transaction.prepare("INSERT INTO symbols VALUES(?1,?2,?3,?4,?5,?6,?7)")?;
+        let mut write =
+            transaction.prepare("INSERT INTO symbols VALUES(?1,?2,?3,?4,?5,?6,?7,?8)")?;
         for (id, mut sym) in import.symbols.into_iter().enumerate() {
+            if sym.differs && !sym.name().is_empty() {
+                differing.push((id, sym.name().to_owned()));
+            }
+            if sym.expanded {
+                expanded.push(id);
+            }
             // A producer can reuse one symbol for multiple targets, such as
             // a library and a test crate. Never present the last one as fact.
             if sym.conflicting {
@@ -561,42 +1014,90 @@ pub(super) fn compile(
                 sym.signature.clear();
             }
             let sig = if sym.signature.is_empty() {
-                sym.declaration
+                &sym.declaration
             } else {
-                sym.signature
-            };
-            // Library references often have no display_name or declaration.
-            // A standard descriptor still provides an independent spelling.
-            let name = if sym.name.is_empty() {
-                spelling(&sym.display.terminal)
-            } else {
-                &sym.name
+                &sym.signature
             };
             write.execute(params![
                 id,
                 sig,
                 sym.help,
                 sym.display.origin,
-                name,
+                sym.name(),
                 sym.display.owner,
-                (!sym.external).then_some(sym.display.file)
+                (!sym.external).then_some(&sym.display.file),
+                sym.elsewhere
             ])?;
         }
     }
-    // A rename or re-export may have a different spelling. Without embedded
-    // source text we cannot verify such a use, so leave it to the parser.
-    transaction.execute_batch(
-        "DELETE FROM sites WHERE word IS NOT NULL AND EXISTS (
-        SELECT 1 FROM symbols WHERE id=sites.sym AND name<>'' AND name<>sites.word)",
-    )?;
+    {
+        // Every place left out here is one that a list of uses lacks. Some are
+        // none: scip-python takes an attribute of a class with __slots__ for
+        // the class. Nothing in the export tells those from an alias.
+        let mut mark =
+            transaction.prepare("INSERT OR IGNORE INTO sites VALUES(?1,0,1,1,?2,0,NULL,NULL)")?;
+        // A rename or re-export may have a different spelling. Without embedded
+        // source text we cannot verify such a use, so leave it to the parser.
+        let mut leave = transaction
+            .prepare("DELETE FROM sites WHERE sym=?1 AND word<>'' AND word<>?2 RETURNING file")?;
+        for (sym, name) in &differing {
+            let files = leave.query_map(params![sym, name], |row| row.get(0))?;
+            for file in files.collect::<rusqlite::Result<HashSet<usize>>>()? {
+                mark.execute([file, *sym])?;
+            }
+        }
+        // A definition from a macro is a choice beside one that has the name, so
+        // that the other does not look like the only one. It is no target alone.
+        let mut leave = transaction.prepare(
+            "DELETE FROM sites WHERE sym=?1 AND word='' AND NOT EXISTS (
+            SELECT 1 FROM sites WHERE sym=?1 AND def=1 AND word IS NOT '') RETURNING file",
+        )?;
+        for sym in expanded {
+            let files = leave.query_map([sym], |row| row.get(0))?;
+            for file in files.collect::<rusqlite::Result<HashSet<usize>>>()? {
+                mark.execute([file, sym])?;
+            }
+        }
+    }
+    // A file with a definition that differs can still hold choices for names
+    // elsewhere. When none of its own has an answer, it is not covered.
+    for (id, line) in import.withheld {
+        let mut leave = transaction.prepare_cached(
+            "UPDATE files SET parser=1 WHERE id=?1 AND NOT EXISTS (
+            SELECT 1 FROM sites JOIN symbols s ON s.id=sym
+            WHERE file=?1 AND line>0 AND last>0 AND word IS NOT '' AND s.name<>'') RETURNING path",
+        )?;
+        let mut found = leave.query([id])?;
+        if let Some(row) = found.next()? {
+            import.reported.remove(&id);
+            let path: String = row.get(0)?;
+            skipped.push(format!(
+                "{path}: line {line}: SCIP definition differs from the snapshot"
+            ));
+        }
+    }
+    let mut misplaced = Vec::new();
+    for (id, line) in import.reported.iter().take(10) {
+        let path: String =
+            transaction.query_row("SELECT path FROM files WHERE id=?", [id], |r| r.get(0))?;
+        misplaced.push(format!("{path}: line {line}"));
+    }
+    if let more @ 1.. = import.reported.len() - misplaced.len() {
+        misplaced.push(format!("and {more} more"));
+    }
     let occurrences: usize =
         transaction.query_row("SELECT count(*) FROM sites WHERE line>0", [], |row| {
             row.get(0)
         })?;
     if let (0, Some(first)) = (occurrences, skipped.first()) {
-        anyhow::bail!("No SCIP document matches this snapshot. The first: {first}");
+        anyhow::bail!(
+            "No SCIP document matches this snapshot. The first: {first}. Paths in an index start at the directory it was made in, which has to be the repository's root."
+        );
     }
-    ensure!(occurrences > 0, "No usable SCIP names in this snapshot");
+    ensure!(
+        occurrences > 0 || documents == 0,
+        "No usable SCIP names in this snapshot"
+    );
     transaction.commit()?;
     Ok(Stats {
         paths,
@@ -604,6 +1105,7 @@ pub(super) fn compile(
         documents: documents - skipped.len(),
         occurrences,
         skipped,
+        misplaced,
     })
 }
 

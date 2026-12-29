@@ -52,6 +52,8 @@ rmSync(join(resources, "default_app.asar"), { force: true });
 for (const file of ["package.json", "main.cjs", "preload.cjs", "review-master.png"]) {
   copy(join("desktop", file), join(resources, "app", file));
 }
+// The shell zooms with the default keys until a page has sent the ones in use.
+copy("client/src/shortcuts.json", join(resources, "app/shortcuts.json"));
 copy("target/release/rvw", join(resources, "rvw"));
 for (const file of ["LICENSE", "THIRD-PARTY-NOTICES.txt"]) copy(file, join(resources, file));
 if (mac) {

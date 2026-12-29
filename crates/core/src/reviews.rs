@@ -137,6 +137,7 @@ impl Store {
                 number: 1,
                 repository_options: sets.repository_options(mode, input.options.as_ref()),
                 title: std::mem::take(&mut input.title),
+                why: std::mem::take(&mut input.why),
                 summary: std::mem::take(&mut input.summary),
                 options,
                 default_options,
@@ -277,6 +278,7 @@ impl Store {
                 } else {
                     base.revision.repository_options
                 },
+                notes_why: input.why,
                 notes: input.notes,
                 payload: prepared.payload,
                 rules: prepared.rules,
@@ -285,6 +287,7 @@ impl Store {
                 options,
                 default_options,
                 title: base.revision.title.clone(),
+                why: base.revision.why.clone(),
                 summary: base.revision.summary.clone(),
                 ..Revision::default()
             };
@@ -370,6 +373,8 @@ impl Store {
             revision,
             mode: Some(mode),
             title: None,
+            why: None,
+            notes_why: None,
             summary: None,
             items: None,
         };
@@ -396,7 +401,7 @@ impl Store {
                 }
                 let base = db.snapshot(id)?;
                 if base.review.latest_revision != n {
-                    return Err(Conflict::Stale(Box::new(base.review)).into());
+                    return Err(Conflict::Superseded(n, base.review.latest_revision).into());
                 }
                 db.check_amendment(&base.review, mode)?;
                 if let Some(submitted) = &submitted {
@@ -470,6 +475,19 @@ impl Store {
                 fields["title"] = json!(title);
                 revision.title = title;
             }
+            if let Some(why) = input.why.filter(|w| *w != revision.why) {
+                fields["why"] = json!(why);
+                revision.why = why;
+            }
+            if let Some(why) = input.notes_why.filter(|w| *w != revision.notes_why) {
+                if n == 1 {
+                    return Err(Error::Invalid(
+                        "Revision 1 has no reason of its own. Give the reason for the change as why".into(),
+                    ));
+                }
+                fields["notes_why"] = json!(why);
+                revision.notes_why = why;
+            }
             if let Some(summary) = input.summary.filter(|s| *s != revision.summary) {
                 fields["summary"] = json!(summary);
                 revision.summary = summary;
@@ -479,7 +497,9 @@ impl Store {
                 .as_ref()
                 .map(|(_, changes)| changes.warnings.clone());
             let prepared = prepared.filter(|(items, _)| *items != revision.items);
-            let description = fields.get("title").is_some() || fields.get("summary").is_some();
+            let description = ["title", "why", "notes_why", "summary"]
+                .iter()
+                .any(|name| fields.get(name).is_some());
             let changed_revision = description || prepared.is_some();
             let new_mode = mode.filter(|m| *m != review.mode);
             if !changed_revision && new_mode.is_none() {
@@ -715,7 +735,7 @@ impl Store {
             let id = input.review;
             let review = db.active(id)?;
             if review.latest_revision != input.revision {
-                return Err(Conflict::Stale(Box::new(review)).into());
+                return Err(Conflict::Superseded(input.revision, review.latest_revision).into());
             }
             db.ensure_no_hold(id)?;
             let actor = call.actor();
@@ -763,15 +783,22 @@ impl Store {
     }
 
     /// Explicit UI action. Reading a view alone does not mark it seen.
-    pub async fn opened(&self, id: Id) -> Result<()> {
+    /// Without a revision it is the latest.
+    pub async fn opened(&self, id: Id, revision: Option<u32>) -> Result<()> {
         self.run(move |db| {
             let review = db.summary(id)?;
-            if db
-                .sql
-                .execute("UPDATE reviews SET opened=1 WHERE id=? AND opened=0", [id])?
-                > 0
-                && review.status == Status::Pending
-            {
+            let revision = revision.unwrap_or(review.latest_revision);
+            let before: u32 =
+                db.sql
+                    .query_row("SELECT opened FROM reviews WHERE id=?", [id], |r| r.get(0))?;
+            if before < revision {
+                db.sql.execute(
+                    "UPDATE reviews SET opened=? WHERE id=?",
+                    params![revision, id],
+                )?;
+                db.changed.set(true);
+            }
+            if before == 0 && review.status == Status::Pending {
                 db.event(id, "human", "review.opened", json!({}))?;
             }
             if db.sql.execute(
@@ -898,7 +925,7 @@ impl Store {
 
     /// Load a saved subject without fetching threads, answers or check-offs.
     pub async fn subject(&self, id: Id, number: u32) -> Result<(String, Revision)> {
-        self.run(move |db| {
+        self.read(move |db| {
             let revision = db.revision(id, number)?;
             let scope = db
                 .sql
@@ -908,9 +935,22 @@ impl Store {
         .await
     }
 
+    /// The payload of every revision of this scope's reviews, also of ended ones.
+    pub async fn payloads(&self, scope: String) -> Result<Vec<Value>> {
+        self.run(move |db| {
+            let mut stmt = db.sql.prepare(
+                "SELECT v.document->'payload' FROM revisions v JOIN reviews r ON r.id=v.review
+                 WHERE r.scope=?",
+            )?;
+            let rows = stmt.query_map([scope], |row| row.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+        .await
+    }
+
     /// Human view. None selects the latest revision.
     pub async fn view(&self, id: Id, number: Option<u32>) -> Result<View> {
-        let (mut view, legacy) = self.run(move |db| {
+        let (mut view, legacy) = self.read(move |db| {
             let entry = db.entry(id)?;
             let n = number.unwrap_or(entry.review.latest_revision);
             let (mut revision, pin_pending) = db.revision_status(id, n)?;
@@ -923,6 +963,33 @@ impl Store {
             } else {
                 None
             };
+            let answered: Option<Response> = db
+                .sql
+                .query_row(
+                    "SELECT answer FROM responses WHERE review=? AND revision<? AND state='delivered'
+                     ORDER BY revision DESC LIMIT 1",
+                    params![id, n],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .map(from_value)
+                .transpose()?;
+            // The first revision has no notes. Its summary is that of the review.
+            let from = answered.as_ref().map_or(1, |answer| answer.revision);
+            let since = db
+                .sql
+                .prepare(
+                    "SELECT number, coalesce(document->>'notes_why',''), coalesce(document->>'notes','')
+                     FROM revisions WHERE review=? AND number>? AND number<? ORDER BY number DESC",
+                )?
+                .query_map(params![id, from, n], |r| {
+                    Ok(Sent {
+                        revision: r.get(0)?,
+                        why: r.get(1)?,
+                        notes: r.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?;
             let view = View {
                 held_comments: db.sql.query_row(
                     "SELECT count(*) FROM comments c JOIN threads t ON c.thread=t.id WHERE t.review=? AND c.draft",
@@ -934,6 +1001,8 @@ impl Store {
                 checks: db.checks(id, n)?,
                 partial: db.partial(id, n)?,
                 response: db.answer(id, n)?,
+                answered,
+                since,
                 threads: db.review_threads(id, n, true)?,
             };
             Ok((view, legacy))
@@ -964,7 +1033,7 @@ impl Store {
         &self,
         after: String,
     ) -> Result<(Vec<Entry>, Vec<Entry>, String, i64)> {
-        self.run(move |db| {
+        self.read(move |db| {
             let mut stmt = db
                 .sql
                 .prepare("SELECT id FROM reviews ORDER BY updated DESC,id DESC")?;
@@ -1296,7 +1365,7 @@ impl RevisionPlan {
             id,
             &call.actor(),
             "revision.added",
-            json!({"revision":number,"notes":revision.notes,"carried":carried,
+            json!({"revision":number,"notes_why":revision.notes_why,"notes":revision.notes,"carried":carried,
                 "moved":section_moves(&self.base.revision.items, &revision.items)}),
         )?;
         db.move_threads(&review, number, call.agent_name(), &addresses, mapped)?;
@@ -1373,7 +1442,9 @@ impl Db {
         }
         Ok(())
     }
+}
 
+impl Reader {
     pub(super) fn revision(&self, id: Id, n: u32) -> Result<Revision> {
         Ok(self.revision_status(id, n)?.0)
     }
@@ -1419,7 +1490,9 @@ impl Db {
             })
             .collect()
     }
+}
 
+impl Db {
     pub(super) fn save_partial(
         &self,
         id: Id,
@@ -1494,7 +1567,9 @@ impl Db {
             at: self.now,
         })
     }
+}
 
+impl Reader {
     fn answer(&self, id: Id, n: u32) -> Result<Option<Response>> {
         let value = self
             .sql
@@ -1506,7 +1581,9 @@ impl Db {
             .optional()?;
         Ok(value.map(from_value).transpose()?)
     }
+}
 
+impl Db {
     pub(super) fn deliver(&self, id: Id) -> Result<()> {
         let Some(answer) = self
             .sql
@@ -1578,7 +1655,9 @@ impl Db {
             Ok(review)
         }
     }
+}
 
+impl Reader {
     pub(super) fn summary(&self, id: Id) -> Result<Summary> {
         let (scope, kind, agent, session, follows, blocking, n, ended, updated, new_activity) = self
             .sql
@@ -1632,29 +1711,38 @@ impl Db {
 
     fn entry(&self, id: Id) -> Result<Entry> {
         let review = self.summary(id)?;
-        let (new_activity, hold_comments, flagged) = self.sql.query_row(
-            "SELECT new_activity,hold_comments,EXISTS(
+        let (new_activity, hold_comments, opened, flagged) = self.sql.query_row(
+            "SELECT new_activity,hold_comments,opened>=latest,EXISTS(
                 SELECT 1 FROM review_flags LEFT JOIN responses USING(review,revision)
                 WHERE review=reviews.id AND (revision IS NULL OR state='delivered')
              ) FROM reviews WHERE id=?",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         let held = self
             .sql
             .query_row(
-                "SELECT answer,due FROM responses WHERE review=? AND state!='delivered'",
+                "SELECT answer,due,EXISTS(SELECT 1 FROM review_flags f
+                    WHERE f.review=r.review AND f.revision=r.revision)
+                 FROM responses r WHERE review=? AND state!='delivered'",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
-            .map(|(value, due)| from_value(value).map(|response| Held { response, due }))
+            .map(|(value, due, flag)| {
+                from_value(value).map(|response| Held {
+                    response,
+                    flag,
+                    due,
+                })
+            })
             .transpose()?;
         Ok(Entry {
             review,
             flagged,
             new_activity,
             hold_comments,
+            opened,
             held,
         })
     }

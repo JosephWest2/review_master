@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { change, motion } from "./installation.mjs";
 import { point } from "./navigation.mjs";
+import { settles } from "./responses.mjs";
 
 const settings = (page) => page.getByRole("dialog", { name: "Settings", exact: true });
 const gear = (page) => page.locator(".top .settingsButton");
@@ -93,13 +94,56 @@ async function plain(page, cdp) {
   return { count: rest.length, same: same.map(({ name }) => name) };
 }
 
+// Lists the text of controls that is hard to read under the pointer or pressed.
+async function faint(page, cdp) {
+  const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
+  const selector = "button, select, summary, .pressable";
+  const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector });
+  const found = [];
+  for (const forcedPseudoClasses of [["hover"], ["hover", "active"], []]) {
+    for (const nodeId of nodeIds)
+      await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses });
+    if (!forcedPseudoClasses.length) break;
+    const texts = await page.evaluate((selector) => {
+      const paint = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+      const luminance = (colors) => {
+        for (const color of colors) {
+          paint.fillStyle = color;
+          paint.fillRect(0, 0, 1, 1);
+        }
+        const [r, g, b] = [...paint.getImageData(0, 0, 1, 1).data].map((v) =>
+          v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4,
+        );
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const texts = [];
+      for (const el of document.querySelectorAll(selector))
+        for (const at of [el, ...el.querySelectorAll("*")]) {
+          const own = [...at.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
+          if (!own || !at.checkVisibility() || at.closest("[inert], :disabled")) continue;
+          const layers = [];
+          for (let up = at; up; up = up.parentElement)
+            layers.unshift(getComputedStyle(up).backgroundColor);
+          const [a, b] = [luminance(layers), luminance([...layers, getComputedStyle(at).color])];
+          const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+          if (ratio < 4.5) texts.push(`${at.textContent.trim().slice(0, 20)} ${ratio.toFixed(2)}`);
+        }
+      return texts;
+    }, selector);
+    found.push(...texts.map((text) => `${forcedPseudoClasses.at(-1)} ${text}`));
+  }
+  return found;
+}
+
 // Every control changes under the pointer and while it is pressed.
-async function controls(page) {
+async function controls(page, settled) {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("DOM.enable");
   await cdp.send("CSS.enable");
   const check = async (window, least) => {
     await page.mouse.move(600, 8);
+    // A late answer can draw controls again while they are compared.
+    await settled();
     const { count, same } = await plain(page, cdp);
     assert.ok(count >= least, `${window} has ${count} controls`);
     assert.deepEqual(same, [], `${window} has controls without a hover or pressed colour`);
@@ -107,6 +151,12 @@ async function controls(page) {
   await page.locator(".cap .filter").click();
   await page.getByLabel("Include", { exact: true }).waitFor();
   await check("The reader", 30);
+  for (const theme of ["GitHub Light", "Solarized Light"]) {
+    await change(page, "viewer.color_scheme", theme);
+    await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, theme);
+    assert.deepEqual(await faint(page, cdp), [], theme);
+  }
+  await change(page, "viewer.color_scheme", "One Dark");
   await page.locator(".cap .filter").click();
   await page.getByRole("button", { name: "Compare with" }).click();
   await page.locator(".choices button").filter({ hasText: "main" }).waitFor();
@@ -254,6 +304,14 @@ async function movement(page) {
     return [backgroundColor, padding, transitionProperty];
   });
   assert.deepEqual(style, ["rgb(1, 2, 3)", "7px", "scale"]);
+  // A row in the tree has the padding too, and keeps its level.
+  const row = page.locator('.tree .file[aria-level="2"]').first();
+  const [padding, level2] = await row.evaluate((el) => [
+    getComputedStyle(el).padding,
+    el.querySelector(".treeIcon").getBoundingClientRect().left - el.getBoundingClientRect().left,
+  ]);
+  assert.equal(padding, "7px");
+  assert.ok(level2 > 25, `the icon starts at ${level2} px`);
   await hold(false);
 
   // An endless animation of the person's own does not keep a closed window.
@@ -276,6 +334,13 @@ async function movement(page) {
   await panel.click();
   assert.deepEqual([...new Set(await moving("*"))], ["pulse"]);
   await panel.click();
+  // The person's own animation goes on when the settings are read again.
+  await restyle(
+    `:root { --ink: green; } @keyframes rise { to { opacity: 0.8; } }
+    [data-area="top-bar"] { animation: rise 20s; }`,
+    "green",
+  );
+  assert.deepEqual(await moving("*"), ["rise"]);
   await hold(false);
   await restyle("", ink);
   await motion(page, "Full");
@@ -287,11 +352,34 @@ async function movement(page) {
   await page.locator(".source").first().click();
   await gear(page).click();
   await dialog.waitFor();
+  const describing = (window) =>
+    window
+      .locator(".about > div")
+      .nth(1)
+      .evaluate((el) => {
+        const { color, fontSize } = getComputedStyle(el);
+        return [color, fontSize];
+      });
+  const described = await describing(dialog);
   await still();
   await hold(true);
   await page.keyboard.press("Escape");
   await page.locator("dialog.leaving").waitFor();
+  assert.deepEqual(await describing(page.locator("dialog.leaving")), described);
   assert.equal(await page.locator("dialog[open]").count(), 0);
+  // Opened again at once, the window is the only one with its name and ids.
+  await gear(page).click();
+  await search.fill("comparisons");
+  await dialog.getByLabel("Pick Added lines").waitFor();
+  assert.equal(await page.locator("dialog").count(), 2);
+  const repeated = await page.evaluate(() => {
+    const ids = [...document.querySelectorAll('[id]:not([id=""])')].map((el) => el.id);
+    return ids.filter((id, i) => ids.indexOf(id) !== i);
+  });
+  assert.deepEqual(repeated, []);
+  await search.fill("");
+  await page.keyboard.press("Escape");
+  await page.locator("dialog[open]").waitFor({ state: "detached" });
   await page.keyboard.press("c");
   await page.locator(".blurb textarea").fill("Rise");
   await page.keyboard.press(process.platform === "darwin" ? "Meta+Enter" : "Control+Enter");
@@ -313,9 +401,18 @@ async function movement(page) {
   await hold(false);
   await page.locator(".leaving").first().waitFor({ state: "detached" });
 
-  // Reduced keeps the fades.
+  // Reduced ends a slide on its way, and keeps the fades.
+  await hold(true);
+  await panel.click();
+  assert.ok((await moving("aside")).includes("translate"));
   await motion(page, "Reduced");
   await level("Reduced");
+  const going = await moving("aside, .shade");
+  assert.ok(going.includes("opacity"));
+  assert.ok(!going.includes("translate") && !going.includes("transform"), `${going}`);
+  await panel.click();
+  await hold(false);
+  await still();
   await hold(true);
   await panel.click();
   assert.deepEqual(await moving("aside, .shade"), ["opacity"]);
@@ -350,9 +447,10 @@ async function movement(page) {
 
 export async function controlsAndMotion(page, root, env, rvw) {
   const { url, withdraw } = review(root, env, rvw);
+  const settled = settles(page, "/owner/");
   await page.goto(url);
   await page.locator(".source").first().waitFor();
-  await controls(page);
+  await controls(page, settled);
   await movement(page);
   // Later checks count the reviews in the launcher.
   withdraw();

@@ -19,10 +19,12 @@ import {
   itemRanges,
   type ListDestination,
   request,
+  type Target,
   type Ticks,
 } from "./api";
 import { starting } from "./behaviour";
 import { Count } from "./Count";
+import { tip } from "./commands";
 import type { Thread } from "./comments/model";
 import { Heading } from "./Heading";
 import { Icon } from "./Icon";
@@ -49,12 +51,15 @@ export function Note(props: {
   events?: MarkdownEvent[];
   expanded: boolean;
   expand: (value: boolean) => void;
+  // Shows it over the code, where it has more room.
+  whole: () => void;
 }) {
   let bar!: HTMLDivElement;
   // A refresh sends the same document again. Rebuilding it would drop a
   // selection in the note. A changed text mounts a new Note.
   const events = untrack(() => props.events ?? noteEvents(props.text));
   const [more, setMore] = createSignal(false);
+  const [clipped, setClipped] = createSignal(false);
   let pending: number | undefined;
   const cancel = () => window.clearTimeout(pending);
   const toggle = () => {
@@ -109,6 +114,12 @@ export function Note(props: {
       }
     }
     const resize = new ResizeObserver(measure);
+    // A diagram arrives later. A few pixels are only rounding.
+    const room = new ResizeObserver(() =>
+      setClipped(bar.scrollHeight > bar.clientHeight + 4),
+    );
+    room.observe(bar);
+    if (bar.firstElementChild) room.observe(bar.firstElementChild);
     // Expanding changes the bar's height. Observe the available space
     // instead, so removing a redundant control cannot feed back into resize.
     if (bar.parentElement) resize.observe(bar.parentElement);
@@ -141,6 +152,7 @@ export function Note(props: {
       cancel();
       document.removeEventListener("pointerdown", cancel, true);
       resize.disconnect();
+      room.disconnect();
       content.disconnect();
       bar.removeEventListener("click", click);
     });
@@ -156,10 +168,21 @@ export function Note(props: {
     >
       <Markdown text={props.text} events={events} />
       <Show when={more()}>
-        <button type="button" aria-expanded={props.expanded} onClick={toggle}>
-          <Icon name="down" />
-          {props.expanded ? "Collapse" : "Expand"}
-        </button>
+        <span class="noteActions">
+          <button type="button" aria-expanded={props.expanded} onClick={toggle}>
+            <Icon name="down" />
+            {props.expanded ? "Collapse" : "Expand"}
+          </button>
+          <Show when={props.expanded && clipped()}>
+            <button
+              type="button"
+              title={tip("Show the whole note", "read_note")}
+              onClick={props.whole}
+            >
+              Show all
+            </button>
+          </Show>
+        </span>
       </Show>
     </div>
   );
@@ -172,9 +195,14 @@ function Tick(props: {
   label: string;
   checked: boolean;
   mixed?: boolean;
+  // What the box ticks. An amendment can put something else in the same row,
+  // and another window can tick it during a press.
+  target?: Target;
   change: () => void;
 }) {
   let box!: HTMLInputElement;
+  const target = () => JSON.stringify([props.target, props.checked]);
+  let pressed: string | undefined;
   // The box shows what the list says. A click only asks for a change.
   const show = () => {
     box.checked = props.checked;
@@ -182,14 +210,23 @@ function Tick(props: {
   };
   createEffect(show);
   return (
-    <label>
+    <label
+      onPointerDown={() => {
+        pressed = target();
+      }}
+    >
       <input
         type="checkbox"
         ref={box}
         aria-label={props.label}
+        onKeyDown={(e) => {
+          if (e.key === " " && !e.repeat) pressed = target();
+        }}
         onChange={() => {
           show();
-          props.change();
+          const same = (pressed ?? target()) === target();
+          pressed = undefined;
+          if (same) props.change();
         }}
       />
     </label>
@@ -203,6 +240,8 @@ export function Reading(props: {
   range?: Pick<ItemRange, "side" | "first" | "last">;
   threads: Thread[];
   changed: string[];
+  // Those of the changed files in a comparison of two revisions.
+  touched?: string[];
   selected?: string;
   editable: boolean;
   hidden: boolean;
@@ -236,6 +275,24 @@ export function Reading(props: {
         heading: heading ? item.section : undefined,
       });
       heading = false;
+    }
+    return result;
+  });
+  // Files of the same name are told apart by the folders they do not share.
+  const folders = createMemo(() => {
+    const names = new Map<string, Set<string>>();
+    for (const { target } of props.items) {
+      const name = basename(target.path);
+      names.set(name, (names.get(name) ?? new Set()).add(target.path));
+    }
+    const result = new Map<string, string>();
+    for (const paths of names.values()) {
+      if (paths.size < 2) continue;
+      const split = [...paths].map((path) => path.split("/").slice(0, -1));
+      const tail = (n: number) => split.map((p) => p.slice(-n).join("/"));
+      let n = 1;
+      while (new Set(tail(n)).size < paths.size) n++;
+      [...paths].forEach((path, i) => void result.set(path, tail(n)[i]));
     }
     return result;
   });
@@ -356,6 +413,7 @@ export function Reading(props: {
                     label={`Read ${target()?.missing ? "missing item " : ""}${target()?.path} ${range()}`}
                     checked={read()}
                     mixed={!read() && ticked() > 0}
+                    target={target()}
                     change={() => {
                       const value = item();
                       if (value) props.check(value, !read());
@@ -364,6 +422,7 @@ export function Reading(props: {
                   <button
                     type="button"
                     class="itemLink"
+                    aria-current={props.selected === id ? "true" : undefined}
                     onClick={(event) => {
                       const value = item();
                       if (value) props.open(value, event.detail === 0);
@@ -377,7 +436,12 @@ export function Reading(props: {
                     >
                       {basename(target()?.path ?? "")}
                     </span>
-                    <small class="cut">{parts().length ? "" : range()}</small>
+                    <Show when={folders().get(target()?.path ?? "")}>
+                      {(folder) => <small class="folder cut">{folder()}</small>}
+                    </Show>
+                    <small class={parts().length ? "spoken" : "cut"}>
+                      {range()}
+                    </small>
                     <Show when={openThreads()}>
                       <small class="warning" title="Open threads">
                         ● {openThreads()}
@@ -386,7 +450,12 @@ export function Reading(props: {
                     <Show
                       when={target()?.missing}
                       fallback={
-                        <Show when={!read() && props.changed.includes(id)}>
+                        <Show
+                          when={
+                            props.touched?.includes(id) ??
+                            (!read() && props.changed.includes(id))
+                          }
+                        >
                           <small class="warning">Changed</small>
                         </Show>
                       }
@@ -450,6 +519,7 @@ export function Reading(props: {
                             <Tick
                               label={`Read ${target()?.path} ${part().side} ${lines()}`}
                               checked={part().read}
+                              target={target()}
                               change={() => {
                                 const value = item();
                                 if (value)
@@ -458,6 +528,7 @@ export function Reading(props: {
                             />
                             <button
                               type="button"
+                              aria-current={current() ? "true" : undefined}
                               onClick={() => {
                                 const value = item();
                                 if (value) props.openRange(value, part());

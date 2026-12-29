@@ -1,4 +1,5 @@
 import { element } from "./paint";
+import { codeRange } from "./selection";
 
 // Consume opaque spans before pairing emphasis. A wildcard in code must
 // never close an outer span. Only open at a word or inline code and close
@@ -124,6 +125,52 @@ function tag(line: string) {
     inline(row, description);
   }
   return row;
+}
+
+// The first sentence. The dot of "e.g.", "vs." or an initial may not end one. The
+// words that begin a comment of protobuf code are none. A comment that begins in
+// Chinese or Japanese has other marks, without a space after them. They end no
+// sentence inside a quote. Each quote can be read in one way only, or a long text
+// with many of them would take for ever.
+const cjk =
+  /(?=\P{L}*[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}])(?:「[^」]*」|『[^』]*』|（[^）]*）|“[^”]*”|"[^"]*"|[^「『（“"])*?[。！？]/u;
+const latin =
+  /.*?[.!?](?<!(?:(?<![\p{L}\p{N}'’])\p{L}|\b(?:vs|cf|etc))\.)(?=\s+[^\s\p{Ll}]|\s*$)/su;
+export const sentence = new RegExp(
+  `^(?:(?:Required|Optional|Immutable|(?:Out|In)put only)\\.\\s+)*(?:${cjk.source}|${latin.source})`,
+  "su",
+);
+
+// Above a list of uses a card has one signature and the first sentence. The
+// comment from an index can begin with the signature. That one counts only
+// where the card has just the name.
+export function shorten(card: HTMLElement) {
+  const help = card.querySelector<HTMLElement>(".documentation");
+  if (!help) return;
+  const only = (tag: string) => help.querySelector(`:scope > ${tag}`);
+  const bare = /^[\w.$]+$/.test(
+    card.querySelector(".declaration")?.textContent ?? "",
+  );
+  // scip-python puts a line "---" after the signature, which is no text.
+  const said = (tag: string) =>
+    [...help.querySelectorAll(`:scope > ${tag}`)].find((n) =>
+      /[\p{L}\p{N}]/u.test(n.textContent),
+    );
+  // A simple comment is plain text, without a paragraph around it.
+  const text = only(":is(p, pre, div, ul, ol)")
+    ? (said("p") ?? said(".docTag") ?? said(":is(ul, ol) > li"))
+    : help;
+  const all = text?.textContent ?? "";
+  const first = sentence.exec(all)?.[0];
+  if (text && first)
+    codeRange(text, all, [...first].length + 1).deleteContents();
+  if (text !== help) {
+    const rest = element("p", "");
+    if (text) rest.append(...text.childNodes);
+    const kept = [bare && only("pre"), text && rest].filter((n) => !!n);
+    help.replaceChildren(...kept);
+    if (!kept.length) help.remove();
+  }
 }
 
 export function documentation(text: string, language?: string) {

@@ -10,10 +10,10 @@
     sans-serif;
 }
 .code .marker {
-  left: 0.14rem;
+  left: var(--mark-left);
   top: max(0px, var(--code-line) / 2 - 0.52rem);
   height: min(0.96rem, var(--code-line));
-  min-width: 1.06rem;
+  min-width: min(1.06rem, var(--mark-room));
   border-radius: 0.3rem 0.3rem 0.3rem 0;
 }
 .code .marker::after {
@@ -45,6 +45,19 @@
   border: 1px dashed var(--note);
   color: var(--note);
 }
+/* A comment is on one of the lines that the count stands for. */
+.sign .removed[data-comments] {
+  color: var(--paper);
+  background: var(--note);
+  border-radius: 0.2rem;
+  box-shadow: 0 0 0 2px var(--note);
+}
+.leftOut[data-comments]::after {
+  content: " · " attr(data-comments);
+  color: var(--note);
+}
+.removed.resolved,
+.leftOut.resolved,
 .marker.resolved {
   --note: var(--muted);
 }
@@ -99,6 +112,16 @@
   border-radius: 0.7rem 0.7rem 0 0;
   overflow: hidden;
 }
+.blurbTitle b,
+.feedbackRows small .cut {
+  text-align: left;
+}
+.feedbackRows small {
+  display: flex;
+  gap: 0.35em;
+  min-width: 0;
+  white-space: nowrap;
+}
 .blurbTitle b {
   flex: 1;
   color: var(--note);
@@ -150,13 +173,21 @@
 }
 .blurb textarea {
   resize: vertical;
-  min-height: 3.8rem;
+  /* As high as the text, which then ignores the number of rows. */
+  field-sizing: content;
+  min-height: calc(2lh + 1.4rem + 2px);
   max-height: 36vh;
   padding: 0.7rem;
   font-size: 1.04rem;
 }
+.blurb textarea[aria-label="Comment"] {
+  min-height: calc(4lh + 1.4rem + 2px);
+}
+.blurb .ended {
+  color: var(--amber);
+}
 .blurb textarea:focus {
-  outline: 1px solid var(--blue);
+  outline: 1px solid var(--focus);
 }
 .threadState {
   flex-wrap: wrap;
@@ -174,6 +205,8 @@
 .threadLog {
   overflow: auto;
   min-height: 3rem;
+  /* It gives room to the field, and scrolls. */
+  flex-shrink: 1000;
   overflow-wrap: anywhere;
 }
 .reply {
@@ -211,6 +244,10 @@
 .feedbackMenu label {
   justify-content: start;
   padding: 0.45rem 0.7rem;
+}
+.feedbackMenu > button {
+  white-space: normal;
+  text-align: start;
 }
 .app:has(> .blurb:not([inert])) .markPreview {
   display: none;
@@ -262,7 +299,4 @@
 }
 .feedbackRows .waitingPush strong::before {
   content: "● ";
-}
-.feedbackRows .answered strong::before {
-  content: "✓ ";
 }

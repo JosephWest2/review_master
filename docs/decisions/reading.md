@@ -174,7 +174,7 @@ URL and SHA-256 its `index.<language>` setting pins, into its data directory. Ch
 part of the release selects a separate installation. A runtime needed by the indexer is pinned and
 installed with it. The project supplies its own toolchain and dependencies. The daemon runs one build at a
 time with the caller's toolchain variables.
-Cancelling a build or stopping the daemon ends the indexer's process group and prevents
+Cancelling a build or stopping the daemon ends the indexer's processes and prevents
 publication of an index still being imported.
 
 A build request finds the projects in the saved tree by their manifest and their source, at the
@@ -183,10 +183,20 @@ root and below, and runs each in its own directory. Directories are passed over 
 vendored tree looks like any other. Whether an outer project covers an inner one is read from
 the finished outer index, since manifests do not say it reliably: Cargo, npm, pnpm and Python
 workspaces each have their own rules, and the indexers do not all follow them.
+Cargo is the exception, because it accepts no package below a workspace that is neither a member
+nor excluded. So a member is never a project of its own, unless the finished index holds nothing of it.
 For TypeScript the index also records which nested configurations the compiler used, because the
 same import can name another file under another one, and a wrong jump is worse than the parser's
-answer.
-Builds do not run side by side: one indexer can take several gigabytes.
+answer. For the same reason tests that a `tsconfig.json` excludes stay with the parser and are
+counted. Pyright's `include` changes no answer, only what is checked, so scip-python also gets the
+files that Git saves outside it. Not those that Git ignores: people keep generated code out that way,
+and its thousands of files can take all the memory. `exclude` holds.
+An index that a build made by itself for an inner project knows less of the repository, and calls code
+beside the project external. So the outer index answers first. Which one does is decided for each read
+and not stored, because either can be detached or built again.
+Builds do not run side by side: one indexer can take several gigabytes. Those of other
+repositories wait for their turn. A build that nobody asked for (`index.rebuild_seconds`) is
+cancelled for one that somebody did. It is off by default, because it runs the project's scripts.
 
 A Java index comes from the project's own Maven or Gradle build. That build writes into the
 checkout, and scip-java needs it to start from nothing, which would delete the person's compiled
@@ -202,21 +212,83 @@ navigation is approximate and how to build an index, and leaves the choice to th
 can make it once in their [standing instructions](../agents.md#rules-across-tools). In blind runs,
 agents told only to open a project did not build even when the guidance asked them to.
 
-Before starting the indexer, capture the checkout and working tree, and hash ignored
-sources and configuration for the language under the repository root. Check the checkout,
-saved sources, manifests, locks and every exported document against the end of the build. If an input differs or a document has no
-starting identity, discard the whole export and report that the agent should build again.
-A new `Cargo.lock` is allowed. Attach to the final snapshot, checking it again after import.
+Before starting the indexer, capture the working tree, and hash ignored sources and configuration
+for the language under the repository root. Check the saved sources, manifests, locks and every
+exported document against the end of the build. If an input differs or a document has no starting
+identity, discard the whole export and report that the agent should build again. The commit is not
+compared, because agents commit what they are indexing and that leaves the files alone. For Rust,
+new files other than source, manifests and settings of Cargo or the toolchain are allowed, and so is
+a new `Cargo.lock`. A Rust package that Git ignores, such as one in an agent's worktree, is left out
+only if Cargo is known not to read it. Following paths in the manifests missed other ways to reach
+one, so Cargo is asked, and in every unclear case the manifests are compared. Attach to the final
+snapshot, checking it again after import.
 
 Compare file metadata too for paths in the starting snapshot, so a checkout and return that
 rewrites a file invalidates the export. Ignored sources use content alone because build
 scripts can rewrite identical generated code on every run.
+Rust code from build scripts can change until rust-analyzer has run them, because the first run
+writes it. A change after that discards the export: the code was loaded by then. A new output
+directory is taken for another build's, such as one for release, only if the package still has
+an older one. One case is missed: the script first runs during the index build, `cargo clean`
+then removes that output, and an older output of the package remains or none is there at the end.
 Keep hashes for inputs outside that snapshot with the attachment, including an ignored lock
-created beside a manifest. Recheck them before reuse. On navigation, check
-exported files and Cargo metadata. Reading an entire dependency tree on every hover would
+created beside a manifest and the Rust code build scripts generated, which the export leaves
+out. Recheck them before reuse. On navigation, check exported files, Cargo metadata and that
+generated code. Reading an entire dependency tree on every hover would
 put its cost on the reader.
 A prebuilt or older attachment without this evidence can still be read, but a build request
 builds afresh.
+
+An index answers for each snapshot with the tree it was built for, whatever the commit, because
+names depend on the code and not on its history. Uses in several projects built here are joined
+without regard to the commit that scip-go and scip-python write into a symbol. Its file name still
+holds the commit it was built on, for the clean-up.
+
+A definition is taken from another index only on proof that it is the one meant, because two packages
+can have the same name and version, and a wrong jump is worse than a list. An equal name is no proof
+([#656](https://github.com/JosephWest2/review_master/issues/656)). Two things are. When a second index holds the same file, it was built from the same
+packages, and answers at the places where the first knows nothing or only that a name comes from
+elsewhere. The index that answers at a place also lists it as a use, so that none is lost or there
+twice. For Go, `go.mod` and `go.work` say which directory a module path stands for.
+Otherwise the parser answers for the packages that are certain to be saved here, without the places
+that the index rules out, and only of them the reader is told "No definition". For Rust these are the
+packages that the index holds code of, and those that `Cargo.toml` reads by path. scip-python gives
+names of installed packages the project's own name, so for Python nothing is certain.
+
+An agent that edits and builds would leave one index for each state of the working tree, so a build
+[removes those nobody can expect](../using.md#pointing-and-navigating). A file goes only on proof
+that it is no commit's: its name matches a commit in the checkout's reflog, and no commit there has
+its tree. In doubt it counts as a commit's, and the last few of those stay. The limit is a number of
+commits, because that is easier to say than a size. What is in a review, has a comment or is in an open
+window is never removed and does not count. An open window saves a snapshot for each change it notices.
+One of an uncommitted state counts as in use for a day after a page last read it. One of a commit does
+not: whoever follows an agent's commits reads each of them, and all would stay.
+
+A definition whose name is not the text at its place is how an index of other source shows, so
+the import leaves that file to the parser. In an index built here the sources were compared, and
+only that name goes to the parser. For an index attached by hand, the evidence has to be in the
+index: it names the macro used at that place and where the macro's `#define` is, and the snapshot
+has the same word in both. The place is then one choice in a list, never a jump, because dropping
+it could make the one definition left look like the only one. This does not cover the macro's body,
+its arguments or the rest of the file, so an index of other source can still give a wrong jump there.
+File times and the project path in an index are no evidence, since both survive a checkout of other
+source.
+A C or C++ name that is also defined outside the repository is a list even with one definition here, also
+where a library is compiled against an installed copy of itself: the index does not say which one a use
+means. Only the namespace `std` is external.
+
+A precise answer wins. Where the index has nothing, or only a symbol that is known to be
+uncertain, the reader gets what the parser alone would give, with its badge. A list of uses that is
+known to lack some says so.
+
+Two kinds of Python symbols are uncertain. scip-python writes `from . import types` as the standard
+library's `types`, so a module name could be another module of the project. And it takes the first
+declaration of a name that an import and another one share, such as `DEBUG` in settings that begin
+with `from .base import *`, where the last one that ran counts.
+
+Faults of a pinned indexer that could only be guessed at here are mended as it loads (`python.cjs`,
+`configs.cjs`), because it knows the types. A build warns when `python.cjs` no longer
+fits. Check `configs.cjs` when its pin moves.
 
 **Status.** Proposed; built for Rust, TypeScript, JavaScript, Python and Go ([#491](https://github.com/JosephWest2/review_master/issues/491)) and Java ([#664](https://github.com/JosephWest2/review_master/issues/664)).
 
@@ -230,7 +302,9 @@ nobody bounding it.
 
 **Alternatives.** Reading workspace members from each manifest format: four parsers, and still
 only a guess at what the indexer does. One index merged from all projects: a change in one would
-rebuild the others, and one failure would cost them all.
+rebuild the others, and one failure would cost them all. For old indexes: keeping only the newest few
+would remove those of open reviews; keeping every saved snapshot would remove nothing while a window
+is open; keeping those of all commits took 1 GB in two hours beside an agent (#1078).
 
 **What would change it.** An indexer the toolchain ships that release binaries cannot match, or
 measurements showing reviews need indexes of commits other than the one checked out.

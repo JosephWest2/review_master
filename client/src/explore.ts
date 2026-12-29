@@ -1,4 +1,10 @@
-import { type Comparison, request, type Target, type View } from "./api";
+import {
+  type Comparison,
+  type Interval,
+  request,
+  type Target,
+  type View,
+} from "./api";
 
 export interface Exploration
   extends Omit<View, "entry" | "response" | "held_comments" | "pin_pending"> {
@@ -16,6 +22,8 @@ export interface Capture {
   exploration_id: string;
   changed?: boolean;
   unchanged?: boolean;
+  // Where the lines that were seen begin now, if those very lines are there.
+  seen_at?: number;
 }
 export function capture(input: {
   repo?: string;
@@ -25,8 +33,15 @@ export function capture(input: {
   compare?: string | null;
   refresh?: boolean;
   watching?: string;
+  seen?: Interval;
 }) {
   return request<Capture>("explore", input);
+}
+// The page goes on to a version that a refresh found, and its index is built
+// from the one of the version before. Without this it only takes longer.
+export function goesOn(from: Comparison, { exploration_id }: Comparison) {
+  const follows = exploration_id;
+  return request("explore", { from, follows }).catch(() => {});
 }
 export async function loadView(route: Comparison) {
   const [review, shot] = await Promise.all([

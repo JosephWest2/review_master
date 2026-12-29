@@ -14,7 +14,7 @@ Each operation's contract comes from the code: `rvw <command> --schema` (offline
 | --- | --- | --- |
 | Read the rubric, policy and default answers | `get_guidelines` | `rvw guidelines` |
 | Ask for a reading of a snapshot or comparison | `submit_review` | `rvw submit` |
-| Change mode, title, summary or items of the pending revision | `amend_review` | `rvw amend` |
+| Change mode, title, reasons, summary or items of the pending revision | `amend_review` | `rvw amend` |
 | Send fixes as a new revision | `submit_revision` | `rvw revise` |
 | Read a revision, its answer and threads | `get_review` | `rvw status` |
 | Wait for feedback | `wait_for_feedback` | `rvw wait` |
@@ -42,12 +42,30 @@ A new operation goes into `crates/server/src/operations.rs` and into this table.
 
 Opening a path with `rvw .` prints how the window or browser opens, then navigation. It starts
 the browser after that, and nothing waits for pairing.
+While the person types in the window, a notice there offers the page instead of opening it. The
+command line says so, and `get_context`, `show` and `annotate` answer with `offered` while the
+notice is there. If it goes without being opened, the `view` ends with it.
 `get_context`, `show` and `annotate` return the same information in `navigation` on both
-interfaces. Each entry names a project with an indexer by language and directory, and says
-whether an index is attached to the displayed snapshot. Without one, `guidance.navigation`
-explains the working-tree build and its cost, once for all of them. A tool missing from the caller's path and its usual install directory
-appears in `missing` with its remedy in `supply`. Packages that are not installed appear in
-`warnings`, as in the answer to a build request and under `parser` in `list_indexers`.
+interfaces. Each entry names a project with an indexer by language and directory, with the
+`state` of its index for the displayed snapshot. `guidance` says what that means and what to do.
+An entry has none if one before it says the same. The texts are settings:
+
+| `state` | Setting | An offer |
+| --- | --- | --- |
+| `not_built`, `stale` | `guidance.navigation`, `guidance.index.stale` | Yes. The person agrees before the build runs, or has already asked for an index |
+| `failed`, `cancelled` | `guidance.index.` and the state | No. With the start and the end of the error, which `list_indexers` has in full. They hold for the code that the build ran on |
+| `building` | `guidance.index.building` | No. Any build in this repository counts, as only one runs at a time |
+| `attached` | `guidance.index.attached` | No |
+| `other_code`, `no_git`, `unavailable` | `guidance.index.` and the state | No. No build would help for this code |
+
+If the caller's path and its usual install directory lack a tool that the build needs,
+`guidance.index.missing` takes the place of the text.
+A project is left out when indexes stored for another language or directory
+answer for at least half of its source, as an attached file can.
+Packages and Go modules that are not installed appear in `warnings`, as in the answer to a build
+request and under `parser` in `list_indexers`. So do files without precise answers, if they are ten or more and
+a tenth of the project's, and a project that only one side of a comparison has an index for. What concerns several projects
+is said with the first and names the others.
 
 The indexer languages are `rust`, `typescript` (also `javascript`), `python`, `go` and `java`.
 A build [finds the projects](using.md#precise-index-projects) in the repository and runs one
@@ -55,33 +73,38 @@ after another, Rust first and then the largest first. One failure leaves the oth
 queued. `builds` reports each project and `build` gives the first. A request builds up to
 `index.max_projects`; `left_out` names the rest, and building again continues with them.
 `note` counts the projects inside those named. Each gets a build of its own if the outer index
-leaves it out. Wait with `list_indexers` or `rvw index list --wait`, optionally with a number of
-seconds. With `repo`, its `parser` names the projects without an index, as `not_built` if none was tried.
+leaves it out. `partly_covered` in `list_indexers` names those an index answers for with fewer
+than nine in ten of their files. `unanswered` counts a project's files that no index answers for, and
+`warnings` names where they are.
+Wait with `list_indexers` or `rvw index list --wait`, optionally with a number of seconds. With `repo`, its `parser` names the projects without a current index, with the same `state`. An index attached as `prebuilt` does not count there, though it can answer for their files.
 Cancelling stops the remaining work for the repository.
 
 Set `language` (`--language` on the command line) to build, attach or detach just one, and
 `project` to build or detach the index of one directory, such as `web`, or `.` for the root.
-Attach infers the language from a known producer. Other exports share a single prebuilt
-slot unless you name the language. Detach with neither removes all indexes for
+Attach infers the language from a known producer. Other exports share a single slot,
+`prebuilt`, unless you name the language. Detach with neither removes all indexes for
 the specified snapshot. Removing an indexer leaves its indexes attached.
 
 Each import checks the [SCIP limits](using.md#precise-index-limits) separately.
 `attach_index` and `rvw index attach` report failures directly. For builds, read
 `error` or the `attached` report in `list_indexers` or `rvw index list`. Check
-`skipped` and `skipped_files` for omitted files. Sources over `git.diff_bytes` have no
-internal navigation. For a limit error, raise the named setting within its range or
+`skipped` and `skipped_files` for omitted files, and `misplaced` for files with a name that a build
+left to the parser because it was not where the indexer said, up to ten and how many more. Sources over 2 MB have no
+internal navigation. For a limit error, raise the named settings within their range or
 export a narrower project. A failed replacement keeps the previous attachment.
 
 A build reuses an index only when its saved tree and the hashes of inputs outside the
-tree still match. If inputs change while indexing, `list_indexers` reports a failed build.
-Build again once the files settle. A cached result for the same repository leaves any running
+tree still match, and this version would import the same from it. Until it is built again an
+older index keeps answering as before. If inputs change while indexing, `list_indexers` reports a failed build.
+Build again once the files settle. A commit that leaves the files as they are does not matter. A cached result for the same repository leaves any running
 build visible to `list_indexers` and `cancel_index_build`. Both install and build use the
 caller's proxy settings and the system trust store, or the PEM bundle in `SSL_CERT_FILE` when set.
 
 ## Rules across tools
 
 **Opening a project.** `show` with just `repo` (`rvw show --repo <path>`) opens the working tree
-without a comparison. If the project is already open, it keeps the reader's current view.
+without a comparison, or `HEAD` in a bare repository. If the project is already open, it keeps
+the reader's current view.
 
 **Sessions.** The agent token authenticates the caller. Each `rvw mcp` connection gets its own
 name. On the command line, `RVW_SESSION`, `--session` or `caller` gives the name, and the same name
@@ -103,30 +126,48 @@ always returns the current state. A failed call changes nothing it touched. A ca
 replaced in the meantime fails as a conflict and changes nothing.
 
 **Amending from a submission.** `amend_review` takes everything `submit_review` does, so one file
-serves both. An amendment changes the mode, title, summary and items. `repo`, `head`, `base`,
+serves both. An amendment changes the mode, title, both reasons, summary and items, and only
+the ones it gives. `repo`, `head`, `base`,
 `compare`, `agent`, `session`, `follows` and `options` have to match the review, and a value that
-does not is refused, never ignored. An item keeps its tick when the file gives its `id`. A branch or `WORKTREE` counts by the code it names now: once
-that has moved, leave it out to keep amending, or send the new code as a revision. `head` and
-`base` are resolved together, so the same head on another history can be refused for its merge
-base. On the command line, a flag and the file that give the same field have to agree.
+does not is refused, never ignored. An item keeps its tick when the file gives its `id`. A branch or
+`WORKTREE` counts by the code it names now: once that has moved, leave it out to keep amending, or
+send the new code as a revision. Of files the snapshot left out, only the listed names are compared,
+not what is in them, and of a large untracked file only its size. A file name that is not UTF-8 can
+count as a difference between a commit and `WORKTREE`: leave `head` out then. `head` and `base` are
+resolved together, so the same head on another history can be refused for its merge base. On the
+command line, a flag and the file that give the same field have to agree.
+
+**The reason for a change.** `why` on a submission is stored beside its summary, and the reader sees
+it first. Later revisions keep both. `why` on a revision is the reason for that revision, shown before its
+notes and returned as `notes_why`. An amendment corrects each under its own name: `why` is always the
+reason for the change, whichever revision it names, and `notes_why` that revision's own. Its reply gives both.
 
 **Policy.** A repository can require a blocking review for itself or for paths a revision touches.
 A request for `non_blocking` is then overridden on submit and revise, and refused on amend.
 
-**The cursor.** Pass back the cursor from your last wait. It keeps a position per review and
-repository, because one position would lose events when the watched set changes: a review it has
-not seen starts from its beginning. Cursors never expire. Push waits replay only work still available.
+**The cursor.** Pass back the cursor from your last wait, also while it is still null. It
+keeps a position per review and repository, because one position would lose events when the watched
+set changes: a review it has not seen starts from its beginning. Cursors never expire. Push waits
+replay only work still available.
 
 **Paths.** MCP needs absolute paths; the command line resolves relative ones from its
 directory. A directory inside a working tree selects that tree's root, and file paths are relative
-to it. Linked worktrees have their own reviews, lists and gates. Reviews, guidelines and the gate
-need a Git working tree; reading lists, open threads and repository waits also work in a plain
-directory. A call that names a review or a thread can also give its repository. It is a check, and
-another repository is refused. The filesystem root, the home directory and missing directories are refused.
+to it. Linked worktrees and submodules have their own reviews, lists and gates. A submodule that is
+not checked out, or that `.gitmodules` lists under a misspelled path, is refused, so that a review
+never goes to the outer repository by mistake.
+Reviews, guidelines and the gate need a Git working tree, which a bare repository lacks; reading
+lists, open threads and repository waits also work in a plain directory. A call that names a review
+or a thread can also give its repository. It is a check, and another repository is refused. The
+filesystem root, the home directory and missing directories are refused.
+
+**A `show` that did not arrive.** `get_context` has `not_shown` when the last `show` did not reach
+the screen, for example because the reader began a comment while it loaded. The next `show` that
+arrives clears it. Only the project that the `show` was for has it.
 
 **Quotes.** The daemon quotes the saved source, not the caller's text. `show` and `annotate` match
 a quote with CRLF and LF alike, may move its start to a unique match nearby, and report each place
-as `found`, `corrected` or `unverified`. An unverified place cannot be opened.
+as `found`, `corrected` or `unverified`. An unverified place cannot be opened, and its `problem`
+says why. A place in `show` can leave the quote out, and is then found by its lines.
 
 **What stays with the reader.** Drafts, held comments and answers still in the undo window are
 private; agents see published comments and delivered answers. Check-offs are the reader's to set.
@@ -140,12 +181,18 @@ request. Items the reader added stay the reader's ([D33](decisions/reviews.md#d3
 long waits as `rvw wait` in the background. Everything works through plain tool calls; nothing
 depends on server notifications, sampling, tasks or input requests, because client support varies.
 
+**Files that may have changed.** Where only a Git filter or encoding could tell, `submit` and
+`revise` warn `maybe_changed` (side, count, sample paths), `head.maybe_changed` keeps the paths in
+`get_review`, and a refusal for want of changes names them. `git add` settles it.
+
 **What is next.** While a blocking review has no answer, `next` in the result of `submit_review`,
 `amend_review`, `submit_revision` and `get_review` gives the call that waits, for the agent's
 interface, and the number of open discussions. Questions, requests and the answer reach the agent
-only through that call. For an agent that was asked only to submit and stopped, they are saved with
-the review, and `get_review` shows them later.
+only through that call. An agent that ends its reply sooner is asked to say so, and to have the
+person write to it once they have answered. For an agent that was asked only to submit and stopped,
+they are saved with the review, and `get_review` shows them later.
 `get_review` gives `next` only to the session that submitted the review.
+`rvw submit`, `amend` and `revise` also print it on standard error, after the JSON.
 The texts are the `guidance.next.*` settings.
 
 **Listening for pushes.** Watch the repository for standalone exploration, or the
@@ -161,6 +208,8 @@ path, side, lines, any columns, commit and file content ID. A working tree or pl
 directory has a null commit. The checkout may have changed since the reader opened it.
 For a review, `thread.original.data` locates the same text on `thread.revision`, which
 can differ from the custom comparison the reader saw. Older pushes lack `source`.
+A reader's comment on code outside the review has a null `original.data`. Its `quote` and
+`source` say where it was written, which can be a file the review does not hold.
 
 A fresh push wait offers unanswered pushes again, including after a disconnect or restart.
 A published agent reply answers a push. Another listener’s claim holds it until release or
@@ -180,11 +229,17 @@ help, as last saved when a client connects. Together with Review Master's defaul
 they stay within 2,048 characters, where some clients stop reading; `get_guidelines` has the
 full guidance. `standing_instructions` in the result of
 `submit_review`, of `show` with `repo` and of any other call that opens a project always has the
-current text; `rvw .` prints it last, because agents overlooked it above the rest. Other
+current text; `rvw .` prints it last, because agents overlooked it above the rest, and
+`rvw sessions` prints it on standard error, because some stopped there. Other
 results leave it out, so reading and steering cost nothing extra. Without it, whether to build
-an index is the person's choice, and what `navigation` reports only says how, what is missing and what is out of date.
+an index is the person's choice.
 
-**Settings.** A batch is validated whole and applied together; a refused value comes with the
+**Reading settings.** The whole registry fills an agent's context, so only a setting asked for by
+name comes with everything about it. A search or a list of modified settings gives key, label and
+value, and a request with no search gives the groups with their sizes. A long value is cut
+and then called `value_start`, so that the cut text is not saved back as the setting.
+
+**Changing settings.** A batch is validated whole and applied together; a refused value comes with the
 accepted values ([keys are stable](requirements.md#settings)). Port and connection settings wait
 for a restart and say `restart: true`. `repo` (`--repo`) scopes a change to that repository. Undo
 by change id, so agents do not undo each other; an undo is refused, naming the later change, if
@@ -200,11 +255,12 @@ Snapshots with omissions follow [requirements.md](requirements.md). `pre-push` i
 hook; `pre-merge-commit` skips fast-forward merges and hand-resolved conflicts, and the gate does
 not work in hosted CI.
 
-**Exit status** of a command: 0 success, 1 the gate denied, 2 the call failed.
+**Exit status** of a command: 0 success, 1 the gate denied, 2 the call failed. A change that was
+made is a success even if its reply could not be written, so that a retry does not make it twice.
 
 ## Limits an agent can hit
 
-Limits held in settings are named by key; `find_settings` gives the value and range.
+Limits held in settings are named by key; `find_settings` with `keys` gives the value and range.
 
 | Limit | Value or setting | What happens |
 | --- | --- | --- |
@@ -223,5 +279,5 @@ Limits held in settings are named by key; `find_settings` gives the value and ra
 | Viewer windows waiting to open | 64 | The next launch fails |
 | Snapshot and comparison budgets | `git.*` | A working-tree capture warns `paths_omitted` (side, count, sample paths); a comparison's line `stats` are null |
 | A repository settings file | 256 KiB | The file is ignored with a warning |
-| The indexer's process group, with a Gradle daemon it starts | `index.memory_mb`, `index.timeout_minutes`; one at a time | Exceeding a limit stops the build. A warning reports when memory cannot be measured. |
+| The indexer and the processes it starts, a Gradle daemon included | `index.memory_mb`, `index.timeout_minutes`; one at a time | Exceeding a limit stops the build. A warning reports when memory cannot be measured. |
 | Waiting on a build with `list_indexers` | 60 s | Returns the build as it is then; ask again |

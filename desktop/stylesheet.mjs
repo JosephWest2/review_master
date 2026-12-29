@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { mac } from "./installation.mjs";
-import { frames, point } from "./navigation.mjs";
+import { frames, point, rowGap } from "./navigation.mjs";
 
 // A person's own stylesheet, edited in the settings window and in its file.
 // `openPlain` opens the launcher or a review with `rvw open --without-stylesheet`.
@@ -115,6 +115,10 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
         cursor: url("${away}/cursor.png"), auto; filter: url("${away}/filter.svg#f"); }`;
     write(outside);
     await drawn(":root", "background-color", "rgb(1, 2, 3)");
+    // The window's frame follows, also when no setting changed with it.
+    await page.locator('meta[name="theme-color"][content="rgb(1, 2, 3)"]').waitFor({
+      state: "attached",
+    });
     await drawn(bar, "color", "rgb(4, 5, 6)");
     await drawn(":root", "--line-spacing", "1");
     await spacing(31);
@@ -142,6 +146,21 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
       [0, ""],
     );
 
+    // The font alone can give the height of a line.
+    write(".code { font: 20px monospace; line-height: normal; } .tree { line-height: normal; }");
+    await open();
+    await drawn(".code", "line-height", "normal");
+    await page.waitForFunction(() => {
+      const [first, second] = document.querySelectorAll(".code .row");
+      const step = second?.getBoundingClientRect().top - first?.getBoundingClientRect().top;
+      return step > 20 && step < 30;
+    });
+    await page.waitForFunction(() => {
+      const [first, second] = document.querySelectorAll(".tree .file");
+      const gap = second?.getBoundingClientRect().top - first?.getBoundingClientRect().bottom;
+      return Math.abs(gap) < 1 && getComputedStyle(first).lineHeight === "normal";
+    });
+
     // Nothing draws every line, file or use, however little room each has.
     const few = async (part, least = 1) => {
       await page.locator(part).nth(least).waitFor({ state: "attached" });
@@ -167,7 +186,7 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
       .code .block, .code .row { transform: translateY(4lh) !important; }
       .code { padding-top: 80px; pointer-events: none; }
       @layer app { #source .row { margin-top: 60px !important; } }
-      .code .row { margin-top: 45px; top: 45px !important; height: 3lh !important;
+      .code .row { max-height: 3px; margin-top: 45px; top: 45px !important; height: 3lh !important;
         overflow: visible !important; }
       .code .row::after { content: ""; position: absolute; inset: 0 0 -4lh; }
       .code.split [data-side="base"] { order: 1; }
@@ -178,6 +197,12 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     await pane.locator(".source").first().waitFor();
     await spaced();
     await drawn(".code .row", "overflow-y", "clip");
+    // Each line is as tall as the step to the next.
+    const [height, step] = await pane.evaluate((code) => {
+      const [a, b] = [...code.querySelectorAll(".row")].map((row) => row.getBoundingClientRect());
+      return [a.height, b.top - a.top];
+    });
+    assert.ok(Math.abs(height - step) < 1, `${height} px in a step of ${step} px`);
     await page.evaluate(() => {
       navigator.clipboard.write = async ([item]) => {
         window.copied = await (await item.getType("text/plain")).text();
@@ -239,10 +264,16 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     const field = dialog.locator("textarea.css");
     const before = readFileSync(file, "utf8");
     assert.equal(await field.inputValue(), before);
-    await field.fill('[data-area="settings"] { border-color: rgb(7, 8, 9); }');
+    await field.fill(
+      '[data-area="settings"] { border-color: rgb(7, 8, 9); } i { color: red !important; display: block !important; transition: color 9s !important; }',
+    );
     await field.press("Tab");
     await drawn('[data-area="settings"]', "border-top-color", "rgb(7, 8, 9)");
     assert.match(readFileSync(file, "utf8"), /7, 8, 9/);
+    // A colour picker still shows its setting's own colour.
+    await dialog.getByRole("searchbox").fill("comparisons");
+    assert.notEqual(await dialog.getByLabel("Pick Added lines").inputValue(), "#ff0000");
+    await dialog.getByRole("searchbox").fill("");
     await page.keyboard.press("Escape");
     const notice = page.locator(".messages > *").filter({ hasText: "7, 8, 9" });
     await notice.getByRole("button", { name: "Undo" }).click();
@@ -260,6 +291,36 @@ export async function ownStylesheet(page, repo, env, rvw, openPlain) {
     write(Buffer.from([0xff, 0xfe, 0x7b]));
     await dialog.getByText("Cannot read style.css").waitFor();
     await spaced();
+
+    // A setting that the stylesheet decides says so, and no other one does.
+    write(":root { --line-spacing: 1.1; }");
+    run(rvw, ["config", "set", "viewer.line_spacing=150"]);
+    run(rvw, ["config", "set", "viewer.code_scale=110"]);
+    await drawn(":root", "--code-scale", "1.1");
+    await dialog.getByRole("searchbox").fill("viewer.");
+    const decided = dialog.getByRole("button", { name: "Your own CSS", exact: true });
+    await decided.click();
+    await field.waitFor();
+    // It follows light and dark, also while Settings is open.
+    write("@media (prefers-color-scheme: light) { :root { --line-spacing: 1.1; } }");
+    for (const colorScheme of ["dark", "light", "dark"]) {
+      await page.emulateMedia({ colorScheme });
+      await dialog.getByRole("searchbox").fill("viewer.line_spacing");
+      await decided.waitFor({ state: colorScheme === "light" ? "visible" : "detached" });
+    }
+    await page.emulateMedia({ colorScheme: null });
+    write(":root { --line-spacing: 1.1; }");
+    await drawn(":root", "--line-spacing", "1.1");
+    // The code is behind the window.
+    await frames(page);
+    assert.ok((await rowGap(page)) <= 0, "a gap between rows");
+    write("");
+    await drawn(":root", "--line-spacing", "1.5");
+    await dialog.getByRole("searchbox").fill("viewer.line_spacing");
+    await dialog.getByRole("spinbutton", { name: "Line spacing" }).waitFor();
+    await decided.waitFor({ state: "detached" });
+    for (const name of ["line_spacing", "code_scale"])
+      run(rvw, ["config", "unset", `viewer.${name}`]);
 
     // A way back from a rule that hides everything.
     write("* { display: none !important; }");

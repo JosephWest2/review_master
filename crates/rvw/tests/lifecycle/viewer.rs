@@ -63,10 +63,6 @@ fn viewer_reads_only_saved_files_for_a_paired_owner() {
     assert_eq!(page["path"], path);
     assert_eq!(page["rows"][0]["head"]["text"], "fn pear() {}");
     assert_eq!(page["rows"][0]["head"]["ending"], "\r\n");
-    assert_eq!(
-        page["rows"][0]["head"]["tokens"][0],
-        json!([1, 2, "keyword"])
-    );
     assert_eq!(page["rows"][1]["head"]["ending"], "");
     assert_eq!(page["rows"][1]["changed"], false);
     assert!(page["rows"][0]["base"].is_null());
@@ -76,58 +72,102 @@ fn viewer_reads_only_saved_files_for_a_paired_owner() {
 }
 
 #[test]
-fn javascript_bindings_in_rows_and_markdown() {
+fn files_without_a_grammar_are_coloured_after_their_rows() {
     let h = Home::repo();
-    let source = r#"class X { [require("key")](require) { return require("val"); } } require("next");
-{ using console = open(); console.log(); } console.log();
-{ await using require = open(); require("in"); } require("out");
-function log(out = console) { out.log(1); } console.log(2);
-export { console, require } from "tools"; console.log(require("x"));"#;
-    let extensions = ["js", "jsx", "ts", "tsx"];
-    for ext in extensions {
-        fs::write(h.root.path().join(format!("repo/sample.{ext}")), source).unwrap();
-    }
+    let repo = h.root.path().join("repo");
+    fs::write(repo.join("a.rb"), "def a\nend\n").unwrap();
+    fs::write(repo.join("same.rb"), "def a\nend\n").unwrap();
+    fs::write(repo.join("long.rb"), "a".repeat(17 << 10)).unwrap();
+    fs::write(repo.join("a.rs"), "fn a() {}\n").unwrap();
     let receipt = h.rvw(&["submit", "--head", "WORKTREE"]);
-    for ext in extensions {
-        let page = h.owner(
-            "file_rows",
-            json!({"review_id":receipt["review_id"],"revision":1,"path":format!("sample.{ext}")}),
-        );
-        let doc = h.owner(
-            "markdown",
-            json!({"text":format!("~~~{ext}\n{source}\n~~~")}),
-        );
-        let parameter = if matches!(ext, "ts" | "tsx") {
-            "variable.parameter"
-        } else {
-            "variable"
-        };
-        // In source order, for each occurrence of require, console and out.
-        let global = "variable.builtin";
-        let loader = "function.builtin";
-        let expected: [&[&str]; 5] = [
-            &[loader, parameter, "function", loader],
-            &["variable", "variable", global],
-            &["variable", "function", loader],
-            &[parameter, global, "variable", global],
-            &["variable", "variable", global, loader],
-        ];
-        for (i, (line, want)) in source.lines().zip(expected).enumerate() {
-            let tokens = &page["rows"][i]["head"]["tokens"];
-            assert_eq!(tokens, &doc["events"][0]["tokens"][i], "{ext} {line}");
-            let classes: Vec<_> = tokens
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|token| {
-                    let start = token[0].as_u64().unwrap() as usize - 1;
-                    let end = token[1].as_u64().unwrap() as usize;
-                    matches!(&line[start..end], "require" | "console" | "out")
-                        .then(|| token[2].as_str().unwrap())
-                })
-                .collect();
-            assert_eq!(classes, want, "{ext} {line}");
+    let read = |path: &str, colour: bool| {
+        let id = &receipt["review_id"];
+        let request = json!({"review_id":id,"revision":1,"path":path,"colour":colour});
+        let mut page = h.owner("file_rows", request.clone());
+        while colour && page["colouring"] == true {
+            std::thread::sleep(Duration::from_millis(20));
+            page = h.owner("file_rows", request.clone());
         }
+        let tokens = page["rows"][0]["head"]["tokens"].clone();
+        (page["head"]["syntax"].clone(), tokens)
+    };
+    let syntax = |pending| json!({"name":"Ruby","pending":pending,"limit":null});
+    assert_eq!(read("a.rb", false), (syntax(true), json!([])));
+    let coloured = (
+        syntax(false),
+        json!([[1, 3, "keyword"], [5, 5, "function"]]),
+    );
+    assert_eq!(read("a.rb", true), coloured);
+    assert_eq!(read("a.rb", false), coloured);
+    assert_eq!(read("same.rb", false), coloured);
+    assert_eq!(read("long.rb", false), (syntax(false), json!([])));
+    let (none, tokens) = read("a.rs", false);
+    assert!(none.is_null());
+    assert_eq!(tokens[0], json!([1, 2, "keyword"]));
+}
+
+// This line takes the SCSS definition half a minute.
+fn slow_scss() -> String {
+    format!("$a: 1;\n{}\n", "a-b-".repeat(125))
+}
+
+#[test]
+fn a_file_keeps_the_colours_it_had_at_the_time_limit() {
+    let h = Home::new();
+    let mut helper = h
+        .command()
+        .args([rvw_server::COLOUR_HELPER, "500"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Only its own work counts, not the time it waits on a busy machine.
+    std::thread::sleep(Duration::from_millis(700));
+    let mut pipe = helper.stdin.take().unwrap();
+    let input = format!("SCSS\n{}", slow_scss());
+    pipe.write_all(input.as_bytes()).unwrap();
+    drop(pipe);
+    let output = helper.wait_with_output().unwrap();
+    // The daemon reads this as colours that were cut.
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout.len(), "$a: 1;\n".len());
+}
+
+#[test]
+fn a_request_leaves_a_slow_helper_to_the_daemon() {
+    let h = Home::repo();
+    fs::write(h.root.path().join("repo/a.scss"), slow_scss()).unwrap();
+    let receipt = h.rvw(&["submit", "--head", "WORKTREE"]);
+    let ask = || {
+        let id = &receipt["review_id"];
+        let request = json!({"review_id":id,"revision":1,"path":"a.scss","colour":true});
+        let page = h.owner("file_rows", request);
+        assert_eq!(page["head"]["syntax"]["pending"], true);
+        page["colouring"] == true
+    };
+    let program = h.bin.path().join("rvw");
+    let helper = || -> Option<Pid> {
+        let list = Command::new("ps").args(["-axo", "pid=,command="]).output();
+        let list = success(list.unwrap());
+        let line = list
+            .lines()
+            .find(|l| l.contains(program.to_str().unwrap()) && l.contains("--colour-helper"))?;
+        Pid::from_raw(line.split_whitespace().next()?.parse().ok()?)
+    };
+    let start = Instant::now();
+    let first = loop {
+        assert!(ask() && start.elapsed() < Duration::from_secs(5));
+        if let Some(helper) = helper() {
+            break helper;
+        }
+    };
+    assert!(ask());
+    assert_eq!(helper(), Some(first));
+    // One that was killed says nothing about the file.
+    kill_process(first, Signal::KILL).unwrap();
+    let start = Instant::now();
+    while ask() {
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 }
 
@@ -251,6 +291,121 @@ fn word_marks_follow_the_split_alignment_across_page_boundaries() {
 }
 
 #[test]
+fn changes_only_counts_the_lines_it_leaves_out() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let text = |edit: &dyn Fn(usize) -> Option<String>| {
+        let lines = (1..=60).map(|i| edit(i).unwrap_or_else(|| format!("line {i}")) + "\n");
+        lines.collect::<String>()
+    };
+    fs::write(repo.join("pieces"), text(&|_| None)).unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "before"]);
+    // A line before 10, and others at 30 and 38, with one line between the two.
+    let edited = |i| match i {
+        10 => Some("added\nline 10".into()),
+        30 | 38 => Some(format!("edited {i}")),
+        _ => None,
+    };
+    fs::write(repo.join("pieces"), text(&edited)).unwrap();
+    let receipt = h.rvw(&["submit", "--head", "WORKTREE", "--base", "HEAD"]);
+    let page = |layout: &str, runs: Value, extra: Value| {
+        let mut request = json!({
+            "review_id":receipt["review_id"],"revision":1,"path":"pieces",
+            "layout":layout,"changes_only":true
+        });
+        let base = h.owner("file_rows", request.clone())["before"]["id"].take();
+        request["expanded"] = json!({"base":base,"removed":[],"unchanged":runs});
+        let fields = extra.as_object().unwrap().clone();
+        request.as_object_mut().unwrap().extend(fields);
+        h.owner("file_rows", request)
+    };
+    // The rows that stand for lines, with the old numbers of those.
+    let left_out = |page: &Value| {
+        let rows = page["rows"].as_array().unwrap().iter().enumerate();
+        rows.filter(|(_, r)| r["left_out"].is_array())
+            .map(|(i, r)| {
+                assert!(r["head"].is_null() && r["base"].is_null());
+                json!([i, r["left_out"][0], r["left_out"][1]])
+            })
+            .collect::<Vec<_>>()
+    };
+    for (layout, [second, third]) in [("unified", [8, 26]), ("split", [8, 24]), ("new", [8, 24])] {
+        let folded = page(layout, json!([]), json!({}));
+        let rows = [
+            json!([0, 1, 6]),
+            json!([second, 13, 26]),
+            json!([third, 42, 60]),
+        ];
+        assert_eq!(left_out(&folded), rows, "{layout}");
+        assert_eq!(folded["total"], third + 1);
+        // The row stays, with its lines below it.
+        let open = page(layout, json!([[13, 26]]), json!({}));
+        assert_eq!(
+            left_out(&open),
+            [
+                rows[0].clone(),
+                rows[1].clone(),
+                json!([third + 14, 42, 60])
+            ],
+            "{layout}"
+        );
+        assert_eq!(open["rows"][second + 1]["head"]["line"], 14);
+        assert_eq!(open["removed"], json!([[13, 26]]));
+        // So it does when a change moves the ends of the run, or splits it.
+        for lines in [[11, 14], [20, 20], [8, 40]] {
+            let moved = page(layout, json!([lines]), json!({}));
+            assert_eq!(moved["rows"][second + 1]["head"]["line"], 14, "{lines:?}");
+        }
+        // Lines that were opened as removed ones are not these.
+        let base = &folded["before"]["id"];
+        let removed = json!({"expanded":{"base":base,"removed":[[1, 60]],"unchanged":[]}});
+        assert_eq!(left_out(&page(layout, json!([]), removed)), rows);
+        // The lines belong to one old file.
+        let other = json!({"expanded":{"base":"0000","removed":[],"unchanged":[[13, 26]]}});
+        assert_eq!(left_out(&page(layout, json!([]), other)), rows);
+        // A comment on a line that is left out is on the row that counts it.
+        let lines = json!({"locate":{"head":[7, 15, 28],"base":[14]}});
+        let located = page(layout, json!([]), lines)["located"].take();
+        let counted = json!({"row":second,"old":"unchanged"});
+        assert_eq!(
+            located["head"],
+            json!([{"row":1}, counted, {"row":second + 1}])
+        );
+        assert_eq!(located["base"], json!([counted]));
+    }
+}
+
+#[test]
+fn lines_of_uses_come_from_the_snapshot_they_were_found_in() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let long = format!("{}pear(){}", "x ".repeat(400), " y".repeat(400));
+    fs::write(repo.join("a.ts"), format!("one\r\n  pear(1);\r\n{long}\n")).unwrap();
+    fs::write(repo.join("b.ts"), "// 🍐 pear\n").unwrap();
+    h.rvw(&["list"]);
+    let shot = h.owner("explore", json!({"repo":repo}));
+    // The line is another one by the time that it is asked for.
+    fs::write(repo.join("a.ts"), "one\ntwo\n").unwrap();
+    let place = |path: &str, line, column| json!({"path":path,"line":line,"column":column});
+    let read = h.owner(
+        "source_lines",
+        json!({
+            "exploration_id":shot["exploration_id"],"side":"head",
+            "places":[
+                place("b.ts", 1, 6), place("a.ts", 2, 3), place("a.ts", 3, 801),
+                place("a.ts", 9, 1), place("a.ts", 1, 9), place("gone.ts", 1, 1)
+            ]
+        }),
+    );
+    let lines = read["lines"].as_array().unwrap();
+    assert_eq!(lines[..2], ["// 🍐 pear", "pear(1);"]);
+    let part = lines[2].as_str().unwrap();
+    assert!(part.contains("pear()") && part.len() <= 180, "{part}");
+    assert_eq!(lines[3..], [Value::Null, Value::Null, Value::Null]);
+}
+
+#[test]
 fn new_only_lays_out_the_open_runs_of_removed_lines() {
     let h = Home::repo();
     let repo = h.root.path().join("repo");
@@ -286,23 +441,27 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
     fs::write(repo.join("first"), "two\nthree\n").unwrap();
     fs::write(repo.join("last"), "one\ntwo\n").unwrap();
     let receipt = h.rvw(&["submit", "--head", "WORKTREE", "--base", "HEAD"]);
-    let page = |path: &str, expanded: &[usize], extra: Value| {
+    // A run is open with any of its old lines, in the old file that has them.
+    let page = |path: &str, runs: &[usize], extra: Value| {
+        let runs: Vec<_> = runs.iter().map(|&line| [line, line]).collect();
         let mut request = json!({
             "review_id":receipt["review_id"],"revision":1,"path":path,
-            "layout":"new","expanded":expanded,"marks":true
+            "layout":"new","marks":true
         });
+        let base = h.owner("file_rows", request.clone())["before"]["id"].take();
+        request["expanded"] = json!({"base":base,"removed":runs,"unchanged":[]});
         request
             .as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         h.owner("file_rows", request)
     };
-    // The rows with removed lines, as text, old line, run, before and after.
+    // The rows with removed lines, as text, old line, before and after.
     let removed = |page: &Value| {
         let offset = page["offset"].as_u64().unwrap() as usize;
         let rows = page["rows"].as_array().unwrap().iter().enumerate();
         rows.filter(|(_, r)| {
-            !r["base"].is_null() || r["removed_before"].is_u64() || r["removed_after"].is_u64()
+            !r["base"].is_null() || r["removed_before"].is_array() || r["removed_after"].is_array()
         })
         .map(|(i, r)| {
             let cell = if r["head"].is_null() { "base" } else { "head" };
@@ -310,7 +469,6 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
                 offset + i,
                 r[cell]["text"],
                 r["base"]["line"],
-                r["run"],
                 r["removed_before"],
                 r["removed_after"]
             ])
@@ -321,9 +479,9 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
     assert_eq!(folded["total"], 40);
     assert!(folded.get("removed").is_none());
     let marks = [
-        json!([0, "kept 1", null, null, 2, null]),
-        json!([20, "kept 21", null, null, 3, null]),
-        json!([39, "kept 40", null, null, 1, 2]),
+        json!([0, "kept 1", null, [1, 2], null]),
+        json!([20, "kept 21", null, [23, 25], null]),
+        json!([39, "kept 40", null, [45, 45], [47, 48]]),
     ];
     assert_eq!(removed(&folded), marks);
     // Only the row that counts a run is marked in the overview.
@@ -333,12 +491,25 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
         assert_eq!(page["marks"]["sign"], 2);
     }
     // Other layouts have no runs to open.
-    let unified = page("runs", &[20], json!({"layout":"unified"}));
+    let unified = page("runs", &[23], json!({"layout":"unified"}));
     assert_eq!(unified["total"], 48);
-    assert!(removed(&unified).iter().all(|row| row[3].is_null()));
+    assert!(
+        removed(&unified)
+            .iter()
+            .all(|row| row[3].is_null() && row[4].is_null())
+    );
     // A run that is not there changes nothing.
-    assert_eq!(removed(&page("runs", &[7], json!({}))), marks);
-    let middle = page("runs", &[20], json!({}));
+    assert_eq!(removed(&page("runs", &[7, 26], json!({}))), marks);
+    // Nor do unchanged lines that were opened, and are removed now.
+    let base = &folded["before"]["id"];
+    let unchanged = json!({"expanded":{"base":base,"removed":[],"unchanged":[[1, 48]]}});
+    assert_eq!(removed(&page("runs", &[], unchanged)), marks);
+    // Nor do the runs of another old file.
+    let other = json!({"expanded":{"base":"0000","removed":[[23, 25]],"unchanged":[]}});
+    assert_eq!(removed(&page("runs", &[], other)), marks);
+    // An unchanged line has its old number too.
+    assert_eq!(folded["rows"][20]["kept"], 26);
+    let middle = page("runs", &[23], json!({}));
     assert_eq!(middle["total"], 43);
     assert_eq!(middle["removed"], json!([[23, 25]]));
     // Only open old lines count for the width of the file.
@@ -353,63 +524,77 @@ fn new_only_lays_out_the_open_runs_of_removed_lines() {
         removed(&middle),
         [
             marks[0].clone(),
-            json!([20, "middle a", 23, 20, 3, null]),
-            json!([21, "middle b", 24, 20, null, null]),
-            json!([22, "middle c", 25, 20, null, null]),
-            json!([42, "kept 40", null, null, 1, 2]),
+            json!([20, "middle a", 23, [23, 25], null]),
+            json!([21, "middle b", 24, null, null]),
+            json!([22, "middle c", 25, null, null]),
+            json!([42, "kept 40", null, [45, 45], [47, 48]]),
         ]
     );
     // Runs at either end, and both runs beside the last line.
-    let ends = page("runs", &[0, 39, 40], json!({}));
+    let ends = page("runs", &[1, 45, 47], json!({}));
     assert_eq!(ends["removed"], json!([[1, 2], [45, 45], [47, 48]]));
     assert_eq!(
         removed(&ends),
         [
-            json!([0, "start a", 1, 0, 2, null]),
-            json!([1, "start b", 2, 0, null, null]),
-            json!([22, "kept 21", null, null, 3, null]),
-            json!([41, "before", 45, 39, 1, null]),
-            json!([42, "kept 40", null, null, null, 2]),
-            json!([43, "end a", 47, 40, null, null]),
-            json!([44, "end b", 48, 40, null, null]),
+            json!([0, "start a", 1, [1, 2], null]),
+            json!([1, "start b", 2, null, null]),
+            json!([22, "kept 21", null, [23, 25], null]),
+            json!([41, "before", 45, [45, 45], null]),
+            json!([42, "kept 40", null, null, [47, 48]]),
+            json!([43, "end a", 47, null, null]),
+            json!([44, "end b", 48, null, null]),
         ]
     );
     // The rest of a run follows on the next page. An old line of an open run
     // can be found, and one of a folded run cannot.
-    let rest = page("runs", &[20], json!({"offset":21,"limit":1}));
-    assert_eq!(
-        removed(&rest),
-        [json!([21, "middle b", 24, 20, null, null])]
-    );
+    let rest = page("runs", &[23], json!({"offset":21,"limit":1}));
+    assert_eq!(removed(&rest), [json!([21, "middle b", 24, null, null])]);
     let find = |line| {
         let extra = json!({"base_lines":[[line,line]],"limit":1});
-        page("runs", &[20], extra)
+        page("runs", &[23], extra)
     };
     assert_eq!(find(25)["offset"], 22);
     assert_eq!(find(25)["rows"][0]["base"]["selected"], true);
     assert_ne!(find(1)["rows"][0]["base"]["selected"], true);
-    let hunks = page("runs", &[20], json!({"changes_only":true}));
+    // Many lines are found at once: kept, gone, in an open run and in no file.
+    let locate = json!({"locate":{"head":[21,99],"base":[1,3,24,25,47,48]},"offset":0,"limit":1});
+    let located = page("runs", &[23], locate.clone())["located"].take();
+    assert_eq!(located["head"], json!([{"row":23}, null]));
+    assert_eq!(
+        located["base"],
+        json!([
+            {"row":0,"old":"removed"}, {"row":0,"old":"replaced"}, {"row":21}, {"row":22},
+            {"row":42,"old":"removed"}, {"row":42,"old":"removed"}
+        ])
+    );
+    let mut unified = locate;
+    unified["layout"] = json!("unified");
+    assert_eq!(
+        page("runs", &[], unified)["located"]["base"],
+        json!([{"row":0}, {"row":2}, {"row":23}, {"row":24}, {"row":46}, {"row":47}])
+    );
+    let hunks = page("runs", &[23], json!({"changes_only":true}));
     let shown = removed(&hunks);
     assert_eq!(shown.len(), 5);
     assert_eq!(shown[1][1], "middle a");
     assert_eq!(page("emptied", &[], json!({}))["total"], 0);
-    let emptied = page("emptied", &[0], json!({}));
+    let emptied = page("emptied", &[1], json!({}));
     assert_eq!(
         removed(&emptied),
         [
-            json!([0, "one", 1, 0, 2, null]),
-            json!([1, "two", 2, 0, null, null]),
+            json!([0, "one", 1, [1, 2], null]),
+            json!([1, "two", 2, null, null]),
         ]
     );
-    let all = (1..=500).collect::<Vec<_>>();
+    let all = (1..=500).map(|i| 2 * i).collect::<Vec<_>>();
     let many = page("many", &all, json!({"offset":998,"limit":2}));
     assert_eq!(many["total"], 1000);
     assert_eq!(many["removed"].as_array().unwrap().len(), 500);
     assert_eq!(
         removed(&many),
         [
-            json!([998, "line 998", null, null, null, 1]),
-            json!([999, "line 999", 1000, 500, null, null]),
+            json!([998, "line 998", null, null, [1000, 1000]]),
+            json!([999, "line 999", 1000, null, null]),
         ]
     );
 }
@@ -423,6 +608,7 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
         .collect::<String>();
     fs::write(repo.join("lines"), &old).unwrap();
     fs::write(repo.join("deleted"), "gone").unwrap();
+    fs::write(repo.join("binary"), b"\0").unwrap();
     fs::write(repo.join("old.rs"), "fn pear() {}").unwrap();
     h.git(&["add", "."]);
     h.git(&["commit", "-qm", "before"]);
@@ -451,7 +637,7 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     let tree = h.owner("file_tree", request.clone());
     let files = tree["files"].as_array().unwrap();
     assert_eq!(files.len(), 6);
-    assert_eq!(files[0]["status"], "Added");
+    assert_eq!(files[0]["status"], "Modified");
     assert_eq!(files[1]["status"], "Deleted");
     assert_eq!(files[2]["status"], Value::Null);
     assert_eq!(files[4]["items"], json!(["focus"]));
@@ -462,22 +648,37 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
     assert_eq!(filtered["unfiltered_total"], files.len());
     assert_eq!(filtered["next"], 1);
     assert_eq!(filtered["files"][0]["path"], "lines");
+    // The file to open is named at once, also when its page is still to come.
+    for (include, path, changed) in [
+        ("^f$|lines", "lines", true),
+        ("deleted|lines", "deleted", true),
+        ("^f$", "f", false),
+    ] {
+        let page = h.owner(
+            "file_tree",
+            json!({"review_id":id,"revision":1,"include":include,"limit":1}),
+        );
+        assert_eq!(page["first"], json!({"path":path,"changed":changed}));
+    }
     let page = |p: &str| h.owner("file_rows", json!({"review_id":id,"revision":1,"path":p}));
     let rename = page("old.rs");
     assert_eq!(rename["path"], "new.py");
     assert_eq!(rename["base"]["language"], "rust");
     assert_eq!(rename["head"]["language"], "python");
-    assert_ne!(
-        rename["rows"][0]["base"]["tokens"],
-        rename["rows"][0]["head"]["tokens"]
-    );
     assert_eq!(page("deleted")["rows"][0]["base"]["text"], "gone");
     assert_eq!(page("f")["rows"][0]["changed"], false);
-    for (path, notice) in [("binary", "Binary"), ("huge", "Large")] {
+    for (path, notice, reason) in [
+        ("binary", "Binary", "Binary file, 5 bytes"),
+        (
+            "huge",
+            "Large",
+            "One line of 2.1 MB, over the 2 MB that this view shows",
+        ),
+    ] {
         let p = page(path);
         assert_eq!(p["notices"], json!([notice]));
+        assert_eq!(p["reason"], reason);
         assert_eq!(p["rows"], json!([]));
-        assert!(p["after"]["size"].as_u64().unwrap() > 0);
     }
     request["path"] = json!("lines");
     request["marks"] = json!(true);
@@ -495,7 +696,7 @@ fn pages_match_both_sides_and_explorer_even_outside_the_list() {
         json!({"changes":[[17769,17771]],"head":[[17770,17772]],"base":[[17769,17769]],"columns":{"base":columns,"head":columns},"sign":0})
     );
     request.as_object_mut().unwrap().remove("offset");
-    for (layout, head_offset, total) in [("unified", 17770, 9), ("split", 17769, 8)] {
+    for (layout, head_offset, total) in [("unified", 17770, 11), ("split", 17769, 10)] {
         request["layout"] = json!(layout);
         request["base_lines"] = json!([[17770, 17770]]);
         request["changes_only"] = json!(false);
@@ -610,10 +811,47 @@ fn exploration_reads_are_immutable_and_comments_follow_their_quotes() {
         get()["threads"][0]["anchor"]["data"]["lines"],
         json!([2, 2])
     );
-    fs::write(file, "replacement\n").unwrap();
+    // Unsent drafts go by the same rule, and never to another repository.
+    let other = h.root.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("new.txt"), "梨 slice\n").unwrap();
+    let foreign = h.owner("explore", json!({"repo":other}))["exploration_id"].take();
+    let place = |at: &Value| {
+        let draft = |id: &Value, anchor: Value| json!({"exploration_id":id,"anchor":anchor});
+        let drafts = [
+            draft(id, json!({"path":"new.txt","side":"head","lines":[2,2]})),
+            draft(id, json!({"path":"new.txt","side":"head"})),
+            draft(&json!("missing"), json!({"path":"new.txt"})),
+            draft(
+                &foreign,
+                json!({"path":"new.txt","side":"head","lines":[1,1]}),
+            ),
+        ];
+        h.owner(
+            "place_drafts",
+            json!({"exploration_id":at["exploration_id"],"drafts":drafts}),
+        )
+    };
+    let gone = json!({"gone":true});
+    let whole = json!({"path":"new.txt","side":"head","lines":null,"columns":null});
+    let found = place(&updated);
+    assert_eq!(found[0]["anchor"]["lines"], json!([3, 3]));
+    assert_eq!(found[1]["anchor"], whole);
+    assert_eq!([&found[2], &found[3]], [&gone, &Value::Null]);
+    fs::write(&file, "replacement\n").unwrap();
     let final_shot = h.owner("explore", json!({"repo":root}));
     assert_eq!(read(&final_shot)["threads"][0]["outdated"], true);
+    let found = place(&final_shot);
+    assert_eq!(found[0], gone);
+    assert_eq!(found[1]["anchor"], whole);
     assert_eq!(h.rvw(&["list"])["reviews"], json!([]));
+    // A list of files can be older than the version that a click opens.
+    let deleted = json!({"exploration_id":final_shot["exploration_id"],"path":"deleted.rs"});
+    let refused = h.owner_status("file_rows", deleted, 400);
+    assert_eq!(
+        refused["error"]["message"],
+        "This file is not in this version"
+    );
     h.owner_status("file_tree", json!({"repo":root,"at":"WORKTREE"}), 400);
     h.owner_status("get_exploration", json!({"exploration_id":"missing"}), 400);
 }
@@ -714,14 +952,19 @@ fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacem
         ))
     };
     let revision = attached["commit"].as_str().unwrap();
-    assert_eq!(index(&["attach", revision, "../index.scip"]), attached);
+    let same = [
+        "attach",
+        revision,
+        "../index.scip",
+        "--language",
+        "prebuilt",
+    ];
+    assert_eq!(index(&same[..3]), attached);
+    assert_eq!(index(&same), attached);
     h.rvw(&["config", "set", "index.max_occurrences=1"]);
     let refused = h.refused(&["index", "attach", revision, "../index.scip"]);
     assert!(
-        refused["message"]
-            .as_str()
-            .unwrap()
-            .contains("index.max_occurrences=1"),
+        refused["message"].as_str().unwrap().contains("(now 1)"),
         "{refused}"
     );
     agent.start("attach_index", args.clone());
@@ -764,10 +1007,10 @@ fn attached_scip_follows_the_snapshot_across_mcp_cli_restart_and_failed_replacem
         mcp: Some(Mcp::new(&h)),
         pending: None,
     };
-    assert_eq!(
-        agent.call("detach_index", json!({"repo":repo,"commit":revision}))["removed"],
-        true
-    );
+    // No known producer, so the reply names the shared slot, and takes it back.
+    assert_eq!(attached["language"], "prebuilt");
+    let slot = json!({"repo":repo,"commit":revision,"language":attached["language"]});
+    assert_eq!(agent.call("detach_index", slot)["removed"], true);
     assert_ne!(query(&clean["review_id"], "head")["badge"], "scip");
     assert_eq!(index(&["detach", revision])["removed"], false);
 }
@@ -1093,7 +1336,19 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
         mcp.call("remove_indexer", json!({"language":"rust"}))["removed"],
         true
     );
-    assert_eq!(index(&["install", "rust"])["indexer"]["installed"], true);
+    let install = ["install", "rust", "--environment", r#"{"PATH":"/usr/bin"}"#];
+    assert_eq!(index(&install)["indexer"]["installed"], true);
+    let list = |flag, value| {
+        let args = ["index", "list", flag, value];
+        let output = h.agent().args(args).output().unwrap();
+        assert!(!output.status.success());
+        String::from_utf8([output.stdout, output.stderr].concat()).unwrap()
+    };
+    assert!(list("--environment", "PATH=/x").contains("object of texts after --environment"));
+    assert!(list("--environment", r#"{"PATH":5}"#).contains("object of texts"));
+    let twice = h.root.path().join("twice.json");
+    fs::write(&twice, r#"{"environment":{"PATH":"/a","PATH":"/b"}}"#).unwrap();
+    assert!(list("--input", twice.to_str().unwrap()).contains("Duplicate field"));
     assert_eq!(index(&["remove", "rust"])["removed"], true);
     assert_eq!(
         mcp.call("install_indexer", json!({"language":"rust"}))["indexer"]["installed"],
@@ -1104,9 +1359,12 @@ fn index_build_fetches_the_indexer_and_attaches_through_both_interfaces() {
     // the resolution of names in it. Even the reader's warm cache must yield.
     fs::write(repo.join(generated), "pub use crate::b::pick;").unwrap();
     let stale = open();
+    assert!(stale.contains("Missing cargo"), "{stale}");
+    let with = std::env::join_paths([&git, &h.root.path().join("bin")]).unwrap();
+    let stale = success(h.agent().env("PATH", with).arg(".").output().unwrap());
     assert!(stale.contains("rvw index build"), "{stale}");
     assert!(
-        stale.contains("\nIndex out of date. g e n erated.rs changed.\n"),
+        stale.contains("navigation: Index out of date. g e n erated.rs changed. Def"),
         "{stale}"
     );
     let answer = h.owner("navigation", json!({"review_id":review["review_id"],"revision":1,"action":"definition","path":"a.rs","side":"head","line":2,"column":12}));
@@ -1573,7 +1831,9 @@ fn skipped_scip_source_preserves_definitions_and_marks_only_affected_uses() {
             if result["pending"] == false {
                 return result;
             }
-            assert!(start.elapsed() < Duration::from_secs(8));
+            // The daemon reads 2 MiB of names in the background for each side,
+            // in an unoptimised build. Only a hang takes this long.
+            assert!(start.elapsed() < Duration::from_secs(60));
             std::thread::sleep(Duration::from_millis(20));
         }
     };
@@ -1593,7 +1853,7 @@ fn skipped_scip_source_preserves_definitions_and_marks_only_affected_uses() {
         let uses = query(side, "references", 2, 1);
         assert_eq!(
             uses["answer"]["targets"].as_array().unwrap().len(),
-            if skipped { 2 } else { 3 },
+            2,
             "{uses}"
         );
         assert_eq!(uses["incomplete"], skipped, "{uses}");

@@ -17,8 +17,17 @@ A fixture is either one file or one directory inside a language directory:
   directory, at the same relative paths, including `Cargo.toml`.
 
 Each fixture is indexed on its own, so names in one fixture never compete with
-names in another. To add a fixture, add a file or a directory. No Rust code
+names in another. A file whose text says `skip: <limit>` must be skipped
+for that limit; no other file may be. To add a fixture, add a file or a directory. No Rust code
 changes.
+
+The runner also rebuilds a fixture with `skipped` in its name with each of its
+files skipped in turn, including package metadata. At every identifier, even without a caret,
+a changed definition or use list must carry its own incomplete mark. A changed
+jump or a marked outside answer fails. Append `; marked without part.cs` or
+`; clear without part.cs` to a use marker to check the mark even if the answer
+stays the same. The comparison restores deliberately skipped files by
+removing their skip markers and long padding lines.
 
 ## Markers
 
@@ -52,6 +61,7 @@ A marked use says what the reader should get:
 | --- | --- |
 | `^ jump <label>` | a jump to that declaration |
 | `^ jump <file>` | a jump to that file of the fixture itself: an empty span at line 1, column 1, which no declaration can have |
+| `^ jump <file>:<line>` | a jump to that line, as to the import a Go package name leads to |
 | `^ list <label>, <label>` | a list that contains at least these candidates |
 | `^ list` | any list (only after `gets`: a right answer names its candidates) |
 | `^ outside` | an answer that the definition is outside this repository, or a language built-in |
@@ -133,14 +143,16 @@ describes. Each line is one name: `path:line:column`, the name, and the
 answer the reader gets on following it: `jump <badge> <target>`,
 `list <badge> <targets>` (in the order the reader sees them, `and more` when
 cut short), `outside <place> <reference> <statement>`, `nothing` or
-`name only`. Positions are relative to the tree. Abseil (822 indexed files,
+`name only`. `in a page <answer>` follows where the links of the whole file
+give something else, and `incomplete` where a skipped file could change the
+answer. Positions are relative to the tree. Abseil (822 indexed files,
 about 420,000 names) gives a 75 MB file in about 2 s.
 
 The example parses with no time limit, so a busy machine does not change its
 output. The first lines say whether the answers are complete and name each
-skipped file with the limit that skipped it. One skipped file makes the whole
-tree incomplete, which hides every `outside` answer, so the command exits
-with status 2. Remove the skipped files from the tree before comparing.
+skipped file with the limit that skipped it. A skipped file can change answers through
+an intermediate type, alias or path, so the command exits with status 2.
+Remove the skipped files from the tree before comparing.
 
 Read every changed line and decide whether it got better or worse; the
 command does not judge. An answer that was right, or a list, on `main` and is

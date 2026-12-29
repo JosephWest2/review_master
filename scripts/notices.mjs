@@ -12,7 +12,9 @@ function notice(dir, name, version, license, source) {
     .filter(
       (f) =>
         f.isFile() &&
-        /^(?:(?:un|third-party-)?licen[cs]e|(?:third_party_)?notices?|copying|copyright)(?:\b|_)/i.test(f.name),
+        /^(?:(?:un|third-party-)?licen[cs]e|(?:third_party_)?notices?|copying|copyright)(?:\b|_)/i.test(
+          f.name,
+        ),
     )
     .map((f) => join(dir, f.name))
     .sort();
@@ -49,6 +51,7 @@ function notice(dir, name, version, license, source) {
 // Upstream texts inside published crates, in addition to the wrapper licenses.
 const nested = {
   "libdbus-sys": ["vendor/dbus/COPYING"],
+  onig_sys: ["oniguruma/COPYING"],
   "openssl-src": ["openssl/LICENSE.txt"],
   "regex-syntax": ["src/unicode_tables/LICENSE-UNICODE"],
   "tracing-core": ["src/spin/LICENSE"],
@@ -84,7 +87,12 @@ function crate(pkg) {
     ? `${repository}/tree/${commit}`
     : `https://crates.io/crates/${name}/${version}`;
   if (name.startsWith("tree-sitter-") && name !== "tree-sitter-language") {
-    const sha1 = commit || JSON.parse(read(join(dir, ".cargo_vcs_info.json"))).git.sha1;
+    const packed = commit || JSON.parse(read(join(dir, ".cargo_vcs_info.json"))).git.sha1;
+    // That commit of fluent-tooling was never published. This one has the same files.
+    const sha1 =
+      packed === "b55e44de2dfc65a4e5149fa1aa827b98d1f85f1c"
+        ? "39b017d2ec7f72a91a9850c7d943990c4339120b"
+        : packed;
     const own = ["tree-sitter-hcl", "tree-sitter-graphql"].includes(name);
     const queries = own
       ? []
@@ -98,14 +106,15 @@ function crate(pkg) {
     source += own
       ? `\nGrammar: ${repository}/tree/${sha1}\nReview Master writes its own highlight query for it.`
       : `\nGrammar and highlight queries: ${repository}/tree/${sha1}\n${queries.join("\n")}`;
-    if (["tree-sitter-make", "tree-sitter-proto"].includes(name)) {
+    if (["tree-sitter-fluent", "tree-sitter-make", "tree-sitter-proto"].includes(name)) {
       source += "\nReview Master renames some captures in this query.";
     }
     if (name === "tree-sitter-less") {
       source += "\nReview Master combines this query with the CSS query.";
     }
     if (name === "tree-sitter-go") {
-      source += "\nReview Master adds type captures for the operand of new and make and a lone type argument.";
+      source +=
+        "\nReview Master adds type captures for the operand of new and make and a lone type argument.";
     }
     if (name === "tree-sitter-typescript") {
       source +=
@@ -161,6 +170,16 @@ for (const pkg of metadata.packages) {
   if (pkg.source) crate(pkg);
 }
 
+// The packages of the syntax definitions in the binary, as audited at the commits
+// that the two-face crate packs. One without a license here must not be added.
+const definitions = read("scripts/licenses/definitions");
+for (const line of read("crates/intelligence/definitions.tsv").split("\n")) {
+  const name = line.split("\t")[1];
+  if (!definitions.includes(`--- ${name} (`)) throw new Error(`Missing license of ${name}`);
+}
+console.log("\n=== Syntax definitions for languages without a grammar ===\n");
+console.log(definitions);
+
 console.log("\n=== Symbols 0.0.25 (MIT, file and folder icons) ===\n");
 console.log(
   "https://github.com/miguelsolorio/vscode-symbols/tree/a405d32cca082d838ad7739b6d0044dea9dbbb79",
@@ -169,12 +188,15 @@ console.log(read("scripts/licenses/symbols"));
 
 console.log("\nProduction client packages and the Vite/Rolldown modulepreload polyfill");
 const { packages } = JSON.parse(read("client/package-lock.json"));
+// These fonts carry a copyright in their name table that their LICENSE lacks.
+const fonts = {
+  "node_modules/@fontsource/commit-mono":
+    "Copyright 2023 Commit Mono authors (https://github.com/eigilnikolajsen/commit-mono)",
+  "node_modules/@fontsource/source-code-pro":
+    "© 2023 Adobe (http://www.adobe.com/), with Reserved Font Name ‘Source’",
+};
 for (const [path, pkg] of Object.entries(packages)) {
   if (path && (!pkg.dev || path === "node_modules/vite" || path === "node_modules/rolldown")) {
-    if (path === "node_modules/@fontsource/commit-mono") {
-      // The font carries this copyright in its name table, separate from LICENSE.
-      console.log("Copyright 2023 Commit Mono authors (https://github.com/eigilnikolajsen/commit-mono)");
-    }
     notice(
       join("client", path),
       path.split("node_modules/").at(-1),
@@ -182,6 +204,7 @@ for (const [path, pkg] of Object.entries(packages)) {
       pkg.license,
       pkg.resolved,
     );
+    if (fonts[path]) console.log(`\n${fonts[path]}`);
   }
 }
 

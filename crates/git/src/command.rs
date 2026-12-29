@@ -2,7 +2,7 @@
 //! Git supplies cancellable access to packs, refs (including reftable) and
 //! the index. Gitoxide decodes objects, hashes content and computes diffs.
 use super::*;
-use anyhow::{anyhow, bail};
+use anyhow::anyhow;
 use std::{
     io::Seek,
     os::unix::{ffi::OsStringExt, process::CommandExt},
@@ -10,6 +10,127 @@ use std::{
     sync::{OnceLock, mpsc},
     thread,
 };
+
+/// What a command that wrote more than its limit says.
+pub(super) const TOO_LONG: &str = "git output limit exceeded";
+
+/// A Git command that failed. Git's own text can quote any file that the
+/// repository's configuration includes, so it stops here: only the reasons
+/// written below go further.
+#[derive(Debug)]
+pub(super) struct Failure {
+    status: std::process::ExitStatus,
+    reason: Option<String>,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "git exited with {}", self.status)?;
+        match &self.reason {
+            Some(reason) => write!(f, ": {reason}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl std::error::Error for Failure {}
+
+pub(super) const NO_BLOB: &str = "the file is not in that revision.";
+
+/// Why Git failed, in words for a person.
+pub(super) fn said(error: &anyhow::Error) -> Option<&str> {
+    error.downcast_ref::<Failure>()?.reason.as_deref()
+}
+
+/// What a person can do about Git's message, which is in English because the
+/// environment names no locale. A quoted value can hold any text, so compare
+/// the start or end of a line. Then one can at worst select a wrong reason.
+fn reason(message: &str, common: Option<&Path>) -> Option<String> {
+    let line = |start: &str| message.lines().find_map(|l| l.strip_prefix(start));
+    // The longer text means that the whole system has too many, not this process.
+    if message
+        .lines()
+        .any(|l| l.ends_with("Too many open files") || l.ends_with("Too many open files in system"))
+    {
+        return Some("Too many open files".into());
+    }
+    if line("error: unable to resolve config blob").is_some() {
+        return Some(NO_BLOB.into());
+    }
+    let fatal = line("fatal: ")?;
+    let starts = |starts: &[&str]| starts.iter().any(|s| fatal.starts_with(s));
+    let reason = if starts(&["detected dubious ownership", "unsafe repository"]) {
+        // The second is the wording of older Git.
+        "it belongs to another user. Open a clone of your own or change its owner. Review Master does not use Git's safe.directory setting."
+    } else if starts(&["failed to expand user dir"])
+        || line("error: could not expand include path").is_some()
+    {
+        // Git has no HOME here, so git status may find nothing wrong.
+        "a path in its Git configuration starts with ~, which Review Master does not expand. Write the whole path there."
+    } else if starts(&["unknown repository extension"]) {
+        return Some(format!(
+            "it uses {}, which this Git does not support. Update Git.",
+            extensions(message)
+        ));
+    } else if starts(&["repo version is 0, but v1-only extension"]) {
+        return Some(format!(
+            "it uses {}, which needs core.repositoryFormatVersion 1 in its Git configuration.",
+            extensions(message)
+        ));
+    } else if starts(&["Expected git repo version"]) {
+        "it uses a repository format that this Git does not support. Update Git."
+    } else if let Some((n, file)) = fatal
+        .strip_prefix("bad config line ")
+        .and_then(|rest| rest.split_once(" in file "))
+        .and_then(|(n, file)| Some((n.parse::<u32>().ok()?, own_settings(file, common)?)))
+    {
+        return Some(format!("line {n} of {file} is not valid."));
+    } else if fatal.ends_with(": Permission denied") {
+        "one of the files it needs cannot be read. Check their permissions."
+    } else if line("error: index uses ").is_some() || line("error: bad index version ").is_some() {
+        "its index needs a newer Git. Update Git."
+    } else if starts(&["index file corrupt", "unordered stage entries"])
+        || fatal.ends_with("index file smaller than expected")
+        // Of a split index.
+        || fatal.ends_with("index file open failed: No such file or directory")
+    {
+        "its index is damaged. Move away the file that git rev-parse --git-path index names, and run git reset there to build a new one. Your files stay as they are, but nothing is staged and a merge in progress ends."
+    } else if starts(&["not a git repository"]) {
+        "Git does not accept its HEAD, objects or refs."
+    } else {
+        "something in it or in its Git configuration is not valid. Run git status there to see what."
+    };
+    Some(reason.into())
+}
+
+/// The name of a repository's own configuration file. The name of an included
+/// file may come from another file, so it is not told.
+fn own_settings(file: &str, common: Option<&Path>) -> Option<String> {
+    let names = ["config", "config.worktree"];
+    let relative = file.strip_prefix(".git/").or(file.strip_prefix("./"));
+    if relative.is_some_and(|name| names.contains(&name)) {
+        return Some(format!("its {}", file.trim_start_matches("./")));
+    }
+    // In a linked worktree Git gives the whole path.
+    let (directory, name) = file.rsplit_once('/')?;
+    let (directory, common) = (Path::new(directory), common?);
+    let own = directory == common || directory.parent() == Some(common.join("worktrees").as_path());
+    (own && names.contains(&name)).then(|| diagnostic(file))
+}
+
+/// The names Git lists below its message. They are keys, never values.
+fn extensions(message: &str) -> String {
+    let names: Vec<_> = message
+        .lines()
+        .filter_map(|l| l.strip_prefix('\t'))
+        .filter(|n| n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .collect();
+    match names[..] {
+        [] => "a repository extension".into(),
+        [name] => format!("the repository extension {name}"),
+        _ => format!("the repository extensions {}", names.join(", ")),
+    }
+}
 
 impl Operation<'_> {
     fn installation(&mut self) -> Result<&'static (PathBuf, bool)> {
@@ -138,7 +259,7 @@ impl Operation<'_> {
             let limit = limit.min(budget);
             let mut bytes = Vec::new();
             output.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-            ensure!(bytes.len() <= limit, "git output limit exceeded");
+            ensure!(bytes.len() <= limit, TOO_LONG);
             Ok((bytes.len(), bytes))
         })
     }
@@ -194,9 +315,12 @@ impl Operation<'_> {
                 if let Some(status) = child.try_wait()? {
                     reaped = true;
                     if !status.success() {
-                        let message = String::from_utf8_lossy(&message)
-                            .replace(self.reader.root.to_string_lossy().as_ref(), "<repository>");
-                        bail!("git exited with {status}: {}", diagnostic(message.trim()));
+                        let common = match &self.reader.link {
+                            Some(repository::Link::Worktree(common)) => Some(common.as_path()),
+                            _ => None,
+                        };
+                        let reason = reason(&String::from_utf8_lossy(&message), common);
+                        return Err(Failure { status, reason }.into());
                     }
                     break;
                 }
@@ -328,30 +452,113 @@ mod tests {
     }
 
     #[test]
-    fn stderr_is_bounded_and_redacted() {
+    fn only_known_reasons_leave_a_failed_command() {
         let tmp = tempfile::tempdir().unwrap();
-        let reader = Reader::new(
+        let mut reader = Reader::new(
             tmp.path(),
             Arc::new(DirectoryStore::new(tmp.path()).unwrap()),
         )
         .unwrap();
-        let mut cmd = Command::new("sh");
-        cmd.args([
-            "-c",
-            r#"printf 'fatal: problem at %s %100000s' "$1" x >&2; exit 1"#,
-            "test",
-        ])
-        .arg(&reader.root);
-        let message = reader
-            .operation()
-            .run(cmd, &[], 10)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            message.contains("fatal: problem")
-                && !message.contains(reader.root.to_str().unwrap())
-                && message.len() < 5000,
-            "{message}"
-        );
+        reader.link = Some(repository::Link::Worktree("/repo/.git".into()));
+        // The texts of Git 2.36 and 2.43, some with a value from an included file.
+        for (text, expected) in [
+            (
+                "fatal: invalid mode for object creation: SECRET",
+                "Run git status",
+            ),
+            ("fatal: bad zlib compression level SECRET", "Run git status"),
+            (
+                "fatal: bad config line 1 in file SECRET/.git/config",
+                "Run git status",
+            ),
+            (
+                "fatal: bad config line 7 in file .git/config",
+                "line 7 of its .git/config",
+            ),
+            (
+                "fatal: failed to expand user dir in: '~SECRET/x'",
+                "Write the whole path",
+            ),
+            (
+                "error: could not expand include path '~SECRET'\nfatal: bad config line 7 in file .git/config",
+                "Write the whole path",
+            ),
+            (
+                "fatal: unsafe repository ('/SECRET' is owned by someone else)",
+                "belongs to another user",
+            ),
+            (
+                "fatal: Expected git repo version <= 1, found 99",
+                "Update Git",
+            ),
+            (
+                "fatal: unknown repository extensions found:\n\tone\n\ttwo\n\tnot SECRET",
+                "extensions one, two, which this Git does not support",
+            ),
+            (
+                "fatal: repo version is 0, but v1-only extension found:\n\tobjectformat",
+                "extension objectformat, which needs core.repositoryFormatVersion 1",
+            ),
+            (
+                "fatal: bad config line 7 in file ./config.worktree",
+                "line 7 of its config.worktree",
+            ),
+            (
+                "fatal: bad config line 7 in file /repo/.git/worktrees/w/config.worktree",
+                "line 7 of /repo/.git/worktrees/w/config.worktree",
+            ),
+            (
+                "fatal: bad config line 7 in file /repo/.git/SECRET",
+                "Run git status",
+            ),
+            (
+                "fatal: not a git repository: SECRET",
+                "HEAD, objects or refs",
+            ),
+            (
+                "error: bad index version 9\nfatal: index file corrupt",
+                "Update Git",
+            ),
+            ("fatal: index file corrupt", "index is damaged"),
+            (
+                "fatal: unordered stage entries for 'SECRET'",
+                "index is damaged",
+            ),
+            (
+                "fatal: .git/sharedindex.0: index file open failed: No such file or directory",
+                "index is damaged",
+            ),
+            (
+                "fatal: .git/index: index file open failed: Permission denied",
+                "Check their permissions",
+            ),
+            (
+                "error: index uses SECR extension, which we do not understand\nfatal: index file corrupt",
+                "Update Git",
+            ),
+            (
+                "fatal: .git/index: index file smaller than expected",
+                "index is damaged",
+            ),
+            (
+                "fatal: unable to access 'SECRET': Permission denied",
+                "Check their permissions",
+            ),
+            (
+                "fatal: unable to access 'SECRET': Too many open files in system",
+                "Too many open files",
+            ),
+            ("SECRET", "git exited"),
+        ] {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", r#"printf '%s\n%100000s' "$1" x >&2; exit 1"#, "test"])
+                .arg(text);
+            let error = reader.operation().run(cmd, &[], 10).unwrap_err();
+            let message = format!("{error:#}");
+            assert!(
+                message.contains(expected) && !message.contains("SECR"),
+                "{text}: {message}"
+            );
+        }
     }
 }

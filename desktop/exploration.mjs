@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { reviewComparison } from "./comparison.mjs";
+import { comparison, routesApply } from "./responses.mjs";
+import { exampleIndex } from "./scip.mjs";
 
 async function confirmSelection(page, side, expected) {
   await page.getByRole("button", { name: side, exact: true }).click();
@@ -32,6 +34,9 @@ async function branchMenus(page, repo, env) {
         return rows.every((row, i) => !i || row.top >= rows[i - 1].bottom);
       }),
     );
+    // A name on one line makes a row of about two lines at most.
+    const row = await list.locator("button").first().boundingBox();
+    assert.ok(row.height < 36, `a row takes ${row.height} px`);
     for (let i = 0; i < 14; i++) await field.press("ArrowDown");
     assert.ok(await list.evaluate((el) => el.scrollTop > 0));
     await field.fill("topic/");
@@ -58,7 +63,8 @@ async function branchMenus(page, repo, env) {
     });
     assert.equal(await visible(), false);
     await field.press("ArrowDown");
-    assert.equal(await chosen.getAttribute("title"), `refs/heads/${prefix}9`);
+    // The last row sends the text itself to Git.
+    assert.equal(await chosen.getAttribute("title"), "topic/");
     assert.ok(await visible());
     await field.fill("other/" + "x".repeat(90));
     assert.ok(await fits());
@@ -79,9 +85,12 @@ async function branchMenus(page, repo, env) {
   const last = list.getByTitle(`refs/heads/${prefix}9`, { exact: true });
   await compare.click();
   await last.click();
-  await compare.filter({ hasText: `${prefix}9` }).waitFor();
+  await comparison(page)
+    .filter({ hasText: `${prefix}9` })
+    .waitFor();
   await compare.click();
-  await last.waitFor();
+  // The chosen branch is listed before the others arrive.
+  await list.getByTitle(`refs/heads/${prefix}0`).waitFor();
   assert.match(await last.textContent(), /●/);
   assert.ok(
     await list.getByTitle("None", { exact: true }).evaluate((el) => el.matches(":first-child")),
@@ -114,9 +123,18 @@ async function branchMenus(page, repo, env) {
   await compare.filter({ hasText: "None" }).waitFor();
   const viewport = page.viewportSize();
   if (viewport) {
-    await page.setViewportSize({ width: 640, height: 260 });
     await compare.click();
     await last.waitFor();
+    // An open menu stays in a window that gets smaller.
+    await page.setViewportSize({ width: 640, height: 260 });
+    const menu = await page.locator(".picker:not(.leaving)").boundingBox();
+    assert.ok(menu.x + menu.width <= 640 && menu.y + menu.height <= 260, JSON.stringify(menu));
+    // The row for Enter differs from the one under the pointer.
+    const marks = () =>
+      list
+        .locator("button")
+        .evaluateAll((rows) => rows.filter((row) => getComputedStyle(row).boxShadow !== "none"));
+    assert.equal((await marks()).length, 1);
     for (let i = 0; i < 4; i++) await field.press("ArrowDown");
     assert.ok(
       await list
@@ -167,23 +185,38 @@ export async function testEditor(page, root, env, run, repo, path) {
     const choice = field.getByRole("combobox");
     assert.equal(await choice.inputValue(), "Typed command");
     assert.equal(await field.getByRole("textbox").count(), 3);
+    // The choice counts for the next key, even if it takes a while to save.
+    const save = Promise.withResolvers();
+    const hold = async (route) => {
+      await save.promise;
+      await route.continue();
+    };
+    await page.route("**/owner/change_settings", hold, { times: 1 });
+    await routesApply(page);
     await choice.selectOption("VS Code");
     await field.getByRole("textbox").first().waitFor({ state: "detached" });
-    await field.getByText("Modified").waitFor();
     await dialog.getByRole("button", { name: /Close/ }).click();
     await dialog.waitFor({ state: "detached" });
     await page.locator(".code .source").filter({ hasText: "new value" }).first().hover();
     await page.keyboard.press("o");
+    // What it waits for takes the place of the short message.
+    const waits = page.getByText(/^Opening .* once the settings are saved…$/);
+    await waits.waitFor();
+    save.resolve();
     await page.getByText(/^Opening .* in VS Code$/).waitFor();
+    await waits.waitFor({ state: "detached" });
     await opened(`--goto ${join(repo, path)}:3`);
     // Opening again does not hide an earlier failure.
     const shell = (script) =>
       run("config", "set", `editor.command=${JSON.stringify(["sh", "-c", script])}`);
-    shell("sleep 0.7; exit 13");
+    shell('for i in $(seq 500); do [ -e "$HOME/fail" ] && break; sleep 0.02; done; exit 13');
     await page.keyboard.press("o");
     await page.getByText(/^Opening .* in sh$/).waitFor();
     shell("exit 0");
+    const again = page.waitForRequest("**/owner/open_editor");
     await page.keyboard.press("o");
+    await again;
+    writeFileSync(join(env.HOME, "fail"), "");
     await failed("exit status: 13").waitFor();
     // A new message shows even when the notices are scrolled away from it.
     shell("exit 4");
@@ -262,6 +295,153 @@ export async function explorationPush(page, repo, agent, listens) {
     .filter({ hasText: "From the saved file" })
     .waitFor();
   await page.keyboard.press("Escape");
+}
+
+// Enter in Find a file before its list is there, which is held back here.
+async function earlyEnter(page, tree) {
+  const press = (key) => page.keyboard.press(key);
+  const field = page.getByRole("combobox", { name: "Find a file" });
+  const options = page.getByRole("listbox", { name: "Matching files" }).getByRole("option");
+  const hint = page.locator(".finder .hint");
+  const enter = async (query, then) => {
+    const files = Promise.withResolvers();
+    const hold = async (route) => {
+      const lost = route.request().postDataJSON().names && (await files.promise);
+      // The window can be closed by now, and its request with it.
+      await (lost ? route.abort() : route.continue()).catch(() => {});
+    };
+    await page.route(tree, hold);
+    await routesApply(page);
+    try {
+      await press("Control+p");
+      await field.fill(query);
+      await press("Enter");
+      await hint.filter({ hasText: "Loading" }).waitFor();
+      await then(files.resolve);
+    } finally {
+      files.resolve();
+      await page.unroute(tree, hold);
+    }
+  };
+  const opens = async (text) => {
+    await page.locator(".code .source").filter({ hasText: text }).first().waitFor();
+    assert.equal(await field.count(), 0);
+  };
+  const leaves = async () => {
+    await press("Escape");
+    await field.waitFor({ state: "detached" });
+  };
+  await enter("peek", async (release) => {
+    await leaves();
+    release();
+  });
+  await enter("peek", async (release) => {
+    release(true);
+    await hint.filter({ hasNotText: "Loading" }).waitFor();
+    await leaves();
+  });
+  await enter("peek", async (release) => {
+    await field.fill("pee");
+    release();
+    // A match opens in the same turn as it is listed, so the window would be gone.
+    await options.first().waitFor();
+    assert.ok(await field.isVisible());
+    await leaves();
+  });
+  // The list stays with its snapshot, and needs no other request.
+  const asked = [];
+  const ask = (r) => r.url().endsWith("/owner/file_tree") && asked.push(r.postDataJSON());
+  page.on("request", ask);
+  await press("Control+p");
+  await field.fill("labels");
+  await press("Enter");
+  await opens("new value");
+  assert.deepEqual(
+    asked.filter((r) => r.names),
+    [],
+  );
+  page.off("request", ask);
+  await page.reload();
+  await page.locator(".code .source").first().waitFor();
+  await enter("peek", async (release) => {
+    release();
+    await opens("function twice");
+  });
+}
+
+// Without a grammar the text comes first. Its colours leave the place and the
+// selection alone.
+export async function lateColours(page, root, env, rvw, pair) {
+  const repo = join(root, "late-colours");
+  mkdirSync(repo);
+  execFileSync("git", ["init", "-q"], { cwd: repo, env });
+  const ruby = Array.from({ length: 300 }, (_, i) => `def area_${i}; end\n`);
+  writeFileSync(join(repo, "late.rb"), ruby.join(""));
+  const rows = "**/owner/file_rows";
+  const colours = Array.from({ length: 3 }, () => Promise.withResolvers());
+  let asked = 0;
+  const hold = async (route) => {
+    const input = route.request().postDataJSON();
+    if (!input.colour) return route.continue();
+    const n = input.offset ? 3 : Math.min(asked, 2);
+    asked++;
+    // The first answer has no colours, as when the helper could not start. The
+    // second says that they come soon.
+    if (n < 2) {
+      await colours[0].promise;
+      const response = await route.fetch({ postData: { ...input, colour: false } });
+      return route.fulfill({ response, json: { ...(await response.json()), colouring: n > 0 } });
+    }
+    await colours[n - 1].promise;
+    if (n === 2) return route.continue();
+    const response = await route.fetch();
+    const page = await response.json();
+    page.head.syntax.limit = "Timeout";
+    await route.fulfill({ response, json: page });
+  };
+  await page.route(rows, hold);
+  execFileSync(rvw, ["late.rb"], { cwd: repo, env });
+  await pair();
+  await page.locator("#row-0 .source").filter({ hasText: "def area_0" }).waitFor();
+  await page.evaluate(() => {
+    const later = window.setTimeout;
+    window.setTimeout = (run, ms, ...rest) => {
+      if (ms !== 5000) return later(run, ms, ...rest);
+      window.tryAgain = run;
+    };
+  });
+  colours[0].resolve();
+  await page.waitForFunction(() => window.tryAgain);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  const code = page.locator(".code");
+  const state = () =>
+    code.evaluate((el) => [
+      el.scrollTop,
+      [...(CSS.highlights.get("selection") ?? [])].map(String).join(),
+    ]);
+  const arrive = async (name, gate) => {
+    const before = await state();
+    assert.equal(before[1], name);
+    gate.resolve();
+    await page.locator(".source .t-function").filter({ hasText: name }).first().waitFor();
+    assert.deepEqual(await state(), before);
+  };
+  assert.equal(await page.locator(".source [class^=t-]").count(), 0);
+  assert.equal(asked, 1);
+  await page.evaluate(() => window.tryAgain());
+  await arrive("area_1", colours[1]);
+  // The next page gets its colours after the first.
+  await code.evaluate((el) => {
+    el.scrollTop = 2000;
+  });
+  await page
+    .locator(".source")
+    .filter({ hasText: "def area_110" })
+    .dblclick({ position: { x: 50, y: 8 } });
+  await arrive("area_110", colours[2]);
+  await page.getByText("Colors incomplete: Timeout").waitFor();
+  await page.unroute(rows, hold);
 }
 
 export async function exploration(page, root, env, rvw, pair, { agent, path, listens }, phase) {
@@ -360,22 +540,74 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await search.fill("second line");
   await page.locator(".results button").nth(1).waitFor();
   await source("Changed on disk").waitFor();
+  // The folder of the open file comes before the files above it in the tree.
   await press("F8");
   await page.locator(".row.active").filter({ hasText: "second line" }).waitFor();
+  assert.equal(await source("Changed on disk").count(), 1);
   await press("F8");
-  await source("Changed on disk").waitFor();
+  await source("new value").waitFor();
   await press("Shift+F8");
+  await source("Changed on disk").waitFor();
+  await press("F8");
   await source("new value").waitFor();
   await button("Close locations").click();
+  await earlyEnter(page, "**/owner/file_tree");
   await press("Control+p");
-  await page
-    .getByLabel("Find a file", { exact: true })
-    .filter({ visible: true })
-    .last()
-    .fill("untr nested");
+  const field = page.getByRole("combobox", { name: "Find a file" });
+  const options = page.getByRole("listbox", { name: "Matching files" }).getByRole("option");
+  // The field names the row that Enter opens, and only that row is selected.
+  const active = async (path, position) => {
+    assert.equal(await field.evaluate((el) => el.ariaActiveDescendantElement?.title), path);
+    assert.deepEqual(
+      await options.evaluateAll((rows) =>
+        rows.flatMap((row, i) => (row.ariaSelected === "true" ? [i] : [])),
+      ),
+      [position],
+    );
+  };
+  // An id names one element, so it cannot hold a space.
+  const rowId = () => field.getAttribute("aria-activedescendant");
+  await field.fill("labels");
+  // The files can arrive after the text on a slow machine.
+  await options.filter({ hasText: "labels" }).first().waitFor();
+  await active(path, 0);
+  assert.doesNotMatch(await rowId(), /\s/);
+  await field.fill("untr nested");
   await page.locator(".finder .chosen mark").filter({ hasText: "untr" }).waitFor();
+  await active("nested/untracked.txt", 0);
+  await field.fill("se");
+  await options.nth(5).waitFor();
+  const next = await options.nth(1).getAttribute("title");
+  await press("ArrowDown");
+  await active(next, 1);
+  // A press on a row that is released elsewhere leaves the keyboard in the field.
+  await options.first().hover();
+  await page.mouse.down();
+  await field.hover();
+  await page.mouse.up();
+  assert.ok(await field.evaluate((el) => el === document.activeElement));
+  await press("ArrowUp");
+  await press("ArrowDown");
+  await active(next, 1);
+  const list = await field.getAttribute("aria-controls");
+  // A list that scrolls ignores the keyboard, so Tab must not stop on it.
+  const size = page.viewportSize();
+  await page.setViewportSize({ ...size, height: 300 });
+  await page.waitForFunction(() => {
+    const list = document.querySelector(".finder");
+    return list.scrollHeight > list.clientHeight;
+  });
+  await press("Tab");
+  assert.equal(await page.locator(".finder:focus, .finder :focus").count(), 0);
+  await page.setViewportSize(size);
+  await field.fill("untr nested");
   await press("Enter");
   await source("Changed on disk").waitFor();
+  // Two windows can be in the page while one fades.
+  await press("Control+p");
+  assert.notEqual(await field.getAttribute("aria-controls"), list);
+  await press("Escape");
+  await field.waitFor({ state: "detached" });
   await page.locator(".filter").click();
   await page.getByLabel("Include", { exact: true }).fill("^nested/");
   await page.getByLabel("Contains", { exact: true }).fill("second line");
@@ -453,6 +685,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   for (const state of ["hidden", "visible"]) {
     await press("d");
     await button("Unified").waitFor({ state });
+    await comparison(page).waitFor();
     assert.ok(Math.abs((await position(target)) - top) <= 1);
   }
   // Even an entire viewport of deletions has a place in the head.
@@ -462,6 +695,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await page.locator(".code .row.active").filter({ hasText: "head 101" }).waitFor();
   await press("d");
   await button("Unified").waitFor();
+  await comparison(page).waitFor();
   // Both comparisons are enabled, but the old base has 350 extra lines.
   // Its first visible deletion has no corresponding row in the new base.
   await row("selection-offset.txt").click();
@@ -545,7 +779,20 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   await atTip("has moved").waitFor();
   assert.ok((await reading.getAttribute("aria-description")).includes(capturedHead));
   assert.match(await button("Open in editor").getAttribute("aria-description"), /may differ/);
+  // Reload waits for a place that Back is still loading.
+  await row("extra.txt").click();
+  await source("automatic update").waitFor();
+  writeFileSync(join(repo, "extra.txt"), "changed again");
+  await button("Reload").waitFor({ timeout: 12000 });
+  const loads = "**/owner/get_exploration";
+  const landed = Promise.withResolvers();
+  await page.route(loads, (route) => landed.promise.then(() => route.continue()), { times: 1 });
+  const asked = page.waitForRequest(loads);
+  await page.keyboard.press("Alt+ArrowLeft");
+  await asked;
   await button("Reload").click();
+  await button("Reloading…").waitFor();
+  landed.resolve();
   await source("old column").waitFor();
   git("switch", "-q", "main");
   run(`${path}:3`, "--at", "HEAD", "--compare", "HEAD~1");
@@ -579,7 +826,52 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
       el === reading,
     );
   }
-  assert.match(await button("Open in editor").getAttribute("aria-description"), /working tree/);
+  // The tip goes back to the picker under the pointer when the focus leaves.
+  await reading.hover();
+  await against.focus();
+  await page.locator(".selector[aria-label=At]:not([data-tip])").waitFor();
+  await page.locator(".code").focus();
+  await page.locator(".selector[aria-label=At][data-tip]").waitFor();
+  const editor = button("Open in editor");
+  assert.match(await editor.getAttribute("aria-description"), /reading a snapshot/);
+  // Keyboard focus looks different from the outline of the side being read.
+  await page.locator(".code").hover();
+  await reading.focus();
+  await page.keyboard.press("Tab");
+  const alike = await page.evaluate(() => {
+    const root = document.documentElement;
+    const { theme } = root.dataset;
+    const style = (name) => getComputedStyle(document.querySelector(`[aria-label="${name}"]`));
+    const schemes = [
+      "One Dark",
+      "GitHub Dark",
+      "Dracula",
+      "Nord",
+      "GitHub Light",
+      "Solarized Light",
+    ];
+    const same = schemes.filter((scheme) => {
+      root.dataset.theme = scheme;
+      return style("Compare with").outlineColor === style("At").borderLeftColor;
+    });
+    root.dataset.theme = theme;
+    return same;
+  });
+  assert.deepEqual(alike, []);
+  // One tip shows, and the focused picker has it again after the pointer.
+  const onlyTip = (name) =>
+    page.waitForFunction((name) => {
+      const tips = [...document.querySelectorAll(".selector, .editorTip")].filter(
+        (el) => !["none", "normal"].includes(getComputedStyle(el, "::after").content),
+      );
+      return tips.length === 1 && tips[0].ariaLabel === name;
+    }, name);
+  await reading.hover();
+  await onlyTip("At");
+  await page.locator(".code").hover();
+  await onlyTip("Compare with");
+  await editor.hover();
+  await onlyTip("Open in editor");
   // Hover must check HEAD again even if the same picker still has focus.
   await against.hover();
   await reading.focus();
@@ -661,11 +953,12 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     await page.locator('.picker [title="refs/heads/main"]').waitFor();
     await picker.fill(input);
     await picker.press("Enter");
-    await button("Compare with")
+    await comparison(page)
       .filter({ hasText: input.slice(0, 8) })
       .waitFor();
-    await confirmSelection(page, "Compare with", expected);
+    // Without the code there is nothing to give the focus back to.
     await source("old column").waitFor();
+    await confirmSelection(page, "Compare with", expected);
   }
   agent("withdraw", { review_id: tagged.review_id });
 
@@ -697,20 +990,21 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   const captured = Promise.withResolvers();
   const release = Promise.withResolvers();
   const finished = Promise.withResolvers();
-  await page.route(
-    "**/owner/refs",
-    async (route) => {
-      try {
-        const response = await route.fetch();
-        captured.resolve();
-        await release.promise;
-        await route.fulfill({ response });
-      } finally {
-        finished.resolve();
-      }
-    },
-    { times: 1 },
-  );
+  let caught = false;
+  // The tip of a picker asks for refs too, when the pointer rests on it.
+  const hold = async (route) => {
+    if (caught || route.request().postDataJSON().details) return route.continue();
+    caught = true;
+    try {
+      const response = await route.fetch();
+      captured.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    } finally {
+      finished.resolve();
+    }
+  };
+  await page.route("**/owner/refs", hold);
   try {
     await button("At").click();
     await captured.promise;
@@ -718,7 +1012,6 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     await button("Compare with").click();
     await picker.fill("switch-new");
     await page.locator('.picker [title="refs/heads/switch-new"]').waitFor();
-    await picker.press("ArrowDown");
     assert.equal(
       await page.locator(".picker .chosen").getAttribute("title"),
       "refs/heads/switch-new",
@@ -727,6 +1020,7 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
     release.resolve();
   }
   await finished.promise;
+  await page.unroute("**/owner/refs", hold);
   await page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );
@@ -875,4 +1169,57 @@ export async function exploration(page, root, env, rvw, pair, { agent, path, lis
   }
   await page.setViewportSize(viewport);
   assert.deepEqual(errors, []);
+}
+
+// Only a Git filter could tell whether the file changed, and it is not run.
+export async function filteredFiles(page, root, env, rvw, pair) {
+  const repo = join(root, "filtered");
+  mkdirSync(repo);
+  const git = (...args) => execFileSync("git", args, { cwd: repo, env });
+  git("init", "-q");
+  git("config", "filter.nb.clean", "sed s/OUT.*//");
+  writeFileSync(join(repo, ".gitattributes"), "*.nb filter=nb\n");
+  writeFileSync(join(repo, "a.nb"), "limit = 1\nOUT x\n");
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "one");
+  writeFileSync(join(repo, "a.nb"), "limit = 9\nOUT x\n");
+  execFileSync(rvw, ["a.nb", "--compare", "HEAD"], { cwd: repo, env });
+  await pair();
+  const hint = page.locator(".hint").filter({ hasText: "Filtered files may have changed" });
+  await hint.waitFor();
+  assert.equal(await hint.getAttribute("title"), "a.nb");
+  await page.getByText("May have changed. Only its Git filter or encoding could tell").waitFor();
+  assert.equal(await page.getByText(/RawFilter|MaybeChanged|Unchanged in/).count(), 0);
+}
+
+// The commit has the tree that the index was built for.
+export async function indexAfterCommit(page, root, env, rvw, pair) {
+  const repo = join(root, "committed");
+  mkdirSync(repo);
+  const git = (...args) => execFileSync("git", args, { cwd: repo, env });
+  const user = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"];
+  const commit = () => {
+    git("add", ".");
+    git(...user, "commit", "-qm", "example");
+  };
+  git("init", "-q");
+  writeFileSync(join(repo, ".gitignore"), "*.scip\n");
+  writeFileSync(join(repo, "a.ts"), "one();\n");
+  commit();
+  writeFileSync(join(repo, "a.ts"), "two();\n");
+  writeFileSync(join(repo, "a.scip"), exampleIndex("a.ts"));
+  execFileSync(rvw, ["index", "attach", "WORKTREE", "a.scip"], { cwd: repo, env });
+  execFileSync(rvw, ["a.ts"], { cwd: repo, env });
+  await pair();
+  const footer = page.locator("footer");
+  await footer.getByRole("button", { name: "Indexes · SCIP" }).waitFor();
+  const shown = page.url();
+  await page.evaluate(() => {
+    window.stayed = true;
+  });
+  commit();
+  await page.waitForURL((url) => url.href !== shown);
+  await page.locator(".source").filter({ hasText: "two()" }).first().waitFor();
+  await footer.getByRole("button", { name: "Indexes · SCIP" }).waitFor();
+  assert.ok(await page.evaluate(() => window.stayed));
 }

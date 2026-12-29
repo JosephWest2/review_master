@@ -1,7 +1,8 @@
-//! Cold snapshot build, whole-file resolution and individual warm lookups.
+//! Cold snapshot build, all links of a file as the app sends them, and individual warm lookups.
+//! Name a file several times to see warm passes.
 //! Pass a repository root, a JSON array of {path,line,column}, then optional file paths.
 use rvw_git::{DirectoryStore, Reader};
-use rvw_intelligence::navigation::Index;
+use rvw_intelligence::navigation::{Candidates, Index};
 use rvw_server::navigation::Blobs;
 use serde_json::{Value, json};
 use std::{
@@ -32,13 +33,18 @@ fn main() -> anyhow::Result<()> {
         elapsed
     );
     for path in args {
+        // As the app fills its pages, with the list of candidates of each name.
         let start = Instant::now();
-        let links = index.links(&path).collect::<Vec<_>>();
+        let mut lists = Candidates::default();
+        let links = (index.identifiers(&path, 0))
+            .map(|id| id.preload(&mut lists))
+            .collect::<Vec<_>>();
         let compute = start.elapsed();
-        let bytes = serde_json::to_vec(&links)?.len();
+        let bytes = serde_json::to_vec(&(&links, lists.answers()))?.len();
         eprintln!(
-            "{path} identifiers {} compute {:?} with JSON {:?} bytes {bytes}",
+            "{path} identifiers {} lists {} compute {:?} with JSON {:?} bytes {bytes}",
             links.len(),
+            lists.answers().len(),
             compute,
             start.elapsed()
         );

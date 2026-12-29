@@ -55,6 +55,8 @@ pub struct Api {
     grants: Arc<Mutex<Vec<Grant>>>,
     pub(super) desktop: desktop::Desktop,
     pub(super) builds: Arc<indexing::Builds>,
+    pub(super) watches: Arc<indexing::Watches>,
+    pub(super) folders: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Api {
@@ -72,8 +74,9 @@ impl Api {
 
         let current = Arc::new(std::sync::RwLock::default());
         let live = Arc::new(settings::Live(current.clone()));
-        let objects =
-            Arc::new(DirectoryStore::new(dir.join("objects"))?.with_configuration(live.clone()));
+        let path = dir.join("objects");
+        std::fs::create_dir_all(&path).map_err(|e| Error::file("create", &path, &e))?;
+        let objects = Arc::new(DirectoryStore::new(path)?.with_configuration(live.clone()));
         let code = Arc::new(Code::new(objects).with_configuration(live));
         let settings =
             settings::Manager::open(config, dir.join("reviews.sqlite"), code.clone(), current)
@@ -90,6 +93,8 @@ impl Api {
             grants: Default::default(),
             desktop: Default::default(),
             builds: Default::default(),
+            watches: Default::default(),
+            folders: Default::default(),
         })
     }
 
@@ -256,6 +261,8 @@ impl Api {
         let (status, code) = match err {
             Error::Missing(_) | Error::Removed => (StatusCode::NOT_FOUND, "missing"),
             Error::Descriptors => (StatusCode::SERVICE_UNAVAILABLE, "exhausted"),
+            Error::Locked(_) => (StatusCode::SERVICE_UNAVAILABLE, "internal"),
+            Error::File(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
             Error::SettingsConflict(_)
             | Error::Conflict(_)
             | Error::Claimed(_)
@@ -369,21 +376,21 @@ async fn agent(
         );
     }
     if command_line && name == "explore" {
-        return match parse(&api, &body, false) {
+        return match parse(&api, &body) {
             Ok(input) => {
                 let mut result = api.explore(input).await;
                 api.instruct(&mut result);
                 api.respond(result)
             }
-            Err(message) => failure(StatusCode::BAD_REQUEST, "invalid", message),
+            Err(message) => failure(StatusCode::BAD_REQUEST, "invalid", &message),
         };
     }
     let Some(op) = operations::OPERATIONS.iter().find(|op| op.name == name) else {
         return failure(StatusCode::NOT_FOUND, "missing", "Unknown agent operation");
     };
-    let input = match parse(&api, &body, op.requires_unique_fields()) {
+    let input = match parse(&api, &body) {
         Ok(input) => input,
-        Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
+        Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", &message),
     };
     // Never park a wait in the slots reserved for short commands. At the
     // file budget, still check for events and return the usual poll cursor.
@@ -412,6 +419,13 @@ async fn agent(
     } else {
         api.command_line(op, input).await
     };
+    if matches!(
+        op.action,
+        operations::Action::Submit | operations::Action::Revise | operations::Action::Amend
+    ) {
+        // The file lists of a large repository. The reply does not wait for it.
+        tokio::task::spawn_blocking(crate::viewer::trim);
+    }
     if let Ok(value) = &mut result {
         api.next(op.action, &caller, value).await;
     }
@@ -437,23 +451,21 @@ async fn agent(
 const CREDENTIAL: &str =
     "Input refused because it looks like it contains a Review Master credential";
 
-fn parse(api: &Api, body: &Bytes, unique: bool) -> Result<Value, &'static str> {
-    let value = if unique {
-        operations::RequestJson::unique(body).map_err(|error| {
-            if error.is_data() {
-                "Duplicate field in request"
-            } else {
-                "Expected a JSON object"
-            }
-        })?
-    } else {
-        serde_json::from_slice::<Value>(body).map_err(|_| "Expected a JSON object")?
-    };
+fn parse(api: &Api, body: &Bytes) -> Result<Value, String> {
+    let operations::RequestJson { value, repeated } =
+        serde_json::from_slice(body).map_err(|_| "Expected a JSON object")?;
+    if let Some(field) = repeated {
+        return Err(if api.sensitive(&field) {
+            CREDENTIAL.into()
+        } else {
+            operations::duplicate(&field)
+        });
+    }
     if !value.is_object() {
-        return Err("Expected a JSON object");
+        return Err("Expected a JSON object".into());
     }
     if api.sensitive(&value.to_string()) {
-        return Err(CREDENTIAL);
+        return Err(CREDENTIAL.into());
     }
     Ok(value)
 }
@@ -497,7 +509,7 @@ async fn inbox(State(api): State<Api>, Path(after): Path<String>, headers: Heade
             Ok(json!({
                 "queue": queue,
                 "history": history,
-                "repositories": api.store.repositories().await?,
+                "repositories": api.repositories().await?,
                 "cursor": cursor,
                 "arrivals": arrivals,
             }))
@@ -509,7 +521,7 @@ async fn inbox(State(api): State<Api>, Path(after): Path<String>, headers: Heade
 async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Request) -> Response {
     // Browser streams use the public listener. A paired local program
     // cannot turn a short private command slot into another long poll.
-    if matches!(name.as_str(), "settings_events" | "events")
+    if matches!(name.as_str(), "settings_events" | "events" | "viewer_offer")
         && request
             .extensions()
             .get::<Arc<tokio::sync::Semaphore>>()
@@ -533,9 +545,9 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
         Ok(body) => body,
         Err(error) => return error.into_response(),
     };
-    let input = match parse(&api, &body, name == "amend_review") {
+    let input = match parse(&api, &body) {
         Ok(input) => input,
-        Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", message),
+        Err(message) => return failure(StatusCode::BAD_REQUEST, "invalid", &message),
     };
     if name == "open_link" {
         let path = input["path"].as_str().unwrap_or_default();
@@ -546,7 +558,8 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
                 "Expected a review or item link",
             );
         }
-        return api.respond(Ok(json!({"opened": api.desktop.show(path).await})));
+        let opened = api.desktop.show(path).await.is_some();
+        return api.respond(Ok(json!({"opened": opened})));
     }
     if name == "settings_events" {
         let Some(after) = input["after"].as_i64().filter(|&id| id >= 0) else {
@@ -572,7 +585,13 @@ async fn owner(State(api): State<Api>, Path(name): Path<String>, request: Reques
     }
     if matches!(
         name.as_str(),
-        "file_rows" | "file_tree" | "markdown" | "navigation" | "editor_status" | "open_editor"
+        "file_rows"
+            | "file_tree"
+            | "markdown"
+            | "navigation"
+            | "source_lines"
+            | "editor_status"
+            | "open_editor"
     ) {
         return match api.viewer_request(&name, input).await {
             Ok(response) => response,
@@ -630,7 +649,14 @@ async fn review(State(api): State<Api>, uri: Uri, headers: HeaderMap) -> Respons
             .get("sec-fetch-dest")
             .is_some_and(|v| v == "document")
     {
-        return axum::response::Html(r#"<!doctype html><title>Review Master</title><script type="module" src="/handoff.js"></script>Opening review…"#).into_response();
+        // The page itself knows a reload from a link, and starts the reader in place,
+        // so that a tab keeps its scroll and layout.
+        return axum::response::Html(include_str!("../../../client/dist/index.html").replacen(
+            r#"<script type="module" crossorigin src="#,
+            r#"<script type="module" src="/handoff.js" data-reader="#,
+            1,
+        ))
+        .into_response();
     }
     asset(Uri::from_static("/")).await
 }

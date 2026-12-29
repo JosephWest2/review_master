@@ -12,8 +12,20 @@ use std::path::PathBuf;
 fn invalid(message: impl Into<String>) -> Error {
     Error::Invalid(message.into())
 }
+/// Why a repository cannot be used, in Git's or our words where they help.
+fn unusable(error: anyhow::Error, otherwise: &str) -> Error {
+    if rvw_git::exhausted(&error) {
+        Error::Descriptors
+    } else if let Some(refusal) = rvw_git::refusal(&error) {
+        invalid(refusal.to_string())
+    } else if format!("{error:#}").contains("timed out") {
+        invalid("Git timed out checking the working tree")
+    } else {
+        invalid(otherwise)
+    }
+}
 fn decode<T: DeserializeOwned>(v: Value) -> Result<T> {
-    serde_json::from_value(v).map_err(|e| invalid(e.to_string()))
+    serde_json::from_value(v).map_err(|e| invalid(rvw_core::misfit(&e)))
 }
 pub(super) fn review(v: &Value) -> Result<Id> {
     core::review_id::parse::<serde_json::Error>(v.as_str().unwrap_or_default())
@@ -33,7 +45,11 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
     for (name, value) in obj {
         let rule = &schema["properties"][name];
         if rule.is_null() {
-            return Err(invalid(format!("Unknown field for {}", op.name)));
+            return Err(invalid(format!(
+                "Unknown field {} for {}",
+                core::quoted(name),
+                op.name
+            )));
         }
         let valid = if let Some(values) = rule["enum"].as_array() {
             values.contains(value)
@@ -48,7 +64,9 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
                         }
                 }),
                 Some("array") => value.is_array(),
-                Some("object") => value.is_object(),
+                Some("object") => value.as_object().is_some_and(|fields| {
+                    name != "environment" || fields.values().all(Value::is_string)
+                }),
                 Some("boolean") => value.is_boolean(),
                 _ if name == "wait" => value.is_boolean() || value.is_u64(),
                 _ => {
@@ -57,13 +75,20 @@ fn validate(op: &Operation, v: &Value) -> Result<()> {
                             && name == "files"
                             && (value.is_object() || value.is_null()))
                         || (op.action == Action::Show && name == "compare" && value.is_u64())
-                        || (name == "base" && value.is_null())
+                        || (matches!(name.as_str(), "base" | "cursor") && value.is_null())
                         || (name == "options" && value.is_array())
                 }
             }
         };
         if !valid {
-            return Err(invalid(format!("Invalid {name} for {}", op.name)));
+            let mut message = format!("Invalid {name} for {}", op.name);
+            if let Some(values) = rule["enum"].as_array() {
+                let values: Vec<_> = values.iter().filter_map(Value::as_str).collect();
+                message += &format!(". Expected one of {}.", values.join(", "));
+            } else if name == "environment" {
+                message += r#". Expected an object of texts, such as {"PATH":"/usr/bin"}."#;
+            }
+            return Err(invalid(message));
         }
     }
     if op.action == Action::List && obj.contains_key("repo") == (v["all_repositories"] == true) {
@@ -265,6 +290,28 @@ impl Api {
         Ok(name)
     }
 
+    /// The last used first, and those whose folder is gone at the end. A disk that does
+    /// not answer holds up one thread, and the list only for a moment.
+    pub(crate) async fn repositories(&self) -> Result<Vec<String>> {
+        let all = self.store.repositories().await?;
+        let mut sorted = all.clone();
+        let turn = self.folders.clone();
+        let sort = async {
+            let turn = turn.lock_owned().await;
+            tokio::task::spawn_blocking(move || {
+                let _turn = turn;
+                sorted.sort_by_cached_key(|path| !std::path::Path::new(path).is_dir());
+                sorted
+            })
+            .await
+        };
+        Ok(
+            tokio::time::timeout(std::time::Duration::from_millis(250), sort)
+                .await
+                .map_or(all, |sorted| sorted.unwrap_or_default()),
+        )
+    }
+
     /// The repository of a path, without adding it to the reader's list.
     async fn resolve_scope(&self, path: &str, action: Action) -> Result<String> {
         let path = PathBuf::from(path);
@@ -284,48 +331,62 @@ impl Api {
                 |p: &std::path::Path| p.parent().is_none() || Some(p) == home.as_deref();
             if forbidden(&path) {
                 return Err(invalid(
-                    "Choose a directory other than the filesystem root or home directory",
+                    "The home directory and the filesystem root cannot be opened, nor a file directly in them. Choose a directory further in",
                 ));
             }
+            let works_without_tree = matches!(
+                action,
+                Action::Add | Action::GetList | Action::SetList | Action::RemoveList | Action::Wait
+            );
             for root in path.ancestors() {
                 if root.file_name().is_some_and(|n| n == ".git") {
                     return Err(invalid("Choose a working directory outside Git metadata"));
                 }
-                if !root
-                    .join(".git")
-                    .try_exists()
-                    .map_err(|_| invalid("Cannot inspect the repository path"))?
-                {
+                let found = rvw_git::repository_at(root)
+                    .map_err(|e| unusable(e.into(), "Cannot inspect the repository path"))?;
+                let Some(found) = found else {
                     continue;
-                }
-                if forbidden(root)
-                    || !code
-                        .reader(
-                            root.to_str()
-                                .ok_or_else(|| invalid("Expected a UTF-8 path"))?,
-                        )
-                        .and_then(|reader| reader.is_worktree_root())
-                        .map_err(|error| {
-                            if rvw_git::exhausted(&error) {
-                                Error::Descriptors
-                            } else if format!("{error:#}").contains("timed out") {
-                                invalid("Git timed out checking the working tree")
-                            } else {
-                                invalid("Git failed to check the working tree")
-                            }
-                        })?
-                {
+                };
+                if forbidden(root) {
                     return Err(invalid("Expected a Git working tree"));
+                }
+                let bare = found == rvw_git::Repository::Bare;
+                if bare && (root != path || root.ancestors().any(|p| p.ends_with(".git"))) {
+                    return Err(invalid("Choose a working directory outside Git metadata"));
+                }
+                let failed = |e| unusable(e, "Git failed to check the working tree");
+                let reader = code
+                    .reader(
+                        root.to_str()
+                            .ok_or_else(|| invalid("Expected a UTF-8 path"))?,
+                    )
+                    .map_err(failed)?;
+                let checkout = reader.is_worktree_root().map_err(failed)?;
+                if bare {
+                    if works_without_tree {
+                        break;
+                    }
+                    return Err(invalid(format!(
+                        "{} is a bare repository, which has no working tree. Use a checkout of it.",
+                        root.display()
+                    )));
+                }
+                if !checkout {
+                    return Err(invalid("Expected a Git working tree"));
+                }
+                if reader.in_empty_submodule(&path).map_err(failed)? {
+                    return Err(invalid(format!(
+                        "{} is in a submodule that is not checked out. Run git submodule update --init, or choose a directory of {}.",
+                        path.display(),
+                        root.display()
+                    )));
                 }
                 return root
                     .to_str()
                     .map(String::from)
                     .ok_or_else(|| invalid("Expected a UTF-8 path"));
             }
-            if !matches!(
-                action,
-                Action::Add | Action::GetList | Action::SetList | Action::RemoveList | Action::Wait
-            ) {
+            if !works_without_tree {
                 return Err(invalid("This operation needs a Git working tree"));
             }
             path.into_os_string()
@@ -385,15 +446,10 @@ impl Api {
                 } else {
                     None
                 };
-                let language = v["language"]
-                    .as_str()
-                    .map(|l| {
-                        crate::indexing::recipe(l)
-                            .map(|r| r.language)
-                            .ok_or_else(|| rvw_core::Error::Invalid("Unknown language".into()))
-                    })
-                    .transpose()?;
-                let project = v["project"].as_str().map(str::to_owned);
+                let language = v["language"].as_str();
+                let language = language.map(crate::indexing::slot).transpose()?;
+                let project = v["project"].as_str();
+                let project = project.map(crate::indexing::spelled).transpose()?;
                 self.change_index(
                     scope,
                     decode(v["commit"].take())?,
@@ -456,7 +512,13 @@ impl Api {
                 let submitted = (!submitted.is_empty())
                     .then(|| decode(submitted.into()))
                     .transpose()?;
-                self.receipt(db.amend_with(session, key, decode(v)?, submitted).await?)
+                let receipt = db.amend_with(session, key, decode(v)?, submitted).await?;
+                // Show which of the two reasons the call set.
+                let reasons =
+                    [&receipt.revision.why, &receipt.revision.notes_why].map(|r| json!(r));
+                let mut result = self.receipt(receipt);
+                [result["why"], result["notes_why"]] = reasons;
+                result
             }
             Add => {
                 let (target, url) = if scope.is_empty() {
@@ -571,6 +633,8 @@ impl Api {
                 rev["title"] = json!(state.revision.title);
                 rev["notes"] = json!(state.revision.notes);
                 rev["summary"] = json!(state.revision.summary);
+                rev["why"] = json!(state.revision.why);
+                rev["notes_why"] = json!(state.revision.notes_why);
                 rev["rules"] = crate::settings::agent_rules(&state.revision.rules);
                 rev["response"] = json!(state.response);
                 attribute_answer(&mut rev["response"]);
@@ -733,13 +797,12 @@ impl Api {
         }
         let reader = if let Some(path) = input["repo"].as_str() {
             let scope = self.scope(path, op.action).await?;
-            Some(self.code.reader(&scope).map_err(|e| {
-                if rvw_git::exhausted(&e) {
-                    Error::Descriptors
-                } else {
-                    invalid("Cannot open repository")
-                }
-            })?)
+            let code = self.code.clone();
+            // Opening a submodule waits for Git.
+            let reader = tokio::task::spawn_blocking(move || code.reader(&scope))
+                .await
+                .map_err(|_| Error::Panic)?;
+            Some(reader.map_err(|e| unusable(e, "Cannot open repository"))?)
         } else {
             None
         };
@@ -824,7 +887,13 @@ impl Api {
         }
         if matches!(
             action,
-            "viewer_start" | "viewer_state" | "viewer_notes" | "viewer_close"
+            "viewer_start"
+                | "viewer_state"
+                | "viewer_notes"
+                | "viewer_offer"
+                | "viewer_offered"
+                | "viewer_open"
+                | "viewer_close"
         ) {
             return self.viewer_owner(browser.id(), action, v).await;
         }
@@ -835,6 +904,9 @@ impl Api {
             return self
                 .get_exploration(&decode::<String>(v["exploration_id"].take())?)
                 .await;
+        }
+        if action == "place_drafts" {
+            return self.place_drafts(v).await;
         }
         if action == "refs" {
             let details = v["details"] == true;
@@ -855,7 +927,7 @@ impl Api {
         if action == "inbox" {
             let (queue, history) = self.store.inbox().await?;
             return Ok(
-                json!({"queue":queue,"history":history,"repositories":self.store.repositories().await?}),
+                json!({"queue":queue,"history":history,"repositories":self.repositories().await?}),
             );
         }
         if action == "events" {
@@ -964,7 +1036,13 @@ impl Api {
             "opened" | "set_flag" | "close_review" | "undo_response" | "hold_comments" | "publish"
         ) {
             match action {
-                "opened" => self.store.opened(id).await?,
+                "opened" => {
+                    self.store.opened(id, decode(v["revision"].take())?).await?;
+                    if v["agent"] != true {
+                        let entry = self.store.get_review(id).await?;
+                        self.store.use_scope(entry.review.scope);
+                    }
+                }
                 "set_flag" => {
                     self.store
                         .set_flag(id, decode(v["flagged"].take())?)

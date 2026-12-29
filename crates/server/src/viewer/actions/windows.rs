@@ -8,6 +8,12 @@ use tokio::{sync::watch, time::Instant};
 
 const ROUTING_AGE: Duration = Duration::from_secs(5);
 
+/// The names of a comparison, in the requests of a page and its context.
+pub(in crate::viewer) type Shot = [Value; 4];
+pub(in crate::viewer) fn shot(names: &Value) -> Shot {
+    ["review_id", "revision", "base_revision", "exploration_id"].map(|name| names[name].clone())
+}
+
 fn empty_context(shot: Value) -> Value {
     json!({"snapshot":shot,"files":{},"file":null,"note":null,"visible":null,"selection":null,"target":null})
 }
@@ -25,9 +31,13 @@ pub(super) fn update_context(context: &mut Value, shot: Value, files: Value) {
 pub(super) struct Window {
     pub id: String,
     pub context: Value,
+    /// Who asked for it.
+    pub agent: String,
     repo: String,
     browser: Option<i64>,
     launching: bool,
+    offered: bool,
+    held: bool,
     used: Instant,
     seen: Instant,
     reported: u64,
@@ -42,10 +52,13 @@ impl Window {
         getrandom::fill(&mut bytes).map_err(|_| invalid("Cannot allocate a window handle"))?;
         Ok(Self {
             id: format!("vw_{:032x}", u128::from_le_bytes(bytes)),
+            agent: String::new(),
             repo,
             context: empty_context(shot),
             browser: None,
             launching: true,
+            offered: false,
+            held: false,
             used: Instant::now(),
             seen: Instant::now(),
             reported: 0,
@@ -53,6 +66,10 @@ impl Window {
             last: 0,
             queue: VecDeque::new(),
         })
+    }
+    /// A notice in the desktop window offers it, and nobody has opened it yet.
+    pub fn waits(&self) -> bool {
+        self.offered && self.browser.is_none()
     }
 }
 
@@ -74,7 +91,14 @@ impl Windows {
     fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<String, Window>> {
         let mut entries = self.entries.lock().unwrap();
         entries.retain(|_, w| {
-            w.seen.elapsed() < Duration::from_secs(if w.browser.is_some() { 35 } else { 60 })
+            let limit = if w.browser.is_some() {
+                Duration::from_secs(35)
+            } else if w.offered {
+                ROUTING_AGE
+            } else {
+                Duration::from_secs(60)
+            };
+            w.held || w.seen.elapsed() < limit
         });
         entries
     }
@@ -126,8 +150,39 @@ impl Windows {
             .max_by_key(|w| w.used)
             .cloned())
     }
+    pub fn shows(&self, repo: &str) -> bool {
+        let entries = self.entries();
+        entries
+            .values()
+            .any(|w| w.repo == repo && w.browser.is_some())
+    }
+    /// Whether a window that is still there shows one of these.
+    pub fn show(&self, shots: &[Shot]) -> bool {
+        self.entries().values().any(|w| {
+            w.seen.elapsed() < ROUTING_AGE && shots.contains(&shot(&w.context["snapshot"]))
+        })
+    }
+    #[cfg(test)]
+    pub fn open(&self, repo: &str, snapshot: Value) {
+        let mut window = Window::new(repo.into(), snapshot).unwrap();
+        window.browser = Some(1);
+        self.entries().insert(window.id.clone(), window);
+    }
     pub fn notes_changed(&self) {
         self.wake.send_modify(|epoch| *epoch += 1);
+    }
+    /// The explorations in the windows that are still there.
+    pub fn explorations(&self) -> Vec<String> {
+        let entries = self.entries();
+        let shown = entries.values().map(|w| &w.context["snapshot"]);
+        shown
+            .filter_map(|shot| Some(shot["exploration_id"].as_str()?.to_owned()))
+            .collect()
+    }
+    #[cfg(test)]
+    pub fn open_exploration(&self, id: &str) {
+        let window = Window::new("test".into(), json!({"exploration_id":id})).unwrap();
+        self.entries().insert(window.id.clone(), window);
     }
     pub(super) fn publish(
         &self,
@@ -184,7 +239,33 @@ impl Windows {
     }
 }
 
+/// The request of a page that has the notice. It ends with the page, whether the person
+/// goes elsewhere or the page crashes, so that nobody has to say so.
+struct Offer(Api, String);
+
+impl Drop for Offer {
+    fn drop(&mut self) {
+        let windows = &self.0.viewer.actions;
+        let mut entries = windows.entries();
+        if let Some(w) = entries.get_mut(&self.1)
+            && std::mem::take(&mut w.held)
+            && w.browser.is_none()
+        {
+            entries.remove(&self.1);
+            windows.wake.send_modify(|_| {});
+        }
+    }
+}
+
 impl Api {
+    /// The page with the notice asks to hold it in a moment, if it has not done so.
+    pub(crate) fn offered(&self, id: &str) {
+        if let Some(w) = self.viewer.actions.entries().get_mut(id) {
+            w.offered = true;
+            w.seen = Instant::now();
+        }
+    }
+
     /// Only the private launcher reports an outcome. Registration wins
     /// even if the system opener subsequently exits with an error.
     pub fn finish_launch(&self, id: &str, success: bool) {
@@ -224,6 +305,35 @@ impl Api {
             .ok_or_else(|| invalid("Expected a window handle"))?
             .to_string();
         let windows = &self.viewer.actions;
+        if action == "viewer_offered" {
+            let entries = windows.entries();
+            let w = entries
+                .get(&id)
+                .ok_or_else(|| invalid("This window request expired"))?;
+            let title = w.queue.front().map(|command| &command["title"]);
+            return Ok(json!({"repo":w.repo,"agent":w.agent,"title":title}));
+        }
+        if matches!(action, "viewer_offer" | "viewer_open") {
+            {
+                let mut entries = windows.entries();
+                let w = entries
+                    .get_mut(&id)
+                    .filter(|w| w.browser.is_none())
+                    .ok_or_else(|| invalid("This window request expired"))?;
+                let offers = action == "viewer_offer";
+                w.offered = offers;
+                w.held = offers;
+                if !offers {
+                    self.store.use_scope(w.repo.clone());
+                    // As a page that a command opens, until it is there.
+                    w.launching = true;
+                    w.seen = Instant::now();
+                    return Ok(json!({}));
+                }
+            }
+            let _offer = Offer(self.clone(), id);
+            return std::future::pending().await;
+        }
         if action == "viewer_close" {
             let mut entries = windows.entries();
             if entries.get(&id).is_some_and(|w| {
@@ -334,6 +444,7 @@ impl Api {
         let mut indexes = self.viewer.indexes.subscribe();
         let mut listeners = self.store.listening_changes();
         let ready = windows.pending(id, browser).is_some()
+            || v["unseen"] == true
             || v.get("listening")
                 .is_some_and(|l| *l != json!(self.store.listening()))
             || v["annotations"] != *wake.borrow()
@@ -350,12 +461,28 @@ impl Api {
                 _=indexes.changed()=>self.store.owner_events(version,after,Duration::ZERO).await?,
             }
         };
+        // The notices call a setting what Settings calls it.
+        for notice in data["events"].as_array_mut().into_iter().flatten() {
+            for change in notice["changes"].as_array_mut().into_iter().flatten() {
+                if let Ok(d) =
+                    crate::settings::declaration(change["key"].as_str().unwrap_or_default())
+                {
+                    change["label"] = json!(d.label);
+                }
+            }
+        }
         data["registered"] = json!(
             windows
                 .entries()
                 .get(id)
                 .is_some_and(|w| w.browser == Some(browser))
         );
+        let repo = windows.entries().get(id).map(|w| w.repo.clone());
+        data["build"] = repo.map_or(Value::Null, |repo| {
+            let mut told = self.builds.told(&repo);
+            told["gave_up"] = json!(self.gave_up(&repo));
+            told
+        });
         data["annotations"] = json!(*wake.borrow());
         let current = indexes.borrow();
         data["indexes"] = json!(current.0);
@@ -413,6 +540,17 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_window_that_is_silent_shows_nothing() {
+        let windows = Windows::default();
+        let snapshot = json!({"review_id":"rv_1","revision":2});
+        let shots = [shot(&snapshot)];
+        windows.open("test", snapshot);
+        assert!(windows.show(&shots) && !windows.show(&[shot(&json!({"review_id":"rv_1"}))]));
+        tokio::time::advance(ROUTING_AGE).await;
+        assert!(!windows.show(&shots));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_agent_starting_to_listen_ends_a_held_poll() {
         let dir = tempfile::tempdir().unwrap();
         let api = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
@@ -458,6 +596,16 @@ mod tests {
         };
         assert_eq!(next.0, heard);
         let hold = Duration::from_secs(2);
+        // A tab that nobody sees does not wait.
+        let mut unseen = json!({"view":"vw_1","unseen":true,"listening":heard});
+        for key in ["version", "after", "annotations", "indexes"] {
+            unseen[key] = first[key].clone();
+        }
+        let answer = tokio::select! {
+            answer = api.viewer_events(1, unseen) => answer.unwrap(),
+            _ = busy() => panic!("held"),
+        };
+        assert!(answer["run"].is_u64() && answer["run"] == first["run"]);
         // Nothing changed. A page from before an update does not send the field.
         assert!(poll(Some(&heard)).await.1 >= hold);
         assert!(poll(None).await.1 >= hold);
@@ -504,6 +652,49 @@ mod tests {
             fresh_id
         );
         assert!(windows.select("repo", &Value::Null, Some(&id)).is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_offer_lasts_as_long_as_its_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let api = Api::open(dir.path(), 0, "a".repeat(64)).await.unwrap();
+        let windows = &api.viewer.actions;
+        let launch = || {
+            let window = Window::new("repo".into(), json!({"exploration_id":"new"})).unwrap();
+            let id = window.id.clone();
+            windows.entries().insert(id.clone(), window);
+            api.offered(&id);
+            api.finish_launch(&id, true);
+            id
+        };
+        let find = |id: &str| windows.entries().get(id).cloned();
+        let hold = |id: &str| {
+            let (api, input) = (api.clone(), json!({"view":id}));
+            tokio::spawn(async move { api.viewer_owner(1, "viewer_offer", input).await })
+        };
+        // The page goes away, however it does.
+        let id = launch();
+        let held = hold(&id);
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert!(find(&id).unwrap().waits());
+        held.abort();
+        assert!(held.await.is_err());
+        assert!(find(&id).is_none());
+        // The page went away before it asked.
+        let id = launch();
+        tokio::time::sleep(ROUTING_AGE).await;
+        assert!(find(&id).is_none());
+        // The person opens it, and the page with the notice goes away for that.
+        let id = launch();
+        let held = hold(&id);
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        let open = api.viewer_owner(1, "viewer_open", json!({"view":id}));
+        open.await.unwrap();
+        held.abort();
+        assert!(held.await.is_err());
+        assert!(!find(&id).unwrap().waits());
+        let start = api.viewer_owner(1, "viewer_start", json!({"view":id}));
+        start.await.unwrap();
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import type { Interval, Side } from "../api";
 import type { Command } from "../commands";
-import type { Position } from "../navigation";
+import type { Place, Position } from "../navigation";
 import type { Hit } from "../searchStream";
 import type { Marker } from "./markers";
 import { type Cell, type Page, Rows } from "./rows";
@@ -58,6 +58,9 @@ export interface Viewer {
   across(side: Side): number;
   // The place the cursor last went to, to measure again with nameRect.
   destination(): Source | undefined;
+  // How far the code is scrolled past the start of these lines, while all of
+  // them are in view.
+  inView(side: Side, first: number, last?: number): number | undefined;
   // Where that name is now, also above or below the visible rows.
   nameRect(source: Source): DOMRect | undefined;
   // Where its line is in the scrolled content, and its text while painted.
@@ -65,20 +68,45 @@ export interface Viewer {
   revealBetween(top: number, bottom: number): void;
   signatureDelay(ms: number | undefined): void;
   markers(marks: Marker[]): void;
+  oldLines(row: number): number[];
+  // Shows other listed ranges in the same rows.
+  ranges(marks: Page["marks"], current?: Place["range"]): void;
   matches(hits: Hit[], selected?: Hit): void;
   commands(): Command[];
-  target(): CodeTarget | undefined;
+  target(hover?: boolean, button?: boolean): CodeTarget | undefined;
+  // While the rows of a jump are on their way, when they are there.
+  landing(): Promise<void> | undefined;
   selected(): Selection | undefined;
+  marked(): Selection | undefined;
+  // Whether text is marked, also where it was scrolled out of view.
+  marks(): boolean;
   referenceSelection(): {
     selection: Selection;
     highlighted: boolean;
     peek?: Range;
   };
   position(): Position | undefined;
+  // The first and last line of the new file on screen.
+  seen(): Interval | undefined;
+  // The place on screen in another version of the file, where those lines begin at
+  // `kept`, and where a line on screen is there. None if a row on screen would
+  // change or move.
+  carried(
+    next: Rows,
+    seen: Interval,
+    kept: number,
+  ):
+    | {
+        position: Position;
+        line(side: Side, line?: number): number | undefined;
+      }
+    | undefined;
   context(refresh: () => void): object;
+  open(at: NonNullable<Position["active"]>): Promise<void>;
   jump(row: number, side?: Side, column?: number, lastColumn?: number): void;
   focus(): void;
-  change(direction: number): void;
+  // Whether there was one. Past the last it goes round, unless told not to.
+  change(direction: number, round?: boolean, opening?: boolean): boolean;
   destroy(): void;
 }
 export function ordered({ anchor, focus }: Selection) {

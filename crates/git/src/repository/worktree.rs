@@ -17,6 +17,8 @@ const FLAGS: OFlags = OFlags::RDONLY
 struct Candidate {
     path: String,
     index: Option<Entry>,
+    // The size on disk that Git recorded with the index entry.
+    size: Option<u32>,
     extra: bool,
 }
 
@@ -33,7 +35,8 @@ fn safe_name<'a>(shot: &mut Snapshot, bytes: &'a [u8]) -> Option<&'a str> {
 
 // --debug appends five stat lines *after* the NUL-terminated name. Keep
 // this parser separate from path parsing and fail closed on format changes.
-fn cached_stat(input: &mut &[u8]) -> Result<[u32; 9]> {
+// The flag marks what `git add -N` left: an empty blob for a file, and no stat.
+fn cached_stat(input: &mut &[u8]) -> Result<([u32; 9], bool)> {
     let end = input
         .iter()
         .enumerate()
@@ -52,7 +55,9 @@ fn cached_stat(input: &mut &[u8]) -> Result<[u32; 9]> {
     for field in &mut fields {
         *field = numbers.next().context("invalid index stat")?.parse()?;
     }
-    Ok(fields)
+    let (_, flags) = text.rsplit_once("flags: ").context("missing index flags")?;
+    let flags = u32::from_str_radix(flags.trim(), 16)?;
+    Ok((fields, flags & 0x2000_0000 != 0))
 }
 
 fn clean(stat: &Stat, cached: [u32; 9], mode: u32, index_time: (i64, i64)) -> bool {
@@ -102,9 +107,14 @@ fn locate<'a>(root: &fs::File, path: &'a str) -> io::Result<Option<(fs::File, &'
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 struct Attributes {
+    // Only a program that is never run here knows what Git would store.
     raw: bool,
     text: bool,
     auto: bool,
+    #[serde(default)]
+    lfs: bool,
+    #[serde(default)]
+    ident: bool,
 }
 
 // Each attempt starts with a fresh lookup. Charge the budget and
@@ -122,6 +132,12 @@ impl FileRead<'_> {
     fn attributes(&self) -> Attributes {
         if disk_mode(&self.stat) == Some(0o120000) {
             Attributes::default()
+        } else if self.attr.ident && self.stat.st_size > (2 * MAX_FILE) as i64 {
+            // Too large to rewrite in memory.
+            Attributes {
+                raw: true,
+                ..Default::default()
+            }
         } else {
             self.attr
         }
@@ -147,6 +163,7 @@ impl FileRead<'_> {
             return Ok((entry, None));
         }
         let mut file = Content::open(parent, name, &self.stat, freeze, op)?;
+        file.normalize(op, &self.stat, self.attributes())?;
         (entry.id, entry.size) = file.verify(
             op,
             self.kind,
@@ -215,6 +232,29 @@ fn untracked(input: &mut impl BufRead, limit: usize) -> Result<(Vec<u8>, usize)>
     Ok((bytes, extra))
 }
 
+fn tracked(input: impl io::Read, budget: usize, budgets: &Budgets) -> Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    let limit = MAX_OUTPUT.min(budget);
+    input.take(limit as u64 + 1).read_to_end(&mut raw)?;
+    if raw.len() > limit && raw.iter().filter(|b| **b == 0).count() > budgets.files {
+        return Err(budgets.too_many_files());
+    }
+    ensure!(raw.len() <= limit, "git output limit exceeded");
+    Ok(raw)
+}
+
+#[test]
+fn a_listing_past_the_buffer_says_that_there_are_too_many_files() {
+    let budgets = Budgets::default();
+    let message = |record: &str| {
+        let input = record.repeat(MAX_OUTPUT / record.len() + 2);
+        let error = tracked(input.as_bytes(), usize::MAX, &budgets).unwrap_err();
+        error.to_string()
+    };
+    assert!(message(&format!("{}\0", "a".repeat(200))).contains("more than 100,000 files"));
+    assert!(message(&format!("{}\0", "a".repeat(2000))).contains("output limit"));
+}
+
 type IndexStamp = (u64, u64, i64, i64, i64, i64);
 fn index_stamp(path: &Path) -> Result<Option<IndexStamp>> {
     match fs::symlink_metadata(path) {
@@ -239,11 +279,19 @@ impl Operation<'_> {
         if candidates.is_empty() {
             return Ok(vec![]);
         }
-        let autocrlf = self.text(&["config", "--default", "false", "--get", "core.autocrlf"])?;
-        let auto = matches!(
-            autocrlf.to_ascii_lowercase().as_str(),
-            "true" | "input" | "yes" | "1" | "on"
-        );
+        let config = self.git(&["config", "-z", "--list"], &[], MAX_OUTPUT)?;
+        let config = String::from_utf8_lossy(&config);
+        let settings = || config.split('\0').filter_map(|s| s.split_once('\n'));
+        let auto = settings()
+            .rfind(|(key, _)| *key == "core.autocrlf")
+            .is_some_and(|(_, value)| {
+                matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "true" | "input" | "yes" | "1" | "on"
+                )
+            });
+        // An extension is a program that changes what the pointer names.
+        let extended = settings().any(|(key, _)| key.starts_with("lfs.extension."));
         let mut paths = Vec::new();
         for c in candidates {
             paths.extend_from_slice(c.path.as_bytes());
@@ -255,6 +303,8 @@ impl Operation<'_> {
             "-z",
             "--stdin",
             "filter",
+            "working-tree-encoding",
+            "ident",
             "text",
             "eol",
         ]);
@@ -269,13 +319,21 @@ impl Operation<'_> {
                 );
                 fields.next().context("missing attribute")
             };
-            let raw = !matches!(value(b"filter")?, b"unspecified" | b"unset");
+            let filter = value(b"filter")?;
+            let encoding = value(b"working-tree-encoding")?;
+            let lfs = filter == b"lfs" && !extended;
+            let raw = !lfs && !matches!(filter, b"unspecified" | b"unset")
+                || !matches!(encoding, b"unspecified" | b"unset" | b"set")
+                    && !encoding.eq_ignore_ascii_case(b"utf-8");
+            let ident = value(b"ident")? == b"set";
             let text = value(b"text")?;
             let eol = value(b"eol")?;
             let use_auto = text == b"auto"
                 || (text == b"unspecified" && auto && !matches!(eol, b"crlf" | b"lf"));
             result.push(Attributes {
                 raw,
+                lfs: lfs && !raw,
+                ident: ident && !raw && !lfs,
                 auto: use_auto,
                 text: use_auto
                     || text == b"set"
@@ -294,10 +352,7 @@ impl Operation<'_> {
             return Ok(Snapshot::default());
         }
         let root = &self.reader.root;
-        if !root.join(".git").try_exists()?
-            && root.join("HEAD").is_file()
-            && root.join("objects").is_dir()
-        {
+        if repository_at(root)? == Some(Repository::Bare) {
             let (id, _) = self.resolve("HEAD")?;
             return self.commit_paths(&id, Some(paths));
         }
@@ -324,7 +379,7 @@ impl Operation<'_> {
                 .context("missing index path")?;
             let record = &input[..n];
             input = &input[n + 1..];
-            let cached = cached_stat(&mut input)?;
+            let (cached, placeholder) = cached_stat(&mut input)?;
             let tab = record
                 .iter()
                 .position(|b| *b == b'\t')
@@ -346,10 +401,10 @@ impl Operation<'_> {
                 diagnostic(path)
             );
             check_id(id)?;
-            ensure!(
-                seen.insert(path) && seen.len() <= self.reader.budgets.files,
-                "duplicate or excessive index entries"
-            );
+            ensure!(seen.insert(path), "duplicate index entry");
+            if seen.len() > self.reader.budgets.files {
+                return Err(self.reader.budgets.too_many_files());
+            }
             let entry = Entry {
                 id: id.into(),
                 mode,
@@ -361,10 +416,14 @@ impl Operation<'_> {
                 else {
                     continue;
                 };
-                if !verify::older(&stat, before) || !clean(&stat, cached, mode, index_time) {
+                if placeholder
+                    || !verify::older(&stat, before)
+                    || !clean(&stat, cached, mode, index_time)
+                {
                     candidates.push(Candidate {
                         path: path.into(),
                         index: Some(entry),
+                        size: (placeholder || cached[2] != 0).then_some(cached[8]),
                         extra: false,
                     });
                     continue;
@@ -430,14 +489,11 @@ impl Operation<'_> {
             usize::MAX
         };
         let stamp = index.as_deref().map(index_stamp).transpose()?.flatten();
+        let budgets = self.reader.budgets.clone();
         let (raw, others, extra) = self.run_with(cmd, &[], move |out, budget| {
             let mut input = io::BufReader::new(out);
             let (others, extra) = untracked(&mut input, limit)?;
-            let mut raw = Vec::new();
-            input
-                .take(MAX_OUTPUT.min(budget) as u64 + 1)
-                .read_to_end(&mut raw)?;
-            ensure!(raw.len() <= MAX_OUTPUT, "git output limit exceeded");
+            let raw = tracked(input, budget, &budgets)?;
             Ok((raw.len() + others.len(), (raw, others, extra)))
         })?;
         let time = match (index, stamp) {
@@ -462,14 +518,14 @@ impl Operation<'_> {
                 shot.omit(path);
                 continue;
             }
-            ensure!(
-                shot.files.len() + candidates.len() < self.reader.budgets.files,
-                "file count limit exceeded"
-            );
+            if shot.files.len() + candidates.len() >= self.reader.budgets.files {
+                return Err(self.reader.budgets.too_many_files());
+            }
             extras += 1;
             candidates.push(Candidate {
                 path: path.into(),
                 index: None,
+                size: None,
                 extra: !plain,
             });
         }
@@ -558,16 +614,18 @@ impl Operation<'_> {
         cache: &mut Cache,
     ) -> Result<Snapshot> {
         let root = &self.reader.root;
-        let plain = !root.join(".git").try_exists()?;
-        reject_link(&root.join(".git"))?;
+        let found = repository_at(root)?;
+        ensure!(
+            found != Some(Repository::Bare),
+            "bare repository has no working tree"
+        );
+        let plain = found.is_none();
+        if !plain {
+            reject_link(&root.join(".git"))?;
+        }
         let dir = fs::File::open(root)?;
         let mut kind = Kind::Sha1;
-        if plain {
-            ensure!(
-                !(root.join("HEAD").is_file() && root.join("objects").is_dir()),
-                "bare repository has no working tree"
-            );
-        } else if self.text(&["rev-parse", "--show-object-format"])? == "sha256" {
+        if !plain && self.text(&["rev-parse", "--show-object-format"])? == "sha256" {
             kind = Kind::Sha256;
         }
         let (mut shot, candidates) = self.listings(&dir, plain, only, before)?;
@@ -594,10 +652,22 @@ impl Operation<'_> {
             }
             self.preserve_index(&mut shot, &protected, &mut remaining)?;
         }
+        // Like Git, take the executable bit from the index where the disk's
+        // means nothing. A clean checkout is then the tree of its commit.
+        let bits = plain
+            || candidates.is_empty()
+            || self.text(&[
+                "config",
+                "--type=bool",
+                "--default=true",
+                "--get",
+                "core.fileMode",
+            ])? == "true";
         let store = &self.reader.store;
         if only.is_none() && candidates.iter().any(|c| c.index.is_some()) {
             *cache = Cache::open(store.as_ref(), root);
         }
+        let mut uncertain = Snapshot::default();
         for batch in candidates.chunks(4096) {
             let attrs = if plain {
                 Vec::new()
@@ -659,6 +729,14 @@ impl Operation<'_> {
                         }
                     }
                 };
+                entry.mode = match disk_mode(&read.stat).unwrap() {
+                    0o120000 => 0o120000,
+                    disk if bits => disk,
+                    _ => {
+                        let index = c.index.as_ref().map(|e| e.mode);
+                        index.filter(|m| *m != 0o120000).unwrap_or(0o100644)
+                    }
+                };
                 let attr = read.attributes();
                 if !entry.unavailable()
                     && !protected.contains(&entry.id)
@@ -687,6 +765,21 @@ impl Operation<'_> {
                 }
                 if attr.raw && c.index.as_ref().is_none_or(|e| e.id != entry.id) {
                     shot.raw_filters.insert(path.clone());
+                    // Every edit that changes the size is certain. For another
+                    // one, keep what Git has and say that it may be out of date.
+                    if let Some(index) = &c.index
+                        && c.size.is_none_or(|n| n == read.stat.st_size as u32)
+                    {
+                        shot.fingerprints.remove(path);
+                        shot.uncertain.insert(path.clone());
+                        let mode = entry.mode;
+                        let index = Entry {
+                            mode,
+                            ..index.clone()
+                        };
+                        uncertain.files.insert(path.clone(), index);
+                        continue;
+                    }
                 }
                 if c.extra {
                     shot.untracked.push(path.clone());
@@ -694,6 +787,14 @@ impl Operation<'_> {
                 shot.files.insert(path.clone(), entry);
             }
         }
+        self.sizes(&mut uncertain.files)?;
+        if only.is_none() {
+            uncertain.stored = std::mem::take(&mut shot.stored);
+            self.preserve_index(&mut uncertain, &protected, &mut remaining)?;
+            shot.stored = uncertain.stored;
+            shot.fingerprints.extend(uncertain.fingerprints);
+        }
+        shot.files.extend(uncertain.files);
         if only.is_none() {
             shot.tree = self.tree_id(&shot.files, kind)?;
         }

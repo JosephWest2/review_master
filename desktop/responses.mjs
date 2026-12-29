@@ -14,3 +14,45 @@ export async function liveBody(response) {
     throw error;
   }
 }
+
+// The toolbar shows a comparison or a layout as soon as it is chosen. These find
+// the button only once that is also what the code shows.
+export const comparison = (page) =>
+  page.locator('.selector[aria-label="Compare with"][aria-busy="false"]');
+export const layout = (page, name) =>
+  page
+    .locator('.segment[aria-busy="false"] [aria-pressed="true"]')
+    .getByText(name, { exact: true });
+
+// The key for the editor does nothing until the page knows that the file is on disk.
+export const editorReady = (page) =>
+  page.locator('button[aria-label="Open in editor"]:enabled').waitFor();
+
+// Follows the requests to one part of the daemon. The function it returns waits
+// until none is open. An answer can lead to the next request, so there has to be
+// none twice. The stream of events never ends.
+export function settles(page, path) {
+  const open = new Set();
+  page.on("request", (r) => r.url().includes(path) && !/events$/.test(r.url()) && open.add(r));
+  for (const end of ["requestfinished", "requestfailed"]) page.on(end, (r) => open.delete(r));
+  return async () => {
+    for (let quiet = 0; quiet < 2; quiet = open.size ? 0 : quiet + 1)
+      await page.evaluate(
+        () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+      );
+  };
+}
+
+// Right after a page's first route is set, Chrome can still send a request past
+// it. Once one is caught, all later ones are.
+export async function routesApply(page) {
+  const probe = "**/route-probe";
+  let caught = false;
+  const catches = (route) => {
+    caught = true;
+    return route.abort();
+  };
+  await page.route(probe, catches);
+  while (!caught) await page.evaluate(() => fetch("/route-probe").catch(() => {}));
+  await page.unroute(probe, catches);
+}

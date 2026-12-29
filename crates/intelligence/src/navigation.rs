@@ -3,22 +3,29 @@
 mod cargo;
 mod csharp;
 mod extract;
+mod gomod;
 mod imports;
-mod includes;
 mod jvm;
 mod python;
 mod resolve;
+mod unread;
 use crate::Grammar;
-pub use includes::{RustIncludes, RustModulePath};
+pub use cargo::by_path;
+pub use gomod::GoManifest;
+pub use jvm::jvm_packages;
 use serde::Serialize;
 use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, PoisonError},
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
+pub use unread::UnreadFile;
 
 type Name = Arc<str>;
 
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Function,
@@ -32,6 +39,7 @@ pub enum Kind {
     Label,
     Lifetime,
     Macro,
+    #[default]
     Declaration,
 }
 
@@ -53,9 +61,11 @@ enum Role {
     // A key in the literal of a named Go type: that type's field if it has
     // one, otherwise read as any other name, as in a named map type's literal.
     Key,
+    // PHP's `$x`, never a constant (see `extract::php_variable`).
+    Variable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct Span {
     pub line: u32,
     pub columns: [u32; 2],
@@ -66,6 +76,13 @@ pub struct Span {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OccurrenceKind {
     Definition,
+    TypeQualifier,
+    // The last name of `import X = N.T`: a type, a value or a namespace.
+    Alias,
+    // A name in a TypeScript type that no type parameter or namespace around
+    // it declares: a package's member, an index signature's key, a property a
+    // signature takes apart, or a name the grammar misread.
+    Unbound,
     Reference,
     // A property key or import can still have a syntactic match in the
     // snapshot, but isn't eligible for a bundled reference.
@@ -101,7 +118,8 @@ struct ClassBinding {
 #[derive(Clone, Copy)]
 enum RustString {
     Literal,
-    Slice { mutable: bool },
+    // By its declared type.
+    Slice,
     Owned,
 }
 
@@ -113,35 +131,6 @@ enum RustReceiver {
     Chars(u32),
 }
 
-#[derive(Default)]
-struct RustMethods {
-    calls: HashMap<u32, RustReceiver>,
-    trait_imports: Vec<RustTraitImport>,
-    type_imports: Vec<(std::ops::Range<u32>, &'static str)>,
-    includes: Vec<(std::ops::Range<u32>, Box<str>)>,
-    inline_modules: Vec<std::ops::Range<u32>>,
-    module_paths: Vec<RustModulePath>,
-    uncertain: HashSet<Name>,
-}
-
-const RUST_LIBRARIES: [&str; 3] = ["std", "core", "alloc"];
-
-// Crate-root imports can redirect a child's unqualified use path in
-// Rust 2015. An extern alias or a Cargo library can do so in any edition.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum RustOverride {
-    Rust2015,
-    AllEditions,
-    // Only a library supplied by Cargo can also replace the implicit prelude.
-    Cargo,
-}
-
-#[derive(PartialEq)]
-struct RustTraitImport {
-    scope: std::ops::Range<u32>,
-    library_root: Option<usize>,
-}
-
 #[derive(Clone)]
 struct Documentation {
     plain: Box<str>,
@@ -149,14 +138,15 @@ struct Documentation {
     lines: Option<Box<str>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 enum JavaAccess {
     Private,
+    #[default]
     Package,
     PublicOrProtected,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct Definition {
     java_access: JavaAccess,
     pos: u32,
@@ -182,8 +172,11 @@ struct Definition {
     documentation: Option<Box<Documentation>>,
     local: bool,
     exported: bool,
+    reach: Reach,
     // Class and function names that shadow a JavaScript value binding.
     js_value_name: bool,
+    js_inline_object: bool,
+    js_abstract_class: bool,
     // A Java record component, and whether its call names an implicit accessor.
     java_component: bool,
     java_accessor: bool,
@@ -223,6 +216,33 @@ impl Definition {
     }
 }
 
+/// How far a Rust item or `use` can be named from: inside its own module, in
+/// the parent (`pub(super)`), in its crate (`pub(…)`), or anywhere (`pub`).
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Reach {
+    #[default]
+    Module,
+    Parent,
+    Crate,
+    Public,
+}
+
+impl Reach {
+    /// A Rust item's or `use`'s, from its visibility.
+    fn of(item: crate::tree_sitter::Node<'_>, source: &str) -> Self {
+        let mut cursor = item.walk();
+        let visibility = item
+            .children(&mut cursor)
+            .find(|c| c.kind() == "visibility_modifier");
+        match visibility.map(|v| &source[v.byte_range()]) {
+            Some("pub") => Reach::Public,
+            Some("pub(super)") => Reach::Parent,
+            Some(v) if !v.contains("self") => Reach::Crate,
+            _ => Reach::Module,
+        }
+    }
+}
+
 struct Import {
     module: String,
     name: String,
@@ -247,6 +267,7 @@ struct Import {
     // The name a Python `from` import takes from the module, or the name a
     // Rust `use` binds.
     imported: std::ops::Range<u32>,
+    reach: Reach,
 }
 
 impl Import {
@@ -255,6 +276,11 @@ impl Import {
             && self
                 .class
                 .is_none_or(|class| n.python_class == class.depth && self.byte <= n.byte)
+    }
+
+    /// Whether the statement, as far as its text is kept, holds `n`.
+    fn statement_has(&self, n: &Occurrence) -> bool {
+        (self.byte..self.byte + self.statement.len() as u32).contains(&n.byte)
     }
 }
 
@@ -288,9 +314,28 @@ enum CommonJs {
     Forward(Box<str>),
 }
 
+/// The estimated bytes of one parsed file in a total, until the last index
+/// that holds the file is gone.
+struct Counted {
+    bytes: usize,
+    total: Arc<AtomicUsize>,
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.total.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
 pub struct Symbols {
+    counted: OnceLock<Counted>,
     grammar: Grammar,
     parse_error: bool,
+    // With replacement characters, the text may read differently from the
+    // original: a character beyond ASCII is code or part of a path.
+    misread: bool,
+    /// The file is not UTF-8. An index needs its bytes too, for what they hide.
+    pub replaced: bool,
     package: String,
     csharp: csharp::Facts,
     names: Vec<Occurrence>,
@@ -298,7 +343,21 @@ pub struct Symbols {
     containers: Vec<(std::ops::Range<u32>, Name)>,
     cpp: CppScopes,
     imports: Vec<Import>,
+    // The namespaces a module-level Rust macro or attribute can add items
+    // in, as bits, with 8 for a macro call.
+    rust_open: u8,
+    // The bodies of Rust inline modules.
+    rust_inline: Vec<std::ops::Range<u32>>,
+    // Rust names before `::`, which name a module or type, by position.
+    rust_paths: Vec<u32>,
+    // Rust names whose namespace is not known: in a macro's tokens or a
+    // pattern, where a name is often not a path at all.
+    rust_vague: Vec<u32>,
+    // Rust attribute names and derive arguments: paths to a macro, which
+    // can be a function or share a name with items in other namespaces.
+    rust_attributes: Vec<u32>,
     js_exports: Vec<JsExport>,
+    js_ambient: Vec<(Name, u32)>,
     // A limit dropped part of the module's exports when it was read.
     js_exports_cut: bool,
     commonjs: HashMap<Box<str>, CommonJs>,
@@ -321,11 +380,9 @@ pub struct Symbols {
     // The words of each nested `use` group, which is not read, and its scope.
     rust_unread: Vec<(std::ops::Range<u32>, Box<str>)>,
     rust_module_paths: bool,
-    // An import-only file can contribute bindings to a caller, even when
-    // it has no calls or includes of its own.
-    rust_exports: RustScope,
+    // The calls that can get a reference card, by position.
+    rust_calls: HashMap<u32, RustReceiver>,
     uncertain_names: HashSet<Name>,
-    rust_methods: Option<Box<RustMethods>>,
     // Binding position and property name, independent of statement order.
     written_members: HashSet<(u32, Name)>,
     js_this: HashMap<u32, JsThis>,
@@ -341,6 +398,13 @@ pub struct Symbols {
     js_dynamic_methods: HashSet<JsThis>,
     js_writes: HashSet<(JsThis, Option<Name>)>,
     class_deletions: HashMap<Name, Vec<python::ClassDeletion>>,
+    // Each PHP `define('NAME', …)` name and where it is known to have run
+    // (see `extract::php_define_reach`).
+    php_defines: HashMap<u32, std::ops::Range<u32>>,
+    // The start of a PHP closure's scope and each name its `use ($x)` copies.
+    php_captures: HashSet<(u32, Name)>,
+    // The names that `use const` takes from a namespace.
+    php_const_imports: HashSet<Name>,
 }
 
 // What a C++ file that parsed cleanly says about the classes and namespaces
@@ -391,11 +455,30 @@ impl Symbols {
     pub fn len(&self) -> usize {
         self.names.len()
     }
+    /// Every path of a module or a file that the source names in a string.
+    fn paths(&self) -> impl Iterator<Item = &str> {
+        let forwards = self.commonjs.values().filter_map(|c| match c {
+            CommonJs::Forward(module) => Some(&**module),
+            _ => None,
+        });
+        (self.imports.iter().map(|i| &*i.module))
+            .chain(self.js_exports.iter().filter_map(|e| e.module.as_deref()))
+            .chain(forwards)
+    }
     pub fn is_empty(&self) -> bool {
         self.names.is_empty()
     }
     pub fn grammar(&self) -> Grammar {
         self.grammar
+    }
+    /// Adds this file to a total, once however often it is asked.
+    pub fn count_in(&self, total: &Arc<AtomicUsize>) {
+        self.counted.get_or_init(|| {
+            let bytes = self.estimated_bytes();
+            total.fetch_add(bytes, Ordering::Relaxed);
+            let total = total.clone();
+            Counted { bytes, total }
+        });
     }
     pub fn estimated_bytes(&self) -> usize {
         self.names.capacity() * (size_of::<Occurrence>() + 48)
@@ -456,26 +539,13 @@ impl Symbols {
             + self.member_writes.capacity() * size_of::<(Name, u32)>()
             + self.uncertain_names.capacity() * 32
             + self.rust_uses.capacity() * 16
+            + self.rust_inline.capacity() * size_of::<std::ops::Range<u32>>()
+            + (self.rust_paths.capacity()
+                + self.rust_vague.capacity()
+                + self.rust_attributes.capacity())
+                * 4
             + self.rust_unread.capacity() * 48
-            + self.rust_methods.as_ref().map_or(0, |m| {
-                size_of::<RustMethods>()
-                    + m.calls.capacity() * 20
-                    + m.trait_imports.capacity() * size_of::<RustTraitImport>()
-                    + m.type_imports.capacity() * size_of::<(std::ops::Range<u32>, &str)>()
-                    + m.includes.capacity() * size_of::<(std::ops::Range<u32>, Box<str>)>()
-                    + m.includes.iter().map(|(_, path)| path.len()).sum::<usize>()
-                    + m.inline_modules.capacity() * size_of::<std::ops::Range<u32>>()
-                    + m.module_paths.capacity() * size_of::<RustModulePath>()
-                    + m.module_paths
-                        .iter()
-                        .map(|path| match path {
-                            RustModulePath::Literal { path, .. }
-                            | RustModulePath::Conventional { path, .. } => path.len(),
-                            RustModulePath::Unknown | RustModulePath::Truncated => 0,
-                        })
-                        .sum::<usize>()
-                    + m.uncertain.capacity() * 32
-            })
+            + self.rust_calls.capacity() * 20
             + self.written_members.capacity() * 32
             + self.js_this.capacity() * 16
             + self.js_derived.capacity() * 8
@@ -485,6 +555,8 @@ impl Symbols {
                 .map(|(_, _, s)| 36 + s.capacity() * 16)
                 .sum::<usize>()
             + self.java_cases.capacity() * 4
+            + (self.php_defines.capacity() + self.php_captures.capacity()) * 32
+            + self.php_const_imports.capacity() * 24
             + self.java_excluded.capacity() * 8
             + self.js_dynamic_methods.capacity() * 16
             + self.js_writes.capacity() * 32
@@ -517,9 +589,11 @@ pub enum Badge {
     Syntactic,
     Scip,
     ScipUses,
+    /// The import of a package that is outside the repository.
+    External,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Location<'a> {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub skipped: bool,
@@ -562,6 +636,9 @@ pub enum Answer<'a> {
     },
     External {
         origin: &'a str,
+        /// Its package is saved here, but where it is defined is not known.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        saved: bool,
         signature: Option<&'a str>,
         #[serde(skip)]
         documentation: Option<&'a str>,
@@ -580,24 +657,72 @@ struct RankKey<'a> {
     path: &'a str,
     name: &'a str,
     role: Role,
+    /// A Go declaration, whose list can hold fields that no bare use names.
+    declares: bool,
     receiver: Option<&'a str>,
     qualified: bool,
-    hint: Option<&'a str>,
+    /// The type arguments of a C# use, and the namespace it is in.
+    csharp: Option<(u32, &'a str)>,
     scope: Option<u32>,
 }
 
-type JavaMembers<'a> = HashMap<(&'a str, u32, &'a str), Option<Vec<(&'a File, &'a Definition)>>>;
+// Each with whether an unread file may change it.
+type JavaMembers<'a> =
+    HashMap<(&'a str, u32, &'a str), (Option<Vec<(&'a File, &'a Definition)>>, bool)>;
+
+/// Lookups that many names of a file share, reused only within a single
+/// response from the same index. The index cannot change meanwhile.
+#[derive(Default)]
+struct Kept<'a> {
+    go_bound: resolve::GoBound<'a>,
+    python_named: resolve::PythonNamed<'a>,
+    java_members: JavaMembers<'a>,
+    rust_exports: resolve::RustExports<'a>,
+}
 
 /// Reuse a ranking only within a single response from the same index.
 #[derive(Default)]
 pub struct Candidates<'a> {
-    java_members: JavaMembers<'a>,
-    ids: HashMap<RankKey<'a>, usize>,
+    kept: Kept<'a>,
+    ranked: HashMap<RankKey<'a>, resolve::Ranked<'a>>,
+    go_fields: HashMap<(&'a str, &'a str), usize>,
     answers: Vec<Answer<'a>>,
+    ordered: HashMap<(usize, Vec<bool>), usize>,
 }
 impl<'a> Candidates<'a> {
     pub fn answers(&self) -> &[Answer<'a>] {
         &self.answers
+    }
+    /// The list with these targets first. Other names can share the list as
+    /// it is, so another order is a list of its own.
+    pub fn with_first(&mut self, id: usize, first: impl Fn(&Location<'a>) -> bool) -> usize {
+        let Answer::Matches {
+            badge,
+            targets,
+            truncated,
+        } = &self.answers[id]
+        else {
+            return id;
+        };
+        let (badge, truncated) = (*badge, *truncated);
+        let chosen: Vec<_> = targets.iter().map(first).collect();
+        if chosen.is_sorted_by(|a, b| a >= b) {
+            return id;
+        }
+        let new = self.answers.len();
+        // Asking again could be slow, so sort by what is known.
+        let mut order: Vec<_> = (0..targets.len()).collect();
+        order.sort_by_key(|&i| !chosen[i]);
+        let id = *self.ordered.entry((id, chosen)).or_insert(new);
+        if id == new {
+            let targets = order.into_iter().map(|i| targets[i].clone()).collect();
+            self.answers.push(Answer::Matches {
+                badge,
+                targets,
+                truncated,
+            });
+        }
+        id
     }
 }
 
@@ -605,7 +730,15 @@ enum Expansion<'a, 'b> {
     Names,
     Full,
     Page(&'b mut Candidates<'a>),
-    Batch(&'b mut JavaMembers<'a>),
+}
+
+impl<'a> Expansion<'a, '_> {
+    fn kept(&mut self) -> Option<&mut Kept<'a>> {
+        match self {
+            Expansion::Page(page) => Some(&mut page.kept),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -615,6 +748,9 @@ pub struct Link<'a> {
     pub answer: Answer<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<usize>,
+    /// A file the index could not read may change this definition.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 /// A source name whose parser lookup can be skipped when another index
@@ -639,10 +775,13 @@ impl<'a> Identifier<'a> {
     }
 
     fn link(self, expansion: Expansion<'a, '_>) -> Link<'a> {
+        let (answer, unsure) =
+            unread::noting(|| self.index.resolve(self.file, self.occurrence, expansion));
         Link {
             span: self.span(),
-            answer: self.index.resolve(self.file, self.occurrence, expansion),
+            answer,
             doc: None,
+            incomplete: unsure || self.index.unsure_spelled(self.file, &self.occurrence.name),
         }
     }
 }
@@ -652,31 +791,10 @@ struct File {
     path: String,
     symbols: Arc<Symbols>,
     changed: bool,
-    rust: RustScope,
-    rust_blocks: Vec<(u32, RustScope)>,
     scopes: resolve::Scopes,
     // The C and C++ files this one includes, directly or not, as far as
     // the include paths resolve in the snapshot.
-    included: std::sync::OnceLock<HashSet<usize>>,
-}
-
-// These bindings depend on the file's place in a snapshot. A literal
-// include! uses the caller's scope, even across package directories.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct RustScope {
-    modules: bool,
-    no_std: bool,
-    prelude_overridden: bool,
-    slice_shadowed: bool,
-    owned_shadowed: bool,
-    extension: bool,
-    roots: [Option<RustOverride>; RUST_LIBRARIES.len()],
-    // An included sibling can redirect a standard import.
-    imports: [bool; RUST_LIBRARIES.len()],
-}
-
-fn rust_ancestors(path: &str) -> impl Iterator<Item = &str> {
-    std::iter::once("").chain(path.match_indices('/').map(|(i, _)| &path[..i]))
+    included: std::sync::OnceLock<(HashSet<usize>, bool)>,
 }
 
 #[derive(Default)]
@@ -691,14 +809,24 @@ pub struct Index {
     // Go, Java and PHP files by their package name.
     package_files: HashMap<Grammar, HashMap<String, Vec<usize>>>,
     go_module: Option<String>,
-    go_directories: HashSet<String>,
-    // The package names declared in each directory, outside `_test.go` files,
-    // with those under the root `vendor/` by import path. Then each name that
-    // differs from its directory's last segment, or is declared at the root,
-    // with those directories (by import path under `vendor/`), and each last
-    // segment that is not its directory's package name.
+    // Every go.mod by directory, None when it declares no module.
+    go_mods: HashMap<String, Option<gomod::Module>>,
+    // Every go.work by directory.
+    go_works: HashMap<String, gomod::Module>,
+    // Every vendor/modules.txt by the directory that `vendor/` is in.
+    go_vendors: HashMap<String, gomod::Vendor>,
+    // Where each import of a Go file leads, by the file's directory and the
+    // import path, and whether an unread manifest can change it. Built once,
+    // after every file of the snapshot is in.
+    go_found: HashMap<String, HashMap<String, (gomod::Found, bool)>>,
+    // The indexed Go files of each directory, in the order they came in. A
+    // directory whose files were all skipped has none.
+    go_directories: BTreeMap<String, Vec<usize>>,
+    // The package names declared in each directory, outside `_test.go` files.
+    // Then each name that differs from its directory's last segment, or is
+    // declared at the root, with those directories, and each last segment
+    // that is not its directory's package name.
     go_packages: HashMap<String, Vec<String>>,
-    go_vendored: HashMap<String, Vec<String>>,
     go_renamed: HashMap<String, Vec<String>>,
     go_moved: HashSet<String>,
     php_namespaces: HashSet<String>,
@@ -722,20 +850,29 @@ pub struct Index {
     // prototype method. None stands for a computed or otherwise unknown key.
     js_instance_properties: HashSet<Option<Name>>,
     local_statistics: bool,
-    rust_library_overrides: HashMap<&'static str, HashMap<String, RustOverride>>,
-    rust_module_paths: bool,
-    rust_unseen_root: bool,
     rust_packages: HashSet<String>,
     // What Python modules bind through imports, filled in by lookups.
     python_exports: std::sync::Mutex<resolve::PythonExports>,
     cargo_manifests: HashMap<String, cargo::Manifest>,
     rust_crates: HashMap<String, cargo::Package>,
+    unread: HashMap<Grammar, unread::Unread>,
+    unread_paths: HashSet<Box<str>>,
+    // Source files without names here, each with the limit that skipped it.
+    left_out: HashMap<Box<str>, &'static str>,
+    /// The build reached the size limit.
+    pub stopped: bool,
     // The files by name, for an include path no directory above resolves.
     by_file_name: std::sync::OnceLock<HashMap<String, Vec<usize>>>,
+    // The names of the TypeScript enums that have members.
+    ts_enums: HashSet<Name>,
+    // Direct exports of TypeScript ambient modules by package name.
+    js_ambient: HashMap<Name, resolve::ExportMap>,
     // What each JavaScript or TypeScript module exports, built on first use.
     js_exports: std::sync::Mutex<HashMap<usize, Arc<resolve::ExportMap>>>,
-    // A forwarding module shares the final module's entries.
-    forwarded: std::sync::Mutex<HashMap<usize, Option<usize>>>,
+    // A forwarding module shares the final module's entries. Each with
+    // whether an unread file may change it.
+    forwarded: std::sync::Mutex<HashMap<usize, (Option<usize>, bool)>>,
+    /// The whole side may be missing files, such as when the build stopped.
     pub incomplete: bool,
 }
 
@@ -752,15 +889,37 @@ impl Index {
             self.go_module = Some(module.to_owned());
         }
     }
-    /// A Cargo target or dependency can replace a library in the extern prelude.
-    /// Keep this evidence on one snapshot, independently of the shared blobs.
-    pub fn add_rust_dependencies(&mut self, path: &str, declares: impl Fn(&str) -> bool) {
-        for root in RUST_LIBRARIES.into_iter().filter(|root| declares(root)) {
-            self.rust_library_overrides
-                .entry(root)
-                .or_default()
-                .insert(resolve::directory(path).to_owned(), RustOverride::Cargo);
+
+    /// A `go.mod`, `go.work` or `vendor/modules.txt` in the snapshot. One that
+    /// was not read goes to `add_unread`.
+    pub fn add_go_manifest(&mut self, manifest: GoManifest) {
+        let GoManifest { dir, says } = manifest;
+        match says {
+            gomod::Says::Work(work) => drop(self.go_works.insert(dir, work)),
+            gomod::Says::Vendor(vendor) => drop(self.go_vendors.insert(dir, vendor)),
+            gomod::Says::Mod(module) => {
+                let named = Some(module).filter(|m| !m.path.is_empty());
+                self.go_mods.insert(dir, named);
+            }
         }
+    }
+
+    /// Resolve each Go file's imports once every `go.mod` and Go file is in.
+    pub fn finish_go_modules(&mut self) {
+        let mut found: HashMap<String, HashMap<_, _>> = HashMap::new();
+        for f in (self.files.iter()).filter(|f| f.symbols.grammar == Grammar::Go) {
+            let dir = resolve::directory(&f.path);
+            for i in &f.symbols.imports {
+                if !found.get(dir).is_some_and(|m| m.contains_key(&i.module)) {
+                    let at = unread::noting(|| self.go_find(dir, &i.module));
+                    found
+                        .entry(dir.to_owned())
+                        .or_default()
+                        .insert(i.module.clone(), at);
+                }
+            }
+        }
+        self.go_found = found;
     }
 
     /// A `Cargo.toml` in the snapshot, with its text when it was read.
@@ -795,108 +954,35 @@ impl Index {
         .find(|d| self.rust_packages.contains(*d))
     }
 
-    /// Records the package that the Kotlin, Groovy or Scala source at `path`
-    /// declares. Without `text`, the file went unread.
-    pub fn add_jvm_packages(&mut self, path: &str, text: Option<&str>) {
-        let nested = !path.ends_with(".groovy") && !path.ends_with(".gvy");
-        match text.and_then(|text| jvm::packages(text, nested)) {
+    /// Records the packages that a Kotlin, Groovy or Scala source declares.
+    /// None when the file went unread. Its other names are never indexed, so
+    /// nothing else depends on it.
+    pub fn add_jvm_packages(&mut self, packages: Option<Vec<String>>) {
+        match packages {
             Some(packages) => self.packages.extend(packages),
             None => self.jvm_unread = true,
         }
     }
 
-    /// An unseen crate root can redirect imports or specify no_std. It
-    /// doesn't by itself supply a replacement standard library.
-    pub fn mark_unseen_rust_root(&mut self) {
-        self.rust_unseen_root = true;
-    }
-
-    /// Apply saved edition evidence after all batches have arrived. Without
-    /// it a crate root may use 2015 paths, even in a file with no method calls.
-    pub fn finish_rust_imports(
-        &mut self,
-        linked_paths: bool,
-        modern: impl Fn(&str) -> bool,
-        mut includes: RustIncludes<'_>,
-    ) {
-        // A directory link can move a module or a crate root across package
-        // boundaries. Its saved directory no longer proves the edition or
-        // rules out an override in a different part of this snapshot.
-        self.rust_module_paths |= linked_paths;
+    /// Match the names of crates once every manifest is in.
+    pub fn finish_rust_crates(&mut self) {
         self.rust_crates = cargo::resolve(&std::mem::take(&mut self.cargo_manifests));
-        includes.share_items(self);
-        self.finish_rust_preludes();
-        if !linked_paths {
-            self.rust_library_overrides.retain(|_, dirs| {
-                dirs.retain(|dir, kind| *kind != RustOverride::Rust2015 || !modern(dir));
-                !dirs.is_empty()
-            });
-        }
-        includes.finish(self);
     }
 
-    // Compute this once per file, after seeing both the manifests and
-    // possible crate roots. The same blob may use a different prelude
-    // at another path or on the other side of a comparison.
-    fn finish_rust_preludes(&mut self) {
-        let cargo = |root: &str| {
-            self.rust_library_overrides
-                .get(root)
-                .into_iter()
-                .flatten()
-                .filter_map(|(dir, kind)| (*kind == RustOverride::Cargo).then_some(dir.as_str()))
-                .collect::<HashSet<_>>()
-        };
-        let std = cargo("std");
-        let core = cargo("core");
-        if std.is_empty() && core.is_empty() {
+    /// The package that the Go file at `path` declares.
+    fn add_go_package(&mut self, path: &str, name: &str) {
+        if path.ends_with("_test.go") || matches!(name, "" | "?") {
             return;
         }
-        let mut no_std = HashSet::new();
-        if !core.is_empty() {
-            for (path, &id) in &self.paths {
-                let file = &self.files[id];
-                if file.symbols.rust_exports.no_std
-                    && (file.symbols.rust_exports.modules || file.rust.modules)
-                {
-                    no_std.insert(resolve::directory(path));
-                }
-            }
-        }
-        for file in &mut self.files {
-            if file.symbols.grammar != Grammar::Rust {
-                continue;
-            }
-            let visible = |dirs: &HashSet<&str>| {
-                !dirs.is_empty()
-                    && (self.rust_module_paths
-                        || rust_ancestors(&file.path).any(|dir| dirs.contains(dir)))
-            };
-            file.rust.prelude_overridden |= visible(&std)
-                || visible(&core)
-                    && (file.symbols.rust_exports.no_std
-                        || self.rust_unseen_root
-                        || visible(&no_std));
-        }
-    }
-
-    fn rust_library_overridden(&self, path: &str, root: &str) -> bool {
-        self.rust_unseen_root
-            || self.rust_library_overrides.get(root).is_some_and(|dirs| {
-                self.rust_module_paths || rust_ancestors(path).any(|dir| dirs.contains_key(dir))
-            })
-    }
-
-    fn rust_root(&mut self, path: &str, scope: RustScope) {
-        if scope.modules {
-            for (root, binding) in RUST_LIBRARIES.into_iter().zip(scope.roots) {
-                if let Some(binding) = binding {
-                    let entries = self.rust_library_overrides.entry(root).or_default();
-                    let entry = entries
-                        .entry(resolve::directory(path).into())
-                        .or_insert(binding);
-                    *entry = (*entry).max(binding);
-                }
+        let dir = resolve::directory(path);
+        let names = self.go_packages.entry(dir.into()).or_default();
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
+            let last = (!dir.is_empty()).then(|| dir.rsplit('/').next().unwrap_or(dir));
+            if last != Some(name) {
+                let keys = self.go_renamed.entry(name.to_owned()).or_default();
+                keys.push(dir.to_owned());
+                self.go_moved.extend(last.map(str::to_owned));
             }
         }
     }
@@ -911,29 +997,11 @@ impl Index {
         self.forwarded.get_mut().unwrap().clear();
         // A package can re-export or construct attributes dynamically.
         // Absence of a matching definition does not prove it is the stdlib.
-        self.local_statistics |= path
-            .split('/')
-            .any(|part| matches!(part, "statistics" | "statistics.py" | "statistics.pyi"));
+        self.local_statistics |= symbols.grammar.navigable() && unread::names_statistics(&path);
         if symbols.grammar == Grammar::Go {
-            self.go_directories.insert(resolve::directory(&path).into());
-            let name = &symbols.package;
-            if !path.ends_with("_test.go") && !matches!(name.as_str(), "" | "?") {
-                let dir = resolve::directory(&path);
-                let (names, key) = match dir.strip_prefix("vendor/") {
-                    Some(module) => (self.go_vendored.entry(module.into()), module),
-                    None => (self.go_packages.entry(dir.into()), dir),
-                };
-                let names = names.or_default();
-                if !names.contains(name) {
-                    names.push(name.clone());
-                    let last = (!dir.is_empty()).then(|| dir.rsplit('/').next().unwrap_or(dir));
-                    if last != Some(name) {
-                        let keys = self.go_renamed.entry(name.clone()).or_default();
-                        keys.push(key.to_owned());
-                        self.go_moved.extend(last.map(str::to_owned));
-                    }
-                }
-            }
+            let files = self.go_directories.entry(resolve::directory(&path).into());
+            files.or_default().push(self.files.len());
+            self.add_go_package(&path, &symbols.package);
         }
         if symbols.grammar == Grammar::Php {
             self.php_namespaces.insert(symbols.package.clone());
@@ -941,10 +1009,6 @@ impl Index {
         if symbols.grammar == Grammar::Java {
             self.packages.extend(jvm::path(&symbols.package, false));
         }
-        self.rust_module_paths |= symbols.rust_module_paths;
-        // Only a crate with out-of-line modules can supply another file's
-        // prelude. A #[path] in any descendant can change its directory.
-        self.rust_root(&path, symbols.rust_exports);
         *self
             .cs_cache
             .get_mut()
@@ -971,6 +1035,12 @@ impl Index {
                 .or_insert(Some((id, *byte)));
         }
         assert!(self.paths.insert(path.clone(), id).is_none());
+        for (module, pos) in &symbols.js_ambient {
+            self.js_ambient
+                .entry(module.clone())
+                .or_default()
+                .add_ambient(&symbols.names[*pos as usize].name, id, *pos);
+        }
         if matches!(symbols.grammar, Grammar::Go | Grammar::Java | Grammar::Php) {
             let packages = self.package_files.entry(symbols.grammar).or_default();
             packages
@@ -990,6 +1060,9 @@ impl Index {
                     let place = (id as u32, j as u32);
                     scopes.entry(Self::cs_key(scope)).or_default().push(place);
                 }
+            }
+            for d in defs.iter().filter(|d| resolve::ts_enum_member(d)) {
+                self.ts_enums.extend(d.owner.clone());
             }
             if !symbols.js_this.is_empty()
                 && defs.iter().any(|d| {
@@ -1038,8 +1111,6 @@ impl Index {
             path,
             symbols,
             changed,
-            rust: RustScope::default(),
-            rust_blocks: Vec::new(),
             scopes,
             included: Default::default(),
         });
@@ -1051,6 +1122,24 @@ impl Index {
     }
     pub fn symbols(&self, path: &str) -> Option<&Symbols> {
         Some(&self.files[*self.paths.get(path)?].symbols)
+    }
+    /// What was parsed for each file.
+    pub fn parsed(&self) -> impl Iterator<Item = (&str, &Arc<Symbols>)> {
+        self.files.iter().map(|f| (f.path.as_str(), &f.symbols))
+    }
+    /// Why this source file has no names in the index, if it was skipped or
+    /// the build stopped before it.
+    pub fn left_out(&self, path: &str) -> Option<&'static str> {
+        self.left_out.get(path).copied()
+    }
+    /// Marks the source files among `paths` that the build did not reach.
+    pub fn stop<'a>(&mut self, paths: impl Iterator<Item = &'a str>, reason: &'static str) {
+        self.stopped = true;
+        for path in paths {
+            if !self.paths.contains_key(path) {
+                self.left_out.entry(path.into()).or_insert(reason);
+            }
+        }
     }
     pub fn file_count(&self) -> usize {
         self.files.len()
@@ -1072,6 +1161,33 @@ impl Index {
         self.at(target.path, span.line, span.columns[0])
             .map(|(_, name)| name.name.as_ref())
     }
+    /// The comment of the declaration at this place, and the same in lines.
+    pub fn comment(&self, target: &Location<'_>) -> Option<(Option<&str>, Option<&str>)> {
+        let (file, name) = self.at(target.path, target.span.line, target.span.columns[0])?;
+        let mut declared = file.named(&name.name).map(|d| file.location(d));
+        let found = declared.find(|found| found.span == target.span)?;
+        Some((found.documentation, found.documentation_lines))
+    }
+    /// An import alias can hide every spelling of the declaration in a
+    /// file that uses it. Any unread file in the family can hold uses.
+    pub fn unsure_references(&self, path: &str) -> bool {
+        self.incomplete
+            || self.left_out.contains_key(path)
+            || self
+                .paths
+                .get(path)
+                .is_some_and(|&id| self.unread_family(self.files[id].symbols.grammar))
+    }
+    /// The definition mark follows the same checks as a streamed link.
+    pub fn unsure_at(&self, path: &str, line: u32, column: u32) -> bool {
+        self.at(path, line, column).map_or(
+            self.incomplete || self.left_out.contains_key(path),
+            |(f, n)| {
+                self.unsure_spelled(f, &n.name)
+                    || unread::noting(|| self.resolve(f, n, Expansion::Full)).1
+            },
+        )
+    }
     pub fn lookup(&self, path: &str, line: u32, column: u32) -> Answer<'_> {
         self.at(path, line, column)
             .map_or(Answer::None, |(file, n)| {
@@ -1092,17 +1208,11 @@ impl Index {
                 })
         })
     }
+    /// The links of a whole file, for tests. A list stands for its place among
+    /// the answers of a `Candidates`, as in a response.
     pub fn links(&self, path: &str) -> impl Iterator<Item = Link<'_>> {
-        self.links_from(path, 0)
-    }
-    pub fn links_from(&self, path: &str, offset: usize) -> impl Iterator<Item = Link<'_>> {
-        let mut members = JavaMembers::default();
-        self.identifiers(path, offset).map(move |id| {
-            if id.file.symbols.grammar == Grammar::Java {
-                id.link(Expansion::Batch(&mut members))
-            } else {
-                id.basic()
-            }
-        })
+        let mut lists = Candidates::default();
+        self.identifiers(path, 0)
+            .map(move |id| id.preload(&mut lists))
     }
 }

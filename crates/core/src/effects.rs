@@ -241,7 +241,7 @@ impl Db {
                     None => kind.cleanup(&scope, key.id),
                 });
                 if let Some(jobs) = jobs.upgrade() {
-                    let _ = jobs.send(Box::new(move |db| {
+                    let _ = jobs.send(job(move |db| {
                         db.complete_effect(
                             key,
                             match result {
@@ -331,7 +331,7 @@ impl Db {
     fn effect_failed(&mut self, key: Effect, message: String) {
         let pending = self.effects.pending.get_mut(&key).unwrap();
         pending.deadline = None;
-        pending.retry.fail(self.now);
+        pending.retry.fail(self.reader.now);
         if pending.first.is_none() {
             return;
         }

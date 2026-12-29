@@ -10,16 +10,22 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use rvw_server::Error;
 use tempfile::NamedTempFile;
+
+/// Say which file could not be used and what to do.
+pub fn using<T>(action: &str, path: &Path, result: io::Result<T>) -> Result<T> {
+    result.map_err(|e| Error::file(action, path, &e).into())
+}
 
 pub fn directory() -> Result<PathBuf> {
     let base = dirs::data_local_dir().context("cannot locate the user data directory")?;
-    fs::create_dir_all(&base)?;
+    using("create", &base, fs::create_dir_all(&base))?;
     let path = base.join("review-master");
     if let Err(error) = DirBuilder::new().mode(0o700).create(&path)
         && error.kind() != io::ErrorKind::AlreadyExists
     {
-        return Err(error.into());
+        return using("create", &path, Err(error));
     }
     // Never chmod a target selected by a symlink.
     let metadata = fs::symlink_metadata(&path)?;
@@ -37,11 +43,10 @@ pub fn directory() -> Result<PathBuf> {
 }
 
 pub fn startup_lock(dir: &Path) -> Result<File> {
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("startup.lock"))?;
+    let path = dir.join("startup.lock");
+    let mut options = File::options();
+    options.create(true).truncate(false).write(true);
+    let lock = using("open", &path, options.open(&path))?;
     lock.lock()?;
     Ok(lock)
 }
@@ -66,12 +71,15 @@ pub fn ensure_token(dir: &Path) -> Result<()> {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes)?;
         // Publish a complete, private token even if the first command is interrupted.
-        let mut file = NamedTempFile::new_in(dir)?;
-        for byte in bytes {
-            write!(file, "{byte:02x}")?;
-        }
-        file.as_file().sync_all()?;
-        file.persist_noclobber(&path)?;
+        let write = || {
+            let mut file = NamedTempFile::new_in(dir)?;
+            for byte in bytes {
+                write!(file, "{byte:02x}")?;
+            }
+            file.as_file().sync_all()?;
+            file.persist_noclobber(&path).map_err(|e| e.error)
+        };
+        using("create", &path, write())?;
     }
     let metadata = fs::symlink_metadata(&path)?;
     ensure!(
@@ -84,8 +92,9 @@ pub fn ensure_token(dir: &Path) -> Result<()> {
         "token at {} is accessible to others. Remove it to generate a new token or restore permissions with chmod 600",
         path.display()
     );
+    let token = using("read", &path, fs::read(&path))?;
     ensure!(
-        metadata.len() == 64 && fs::read(&path)?.iter().all(u8::is_ascii_hexdigit),
+        token.len() == 64 && token.iter().all(u8::is_ascii_hexdigit),
         "invalid token at {}. Remove it to generate a new token",
         path.display()
     );

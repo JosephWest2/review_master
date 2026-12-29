@@ -47,8 +47,27 @@
   margin-right: var(--bar-inset);
   pointer-events: none;
 }
+/* The branch takes only the room that the bar has left, and the tip has all of it.
+   The button counts with the width of "Working tree" where the bar wraps. */
+.selector:has(.branch) {
+  flex: 1 0 min(10.1rem, clamp(6rem, 16vw, 14rem));
+  max-width: max-content;
+}
+.selector:has(.branch) > .cut:not(.branch) {
+  flex: 0 1 auto;
+}
+.selector .branch {
+  flex: 0 1e7 auto;
+  max-width: 9rem;
+  color: var(--muted);
+  font-weight: 400;
+}
+/* Not the colour of keyboard focus, which goes inside this border. */
 .toolbar .readingSide {
-  border: 2px solid var(--blue);
+  border: 2px solid var(--strong);
+  &:focus-visible {
+    outline-offset: -5px;
+  }
 }
 .selector[aria-expanded="false"][data-tip]::after,
 .editorTip:enabled:is(:hover, :focus-visible)::after {
@@ -72,11 +91,20 @@
   border-radius: 0.45rem;
   box-shadow: 0 4px 12px #0004;
 }
+/* One tip at a time. The pointer's comes before that of the keyboard focus. */
+.toolbar:has(.editorTip:enabled:hover) .selector::after,
+.toolbar:has(.selector[data-tip]:hover) .editorTip:not(:hover)::after {
+  content: none;
+}
 .editorTip {
   --tip-position: translateY(calc(50% + var(--bar-row) / 2 + 0.35rem));
 }
 button.none:where(.selector) {
   color: var(--muted);
+}
+/* On its way, while the code still shows the one before. */
+button.selector[aria-busy="true"] {
+  color: var(--blue);
 }
 .picker {
   position: fixed;
@@ -101,22 +129,32 @@ button.none:where(.selector) {
   margin: 0 0.9rem 0.5rem;
   width: calc(100% - 1.8rem);
 }
+.picker .hint {
+  flex: none;
+  white-space: normal;
+}
 .choices,
 .finder {
-  max-height: 40vh;
+  max-height: 50vh;
   overflow: auto;
 }
-.choices button {
+.picker .choices :where(button) {
   display: flex;
   width: 100%;
   align-items: baseline;
   justify-content: flex-start;
-  padding: 0.5rem 1rem;
+  /* It is inside the toolbar's bar, whose controls are as high as that. */
+  min-height: 0;
+  padding: 0.35rem 1rem;
   gap: 1rem;
   border-radius: 0;
   text-align: start;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+/* The row for Enter, beside one under the pointer. */
+.choices .chosen {
+  box-shadow: inset 2px 0 var(--blue);
 }
 .choices :where(button) span {
   color: var(--blue);
@@ -230,6 +268,10 @@ button.none:where(.selector) {
 .results :where(button:not(.candidateRow)) span:first-child {
   color: var(--blue);
 }
+/* A long path keeps its end, with the file's name. */
+.results :where(button:not(.candidateRow)) > span:first-child {
+  direction: rtl;
+}
 .results button small {
   text-align: right;
   padding-right: 0.8rem;
@@ -277,9 +319,6 @@ button.none:where(.selector) {
       24%
     );
   padding-inline: 0.75rem;
-}
-.navigationResults .results :where(button:not(.candidateRow)) span:first-child {
-  direction: rtl;
 }
 .navigationResults .results :where(button:not(.candidateRow)) span:last-child {
   color: var(--muted);
@@ -339,6 +378,12 @@ button.none:where(.selector) {
   background: var(--raised);
   border-bottom: 1px solid var(--line);
   border-radius: 0.45rem 0.45rem 0 0;
+}
+.usageDeclaration .documentation {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
 }
 .short .usageDeclaration {
   display: none;

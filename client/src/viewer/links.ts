@@ -6,6 +6,7 @@ import {
   type Side,
   transient,
 } from "../api";
+import { provisional, sameIndex, settled } from "./index-id";
 import type { Page, Query } from "./rows";
 import { type CodeTarget, ordered, units } from "./target";
 
@@ -29,6 +30,7 @@ export const badges = {
   resolved: "Resolved",
   best_matches: "Best matches",
   syntactic: "Possible uses",
+  external: "External",
 };
 export type Badge = keyof typeof badges;
 export type Answer =
@@ -49,7 +51,13 @@ export type Answer =
       statement: string;
       reference?: string;
     }
-  | { kind: "external"; origin: string; signature?: string | null }
+  | {
+      kind: "external";
+      origin: string;
+      signature?: string | null;
+      /** Its package is in this repository. */
+      saved?: boolean;
+    }
   | { kind: "none" | "name_only" };
 export interface Lookup {
   answer: Answer;
@@ -57,6 +65,8 @@ export interface Lookup {
   columns?: Interval | null;
   pending: boolean;
   incomplete: boolean;
+  /** Of a method that the index has no place for. */
+  type?: Destination | null;
 }
 export interface Link extends Span {
   doc?: number;
@@ -64,6 +74,8 @@ export interface Link extends Span {
   answer: Answer;
   provisional?: boolean;
   unavailable?: boolean;
+  /** A file the index could not read may change this answer. */
+  incomplete?: boolean;
 }
 type EncodedLink = Omit<Link, "answer"> & {
   answer: Answer | { kind: "candidates"; id: number };
@@ -76,6 +88,8 @@ interface Batch {
   next: number | null;
   pending: boolean;
   incomplete: boolean;
+  /** Why the parser's index has no names for this file. */
+  left_out: string | null;
 }
 // Indices are local to this page. Resolve them before merging pages.
 type Encoded = Omit<Batch, "links"> & {
@@ -93,7 +107,10 @@ function attach(batch: Encoded): Batch {
       link.answer = batch.candidates?.[link.answer.id] ?? { kind: "none" };
     if (batch.pending && !attachedDefinition(link.answer))
       link.provisional = true;
-    if ((batch.pending || batch.incomplete) && link.answer.kind === "outside")
+    if (
+      (batch.pending || batch.incomplete || link.incomplete) &&
+      link.answer.kind === "outside"
+    )
       link.answer.reference = undefined;
     if (link.doc !== undefined) link.documentation = batch.docs?.[link.doc];
   }
@@ -102,6 +119,7 @@ function attach(batch: Encoded): Batch {
     attachment: batch.attachment,
     pending: batch.pending,
     incomplete: batch.incomplete,
+    left_out: batch.left_out,
     next: batch.next,
     scip: batch.scip,
   };
@@ -145,34 +163,69 @@ export class FileLinks {
   private waiting = new Set<() => void>();
   private priority: Partial<Record<Side, () => void>> = {};
   private readonly published: Partial<Record<Side, string | null>> = {};
+  private input?: Query;
+  private page?: Page;
+  private checking?: AbortSignal;
   attachmentChanged?: (side: Side, id: string | null) => void;
 
   attachment(side: Side) {
     return this.published[side];
   }
 
-  async check(input: Query) {
-    const version = this.version;
+  // Reads the links again if they are from an old index. While that index is
+  // being built again this isn't known, and the server may no longer know which
+  // one the page holds. So ask until it is ready, but only while the page has
+  // the focus, which one page at most can have. The server takes this as a
+  // question of the person and builds the index for it first. A page that
+  // loses the focus checks when it has it again.
+  async check() {
+    const { input, version } = this;
     const signal = this.active?.signal;
-    if (!signal || signal.aborted) return;
-    const ids = await request<Record<Side, string | null>>(
-      "navigation",
-      {
-        ...subject(input),
-        path: input.path,
-        side: "head",
-        action: "attachments",
-      },
-      signal,
-    );
-    if (signal.aborted || this.version !== version) return;
-    for (const side of ["head", "base"] as const) {
-      const id = this.published[side];
-      if (id !== undefined && ids[side] !== id) {
-        this.invalidate();
-        break;
+    if (!input || !signal || signal.aborted || this.checking === signal) return;
+    this.checking = signal;
+    try {
+      for (let delay = 250; ; delay = Math.min(1500, delay * 2)) {
+        const ids = await request<Record<Side, string | null>>(
+          "navigation",
+          {
+            ...subject(input),
+            path: input.path,
+            side: "head",
+            action: "attachments",
+          },
+          signal,
+        );
+        if (signal.aborted || this.version !== version) return;
+        let wait = false;
+        for (const side of ["head", "base"] as const) {
+          const held = this.published[side];
+          const id = ids[side];
+          if (held === undefined) continue;
+          // Links of an index that was being built can be old too, if reading
+          // them failed before it was ready.
+          if (!sameIndex(held, id) || settled(held, id) !== held) {
+            this.invalidate();
+            return;
+          }
+          wait ||= this.unsettled(side, id);
+        }
+        if (!wait) return;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (!document.hasFocus()) return;
       }
+    } finally {
+      if (this.checking === signal) this.checking = undefined;
     }
+  }
+
+  /** The page holds links of a finished index, and `id` can become another. */
+  private unsettled(side: Side, id: string | null) {
+    return provisional(id) && !provisional(this.published[side]);
+  }
+
+  /** Any other answer can be the first to show that the index was dropped. */
+  answered(side: Side, id: string | null) {
+    if (this.unsettled(side, id)) this.check().catch(() => {});
   }
 
   invalidate() {
@@ -188,11 +241,11 @@ export class FileLinks {
       const batch = this.answers?.[side];
       if (!batch) continue;
       const previous = this.published[side];
-      this.published[side] = batch.attachment;
-      if (
-        refreshed === side ||
-        (previous !== undefined && previous !== batch.attachment)
-      )
+      const same =
+        previous !== undefined && sameIndex(previous, batch.attachment);
+      const id = same ? settled(previous, batch.attachment) : batch.attachment;
+      this.published[side] = id;
+      if (refreshed === side || (previous !== undefined && previous !== id))
         this.attachmentChanged?.(side, batch.attachment);
     }
     for (const resume of this.waiting) resume();
@@ -252,6 +305,8 @@ export class FileLinks {
     signal: AbortSignal,
     fail: (error: unknown) => void,
   ) {
+    this.input = input;
+    this.page = page;
     this.active?.abort();
     let controller: AbortController;
     const start = (refresh = false) => {
@@ -400,9 +455,19 @@ export class FileLinks {
           attachment: batch?.attachment ?? null,
           columns: link.columns,
           pending: false,
-          incomplete: !!batch?.incomplete && !attachedDefinition(link.answer),
+          incomplete:
+            (!!batch?.incomplete || !!link.incomplete) &&
+            !attachedDefinition(link.answer),
         };
-      if (batch && !batch.pending && batch.next === null) return;
+      if (batch && !batch.pending && batch.next === null)
+        return this.leftOut(side)
+          ? {
+              answer: { kind: "none" },
+              attachment: batch.attachment,
+              pending: false,
+              incomplete: true,
+            }
+          : undefined;
       if (this.failed.has(side)) throw this.failed.get(side);
       this.prioritize();
       await new Promise<void>((resolve) => {
@@ -430,8 +495,11 @@ export class FileLinks {
     const { side, cell, column } = target;
     const link = this.at(side, cell.line, column);
     if (link) return link;
+    // Colours without a grammar say nothing about what is a name.
+    if (this.page?.[side].syntax) return;
     const batch = this.answers?.[side];
-    if (batch && !batch.pending && batch.next === null) return;
+    const complete = !!batch && !batch.pending && batch.next === null;
+    if (complete && !batch.left_out) return;
     // The row can paint before the index has reached the file. Only use
     // identifier tokens here, never infer a destination from their spelling.
     const token = cell.tokens.find(
@@ -446,9 +514,19 @@ export class FileLinks {
     return {
       line: cell.line,
       columns: [token[0], token[1]],
-      answer: { kind: "name_only" },
-      provisional: true,
+      answer: { kind: complete ? "none" : "name_only" },
+      provisional: !complete,
+      incomplete: complete,
     };
+  }
+
+  /** The limit that kept the names of this file out of the index. */
+  leftOut(side: Side) {
+    return this.answers?.[side]?.left_out;
+  }
+
+  loaded(side: Side) {
+    return !!this.answers?.[side];
   }
 
   attached(side: Side) {
@@ -515,7 +593,7 @@ export class FileLinks {
       column,
       selected,
       pending: batch?.pending,
-      incomplete: batch?.incomplete,
+      incomplete: batch?.incomplete || link?.incomplete,
       complete: batch && !batch.pending && batch.next === null,
     };
   }

@@ -20,7 +20,7 @@ function label(name?: Choice, shorten = true) {
   if (!name) return "None";
   return shorten && objectId.test(name)
     ? name.slice(0, 8)
-    : name.replace(/^refs\/(heads|tags)\//, "");
+    : name.replace(/^refs\/(heads|remotes|tags)\//, "");
 }
 
 export function Selectors(props: {
@@ -28,6 +28,9 @@ export function Selectors(props: {
   payload: Revision["payload"];
   git: boolean;
   base?: string;
+  // The comparison that is on its way, or the one on screen.
+  shown?: string;
+  busy: boolean;
   bind: (open: () => void) => void;
   choose: (selection: { at?: string; compare?: string | null }) => void;
   focus: () => void;
@@ -74,21 +77,38 @@ export function Selectors(props: {
       stop.abort();
     });
   });
-  function show(e: Event & { currentTarget: HTMLElement }) {
-    const el = e.currentTarget;
+  type On = Event & { currentTarget: HTMLElement };
+  const show = (e: On) => point(e.currentTarget);
+  function point(el: HTMLElement) {
     const box = el.getBoundingClientRect();
     el.style.setProperty("--tip-x", `${box.left}px`);
     el.style.setProperty("--tip-y", `${box.bottom + 5}px`);
     setTarget(el);
   }
-  function hide(e: Event) {
-    if (target() === e.currentTarget) setTarget();
+  function hide(e: On) {
+    if (target() !== e.currentTarget) return;
+    // The focus left. The pointer can still rest on a picker.
+    const pointed = document.querySelector<HTMLElement>(
+      "button.selector[aria-expanded]:hover",
+    );
+    if (pointed) point(pointed);
+    else setTarget();
+  }
+  // The picker with the keyboard focus gets its tip back from the pointer.
+  function leave(e: On) {
+    const focused = e.currentTarget.parentElement?.querySelector<HTMLElement>(
+      "button.selector:focus-visible",
+    );
+    if (!focused) hide(e);
+    else if (focused !== target()) point(focused);
   }
   function tip(side: "head" | "base") {
     const first = side === "head";
     const earlier = !first && props.snapshot.base_revision;
     const shot = earlier ? null : props.payload[side];
-    const name = first ? head() : label(props.base);
+    const name = first
+      ? [head(), props.payload.head.branch].filter(Boolean).join(" · ")
+      : label(props.base);
     if (!first && !props.base) return "No comparison.";
     const role = first ? "Reading (new side)" : "Compared against (old side)";
     const info = details()?.[side];
@@ -125,32 +145,81 @@ export function Selectors(props: {
       if (requested !== "WORKTREE" || live) return requested_ref ?? requested;
     }
   });
+  // Prepared once, because a repository can have tens of thousands.
+  const named = createMemo(() =>
+    refs().map((ref) => ({ ref, name: label(ref, false).toLowerCase() })),
+  );
   const choices = createMemo<Choice[]>(() => {
-    const query = text().trim().toLowerCase();
+    const typed = text().trim();
+    const query = typed.toLowerCase();
     const active = selected();
-    const compare = picker() === "compare";
-    const matches = (name: Choice) =>
-      label(name, false).toLowerCase().includes(query);
-    const options: Choice[] = [];
-    if (compare && matches(null)) options.push(null);
+    // Enter takes the highlighted row, so the best one comes first: the exact
+    // name, where a tag wins over a branch as in Git, and then its beginning.
+    const ranked: Choice[][] = [[], [], [], [], []];
+    const most = 200;
+    let room = most;
+    function add(name: Choice, full = label(name, false).toLowerCase()) {
+      const at = full.indexOf(query);
+      if (at < 0) return;
+      const ref = typeof name === "string" && name !== "WORKTREE";
+      // To Git the name of a remote alone is its main branch.
+      if (name === `refs/remotes/${typed}/HEAD`) ranked[2].push(name);
+      else if (full !== query) {
+        const rows = ranked[at ? 4 : 3];
+        if (ref && rows.length >= most) return;
+        // The start of a commit's ID names it, and no other part.
+        if (!at || !objectId.test(full)) rows.push(name);
+      } else if (ref && label(name, false) !== typed) ranked[2].push(name);
+      else ranked[ref && name.startsWith("refs/tags/") ? 0 : 1].push(name);
+    }
+    if (picker() === "compare") add(null);
     // Keep a matching selection visible even beyond the branch result limit.
-    if (active != null && matches(active)) options.push(active);
-    if (active !== "WORKTREE" && matches("WORKTREE")) options.push("WORKTREE");
-    for (const name of refs()) {
-      if (options.length >= 200) break;
-      if (name === active || (!query && name.startsWith("refs/tags/")))
-        continue;
-      if (matches(name)) options.push(name);
-    }
-    if (compare && !query) {
+    if (active != null) add(active);
+    if (active !== "WORKTREE") add("WORKTREE");
+    for (const { ref, name } of named())
+      if (ref !== active && (query || ref.startsWith("refs/heads/")))
+        add(ref, name);
+    if (picker() === "compare")
       for (let n = (props.snapshot.revision ?? 0) - 1; n > 0; n--)
-        if (n !== active) options.push(n);
+        if (n !== active) add(n);
+    // Only the refs can be too many to list.
+    const shown = ranked.map((names) =>
+      names.filter(
+        (name) =>
+          typeof name !== "string" || !name.startsWith("refs/") || room-- > 0,
+      ),
+    );
+    if (!typed) return shown.flat();
+    // Git can know the text too, as a commit or as a ref that has not arrived.
+    // A whole ID is always the commit, whatever a ref is called.
+    const exact = [...shown[0], ...shown[1]];
+    const sent = query === "head" ? "HEAD" : typed;
+    if (
+      objectId.test(typed)
+        ? !exact.includes(typed)
+        : !exact.length && sent !== active
+    ) {
+      const first = !refs().length || /^(@|HEAD|[0-9a-f]{7,64})$/.test(sent);
+      // "origin/main" is not meant to find "merge-origin/main".
+      const place = first ? 0 : typed.includes("/") ? 4 : 5;
+      shown.splice(place, 0, [sent]);
     }
-    return options;
+    return shown.flat();
   });
+  // Labels of more than one row, such as a local branch "origin/main" beside
+  // the remote one. Those rows say which they are.
+  const shared = createMemo(() => {
+    const labels = choices().map((name) => label(name));
+    return new Set(labels.filter((name, i) => labels.indexOf(name) !== i));
+  });
+  const rowLabel = (name: Choice) =>
+    typeof name === "string" && shared().has(label(name))
+      ? name.replace(/^refs\//, "")
+      : label(name);
   const index = createMemo(() => {
     // Refs can arrive between keystrokes and move earlier revisions down.
-    const current = cursor() === undefined ? selected() : cursor();
+    const start = text().trim() ? undefined : selected();
+    const current = cursor() === undefined ? start : cursor();
     return current === undefined ? 0 : Math.max(0, choices().indexOf(current));
   });
   function revealChoice() {
@@ -164,8 +233,8 @@ export function Selectors(props: {
       return;
     }
     const box = target.getBoundingClientRect();
-    setLeft(Math.max(6, Math.min(innerWidth - 272, box.left)));
-    setTop(Math.min(box.bottom + 4, Math.max(6, innerHeight - 160)));
+    setLeft(box.left);
+    setTop(box.bottom + 4);
     setText("");
     setCursor();
     setRefs([]);
@@ -180,7 +249,14 @@ export function Selectors(props: {
       const stop = new AbortController();
       request<string[]>("refs", props.snapshot, stop.signal)
         .then((names) => {
-          if (!stop.signal.aborted) setRefs(names);
+          if (stop.signal.aborted) return;
+          // No ref can have this name. It ends a list that is not complete.
+          const some = names.at(-1) === "refs/tags/..";
+          setRefs(some ? names.slice(0, -1) : names);
+          if (some)
+            setError(
+              "There are too many names. Only the local branches are listed.",
+            );
         })
         .catch((e) => {
           if (!stop.signal.aborted) setError(e.message);
@@ -202,31 +278,12 @@ export function Selectors(props: {
   });
   function choose(name: Choice) {
     const side = picker();
-    const same = name === selected();
+    // Another one can be on its way.
+    const same = name === selected() && !(side === "compare" && props.busy);
     setPicker();
     if (same) return props.focus();
     if (typeof name === "number") return props.revision(name);
     props.choose(side === "at" ? { at: name ?? undefined } : { compare: name });
-  }
-  function confirm() {
-    const name = choices()[index()];
-    const typed = text().trim();
-    if (typed && cursor() === undefined) {
-      // Filtering ignores case. Git can resolve two different names that way.
-      // Only the picker's own labels allow a case-insensitive confirmation.
-      if (name === undefined) return choose(typed);
-      if (typeof name === "string" && name !== "WORKTREE") {
-        if (
-          name !== selected() ||
-          label(name) !== typed ||
-          objectId.test(typed)
-        )
-          return choose(typed);
-      } else if (label(name).toLowerCase() !== typed.toLowerCase()) {
-        return choose(typed);
-      }
-    }
-    if (name !== undefined) choose(name);
   }
   return (
     <Show when={props.git} fallback={<span>Working tree</span>}>
@@ -237,30 +294,37 @@ export function Selectors(props: {
         aria-expanded={picker() === "at"}
         aria-description={tip("head")}
         onMouseEnter={show}
-        onMouseLeave={hide}
+        onMouseLeave={leave}
         onFocus={show}
         onBlur={hide}
         onClick={(e) => open("at", e.currentTarget)}
       >
-        <span class="cut">{head()}</span> <Icon name="down" />
+        <span class="cut">{head()}</span>{" "}
+        <Show when={props.payload.head.branch}>
+          {(branch) => <span class="branch cut">{branch()}</span>}
+        </Show>
+        <Icon name="down" />
       </button>
-      vs
-      <button
-        class="selector btn"
-        ref={button}
-        type="button"
-        aria-label="Compare with"
-        aria-expanded={picker() === "compare"}
-        aria-description={tip("base")}
-        onMouseEnter={show}
-        onMouseLeave={hide}
-        onFocus={show}
-        onBlur={hide}
-        classList={{ none: !props.base }}
-        onClick={(e) => open("compare", e.currentTarget)}
-      >
-        <span class="cut">{label(props.base)}</span> <Icon name="down" />
-      </button>
+      <span class="against">
+        vs
+        <button
+          class="selector btn"
+          ref={button}
+          type="button"
+          aria-label="Compare with"
+          aria-expanded={picker() === "compare"}
+          aria-description={tip("base")}
+          onMouseEnter={show}
+          onMouseLeave={leave}
+          onFocus={show}
+          onBlur={hide}
+          aria-busy={props.busy}
+          classList={{ none: !props.shown }}
+          onClick={(e) => open("compare", e.currentTarget)}
+        >
+          <span class="cut">{label(props.shown)}</span> <Icon name="down" />
+        </button>
+      </span>
       <Show when={picker()} keyed>
         <div
           class="picker"
@@ -271,7 +335,11 @@ export function Selectors(props: {
               ? "Choose what to compare"
               : "Choose what to read"
           }
-          style={{ left: `${left()}px`, "--picker-top": `${top()}px` }}
+          // In CSS, so that it stays in a window that gets smaller.
+          style={{
+            left: `max(6px, min(${left()}px, 100vw - 272px))`,
+            "--picker-top": `min(${top()}px, max(6px, 100vh - 160px))`,
+          }}
           onKeyDown={(e) => {
             if (!closes(e)) return;
             setPicker();
@@ -285,7 +353,7 @@ export function Selectors(props: {
           </div>
           <input
             aria-label="Search branches, tags or commits"
-            placeholder="Search…"
+            placeholder="Commit, HEAD~5"
             ref={(el) => queueMicrotask(() => el.focus())}
             value={text()}
             onInput={(e) => {
@@ -296,7 +364,8 @@ export function Selectors(props: {
             onKeyDown={(e) => {
               const id = choice(e, "open", "choose_previous", "choose_next");
               if (id === "open") {
-                confirm();
+                const name = choices()[index()];
+                if (name !== undefined) choose(name);
               } else if (id) {
                 const next = index() + (id === "choose_previous" ? -1 : 1);
                 // Scrolling can hide the current row. At either end an arrow
@@ -310,6 +379,9 @@ export function Selectors(props: {
               e.stopPropagation();
             }}
           />
+          <Show when={error()}>
+            <div class="hint">{error()}</div>
+          </Show>
           <div class="choices" ref={list}>
             <For each={choices()}>
               {(name, i) => (
@@ -319,19 +391,16 @@ export function Selectors(props: {
                   title={typeof name === "string" ? name : label(name)}
                   onClick={() => choose(name)}
                 >
-                  <span>{name === selected() ? "●" : "○"}</span>
-                  {label(name)}
+                  <Show
+                    when={name !== text().trim() || name === selected()}
+                    fallback={name}
+                  >
+                    <span>{name === selected() ? "●" : "○"}</span>
+                    {rowLabel(name)}
+                  </Show>
                 </button>
               )}
             </For>
-            <Show when={text().trim() && !choices().length}>
-              <button type="button" onClick={() => choose(text().trim())}>
-                {text()}
-              </button>
-            </Show>
-            <Show when={error()}>
-              <div class="hint">{error()}</div>
-            </Show>
           </div>
         </div>
       </Show>

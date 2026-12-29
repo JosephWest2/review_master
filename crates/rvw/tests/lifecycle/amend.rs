@@ -80,6 +80,192 @@ fn a_submission_file_amends_and_what_differs_is_refused() {
     assert_eq!(h.rvw(&amend)["items"], amended["items"]);
 }
 
+/// Files the snapshot leaves out count by name, and a check that captures
+/// the working tree saves none of it.
+#[test]
+fn a_worktree_check_sees_skipped_names_and_saves_nothing() {
+    let h = Home::repo();
+    h.rvw(&["config", "set", "git.untracked=0"]);
+    let file = |name: &str| h.root.path().join("repo").join(name);
+    fs::write(file("one"), "a").unwrap();
+    fs::write(file("f"), "submitted").unwrap();
+    let id = h.rvw(&["submit", "--head", "WORKTREE"])["review_id"].clone();
+    let id = id.as_str().unwrap();
+    let amend = [
+        "amend",
+        id,
+        "--revision",
+        "1",
+        "--title",
+        "New",
+        "--head",
+        "WORKTREE",
+    ];
+    let saved = || {
+        let mut names: Vec<_> = fs::read_dir(h.data().join("objects"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|name| !name.to_str().unwrap().starts_with("verified-"))
+            .collect();
+        names.sort();
+        names
+    };
+    let before = saved();
+    assert!(!before.is_empty());
+    let refused = || {
+        let error = h.refused(&amend);
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("head WORKTREE is not the code"), "{error}");
+        assert_eq!(saved(), before);
+    };
+    fs::write(file("f"), "edited").unwrap();
+    refused();
+    fs::write(file("f"), "submitted").unwrap();
+    h.rvw(&amend);
+    fs::rename(file("one"), file("two")).unwrap();
+    refused();
+}
+
+/// A field that no option has is refused instead of dropped. A keyed call from
+/// before that still returns its first result.
+#[test]
+fn an_option_with_an_unknown_field_is_refused() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let plain =
+        json!({"repo":repo,"head":"HEAD","key":"first","options":[{"id":"ok","label":"Merge"}]});
+    let mut extra = plain.clone();
+    extra["options"][0]["color"] = json!("green");
+    let file = h.root.path().join("review.json");
+    let path = file.to_str().unwrap();
+    let save = |input: &Value| fs::write(&file, input.to_string()).unwrap();
+    save(&plain);
+    let first = h.rvw(&["submit", "--input", path]);
+    save(&extra);
+    assert_eq!(h.rvw(&["submit", "--input", path]), first);
+
+    let mut mcp = Mcp::new(&h);
+    let id = &first["review_id"];
+    extra.as_object_mut().unwrap().remove("key");
+    for (command, tool, target) in [
+        ("submit", "submit_review", json!({})),
+        ("revise", "submit_revision", json!({"review_id":id})),
+        (
+            "amend",
+            "amend_review",
+            json!({"review_id":id,"revision":1}),
+        ),
+    ] {
+        let mut input = extra.clone();
+        if command == "revise" {
+            input.as_object_mut().unwrap().remove("repo");
+        }
+        for (name, value) in target.as_object().unwrap() {
+            input[name] = value.clone();
+        }
+        save(&input);
+        let error = h.refused(&[command, "--input", path]);
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(r#""color" in option "ok""#), "{error}");
+        mcp.send("tools/call", json!({"name":tool,"arguments":input}));
+        let result = mcp.receive();
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(result.to_string().contains("in option"), "{result}");
+    }
+    for (option, problem) in [
+        (json!({"id":"ok","title":"Merge"}), "Option 2 has no label"),
+        (json!({"label":"Merge"}), "Option 2 has no id"),
+        (
+            json!({"id":"ok","label":5}),
+            "Option 2 needs a string as its label",
+        ),
+    ] {
+        let good = json!({"id":"no","label":"Wait","detail":null});
+        save(&json!({"head":"HEAD","options":[good, option]}));
+        let error = h.refused(&["submit", "--input", path]);
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(problem), "{error}");
+    }
+    let list = h.rvw(&["list", "--repo", repo.to_str().unwrap()]);
+    assert_eq!(list["reviews"].as_array().unwrap().len(), 1);
+}
+
+/// A commit and a working tree list the files they skip in different orders.
+#[test]
+fn skipped_names_compare_in_any_order() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    // Only in the index, because macOS has no files with such names.
+    let mut blob = Command::new("git");
+    blob.current_dir(&repo).args(["rev-parse", ":f"]);
+    let blob = success(blob.output().unwrap());
+    let mut index = Command::new("git")
+        .current_dir(&repo)
+        .args(["update-index", "-z", "--index-info"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = index.stdin.take().unwrap();
+    for name in [&b"b\xff"[..], b"a/c\xff"] {
+        write!(input, "100644 {} 0\t", blob.trim()).unwrap();
+        input.write_all(&[name, b"\0"].concat()).unwrap();
+    }
+    drop(input);
+    assert!(index.wait().unwrap().success());
+    h.git(&["commit", "-qm", "names"]);
+    let receipt = h.rvw(&["submit", "--head", "HEAD"]);
+    assert_eq!(receipt["head"]["omitted_count"], 2, "{receipt}");
+    let id = receipt["review_id"].as_str().unwrap();
+    let amend = ["amend", id, "--revision", "1", "--title", "New"];
+    h.rvw(&[&amend[..], &["--head", "WORKTREE"]].concat());
+}
+
+#[test]
+fn an_older_revision_and_an_unknown_item_field_are_named() {
+    let h = Home::repo();
+    let id = h.rvw(&["submit", "--head", "HEAD"])["review_id"].clone();
+    let id = id.as_str().unwrap();
+    h.rvw(&["revise", id, "--head", "HEAD"]);
+    let error = h.refused(&["amend", id, "--revision", "1", "--title", "Changed"]);
+    let message = "Revision 1 is not the latest. The latest is revision 2.";
+    assert_eq!(error, json!({"code":"conflict","message":message}));
+    let start = ["thread", "start", "--review", id, "--revision", "1"];
+    let error = h.refused(&[&start[..], &["--body", "Why?"]].concat());
+    assert_eq!(error, json!({"code":"conflict","message":message}));
+    let items = r#"[{"path":"f","title":"Start"}]"#;
+    let error = h.refused(&["amend", id, "--revision", "2", "--items", items]);
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains(r#"Unknown field "title""#), "{error}");
+    assert!(
+        message.contains("note, lines, base_lines, section"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_refused_field_is_named_with_what_is_accepted() {
+    let h = Home::repo();
+    let mut mcp = Mcp::new(&h);
+    for (fields, message) in [
+        (
+            json!({"reviews":["rv_1"],"since":1}),
+            r#"Unknown field "since" for wait_for_feedback"#,
+        ),
+        (
+            json!({"reviews":["rv_1"],"until":"answer"}),
+            "Invalid until for wait_for_feedback. Expected one of any, actionable, response, push.",
+        ),
+    ] {
+        mcp.send(
+            "tools/call",
+            json!({"name":"wait_for_feedback","arguments":fields}),
+        );
+        let reply = mcp.receive();
+        let error = parse(reply["content"][0]["text"].as_str().unwrap())["error"].clone();
+        assert_eq!(error, json!({"code":"invalid","message":message}));
+    }
+}
+
 /// The same head contents on another history compare against another base.
 #[test]
 fn an_amendment_resolves_the_comparison_as_a_submission_does() {
@@ -241,4 +427,150 @@ fn help_shows_how_to_write_an_item() {
             assert!(help.contains(text), "{command}: {text}");
         }
     }
+}
+
+/// The last of two equal fields would silently win.
+#[test]
+fn a_repeated_field_is_refused_and_named_wherever_json_is_given() {
+    let h = Home::repo();
+    let id = h.rvw(&["submit", "--head", "HEAD"])["review_id"].clone();
+    let id = id.as_str().unwrap();
+    let before = h.rvw(&["status", id]);
+    let items = r#"[{"path":"f","path":"g"}]"#;
+    let options = r#"[{"id":"ok","label":"Yes","label":"No"}]"#;
+    let [list, whole] = ["items.json", "whole.json"].map(|name| h.root.path().join(name));
+    fs::write(&list, items).unwrap();
+    fs::write(&whole, format!(r#"{{"head":"HEAD","items":{items}}}"#)).unwrap();
+    let [list, whole] = [&list, &whole].map(|path| path.to_str().unwrap());
+    let amend = ["amend", id, "--revision", "1", "--items"];
+    let submit = ["submit", "--head", "HEAD"];
+    for (args, field) in [
+        ([&amend[..], &[items]].concat(), "path"),
+        ([&amend[..], &[list]].concat(), "path"),
+        ([&submit[..], &["--items", items]].concat(), "path"),
+        ([&submit[..], &["--options", options]].concat(), "label"),
+        (vec!["submit", "--input", whole], "path"),
+    ] {
+        let out = h.agent().args(&args).output().unwrap();
+        let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        let refusal = format!("Duplicate field \"{field}\"");
+        assert!(!out.status.success(), "{args:?}");
+        assert!(text.replace('\\', "").contains(&refusal), "{args:?} {text}");
+    }
+    assert_eq!(h.rvw(&["status", id]), before);
+}
+
+/// A refusal gives the start of a name back, and no credential.
+#[test]
+fn a_refusal_shortens_the_name_of_a_field() {
+    let h = Home::repo();
+    h.rvw(&["list", "--all"]);
+    let token = h.secret("token");
+    let headers = format!("Authorization: Bearer {token}\r\nX-Rvw-Session: author\r\n");
+    let long = "n".repeat(300_000);
+    let short = format!("{}\\\"…", "n".repeat(20));
+    let repo = json!(h.root.path().join("repo"));
+    for (operation, body) in [
+        ("list_reviews", format!(r#"{{"{long}":1,"{long}":2}}"#)),
+        ("list_reviews", format!(r#"{{"{long}":1}}"#)),
+        (
+            "submit_review",
+            format!(r#"{{"repo":{repo},"head":"HEAD","items":[{{"path":"f","{long}":1}}]}}"#),
+        ),
+        (
+            "submit_review",
+            format!(
+                r#"{{"repo":{repo},"head":"HEAD","options":[{{"id":"{long}","label":"b","{long}":1}}]}}"#
+            ),
+        ),
+    ] {
+        let reply = h.post(&format!("api/{operation}"), &headers, &body);
+        assert!(reply.len() < 1000, "{}", reply.len());
+        assert!(reply.contains(&short), "{reply}");
+        assert!(!reply.contains(&"n".repeat(21)), "{reply}");
+    }
+    let argument = h.agent().args(["submit", &long[..64]]).output().unwrap();
+    let said = String::from_utf8_lossy(&argument.stderr);
+    assert!(said.contains(&format!("'{}…'", "n".repeat(20))), "{said}");
+    // A file needs its option.
+    let file = h.agent().args(["submit", "review.json"]).output().unwrap();
+    let said = String::from_utf8_lossy(&file.stderr);
+    assert!(said.contains("--input <file>"), "{said}");
+    let other = h.agent().args(["stop", "x.json"]).output().unwrap();
+    let said = String::from_utf8_lossy(&other.stderr);
+    assert!(
+        said.contains("x.json") && !said.contains("--input"),
+        "{said}"
+    );
+    // Nor does a value that does not fit come back whole.
+    for (operation, field) in [
+        ("submit_review", json!({"options":long})),
+        (
+            "submit_review",
+            json!({"items":[{"path":"f","lines":long}]}),
+        ),
+        ("show", json!({"locations":[long]})),
+        ("show", json!({"locations":[{&long:1}]})),
+        ("build_index", json!({"project":long})),
+    ] {
+        let mut body = json!({"repo":h.root.path().join("repo")});
+        if operation == "submit_review" {
+            body["head"] = json!("HEAD");
+        }
+        body.as_object_mut()
+            .unwrap()
+            .extend(field.as_object().unwrap().clone());
+        let reply = h.post(&format!("api/{operation}"), &headers, &body.to_string());
+        assert!(reply.len() < 1000, "{operation} {}", reply.len());
+        let cut = |mark| reply.contains(&format!("{}{mark}…", "n".repeat(20)));
+        assert!(cut("\\\"") || cut("`"), "{reply}");
+        assert!(!reply.contains(&"n".repeat(21)), "{reply}");
+    }
+    let twice = format!(r#"{{"{token}":1,"{token}":2}}"#);
+    let reply = h.post("api/list_reviews", &headers, &twice);
+    assert!(
+        !reply.contains(&token[..8]) && reply.contains("credential"),
+        "{reply}"
+    );
+}
+
+/// Only a Git filter could tell whether the file changed, and it is not run.
+#[test]
+fn an_agent_learns_which_files_may_have_changed() {
+    let h = Home::repo();
+    let repo = h.root.path().join("repo");
+    let refused = |args: &[&str]| {
+        let out = h.agent().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        String::from_utf8([out.stdout, out.stderr].concat()).unwrap()
+    };
+    h.git(&["config", "filter.nb.clean", "sed s/OUT.*//"]);
+    fs::write(repo.join(".gitattributes"), "*.nb filter=nb\n").unwrap();
+    fs::write(repo.join("a.nb"), "limit = 1\nOUT xxxx\n").unwrap();
+    h.git(&["add", "."]);
+    h.git(&["commit", "-qm", "notebook"]);
+    h.project("review.blocking_paths=['a.nb']");
+    fs::write(repo.join("a.nb"), "limit = 9\nOUT xxxx\n").unwrap();
+    let submit = ["submit", "--head", "WORKTREE", "--base", "HEAD"];
+    let error = refused(&submit);
+    assert!(
+        error.contains("no changes between snapshots. But these files may have changed")
+            && error.contains("a.nb"),
+        "{error}"
+    );
+
+    fs::write(repo.join("f"), "another").unwrap();
+    let receipt = h.rvw(&[&submit[..], &["--mode", "non_blocking"]].concat());
+    assert_eq!(receipt["mode"], "blocking");
+    let codes = receipt["warnings"].as_array().unwrap();
+    let warning = codes.iter().find(|w| w["code"] == "maybe_changed").unwrap();
+    assert_eq!(warning["paths"], json!(["a.nb"]));
+    assert!(warning["message"].as_str().unwrap().contains("git add"));
+    let id = receipt["review_id"].as_str().unwrap();
+    let status = h.rvw(&["status", id]);
+    assert_eq!(status["revision"]["head"]["maybe_changed"], json!(["a.nb"]));
+    // Nor is the working tree known to be what the revision holds.
+    let amend = ["amend", id, "--revision", "1", "--title", "New", "--head"];
+    let error = refused(&[&amend[..], &["WORKTREE"]].concat());
+    assert!(error.contains("may not be the code"), "{error}");
 }

@@ -3,7 +3,7 @@
 // The import brings in both the `#[macro_export]` macro and the function.
 use shapes::{draw, Circle};
 //           ^ list draw-macro, draw-fn
-// The function `fill` is re-exported (#315), so only the macro is found.
+// The function `fill` is re-exported beside the macro.
 use shapes::{fill, Square};
 //           ^ list fill-macro, fill-fn
 
@@ -15,5 +15,5 @@ pub fn calls() {
 //  ^ jump draw-fn
     // Only `fill!` names the macro, also inside another macro's arguments.
     draw!(fill());
-//        ^ jump fill-fn; known failure: gets list fill-fn, fill-macro
+//        ^ jump fill-fn
 }

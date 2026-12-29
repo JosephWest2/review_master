@@ -263,6 +263,8 @@ export function placeNavigation(
   // Rows arrived or the pane changed while the name was out of view.
   let stale = false;
   let away = false;
+  // The list was in view when the layout or the file changed.
+  let kept = false;
   // The keyboard passes over a list that is wholly out of its pane.
   let seen: IntersectionObserver | undefined;
   function reach(shown: boolean) {
@@ -504,7 +506,7 @@ export function placeNavigation(
   open();
   watch();
   host.addEventListener("scroll", returned);
-  code.addEventListener("rvw-rows", painted);
+  host.addEventListener("rvw-rows", painted);
   code.addEventListener("rvw-across", pan);
   document.addEventListener("rvw-font", refont);
   return {
@@ -520,6 +522,7 @@ export function placeNavigation(
           fixed !== undefined &&
           (state.wants ?? "place") === "place"
         ) {
+          kept ||= !panel.inert;
           if (!viewer()) {
             style.display = "none";
             return;
@@ -529,10 +532,14 @@ export function placeNavigation(
           same = !!line() && form === shape();
         }
         if (same) {
+          kept = false;
           state.wants = "place";
           follow();
           pan();
         } else if (changed) {
+          // Another layout can have the name just out of view.
+          if (kept && line()) state.wants = "list";
+          kept = false;
           fixed = undefined;
           if (viewer()) {
             if (size !== measure()) spot = undefined;
@@ -548,7 +555,7 @@ export function placeNavigation(
       observer?.disconnect();
       seen?.disconnect();
       host.removeEventListener("scroll", returned);
-      code.removeEventListener("rvw-rows", painted);
+      host.removeEventListener("rvw-rows", painted);
       code.removeEventListener("rvw-across", pan);
       document.removeEventListener("rvw-font", refont);
     },

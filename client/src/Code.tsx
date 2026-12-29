@@ -1,18 +1,24 @@
 import {
   createEffect,
+  createMemo,
   createSignal,
   type JSX,
+  on,
   onCleanup,
   Show,
+  untrack,
 } from "solid-js";
-import { request, type Side } from "./api";
+import { type Interval, request, type Side } from "./api";
+import type { Command } from "./commands";
 import { Divider, splitWidth } from "./Divider";
+import { drawings, reserve } from "./drawings";
 import { Markdown, type MarkdownEvent } from "./Markdown";
 import type { Place, Position } from "./navigation";
 import { subject } from "./viewer/links";
+import { followed } from "./viewer/place";
 import { renderCode } from "./viewer/render";
 import {
-  type FileInfo,
+  type Kind,
   type Page,
   type Query,
   type Row,
@@ -97,11 +103,23 @@ function existingRanges(input: Query, page: Page) {
 export interface Display {
   ranges: NonNullable<Place["range"]>[];
   current?: Place["range"];
+  // Whether this layout leaves out the range the reader is at.
+  hidden?: boolean;
+  // How many of the item's ranges the file is now too short for.
+  gone: number;
   opening?: Row;
+  // Whether any of them are old lines that the code shows.
+  oldRanges: boolean;
   document?: {
     side: Side;
     first?: number;
     line: () => number | undefined;
+    // Where the reader scrolled to.
+    scrolled: () => Place["scrolled"];
+    focus: () => void;
+    commands: () => Command[];
+    // Goes to a heading or a footnote, or to the top. False without such a one.
+    to: (name?: string) => boolean;
     rows: Rows;
   };
 }
@@ -110,17 +128,32 @@ export function Code(props: {
   children: JSX.Element;
   place: Place;
   badge?: string;
+  // How many comments and notes are on its old lines.
+  oldComments: string;
   input: Query | undefined;
+  offline: boolean;
+  // How to go on from a file that cannot be read.
+  onward: () => string;
+  // The name that a file which is not in this version has now, and how to open it.
+  renamed: (
+    path: string,
+  ) => Promise<{ path: string; open: () => void } | undefined>;
   wrap: boolean;
   rendered?: boolean;
   viewer: (viewer?: Viewer) => void;
   editorPath: (path?: string) => void;
-  source: (info?: FileInfo) => void;
+  openEditor?: () => void;
+  openLink: (to: string) => void;
+  // Says what a link did not find, until the next one.
+  say: (text: string) => void;
+  source: (page?: Page) => void;
   report: (status: string, side?: Side, indexed?: boolean) => void;
   display: (display?: Display) => void;
   expand: (
-    runs: number[],
+    kind: Kind,
+    runs: Interval[],
     place?: (next: Rows) => Promise<Position | undefined>,
+    show?: boolean,
   ) => void;
   takeFocus: () => boolean;
   fail: (error: unknown) => void;
@@ -134,6 +167,141 @@ export function Code(props: {
   let host!: HTMLDivElement, marks!: HTMLDivElement;
   let surface!: HTMLDivElement;
   let pointed: HTMLElement | null = null;
+  const linesOf = (node: Element) =>
+    ((node as HTMLElement).dataset.lines ?? "").split("-").map(Number);
+  // The top-level block with this line, or the next one. The footnotes are at the
+  // end, wherever their lines are.
+  const blockAt = (doc: Element, line: number) =>
+    [...doc.querySelectorAll(".md-footnotes > li")].find((note) => {
+      const [first, last] = linesOf(note);
+      return first <= line && line <= last;
+    })?.parentElement ??
+    [...(doc.querySelector("article")?.children ?? [])].find(
+      (node) => linesOf(node)[1] >= line,
+    );
+  const topOf = (node: Element) => node.getBoundingClientRect().top;
+  // Blocks that are not drawn have an estimated height. Those around the place
+  // are drawn first, so that nothing on screen moves after the jump. Drawing
+  // all of a long document would take too long.
+  function openDocument(line: number, at?: Place["scrolled"]) {
+    const doc = surface.querySelector(".document");
+    if (doc && at) reserve(doc, at);
+    const block = doc && blockAt(doc, line);
+    if (!block) return;
+    openAt(doc, block, at?.into ?? 0);
+    if (!at) openAt(doc, block, intoBlock(block, line));
+  }
+  function documentTo(name?: string) {
+    const doc = documentPane();
+    if (!doc) return false;
+    if (!name) {
+      doc.scrollTop = 0;
+      return true;
+    }
+    const named = [...doc.querySelectorAll<HTMLElement>("[data-name]")];
+    const node =
+      named.find((n) => n.dataset.name === name) ??
+      named.find((n) => n.dataset.name === name.toLowerCase());
+    const block = node?.closest("article > *");
+    if (!node || !block) return false;
+    openAt(doc, block, 0);
+    openAt(doc, block, topOf(node) - topOf(block));
+    // Tab goes on from there.
+    node.tabIndex = -1;
+    node.focus({ preventScroll: true });
+    return true;
+  }
+  // How far down the block the line is: at its table row, list item or other
+  // block inside, or among the lines of code.
+  function intoBlock(block: Element, line: number) {
+    const node =
+      [...block.querySelectorAll("[data-lines]:not(em, strong, s, span)")]
+        .filter((inner) => {
+          const [first, last] = linesOf(inner);
+          const passed = block.matches(".md-footnotes") && last < line;
+          return first <= line && !passed;
+        })
+        .pop() ?? block;
+    const { top, height } = node.getBoundingClientRect();
+    const [first, last] = linesOf(node);
+    const share = (line - first) / (last - first + 1);
+    const code = node.matches("pre") ? Math.min(1, Math.max(0, share)) : 0;
+    return top - topOf(block) + height * code;
+  }
+  function openAt(doc: Element, block: Element, into: number) {
+    const room = 3 * doc.clientHeight;
+    function draw(next: "previousElementSibling" | "nextElementSibling") {
+      let last = block;
+      for (let node: Element | null = last; node; ) {
+        for (let i = 0; node && i < 8; i++) {
+          last = node;
+          node.classList.add("drawn");
+          node = node[next];
+        }
+        const edge = last.getBoundingClientRect();
+        const place = topOf(block) + into;
+        if (Math.max(place - edge.top, edge.bottom - place) > room) break;
+      }
+    }
+    draw("previousElementSibling");
+    draw("nextElementSibling");
+    doc.scrollTop += into - (topOf(doc) - topOf(block));
+  }
+  const documentPane = () => surface.querySelector<HTMLElement>(".document");
+  const focusDocument = () => documentPane()?.focus({ preventScroll: true });
+  // The commands that scroll the code scroll a document too.
+  function documentCommands(): Command[] {
+    const by = (id: Command["id"], pages: number, pixels = 0) => ({
+      id,
+      run() {
+        const doc = documentPane();
+        if (doc) doc.scrollTop += pages * doc.clientHeight + pixels;
+      },
+    });
+    return [
+      by("move_up", 0, -40),
+      by("move_down", 0, 40),
+      by("page_up", -0.9),
+      by("page_down", 0.9),
+      by("first_line", 0, -1e9),
+      {
+        id: "last_line",
+        run() {
+          const doc = documentPane();
+          const article = doc?.querySelector("article");
+          if (!doc || !article) return;
+          let end = 0;
+          // The blocks there are drawn first, or the end would move away.
+          const go = () => {
+            const last = article.lastElementChild;
+            if (last) openAt(doc, last, 0);
+            doc.scrollTop = 1e9;
+            end = doc.scrollTop;
+          };
+          go();
+          // A diagram takes the place of its source later, and can be higher.
+          const drawn = new MutationObserver(() => {
+            // One that is not laid out yet can be lower, which moves the page up.
+            const most = doc.scrollHeight - doc.clientHeight;
+            if (doc.scrollTop >= Math.min(end, most) - 1) go();
+            else drawn.disconnect();
+          });
+          drawn.observe(article, { childList: true });
+        },
+      },
+    ];
+  }
+  function documentScrolled() {
+    const doc = surface.querySelector(".document");
+    const line = doc && documentLine();
+    const block = line && blockAt(doc, line);
+    if (block)
+      return {
+        line,
+        into: topOf(doc) - topOf(block),
+        drawings: drawings(doc),
+      };
+  }
   function documentLine() {
     const doc = surface.querySelector(".document");
     if (!doc) return;
@@ -166,18 +334,33 @@ export function Code(props: {
     }
     const article = doc.querySelector("article");
     if (article) visit(article);
-    const target = first ?? clipped;
+    // A diagram that fills most of the pane is what the reader is at, and not
+    // the text that starts below it.
+    const diagram =
+      firstTop > (top + bottom) / 2 &&
+      clipped?.closest<HTMLElement>(".md-diagram");
+    const target = diagram || (first ?? clipped);
     if (target) return Number(target.dataset.lines?.split("-")[0]);
   }
   const [message, setMessage] = createSignal("");
   const [notices, setNotices] = createSignal("");
-  const banner = () => [props.badge, notices()].filter(Boolean).join(" · ");
+  const [cut, setCut] = createSignal("");
+  const banner = () =>
+    [props.badge, notices(), cut()].filter(Boolean).join(" · ");
   const [doc, setDoc] = createSignal<MarkdownEvent[]>();
-  const [line, setLine] = createSignal<number>();
   const [visible, setVisible] = createSignal(false);
   const [allRemoved, setAllRemoved] = createSignal(0);
+  const [unread, setUnread] = createSignal(false);
+  const [newName, setNewName] =
+    createSignal<Awaited<ReturnType<typeof props.renamed>>>();
+  const fileKey = createMemo(() =>
+    JSON.stringify({ ...props.input, lines: undefined, base_lines: undefined }),
+  );
   createEffect(() => {
-    const input = props.input,
+    // An amended item changes the ranges and leaves the file open. Any other
+    // change of place opens it.
+    fileKey();
+    const input = untrack(() => props.input),
       place = props.place,
       wrap = props.wrap,
       rendered = props.rendered;
@@ -197,8 +380,11 @@ export function Code(props: {
     });
     setDoc(undefined);
     setAllRemoved(0);
+    setUnread(false);
+    setNewName();
     setVisible(false);
     setNotices("");
+    setCut("");
     props.report("");
     if (!input || place.target?.missing) {
       setMessage(
@@ -211,16 +397,60 @@ export function Code(props: {
     setMessage("Opening…");
     let file = openRows(input);
     let droppedRange = false;
+    let display: Display | undefined;
+    function listed(input: Query, page: Page) {
+      const { lines, base_lines } = existingRanges(input, page);
+      const ranges = (["head", "base"] as const)
+        .flatMap((side) =>
+          ((side === "head" ? lines : base_lines) ?? [])
+            .map(([first, last]) => ({ side, first, last }))
+            .sort((a, b) => a.first - b.first),
+        )
+        .map((range, index) => ({ ...range, index }));
+      const current = ranges.find(
+        // Its index changes when a range before it is not in this snapshot.
+        ({ side, first, last }) =>
+          side === place.range?.side &&
+          first === place.range.first &&
+          last === place.range.last,
+      );
+      const asked = (input.lines ?? []).concat(input.base_lines ?? []).length;
+      return {
+        ranges,
+        current,
+        gone: asked - ranges.length,
+        oldRanges: !!page.marks?.base.length,
+      };
+    }
     async function show(page: Page) {
       if (abort.signal.aborted || !input) return;
       props.editorPath(input.path);
-      const language = page.head.language ?? page.base.language ?? "Text";
-      const info = page.notices.map((n) =>
-        typeof n === "string" ? n : JSON.stringify(n),
-      );
-      if (page.head.limit || page.base.limit)
-        info.push(`Plain text · ${page.head.limit ?? page.base.limit}`);
-      if (page.comparison && !page.status)
+      const language =
+        [page.head, page.base]
+          .map((side) => side.language ?? side.syntax?.name)
+          .find(Boolean) ?? "Text";
+      const doubtful = page.notices.includes("MaybeChanged");
+      const info = page.notices
+        .filter((n) => !doubtful || n !== "RawFilter")
+        // The pane says it, with the size.
+        .filter(
+          (n) => !page.reason || !/^(Large|Binary|Submodule)$/.test(String(n)),
+        )
+        .map((n) =>
+          n === "MaybeChanged"
+            ? "May have changed. Only its Git filter or encoding could tell, so this is what Git's index has"
+            : n === "RawFilter"
+              ? "Shown as on disk, without its Git filter or encoding"
+              : typeof n === "string"
+                ? n
+                : JSON.stringify(n),
+        );
+      const limit = page.head.limit ?? page.base.limit;
+      if (limit)
+        info.push(
+          `Plain text · ${limit === "Size" ? "too long to colour" : limit}`,
+        );
+      if (page.comparison && !page.status && !doubtful)
         info.push("Unchanged in this comparison");
       if (page.previous) info.push(`Renamed from ${page.previous}`);
       if (page.before && page.after && page.before.mode !== page.after.mode)
@@ -234,29 +464,25 @@ export function Code(props: {
         (rendered ?? (!page.comparison || page.status === "Added")) &&
         page[side].lines > 0 &&
         !page.notices.includes("InvalidUtf8");
-      const { lines, base_lines } = existingRanges(file.input, page);
-      const first = (side === "head" ? lines : base_lines)?.[0]?.[0];
-      const ranges = (["head", "base"] as const)
-        .flatMap((side) =>
-          ((side === "head" ? lines : base_lines) ?? [])
-            .map(([first, last]) => ({ side, first, last }))
-            .sort((a, b) => a.first - b.first),
-        )
-        .map((range, index) => ({ ...range, index }));
-      const current = ranges.find(
-        ({ index, side, first, last }) =>
-          index === place.range?.index &&
-          side === place.range.side &&
-          first === place.range.first &&
-          last === place.range.last,
-      );
-      const display = { ranges, current, opening: page.rows[0] };
-      props.display({
-        ...display,
+      const shown = listed(input, page);
+      const first = shown.ranges.find((r) => r.side === side)?.first;
+      display = {
+        ...shown,
+        opening: page.rows[0],
         document: asDocument
-          ? { side, first, line: documentLine, rows: file }
+          ? {
+              side,
+              first,
+              line: documentLine,
+              scrolled: documentScrolled,
+              focus: focusDocument,
+              commands: documentCommands,
+              to: documentTo,
+              rows: file,
+            }
           : undefined,
-      });
+      };
+      props.display(display);
       if (asDocument) {
         try {
           const { events } = await request<{ events: MarkdownEvent[] }>(
@@ -265,17 +491,45 @@ export function Code(props: {
             abort.signal,
           );
           if (abort.signal.aborted) return;
-          setLine(place.position?.line ?? first);
           setDoc(events);
+          const line = place.position?.line ?? first;
+          const at = place.scrolled;
+          if (at) openDocument(at.line, at);
+          else if (line) openDocument(line);
+          if (props.takeFocus()) focusDocument();
+          if (!at && !place.position && place.heading)
+            if (!documentTo(place.heading))
+              props.say(`${page.path} has no heading “${place.heading}”`);
           setMessage("");
           props.report("Markdown");
           props.ready();
           return;
         } catch (error) {
           if (abort.signal.aborted) return;
+          display = { ...display, document: undefined };
           props.display(display);
           setNotices([...info, String(error)].join(" · "));
         }
+      }
+      const at = place.range ?? place.kept;
+      const left =
+        !page.marks?.head.length &&
+        !page.marks?.base.length &&
+        (shown.current ?? shown.ranges[0]);
+      // The file can be too short for it. That is another matter.
+      if (at)
+        file.locate(at.side, at.first, at.last).then(
+          (row) => {
+            if (abort.signal.aborted || !display || row !== undefined) return;
+            display = { ...display, hidden: true };
+            props.display(display);
+          },
+          () => {},
+        );
+      // Without a place of its own, the item opens at the first one shown.
+      else if (left) {
+        display = { ...display, hidden: true };
+        props.display(display);
       }
       props.source(page);
       props.ready();
@@ -285,12 +539,19 @@ export function Code(props: {
           setAllRemoved(page.base.lines);
           return;
         }
+        const changed =
+          page.notices.includes("Large") && page.before && page.after
+            ? page.status
+            : null;
+        setUnread(!!page.reason);
         setMessage(
-          page.notices.length
-            ? `No source rows · ${(page.after ?? page.before)?.size ?? 0} bytes`
-            : input.changes_only
-              ? "No changes to show. Choose Whole file for context."
-              : "Empty file",
+          doubtful && input.changes_only && !page.status
+            ? "This file may have changed. Choose Whole file to see what Git's index has."
+            : page.reason
+              ? `${changed ? "Changed, but too large to compare. " : ""}${page.reason}.`
+              : input.changes_only
+                ? "No changes to show. Choose Whole file for context."
+                : "Empty file",
         );
         return;
       }
@@ -298,7 +559,7 @@ export function Code(props: {
       let pos: Position | undefined =
         droppedRange && page.head.lines
           ? { side: "head", line: 1 }
-          : place.position;
+          : place.position && (await followed(file, page, place.position));
       // An explicit jump already names a line in the destination snapshot.
       // Only positions captured from a previous base need translation.
       if (
@@ -339,14 +600,28 @@ export function Code(props: {
           )) ?? start;
         await file.ensure(start, start + 1);
       }
+      // A key can choose a layout without the item's lines before there were
+      // rows to keep a place in. Open where these lines are left out, or as
+      // without them when that cannot be told.
+      const [missing] =
+        !pos && left
+          ? await file
+              .find([{ side: left.side, line: left.first }])
+              .catch(() => [])
+          : [];
+      if (missing) {
+        start = missing.row;
+        await file.ensure(start, start + 1);
+      }
       const active = pos?.active;
       let row: number | undefined;
       if (active && active.line <= page[active.side].lines) {
         row =
           file.loaded(active.side, active.line) ??
           (await file.locate(active.side, active.line));
-        if (row !== undefined && !file.data.has(row))
-          await file.ensure(row, row + 1);
+        // A jump also shows what is above it.
+        const above = active.offset === undefined ? 40 : 0;
+        if (row !== undefined) await file.ensure(row - above, row + 1);
       }
       if (abort.signal.aborted) return;
       setMessage("");
@@ -358,25 +633,52 @@ export function Code(props: {
         position: pos,
         itemJump: !pos && place.itemJump,
         active: row,
-        snippet:
-          place.item && !pos ? firstSnippet(page, file.input) : undefined,
-        range: current,
+        snippet: missing
+          ? { side: "head", last: start }
+          : !pos
+            ? firstSnippet(page, file.input)
+            : undefined,
+        range: display.current,
         checkedSide: place.target?.checked?.side,
         follow: props.follow,
         moved: props.moved,
         beginJump: props.beginJump,
         expand: props.expand,
         fail: props.fail,
-        report: (line, side) =>
-          props.report(
-            `${language} · ${side} line ${line}`,
-            side,
-            file.links.attached(side),
+        cut: (cut) =>
+          setCut(
+            cut
+              ? `The end of this file does not show, because the browser cannot draw a page this tall. Smaller text ${page.comparison && input.layout !== "new" ? "or New only " : ""}shows more of it, and your editor shows all`
+              : "",
           ),
+        report: (line, side) => {
+          const { links } = file;
+          const attached = links.attached(side);
+          const limit = !attached && links.leftOut(side);
+          const text = `${language} · ${side} line ${line}`;
+          const cut = file.page?.[side].syntax?.limit;
+          props.report(
+            [
+              text,
+              limit && `Index incomplete: ${limit}`,
+              cut && `Colors incomplete: ${cut}`,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            side,
+            attached,
+          );
+        },
       });
       props.viewer(viewer);
+      const changes = page.marks?.changes;
+      // From the first row, a step back goes round to the last change.
+      if (!pos && changes?.length && place.change === "last")
+        viewer.change(-1, true, true);
+      if (!pos && changes?.[0]?.[0] && place.change === "first")
+        viewer.change(1, true, true);
     }
-    file.ready
+    const opened = file.ready
       .catch(async (error) => {
         if (
           !abort.signal.aborted &&
@@ -409,13 +711,45 @@ export function Code(props: {
       .then(show)
       .catch((error) => {
         if (!abort.signal.aborted) {
-          setMessage(String(error));
+          setMessage((error as Error).message + props.onward());
           props.ready();
+          if (error.message === "This file is not in this version")
+            props.renamed(input.path).then(
+              (found) => !abort.signal.aborted && setNewName(found),
+              () => {},
+            );
         }
       })
       .finally(() => {
         if (!abort.signal.aborted) props.landed();
       });
+    createEffect(
+      on(
+        // A request that failed is made again once the daemon answers.
+        [() => props.input, () => props.offline],
+        ([next, offline]) => {
+          if (offline) return;
+          let latest = true;
+          onCleanup(() => {
+            latest = false;
+          });
+          async function amend() {
+            await opened;
+            const page = file.page;
+            if (!latest || !next || !page) return;
+            const input = { ...next, ...existingRanges(next, page) };
+            // The same rows, with the marks where the new ranges are.
+            const { marks } = await openRows(input).ready;
+            if (!latest || !display) return;
+            display = { ...display, ...listed(next, { ...page, marks }) };
+            props.display(display);
+            viewer?.ranges(marks, display.current);
+          }
+          amend().catch((e) => latest && props.fail(e));
+        },
+        { defer: true },
+      ),
+    );
   });
   return (
     <>
@@ -430,8 +764,28 @@ export function Code(props: {
         }}
       >
         <Show when={message()}>
-          <div class="empty" role="status">
+          <div class="empty" role="status" tabindex="-1">
             {message()}
+            <Show when={newName()}>
+              {(found) => (
+                <button
+                  type="button"
+                  class="btn removedAll"
+                  onClick={found().open}
+                >
+                  Open {found().path}
+                </button>
+              )}
+            </Show>
+            <Show when={unread() && props.openEditor}>
+              <button
+                type="button"
+                class="btn removedAll"
+                onClick={() => props.openEditor?.()}
+              >
+                Open in editor
+              </button>
+            </Show>
             <Show when={allRemoved()}>
               <button
                 type="button"
@@ -439,16 +793,20 @@ export function Code(props: {
                 ref={(button) => {
                   if (props.takeFocus()) queueMicrotask(() => button.focus());
                 }}
-                onClick={() => props.expand([0])}
+                onClick={() => props.expand("removed", [[1, allRemoved()]])}
               >
                 Show {allRemoved()} removed{" "}
                 {allRemoved() === 1 ? "line" : "lines"}
               </button>
+              {props.oldComments &&
+                ` ${props.oldComments} on the removed lines`}
             </Show>
           </div>
         </Show>
         <Show when={doc()}>
-          {(events) => <Markdown document events={events()} line={line()} />}
+          {(events) => (
+            <Markdown document events={events()} follow={props.openLink} />
+          )}
         </Show>
         <div class="canvas" data-area="code-view" hidden={!visible()}>
           <div

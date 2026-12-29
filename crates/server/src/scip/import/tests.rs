@@ -7,16 +7,27 @@ fn import_limits_account_for_symbol_strings_even_from_the_snapshot() -> Result<(
     assert!(strings.charge(1).is_err());
 
     let mut import = Import {
+        modules: HashMap::new(),
+        macros: Default::default(),
+        built: false,
+        misplaced: Vec::new(),
+        unread: Vec::new(),
+        withheld: Default::default(),
+        reported: Default::default(),
+        python: false,
         typescript: false,
+        clang: false,
         java: false,
+        encoding: 0,
         globals: Default::default(),
         locals: Default::default(),
         symbols: Vec::new(),
         strings: Strings::default(),
-        limit: Limit {
+        limit: &Limit {
             key: "index.max_symbols",
             value: 10,
             ceiling: 10,
+            reached: Default::default(),
         },
     };
     import.intern("abc".into())?;
@@ -34,6 +45,7 @@ fn import_limits_account_for_symbol_strings_even_from_the_snapshot() -> Result<(
     let conn = Connection::open_in_memory()?;
     conn.execute_batch("CREATE TABLE files(id,path);
         CREATE TABLE excerpts(file,line,preview);
+        CREATE TABLE unnamed(name,file);
         CREATE TABLE sites(file,line,col,last,sym,def,word,note,PRIMARY KEY(file,line,col,last,sym))")?;
     let d = super::super::tests::doc(
         "a",

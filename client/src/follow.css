@@ -1,4 +1,5 @@
-::highlight(follow) {
+::highlight(follow),
+::highlight(follow-peek) {
   text-decoration: underline;
   text-decoration-color: var(--jump);
 }
@@ -111,6 +112,10 @@
   border-top: 1px solid var(--edge);
   padding: 0.35rem 0;
 }
+/* Only the list that a key opens has rows to click. */
+.signature .candidateRow + .candidateRow {
+  border-color: transparent;
+}
 .candidateRow code {
   display: block;
   font: 0.92rem / 1.4 var(--mono);
@@ -123,10 +128,9 @@
   color: var(--muted);
   font-size: 0.86rem;
 }
-.candidatePath bdi {
+.candidatePath .cut {
   direction: rtl;
   text-align: left;
-  unicode-bidi: plaintext;
 }
 .candidateOpen {
   gap: 0.3rem;
@@ -265,6 +269,9 @@
   white-space: pre;
   tab-size: var(--tab-width, 4);
   padding-block: 0.5rem;
+  max-height: calc(var(--shown) * 1lh + 1rem);
+  overflow-anchor: none;
+  --gutter: calc((var(--digits) + 1.5) * var(--code-unit));
 }
 /* Keep the bar in sight where the system would hide it. */
 @supports selector(::-webkit-scrollbar) {
@@ -280,6 +287,9 @@
     background: var(--thumb);
     border-radius: 5px;
   }
+  .excerpt::-webkit-scrollbar-corner {
+    background: transparent;
+  }
 }
 /* A short excerpt makes room for a list open at one of its names. */
 .peek:has(.locations) {
@@ -288,22 +298,33 @@
 .excerpt:has(.locations) {
   min-height: 13rem;
 }
-/* Long lines move under their numbers. */
-.excerpt > [data-line] {
+/* Only the lines in view are in the page. They leave room for the widest. */
+.excerptLines {
+  display: flow-root;
+  width: max-content;
+  min-width: max(100%, calc(var(--widest) + var(--gutter)));
+}
+.excerptLines > [data-line] {
+  height: 1lh;
   width: max-content;
   min-width: 100%;
   background: var(--panel);
 }
-.excerpt > [data-line]:first-child {
+.excerptLines > .definition {
   background: var(--highlight);
 }
-.excerpt > [data-line] > span {
+/* A number is no text, so a double click on a brace beside it does not mark it. */
+.excerptLines > [data-line] > span::before {
+  content: attr(data-number);
+}
+/* Long lines move under their numbers. */
+.excerptLines > [data-line] > span {
   position: sticky;
   left: 0;
   background: inherit;
   display: inline-block;
   text-align: right;
-  min-width: calc(5 * var(--code-unit));
+  min-width: var(--gutter);
   padding-right: calc(1.5 * var(--code-unit));
   color: var(--muted);
 }

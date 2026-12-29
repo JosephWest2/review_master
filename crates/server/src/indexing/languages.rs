@@ -1,5 +1,6 @@
 //! Node is private to each script installation. Package pins describe the
 //! complete, flat production dependency tree, so no package manager runs.
+use super::reads::{MANIFEST, Reads};
 use super::*;
 
 const NODE: &[(&str, &str, &str)] = &[
@@ -8,6 +9,13 @@ const NODE: &[(&str, &str, &str)] = &[
     ("macos", "x86_64", "darwin-x64"),
     ("macos", "aarch64", "darwin-arm64"),
 ];
+
+/// Node's own limit, which is the setting unless the machine has less.
+const OUT_OF_MEMORY: Cause = Cause {
+    text: "heap out of memory",
+    missing: "memory for the indexer",
+    supply: "Build a directory with its own configuration, naming it as the project, or raise index.memory_mb if the machine has more, and build again.",
+};
 
 pub(super) const TYPESCRIPT: Recipe = Recipe {
     language: "typescript",
@@ -20,6 +28,7 @@ pub(super) const TYPESCRIPT: Recipe = Recipe {
     progress: &["+"],
     needs: &[],
     causes: &[
+        OUT_OF_MEMORY,
         Cause {
             text: "error ts5083",
             missing: "the extended TypeScript configuration",
@@ -66,16 +75,26 @@ pub(super) const PYTHON: Recipe = Recipe {
     args: index,
     progress: &["("],
     needs: &[],
-    causes: &[Cause {
-        text: "pip",
-        missing: "pip for the project's Python environment",
-        supply: "Activate the project's Python 3.10+ environment with pip and its dependencies, then build again.",
-    }],
-    warnings: &[Cause {
-        text: "could not be parsed",
-        missing: "readable Python configuration",
-        supply: "Check the project's Pyright configuration and rebuild for project-specific imports.",
-    }],
+    causes: &[
+        OUT_OF_MEMORY,
+        Cause {
+            text: "valid pip command",
+            missing: "pip for the project's Python environment",
+            supply: "Activate the project's Python 3.10+ environment with pip and its dependencies, then build again.",
+        },
+    ],
+    warnings: &[
+        Cause {
+            text: "could not be parsed",
+            missing: "readable Python configuration",
+            supply: "Check the project's Pyright configuration and rebuild for project-specific imports.",
+        },
+        Cause {
+            text: "python.cjs does not fit",
+            missing: "a scip-python release that Review Master can mend",
+            supply: "Some names may lead to the wrong declaration.",
+        },
+    ],
     version: "0.6.8",
     url: "https://registry.npmjs.org/@sourcegraph/scip-python/-/scip-python-{version}.tgz",
     sha256: &[(
@@ -112,14 +131,34 @@ pub(super) const GO: Recipe = Recipe {
             supply: "Run go mod download all in the module and build again.",
         },
         Cause {
+            text: "but go.work lists go",
+            missing: "the Go version that a module needs in go.work",
+            supply: "With at least that Go version on PATH, run go work use . in the module's directory and build again.",
+        },
+        Cause {
             text: "requires go",
             missing: "the Go version required by go.mod",
             supply: "Put that Go toolchain on PATH and build again.",
         },
         Cause {
+            text: "listed in go.work file: open",
+            missing: "the go.mod of a directory that go.work lists",
+            supply: "Restore it, or remove that directory from go.work, and build again.",
+        },
+        Cause {
+            text: "inconsistent vendoring",
+            missing: "a vendor directory that matches go.work or go.mod",
+            supply: "Run go work vendor in the workspace, or go mod vendor in a module without one. If it is current, build with GOFLAGS=-mod=readonly, which reads Go's module cache instead.",
+        },
+        NO_MODULE,
+        Cause {
             text: "go.mod file not found",
-            missing: "go.mod",
-            supply: "Build from the Go module root.",
+            ..NO_MODULE
+        },
+        Cause {
+            text: "module lookup disabled by goproxy=off",
+            missing: "Go packages required by this module",
+            supply: "Run go mod download in the module's directory with the project's Go toolchain, then check go list -deps -test ./... and build again.",
         },
     ],
     warnings: &[],
@@ -141,6 +180,12 @@ pub(super) const GO: Recipe = Recipe {
     ],
 };
 
+const NO_MODULE: Cause = Cause {
+    text: "does not contain main module",
+    missing: "a Go module in this directory",
+    supply: "Name a directory with a go.mod as the project, or create one with go mod init.",
+};
+
 const fn embedded(text: &'static str) -> Cause {
     Cause {
         text,
@@ -151,8 +196,8 @@ const fn embedded(text: &'static str) -> Cause {
 
 /// Whether a package.json here names a package to install. One that cannot
 /// be read might.
-fn declares_packages(directory: &Path) -> bool {
-    let Ok(text) = std::fs::read(directory.join("package.json")) else {
+fn declares_packages(reads: &mut Reads, directory: &Path) -> bool {
+    let Some(text) = reads.read(&directory.join("package.json"), MANIFEST) else {
         return false;
     };
     let Ok(package) = serde_json::from_slice::<Value>(&text) else {
@@ -168,30 +213,97 @@ fn declares_packages(directory: &Path) -> bool {
     .any(|k| package[k].as_object().is_some_and(|d| !d.is_empty()))
 }
 
-/// What an index of this project would lack, known before it is built.
+/// Whether packages are installed for this directory or one above it.
+pub(super) fn installed(reads: &mut Reads, root: &Path) -> bool {
+    let mut above = root.ancestors().map(|d| d.join("node_modules"));
+    above.any(|d| reads.metadata(&d).is_some_and(|m| m.is_dir()))
+}
+
+/// How many packages the closest package.json names, and how many of them
+/// Node would not find. A project can install its own below a directory with
+/// a node_modules for others. Peers and optional packages can be left out.
+fn uninstalled(reads: &mut Reads, root: &Path, repo: &Path) -> Option<(usize, usize)> {
+    let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
+    let text = above.find_map(|d| reads.read(&d.join("package.json"), MANIFEST))?;
+    let package: Value = serde_json::from_slice(&text).ok()?;
+    let named: HashSet<_> = ["dependencies", "devDependencies"]
+        .iter()
+        .filter_map(|k| package[k].as_object())
+        .flat_map(|d| d.keys())
+        .collect();
+    let mut missing = 0;
+    for name in &named {
+        let mut above = root.ancestors().map(|d| d.join("node_modules").join(name));
+        let found = above.any(|d| reads.metadata(&d).is_some());
+        // Not looked up is not missing.
+        if reads.over.is_some() {
+            return None;
+        }
+        missing += usize::from(!found);
+    }
+    (missing > 0).then_some((missing, named.len()))
+}
+
+/// What an index of this project would lack, known before it is built. The
+/// place is the active Python environment, or where Go keeps modules.
 pub(super) fn lacking(
+    reads: &mut Reads,
     language: &str,
     root: &Path,
     repo: &Path,
-    virtual_env: bool,
-) -> Option<&'static str> {
+    place: Option<&str>,
+) -> Option<String> {
+    reads.over = None;
+    let lacks = packages(reads, language, root, repo, place);
+    reads.over.take().map(|file| unread(reads, &file)).or(lacks)
+}
+
+pub(super) fn unread(reads: &Reads, file: &Path) -> String {
+    let file = file.display();
+    let why = if reads.slow() {
+        "Reading the files before it took too long, as on a slow disk."
+    } else {
+        "It is too large or cannot be read as a file, or there are too many like it."
+    };
+    format!("{file} was not read. {why} Names from packages that are not installed may be missing.")
+}
+
+/// The same, where `reads` can say that something was not read.
+pub(super) fn packages(
+    reads: &mut Reads,
+    language: &str,
+    root: &Path,
+    repo: &Path,
+    place: Option<&str>,
+) -> Option<String> {
+    let install = "Install dependencies with the project's package manager, then build the index.";
+    let mut above = root.ancestors().take_while(|d| d.starts_with(repo));
     match language {
-        // A workspace can declare and install packages at its root, above
-        // this project.
-        "typescript"
-            if !root.ancestors().any(|d| d.join("node_modules").is_dir())
-                && root
-                    .ancestors()
-                    .take_while(|d| d.starts_with(repo))
-                    .any(declares_packages) =>
-        {
-            Some(
-                "No node_modules. Names from uninstalled packages may be missing. Install dependencies with the project's package manager, then build the index.",
-            )
+        "typescript" => {
+            let warning = if installed(reads, root) {
+                let (missing, all) = uninstalled(reads, root, repo)?;
+                format!(
+                    "Packages named in package.json that are not installed: {missing} of {all}. Names from them may be missing. {install}"
+                )
+            } else {
+                // A workspace can declare and install packages at its root,
+                // above this project.
+                above.clone().find(|d| declares_packages(reads, d))?;
+                format!(
+                    "No node_modules. Names from uninstalled packages may be missing. {install}"
+                )
+            };
+            // Packages stay in archives that the indexer's compiler does not open.
+            if above.any(|d| {
+                let packed = reads.metadata(&d.join(".pnp.cjs"));
+                packed.is_some_and(|m| m.is_file())
+            }) {
+                return Some("Packages are installed with Yarn Plug'n'Play, which the indexer cannot read. Names from them may be missing.".into());
+            }
+            Some(warning)
         }
-        "python" if !virtual_env => Some(
-            "No active Python virtual environment. Names from external packages may be missing. Activate a Python 3.10+ environment with pip and the project's dependencies, then build the index.",
-        ),
+        "python" => python::lacking(reads, root, repo, place),
+        "go" => go::lacking(reads, root, repo, Path::new(place?)),
         _ => None,
     }
 }

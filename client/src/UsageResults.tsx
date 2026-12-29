@@ -2,14 +2,12 @@ import {
   createEffect,
   createMemo,
   createSignal,
-  For,
   on,
   onCleanup,
-  onMount,
   Show,
 } from "solid-js";
 import type { Location, Locations } from "./locations";
-import { interfaceScale, rowsInView } from "./look";
+import { drawnRows, interfaceScale, rowsInView, steadyRows } from "./look";
 import "./usage-results.css";
 
 // The same as --usage-height in usage-results.css.
@@ -22,8 +20,8 @@ interface FileGroup {
   hits: { hit: Location; index: number; line: number }[];
 }
 
-// Keep the server's ordering, including definitions before references in
-// the same file. Headers occupy a row but never count as a keyboard stop.
+// Keep the server's ordering. Headers occupy a row but never count as a
+// keyboard stop.
 function layout(hits: Location[]) {
   const slots: FileGroup[] = [];
   const offsets: number[] = [];
@@ -84,16 +82,39 @@ export function UsageResults(props: { locations: Locations }) {
   const end = () => first() + depth() + 2 * overscan;
   // A file can start thousands of results above this window. Include its
   // sticky label without walking through every earlier page on scroll.
-  const visible = createMemo(() =>
-    Array.from(new Set(rows().slots.slice(first(), end()))),
+  const { drawn, onFocus } = drawnRows(
+    () => scroller,
+    first,
+    end,
+    () => rows().slots.length,
+    () => hits() ?? [],
+    (index) => rows().offsets[index] ?? -1,
   );
-  const scroll = rowsInView(
+  const visible = createMemo(() =>
+    Array.from(new Set(drawn().map((slot) => rows().slots[slot]))),
+  );
+  // More of a long list comes when the reader scrolls to its end.
+  function onScroll() {
+    const moved = scroll();
+    const { scrollTop, clientHeight, scrollHeight } = scroller;
+    if (moved && scrollTop + clientHeight > scrollHeight - height())
+      locations.list()?.more?.();
+  }
+  const { scroll, placed, settle } = rowsInView(
     () => scroller,
     height,
     (row) => setFirst(Math.max(0, row - overscan)),
+    () => rows().offsets[locations.index()] ?? -1,
+    reveal,
+    () => header() / height(),
   );
+  // Not from `room`, which learns of a new height only after the list has it.
+  function header() {
+    return scroller.clientHeight >= 2 * height() ? height() : 0;
+  }
   function reveal() {
     const index = locations.index();
+    // A new list is not yet in its place, and has no height to go by.
     if (!room()) return;
     if (index < 0) {
       // In the shortest panes, leave a full first hit available to click.
@@ -101,32 +122,43 @@ export function UsageResults(props: { locations: Locations }) {
         scroller.scrollTop = Math.max(0, 2 * height() - room());
       return;
     }
+    const tall = scroller.clientHeight;
     const top = rows().offsets[index] * height();
-    const header = sticky() ? height() : 0;
-    if (
-      top < scroller.scrollTop + header ||
-      top + height() > scroller.scrollTop + room()
-    ) {
-      scroller.scrollTop = top - (room() + header - height()) / 2;
-      scroll();
-    }
+    const above = scroller.scrollTop + header() - top;
+    const below = top + height() - scroller.scrollTop - tall;
+    if (above <= 0 && below <= 0) return;
+    // A row that is only cut off needs no more than the rest of it.
+    if (Math.max(above, below) < height())
+      scroller.scrollTop += above > 0 ? -above : below;
+    else scroller.scrollTop = top - (tall + header() - height()) / 2;
+    placed();
   }
   createEffect(
     on(origin, () => {
       scroller.scrollTop = 0;
-      scroll();
+      placed();
       reveal();
     }),
   );
-  createEffect(on(locations.index, reveal));
-  onMount(() => {
-    const observer = new ResizeObserver(() => {
-      setRoom(scroller.clientHeight);
-      reveal();
-    });
-    observer.observe(scroller);
-    onCleanup(() => observer.disconnect());
+  let chose = false;
+  const observer = new ResizeObserver(() => {
+    setRoom(scroller.clientHeight);
+    settle(chose);
+    chose = false;
+    if (locations.index() < 0) reveal();
   });
+  onCleanup(() => observer.disconnect());
+  // The panel can pass through other heights before the next paint and end at
+  // the one it had, which is no resize. Observing it anew always reports the
+  // height it ends at.
+  createEffect(
+    on(locations.cursor, () => {
+      chose = true;
+      reveal();
+      observer.unobserve(scroller);
+      observer.observe(scroller);
+    }),
+  );
   return (
     <div
       class="results usageResults"
@@ -136,69 +168,69 @@ export function UsageResults(props: { locations: Locations }) {
         "max-height": `${((rows().offsets[locations.rows() - 1] ?? rows().slots.length - 1) + 1) * height()}px`,
         "--usage-line": `${rows().digits}ch`,
       }}
-      onScroll={scroll}
+      onScroll={onScroll}
     >
-      <div style={{ height: `${rows().slots.length * height()}px` }}>
-        <For each={visible()}>
-          {(file) => (
+      <div
+        style={{ height: `${rows().slots.length * height()}px` }}
+        ref={(list) =>
+          steadyRows(list, visible, (file) => (
             <div
               class="usageGroup"
               style={{
                 top: `${file.top * height()}px`,
                 height: `${(file.hits.length + 1) * height()}px`,
               }}
+              ref={(group) =>
+                steadyRows(
+                  group,
+                  () =>
+                    drawn().flatMap(
+                      (slot) => file.hits[slot - file.top - 1] ?? [],
+                    ),
+                  ({ hit, line, index }) => {
+                    const label = () =>
+                      [file.path, `line ${line}`, hit.preview, hit.reason]
+                        .filter(Boolean)
+                        .join(" · ");
+                    return (
+                      <button
+                        type="button"
+                        data-index={index}
+                        aria-label={label()}
+                        title={label()}
+                        aria-current={
+                          index === locations.index() ? "true" : undefined
+                        }
+                        classList={{ chosen: index === locations.index() }}
+                        style={{
+                          top: `${(rows().offsets[index] - file.top) * height()}px`,
+                        }}
+                        onFocus={() => onFocus(index)}
+                        onClick={() => locations.select(index)}
+                      >
+                        <small>{line}</small>
+                        <code class="cut">
+                          {preview(
+                            hit.preview ?? "",
+                            locations.list()?.usage ?? "",
+                          )}
+                        </code>
+                        <Show when={hit.reason}>
+                          <span class="cut">{hit.reason}</span>
+                        </Show>
+                      </button>
+                    );
+                  },
+                )
+              }
             >
               <h3 class="usageFile cut" title={file.path}>
                 <bdi dir="ltr">{file.path}</bdi>
               </h3>
-              <For
-                each={file.hits.slice(
-                  Math.max(0, first() - file.top - 1),
-                  end() - file.top - 1,
-                )}
-              >
-                {({ hit, line, index }) => {
-                  const label = [
-                    file.path,
-                    `line ${line}`,
-                    hit.preview,
-                    hit.reason,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ");
-                  return (
-                    <button
-                      type="button"
-                      data-index={index}
-                      aria-label={label}
-                      title={label}
-                      aria-current={
-                        index === locations.index() ? "true" : undefined
-                      }
-                      classList={{ chosen: index === locations.index() }}
-                      style={{
-                        top: `${(rows().offsets[index] - file.top) * height()}px`,
-                      }}
-                      onClick={() => locations.select(index)}
-                    >
-                      <small>{line}</small>
-                      <code class="cut">
-                        {preview(
-                          hit.preview ?? "",
-                          locations.list()?.usage ?? "",
-                        )}
-                      </code>
-                      <Show when={hit.reason}>
-                        <span class="cut">{hit.reason}</span>
-                      </Show>
-                    </button>
-                  );
-                }}
-              </For>
             </div>
-          )}
-        </For>
-      </div>
+          ))
+        }
+      />
     </div>
   );
 }

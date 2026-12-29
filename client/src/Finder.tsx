@@ -1,118 +1,124 @@
-import { createEffect, createSignal, For, onCleanup, onMount } from "solid-js";
+import {
+  batch,
+  createEffect,
+  createSignal,
+  onCleanup,
+  Show,
+  untrack,
+} from "solid-js";
 import { type Comparison, request } from "./api";
-import { choice } from "./commands";
-import { candidate, find } from "./fuzzy";
+import { Choices } from "./Choices";
+import { candidate, type File, find } from "./fuzzy";
+import { sameSnapshot } from "./locations";
 import { Overlay } from "./Overlay";
 import type { FileInfo } from "./viewer/rows";
+
+// The files of the last snapshot. The window then opens with them.
+let kept: { snapshot: Comparison; files: File[] } | undefined;
 
 export function Finder(props: {
   snapshot: Comparison;
   open: (path: string) => void;
   close: () => void;
 }) {
-  const files: ReturnType<typeof candidate>[] = [];
+  let files: File[] = [];
   const [matches, setMatches] = createSignal<ReturnType<typeof find>>([]);
   let query = "",
-    moved = false;
-  let list!: HTMLDivElement;
-  createEffect(() => {
-    matches();
-    index();
-    queueMicrotask(() =>
-      list.querySelector(".chosen")?.scrollIntoView({ block: "nearest" }),
-    );
-  });
+    // Enter came before the files of this version, and opens a file with them.
+    waiting = false;
   const [message, setMessage] = createSignal("Loading…");
   const [index, setIndex] = createSignal(0);
-  const stop = new AbortController();
-  onCleanup(() => stop.abort());
-  onMount(() => {
-    async function load() {
-      let offset: number | null = 0;
-      while (offset !== null) {
-        const page: { files: FileInfo[]; next: number | null } = await request(
-          "file_tree",
-          { ...props.snapshot, limit: 4096, offset },
-          stop.signal,
+  // The list is that of the version before.
+  const [old, setOld] = createSignal(false);
+  // Another snapshot can come while the window is open. What is typed stays, and
+  // the old list until the new one is there.
+  createEffect(() => {
+    const { snapshot } = props;
+    const stop = new AbortController();
+    onCleanup(() => stop.abort());
+    function show(next: File[]) {
+      // What is highlighted stays so, because the person has seen it.
+      const path = matches()[index()]?.file.path;
+      const selected = next.find((f) => f.path === path);
+      files = next;
+      const found = find(files, query, selected);
+      batch(() => {
+        setOld(false);
+        setMessage("No matching files");
+        setMatches(found);
+        setIndex(
+          Math.max(
+            0,
+            found.findIndex((m) => m.file === selected),
+          ),
         );
-        const added = page.files
-          .filter((f) => f.after && f.after.mode !== 40960)
-          .map(candidate);
-        files.push(...added);
-        const selected = moved ? matches()[index()]?.file : undefined;
-        // Only the current leaders can survive another page.
-        const next = find(
-          matches()
-            .map((m) => m.file)
-            .concat(added),
-          query,
-          selected,
-        );
-        setMatches(next);
-        if (selected) setIndex(next.findIndex((m) => m.file === selected));
-        offset = page.next;
-      }
-      setMessage("No matching files");
+      });
+      // That file can be gone.
+      const opens = waiting && !path === !selected;
+      waiting = false;
+      if (opens) choose(index());
     }
-    load().catch((e) => setMessage(e.message));
+    if (kept && sameSnapshot(kept.snapshot, snapshot))
+      return untrack(() => show(kept?.files ?? []));
+    setOld(files.length > 0);
+    setMessage("Loading…");
+    request<{ files: FileInfo[] }>(
+      "file_tree",
+      { ...snapshot, names: true },
+      stop.signal,
+    )
+      .then(({ files }) => {
+        kept = { snapshot, files: files.map(candidate) };
+        if (!stop.signal.aborted) show(kept.files);
+      })
+      .catch((e) => stop.signal.aborted || setMessage(e.message));
   });
   function choose(i: number) {
     const match = matches()[i];
-    if (match) {
-      props.close();
-      props.open(match.file.path);
-    }
+    if (!match) return;
+    props.close();
+    props.open(match.file.path);
   }
   return (
-    <Overlay title="Find a file" close={props.close}>
-      <input
-        data-first
-        aria-label="Find a file"
+    <Overlay class="lookup" title="Find a file" close={props.close}>
+      <Choices
+        label="Find a file"
+        list="Matching files"
         placeholder="Type part of a file name or path"
-        onInput={(e) => {
-          query = e.currentTarget.value;
-          moved = false;
+        matches={matches()}
+        none={message()}
+        index={index}
+        setIndex={setIndex}
+        name={({ file }) => [file.path, file.status].join(" ").trim()}
+        title={({ file }) => file.path}
+        type={(text) => {
+          query = text;
+          waiting = false;
           setMatches(find(files, query));
-          setIndex(0);
         }}
-        onKeyDown={(e) => {
-          const id = choice(e, "open", "choose_previous", "choose_next");
-          if (!id) return;
-          e.preventDefault();
-          if (id === "open") choose(index());
-          else {
-            moved = true;
-            setIndex((i) =>
-              Math.max(
-                0,
-                Math.min(
-                  i + (id === "choose_previous" ? -1 : 1),
-                  matches().length - 1,
-                ),
-              ),
-            );
-          }
+        key={() => {
+          waiting = false;
         }}
-      />
-      <div class="finder" ref={list}>
-        <For each={matches()} fallback={<div class="hint">{message()}</div>}>
-          {(match, i) => (
-            <button
-              type="button"
-              class="option"
-              aria-label={[match.file.path, match.file.status].join(" ").trim()}
-              title={match.file.path}
-              classList={{ chosen: index() === i() }}
-              onClick={() => choose(i())}
-            >
-              <span class="cut" dir="rtl">
-                <bdi dir="ltr">{marked(match.file.path, match.marks)}</bdi>
-              </span>
-              <small>{match.file.status}</small>
-            </button>
-          )}
-        </For>
-      </div>
+        choose={choose}
+        enter={(i) => {
+          waiting = message() === "Loading…";
+          if (!waiting) choose(i);
+        }}
+      >
+        {(match) => (
+          <>
+            <span class="cut" dir="rtl">
+              <bdi dir="ltr">{marked(match.file.path, match.marks)}</bdi>
+            </span>
+            <small>{match.file.status}</small>
+          </>
+        )}
+      </Choices>
+      <Show when={old() && matches().length}>
+        <div class="hint" role="status">
+          An older version · {message()}
+        </div>
+      </Show>
     </Overlay>
   );
 }

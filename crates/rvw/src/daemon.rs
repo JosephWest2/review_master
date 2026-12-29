@@ -3,7 +3,8 @@ use std::{
     env, fs, os::unix::process::CommandExt, path::Path, process::Stdio, thread, time::Duration,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Error, Result, anyhow, bail, ensure};
+use rvw_server::Store;
 use tokio::{
     io::AsyncWriteExt,
     net::UnixListener,
@@ -13,10 +14,17 @@ use tokio::{
 };
 
 use crate::{
-    control::{self, Build, TIMEOUT},
+    control::{self, Build},
     data,
-    log::Log,
+    log::{self, Log},
 };
+
+/// Longer than the 5 s that the daemon waits for a lock on the database, so that
+/// it can usually say itself what held it up. See `late` for when it cannot.
+pub const START: Duration = Duration::from_secs(10);
+
+/// What the log has before the reason that the daemon ended.
+const FAILED: &str = "rvw serve: ";
 
 pub async fn stop() -> Result<()> {
     let dir = data::directory()?;
@@ -41,7 +49,11 @@ pub async fn start(repair: Option<u16>) -> Result<()> {
     }
 
     let port = build.port(&dir)?;
-    let mut command = crate::daemon_command(env::current_exe()?);
+    let log = dir.join("daemon.log");
+    // The daemon could not say this itself.
+    data::using("write", &log, log::open(&log))?;
+    let before = fs::metadata(&log).map_or(0, |file| file.len() as usize);
+    let mut command = crate::daemon_command(control::program()?);
     command
         .args(["serve", "--detached"])
         .env("RVW_START_PORT", port.to_string())
@@ -53,14 +65,13 @@ pub async fn start(repair: Option<u16>) -> Result<()> {
     // SAFETY: setsid is async-signal-safe and the only call before exec.
     unsafe { command.pre_exec(|| rustix::process::setsid().map(|_| ()).map_err(Into::into)) };
     let mut child = command.spawn().context("starting rvw serve")?;
-    let ready = timeout(TIMEOUT, async {
+    let ready = timeout(START, async {
         loop {
             if let Some(status) = child.try_wait()? {
-                bail!(
-                    "rvw serve exited ({status}). {} See {} for details",
-                    control::port_error(port),
-                    dir.join("daemon.log").display()
-                );
+                match failure(&log, before) {
+                    Some(reason) => bail!("rvw serve did not start. {reason}"),
+                    None => bail!("rvw serve exited ({status}). See {}", log.display()),
+                }
             }
             if control::running(&socket, Some(&build)).await? {
                 return Ok(());
@@ -75,8 +86,28 @@ pub async fn start(repair: Option<u16>) -> Result<()> {
     } else {
         let _ = child.kill();
         let _ = child.wait();
+        // No daemon comes, so the window need not wait for one.
+        let _ = fs::remove_file(dir.join(control::REPLACING));
     }
-    ready.context("timed out starting rvw serve")?
+    ready.unwrap_or_else(|_| Err(late(&dir, &log)))
+}
+
+/// Why no daemon came in time. One that was slow to start was perhaps still
+/// waiting for the database.
+fn late(dir: &Path, log: &Path) -> Error {
+    match Store::locked(&dir.join("reviews.sqlite")) {
+        Some(reason) => anyhow!("rvw serve did not start. {reason}"),
+        None => anyhow!("timed out starting rvw serve. See {}", log.display()),
+    }
+}
+
+/// Why the daemon that just exited did not start, from what it added to its log.
+fn failure(log: &Path, before: usize) -> Option<String> {
+    let text = fs::read(log).ok()?;
+    // The log starts again from nothing once it is full.
+    let added = String::from_utf8_lossy(text.get(before..).unwrap_or(&text));
+    let (_, reason) = added.rsplit_once(FAILED)?;
+    Some(reason.trim_end().to_owned())
 }
 
 fn connection_budget() -> Result<usize> {
@@ -130,17 +161,17 @@ pub async fn serve(detached: bool) -> Result<()> {
     }
     let dir = data::directory()?;
     if !detached {
-        return run(&dir, false, Build::current()?).await;
+        return run(&dir, false, Build::own()?).await;
     }
     let log = Log::start(&dir)?;
     let result = async {
-        let mut build = Build::current()?;
+        let mut build = Build::own()?;
         build.port = env::var("RVW_START_PORT")?.parse::<u16>()?.into();
         run(&dir, true, build).await
     }
     .await;
     if let Err(error) = &result {
-        eprintln!("rvw serve: {error:#}");
+        note!("{FAILED}{error:#}");
     }
     log.finish()?;
     result
@@ -190,8 +221,10 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
     let control = UnixListener::bind(&socket)?;
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+    // The window looks for this and then connects, so it goes after the socket is there.
+    let _ = fs::remove_file(dir.join(control::REPLACING));
     drop(lock);
-    eprintln!("Review Master listening at http://{address}");
+    note!("Review Master listening at http://{address}");
 
     let (shutdown, receiver) = oneshot::channel();
     let (private, commands) = tokio::sync::mpsc::channel(control::QUEUE);
@@ -219,10 +252,10 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
     fs::remove_file(socket)?;
     match drained {
         Ok(result) => result?,
-        Err(_) => eprintln!("Timed out draining HTTP connections and closing the store"),
+        Err(_) => note!("Timed out draining HTTP connections and closing the store"),
     }
     if let Some(mut stream) = stopping? {
-        eprintln!("Stopping at the request of another rvw command");
+        note!("Stopping at the request of another rvw command");
         stream.write_all(b".\n").await?;
     }
     Ok(())
@@ -231,6 +264,7 @@ async fn run(dir: &Path, detached: bool, build: Build) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::TIMEOUT;
     use tokio::{
         io::{AsyncBufReadExt, BufReader},
         net::UnixStream,
@@ -247,6 +281,65 @@ mod tests {
             Ok(line)
         })
         .await?
+    }
+
+    #[test]
+    fn the_reason_is_from_this_start() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let earlier = format!("{FAILED}an earlier reason\n");
+        fs::write(log.path(), &earlier).unwrap();
+        assert_eq!(failure(log.path(), earlier.len()), None);
+        fs::write(log.path(), format!("{earlier}{FAILED}this one\n")).unwrap();
+        assert_eq!(
+            failure(log.path(), earlier.len()).as_deref(),
+            Some("this one")
+        );
+    }
+
+    #[test]
+    fn a_late_daemon_names_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("reviews.sqlite");
+        let text = || late(dir.path(), Path::new("daemon.log")).to_string();
+        assert!(text().contains("timed out") && !store.exists());
+        let holder = rusqlite::Connection::open(&store).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let reason = text();
+        assert!(
+            reason.contains("lock on") && reason.contains(store.to_str().unwrap()),
+            "{reason}"
+        );
+        drop(holder);
+        assert!(text().contains("timed out"));
+    }
+
+    // The clock is paused, so that no time passes.
+    #[tokio::test(start_paused = true)]
+    async fn a_program_that_never_answers_gets_the_time_of_a_start() -> Result<()> {
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let (socket, hangs) = (dir.path().join("daemon.sock"), dir.path().join("rvw"));
+        // This process may not have a program open that it starts.
+        let script = r#"printf '#!/bin/sh\nexec sleep 60\n' > "$1" && chmod 755 "$1""#;
+        let mut shell = std::process::Command::new("/bin/sh");
+        ensure!(
+            shell
+                .args(["-c", script, "sh"])
+                .arg(&hangs)
+                .status()?
+                .success()
+        );
+        let daemon = UnixListener::bind(&socket)?;
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = daemon.accept().await {
+                let _ = stream.write_all(b"0.0.1+old.1\n").await;
+            }
+        });
+        let mut build = Build::fixture("0.1.0", "new");
+        build.program = Some(hangs);
+        let begun = tokio::time::Instant::now();
+        assert!(control::running(&socket, Some(&build)).await?);
+        assert!(begun.elapsed() >= START);
+        Ok(())
     }
 
     #[tokio::test]
@@ -283,6 +376,8 @@ mod tests {
                 let path = dir.path().to_owned();
                 tokio::spawn(async move { run(&path, false, build).await })
             };
+            // As on a full disk, the window cannot be told. The daemon is replaced all the same.
+            fs::create_dir(dir.path().join(control::REPLACING))?;
             let old = start(Build::fixture(version, "before"));
             let greeting = ready(&socket).await?;
             let mut new = Build::fixture("0.1.0", "after");
@@ -293,7 +388,7 @@ mod tests {
             timeout(TIMEOUT, old).await???;
             assert_eq!(ready(&socket).await?, expected);
 
-            for version in ["0.0.1", "0.1.0"] {
+            for version in ["0.0.1", "0.1.0", "0.2.0"] {
                 let compatible = Build::fixture(version, "after");
                 assert!(control::running(&socket, Some(&compatible)).await?);
             }

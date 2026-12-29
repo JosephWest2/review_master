@@ -1,4 +1,4 @@
-import { For, type JSX } from "solid-js";
+import { For, type JSX, onCleanup } from "solid-js";
 
 // One small reader showing every colour that has a setting, and the text and
 // parts of the code view, so that a change is seen beside everything it
@@ -27,8 +27,22 @@ export function Preview() {
   const token = (kind: string, text: string) => (
     <span class={`t-${kind}`}>{text}</span>
   );
+  // Its height goes by the sizes of text and window. preview.css needs it to
+  // keep a focused setting clear of it.
+  const size = new ResizeObserver(([{ target }]) => {
+    const { offsetHeight } = target as HTMLElement;
+    target
+      .closest<HTMLElement>(".settings")
+      ?.style.setProperty("--sample", `${offsetHeight}px`);
+  });
+  onCleanup(() => size.disconnect());
   return (
-    <div class="appearancePreview" role="img" aria-label="Preview">
+    <div
+      ref={(el) => size.observe(el)}
+      class="appearancePreview"
+      role="img"
+      aria-label="Preview"
+    >
       <div class="flex" style={paint("bar")}>
         <span class="link">Accent</span>
         <strong style={ink("strong")}>Strong</strong>

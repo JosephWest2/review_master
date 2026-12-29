@@ -5,13 +5,13 @@ mod diff;
 mod repository;
 mod settings;
 pub use command::{exhausted, limit_children};
-pub use repository::{IndexStamps, ShallowRepository};
+pub use repository::{IndexStamps, Refusal, Repository, ShallowRepository, refusal, repository_at};
 pub use settings::{Budgets, Configuration, Policy, ProjectFiles, ProjectRevision};
 
-pub use code::{Code, SymbolResolver};
+pub use code::Code;
 pub use diff::{Change, Comparison, FileRows, Notice, Row, SplitRow, Status};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -64,6 +64,10 @@ pub struct Snapshot {
     // with the same mode and id describe the same file.
     stored: BTreeSet<String>,
     raw_filters: BTreeSet<String>,
+    // Filtered files that hold what Git's index has, because an edit that
+    // kept their size would not be known.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    uncertain: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     changing: BTreeSet<String>,
 }
@@ -97,11 +101,37 @@ impl Snapshot {
             self.omitted.push(path.chars().take(4096).collect());
         }
     }
+    /// Filtered files whose content on disk may differ from what is here.
+    pub fn uncertain(&self) -> &BTreeSet<String> {
+        &self.uncertain
+    }
+    /// The end of a refusal that would otherwise claim to know these files.
+    fn doubt(&self) -> String {
+        if self.uncertain.is_empty() {
+            return String::new();
+        }
+        let names: Vec<_> = self.uncertain.iter().take(8).map(String::as_str).collect();
+        let more = match self.uncertain.len() - names.len() {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        format!(
+            ". But these files may have changed. Only their Git filter or encoding could tell, and it is not run here. Stage them with git add, and ask again a few seconds later: {}{more}",
+            names.join(", ")
+        )
+    }
     pub fn omitted_count(&self) -> usize {
         self.omitted_count
     }
     pub fn omitted(&self) -> &[String] {
         &self.omitted
+    }
+    /// Whether files of this repository are missing here. Another repository or
+    /// a worktree in one of its directories has code of its own, and Git names
+    /// it with a slash at the end.
+    pub fn incomplete(&self) -> bool {
+        let others = self.omitted.iter().filter(|p| p.ends_with('/')).count();
+        self.omitted_count > others
     }
 }
 
@@ -299,18 +329,11 @@ fn hash(bytes: &[u8], kind: gix_hash::Kind) -> Result<String> {
     )
 }
 
-/// Check for a checkout or bare repository before reopening a stored path.
-/// The reader still validates its Git metadata.
-pub fn repository_exists(root: &Path) -> std::io::Result<bool> {
-    Ok(root.join(".git").try_exists()?
-        || root.join("HEAD").try_exists()? && root.join("objects").try_exists()?)
-}
-
 /// One reader per repository root or plain directory. No checkout is needed.
 #[derive(Clone)]
 pub struct Reader {
     root: PathBuf,
-    linked_common: Option<PathBuf>,
+    link: Option<repository::Link>,
     store: Arc<dyn SnapshotStore>,
     budgets: Budgets,
     timeout: Duration,
@@ -323,21 +346,142 @@ impl Reader {
             .canonicalize()
             .context("cannot open snapshot root")?;
         ensure!(root.is_dir(), "expected a directory");
-        let linked_common = repository::validate_root(&root)?;
-        Ok(Self {
+        let mut reader = Self {
             root,
-            linked_common,
+            link: None,
             store,
             timeout: Duration::from_millis(Budgets::default().timeout_ms as u64),
             budgets: Budgets::default(),
-        })
+        };
+        let link = reader.operation().link()?;
+        reader.link = link;
+        Ok(reader)
     }
     /// Verify the candidate with the same restricted Git used for snapshots.
+    /// What Git says against it reaches the person as a [`Refusal`].
     pub fn is_worktree_root(&self) -> Result<bool> {
-        Ok(self
-            .operation()
-            .text(&["rev-parse", "--is-inside-work-tree", "--show-prefix"])?
-            == "true")
+        self.operation()
+            .text(&["rev-parse", "--is-inside-work-tree", "--show-prefix"])
+            .map(|answer| answer == "true")
+            .map_err(|e| self.explain(e))
+    }
+    fn explain(&self, error: anyhow::Error) -> anyhow::Error {
+        let Some(reason) = command::said(&error) else {
+            return error;
+        };
+        let root = self.root.display();
+        let message = format!("Git cannot read the repository at {root}: {reason}");
+        error.context(Refusal(message))
+    }
+    /// Whether a directory of this checkout is in a submodule without a
+    /// repository of its own yet. Git counts such a place as the outer checkout.
+    /// So it is, for an embedded repository that .gitmodules does not list.
+    /// A submodule listed under a misspelled path is a [`Refusal`].
+    pub fn in_empty_submodule(&self, directory: &Path) -> Result<bool> {
+        let relative = directory.strip_prefix(&self.root)?.to_owned();
+        let Some(top) = relative.components().next() else {
+            return Ok(false);
+        };
+        let mut op = self.operation();
+        let mut cmd = op.command()?;
+        cmd.args(["--literal-pathspecs", "ls-files", "--stage", "-z", "--"])
+            .args([top.as_os_str(), ".gitmodules".as_ref()]);
+        // The list can be long, so keep only the answer. Read all of it, or
+        // Git fails on the closed pipe.
+        let (link, unmerged, listed) = op
+            .run_with(cmd, &[], move |out, _| {
+                let (mut link, mut unmerged, mut listed) = (None, false, false);
+                for record in std::io::BufReader::new(out).split(0) {
+                    let record = record?;
+                    // Mode, id and stage come before the tab.
+                    let Some(tab) = record.iter().position(|b| *b == b'\t') else {
+                        continue;
+                    };
+                    let (head, path) = (&record[..tab], &record[tab + 1..]);
+                    let modules = path == b".gitmodules";
+                    listed |= modules;
+                    if head.starts_with(b"160000 ")
+                        && relative.starts_with(std::ffi::OsStr::from_bytes(path))
+                    {
+                        link = Some(path.to_vec());
+                    } else if !modules {
+                        continue;
+                    }
+                    unmerged |= !head.ends_with(b" 0");
+                }
+                Ok((0, (link, unmerged, listed)))
+            })
+            .map_err(|e| self.explain(e))?;
+        let Some(link) = link else {
+            return Ok(false);
+        };
+        // A conflict may have dropped the submodule from .gitmodules.
+        if unmerged {
+            return Ok(true);
+        }
+        // Git compares the text, so it cannot fill "sub/" or "SUB" for "sub".
+        // On a disk that tells case apart, "SUB" may be another directory.
+        let place = |path: &[u8]| {
+            let path = self.root.join(std::ffi::OsStr::from_bytes(path));
+            path.canonicalize().ok()
+        };
+        let misspelled = |listed: &[u8]| {
+            let parts = listed
+                .split(|b| *b == b'/')
+                .filter(|part| !matches!(*part, b"" | b"."));
+            parts
+                .collect::<Vec<_>>()
+                .join(&b'/')
+                .eq_ignore_ascii_case(&link)
+                && place(listed).is_none_or(|p| Some(p) == place(&link))
+        };
+        // Git reads the first of these that exists. Any of them will do here,
+        // because the others may already lack a submodule that is still there.
+        let head = "HEAD:.gitmodules";
+        for (exists, option, source, origin) in [
+            (
+                repository::entry(&self.root.join(".gitmodules"))?,
+                "--file",
+                ".gitmodules",
+                "the working tree",
+            ),
+            (listed, "--blob", ":.gitmodules", "the index"),
+            (true, "--blob", head, "HEAD"),
+        ] {
+            if !exists {
+                continue;
+            }
+            // A committed file could include any other, which Git ignores here.
+            let args = ["config", "--no-includes", option, source, "--list", "-z"];
+            match op.git(&args, &[], MAX_FILE) {
+                Ok(modules) => {
+                    let listed: Vec<_> = modules
+                        .split(|b| *b == 0)
+                        .filter(|s| s.starts_with(b"submodule."))
+                        .filter_map(|s| {
+                            let end = s.iter().position(|b| *b == b'\n')?;
+                            s[..end].ends_with(b".path").then_some(&s[end + 1..])
+                        })
+                        .collect();
+                    if listed.contains(&&link[..]) {
+                        return Ok(true);
+                    }
+                    if let Some(listed) = listed.into_iter().find(|path| misspelled(path)) {
+                        let text = |path| diagnostic(&String::from_utf8_lossy(path));
+                        let (listed, link) = (text(listed), text(&link));
+                        bail!(Refusal(format!(
+                            "{} is in a submodule that Git cannot fill, because .gitmodules in {origin} lists its path as \"{listed}\". Correct it to \"{link}\" there and run git submodule update --init, or choose a directory of {}.",
+                            directory.display(),
+                            self.root.display()
+                        )));
+                    }
+                }
+                Err(e) if source == head && command::said(&e) == Some(command::NO_BLOB) => {}
+                // Damaged. It may well list this one.
+                Err(_) => return Ok(true),
+            }
+        }
+        Ok(false)
     }
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = self.timeout.min(timeout);
@@ -357,6 +501,15 @@ impl Reader {
             let (id, _) = op.resolve(at)?;
             op.commit(&id)
         }
+    }
+    /// The commits this checkout was at, with their trees, as far as its reflog goes.
+    pub fn visited(&self) -> Result<BTreeSet<(String, String)>> {
+        let args = "rev-list --walk-reflogs --no-commit-header --format=%H%n%T HEAD";
+        let args: Vec<_> = args.split(' ').collect();
+        let text = String::from_utf8(self.operation().git(&args, &[], MAX_OUTPUT)?)?;
+        let ids: Vec<_> = text.lines().map(str::to_owned).collect();
+        let pairs = ids.chunks_exact(2);
+        Ok(pairs.map(|p| (p[0].clone(), p[1].clone())).collect())
     }
     /// Batched immutable content for snapshot consumers. Only regular files in
     /// this manifest qualify, under the same object checks and limits as rows.
@@ -399,6 +552,21 @@ impl Reader {
             .iter()
             .map(|path| entry(path).and_then(|e| op.blobs.get(&e.id).cloned()))
             .collect())
+    }
+    /// Where the lines from `first` to `last` of a file begin in another snapshot, if
+    /// those very lines are there.
+    pub fn kept_lines(
+        &self,
+        old: &Snapshot,
+        new: &Snapshot,
+        path: &str,
+        lines: [usize; 2],
+    ) -> Result<Option<usize>> {
+        let read = |snapshot| anyhow::Ok(self.contents(snapshot, &[path])?.pop().flatten());
+        let (Some(old), Some(new)) = (read(old)?, read(new)?) else {
+            return Ok(None);
+        };
+        Ok(diff::kept(&old, &new, lines, self.budgets.diff_lines))
     }
     pub fn compare<'a>(
         &'a self,
@@ -486,6 +654,13 @@ fn verification_allows_large_trees_and_expires_idle_caches() {
 }
 
 impl Reader {
+    /// For what reads many files, such as a search or an index. Its limit for one is that
+    /// of a file with colours and names, or images and archives would cost it seconds.
+    pub fn of_many(&self) -> Self {
+        let mut reader = self.clone();
+        reader.budgets.diff_bytes = reader.budgets.diff_bytes.min(2 << 20);
+        reader
+    }
     /// Read a bounded batch from a saved manifest. The caller can release all
     /// blobs before requesting the next batch, even on very large trees.
     pub fn text_batch<'a>(

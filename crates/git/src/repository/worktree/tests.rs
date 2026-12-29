@@ -60,6 +60,7 @@ fn same_tick_metadata_is_rechecked_in_index_and_cache() {
     let c = Candidate {
         path: "f".into(),
         index: Some(old.clone()),
+        size: None,
         extra: false,
     };
     let mut cache = Cache::default();
@@ -76,6 +77,20 @@ fn same_tick_metadata_is_rechecked_in_index_and_cache() {
         reader.snapshot("WORKTREE").unwrap().files["f"].id,
         hash(b"new", Kind::Sha1).unwrap()
     );
+}
+
+/// Tests that read much set their own limits, so that none depends on the speed of
+/// the machine.
+#[test]
+fn a_reader_starts_with_the_default_limits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(DirectoryStore::new(tmp.path()).unwrap());
+    let reader = Reader::new(tmp.path(), store).unwrap();
+    let before = Instant::now();
+    let deadline = reader.operation().deadline;
+    let limit = Duration::from_secs(8);
+    assert!(before + limit <= deadline && deadline <= Instant::now() + limit);
+    assert_eq!(reader.budgets.file_bytes, 16 << 20);
 }
 
 #[test]
@@ -143,6 +158,45 @@ fn verified_over_budget_entries_compare_by_content() {
     fs::write(&path, "first").unwrap();
     git(&root, &["rm", "-q", "--cached", "f"]);
     assert_eq!(capture().tree(), reader.snapshot("HEAD").unwrap().tree());
+}
+
+#[test]
+fn the_index_decides_the_executable_bit_without_file_modes() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    let set = |name: &str, mode| {
+        fs::set_permissions(root.join(name), fs::Permissions::from_mode(mode)).unwrap()
+    };
+    for (name, mode) in [("plain", 0o644), ("run", 0o755)] {
+        fs::write(root.join(name), name).unwrap();
+        set(name, mode);
+    }
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "initial"]);
+    set("plain", 0o755);
+    set("run", 0o644);
+    let store = Arc::new(DirectoryStore::new(tmp.path().join("store")).unwrap());
+    let reader = Reader::new(&root, store).unwrap();
+    // Everything counts as old enough for the verification cache.
+    let capture = || {
+        let mut op = reader.operation();
+        op.capture_at(None, MAX_BYTES, (i64::MAX, 0)).unwrap()
+    };
+    let head = reader.snapshot("HEAD").unwrap();
+    assert_ne!(capture().tree(), head.tree());
+    git(&root, &["config", "core.fileMode", "false"]);
+    assert_eq!(capture().tree(), head.tree());
+    fs::write(root.join("new"), "new").unwrap();
+    set("new", 0o755);
+    fs::write(root.join("run"), "edited").unwrap();
+    let edited = capture();
+    let modes = ["new", "plain", "run"].map(|name| edited.files[name].mode);
+    assert_eq!(modes, [0o100644, 0o100644, 0o100755]);
+    git(&root, &["config", "core.fileMode", "true"]);
+    assert_eq!(capture().files["plain"].mode, 0o100755);
 }
 
 #[test]
@@ -322,6 +376,7 @@ fn coarse_repository_fine_store() {
     let c = Candidate {
         path: "f".into(),
         index: Some(old.clone()),
+        size: None,
         extra: false,
     };
     // Edit 1 at t=S+0.3 s gets the coarse stamp (S, 0). Capture starts at S+0.5 s.
@@ -464,6 +519,14 @@ fn timed_out_hashing_retains_completed_files_and_rechecks_missing_blobs() {
     assert_eq!(store.get(id, 10).unwrap(), b"a");
 }
 
+/// An operation for a test that reads far more than a slow machine hashes
+/// within the usual limit, and is not about time.
+fn unhurried(reader: &Reader) -> Operation<'_> {
+    let mut op = reader.operation();
+    op.deadline += Duration::from_secs(600);
+    op
+}
+
 #[test]
 fn large_touched_file_matches_index_in_one_pass() {
     let tmp = tempfile::tempdir().unwrap();
@@ -482,7 +545,7 @@ fn large_touched_file_matches_index_in_one_pass() {
     )
     .unwrap();
     let head = reader.snapshot("HEAD").unwrap();
-    let mut op = reader.operation();
+    let mut op = unhurried(&reader);
     let mut time = std::time::UNIX_EPOCH + Duration::from_secs(1);
     file.set_modified(time).unwrap();
     op.on_read = Some(Box::new(move |_| {
@@ -493,6 +556,27 @@ fn large_touched_file_matches_index_in_one_pass() {
     assert_eq!(shot.files, head.files);
     assert!(shot.changing.is_empty());
     assert_eq!(op.file_bytes, size);
+}
+
+#[test]
+fn an_lfs_file_over_the_budget_is_read_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    fs::write(root.join("image"), "old").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "initial"]);
+    fs::write(root.join(".gitattributes"), "image filter=lfs\n").unwrap();
+    fs::write(root.join("image"), [7; 5000]).unwrap();
+    let store = Arc::new(DirectoryStore::new(tmp.path().join("store")).unwrap());
+    let reader = Reader::new(&root, store).unwrap();
+    for first in [true, false] {
+        let mut op = reader.operation();
+        let shot = op.capture_at(None, 1000, (i64::MAX, 0)).unwrap();
+        assert!(!shot.files["image"].unavailable());
+        assert_eq!(op.file_bytes / 5000, usize::from(first));
+    }
 }
 
 #[test]
@@ -510,7 +594,7 @@ fn large_file_touched_between_stat_and_open_can_still_be_verified() {
         Arc::new(DirectoryStore::new(tmp.path()).unwrap()),
     )
     .unwrap();
-    let mut op = reader.operation();
+    let mut op = unhurried(&reader);
     let mut content = Content::open(&parent, "log", &observed, false, &op).unwrap();
     let (id, len) = content
         .verify(&mut op, Kind::Sha1, Attributes::default(), None)

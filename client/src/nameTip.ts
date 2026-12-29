@@ -13,8 +13,11 @@ export function nameTip(name: HTMLElement, path: string) {
     if (!name.isConnected || !panel) return stop();
     const box = name.getBoundingClientRect();
     const left = panel.getBoundingClientRect().left;
-    if (box.left < left || box.right > left + panel.clientWidth)
-      name.title = path;
+    // The count of an item's ranges stays over the end of a long name.
+    const count = name.closest(".item")?.querySelector(".fold");
+    const right =
+      count?.getBoundingClientRect().left ?? left + panel.clientWidth;
+    if (box.left < left || box.right > right) name.title = path;
     else name.removeAttribute("title");
   }
   update();

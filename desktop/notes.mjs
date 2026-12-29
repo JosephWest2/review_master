@@ -22,7 +22,7 @@ export function noteReview({ agent }, repo) {
       { id: "numbered", path: "locations.ts", note: "1. ##### Heading" },
       { id: "list", path: "uses.ts", note: "1. > ## Nested **title**" },
       { id: "multi", path: "range.ts", note: "> # Heading\n>\n> More text" },
-      { id: "wrap", path: "extra.ts", note: `**Read** ${"carefully ".repeat(5)}here.` },
+      { id: "wrap", path: "extra.ts", note: `**Read** ${"carefully ".repeat(4)}here.` },
       // Longer than a list carries parsed.
       { id: "huge", path: "extra.ts", note: `**Long** ${"note ".repeat(8000)}` },
     ],
@@ -36,7 +36,7 @@ export async function fileNotes(page, review, window) {
       ? window.evaluate((w, size) => w.setContentSize(...size), [width, height])
       : page.setViewportSize({ width, height });
   const bar = page.locator(".note");
-  const toggle = bar.locator("button");
+  const toggle = bar.locator("button[aria-expanded]");
   const open = (id) => page.locator(`[data-item="${id}"] .itemLink`).click();
   const folded = () => bar.getByRole("button", { name: "Expand", expanded: false }).waitFor();
   const expanded = () => bar.getByRole("button", { name: "Collapse", expanded: true }).waitFor();
@@ -61,8 +61,8 @@ export async function fileNotes(page, review, window) {
         const bounds = (selector) => document.querySelector(selector).getBoundingClientRect();
         const path = bounds(".path");
         return (
-          bounds(".toolbar h1").right <= path.left &&
-          bounds('[aria-label="Compare with"]').right <= path.left &&
+          bounds(".toolbar h1").bottom <= path.top &&
+          bounds('[aria-label="Compare with"]').bottom <= path.top &&
           note.getBoundingClientRect().left >= path.right &&
           parseFloat(getComputedStyle(note).fontSize) >=
             parseFloat(getComputedStyle(document.body).fontSize)
@@ -124,12 +124,36 @@ export async function fileNotes(page, review, window) {
     assert.deepEqual(await position(), before);
     await bar.click(padding);
     await expanded();
-    assert.ok(
-      await bar.evaluate((el) => {
-        el.scrollTop = el.scrollHeight;
-        return el.scrollTop > 0;
-      }),
-    );
+    // From the button, the keys scroll the note instead of the code. Press only
+    // one: Chrome drops a key that comes just as another's smooth scroll ends.
+    await toggle.press("End");
+    await page.waitForFunction(() => {
+      const note = document.querySelector(".note");
+      return note.scrollTop + note.clientHeight >= note.scrollHeight - 1;
+    });
+    assert.ok(await toggle.evaluate((el) => el === document.activeElement));
+    assert.equal(await code.evaluate((el) => el.scrollTop), before[1]);
+    // A key that the note has no use for is left to its command. So are all of
+    // them when only rounding makes the note too tall.
+    const left = () => {
+      window.addEventListener("keydown", (e) => (window.left = e.defaultPrevented), { once: true });
+    };
+    await page.evaluate(left);
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await page.evaluate(() => window.left), true);
+    // Measure it while it scrolls. The text wraps less without a scroll bar.
+    await bar.evaluate((note) => {
+      note.style.height = `${note.scrollHeight - 2}px`;
+      note.style.maxHeight = "none";
+    });
+    await toggle.focus();
+    await page.evaluate(left);
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.evaluate(() => window.left), true);
+    await bar.evaluate((note) => note.removeAttribute("style"));
+    await code.evaluate((el, top) => {
+      el.scrollTop = top;
+    }, before[1]);
     await toggle.click();
     await folded();
     assert.deepEqual(await position(), before);
@@ -299,4 +323,39 @@ export async function fileNotes(page, review, window) {
   } finally {
     await resize(...(window ? original : [original.width, original.height]));
   }
+}
+
+// An entry with old lines brings the review's own comparison. The review is
+// there already, so its note does not wait for another answer.
+export async function noteFromAnotherComparison(page, repo, { agent }) {
+  const path = "selection-changes.txt";
+  const { review_id, url } = agent("submit", {
+    repo,
+    base: "HEAD~1",
+    head: "HEAD",
+    mode: "non_blocking",
+    items: [
+      { id: "new", path, note: "New lines" },
+      { id: "old", path, base_lines: [[102, 102]], note: "Old lines" },
+    ],
+  });
+  agent("revise", { review_id, head: "HEAD", notes: "Again" });
+  const compared = page.getByRole("button", { name: "Compare with", exact: true });
+  const note = (text) => page.locator(".note").getByText(text).waitFor();
+  await page.goto(url);
+  await note("New lines");
+  await page.getByRole("button", { name: "Previous revision", exact: true }).click();
+  await compared.getByText("Revision 1").waitFor();
+  await page.locator(".code .source").first().waitFor();
+  const release = Promise.withResolvers();
+  await page.route("**/owner/get_review", (route) => release.promise.then(() => route.continue()));
+  try {
+    await page.locator('[data-item="old"] .itemLink').click();
+    await note("Old lines");
+    await compared.getByText("Revision 1").waitFor({ state: "detached" });
+  } finally {
+    release.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+  agent("withdraw", { review_id });
 }

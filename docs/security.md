@@ -42,6 +42,8 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
 - Every Git call is hardened (`crates/git/src/command.rs`) so that it runs no program, because
   Git runs programs a repository's configuration names. A missing object is never fetched, even
   from a promisor remote; the daemon refuses with a message.
+- Git's own error text is never passed on. It can quote any file you can read, because a
+  repository's configuration can include one.
 - The only writes to a repository are pin refs under `refs/review-master/`. A repository opened
   to look at is not yours to change.
 - A repository's `.review-master/config.toml` cannot set anything that runs a tool, names a
@@ -61,12 +63,15 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
   for Java, in a private copy of it that keeps build output apart but confines nothing, with
   the daemon's environment plus the caller's `PATH`, toolchain and proxy variables; it can reach
   the network, for dependencies, and any file you can. The repository's files decide only which
-  of its own directories are built, never a command or a path outside it. The daemon checks that
+  of its own directories are built, never a command or a path outside it. A Python project's
+  `.venv` can come with the repository, so it is only read, within a limit. Its Python runs only if
+  you activated it. A link there can bring one thing from a file outside the repository into the
+  index: the version number of a package whose directory name has none. The daemon checks that
   the directory has not become a link just before it starts each process there. Only a program
   already running as you could replace it in the moment between.
   The daemon runs one build at a time. Cancellation, daemon shutdown, `index.timeout_minutes`
-  and the sampled `index.memory_mb` bound cover the indexer's process group. A child that
-  leaves the group, such as a compiler cache server starting a separate session, can keep running
+  and the sampled `index.memory_mb` bound cover the indexer's session, with every process it starts
+  there. A child that leaves it, such as a compiler cache server starting a separate session, can keep running
   and its memory no longer counts toward the limit. A Java build's children stay covered, because
   Gradle always starts a daemon that way. They are found by their parent once a second, so only one
   whose parent exited within that second escapes. If memory cannot be measured, the build
@@ -84,14 +89,18 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
 - File contents and every other repository string are drawn as text, never as HTML. Documentation
   cards use only text that arrived with the links or ships with the reader.
 - Text from agents (titles, notes, replies, answers, annotations) and rendered repository
-  Markdown are restricted: no HTML, no remote images (an image shows its description), links
-  show their destination as inert text, and opening a document requests nothing.
+  Markdown are restricted: no HTML, no remote images (an image shows its description), and
+  opening a document requests nothing. A link in repository Markdown can only open a path of the same
+  snapshot, when you follow it. It has no address for the browser. Web links, and all links in text from
+  agents, show their destination as inert text.
 - Mermaid diagrams are drawn in one sandboxed frame with no network access, and diagram links
   are inert.
 - The client runs under a content security policy that allows no remote resources. It also covers
   your own stylesheet, which only your global settings can hold.
 - Viewer paths are exact keys into saved snapshots, never paths read from disk. Symlinks are
   listed but never opened or followed, and a viewer read never captures a new snapshot.
+- The desktop window makes no connection of its own to another machine, not even for a spelling
+  dictionary, so it checks spelling only on macOS, which needs no download.
 - The desktop window loads only the daemon's origin; other web links open in the system
   browser. The shell draws the window buttons itself, and page code cannot press them.
   It gives the page no more than a browser tab: no Node integration or desktop APIs,

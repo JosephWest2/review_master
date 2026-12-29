@@ -9,6 +9,7 @@ import {
   Show,
 } from "solid-js";
 import {
+  by,
   type Comparison,
   type Interval,
   request,
@@ -20,8 +21,9 @@ import type { Command } from "./commands";
 import type { ExplorerActions, Filters } from "./Explorer";
 import type { Location, Locations } from "./locations";
 import { Markdown, type MarkdownEvent } from "./Markdown";
-import { Keys, Overlay } from "./Overlay";
+import { Overlay } from "./Overlay";
 import type { Marker } from "./viewer/markers";
+import type { Page } from "./viewer/rows";
 import type { Viewer } from "./viewer/target";
 import "./agents.css";
 
@@ -34,6 +36,8 @@ interface Checked {
   side: Side;
   lines: Interval;
   status: "found" | "corrected" | "unverified";
+  // Why it is unverified.
+  problem?: string;
   reason?: string;
   narration?: string;
   events?: MarkdownEvent[];
@@ -46,6 +50,7 @@ interface Notes extends Author {
   notes: Note[];
 }
 export interface ShowAction extends Author {
+  repo: string;
   seq: number;
   visit: number;
   opening: boolean;
@@ -57,11 +62,8 @@ export interface ShowAction extends Author {
   snapshot: Comparison;
   filter: boolean;
   files: Filters | null;
-}
-function by(author: Author) {
-  return author.agent === author.session
-    ? author.agent
-    : `${author.agent} · ${author.session}`;
+  // Whether it names a comparison, which can be the one on screen.
+  compare: boolean;
 }
 function entry(p: Checked): Location {
   const target: Target = {
@@ -72,12 +74,13 @@ function entry(p: Checked): Location {
   return {
     target,
     status: p.status,
+    problem: p.problem,
     reason: p.reason,
     narration: p.narration,
     events: p.events,
   };
 }
-function same(a: Comparison, b: Comparison) {
+export function same(a: Comparison, b: Comparison) {
   return (
     a.review_id === b.review_id &&
     a.revision === b.revision &&
@@ -88,9 +91,12 @@ function same(a: Comparison, b: Comparison) {
 
 export function agents(
   snapshot: () => Comparison,
-  currentTarget: () => Target | undefined,
+  scope: () => string,
+  path: () => string | undefined,
+  checkedId: () => string | undefined,
   itemNote: () => string | undefined,
   viewer: () => Viewer | undefined,
+  source: () => Page | undefined,
   explorer: () => ExplorerActions | undefined,
   locations: Locations,
   stopSearch: () => void,
@@ -104,7 +110,10 @@ export function agents(
   const [reconnect, setReconnect] = createSignal(0);
   const [sets, setSets] = createSignal<Notes[]>([]);
   const [shown, setShown] = createSignal(true);
-  const [popup, setPopup] = createSignal<{ set: Notes; note: Note }[]>();
+  // The notes at a place, or the list of all sets.
+  const [popup, setPopup] = createSignal<
+    { set: Notes; note: Note }[] | "sets"
+  >();
   const [notice, setNotice] = createSignal<ShowAction>();
   const [hidden, setHidden] = createSignal<string[]>([]);
   let visit = 0,
@@ -114,6 +123,8 @@ export function agents(
     settling = 0,
     active = false;
   let lastContext: string | undefined;
+  // The last show, if it did not reach the screen. The agent can ask for it.
+  let notShown: { repo: string; show: object } | undefined;
   const valid = () => !!(snapshot().review_id || snapshot().exploration_id);
   // An owner navigation ends the visit even if reports coalesce on a round
   // trip. Queued shows can change the comparison within the same visit.
@@ -125,12 +136,14 @@ export function agents(
   function context() {
     return {
       snapshot: snapshot(),
-      file: currentTarget()?.path ?? null,
+      file: path() ?? null,
       note: itemNote() ?? null,
       files: explorer()?.filters() ?? {},
       visible: null,
       target: null,
       selection: null,
+      // Another project hears nothing of it.
+      ...(notShown?.repo === scope() && { not_shown: notShown?.show }),
     };
   }
   function cancel() {
@@ -312,21 +325,24 @@ export function agents(
   function cancelOpeningJump() {
     openingJumpCancelled = true;
   }
+  // Says whether the reader let it come.
   async function show(action: ShowAction) {
-    if (action.visit !== visit || !same(snapshot(), action.from)) return;
+    if (action.visit !== visit || !same(snapshot(), action.from)) return false;
     const list = action.locations.map(entry);
     const single =
       list.length === 1 &&
       !action.title &&
       !action.tour &&
       list[0].status !== "unverified";
-    if (single && action.opening && openingJumpCancelled) return;
-    if (single || !same(snapshot(), action.snapshot)) {
+    if (single && action.opening && openingJumpCancelled) return false;
+    const named = action.compare && !action.opening;
+    if (single || named || !same(snapshot(), action.snapshot)) {
       const target = single ? list[0].target : undefined;
       await change(action, target);
-      if (action.visit !== visit || !same(action.snapshot, snapshot())) return;
+      if (action.visit !== visit || !same(action.snapshot, snapshot()))
+        return false;
       // A reader can cancel the jump without leaving the snapshot or even the file.
-      if (target && currentTarget()?.checked?.id !== target.checked?.id) return;
+      if (target && checkedId() !== target.checked?.id) return false;
     }
     batch(() => {
       if (action.filter) explorer()?.patch(action.files);
@@ -345,6 +361,7 @@ export function agents(
       }
       setNotice(single || !list.length ? action : undefined);
     });
+    return true;
   }
   async function receive(
     action: ShowAction | undefined,
@@ -359,7 +376,11 @@ export function agents(
       retryRegistration = 0;
     }
     if (action && action.seq > ack) {
-      await show(action);
+      const { repo, agent, title, locations } = action;
+      const at = locations.map(({ path, lines }) => `${path}:${lines[0]}`);
+      notShown = (await show(action))
+        ? undefined
+        : { repo, show: { agent, title, locations: at } };
       ack = action.seq;
     }
     if (retry) setReconnect((n) => n + 1);
@@ -383,7 +404,9 @@ export function agents(
           JSON.stringify(data) !== JSON.stringify(sets())
         ) {
           setSets(data);
-          setPopup();
+          setPopup((open) =>
+            open === "sets" && data.length ? open : undefined,
+          );
         }
       })
       .catch((e) => {
@@ -396,14 +419,14 @@ export function agents(
     setSets([]);
     setHidden([]);
   });
-  createEffect(() => {
-    const current = currentTarget()?.path;
+  // What was open for the place that the reader leaves. An amendment, or
+  // another layout of the same place, does not come through here.
+  function leave() {
     setPopup();
-    if (current)
-      setNotice((previous) =>
-        previous?.locations.length ? undefined : previous,
-      );
-  });
+    setNotice((previous) =>
+      previous?.locations.length ? undefined : previous,
+    );
+  }
   const notes = createMemo(() =>
     sets().flatMap((set) =>
       hidden().includes(set.set)
@@ -413,7 +436,7 @@ export function agents(
   );
   const marks = createMemo<Marker[]>(() => {
     if (!shown()) return [];
-    const page = viewer()?.rows.page;
+    const page = source();
     const here = notes().filter(
       ({ note }) =>
         note.status !== "unverified" &&
@@ -423,7 +446,7 @@ export function agents(
       side: note.side,
       line: note.lines[0],
       kind: "annotation",
-      title: `${by(set)} · ${set.set} · ${note.status} · ${note.body.split("\n")[0]}`,
+      title: `${by(set)} · ${set.set} · ${note.body.split("\n")[0]}`,
       open: (row, stripLines) => {
         const data = viewer()?.rows.data.get(row);
         setPopup(
@@ -449,6 +472,15 @@ export function agents(
     });
     setPopup();
   }
+  const count = (n: number) => `${n} ${n === 1 ? "note" : "notes"}`;
+  const hides = (set: Notes) => hidden().includes(set.set);
+  function toggleSet({ set }: Notes) {
+    setHidden((previous) =>
+      previous.includes(set)
+        ? previous.filter((name) => name !== set)
+        : [...previous, set],
+    );
+  }
   function commands(): Command[] {
     return [
       { id: "annotations", run: toggle },
@@ -458,24 +490,21 @@ export function agents(
           run: () => showSet(set),
         },
         {
-          name: `${hidden().includes(set.set) ? "Show" : "Hide"} annotations · ${set.set}`,
-          run: () => {
-            setHidden((previous) =>
-              previous.includes(set.set)
-                ? previous.filter((name) => name !== set.set)
-                : [...previous, set.set],
-            );
-            setPopup();
-          },
+          name: `${hides(set) ? "Show" : "Hide"} annotations · ${set.set}`,
+          run: () => toggleSet(set),
         },
       ]),
     ];
   }
   const Controls = () => (
     <Show when={sets().length}>
-      <button type="button" aria-pressed={shown()} onClick={toggle}>
-        <Keys id="annotations" first />
-        Annotations
+      <button
+        type="button"
+        title={`From ${[...new Set(sets().map(by))].join(", ")}`}
+        onClick={() => setPopup("sets")}
+      >
+        Annotations · {sets().flatMap((set) => set.notes).length}
+        {!shown() && " hidden"}
       </button>
       <Show
         when={
@@ -498,7 +527,8 @@ export function agents(
       {(action) => (
         <div class="agentBanner bar">
           <span>
-            {by(action())} · {action().locations[0]?.status ?? "View updated"}
+            {by(action())}
+            {action().locations.length ? "" : " · View updated"}
           </span>
           <Markdown
             text={action().locations[0]?.reason ?? ""}
@@ -515,6 +545,10 @@ export function agents(
       )}
     </Show>
   );
+  const places = () => {
+    const open = popup();
+    return open === "sets" ? [] : (open ?? []);
+  };
   const Popup = () => (
     <Show when={popup()}>
       {(opened) => (
@@ -523,17 +557,49 @@ export function agents(
           title="Annotations"
           close={() => setPopup()}
         >
-          <For each={opened()}>
+          <Show when={opened() === "sets"}>
+            <For each={sets()}>
+              {(set) => (
+                <section>
+                  <b>{by(set)}</b>
+                  <Markdown atOnce text={set.set} />
+                  <small>{count(set.notes.length)}</small>
+                  <div class="flex">
+                    <button
+                      type="button"
+                      class="link"
+                      onClick={() => showSet(set)}
+                    >
+                      Step through set
+                    </button>
+                    <Show when={shown()}>
+                      <button
+                        type="button"
+                        class="link"
+                        onClick={() => toggleSet(set)}
+                      >
+                        {hides(set) ? "Show" : "Hide"}
+                      </button>
+                    </Show>
+                  </div>
+                </section>
+              )}
+            </For>
+            <section>
+              <button type="button" class="btn" onClick={toggle}>
+                {shown() ? "Hide all" : "Show all"}
+              </button>
+            </section>
+          </Show>
+          <For each={places()}>
             {({ set, note }) => (
               <section>
-                <b>
-                  {by(set)} · {note.status}
-                </b>
-                <Markdown text={set.set} />
+                <b>{[by(set), note.problem].filter(Boolean).join(" · ")}</b>
+                <Markdown atOnce text={set.set} />
                 <small>
                   {note.path} · {note.side} · {note.lines.join("–")}
                 </small>
-                <Markdown text={note.body} />
+                <Markdown atOnce text={note.body} />
                 <button type="button" class="link" onClick={() => showSet(set)}>
                   Step through set
                 </button>
@@ -552,6 +618,7 @@ export function agents(
     requested,
     abandon,
     navigate,
+    leave,
     cancelOpeningJump,
     receive,
     marks,
