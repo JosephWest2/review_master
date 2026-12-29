@@ -2630,17 +2630,6 @@ export function App() {
     if (file) void toggleMark(file);
     if (item && rested()) check(item, true, true);
   }
-  // A listed file is marked with the last of its entries, and no longer when one is
-  // cleared. The explorer counts it then, and the list alone counts for an answer.
-  function markListed(
-    { target: { path } }: Item,
-    at: Comparison,
-    read: boolean,
-  ) {
-    const own = items().filter((i) => i.target.path === path);
-    if (!read || own.every((i) => checked(ticks().checks, i)))
-      markFile(at, path, read).catch(() => {});
-  }
   async function check(
     item: Item,
     read: boolean,
@@ -2672,9 +2661,6 @@ export function App() {
     const write = { entry: entryKey(item), read, range };
     setWrites((all) => [...all, write]);
     const to = destination();
-    // The list of a review is for the comparison that was submitted.
-    const paired = review() ? rev()?.payload.base : compared();
-    const at = "repo" in to ? snapshot() : to;
     const save = saving.then(() =>
       checkItem(
         to,
@@ -2690,8 +2676,6 @@ export function App() {
       // This list has every earlier write too. One whose own refresh is slower
       // must not show over it.
       setWrites((all) => all.slice(all.indexOf(write) + 1));
-      if (paired && entryKey(item) === write.entry)
-        markListed(item, at, read && checked(ticks().checks, item));
       if (
         onward &&
         here === place() &&

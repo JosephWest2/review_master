@@ -105,7 +105,7 @@ choose with `↑` and `↓`, and run it with `Enter`. The ones named here get yo
   ranges a shortened file no longer has. A reload keeps the range, the layout and the scroll
   position.
 - In any comparison `x` marks an open changed file that is not on the reading list as read, and takes
-  the mark back. A listed file is marked once all its entries are checked off. The explorer shows the
+  the mark back. Checking off an entry of the list does not mark its file. The explorer shows the
   marks, says `120/665 read` and ticks a folder whose changed files are all marked. Its eye hides them,
   and `j` and `k` then pass over them (`explorer.hide_read` starts with that). A mark goes when the file
   has another change, before or after, and comes back with the same one. It lasts a year. Agents do not

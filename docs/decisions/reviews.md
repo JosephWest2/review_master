@@ -152,8 +152,8 @@ ticks to ranges that an edit moved: left out, because a wrong match marks unread
 
 **Decision.** Ticks belong to the items of a reading list. A changed file that is not on the list has
 a mark of its own, which is the person's: agents are not told of it, and an approval does not ask for
-it. `x` sets whichever the open file has. Checking off the last entry of a listed file marks the file
-too, so that the explorer counts all changed files in one way.
+it. `x` sets whichever the open file has. Neither sets the other: only the person marking a file marks
+it as read.
 
 **Status.** From the owner 2026-12-28. Built.
 
@@ -164,4 +164,5 @@ change is met again in the next revision, in the repository and in another workt
 **What would change it.** People who read together and want to see each other's marks.
 
 **Alternatives.** Adding unlisted files to the list: the reader loses the path the agent chose (D24).
-Marks for each review: the same change would have to be read again elsewhere.
+Marks for each review: the same change would have to be read again elsewhere. Marking a file with its
+last entry: entries can leave out lines of the change, which would then count as read everywhere.

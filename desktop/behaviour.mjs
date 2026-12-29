@@ -77,13 +77,13 @@ export async function behaviourSettings(page, root, env, rvw) {
   run("git", ["init", "-q", "-b", "main"]);
   put("keep.md", "# Keep\n\nPears\n");
   put("guide.md", "# Guide\n\nPears\n");
-  for (const name of ["one", "two"]) put(`main/java/${name}.js`, "let one;\n");
+  put("main/java/one.js", "let one;\n");
   const body = Array.from({ length: 30 }, (_, i) => `  // Step ${i + 1}\n`).join("");
   const code = `count();\n\n// Counts the pears.\nfunction count() {\n${body}}\n`;
   put("code.js", code);
   const base = commit();
   put("guide.md", "# Guide\n\nApples\n");
-  for (const name of ["one", "two"]) put(`main/java/${name}.js`, "let two;\n");
+  put("main/java/one.js", "let two;\n");
   put("code.js", `${code}count();\n`);
   const head = commit();
   const submit = (title, input = {}) =>
