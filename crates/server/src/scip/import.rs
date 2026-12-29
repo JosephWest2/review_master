@@ -278,27 +278,25 @@ fn macros(
     Ok(words)
 }
 
-/// Every word in the Razor files of a project.
-fn page_words(project: &str, reader: &Reader, snapshot: &Snapshot) -> Result<HashSet<String>> {
-    let page = |path: &str| {
-        (project == "." || Path::new(path).starts_with(project))
-            && (path.ends_with(".razor") || path.ends_with(".cshtml"))
-    };
-    let files = snapshot.files().iter().filter(|(path, _)| page(path));
+/// The text of each file of a project whose path is wanted.
+fn texts(
+    project: &str,
+    reader: &Reader,
+    snapshot: &Snapshot,
+    wanted: impl Fn(&str) -> bool,
+    mut each: impl FnMut(&str),
+) -> Result<()> {
+    let own = |path: &str| project == "." || Path::new(path).starts_with(project);
+    let files = snapshot.files().iter();
+    let files = files.filter(|(path, _)| own(path) && wanted(path));
     let mut entries = files.map(|(p, e)| (p.clone(), (e.size, ()))).peekable();
-    let mut words = HashSet::new();
     while entries.peek().is_some() {
         let batch = batch(&mut entries, reader);
         for blob in contents(&batch, reader, snapshot)?.into_iter().flatten() {
-            let text = String::from_utf8_lossy(&blob);
-            words.extend(
-                dotnet::words(&text, true)
-                    .into_iter()
-                    .map(|w| w.2.to_owned()),
-            );
+            each(&String::from_utf8_lossy(&blob));
         }
     }
-    Ok(words)
+    Ok(())
 }
 
 /// Where a document uses macros that are named by the place of their #define.
@@ -342,6 +340,9 @@ struct Import<'a> {
     /// Symbols that two projects declare at different places of one file, and the
     /// start of methods whose overloads they count differently.
     unsure: HashSet<String>,
+    /// What a type has in some builds only, by both names, and whether the index lacks
+    /// some of it. Only if the projects are indexed for several frameworks.
+    conditional: Option<HashMap<(String, String), bool>>,
     /// Where two projects that compile a file mean different things in it.
     differing: HashMap<String, HashSet<[usize; 4]>>,
     /// The columns of documents that do not state how they count.
@@ -596,6 +597,7 @@ impl Import<'_> {
             conn.prepare_cached("INSERT OR IGNORE INTO sites VALUES(?1,?2,?3,?4,?5,?6,NULL,NULL)")?;
         let mut unnamed = conn.prepare_cached("INSERT OR IGNORE INTO unnamed VALUES(?1,?2)")?;
         let mut names = conn.prepare_cached("INSERT OR IGNORE INTO names VALUES(?1,?2,?3,?4)")?;
+        let mut rows = HashSet::new();
         let mut used = None;
         let mut placed = false;
         let mut first_misplaced = None;
@@ -835,9 +837,14 @@ impl Import<'_> {
                 check,
                 note
             ])?;
+            rows.insert(line);
         }
         if self.dotnet {
-            for (row, at, name) in dotnet::words(text, false) {
+            let words = dotnet::words(text, false);
+            if let Some(conditional) = &mut self.conditional {
+                dotnet::conditional(text, &words, Some(&rows), conditional);
+            }
+            for (row, at, name) in words {
                 // As the first column of a site.
                 let line = source.lines.get(row).and_then(|l| l.get(..at));
                 let column = line.map_or(0, |l| l.chars().count() + 1);
@@ -945,7 +952,17 @@ pub(super) fn compile(
     let (mut unsure, mut differing) = (HashSet::new(), HashMap::<_, HashSet<_>>::new());
     let mut skipped = Vec::new();
     let mut paths = Vec::new();
+    // By file. scip-dotnet writes one project after the other, and MSBuild adds a
+    // file to each that names its framework.
+    let mut frameworks = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut block = vec![];
     for (path, data) in index.documents {
+        if dotnet && let Some(framework) = dotnet::framework(&path) {
+            for path in block.drain(..) {
+                let all = frameworks.entry(path).or_default();
+                all.insert(framework.to_owned());
+            }
+        }
         let Some(path) = rebase(project, &path) else {
             skipped.push(format!("{path}: outside the repository"));
             continue;
@@ -961,6 +978,9 @@ pub(super) fn compile(
         };
         if dotnet && generated(&path) {
             continue;
+        }
+        if dotnet {
+            block.push(path.clone());
         }
         if dotnet && let Some((_, first)) = input.get(&path) {
             let (places, symbols) = dotnet::differ(first, &data)?;
@@ -993,6 +1013,7 @@ pub(super) fn compile(
             "Duplicate SCIP document"
         );
     }
+    let several = frameworks.values().collect::<HashSet<_>>().len() > 1;
     // Maintain uses incrementally so SQLite never sorts the entire index in memory.
     // Build in a private scratch file. Only a completed transaction is published.
     conn.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-4096;
@@ -1004,6 +1025,7 @@ pub(super) fn compile(
         CREATE TABLE sites(file INTEGER,line INTEGER,col INTEGER,last INTEGER,sym INTEGER,def INTEGER,word TEXT,note TEXT,
             PRIMARY KEY(file,line,col,last,sym)) WITHOUT ROWID;
         CREATE TEMP TABLE names(file INTEGER,line INTEGER,col INTEGER,name TEXT,PRIMARY KEY(file,line,col,name)) WITHOUT ROWID;
+        CREATE TEMP TABLE builds(path TEXT PRIMARY KEY,framework TEXT) WITHOUT ROWID;
         CREATE TABLE unnamed(name TEXT,file INTEGER,PRIMARY KEY(name,file)) WITHOUT ROWID;
         CREATE INDEX missing ON sites(sym) WHERE line=0;
         CREATE INDEX uses ON sites(sym,def DESC,file,line,col);")?;
@@ -1022,6 +1044,7 @@ pub(super) fn compile(
         // Clang counts bytes. scip-python is JavaScript and counts as that does,
         // which is also how Java and .NET do.
         unsure,
+        conditional: (dotnet && several).then(HashMap::new),
         differing,
         encoding: match index.tool.as_str() {
             "scip-clang" => 1,
@@ -1046,8 +1069,26 @@ pub(super) fn compile(
     if dotnet {
         // Not the number of a file: no place in a page can be listed.
         let mut names = transaction.prepare("INSERT OR IGNORE INTO names VALUES(-1,0,0,?1)")?;
-        for word in page_words(project, reader, snapshot)? {
+        let page = |path: &str| path.ends_with(".razor") || path.ends_with(".cshtml");
+        let mut words = HashSet::new();
+        texts(project, reader, snapshot, page, |text| {
+            let found = dotnet::words(text, true).into_iter();
+            words.extend(found.map(|w| w.2.to_owned()));
+        })?;
+        for word in words {
             names.execute([word])?;
+        }
+    }
+    if let Some(conditional) = &mut import.conditional {
+        // Source that only other builds have.
+        let left_out = |path: &str| path.ends_with(".cs") && !input.contains_key(path);
+        texts(project, reader, snapshot, left_out, |text| {
+            dotnet::conditional(text, &dotnet::words(text, false), None, conditional);
+        })?;
+        let mut build = transaction.prepare("INSERT INTO builds VALUES(?1,?2)")?;
+        for (path, frameworks) in &frameworks {
+            let all: Vec<_> = frameworks.iter().cloned().collect();
+            build.execute(params![path, all.join(" ")])?;
         }
     }
     let documents = input.len() + skipped.len();
@@ -1149,6 +1190,23 @@ pub(super) fn compile(
                 leave.execute(params![sym, definitions])?;
             } else {
                 arguments.execute([sym])?;
+            }
+        }
+        // A use in a project for another framework can be of another build. It has other
+        // overloads, another number for this one, or another branch of an #if.
+        let mut other = transaction.prepare(
+            "DELETE FROM sites WHERE sym=?1 AND def=0 AND line>0 AND file NOT IN (
+                SELECT f.id FROM files f JOIN builds b ON b.path=f.path WHERE b.framework IN (
+                    SELECT b.framework FROM sites s JOIN files f ON f.id=s.file
+                    JOIN builds b ON b.path=f.path WHERE s.sym=?1 AND s.def=1))",
+        )?;
+        let own = import.globals.iter();
+        for (key, sym) in own.filter(|(key, _)| key.starts_with(dotnet::OWN)) {
+            let found = import.conditional.as_ref();
+            let found = found.and_then(|all| all.get(&dotnet::member(key)));
+            // Only methods have a number that code can change which the index has.
+            if found.is_some_and(|left_out| *left_out || dotnet::overload(key).is_some()) {
+                other.execute([sym])?;
             }
         }
         // The property of a record and its parameter are one name to a reader.

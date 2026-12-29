@@ -83,6 +83,90 @@ pub(super) fn argument(lines: &[&str], row: usize, end: usize) -> bool {
     rest.starts_with(':') && !rest.starts_with("::")
 }
 
+/// The framework that this generated file says a project is built for. The name has
+/// no platform, but the directory does.
+pub(super) fn framework(path: &str) -> Option<&str> {
+    let directory = path
+        .strip_suffix(".AssemblyAttributes.cs")?
+        .rsplit_once('/')?
+        .0;
+    Some(&path[directory.rfind('/').map_or(0, |at| at + 1)..])
+}
+
+/// The names of a type and of its member that a symbol or a parameter belongs to.
+pub(super) fn member(symbol: &str) -> (String, String) {
+    let of = overload(symbol).map_or(symbol.trim_end_matches(['.', '#']), |(start, _)| start);
+    let mut parts = of
+        .rsplit(['#', '/', ' '])
+        .map(|p| p.trim_matches('`').to_owned());
+    let name = parts.next().unwrap_or_default();
+    let of = parts.next().filter(|_| !symbol.ends_with('#'));
+    (of.unwrap_or_else(|| name.clone()), name)
+}
+
+/// Whether a name can be that of something that is declared here, after this text on
+/// its line or on the one above: a type or a modifier is there, and no operator.
+fn declares(line: &str, above: &str) -> bool {
+    let (text, own) = match (line.trim(), above.trim()) {
+        ("", above) => (
+            above,
+            !above.starts_with(['#', '/']) && !above.ends_with(')'),
+        ),
+        (line, _) => (line, true),
+    };
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let last = text.rsplit(|c| !word(c)).next().unwrap_or_default();
+    let call = [
+        "return", "await", "new", "throw", "else", "do", "in", "is", "or", "and", "not",
+    ];
+    let of_type = text.ends_with(['>', ']', ')', '?', '*']) && !text.ends_with("=>");
+    own && !call.contains(&last) && (of_type || !last.is_empty())
+}
+
+/// What this file declares in an #if, each with its type and itself, and whether that
+/// is code which the index does not have. It has nothing on those rows.
+pub(super) fn conditional(
+    text: &str,
+    words: &[(usize, usize, &str)],
+    rows: Option<&HashSet<usize>>,
+    found: &mut HashMap<(String, String), bool>,
+) {
+    if rows.is_some() && !text.contains("#if") {
+        return;
+    }
+    let mut depth = usize::from(rows.is_none());
+    let lines = text.split('\n').map(|line| {
+        let directive = line.trim_start().strip_prefix('#').map(str::trim_start);
+        let directive = directive.unwrap_or_default();
+        if directive.starts_with("if") {
+            depth += 1;
+        } else if directive.starts_with("endif") {
+            depth = depth.saturating_sub(1);
+        }
+        (line, depth > 0)
+    });
+    let lines: Vec<_> = lines.collect();
+    let (mut types, mut members) = (HashSet::new(), HashMap::<_, bool>::new());
+    for &(row, at, name) in words {
+        let (line, some) = lines[row];
+        let before = line[..at].trim_end();
+        let kinds = ["class", "struct", "interface", "record", "enum"];
+        if kinds.iter().any(|kind| before.ends_with(kind)) {
+            types.insert(name);
+        }
+        let above = row.checked_sub(1).map_or("", |row| lines[row].0);
+        if some && declares(before, above) {
+            *members.entry(name).or_default() |= rows.is_none_or(|rows| !rows.contains(&row));
+        }
+    }
+    for of in types {
+        let constructor = members.get(of).map(|left_out| (".ctor", *left_out));
+        for (name, left_out) in members.iter().map(|(n, l)| (*n, *l)).chain(constructor) {
+            *found.entry((of.to_owned(), name.to_owned())).or_default() |= left_out;
+        }
+    }
+}
+
 /// Where two projects that both compile a file mean different things in it, and what
 /// the first document cannot answer for: symbols that the other one declares in
 /// another branch of an #if, and methods whose overloads they count differently.
