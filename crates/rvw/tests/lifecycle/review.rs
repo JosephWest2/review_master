@@ -2942,6 +2942,58 @@ fn repository_probe_reports_git_errors() {
 }
 
 #[test]
+fn a_failed_read_names_its_reason_or_leaves_it_in_the_log() {
+    let home = Home::repo();
+    let path = std::env::var_os("PATH").unwrap();
+    let real = std::env::split_paths(&path).map(|dir| dir.join("git"));
+    let real = real.into_iter().find(|git| git.is_file()).unwrap();
+    let git = home.root.path().join("git");
+    // Only the command that reads the objects fails.
+    let fails = |script: &str| {
+        let text = format!(
+            "#!/bin/sh\ncase \"$*\" in *cat-file*) {script};; esac\nexec '{}' \"$@\"\n",
+            real.display()
+        );
+        let new = git.with_extension("new");
+        fs::write(&new, text).unwrap();
+        fs::set_permissions(&new, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::rename(new, &git).unwrap();
+    };
+    let submit = || {
+        let mut submit = home.agent();
+        submit.env("PATH", home.root.path());
+        let out = submit.args(["submit", "--head", "HEAD"]).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let log = || fs::read_to_string(home.data().join("daemon.log")).unwrap();
+    for (script, expected) in [
+        (
+            "echo 'fatal: index file corrupt' >&2; exit 128",
+            "its index is damaged",
+        ),
+        (
+            "echo SECRET >&2; exit 1",
+            "Cannot read the local Git repository.",
+        ),
+    ] {
+        fails(script);
+        let text = submit();
+        assert!(text.contains(expected), "{script}: {text}");
+    }
+    assert!(log().contains("git cat-file failed: git exited with exit status: 1"));
+    assert!(!log().contains("SECRET") && !log().contains("index is damaged"));
+    success(
+        home.agent()
+            .args(["config", "set", "git.timeout_ms=2000"])
+            .output()
+            .unwrap(),
+    );
+    fails("exec /bin/sleep 20");
+    let text = submit();
+    assert!(text.contains("Git timed out"), "{text}");
+}
+
+#[test]
 fn idle_http_connections_leave_room_for_commands() {
     let home = Home::repo();
     let daemon = home.agent();

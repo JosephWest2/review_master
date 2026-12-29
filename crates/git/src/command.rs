@@ -3,6 +3,7 @@
 //! the index. Gitoxide decodes objects, hashes content and computes diffs.
 use super::*;
 use anyhow::anyhow;
+use rvw_core as core;
 use std::{
     io::Seek,
     os::unix::{ffi::OsStringExt, process::CommandExt},
@@ -40,6 +41,47 @@ pub(super) const NO_BLOB: &str = "the file is not in that revision.";
 /// Why Git failed, in words for a person.
 pub(super) fn said(error: &anyhow::Error) -> Option<&str> {
     error.downcast_ref::<Failure>()?.reason.as_deref()
+}
+
+/// Git or a thread that reads from it could not be started. The system's error follows.
+const NOT_STARTED: &str = "Git could not be started";
+
+/// The answer when a read stopped for a reason that is not in what Git said.
+pub(super) fn stopped(error: &anyhow::Error) -> Option<core::Error> {
+    if exhausted(error) {
+        return Some(core::Error::Descriptors);
+    }
+    if let Some(refusal) = refusal(error) {
+        return Some(core::Error::Invalid(diagnostic(&refusal.to_string())));
+    }
+    let cause = error.root_cause().to_string();
+    if error.chain().any(|e| e.to_string() == NOT_STARTED) {
+        let message = format!("{NOT_STARTED}: {cause}.");
+        return Some(core::Error::Invalid(message));
+    }
+    // Only our own words, never a name that holds them.
+    let late = [
+        "git timed out",
+        "repository operation timed out",
+        "timed out while hashing",
+    ];
+    late.iter().any(|late| cause.starts_with(late)).then(|| {
+        let message = "Git timed out. Try again, or raise git.timeout_ms for a large repository.";
+        core::Error::Invalid(message.into())
+    })
+}
+
+/// The answer when a repository cannot be read: the reason where it is known. Else it is
+/// `otherwise`, and the errors go to the daemon's log.
+pub fn unreadable(error: &anyhow::Error, otherwise: &str) -> core::Error {
+    stopped(error).unwrap_or_else(|| {
+        core::Error::Invalid(if let Some(reason) = said(error) {
+            format!("Git cannot read the repository: {reason}")
+        } else {
+            eprintln!("{otherwise} ({})", diagnostic(&format!("{error:#}")));
+            otherwise.into()
+        })
+    })
 }
 
 /// What a person can do about Git's message, which is in English because the
@@ -288,22 +330,27 @@ impl Operation<'_> {
             .process_group(0)
             .stderr(Stdio::piped())
             .stdout(Stdio::piped())
-            .spawn()?;
+            .spawn()
+            .context(NOT_STARTED)?;
         let mut stderr = child.stderr.take().unwrap();
         let (errors, diagnostics) = mpsc::sync_channel(1);
         let output = child.stdout.take().unwrap();
         let (tx, rx) = mpsc::sync_channel(1);
         let mut reaped = false;
         let result = (|| {
-            thread::Builder::new().spawn(move || {
-                let mut message = Vec::new();
-                let _ = stderr.by_ref().take(4096).read_to_end(&mut message);
-                let _ = std::io::copy(&mut stderr, &mut std::io::sink());
-                let _ = errors.send(message);
-            })?;
-            thread::Builder::new().spawn(move || {
-                let _ = tx.send(read(output, budget));
-            })?;
+            thread::Builder::new()
+                .spawn(move || {
+                    let mut message = Vec::new();
+                    let _ = stderr.by_ref().take(4096).read_to_end(&mut message);
+                    let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+                    let _ = errors.send(message);
+                })
+                .context(NOT_STARTED)?;
+            thread::Builder::new()
+                .spawn(move || {
+                    let _ = tx.send(read(output, budget));
+                })
+                .context(NOT_STARTED)?;
             let (count, value) = rx
                 .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
                 .map_err(|_| anyhow!("git timed out"))??;
@@ -450,6 +497,24 @@ mod tests {
         );
         thread::sleep(Duration::from_millis(500));
         assert!(!marker.exists());
+    }
+
+    #[test]
+    fn a_command_that_did_not_start_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(DirectoryStore::new(tmp.path()).unwrap());
+        let reader = Reader::new(tmp.path(), store).unwrap();
+        let missing = Command::new(tmp.path().join("missing"));
+        let error = reader.operation().run(missing, &[], 10).unwrap_err();
+        let error = error.context("missing local commit main");
+        let answer = unreadable(&error, "otherwise").to_string();
+        assert!(
+            answer.contains("could not be started: No such file"),
+            "{answer}"
+        );
+        // A name in another error is not the reason.
+        let named = anyhow!("Cannot read git timed out.txt");
+        assert_eq!(unreadable(&named, "otherwise").to_string(), "otherwise");
     }
 
     #[test]
