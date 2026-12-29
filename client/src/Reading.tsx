@@ -22,7 +22,7 @@ import {
   type Target,
   type Ticks,
 } from "./api";
-import { starting } from "./behaviour";
+import { behaviour, starting } from "./behaviour";
 import { Count } from "./Count";
 import { tip } from "./commands";
 import type { Thread } from "./comments/model";
@@ -296,6 +296,13 @@ export function Reading(props: {
     }
     return result;
   });
+  const folder = (path = "") => {
+    const place = path.split("/").slice(0, -1);
+    const shown = behaviour("viewer.list_paths");
+    if (shown === "path") return place.join("/");
+    const apart = folders().get(path);
+    return shown === "folder" ? (apart ?? place.at(-1)) : apart;
+  };
   const count = () =>
     props.items.filter((item) => checked(props.checks, item)).length;
   return (
@@ -436,8 +443,12 @@ export function Reading(props: {
                     >
                       {basename(target()?.path ?? "")}
                     </span>
-                    <Show when={folders().get(target()?.path ?? "")}>
-                      {(folder) => <small class="folder cut">{folder()}</small>}
+                    <Show when={folder(target()?.path)}>
+                      {(folder) => (
+                        <small class="folder cut" title={folder()}>
+                          <bdi dir="ltr">{folder()}</bdi>
+                        </small>
+                      )}
                     </Show>
                     <small class={parts().length ? "spoken" : "cut"}>
                       {range()}

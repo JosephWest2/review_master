@@ -1962,6 +1962,7 @@ async fn window_edits_and_file_rejections_share_the_registry() {
             json!("other"),
         ),
         (BRANCH, "text", json!("dev"), json!("a..b")),
+        (COMPARE, "text", json!("origin/dev"), json!("--all")),
         (
             "viewer.added_highlight_color",
             "color",

@@ -39,6 +39,7 @@ pub const BRANCH: &str = "repository.default_branch";
 pub const SET: &str = "options.sets.";
 pub const SECRET: &str = "assistant.api_key";
 pub const EDITOR: &str = "editor.command";
+pub const COMPARE: &str = "viewer.explore_compare";
 // Its text is a file of its own beside config.toml.
 pub const STYLESHEET: &str = "viewer.stylesheet";
 pub const STYLESHEET_BYTES: usize = 256 << 10;
@@ -660,6 +661,22 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "How many closed lists of definitions, uses and matches you can go back to.", "history recent results"),
         ("viewer.refresh_ms", "Reading", "Working tree check", json!(2500), range(500, 600_000),
             "Milliseconds between looks for changes in the working tree on screen.", "poll reload interval live"),
+        ("viewer.changed_file", "Reading", "When the open file changes", json!("ask"), json!(["ask", "reload"]),
+            "Whether a change on disk to the lines you see waits for Reload. With reload it shows by itself, except while a comment, a list, Peek or marked text is open.",
+            "live update refresh working tree disk"),
+        (COMPARE, "Reading", "Compare an opened repository with", json!("none"),
+            json!("none, HEAD or the name of a branch, tag or commit"),
+            "Applies when you open a repository, not when an agent shows you code. Where the name is missing, the repository opens without a comparison and says so.",
+            "explore base diff default branch"),
+        ("viewer.list_paths", OPENING, "Folders in the reading list", json!("name"), json!(["name", "folder", "path"]),
+            "What each entry shows of its path. Name shows folders only where two files have the same name.",
+            "directory file names"),
+        ("explorer.order", "Explorer", "Order of files", json!("path"), json!(["path", "folders_first"]),
+            "Path mixes folders and files by name. The keys that go through changed files follow this order.",
+            "tree sort directories"),
+        ("explorer.follow", "Explorer", "Follow the open file", json!(true), switch(),
+            "Unfold and scroll the files to the one you open. When off, the command Reveal file does it.",
+            "tree reveal scroll select"),
         ("explorer.open", "Explorer", "Unfold the files", json!(true), switch(),
             "Applies until you fold or unfold them in a window.", "tree collapse expand"),
         ("explorer.changed_only", "Explorer", "Changed files only", json!(false), switch(),
@@ -706,7 +723,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             _ => TEXT,
         };
         // A repository may say how its own files open, as for the layout.
-        let repository = key == "viewer.markdown";
+        let repository = matches!(key, "viewer.markdown" | COMPARE);
         let scope = if repository || matches!(place, NOTICES) && !key.ends_with("_ms") {
             BOTH
         } else {
@@ -1625,6 +1642,14 @@ impl Declaration {
                 SECRET => !s.trim().is_empty(),
                 STYLESHEET => s.len() <= STYLESHEET_BYTES,
                 STANDING => s.chars().count() <= STANDING_CHARS,
+                COMPARE => {
+                    !s.is_empty()
+                        && s.len() <= 1024
+                        && !s.starts_with('-')
+                        && !s.contains("..")
+                        && !s.contains([':', '\\', '{', '}'])
+                        && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+                }
                 "repository.default_branch" => {
                     !s.contains("..")
                         && s.bytes()
