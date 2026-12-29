@@ -218,8 +218,6 @@ export function renderCode(
   let handed: Position["pressed"];
   // The line that the footer names.
   let named: Point | undefined;
-  // Marked text whose first line is being read for that.
-  let seeking: Selection | undefined;
   const { pressed: click, headId, baseId } = options.position ?? {};
   if (
     click &&
@@ -708,14 +706,8 @@ export function renderCode(
     const text = selection?.clicked ? undefined : marked();
     const first = text && firstMarked(rows, text);
     if (first instanceof Promise) {
-      if (seeking === text) return;
-      seeking = text;
-      first
-        .catch(() => {}) // A later report can ask again.
-        .then((found) => {
-          if (seeking === text) seeking = undefined;
-          if (found && !signal.aborted) tell();
-        });
+      // It is read now. A later report can ask again.
+      first.then(() => signal.aborted || tell()).catch(() => {});
       return;
     }
     if (first)
