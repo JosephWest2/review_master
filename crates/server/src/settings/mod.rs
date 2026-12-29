@@ -56,6 +56,11 @@ impl Snapshot {
     fn view(&self) -> View<'_> {
         View::new(&self.0, "")
     }
+    /// The value for a repository, and the layer it is from. This leaves out the
+    /// repository's own file, so only for a setting that none may hold there.
+    pub(crate) fn resolve(&self, scope: &str, key: &str) -> (Value, &'static str) {
+        View::new(&self.0, scope).resolve(key)
+    }
     pub fn number(&self, key: &str) -> usize {
         self.view().number(key)
     }
@@ -128,9 +133,29 @@ pub struct Manager {
     editors: Editors,
     pub(crate) store: Store,
     code: Arc<Code>,
-    // Retired settings the user file named at its last read.
-    retired: std::sync::Mutex<BTreeSet<String>>,
-    diagnostics: std::sync::Mutex<(Option<String>, layers::Rejected)>,
+    diagnostics: std::sync::Mutex<Diagnostics>,
+}
+
+/// What was wrong with the person's files at their last read.
+#[derive(Clone, Default, PartialEq)]
+struct Diagnostics {
+    // The whole of config.toml could not be used.
+    error: Option<String>,
+    problems: Vec<layers::Problem>,
+    stylesheet: Option<String>,
+    // The address in use is the last one, and config.toml does not say it.
+    address_kept: bool,
+}
+impl Diagnostics {
+    fn rejected(&self) -> layers::Rejected {
+        let mut rows = layers::rejected(&self.problems);
+        if let Some(reason) = &self.stylesheet {
+            rows.entry(STYLESHEET.into())
+                .or_default()
+                .push(json!({"file":layers::STYLESHEET_FILE, "reason":reason}));
+        }
+        rows
+    }
 }
 
 pub struct Live(pub Arc<RwLock<Snapshot>>);
@@ -181,6 +206,8 @@ struct Pending {
     // Independent writers keep this unpublished file up to date.
     staged: Option<(Vec<Value>, Value, edit::Staged)>,
     source: Option<String>,
+    // The next change writes the address also when it is the one in use.
+    write_address: bool,
 }
 type Writer<'a> = tokio::sync::MutexGuard<'a, Pending>;
 
@@ -356,7 +383,6 @@ impl Manager {
             writer: tokio::sync::Mutex::new(pending),
             keyring,
             editors,
-            retired: Default::default(),
             diagnostics: Default::default(),
         });
         let _ = manager.reload().await;
@@ -419,44 +445,58 @@ impl Manager {
 
     async fn read_file(&self, old: &User, lock: &mut Pending) -> Result<User> {
         let dir = self.dir.clone();
-        let (read, css, rejected) = tokio::task::spawn_blocking(move || {
-            let mut rejected = layers::Rejected::new();
+        let (read, css) = tokio::task::spawn_blocking(move || {
             let read = layers::source(&dir, layers::CONFIG_FILE).and_then(|text| {
-                let parsed =
-                    User::parse_noting(&dir, text.as_deref().unwrap_or_default(), &mut rejected)
-                        .map_err(|e| layers::refused(&dir, e))?;
+                let parsed = User::parse(&dir, text.as_deref().unwrap_or_default())
+                    .map_err(|e| layers::refused(&dir, e))?;
                 Ok((text, parsed))
             });
             // One that cannot be read leaves the other settings alone.
-            let css = layers::stylesheet(&dir);
-            if let Err(error) = &css {
-                rejected
-                    .entry(STYLESHEET.into())
-                    .or_default()
-                    .push(json!({"file":layers::STYLESHEET_FILE, "reason":error.to_string()}));
-            }
-            (read, css, rejected)
+            (read, layers::stylesheet(&dir))
         })
         .await
         .map_err(|_| Error::Panic)?;
         // The last good values can be unchanged on both failure and recovery.
         // Signal only a transition. Keep rejected values out of durable events.
-        let error = read.as_ref().err().map(Error::to_string);
-        let diagnostics = (error.clone(), rejected);
-        if *self.diagnostics.lock().unwrap() != diagnostics {
+        let now = Diagnostics {
+            error: read.as_ref().err().map(Error::to_string),
+            problems: match &read {
+                Ok((_, parsed)) => parsed.problems.clone(),
+                Err(_) => vec![],
+            },
+            stylesheet: css.as_ref().err().map(Error::to_string),
+            // Without its address the saved key is deleted, for good. Any line
+            // without effect can be the one that was meant to say it.
+            address_kept: matches!(&read, Ok((_, parsed)) if !parsed.problems.is_empty()
+                && at(&parsed.user, "", ADDRESS).is_null())
+                && at(old, "", SECRET) == true,
+        };
+        let address_kept = now.address_kept;
+        if *self.diagnostics.lock().unwrap() != now {
             self.store
                 .settings_warning(json!({"file_diagnostics":true}))
                 .await?;
-            let before = std::mem::replace(&mut *self.diagnostics.lock().unwrap(), diagnostics);
-            if let Some(error) = error.filter(|e| before.0.as_ref() != Some(e)) {
-                let known = &self.diagnostics.lock().unwrap().1;
-                eprintln!("{}", layers::logged(&self.dir, &error, known));
+            let before = std::mem::replace(&mut *self.diagnostics.lock().unwrap(), now.clone());
+            if let Some(error) = now.error.filter(|e| before.error.as_ref() != Some(e)) {
+                eprintln!("{error}");
+            }
+            // A change above a line moves it, which is no news.
+            let names = |all: &[layers::Problem]| {
+                all.iter()
+                    .map(|p| (p.scope.clone(), p.key.clone()))
+                    .collect::<Vec<_>>()
+            };
+            if !now.problems.is_empty() && names(&before.problems) != names(&now.problems) {
+                eprintln!("{}", layers::logged(&self.dir, &now.problems));
             }
         }
-        let (source, (mut file, retired)) = read?;
+        let (source, parsed) = read?;
         lock.source = source;
-        *self.retired.lock().unwrap() = retired;
+        let mut file = parsed.user;
         put(&mut file, "", SECRET, at(old, "", SECRET).clone());
+        if address_kept {
+            put(&mut file, "", ADDRESS, at(old, "", ADDRESS).clone());
+        }
         let css = css.unwrap_or_else(|_| at(old, "", STYLESHEET).clone());
         put(&mut file, "", STYLESHEET, css);
         Ok(file)
@@ -653,6 +693,7 @@ impl Manager {
             Source::File(revisions) => ("file".into(), Some(revisions)),
             Source::Caller(by) => (by, None),
         };
+        let write_address = std::mem::take(&mut lock.write_address);
         let old = self.snapshot().0;
         let address = View::new(&next, "").value(ADDRESS);
         let replacing = secret.is_some();
@@ -680,7 +721,11 @@ impl Manager {
         for (scope, key) in keys(&old).union(&keys(&next)) {
             let previous = at(&old, scope, key);
             let new = at(&next, scope, key);
-            if previous == new && !(key == SECRET && replacing) && restore[scope][key].is_null() {
+            if previous == new
+                && !(key == SECRET && replacing)
+                && !(key == ADDRESS && write_address)
+                && restore[scope][key].is_null()
+            {
                 continue;
             }
             let d = declaration(key)?;
@@ -833,13 +878,19 @@ impl Manager {
             .iter()
             .rposition(|e| id.is_none_or(|n| e["id"] == n))
             .ok_or_else(|| invalid("No such settings change"))?;
-        let restore = log[index].get("toml").cloned().unwrap_or(json!({}));
+        let mut restore = log[index].get("toml").cloned().unwrap_or(json!({}));
         let mut scopes = BTreeSet::new();
         for change in log[index]["changes"].as_array().unwrap() {
             let key = change["key"].as_str().unwrap();
             let scope = change["scope"].as_str().unwrap();
             if declaration(key).is_err() {
                 continue;
+            }
+            // Without the line, the address could be gone, and the key with it.
+            if key == ADDRESS && change["old"] == change["new"] {
+                return Err(Error::SettingsConflict(format!(
+                    "Cannot undo this. It only wrote the {ADDRESS} in use to config.toml."
+                )));
             }
             if !scope.is_empty() {
                 scopes.insert(scope.to_owned());
@@ -868,6 +919,19 @@ impl Manager {
                     change["old"].clone()
                 },
             );
+            // Whoever takes a yes back does not want an index built here. An offer
+            // would go on with what was built meanwhile.
+            let build = crate::indexing::BUILD;
+            if key == build
+                && !scope.is_empty()
+                && change["new"] == "always"
+                && View::new(&next, scope).value(build) == "offer"
+            {
+                put(&mut next, scope, key, json!("never"));
+                if let Some(own) = restore.get_mut(scope).and_then(Value::as_object_mut) {
+                    own.remove(key);
+                }
+            }
         }
         Ok((log[index]["id"].as_i64().unwrap(), next, scopes, restore))
     }
@@ -929,8 +993,8 @@ impl Manager {
         let error = self.reload().await.err();
         let snapshot = self.snapshot();
         // Taken with the values, because the file can change during the answer.
-        let rejected = self.diagnostics.lock().unwrap().1.clone();
-        let retired = self.retired.lock().unwrap().clone();
+        let mut diagnostics = self.diagnostics.lock().unwrap().clone();
+        let rejected = diagnostics.rejected();
         let project = if let Some(reader) = reader.clone() {
             let copy = snapshot.0.clone();
             Some(
@@ -965,7 +1029,7 @@ impl Manager {
                 json!({"instructions":snapshot.instructions(),"tools":operations::OPERATIONS.iter().filter(|o|o.mcp()).map(|o|(o.name,snapshot.description(o))).collect::<BTreeMap<_,_>>(),"guidelines":view.guidelines()?})
             }
             Log => json!({"events":self.store.settings_changes().await?}),
-            Undo => return self.undo(by, input["id"].as_i64()).await,
+            Undo => self.undo(by, input["id"].as_i64()).await?,
             Change | Unset => {
                 if action == Unset {
                     input["changes"] = json!([{"key":input["setting"]}])
@@ -1036,7 +1100,7 @@ impl Manager {
                         );
                     }
                 }
-                let lock = self.refresh(self.writer.lock().await).await?;
+                let mut lock = self.refresh(self.writer.lock().await).await?;
                 let current = self.snapshot();
                 for (key, id) in expected {
                     if current.revision(key) != id {
@@ -1067,6 +1131,14 @@ impl Manager {
                 }
                 self.report_warnings(projects.map(|(_, after)| after))
                     .await?;
+                let kept = self.diagnostics.lock().unwrap().clone();
+                if kept.address_kept {
+                    let given = batch.get(ADDRESS).is_some_and(|v| !v.is_null());
+                    if secret.is_some() && !given {
+                        return Err(layers::address_missing(&kept.problems));
+                    }
+                    lock.write_address = given;
+                }
                 self.commit(
                     lock,
                     Source::Caller(by),
@@ -1113,7 +1185,7 @@ impl Manager {
                         continue;
                     }
                     let modified = current != d.default;
-                    if input["modified"] == true && !modified && !rejected.contains_key(key) {
+                    if input["modified"] == true && !modified {
                         continue;
                     }
                     if overview {
@@ -1160,6 +1232,9 @@ impl Manager {
                         row["overrides"] = json!(overridden);
                     }
                     row["modified"] = json!(modified);
+                    if key == ADDRESS && diagnostics.address_kept {
+                        row["kept"] = json!(true);
+                    }
                     if let Some(problems) = rejected.get(key) {
                         row["rejected"] = Value::Array(problems.clone());
                     }
@@ -1184,21 +1259,21 @@ impl Manager {
         };
         if let Some(p) = replacement.or(project)
             && !p.warnings.is_empty()
-            && action != Guidance
+            && !matches!(action, Guidance | Undo)
         {
             result["warnings"] = json!(p.warnings);
         }
-        if !retired.is_empty() && action != Guidance {
+        // The change can have corrected a line, or moved the others.
+        if matches!(action, Change | Unset | Undo) && self.reload().await.is_ok() {
+            diagnostics = self.diagnostics.lock().unwrap().clone();
+        }
+        if !diagnostics.problems.is_empty() && action != Guidance {
             let warnings = result["warnings"].as_array_mut();
             let mut list = warnings.map(std::mem::take).unwrap_or_default();
-            list.extend(retired.into_iter().map(|key| {
-                json!({"code":"user_settings","message":format!(
-                    "{key}: no longer a setting, so config.toml's value is ignored."
-                )})
-            }));
+            list.extend(layers::warnings(&diagnostics.problems));
             result["warnings"] = json!(list);
         }
-        if error.is_some() && !matches!(action, Guidance | Guidelines | Change | Unset) {
+        if error.is_some() && !matches!(action, Guidance | Guidelines | Change | Unset | Undo) {
             result["file_error"] = json!(match error {
                 Some(
                     error @ (Error::Invalid(_)

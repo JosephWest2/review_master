@@ -369,7 +369,11 @@ impl Api {
             .map(|w| w.repo.clone());
         let repo = match known {
             Some(repo) => repo,
-            None => self.subject(shot).await?.0,
+            None => {
+                let (repo, revision) = self.subject(shot).await?;
+                self.shown(repo.clone(), revision);
+                repo
+            }
         };
         let report: u64 = decode(input["report"].take())?;
         let visit = decode::<Option<u64>>(input["visit"].take())?.unwrap_or_default();
@@ -488,6 +492,7 @@ impl Api {
         data["build"] = repo.map_or(Value::Null, |repo| {
             let mut told = self.builds.told(&repo);
             told["gave_up"] = json!(self.gave_up(&repo));
+            told["offer"] = json!(self.offers(&repo));
             told
         });
         data["annotations"] = json!(*wake.borrow());

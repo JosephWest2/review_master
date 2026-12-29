@@ -3311,13 +3311,12 @@ fn settings_file_reload_and_authenticated_notices() {
             .any(|c| c["key"] == "review.undo_ms" && c["after"] == 42)
     );
     h.replace_config("review.undo_ms=-1");
-    let retained = h.rvw(&["config", "get", "review.undo_ms"]);
-    assert!(retained["file_error"].is_string());
-    assert_eq!(retained["settings"][0]["value"], 42);
-    assert_eq!(
-        h.refused(&["config", "set", "review.undo_ms=3"])["code"],
-        "invalid"
-    );
+    let refused = h.rvw(&["config", "get", "review.undo_ms"]);
+    assert_eq!(refused["settings"][0]["layer"], "default");
+    assert_eq!(refused["settings"][0]["rejected"][0]["value"], -1);
+    assert_eq!(refused["warnings"].as_array().unwrap().len(), 1);
+    let corrected = h.rvw(&["config", "set", "review.undo_ms=3"]);
+    assert!(corrected.get("warnings").is_none(), "{corrected}");
 }
 
 #[test]
@@ -3756,7 +3755,7 @@ fn settings_discovery_survives_rejected_file_edit() {
     m.send("server/discover", json!({}));
     assert_eq!(m.receive()["instructions"], "original");
     h.rvw(&["config", "set", "guidance.instructions=replacement"]);
-    fs::write(h.config_file(), "guidance.instructions=42").unwrap();
+    fs::write(h.config_file(), "guidance.instructions=unquoted").unwrap();
     m.send("server/discover", json!({}));
     assert_eq!(m.receive()["instructions"], "original");
     let mut next = Mcp::new(&h);
@@ -4629,7 +4628,7 @@ fn a_broken_settings_file_beside_an_empty_store_starts_with_the_defaults() {
     h.stop();
     fs::write(h.data().join("reviews.sqlite"), "").unwrap();
     fs::create_dir_all(h.config_file().parent().unwrap()).unwrap();
-    fs::write(h.config_file(), "review.undo_ms='bad'").unwrap();
+    fs::write(h.config_file(), "review.undo_ms=bad").unwrap();
     let found = h.rvw(&["config", "get", "review.undo_ms"]);
     assert_eq!(found["settings"][0]["layer"], "default");
     let error = found["file_error"].as_str().unwrap();
@@ -4640,18 +4639,24 @@ fn a_broken_settings_file_beside_an_empty_store_starts_with_the_defaults() {
             "{text}"
         );
     };
-    named(error, "review.undo_ms accepts");
+    named(error, "line 1 is not valid TOML");
     // The daemon's log has it too, and a refused change says the same.
     named(
         &fs::read_to_string(h.data().join("daemon.log")).unwrap(),
-        "review.undo_ms accepts",
+        "line 1 is not valid TOML",
     );
-    fs::write(&file, "review.undo_mss=1").unwrap();
     let refused = h.refused(&["config", "set", "review.undo_ms=3"]);
-    named(
-        refused["message"].as_str().unwrap(),
-        "review.undo_mss is not",
+    named(refused["message"].as_str().unwrap(), "line 1 is not");
+    // One unknown key is only warned about.
+    h.replace_config("review.undo_mss=1\n");
+    let saved = h.rvw(&["config", "set", "review.undo_ms=3"]);
+    let warning = saved["warnings"][0]["message"].as_str().unwrap();
+    assert!(
+        warning.contains("Did you mean review.undo_ms?"),
+        "{warning}"
     );
+    let text = fs::read_to_string(&file).unwrap();
+    assert_eq!(text, "review.undo_ms = 3\nreview.undo_mss=1\n");
 }
 
 // A lock stands for a disk that takes its time. Each pairing waits 5 s for it on
@@ -5734,10 +5739,12 @@ fn settings_preserve_source() {
     let undo = h.rvw(&["config", "undo", &event["id"].to_string()]);
     assert_eq!(undo["changes"][0]["after"], "updated");
     assert_eq!(read(), src);
-    for bad in ["unknown = true\n", "[invalid\n"] {
-        let text = format!("{bad}{src}");
-        h.replace_config(&text);
-        h.refused(&["config", "set", "review.undo_ms=1"]);
-        assert_eq!(read(), text);
-    }
+    let text = format!("[invalid\n{src}");
+    h.replace_config(&text);
+    h.refused(&["config", "set", "review.undo_ms=1"]);
+    assert_eq!(read(), text);
+    let text = format!("unknown = true\n{src}");
+    h.replace_config(&text);
+    h.rvw(&["config", "set", "review.undo_ms=1"]);
+    assert_eq!(read(), text.replace("1_000", "1"));
 }

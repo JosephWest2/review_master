@@ -1116,4 +1116,49 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
     await wear({});
   }
   await page.setViewportSize({ width: 1440, height: 900 });
+  await interfaceFont(page, code);
+}
+
+// The app brings Inter, also where another version is installed, and draws nothing before
+// the font has arrived. Without it the app still opens.
+async function interfaceFont(page, code) {
+  const file = "**/assets/inter-*.woff2";
+  let lose;
+  const lost = new Promise((done) => {
+    lose = done;
+  });
+  await page.route(file, async (route) => {
+    await lost;
+    await route.abort();
+  });
+  await page.reload({ waitUntil: "commit" });
+  await page.waitForFunction(() => document.fonts.status === "loading");
+  assert.equal(await page.locator("#root > *").count(), 0);
+  lose();
+  await code.locator(".source").first().waitFor();
+  await page.unroute(file);
+  await page.reload();
+  await code.locator(".source").first().waitFor();
+  const font = await page.evaluate(() => {
+    const width = (text, style) => {
+      const el = document.createElement("span");
+      el.textContent = text;
+      el.style.cssText = `position: absolute; white-space: pre; ${style}`;
+      document.body.append(el);
+      const { width } = el.getBoundingClientRect();
+      el.remove();
+      return width;
+    };
+    const digits = "font-variant-numeric: tabular-nums";
+    return {
+      arrived: [...document.fonts].some((f) => f.family === "Inter" && f.status === "loaded"),
+      weights: new Set(
+        [400, 500, 550, 600, 700, 750].map((w) => width("Wide", `font-weight: ${w}`)),
+      ).size,
+      columns: Math.abs(width("1111", digits) - width("8888", digits)) < 0.1,
+      // Names and code in a note keep their letters.
+      asWritten: width("->16x16", "") === width("->16x16", "font-feature-settings: 'calt' 0"),
+    };
+  });
+  assert.deepEqual(font, { arrived: true, weights: 6, columns: true, asWritten: true });
 }

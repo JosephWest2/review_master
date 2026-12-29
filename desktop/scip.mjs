@@ -988,6 +988,105 @@ cp rust.scip "$4"
   }
 }
 
+// Two windows show one offer. An answer in one of them ends it in both, and the panel
+// changes it.
+async function indexOffer(page, near, cli, agent) {
+  const project = (name) => {
+    const repo = join(near, "..", name);
+    mkdirSync(repo);
+    writeFileSync(join(repo, "setup.py"), "");
+    writeFileSync(join(repo, "order.py"), "def add(): pass\n");
+    const names = file("order.py", occurrence(0, 4, 7, "local 1", true));
+    writeFileSync(join(repo, "python.scip"), Buffer.from(names));
+    writeFileSync(join(repo, ".gitignore"), "*.scip\n");
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    return repo;
+  };
+  const open = async (tab, repo) => {
+    await tab.evaluate(
+      async (path) => {
+        const { owner } = await import("/session.js");
+        const { exploration_id } = await (await owner("explore", { path })).json();
+        location.hash = `explore=${exploration_id}`;
+      },
+      join(repo, "order.py"),
+    );
+    await tab.locator('.code[aria-label="order.py"]').waitFor();
+  };
+  const wish = (repo) => JSON.parse(cli("config", "get", "--repo", repo, "index.build"));
+  const offer = (tab) => tab.locator(".messages > div").filter({ hasText: "precise index" });
+  const popup = page.waitForEvent("popup");
+  await page.evaluate(() => void window.open(location.href));
+  const other = await popup;
+  other.setDefaultTimeout(5000);
+  try {
+    cli("config", "unset", "index.build");
+    const [yes, no] = ["offered", "refused"].map(project);
+    await open(page, yes);
+    await open(other, yes);
+    await offer(page).getByText("runs the project's build scripts").waitFor();
+    await offer(other).waitFor();
+    // What the daemon said before it had the answer can come after it.
+    let late = 0;
+    const events = "**/owner/events";
+    await page.route(events, async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      if (json.build) json.build.offer = true;
+      late += 1;
+      await route.fulfill({ response, json }).catch(() => {});
+    });
+    await offer(page).getByRole("button", { name: "Build", exact: true }).click();
+    await offer(other).waitFor({ state: "detached" });
+    const before = late;
+    await assertSoon(() => late > before + 1);
+    assert.equal(await offer(page).count(), 0);
+    await page.unroute(events);
+    await page.getByRole("button", { name: "Indexes · SCIP" }).click();
+    const keep = page.getByRole("checkbox", { name: "Build indexes here automatically" });
+    assert.ok(await keep.isChecked());
+    assert.equal(wish(yes).settings[0].value, "always");
+    await keep.uncheck();
+    await assertSoon(() => wish(yes).settings[0].value === "never");
+    await page.keyboard.press("Escape");
+
+    // A review does not follow the working tree, but shows the same code here.
+    const items = [{ path: "order.py" }];
+    const review = agent("submit", { repo: no, head: "WORKTREE", title: "Offer", items });
+    await page.goto(review.items[0].url);
+    await offer(page).waitFor();
+    // The offer goes with its repository, also before the daemon knows of it. An answer
+    // to it does nothing in another one.
+    const last = page.waitForResponse(events);
+    await page.route(events, () => {});
+    // The daemon tells nothing from here on.
+    await last;
+    await open(page, yes);
+    await offer(page).waitFor({ state: "detached" });
+    const refused = await page.evaluate(async (repo) => {
+      const { owner } = await import("/session.js");
+      const exploration_id = /explore=(\w+)/.exec(location.hash)[1];
+      return (await owner("build_index", { exploration_id, repo })).text();
+    }, no);
+    assert.match(refused, /another repository/);
+    await page.unroute(events);
+
+    await open(page, no);
+    await offer(page).getByRole("button", { name: "No", exact: true }).click();
+    await assertSoon(() => wish(no).settings[0].value === "never");
+    await offer(page).waitFor({ state: "detached" });
+    assert.equal(JSON.parse(cli("index", "list", "--repo", no)).builds.length, 0);
+  } finally {
+    await other.close();
+    cli("config", "set", "index.build=never");
+  }
+}
+
+async function assertSoon(holds) {
+  for (const end = Date.now() + 5000; !holds(); await new Promise((r) => setTimeout(r, 50)))
+    assert.ok(Date.now() < end, "It did not happen in 5 seconds");
+}
+
 export async function repositoryIndexes(page, fixture) {
   const { repo, put, commit, agent, cli } = fixture;
   const failed = Promise.withResolvers();
@@ -1449,6 +1548,7 @@ export async function repositoryIndexes(page, fixture) {
     await show(python, "Attached · current");
     await source("Parser").waitFor();
     await press("Escape");
+    await indexOffer(page, repo, cli, agent);
   } finally {
     failed.resolve();
     download.resolve();

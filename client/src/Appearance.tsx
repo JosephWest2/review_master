@@ -5,6 +5,7 @@ import { applyLook, applyStylesheet, applyText, type Scheme } from "./look";
 import { applyMotion, holdMotion } from "./motion";
 import { Preview } from "./Preview";
 import {
+  type FileState,
   LIGHT,
   NO_SCHEME,
   previewed,
@@ -49,14 +50,15 @@ export function appearance(
     const id = ++version;
     const initial = id === 1 ? readSizes() : undefined;
     try {
-      const [{ settings: rows }, tab] = await Promise.all([
-        request<{ settings: Setting[] }>("find_settings", {
+      const [{ settings: rows, ...file }, tab] = await Promise.all([
+        request<{ settings: Setting[] } & FileState>("find_settings", {
           query: "appearance",
         }),
         ownTabWidth(repo()),
       ]);
       initial?.(rows);
       if (id !== version) return;
+      settings.heard(file);
       current = new Map(
         rows
           .filter((s) => previewed.includes(s.group) && s.control)
@@ -145,6 +147,7 @@ export function appearance(
     load,
     Controls: settings.Controls,
     refresh: settings.refresh,
+    fileWarning: settings.fileWarning,
     find: settings.find,
     choose: settings.choose,
     saved: settings.saved,

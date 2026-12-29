@@ -35,6 +35,9 @@ milliseconds unless a row says otherwise.
 - The note was timed from the click to its paint on a review of two prometheus commits (665 to
   3,315-line Go files), with software drawing and other jobs running: next, back and cold entries.
   With two more busy processes it took 15.70 / 104.20 / 164.80 over 20 entries.
+- The interface font (158 KB) is read before the first text is drawn (2026-12-28, a 4-core machine 1.5
+  times slower than that of the budget, headless Chrome, a small review, 60 loads each in turn, median /
+  p95 in ms): the code is on screen after 153 / 178, before 143 / 174 with a system font.
 - `j` without a reading list, in a review of 25 changed files among 50,000 (2026-12-28, e342d058, a
   4-core Xeon at 2.10 GHz, headless Chrome at 1280×720, from the key to the frame with the rows):
   41 / 44 / 53 over 24 steps, before 214 / 227 / 259. It keeps the budget of a prefetched file.
@@ -72,8 +75,8 @@ milliseconds unless a row says otherwise.
   All three missed the 50 ms p95 target. Where used, key to first results in the DOM,
   took 25.50 / 47.80 / 50.20, 23.40 / 56.20 / 67.40 and 32.20 / 71.50 / 72.70 ms.
 - The index row is a median only: five fresh runs per tree, with no p95, maximum or misses recorded.
-- `index.rebuild_seconds` at 30, with an edit every two minutes (2026-12-28, 4-core cloud Linux). It
-  leaves 0.5% without the setting.
+- `index.rebuild_seconds` at 30, the default, with an edit every two minutes (2026-12-28, 4-core cloud
+  Linux). It leaves 0.5% without the setting.
 
   | Project | The index answers | A build takes | Processor time | Peak memory |
   | --- | --- | --- | --- | --- |

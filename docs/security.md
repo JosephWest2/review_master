@@ -59,9 +59,17 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
   warning that leaves out its text.
 - An index build runs the repository's build scripts and macros, as building it would. For Java
   that is its Maven or Gradle build, its wrapper script and the plugins they load. It runs
-  only when an agent or the person asks for it. The indexer runs as you, in the repository or,
-  for Java, in a private copy of it that keeps build output apart but confines nothing, with
-  the daemon's environment plus the caller's `PATH`, toolchain and proxy variables; it can reach
+  only when an agent or the person asks for it, or by itself in a repository where the person
+  has said yes (`index.build`). That is a setting of the person, and one in the repository's own
+  file is refused with a warning. A yes is for a path, as in editors that ask
+  whether to trust a folder: it covers whatever is there later, such as another person's branch or
+  another repository in the same place. The indexer runs as you, in the repository or, for Java, in a
+  private copy of it that keeps build output apart but confines nothing, with
+  the daemon's environment plus the caller's `PATH`, toolchain and proxy variables. Its index
+  keeps those that are a path, a version or a flag, for later builds. It never keeps a proxy, a module
+  server or the options for Java, Maven and Gradle, which can hold a password, only that such options
+  were given. Without a caller's variables Go asks no server, because a request could name a private
+  module. Maven and Gradle do, with the settings in your home directory. The indexer can reach
   the network, for dependencies, and any file you can. The repository's files decide only which
   of its own directories are built, never a command or a path outside it. A Python project's
   `.venv` can come with the repository, so it is only read, within a limit. Its Python runs only if
@@ -90,9 +98,12 @@ log tells apart from a paired browser. `rvw sessions --history` is the audit.
   cards use only text that arrived with the links or ships with the reader.
 - Text from agents (titles, notes, replies, answers, annotations) and rendered repository
   Markdown are restricted: no HTML, no remote images (an image shows its description), and
-  opening a document requests nothing. A link in repository Markdown can only open a path of the same
-  snapshot, when you follow it. It has no address for the browser. Web links, and all links in text from
-  agents, show their destination as inert text.
+  opening a document requests nothing, not even the address of a linked site from a name server.
+- A link opens only when you click it or press `Enter` on it. In repository Markdown it can open a path of
+  the same snapshot. An `http` or `https` link there or in text from agents opens in your browser, in a new
+  tab that cannot reach the app's and is not told where you came from. The address beside the link and at the
+  pointer is the one that opens, with letters outside ASCII encoded, so that a look-alike name shows.
+  Every other link is text, and so is one with a user name, which can pass for another site.
 - Mermaid diagrams are drawn in one sandboxed frame with no network access, and diagram links
   are inert.
 - The client runs under a content security policy that allows no remote resources. It also covers
