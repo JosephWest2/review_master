@@ -845,9 +845,10 @@ and package cache. Source that does not compile yet is indexed as far as it goes
   method, indexers and operators. If a name in the source or in a `.razor` or `.cshtml` file has no
   answer from the index, *Where used* of anything called so adds what the parser finds there, and says
   that its list can be incomplete. That is so for every constructor.
-- It numbers overloads, and the number is not always right: for generic and extension methods, for
-  overloads in an `#if` or in a file that only some builds have, and for a file that two projects
-  compile. Calls of these and their named arguments are left to the parser.
+- It numbers overloads, and the number is not always right: for generic and extension methods, and for
+  a file that two projects compile differently. Calls of these and their named arguments are left to
+  the parser. Where a project uses another one's build for a framework that is not the indexed one, and
+  that build has other overloads, a jump can still go to the wrong overload.
 - It gives `Box` and `Box<T>` one name, and also two classes named `Program` in one solution. What
   shares a name like that, members included, is left to the parser too.
 - Code that source generators make is not shown, and names from it have no place.

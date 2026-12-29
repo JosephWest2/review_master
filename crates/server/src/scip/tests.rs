@@ -1019,7 +1019,10 @@ fn csharp_answers_only_where_scip_dotnet_is_certain() -> Result<()> {
         class U { void M(R r) { new C().F(1); 1.X(); \"\".X(); new B<int>(); var n = r.N; Made(); } B b; }\n\
         partial class P { int one; } partial class P { P p; }\n\
         class W { int w; } class W<T> { int w; W v; }\n";
-    let f = Fixture::new(&[("A.cs", text), ("V.razor", "@code { R r; }")]);
+    let f = Fixture::new(&[
+        ("A.cs", text),
+        ("V.razor", "<a @onclick=\"() => new R()\">"),
+    ]);
     let own = |name: &str| format!("scip-dotnet nuget . . {name}");
     let at = |line: usize, start: &str, word: &str| {
         let row = text.lines().nth(line).unwrap();
@@ -1124,18 +1127,13 @@ fn csharp_answers_only_where_scip_dotnet_is_certain() -> Result<()> {
 fn csharp_overload_numbers_and_missing_uses_are_not_trusted() -> Result<()> {
     let text = "class C { public C(int x) { } int this[int i] => i; void M() { new C(1); nameof(Only); }\n\
         void X<T>(T a, int n) { n = 1; } void X(int a, int n) { } void Y(int k) { } void Only() { }\n\
-        void U() { X(a: 1, n: 2); Y(k: 3); N(4); K(5); L(6); int G<T>(T g) => 1; G<int>(7); }\n\
+        void U() { X(a: 1, n: 2); Y(k: 3); N(4); int G<T>(T g) => 1; G<int>(7); }\n\
         class Own { void Free(int z) { } void Go() { Free(z: 8); } }\n\
         class Two(int q) { } class MarkAttribute { public MarkAttribute(int p) { } }\n\
         [Mark(9)] class On { }\n";
     let shared = "partial class C { void N(int o) { } Own w; }\n";
-    let some = "partial class C {\n#if NEW\n  void K(object o) { }\n#endif\n  void K(int o) { } void L(int o) { }\n  void N(string s) { }\n}\n";
-    let f = Fixture::new(&[
-        ("A.cs", text),
-        ("S.cs", shared),
-        ("I.cs", some),
-        ("Old.cs", "partial class C { void L(object o) { } }\n"),
-    ]);
+    let some = "partial class C { void N(string s) { } }\n";
+    let f = Fixture::new(&[("A.cs", text), ("S.cs", shared), ("I.cs", some)]);
     let at = |source: &str, line: usize, start: &str, word: &str| {
         let row = source.lines().nth(line).unwrap();
         let column = row.find(start).unwrap() + start.find(word).unwrap();
@@ -1171,8 +1169,6 @@ fn csharp_overload_numbers_and_missing_uses_are_not_trusted() -> Result<()> {
             ("C#X().(n)", false, argument("n: 2")),
             ("C#Y().(k)", false, argument("k: 3")),
             ("C#N().", false, a(2, "N(4)", "N")),
-            ("C#K().", false, a(2, "K(5)", "K")),
-            ("C#L().", false, a(2, "L(6)", "L")),
             ("local 0", true, a(2, "G<T>", "G")),
             ("Own#", true, a(3, "Own", "Own")),
             ("Own#Free().", true, a(3, "Free(int", "Free")),
@@ -1206,14 +1202,7 @@ fn csharp_overload_numbers_and_missing_uses_are_not_trusted() -> Result<()> {
         make("S.cs", &[("C#N(+1).", true, int_n), ("Own#", false, own_w)]),
         // The other project does not have I.cs.
         make("S.cs", &[("C#N().", true, int_n), ("Two#", false, own_w)]),
-        make(
-            "I.cs",
-            &[
-                ("C#K().", true, at(some, 4, "K(int", "K")),
-                ("C#L().", true, at(some, 4, "L(int", "L")),
-                ("C#N().", true, at(some, 5, "N(", "N")),
-            ],
-        ),
+        make("I.cs", &[("C#N().", true, at(some, 0, "N(", "N"))]),
     ];
     f.export(&docs, Some("scip-dotnet"))?;
     let db = f.open();
@@ -1235,11 +1224,6 @@ fn csharp_overload_numbers_and_missing_uses_are_not_trusted() -> Result<()> {
         (a(2, "X(a", "X"), "a generic overload"),
         (argument("n: 2"), "an argument of one"),
         (a(2, "N(4)", "N"), "two projects count differently"),
-        (a(2, "K(5)", "K"), "one more in an #if"),
-        (
-            a(2, "L(6)", "L"),
-            "one more in a file that this build leaves out",
-        ),
     ] {
         assert!(ask(unsure, false).is_none(), "{why}");
     }
@@ -1272,10 +1256,10 @@ fn csharp_overload_numbers_and_missing_uses_are_not_trusted() -> Result<()> {
     Ok(())
 }
 
-/// The parser finds what scip-dotnet did not record, and nobody knows whether that is all.
+/// The parser lists what it finds of a name that scip-dotnet did not record.
 #[tokio::test]
 async fn csharp_uses_from_the_parser_can_be_incomplete() -> Result<()> {
-    let text = "class A { public A(int x) { } }\nclass B { A a = new A(1), b = new(2); void F(int f) { F(3); } }\n";
+    let text = "class A { public A(int x) { } public A() { } }\nclass B { A a = new A(1), b = new(2); void F(int f) { F(3); } }\n";
     let f = Fixture::new(&[("A.cs", text)]);
     let own = |name: &str| format!("scip-dotnet nuget . . {name}");
     let docs = [doc(
@@ -1288,6 +1272,7 @@ async fn csharp_uses_from_the_parser_can_be_incomplete() -> Result<()> {
         ],
     )];
     let nav = Navigation::attach(&f, &docs, None, &[]).await?;
+    nav.refreshed("head").await?;
     for (line, column, uses) in [(1, 18, 2), (2, 44, 1)] {
         let found = nav.point("head", "references", line, column).await?;
         assert_eq!(found["incomplete"], true, "{found}");

@@ -278,6 +278,29 @@ fn macros(
     Ok(words)
 }
 
+/// Every word in the Razor files of a project.
+fn page_words(project: &str, reader: &Reader, snapshot: &Snapshot) -> Result<HashSet<String>> {
+    let page = |path: &str| {
+        (project == "." || Path::new(path).starts_with(project))
+            && (path.ends_with(".razor") || path.ends_with(".cshtml"))
+    };
+    let files = snapshot.files().iter().filter(|(path, _)| page(path));
+    let mut entries = files.map(|(p, e)| (p.clone(), (e.size, ()))).peekable();
+    let mut words = HashSet::new();
+    while entries.peek().is_some() {
+        let batch = batch(&mut entries, reader);
+        for blob in contents(&batch, reader, snapshot)?.into_iter().flatten() {
+            let text = String::from_utf8_lossy(&blob);
+            words.extend(
+                dotnet::words(&text, true)
+                    .into_iter()
+                    .map(|w| w.2.to_owned()),
+            );
+        }
+    }
+    Ok(words)
+}
+
 /// Where a document uses macros that are named by the place of their #define.
 fn expansions(occurrences: &[Bytes]) -> Result<HashMap<[usize; 4], Vec<String>>> {
     let mut found = HashMap::<_, Vec<_>>::new();
@@ -316,9 +339,7 @@ struct Import<'a> {
     clang: bool,
     java: bool,
     dotnet: bool,
-    /// Methods by their type's name that a project can have other overloads of, and
-    /// those that two projects count differently.
-    conditional: HashSet<(String, String)>,
+    /// Methods whose overloads two projects count differently.
     miscounted: HashSet<String>,
     /// Where two projects that compile a file mean different things in it.
     differing: HashMap<String, HashSet<[usize; 4]>>,
@@ -511,12 +532,7 @@ impl Import<'_> {
             let several = methods().count() > 1;
             let any = |of: fn(&Symbol) -> bool| methods().any(|m| of(&self.symbols[m.2]));
             let halves = several && any(|s| s.part);
-            let miscounted = halves || self.miscounted.contains(start) || {
-                let mut parts = start.rsplit(['#', '/', ' ']).map(|p| p.trim_matches('`'));
-                let (method, owner) = (parts.next(), parts.next());
-                let name = |part: Option<&str>| part.unwrap_or_default().to_owned();
-                self.conditional.contains(&(name(owner), name(method)))
-            };
+            let miscounted = halves || self.miscounted.contains(start);
             let loose = several && any(|s| s.loose);
             let wrongs = all.iter().filter(|m| miscounted || loose && m.0.is_empty());
             wrong.extend(wrongs.map(|m| (m.2, m.1, halves)));
@@ -539,41 +555,6 @@ impl Import<'_> {
                 .then_some((property, *parameter))
         })
         .collect()
-    }
-
-    /// The names in the files of a C# project that scip-dotnet does not read: pages,
-    /// and source for another framework.
-    fn left_out(
-        &mut self,
-        conn: &Connection,
-        project: &str,
-        indexed: &Documents,
-        reader: &Reader,
-        snapshot: &Snapshot,
-    ) -> Result<()> {
-        let page = |path: &str| path.ends_with(".razor") || path.ends_with(".cshtml");
-        let files = snapshot.files().iter().filter(|(path, _)| {
-            (project == "." || Path::new(path).starts_with(project))
-                && (page(path) || path.ends_with(".cs") && !indexed.contains_key(*path))
-        });
-        let mut entries = files.map(|(p, e)| (p.clone(), (e.size, ()))).peekable();
-        // Not the number of a file: no place in a page can be listed.
-        let mut names = conn.prepare("INSERT OR IGNORE INTO names VALUES(-1,0,0,?1)")?;
-        while entries.peek().is_some() {
-            let batch = batch(&mut entries, reader);
-            let blobs = contents(&batch, reader, snapshot)?;
-            for ((path, _), blob) in batch.iter().zip(blobs) {
-                let text = String::from_utf8_lossy(blob.as_deref().unwrap_or_default());
-                if !page(path) {
-                    dotnet::conditional(&text, &dotnet::words(&text), true, &mut self.conditional);
-                    continue;
-                }
-                for (_, _, word) in dotnet::words(&text) {
-                    names.execute([word])?;
-                }
-            }
-        }
-        Ok(())
     }
 
     fn document(
@@ -855,9 +836,7 @@ impl Import<'_> {
             ])?;
         }
         if self.dotnet {
-            let found = dotnet::words(text);
-            dotnet::conditional(text, &found, false, &mut self.conditional);
-            for (row, at, name) in found {
+            for (row, at, name) in dotnet::words(text, false) {
                 // As the first column of a site.
                 let line = source.lines.get(row).and_then(|l| l.get(..at));
                 let column = line.map_or(0, |l| l.chars().count() + 1);
@@ -1041,7 +1020,6 @@ pub(super) fn compile(
         dotnet,
         // Clang counts bytes. scip-python is JavaScript and counts as that does,
         // which is also how Java and .NET do.
-        conditional: HashSet::new(),
         miscounted,
         differing,
         encoding: match index.tool.as_str() {
@@ -1065,7 +1043,11 @@ pub(super) fn compile(
         import.describe(wire::Symbol::decode(external)?, true)?;
     }
     if dotnet {
-        import.left_out(&transaction, project, &input, reader, snapshot)?;
+        // Not the number of a file: no place in a page can be listed.
+        let mut names = transaction.prepare("INSERT OR IGNORE INTO names VALUES(-1,0,0,?1)")?;
+        for word in page_words(project, reader, snapshot)? {
+            names.execute([word])?;
+        }
     }
     let documents = input.len() + skipped.len();
     let mut entries = input.into_iter().peekable();

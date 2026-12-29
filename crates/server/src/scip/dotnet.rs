@@ -51,10 +51,11 @@ fn texts(text: &str) -> Vec<Range<usize>> {
     }
 }
 
-/// Every word that can be a name, by line and byte.
-pub(super) fn words(text: &str) -> Vec<(usize, usize, &str)> {
+/// Every word that can be a name, by line and byte. In a page any can be.
+pub(super) fn words(text: &str, page: bool) -> Vec<(usize, usize, &str)> {
     let mut found = vec![];
-    let mut texts = texts(text).into_iter().peekable();
+    let texts = if page { vec![] } else { texts(text) };
+    let mut texts = texts.into_iter().peekable();
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let (mut row, mut line) = (0, 0);
     let mut at = 0;
@@ -80,48 +81,6 @@ pub(super) fn argument(lines: &[&str], row: usize, end: usize) -> bool {
         rest => rest,
     };
     rest.starts_with(':') && !rest.starts_with("::")
-}
-
-/// The methods that this file can declare in some builds only, each with its type:
-/// those in an #if, or all if the index does not have the file. A call of one
-/// counts as well, because the difference is not worth a mistake.
-pub(super) fn conditional(
-    text: &str,
-    names: &[(usize, usize, &str)],
-    left_out: bool,
-    found: &mut HashSet<(String, String)>,
-) {
-    let mut depth = usize::from(left_out);
-    let lines = text.split('\n').map(|line| {
-        let directive = line.trim_start().strip_prefix('#').map(str::trim_start);
-        let directive = directive.unwrap_or_default();
-        if directive.starts_with("if") {
-            depth += 1;
-        } else if directive.starts_with("endif") {
-            depth = depth.saturating_sub(1);
-        }
-        (line, depth > 0)
-    });
-    let lines: Vec<_> = lines.collect();
-    let (mut types, mut methods) = (vec![], HashSet::new());
-    for &(row, at, name) in names {
-        let Some(&(line, some)) = lines.get(row) else {
-            continue;
-        };
-        let before = line[..at].trim_end();
-        let declares = ["class", "struct", "interface", "record"];
-        if declares.iter().any(|kind| before.ends_with(kind)) {
-            types.push(name);
-        }
-        let after = line[at + name.len()..].trim_start();
-        if some && (after.is_empty() || after.starts_with(['(', '<'])) {
-            methods.insert(name);
-        }
-    }
-    for of in types {
-        let own = methods.iter().map(|&m| if m == of { ".ctor" } else { m });
-        found.extend(own.map(|m| (of.to_owned(), m.to_owned())));
-    }
 }
 
 /// Where two projects that both compile a file mean different things in it, and the
