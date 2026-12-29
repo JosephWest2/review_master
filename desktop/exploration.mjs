@@ -1250,7 +1250,7 @@ export async function largeExplorer(page, root, env, rvw, pair) {
   await page.keyboard.press("j");
   await asked;
   await shown(whole[0]);
-  await changeAndRead(page, "explorer.follow", false, () => config("explorer.follow=false"));
+  await changeAndRead(page, { "explorer.follow": false }, () => config("explorer.follow=false"));
   list.resolve();
   await (await (await asked).response()).finished();
   await page.unroute("**/owner/file_tree", hold);

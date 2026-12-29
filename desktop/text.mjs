@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { changeAndRead } from "./installation.mjs";
 import { nameBox, point } from "./navigation.mjs";
 
 // Every size at both ends, letters of unequal width, a font nobody has, and
@@ -114,22 +115,16 @@ export async function textAndParts(page, { dir, git, agent, cli, copied }, phase
   const name = (line, text) => nameBox(code, line, text, "head");
   const frames = () =>
     page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-  // One change from outside the window, awaited until it is on the root.
+  // Each look replaces the one before it.
   let worn = {};
   async function wear(look) {
-    const changes = Object.keys({ ...worn, ...look }).map((name) => ({
-      key: `viewer.${name}`,
-      value: look[name],
-    }));
+    const names = Object.keys({ ...worn, ...look });
     worn = look;
-    if (!changes.length) return;
-    await page.evaluate(async (changes) => {
-      const drawn = new Promise((r) => document.addEventListener("rvw-font", r, { once: true }));
-      const { owner } = await import("/session.js");
-      const answer = await owner("change_settings", { changes });
-      if (!answer.ok) throw Error(await answer.text());
-      await drawn;
-    }, changes);
+    if (!names.length) return;
+    await changeAndRead(
+      page,
+      Object.fromEntries(names.map((name) => [`viewer.${name}`, look[name]])),
+    );
     await frames();
   }
   const parts = JSON.parse(cli("config", "search", "viewer.show.", "--json"))

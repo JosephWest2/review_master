@@ -72,15 +72,84 @@ export const changes = (page, values) =>
     if (!reply.ok) throw Error(`A setting was not changed: ${reply.status}`);
   }, values);
 
-// Changes a setting and waits until the page has read the new value. `act` can also be a
-// command from outside the page. The settings window's own list says nothing of that.
-export async function changeAndRead(page, key, value, act = () => change(page, key, value)) {
-  const read = page.waitForResponse(async (r) => {
-    if (!r.url().endsWith("/owner/find_settings") || r.request().postData() === "{}") return false;
-    // A read that a newer one overtakes has no text.
-    const { settings = [] } = await r.json().catch(() => ({}));
-    return settings.some((s) => s.key === key && isDeepStrictEqual(s.value, value));
-  });
-  await Promise.all([read, act()]);
+// What the root of the page has for the settings of its look: a custom property, or data.
+const percent = (value) => String(value / 100);
+const systemFonts = new Map([
+  ["System", "system-ui"],
+  ["System monospace", "ui-monospace"],
+]);
+const font = (name) => systemFonts.get(name) ?? JSON.stringify(name);
+const looks = {
+  "viewer.interface_scale": percent,
+  "viewer.code_scale": percent,
+  "viewer.prose_scale": percent,
+  "viewer.line_spacing": percent,
+  "viewer.list_spacing": percent,
+  "viewer.note_height": (value) => `${value}vh`,
+  "viewer.document_width": (value) => (value ? `${Math.max(40, value)}ch` : "100cqw"),
+  "viewer.card_lines": String,
+  "viewer.tab_width": String,
+  "viewer.interface_font": font,
+  "viewer.code_font": font,
+  "viewer.color_scheme": String,
+};
+const onRoot = (key) => key in looks || key.startsWith("viewer.show.");
+
+// Changes settings and waits until the page goes by them. Those of its look can be there
+// before, and without a value get their default. Any other needs a new value. `act` can be
+// a command from outside the page.
+export async function changeAndRead(page, values, act) {
+  const all = Object.entries(values);
+  const late = (keys) => (cause) => {
+    throw Error(`The page does not go by ${keys.join(", ")}: ${cause.message}`, { cause });
+  };
+  // Nothing shows that the page has one of the others, so wait until it reads the new
+  // value. The settings window's own list says nothing of that.
+  const others = all.filter(([key]) => !onRoot(key));
+  const read =
+    others.length &&
+    page
+      .waitForResponse(async (r) => {
+        if (!r.url().endsWith("/owner/find_settings") || r.request().postData() === "{}")
+          return false;
+        // A read that a newer one overtakes has no text.
+        const { settings = [] } = await r.json().catch(() => ({}));
+        return others.every(([key, value]) =>
+          settings.some((s) => s.key === key && isDeepStrictEqual(s.value, value)),
+        );
+      })
+      .catch(late(others.map(([key]) => key)));
+  const changed = act
+    ? act()
+    : changes(
+        page,
+        all.map(([key, value]) => ({ key, value })),
+      );
+  await Promise.all([read, changed]);
+  const shown = all.filter(([key]) => onRoot(key));
+  const reset = shown.filter(([, value]) => value === undefined).map(([key]) => key);
+  const defaults = reset.length ? await page.evaluate(readSettings, reset) : {};
+  const expected = shown.map(([key, value = defaults[key]]) => [
+    key.replace("viewer.", ""),
+    looks[key]?.(value) ?? value,
+  ]);
+  await page.waitForFunction(isShown, expected).catch(late(shown.map(([key]) => key)));
   await page.evaluate(() => new Promise(requestAnimationFrame));
+}
+
+// These run in the page.
+async function readSettings(keys) {
+  const { owner } = await import("/session.js");
+  const { settings } = await (await owner("find_settings", { keys })).json();
+  return Object.fromEntries(settings.map(({ key, value }) => [key, value]));
+}
+function isShown(expected) {
+  const root = document.documentElement;
+  const style = getComputedStyle(root);
+  return expected.every(([name, value]) => {
+    if (name === "color_scheme") return root.dataset.theme === value;
+    if (name.startsWith("show."))
+      return (root.dataset.hide ?? "").split(" ").includes(name.slice(5)) !== value;
+    return style.getPropertyValue(`--${name.replaceAll("_", "-")}`) === value;
+  });
 }

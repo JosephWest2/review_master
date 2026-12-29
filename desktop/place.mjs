@@ -430,7 +430,7 @@ export async function keepsThePlace(page, root, env, rvw) {
   await page.unroute(rows, jumps);
 
   // The keys go line by line in close lines that wrap, whose letters are higher.
-  await changeAndRead(page, "viewer.line_spacing", 75);
+  await changeAndRead(page, { "viewer.line_spacing": 75 });
   await open("long.ts");
   await press("y");
   await page.locator(".code.wrap").waitFor();
@@ -448,7 +448,7 @@ export async function keepsThePlace(page, root, env, rvw) {
     assert.ok(by < height + 2, `to line ${279 - i} the code moved by ${by} px, not ${height}`);
   }
   await press("y");
-  await changeAndRead(page, "viewer.line_spacing", 100);
+  await changeAndRead(page, { "viewer.line_spacing": 100 });
 
   // A line opens at the start of its paragraph, not at a link in it.
   const submit = ["submit", "--json", "--input", "-"];
