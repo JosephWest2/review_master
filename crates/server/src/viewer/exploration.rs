@@ -5,6 +5,7 @@ use serde_json::{Map, json};
 use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
 };
 
 #[derive(Serialize, Deserialize)]
@@ -42,6 +43,100 @@ const SHOWN: Duration = Duration::from_secs(24 * 60 * 60);
 /// With more files than this a look at the working tree is work for seconds, and the page
 /// takes longer until the next one.
 const LARGE: usize = 100_000;
+
+/// The version with all files of the last one that a page started with before they were
+/// listed. The page and the command that opened it both ask for it.
+#[derive(Default)]
+pub(super) struct Whole(Mutex<Option<(String, Value, Arc<Listed>)>>);
+type Listed = OnceLock<std::result::Result<Value, String>>;
+
+impl Whole {
+    fn get(&self, reader: &Reader, repo: &str, partial: &Value) -> Result<Value> {
+        let listed = {
+            let mut last = self.0.lock().unwrap();
+            let known = last.take().filter(|(r, p, _)| r == repo && p == partial);
+            let known = known.unwrap_or_else(|| (repo.into(), partial.clone(), Arc::default()));
+            last.insert(known).2.clone()
+        };
+        let result = listed.get_or_init(|| {
+            let mut payload = partial.clone();
+            for side in ["head", "base"] {
+                if let Some(name) = partial[side]["requested"].as_str() {
+                    payload[side] = reader.capture(name).map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(payload)
+        });
+        if result.is_err() {
+            // The next one tries again.
+            let mut last = self.0.lock().unwrap();
+            last.take_if(|(.., l)| Arc::ptr_eq(l, &listed));
+        }
+        result.clone().map_err(Error::Invalid)
+    }
+}
+
+fn partial(payload: &Value) -> bool {
+    payload["head"]["partial"].is_array()
+}
+
+/// Whether a version has this file, as far as it says so.
+pub(super) fn has(payload: &Value, path: &str) -> bool {
+    let files = payload["head"]["partial"].as_array();
+    files.is_none_or(|files| files.iter().any(|file| file == path))
+}
+
+/// What to open first in a repository with very many files, before all are listed. Anything
+/// unusual waits for the list, which can say what is wrong.
+fn opens_first(
+    reader: &Reader,
+    open: &Open,
+    path: &str,
+    base: Option<&str>,
+) -> Option<Exploration> {
+    let files = reader.first_files(path)?;
+    let named = files.len() == 1 && files.contains(path);
+    if !named && (open.line.is_some() || base.is_some()) || open.line == Some(0) {
+        return None;
+    }
+    let mut payload = json!({"head":null,"base":null});
+    for (side, name) in [
+        ("head", open.at.as_deref().or(Some("WORKTREE"))),
+        ("base", base),
+    ] {
+        if let Some(name) = name {
+            payload[side] = reader.capture_files(name, Some(&files)).ok()?;
+        }
+    }
+    let rev = Revision {
+        payload,
+        ..Default::default()
+    };
+    let (head, _) = reader.saved(&rev).ok()?;
+    let mut target = json!({"path":tree::first(&head, path.is_empty())?});
+    if let Some(n) = open.line {
+        target["lines"] = json!([[n, n]]);
+    }
+    Some(Exploration {
+        repo: String::new(),
+        payload: rev.payload,
+        git: true,
+        target: Some(target),
+    })
+}
+
+fn save(directory: &Path, shot: &Exploration) -> Result<String> {
+    let bytes = json(shot)?;
+    let id = blake3::hash(&bytes).to_hex().to_string();
+    std::fs::create_dir_all(directory)?;
+    let dest = directory.join(&id);
+    if !dest.exists() {
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        file.write_all(&bytes)?;
+        file.persist(dest).map_err(|e| Error::Io(e.error))?;
+    }
+    Ok(id)
+}
 
 /// Its time says when it was last read, to the hour.
 fn read(path: &Path) -> std::io::Result<Vec<u8>> {
@@ -110,9 +205,47 @@ impl Api {
         serde_json::from_slice(&bytes).map_err(|_| invalid("Cannot read this exploration"))
     }
 
-    /// Resolve once before dispatching rows, tree, search or navigation. Reads
-    /// never register a scope, resolve moving refs or capture a working tree.
+    /// Resolve once before dispatching rows, tree, search or navigation. Reads never
+    /// register a scope or resolve moving refs. They capture a working tree only while the
+    /// page is on a version with some of its files, and get all of them.
     pub(crate) async fn viewer_subject(
+        &self,
+        fields: &mut Map<String, Value>,
+    ) -> Result<(String, Revision)> {
+        let (scope, revision) = self.saved_subject(fields).await?;
+        self.whole(scope, revision).await
+    }
+
+    pub(super) async fn whole(
+        &self,
+        scope: String,
+        mut revision: Revision,
+    ) -> Result<(String, Revision)> {
+        if !partial(&revision.payload) {
+            return Ok((scope, revision));
+        }
+        let api = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let reader = api.code.reader(&scope).map_err(read_error)?;
+            let (some, _) = reader.saved(&revision).map_err(read_error)?;
+            let whole = api.viewer.whole.get(&reader, &scope, &revision.payload)?;
+            revision.payload = whole;
+            let (all, _) = reader.saved(&revision).map_err(read_error)?;
+            // Its answers are for the text on screen.
+            let mut files = some.files().iter();
+            if files.any(|(path, entry)| all.files().get(path) != Some(entry)) {
+                return Err(invalid(
+                    "The file changed on disk. Reload shows the new version.",
+                ));
+            }
+            Ok((scope, revision))
+        })
+        .await
+        .map_err(|_| Error::Panic)?
+    }
+
+    /// The version that a page names, as it is saved.
+    pub(super) async fn saved_subject(
         &self,
         fields: &mut Map<String, Value>,
     ) -> Result<(String, Revision)> {
@@ -179,6 +312,9 @@ struct Open {
     seen: Option<[usize; 2]>,
     // The version that the page goes on to, which it got from a refresh.
     follows: Option<String>,
+    // Whoever opened a version with some of the files asks how it went with all.
+    #[serde(default)]
+    report: bool,
     // An agent asks, so the person has not opened the repository.
     #[serde(default)]
     agent: bool,
@@ -217,7 +353,7 @@ impl Api {
         if let (Some(from), Some(id)) = (&mut open.from, &open.follows) {
             return self.go_on(from, id).await;
         }
-        let report = open.path.is_some().then(|| self.clone());
+        let report = (open.report || open.path.is_some()).then(|| self.clone());
         let permit = self
             .viewer
             .capacity
@@ -226,7 +362,7 @@ impl Api {
             .await
             .expect("viewer remains open");
         let (repo, previous, path) = if let Some(from) = &mut open.from {
-            let (repo, rev) = self.viewer_subject(from).await?;
+            let (repo, rev) = self.saved_subject(from).await?;
             (repo, Some(rev), None)
         } else {
             // One in the reader's list or typed there. Its parent would be opened and
@@ -240,7 +376,8 @@ impl Api {
             }
             let path = open
                 .path
-                .or_else(|| open.repo.map(PathBuf::from))
+                .take()
+                .or_else(|| open.repo.take().map(PathBuf::from))
                 .ok_or_else(|| invalid("Choose a path"))?;
             let (parent, absolute) = tokio::task::spawn_blocking(move || root(&path))
                 .await
@@ -282,7 +419,7 @@ impl Api {
         let (watcher, scope) = (self.clone(), repo.clone());
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
-            let _permit = permit;
+            let permit = permit;
             let reader = code.reader(&repo).map_err(read_error)?;
             let found = rvw_git::repository_at(Path::new(&repo)).map_err(Error::Io)?;
             let git = found.is_some();
@@ -292,13 +429,40 @@ impl Api {
             {
                 return Err(invalid("Comparisons and commits need a Git repository"));
             }
+            let name = usual.filter(|_| git).map(|settings| {
+                // Settings of the repository that cannot be read do not keep it closed.
+                let name = settings.value_in(&reader, crate::settings::COMPARE);
+                name.unwrap_or_default()
+            });
+            let usual = name.as_ref().and_then(Value::as_str);
+            let usual = usual.filter(|name| *name != "none");
+            if let Some(path) = path
+                .as_deref()
+                .filter(|_| !open.agent && restored.is_none())
+                && let base = open.compare.as_deref().or(usual)
+                && let Some(mut shot) = opens_first(&reader, &open, path, base)
+            {
+                shot.repo = repo;
+                // The files are listed as they are from now on.
+                *watcher.viewer.whole.0.lock().unwrap() = None;
+                let id = save(&directory, &shot)?;
+                return Ok(json!({"changed":false,"partial":true,"exploration_id":id}));
+            }
             let mut payload = previous
                 .as_ref()
                 .map(|r| r.payload.clone())
                 .unwrap_or_else(|| json!({"head":null,"base":null}));
+            let first = partial(&payload);
+            if first {
+                // Listing takes long, and reading files does not wait for it.
+                drop(permit);
+                payload = watcher.viewer.whole.get(&reader, &repo, &payload)?;
+            }
             if let Some(at) = open.at {
                 payload["head"] = reader.capture(&at)?;
-            } else if previous.is_none() || open.refresh && payload["head"]["live"] == true {
+            } else if previous.is_none()
+                || open.refresh && !first && payload["head"]["live"] == true
+            {
                 payload["head"] = reader.capture(if bare { "HEAD" } else { "WORKTREE" })?;
             }
             if let Some(base) = restored {
@@ -308,20 +472,15 @@ impl Api {
                     Some(name) => reader.capture(&name)?,
                     None => Value::Null,
                 };
-            } else if open.refresh && payload["base"]["live"] == true {
+            } else if open.refresh && !first && payload["base"]["live"] == true {
                 payload["base"] = reader.capture("WORKTREE")?;
             }
             let mut notice = None;
-            if let Some(settings) = usual.filter(|_| git) {
-                // Settings of the repository that cannot be read do not keep it closed.
-                let name = settings.value_in(&reader, crate::settings::COMPARE);
-                let name = name.unwrap_or_default();
-                if let Some(name) = name.as_str().filter(|name| *name != "none") {
-                    match reader.capture(name) {
-                        Ok(base) => payload["base"] = base,
-                        Err(e) => {
-                            notice = Some(format!("Opened without the comparison with {name}: {e}"))
-                        }
+            if let Some(name) = usual {
+                match reader.capture(name) {
+                    Ok(base) => payload["base"] = base,
+                    Err(e) => {
+                        notice = Some(format!("Opened without the comparison with {name}: {e}"))
                     }
                 }
             }
@@ -424,21 +583,13 @@ impl Api {
                 result["repo"] = json!(repo);
                 result["navigation"] = status;
             }
-            let bytes = json(Exploration {
+            let shot = Exploration {
                 repo,
                 git,
                 payload,
                 target,
-            })?;
-            let id = blake3::hash(&bytes).to_hex().to_string();
-            std::fs::create_dir_all(&directory)?;
-            let dest = directory.join(&id);
-            if !dest.exists() {
-                let mut file = tempfile::NamedTempFile::new_in(&directory)?;
-                file.write_all(&bytes)?;
-                file.persist(dest).map_err(|e| Error::Io(e.error))?;
-            }
-            result["exploration_id"] = json!(id);
+            };
+            result["exploration_id"] = json!(save(&directory, &shot)?);
             Ok(result)
         })
         .await
@@ -447,7 +598,7 @@ impl Api {
 
     /// Builds the index of a version from that of the one the page leaves.
     async fn go_on(&self, from: &mut Map<String, Value>, id: &str) -> Result<Value> {
-        let (repo, old) = self.viewer_subject(from).await?;
+        let (repo, old) = self.saved_subject(from).await?;
         let new = self.exploration(id).await?;
         if new.repo != repo {
             return Err(invalid("Choose a version of this repository"));
@@ -489,7 +640,14 @@ impl Api {
             Err(Error::Missing(rvw_core::Missing::ReadingList)) => {}
             Err(e) => return Err(e),
         }
-        let threads = self.store.repository_threads(shot.repo.clone()).await?;
+        let mut threads = self.store.repository_threads(shot.repo.clone()).await?;
+        // The others come with their files.
+        threads.retain(|t| {
+            has(
+                &revision.payload,
+                t.anchor.data["path"].as_str().unwrap_or(""),
+            )
+        });
         let threads = self
             .mapped_threads(&shot.repo, &revision, threads, None)
             .await?;
@@ -735,5 +893,109 @@ mod tests {
             assert_eq!(error, "lob.rs is not here, or Git ignores it");
         }
         api.shutdown().await;
+    }
+
+    /// With very many files a page starts on a version that has only the first one.
+    #[tokio::test]
+    async fn the_first_file_does_not_wait_for_all() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str], input: &str| {
+            let list = root.path().join("input");
+            std::fs::write(&list, input).unwrap();
+            let mut git = std::process::Command::new("git");
+            let git = git.arg("-C").arg(&repo).args(args);
+            let git = git.stdin(std::fs::File::open(list).unwrap());
+            let out = git.output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"], "");
+        let blob = git(&["hash-object", "-w", "--stdin"], "needle\n");
+        // None of these is on disk, as in a sparse checkout.
+        let names: Vec<_> = (0..60_001).map(|i| format!("many/{i}")).collect();
+        let list = |entry: &dyn Fn(&String) -> String| names.iter().map(entry).collect::<String>();
+        let entries = list(&|name| format!("100644 {blob}\t{name}\n"));
+        git(&["update-index", "--index-info"], &entries);
+        let paths = list(&|name| format!("{name}\n"));
+        git(&["update-index", "--skip-worktree", "--stdin"], &paths);
+        for (name, text) in [("README.md", "one\n"), ("a.rs", "fn a() {}\n")] {
+            std::fs::write(repo.join(name), text).unwrap();
+        }
+        git(&["add", "README.md", "a.rs"], "");
+        std::fs::write(repo.join("new.rs"), "fn new() {}\n").unwrap();
+
+        let api = crate::Api::open(root.path(), 0, "a".repeat(64)).await;
+        let api = api.unwrap();
+        let view = async |name, input| {
+            let page = api.viewer_request(name, input).await?;
+            let page = axum::body::to_bytes(page.into_body(), 1 << 24).await;
+            let page = page.unwrap();
+            let line = page.split(|b| *b == b'\n').next().unwrap();
+            rvw_core::Result::Ok(serde_json::from_slice::<serde_json::Value>(line).unwrap())
+        };
+        // A folder opens with the file that it would open with otherwise.
+        for (path, first) in [("", "README.md"), ("a.rs", "a.rs"), ("new.rs", "new.rs")] {
+            let shot = api.explore(json!({"path":repo.join(path)})).await.unwrap();
+            assert_eq!(shot["partial"], true);
+            let id = shot["exploration_id"].as_str().unwrap();
+            let shown = api.get_exploration(id).await.unwrap();
+            assert_eq!(shown["target"]["path"], first);
+            assert_eq!(shown["revision"]["payload"]["head"]["tree"], json!(null));
+        }
+        // An agent and what is unusual wait for all files.
+        let shot = api.explore(json!({"repo":repo,"agent":true})).await;
+        assert_eq!(shot.unwrap()["partial"], json!(null));
+        let error = api.explore(json!({"path":repo.join("b.rs")})).await;
+        let error = error.unwrap_err().to_string();
+        assert_eq!(error, "b.rs is not here, or Git ignores it");
+
+        let open = json!({"path":repo.join("a.rs"),"line":1});
+        let shot = api.explore(open.clone()).await.unwrap();
+        let first = &shot["exploration_id"];
+        let rows = json!({"exploration_id":first,"path":"a.rs"});
+        assert_eq!(view("file_rows", rows).await.unwrap()["total"], 1);
+        // Nothing says that these are all files, or that another one is not there.
+        let tree = json!({"exploration_id":first,"limit":1});
+        assert_eq!(view("file_tree", tree).await.unwrap()["total"], 60_004);
+        for (path, there) in [("many/7", true), ("many/no", false)] {
+            let other = json!({"exploration_id":first,"path":path});
+            assert_eq!(view("editor_status", other).await.is_ok(), there);
+        }
+        // Another comparison is one of all files.
+        let compare = json!({"from":{"exploration_id":first},"compare":null});
+        let whole = api.explore(compare).await.unwrap();
+        let whole = whole["exploration_id"].as_str().unwrap();
+        let whole = api.get_exploration(whole).await.unwrap();
+        assert!(whole["revision"]["payload"]["head"]["tree"].is_string());
+
+        // The file changed before all were listed.
+        let shot = api.explore(open.clone()).await.unwrap();
+        std::fs::write(repo.join("a.rs"), "\nfn a() {}\n").unwrap();
+        let from = json!({"exploration_id":shot["exploration_id"]});
+        let refresh = json!({"from":from,"refresh":true,"watching":"a.rs","seen":[1,1]});
+        let next = api.explore(refresh.clone()).await.unwrap();
+        assert_eq!(
+            (&next["changed"], &next["seen_at"]),
+            (&json!(true), &json!(2))
+        );
+        let tree = json!({"exploration_id":shot["exploration_id"]});
+        let error = view("file_tree", tree).await.unwrap_err().to_string();
+        assert!(error.starts_with("The file changed on disk"), "{error}");
+
+        // What is wrong with the others is said when they are read, and again until it is not.
+        let conflict = format!("100644 {blob} 1\tconflict\n");
+        git(&["update-index", "--index-info"], &conflict);
+        let shot = api.explore(open).await.unwrap();
+        let from = json!({"exploration_id":shot["exploration_id"]});
+        let all = json!({"from":from,"refresh":true,"report":true});
+        for _ in 0..2 {
+            let error = api.explore(all.clone()).await.unwrap_err().to_string();
+            assert_eq!(error, "unmerged index entry conflict");
+        }
+        git(&["update-index", "--force-remove", "conflict"], "");
+        let whole = api.explore(all).await.unwrap();
+        assert!(whole["navigation"].is_array() && whole["repo"].is_string());
     }
 }

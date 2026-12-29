@@ -88,6 +88,9 @@ pub struct Snapshot {
     uncertain: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     changing: BTreeSet<String>,
+    /// It has only some of the files, which come first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    partial: bool,
 }
 
 impl Snapshot {

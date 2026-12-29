@@ -645,17 +645,30 @@ async fn run() -> Result<ExitCode> {
         if let Some(compare) = matches.get_one::<String>("compare") {
             input["compare"] = json!(compare);
         }
-        let value = client::request("explore", input, None, Some("1")).await?;
-        let id = value["exploration_id"].as_str().context(
-            value["error"]["message"]
-                .as_str()
-                .unwrap_or("Cannot open this path")
-                .to_owned(),
-        )?;
+        let opened = |value: &Value| {
+            let error = value["error"]["message"].as_str();
+            let error = error.unwrap_or("Cannot open this path").to_owned();
+            let id = value["exploration_id"].as_str().context(error);
+            id.map(str::to_owned)
+        };
+        let mut value = client::request("explore", input, None, Some("1")).await?;
+        let id = opened(&value)?;
         // Agents have overlooked the person's instructions above other text, so
         // they end the output. The browser starts after that, because its opener
         // can fail or wait for the browser to close.
         let page = install::page(&format!("explore={id}"), matches.get_flag("browser")).await;
+        let mut browser = None;
+        if value["partial"] == true {
+            // The page has the first file. Whether all can be read is known later, and the
+            // browser does not wait for that.
+            if let Ok(install::Page::Pair(path)) = &page {
+                let path = path.clone();
+                browser = Some(tokio::task::spawn_blocking(move || install::browse(&path)));
+            }
+            let all = json!({"from":{"exploration_id":id},"refresh":true,"report":true});
+            value = client::request("explore", all, None, Some("1")).await?;
+            opened(&value)?;
+        }
         match &page {
             Ok(install::Page::Pair(path)) => say!(
                 "Opening the browser. Pairing it is the person's step, and nothing waits for it. If no browser opens, {} does the same within 60 seconds.",
@@ -699,8 +712,10 @@ async fn run() -> Result<ExitCode> {
         if let Some(text) = value["standing_instructions"].as_str() {
             say!("\n{text}");
         }
-        if let install::Page::Pair(path) = page? {
-            install::browse(&path)?;
+        match (page?, browser) {
+            (_, Some(browser)) => browser.await??,
+            (install::Page::Pair(path), None) => install::browse(&path)?,
+            _ => {}
         }
         return Ok(ExitCode::SUCCESS);
     }

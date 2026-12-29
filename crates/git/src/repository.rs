@@ -228,7 +228,11 @@ impl Operation<'_> {
         shot.files.len() + shot.folders.len() <= self.reader.budgets.files + 1
     }
 
-    fn commit_paths(&mut self, id: &str, only: Option<&BTreeSet<String>>) -> Result<Snapshot> {
+    pub(super) fn commit_paths(
+        &mut self,
+        id: &str,
+        only: Option<&BTreeSet<String>>,
+    ) -> Result<Snapshot> {
         let commit = self.batch(&[id.to_owned()], "commit", MAX_FILE + 128)?;
         let tree = gix_object::CommitRefIter::from_bytes(&commit[0], hash_kind(id))
             .tree_id()

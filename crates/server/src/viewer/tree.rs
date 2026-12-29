@@ -236,6 +236,14 @@ fn rank(path: &str, changed: bool) -> u8 {
     }
 }
 
+/// The one of these to open first, unless that takes more than they have: a README can
+/// be a link.
+pub(super) fn first<'a>(at: &'a Snapshot, root: bool) -> Option<&'a String> {
+    let order = |path: &str| if root { rank(path, false) } else { 0 };
+    let (path, entry) = at.files().iter().min_by_key(|(path, _)| order(path))?;
+    matches!(entry.mode, 0o100644 | 0o100755).then_some(path)
+}
+
 /// A symlink does not open, nor does a file that was one.
 fn opens(view: &Comparison<'_>, path: &str) -> bool {
     let (before, after) = view.entries(path);

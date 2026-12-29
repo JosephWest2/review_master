@@ -203,6 +203,8 @@ export function App() {
     const { head, base } = shot()?.revision.payload ?? {};
     return !!head?.live || !!base?.live;
   };
+  // It has only the first file, while the daemon lists all of a very large repository.
+  const starts = () => !!shot()?.revision.payload.head.partial;
   const [place, setTarget] = createSignal<Place>();
   // The place the file was opened at. An amendment changes only the target.
   const [openedAt, setOpenedAt] = createSignal<Place>();
@@ -530,9 +532,10 @@ export function App() {
   const [painted, setPainted] = createSignal<Comparison>();
   const deferTree = createMemo(
     () =>
-      !!place()?.target &&
-      !place()?.target?.missing &&
-      painted() !== snapshot(),
+      (starts() && sameSnapshot(listed(), snapshot())) ||
+      (!!place()?.target &&
+        !place()?.target?.missing &&
+        painted() !== snapshot()),
   );
   const chosen = createMemo(() =>
     JSON.stringify([
@@ -2169,21 +2172,24 @@ export function App() {
     const watching = path();
     // It was said of the file that was open before.
     setPending();
-    if (!current || !live()) return;
+    const first = starts();
+    if (!current || !(live() || first)) return;
     let stopped = false,
       running = false;
     // While Changed on disk waits, only what brings these lines back can change the
     // screen. So the page looks less and less often, and at once when nothing that a
     // person has open or marked holds it any more, or when they rest at other lines.
-    const every = behaviour("viewer.refresh_ms");
-    const asks = behaviour("viewer.changed_file") === "ask";
+    const refresh = behaviour("viewer.refresh_ms");
+    const every = first ? Math.min(250, refresh) : refresh;
+    const asks = !first && behaviour("viewer.changed_file") === "ask";
     let pause = every;
     let again = 0;
     // Each look at a very large repository keeps a processor busy for a while, so the page
     // rests for four times as long. In any other one it never does, however slow the
     // machine is at the moment.
-    let large = false;
+    let large = first;
     let rested = 0;
+    let rests: ReturnType<typeof setTimeout> | undefined;
     let held = false;
     // The lines on screen at the last look, and a moment ago.
     let looked = "";
@@ -2212,23 +2218,19 @@ export function App() {
         (marked ? !marked.clicked : !(getSelection()?.isCollapsed ?? true))
       );
     }
-    const timer = setInterval(async () => {
-      if (
-        running ||
-        document.hidden ||
-        comments.visible() ||
-        launcher() ||
-        panel()
-      )
-        return;
+    async function look() {
+      if (running) return;
+      const away =
+        document.hidden || comments.visible() || launcher() || !!panel();
+      if (away && !(first && !newer())) return;
       if (performance.now() < rested) return;
       const lines = String(viewer()?.seen());
-      const rests = lines !== looked && lines === passing;
+      const stands = lines !== looked && lines === passing;
       passing = lines;
       if (
         pending() &&
         performance.now() < again &&
-        (held ? reads(true) : !rests)
+        (held ? reads(true) : !stands)
       )
         return;
       looked = lines;
@@ -2249,11 +2251,18 @@ export function App() {
         }
         setWatchError("");
         const { exploration_id, changed = false } = result;
+        if (first) {
+          // All files are there, also for who has a comment or a list open.
+          if (!newer())
+            setFound({ from, exploration_id, since: Date.now(), stays: false });
+          goesTo();
+          if (!changed && (comments.visible() || launcher() || panel())) return;
+        }
         if (comments.visible()) waits(exploration_id, true);
         else {
           const since = newer()?.since;
           // A pointer that passes a name does not bring the notice.
-          const stays = since !== undefined;
+          const stays = since !== undefined && !first;
           setFound({ from, exploration_id, since: since ?? Date.now(), stays });
           const holds = reads(changed);
           if (changed && (holds || (asks && !result.seen_at)))
@@ -2293,14 +2302,31 @@ export function App() {
       } catch (e) {
         if (!stopped) setWatchError(String(e));
       } finally {
-        const end = performance.now();
-        if (large) rested = end + Math.min(4 * (end - start), 60_000);
+        const rest = Math.min(4 * (performance.now() - start), 60_000);
+        if (large && !(first && newer())) {
+          rested = performance.now() + rest;
+          clearTimeout(rests);
+          if (!stopped) rests = setTimeout(look, rest);
+        }
         running = false;
       }
-    }, every);
+    }
+    // Who comes back to the window sees at once what changed meanwhile.
+    const back = () => {
+      if (!rested || document.hidden) return;
+      rested = 0;
+      void look();
+    };
+    const timer = setInterval(look, every);
+    if (first) void look();
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
     onCleanup(() => {
       stopped = true;
       clearInterval(timer);
+      clearTimeout(rests);
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
     });
   });
   // The navigation that a Reload under way belongs to.

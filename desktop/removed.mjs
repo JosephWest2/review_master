@@ -281,6 +281,8 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   const second = page.waitForRequest((r) => !!r.postDataJSON()?.offset);
   first.resolve();
   await second;
+  const all = readdirSync(join(dir, "many")).length;
+  assert.equal(await many.textContent(), `${all}`, "a page took the place of all files");
   await moved(() => put("text.js", ["5;"]));
   await moved(() => put("text.js", ["6;"]));
   assert.equal(asks, 1, "a read that hears was given up");

@@ -58,6 +58,7 @@ pub(super) struct Viewer {
     /// How often a mark on a changed file was set or taken back.
     marks: tokio::sync::watch::Sender<u64>,
     quotes: rows::Lru<(rows::FileKey, bool), String>,
+    whole: exploration::Whole,
 }
 
 impl Viewer {
@@ -107,6 +108,7 @@ impl Default for Viewer {
             indexes: tokio::sync::watch::channel((0, String::new())).0,
             marks: tokio::sync::watch::channel(0).0,
             quotes: Default::default(),
+            whole: Default::default(),
         }
     }
 }
@@ -395,10 +397,29 @@ impl Api {
             .as_object_mut()
             .ok_or_else(|| invalid("Expected a JSON object"))?;
         let document = name == "markdown";
+        // The files that a page starts with are there before all others are listed.
+        let (scope, revision) = if document && fields.contains_key("text") {
+            Default::default()
+        } else {
+            let path = fields
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let (scope, revision) = self.saved_subject(fields).await?;
+            let reads = matches!(
+                name,
+                "file_rows" | "markdown" | "editor_status" | "open_editor"
+            );
+            let here = path.is_some_and(|path| exploration::has(&revision.payload, &path));
+            if reads && here {
+                (scope, revision)
+            } else {
+                self.whole(scope, revision).await?
+            }
+        };
         if name == "file_rows" && fields.remove("colour") == Some(Value::Bool(true)) {
             let path = decode(fields.get("path").cloned().unwrap_or_default())?;
-            let (scope, revision) = self.viewer_subject(&mut fields.clone()).await?;
-            self.colour(scope, revision, path).await?;
+            self.colour(scope.clone(), revision.clone(), path).await?;
         }
         // Keep the permit in the blocking task even on disconnect.
         let permit = if document && fields.contains_key("text") {
@@ -423,7 +444,6 @@ impl Api {
             .await
             .map_err(|_| invalid("Cannot render Markdown"))?;
         }
-        let (scope, revision) = self.viewer_subject(fields).await?;
         let directory = self.directory.clone();
         let editor = matches!(name, "editor_status" | "open_editor");
         let command = (name == "open_editor").then(|| self.settings.snapshot().editor());
