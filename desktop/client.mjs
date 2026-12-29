@@ -2283,7 +2283,7 @@ Count all three.`,
   await find(".progress").filter({ hasText: "3/3" }).waitFor();
   await savedChecks(3);
   await press("Shift+e");
-  const include = page.getByLabel("Include");
+  const include = page.getByLabel("Include", { exact: true });
   const lacks = page.getByLabel("Lacks", { exact: true });
   const contains = page.getByLabel("Contains", { exact: true });
   const changedFiles = find(".filters").getByLabel("Changed only");
@@ -2296,6 +2296,7 @@ Count all three.`,
   await include.press("l");
   assert.equal(await include.inputValue(), "l");
   await include.fill("^(extra|keep)$");
+  await button("Include by regular expression").click();
   await contains.fill("E");
   await lacks.fill("aFtEr");
   await find(".filter b").filter({ hasText: "3" }).waitFor();
@@ -2315,6 +2316,11 @@ Count all three.`,
   await countLabel.filter({ hasText: "1/10 files" }).waitFor();
   await clearFiles.click();
   assert.equal(await lacks.inputValue(), "");
+  // An expression ends with it, whoever set it.
+  await include.fill("*p");
+  await find('.file[data-path="extra"]').waitFor({ state: "detached" });
+  await find('.file[data-path="keep"]').waitFor();
+  await clearFiles.click();
   await find(".filter b").waitFor({ state: "detached" });
   await changedFiles.check();
   await find(".filter b").filter({ hasText: "1" }).waitFor();
@@ -2340,10 +2346,12 @@ Count all three.`,
   await toggleDiff();
   await changedFiles.waitFor();
   assert.equal(await changedFiles.isChecked(), false);
+  await button("Include by regular expression").click();
   await include.fill("[");
   await find(".filters [role=alert]").waitFor();
   await include.fill("extra|keep");
-  await page.getByLabel("Exclude").fill("keep");
+  // The other field has file patterns still.
+  await page.getByLabel("Exclude", { exact: true }).fill("*.nothing, k*p");
   await changedFiles.check();
   await find(".files .hint").filter({ hasText: "1/" }).waitFor();
   await find('.file[data-path="extra"]').click();
@@ -2542,6 +2550,10 @@ Count all three.`,
   await find(".progress").filter({ hasText: "/3" }).waitFor();
   await button("Previous revision").click();
   await find('.file[data-path="extra"][data-status=Deleted]').waitFor();
+  // Find a file has it too.
+  await press("Control+p");
+  await page.getByRole("combobox", { name: "Find a file" }).fill("extra");
+  await find(".finder .option").filter({ hasText: "extraDeleted" }).click();
   // It went to that file, which is gone without the comparison.
   await find('.code[aria-label="extra"] .row.active').waitFor();
   await find('[data-item="pick"] .itemLink').click();

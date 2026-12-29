@@ -468,8 +468,9 @@ impl Operation {
                     json!({"type":"string","description":"Branch, tag, commit or working-tree."});
                 schema["properties"]["compare"] = json!({"type":["string","integer"],"description":"As at, or none, review base or earlier revision number."});
                 schema["properties"]["tour"] = json!({"type":"boolean"});
+                let paths = json!({"type":["string","array","null"],"items":{"type":"string"},"description":"A regular expression, or a list of file patterns such as [\"*.yaml\", \"docs/\"]."});
                 schema["properties"]["files"] = json!({"type":["object","null"],"description":"Omit to keep, null to clear, including individual filters.","additionalProperties":false,"properties":{
-                    "include":{"type":["string","null"]},"exclude":{"type":["string","null"]},"contains":{"type":["string","null"]},"lacks":{"type":["string","null"]},"changed":{"type":["boolean","null"]}
+                    "include":paths,"exclude":paths,"contains":{"type":["string","null"]},"lacks":{"type":["string","null"]},"changed":{"type":["boolean","null"]}
                 }});
             }
             if self.action == Action::Annotate {
