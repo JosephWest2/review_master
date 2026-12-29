@@ -542,6 +542,56 @@ fn an_entry_that_cannot_be_read_keeps_its_lines() {
 }
 
 #[test]
+fn an_entry_sent_back_keeps_its_place_and_a_new_one_does_not() {
+    let home = setup();
+    let repo = home.root.path().join("repo");
+    let git = |args: &[&str]| home.git(args);
+    let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
+    let set = |items: Value| {
+        let items = items.to_string();
+        home.rvw(&["reading-list", "set", "--title", "List", "--items", &items]);
+    };
+    let k = |lines: Value| json!({"id":"k","path":"k","lines":lines});
+    let get = || {
+        let list = home.rvw(&["reading-list", "get"]);
+        let item = list["items"].as_array().unwrap().last().unwrap().clone();
+        let ticked = item["progress"]["ranges"][0]["read"] == true;
+        (item["lines"].clone(), ticked)
+    };
+    write("k", FILE);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    let stored = json!([[1, 1], [3, 4]]);
+    let moved = json!([[2, 2], [4, 5]]);
+    set(json!([{"id":"f","path":"f","lines":[[3,4]]}, k(stored.clone())]));
+    home.owner(
+        "check_range",
+        json!({"repo":repo,"item":"k","read":true,
+        "range":{"side":"head","index":0},"target":{"path":"k","lines":stored}}),
+    );
+
+    // During a conflict in another file, an agent reads the stored lines and sends them back.
+    git(&["tag", "base"]);
+    for branch in ["theirs", "ours"] {
+        git(&["checkout", "-q", "-B", branch, "base"]);
+        write("f", &FILE.replace("two", branch));
+        git(&["commit", "-qam", branch]);
+    }
+    git(&["read-tree", "-m", "base", "ours", "theirs"]);
+    write("k", &format!("zero\n{FILE}"));
+    assert_eq!(get(), (stored.clone(), true));
+    set(json!([k(stored.clone())]));
+    git(&["reset", "-q"]);
+    assert_eq!(get(), (moved.clone(), true));
+
+    // Sent when the list says others, the stored lines are a new place in the file as it is.
+    set(json!([k(stored.clone())]));
+    assert_eq!(get(), (stored, false));
+    write("k", &format!("more\nzero\n{FILE}"));
+    assert_eq!(get(), (moved, false));
+}
+
+#[test]
 fn an_entry_goes_to_no_file_that_was_there_before() {
     let home = setup();
     let repo = home.root.path().join("repo");

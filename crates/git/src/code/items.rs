@@ -687,7 +687,10 @@ impl Operation<'_> {
                 self.check()?;
                 let target = Target::parse(&item.target)?;
                 match found(self.followed(&mapping, target, same_base))? {
-                    Ok(target) => item.target = serde_json::to_value(target)?,
+                    Ok(target) => {
+                        item.target = serde_json::to_value(target)?;
+                        item.origin = None;
+                    }
                     Err(e) => fault = Some(e),
                 }
             }

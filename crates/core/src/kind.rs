@@ -131,7 +131,8 @@ pub trait Kind: Send + Sync + 'static {
     }
 
     /// Give the items of a scope's list the lines that their code has in this version, or in
-    /// the scope as it is now, and mark those whose lines are gone.
+    /// the scope as it is now, and mark those whose lines are gone. Only an item that could
+    /// not be looked for still has its origin afterwards.
     fn follow(&self, _scope: &str, _to: Option<&Revision>, _items: &mut [Item]) -> Result<()> {
         Ok(())
     }

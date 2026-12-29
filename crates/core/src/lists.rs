@@ -315,15 +315,18 @@ impl Store {
                 .collect();
             attribute(&mut list.items, &retained, &author);
             let moved = json!(section_moves(&retained, &list.items));
+            // Lines that are gone, or that could not be looked for, keep their origin, so that
+            // they are found later.
+            let lost = |i: &&Item| i.origin.is_some() || !kind.has_location(&i.target);
+            let lost: BTreeSet<_> = retained.iter().filter(lost).map(|i| i.id.clone()).collect();
             let ids: BTreeSet<_> = retained.into_iter().map(|i| i.id).collect();
-            // Lines that are gone keep their origin, so that they are found if they come back.
             let stored = stored.into_iter().map(|i| (i.id.clone(), i));
             let mut stored: BTreeMap<_, _> = stored.collect();
             for item in &mut list.items {
                 let own = matches!(item.added_by, Some(Author::Human { .. }));
                 let stays = ids.contains(&item.id);
                 let old = stored.remove(&item.id);
-                match old.filter(|_| stays && (own || !kind.has_location(&item.target))) {
+                match old.filter(|_| stays && (own || lost.contains(&item.id))) {
                     Some(old) => (item.target, item.origin) = (old.target, old.origin),
                     None => item.origin = origin.as_ref().map(|r| r.payload.clone()),
                 }
