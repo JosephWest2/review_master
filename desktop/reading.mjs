@@ -333,25 +333,37 @@ export async function readReview(page, root, env, rvw) {
   assert.ok(!cut, "a long folder makes the reading list wider than its panel");
   // The bar over the code stays as it is for a file with a longer name, up to one
   // that has to be cut.
-  for (const width of [1024, 1366, 1920]) {
+  for (const width of [500, 620, 1024, 1280, 1366, 1920]) {
     await page.setViewportSize({ width, height: 720 });
     const rows = await page.locator(".toolbar").evaluate((bar) => {
       const [title, name] = ["h1", ".path .name"].map((part) => bar.querySelector(part));
       const texts = [title.textContent, name.textContent];
       title.textContent = "Weigh the harvest of each basket again";
-      const heights = ["a.ts", "server-action-reducer.ts", "a_long_name_".repeat(20)].map(
+      const heights = ["main.ts", "server-action-reducer.ts", "a_long_name_".repeat(20)].map(
         (text) => {
           name.textContent = text;
           const { x, y } = bar.querySelector(".tools").getBoundingClientRect();
           return [bar.offsetHeight, x, y, name.scrollWidth > name.clientWidth];
         },
       );
+      // The room that is kept for a longer name takes no row from a short one.
+      name.textContent = "main.ts";
+      const folders = bar.querySelector(".folders");
+      const slot = bar.querySelector(".pathSlot");
+      folders.remove();
+      const height = bar.offsetHeight;
+      slot.style.minWidth = "min-content";
+      heights.push([height, bar.offsetHeight]);
+      slot.style.minWidth = "";
+      name.before(folders);
       [title.textContent, name.textContent] = texts;
       return heights;
     });
-    const [short, ordinary, long] = rows;
-    assert.deepEqual(ordinary, short, `at ${width} px`);
+    const [short, ordinary, long, [height, least]] = rows;
+    assert.deepEqual(ordinary.slice(0, 3), short.slice(0, 3), `at ${width} px`);
     assert.deepEqual(long, [...short.slice(0, 3), true], `a long name at ${width} px`);
+    assert.ok(!short[3], `a short name is cut at ${width} px`);
+    assert.equal(height, least, `a short name costs a row at ${width} px`);
     // An entry without a note leaves the pickers, the path and the buttons in place.
     const places = await page.locator(".readerHead").evaluate((head) => {
       const parts = () =>

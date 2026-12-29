@@ -1017,9 +1017,9 @@ main {
 }
 .pathSlot {
   flex: 1 1 0;
-  /* Room for an ordinary file name. The same for each file, so that a long one is
-     cut here and moves nothing. */
-  min-width: min(16rem, 100%);
+  /* Room for a short file name. The same for each file, so that a long one is cut
+     here and moves nothing. More would take a row from the code in some windows. */
+  min-width: 7rem;
   display: flex;
   justify-content: center;
 }
@@ -1042,7 +1042,7 @@ main {
 .path .folders {
   /* The folders give up their room first, starting from the far end. */
   flex: 0 9999 auto;
-  min-width: 1.2em;
+  min-width: 0;
   direction: rtl;
   color: var(--muted);
   font-weight: 500;
