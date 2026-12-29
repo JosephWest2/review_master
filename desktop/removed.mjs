@@ -230,23 +230,27 @@ async function readsSlowly(page, { dir, put, file, tree, stays }) {
   await loading.waitFor({ state: "detached" });
   await page.unroute("**/owner/search", search);
   // The first of several pages does not have them all either. One read gives them. Only
-  // a filter still has several.
-  let reads = 0;
+  // a filter still has several. The page gives up the read without one that comes before.
+  const offsets = [];
   const pages = async (route) => {
     const input = route.request().postDataJSON();
-    if (!input.offset) reads++;
-    await route.continue({ postData: { ...input, limit: 10 } });
+    if (input.include) offsets.push(input.offset);
+    const limit = input.include ? 10 : input.limit;
+    await route.continue({ postData: { ...input, limit } }).catch(() => {});
   };
   await page.route(url, pages);
-  const ended = page.waitForResponse(
-    async (r) => r.url().endsWith("/owner/file_tree") && (await r.json()).next === null,
-  );
   await contains.fill("");
   await page.getByLabel("Include", { exact: true }).fill(".");
+  // While pages are to come it also says "Loading…".
+  await page
+    .locator(".files .hint")
+    .filter({ hasText: /^\s*(\d+)\/\1 files\s*$/ })
+    .waitFor();
   const many = page.getByRole("treeitem", { name: "many" }).locator(".count");
   await many.filter({ hasText: `${readdirSync(join(dir, "many")).length}` }).waitFor();
-  await ended;
-  assert.equal(reads, 1);
+  const tens = Array.from({ length: offsets.length }, (_, i) => 10 * i);
+  assert.ok(offsets.length > 5, `${offsets.length} pages`);
+  assert.deepEqual(offsets, tens, "not one read");
   await page.unroute(url, pages);
   // A read that hears nothing for a minute does not hold up the newest version. One
   // that hears of a page goes on.
