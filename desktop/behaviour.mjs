@@ -192,7 +192,7 @@ export async function behaviourSettings(page, root, env, rvw) {
       await press("Enter");
       await path(name);
     };
-    await live({ "explorer.follow": false });
+    await live({ "explorer.follow": false, "viewer.refresh_ms": 500 });
     await open("one.js");
     await page.waitForTimeout(100);
     await shows(files, mixed);
@@ -234,13 +234,13 @@ export async function behaviourSettings(page, root, env, rvw) {
     await press("c");
     await find(".blurb textarea").waitFor();
     put("code.js", code.replace("Counts the pears", "Twice"));
-    await page.waitForTimeout(2000);
+    await page.waitForTimeout(800);
     assert.equal(await line("Twice").count(), 0);
     await press("Escape");
     await line("Twice").waitFor();
     run("git", ["checkout", "-q", "."]);
     await line("Twice").waitFor({ state: "detached" });
-    await live({ "viewer.changed_file": "ask" });
+    await live({ "viewer.changed_file": "ask", "viewer.refresh_ms": 1500 });
   }
 
   try {
