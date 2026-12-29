@@ -123,9 +123,27 @@ pub struct Manager {
     editors: Editors,
     pub(crate) store: Store,
     code: Arc<Code>,
-    // Retired settings the user file named at its last read.
-    retired: std::sync::Mutex<BTreeSet<String>>,
-    diagnostics: std::sync::Mutex<(Option<String>, layers::Rejected)>,
+    diagnostics: std::sync::Mutex<Diagnostics>,
+}
+
+/// What was wrong with the person's files at their last read.
+#[derive(Clone, Default, PartialEq)]
+struct Diagnostics {
+    // The whole of config.toml could not be used.
+    error: Option<String>,
+    problems: Vec<layers::Problem>,
+    stylesheet: Option<String>,
+}
+impl Diagnostics {
+    fn rejected(&self) -> layers::Rejected {
+        let mut rows = layers::rejected(&self.problems);
+        if let Some(reason) = &self.stylesheet {
+            rows.entry(STYLESHEET.into())
+                .or_default()
+                .push(json!({"file":layers::STYLESHEET_FILE, "reason":reason}));
+        }
+        rows
+    }
 }
 
 pub struct Live(pub Arc<RwLock<Snapshot>>);
@@ -351,7 +369,6 @@ impl Manager {
             writer: tokio::sync::Mutex::new(pending),
             keyring,
             editors,
-            retired: Default::default(),
             diagnostics: Default::default(),
         });
         let _ = manager.reload().await;
@@ -414,44 +431,56 @@ impl Manager {
 
     async fn read_file(&self, old: &User, lock: &mut Pending) -> Result<User> {
         let dir = self.dir.clone();
-        let (read, css, rejected) = tokio::task::spawn_blocking(move || {
-            let mut rejected = layers::Rejected::new();
+        let (read, css) = tokio::task::spawn_blocking(move || {
             let read = layers::source(&dir, layers::CONFIG_FILE).and_then(|text| {
-                let parsed =
-                    User::parse_noting(&dir, text.as_deref().unwrap_or_default(), &mut rejected)
-                        .map_err(|e| layers::refused(&dir, e))?;
+                let parsed = User::parse(&dir, text.as_deref().unwrap_or_default())
+                    .map_err(|e| layers::refused(&dir, e))?;
                 Ok((text, parsed))
             });
             // One that cannot be read leaves the other settings alone.
-            let css = layers::stylesheet(&dir);
-            if let Err(error) = &css {
-                rejected
-                    .entry(STYLESHEET.into())
-                    .or_default()
-                    .push(json!({"file":layers::STYLESHEET_FILE, "reason":error.to_string()}));
-            }
-            (read, css, rejected)
+            (read, layers::stylesheet(&dir))
         })
         .await
         .map_err(|_| Error::Panic)?;
         // The last good values can be unchanged on both failure and recovery.
         // Signal only a transition. Keep rejected values out of durable events.
-        let error = read.as_ref().err().map(Error::to_string);
-        let diagnostics = (error.clone(), rejected);
-        if *self.diagnostics.lock().unwrap() != diagnostics {
+        let now = Diagnostics {
+            error: read.as_ref().err().map(Error::to_string),
+            problems: match &read {
+                Ok((_, parsed)) => parsed.problems.clone(),
+                Err(_) => vec![],
+            },
+            stylesheet: css.as_ref().err().map(Error::to_string),
+        };
+        if *self.diagnostics.lock().unwrap() != now {
             self.store
                 .settings_warning(json!({"file_diagnostics":true}))
                 .await?;
-            let before = std::mem::replace(&mut *self.diagnostics.lock().unwrap(), diagnostics);
-            if let Some(error) = error.filter(|e| before.0.as_ref() != Some(e)) {
-                let known = &self.diagnostics.lock().unwrap().1;
-                eprintln!("{}", layers::logged(&self.dir, &error, known));
+            let before = std::mem::replace(&mut *self.diagnostics.lock().unwrap(), now.clone());
+            if let Some(error) = now.error.filter(|e| before.error.as_ref() != Some(e)) {
+                eprintln!("{error}");
+            }
+            // A change above a line moves it, which is no news.
+            let names = |all: &[layers::Problem]| {
+                all.iter()
+                    .map(|p| (p.scope.clone(), p.key.clone()))
+                    .collect::<Vec<_>>()
+            };
+            if !now.problems.is_empty() && names(&before.problems) != names(&now.problems) {
+                eprintln!("{}", layers::logged(&self.dir, &now.problems));
             }
         }
-        let (source, (mut file, retired)) = read?;
+        let (source, parsed) = read?;
         lock.source = source;
-        *self.retired.lock().unwrap() = retired;
+        let mut file = parsed.user;
         put(&mut file, "", SECRET, at(old, "", SECRET).clone());
+        // Another address deletes the saved key. A mistake in the line must not.
+        if at(old, "", SECRET) == true
+            && at(&file, "", ADDRESS).is_null()
+            && parsed.problems.iter().any(|p| p.means(ADDRESS))
+        {
+            put(&mut file, "", ADDRESS, at(old, "", ADDRESS).clone());
+        }
         let css = css.unwrap_or_else(|_| at(old, "", STYLESHEET).clone());
         put(&mut file, "", STYLESHEET, css);
         Ok(file)
@@ -924,8 +953,8 @@ impl Manager {
         let error = self.reload().await.err();
         let snapshot = self.snapshot();
         // Taken with the values, because the file can change during the answer.
-        let rejected = self.diagnostics.lock().unwrap().1.clone();
-        let retired = self.retired.lock().unwrap().clone();
+        let mut diagnostics = self.diagnostics.lock().unwrap().clone();
+        let rejected = diagnostics.rejected();
         let project = if let Some(reader) = reader.clone() {
             let copy = snapshot.0.clone();
             Some(
@@ -960,7 +989,7 @@ impl Manager {
                 json!({"instructions":snapshot.instructions(),"tools":operations::OPERATIONS.iter().filter(|o|o.mcp()).map(|o|(o.name,snapshot.description(o))).collect::<BTreeMap<_,_>>(),"guidelines":view.guidelines()?})
             }
             Log => json!({"events":self.store.settings_changes().await?}),
-            Undo => return self.undo(by, input["id"].as_i64()).await,
+            Undo => self.undo(by, input["id"].as_i64()).await?,
             Change | Unset => {
                 if action == Unset {
                     input["changes"] = json!([{"key":input["setting"]}])
@@ -1179,21 +1208,21 @@ impl Manager {
         };
         if let Some(p) = replacement.or(project)
             && !p.warnings.is_empty()
-            && action != Guidance
+            && !matches!(action, Guidance | Undo)
         {
             result["warnings"] = json!(p.warnings);
         }
-        if !retired.is_empty() && action != Guidance {
+        // The change can have corrected a line, or moved the others.
+        if matches!(action, Change | Unset | Undo) && self.reload().await.is_ok() {
+            diagnostics = self.diagnostics.lock().unwrap().clone();
+        }
+        if !diagnostics.problems.is_empty() && action != Guidance {
             let warnings = result["warnings"].as_array_mut();
             let mut list = warnings.map(std::mem::take).unwrap_or_default();
-            list.extend(retired.into_iter().map(|key| {
-                json!({"code":"user_settings","message":format!(
-                    "{key}: no longer a setting, so config.toml's value is ignored."
-                )})
-            }));
+            list.extend(layers::warnings(&diagnostics.problems));
             result["warnings"] = json!(list);
         }
-        if error.is_some() && !matches!(action, Guidance | Guidelines | Change | Unset) {
+        if error.is_some() && !matches!(action, Guidance | Guidelines | Change | Unset | Undo) {
             result["file_error"] = json!(match error {
                 Some(
                     error @ (Error::Invalid(_)

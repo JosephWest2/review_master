@@ -22,6 +22,8 @@ export function Launcher(props: {
   // The reviews could not be read, and there are none from before.
   failed: boolean;
   settings: () => void;
+  // What is wrong with config.toml, for the gear.
+  fileWarning?: string;
   active?: string;
   explore: (repo: string) => void;
   close: () => void;
@@ -346,8 +348,10 @@ export function Launcher(props: {
             <button
               class="settingsButton"
               type="button"
+              classList={{ warning: !!props.fileWarning }}
               aria-label="Settings"
-              title="Settings"
+              aria-description={props.fileWarning}
+              title={props.fileWarning ?? "Settings"}
               aria-haspopup="dialog"
               onClick={props.settings}
             >

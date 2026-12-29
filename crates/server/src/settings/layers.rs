@@ -7,6 +7,7 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
 };
+use toml_edit::{Document, TableLike};
 
 pub type Values = BTreeMap<String, Value>;
 pub(super) type Rejected = BTreeMap<String, Vec<Value>>;
@@ -93,67 +94,136 @@ fn place(scope: &str) -> String {
     }
 }
 
-// Both problems, one on each line.
-fn both(first: Result<()>, second: Result<()>) -> Result<()> {
-    match (first, second) {
-        (Err(Error::Invalid(a)), Err(Error::Invalid(b))) => Err(invalid(format!("{a}\n{b}"))),
-        (first, second) => first.and(second),
-    }
-}
-
-/// What is wrong with config.toml and what to do, for the person.
+/// Why config.toml cannot be read as TOML and what to do, for the person.
 pub(super) fn refused(dir: &Path, error: Error) -> Error {
-    let Error::Invalid(problems) = error else {
+    let Error::Invalid(problem) = error else {
         return error;
     };
-    let mut lines: Vec<_> = problems.lines().map(|l| l.trim_end_matches('.')).collect();
-    let more = lines.len().saturating_sub(5);
-    lines.truncate(5);
-    let more = if more == 0 {
-        String::new()
-    } else {
-        format!("; and {more} more")
-    };
     invalid(format!(
-        "Cannot use {}: {}{more}. Correct the file. Until then the last valid settings, or the defaults, stay in effect.",
+        "Cannot use {}: {problem}. Correct the file. Until then the last valid settings, or the defaults, stay in effect.",
         dir.join(CONFIG_FILE).display(),
-        lines.join("; ")
     ))
 }
 
-/// The same for the log. A credential pasted as the name of a setting, a key or
-/// a file is part of `error`, so this has only the names of declared settings.
-pub(super) fn logged(dir: &Path, error: &str, rejected: &Rejected) -> String {
-    fn quotes(reason: &str, value: &Value) -> bool {
-        match value {
-            Value::String(s) => reason.contains(s.as_str()),
-            Value::Array(a) => a.iter().any(|v| quotes(reason, v)),
-            Value::Object(o) => o.values().any(|v| quotes(reason, v)),
-            _ => false,
+/// An entry of config.toml that has no effect. The other entries have theirs.
+#[derive(Clone, PartialEq)]
+pub(super) struct Problem {
+    pub scope: String,
+    pub key: String,
+    // While the file is read, the position in it.
+    line: usize,
+    reason: String,
+    // Only of a declared setting that is not secret.
+    pub value: Option<Value>,
+    unknown: bool,
+}
+
+impl Problem {
+    fn message(&self) -> String {
+        let Self { key, reason, .. } = self;
+        let named = if self.value.is_none() || reason.starts_with(key) {
+            reason.clone()
+        } else {
+            format!("{key}: {reason}")
+        };
+        let hint = match nearest(&self.scope, key) {
+            _ if !self.unknown => String::new(),
+            Some(known) => format!(" Did you mean {known}?"),
+            None => " Look for it with rvw config search.".into(),
+        };
+        format!(
+            "{CONFIG_FILE} line {}: {}{}. The line has no effect.{hint}",
+            self.line,
+            place(&self.scope),
+            named.trim_end_matches('.')
+        )
+    }
+
+    /// Whether the entry sets this global setting, or would without a typo.
+    pub fn means(&self, key: &str) -> bool {
+        self.scope.is_empty() && distance(&self.key, key).is_some()
+    }
+}
+
+// How many typos apart two keys are, unless that is too many for a typo.
+fn distance(name: &str, key: &str) -> Option<usize> {
+    let most = 1 + key.len() / 8;
+    (name.len().abs_diff(key.len()) <= most)
+        .then(|| strsim::damerau_levenshtein(name, key))
+        .filter(|n| *n <= most)
+}
+
+// The setting a mistyped key most likely stands for, of those that this place
+// in the file can hold.
+fn nearest(scope: &str, name: &str) -> Option<&'static str> {
+    REGISTRY
+        .values()
+        .filter(|d| !d.secret && d.key != STYLESHEET && (scope.is_empty() || d.scope != "global"))
+        .filter_map(|d| Some((distance(name, &d.key)?, d.key.as_str())))
+        .min()
+        .map(|(_, key)| key)
+}
+
+// A file for something else altogether should not fill every answer.
+const SHOWN: usize = 20;
+
+/// The entries without effect, for the person and agents.
+pub(super) fn warnings(problems: &[Problem]) -> Vec<Value> {
+    let mut messages: Vec<_> = problems.iter().take(SHOWN).map(Problem::message).collect();
+    if problems.len() > SHOWN {
+        messages.push(format!(
+            "{CONFIG_FILE}: {} more lines have no effect.",
+            problems.len() - SHOWN
+        ));
+    }
+    messages
+        .into_iter()
+        .map(|message| json!({"code":"user_settings","message":message}))
+        .collect()
+}
+
+/// The values that were refused, by setting.
+pub(super) fn rejected(problems: &[Problem]) -> Rejected {
+    let mut rows = Rejected::new();
+    for p in problems {
+        if let Some(value) = &p.value {
+            rows.entry(p.key.clone())
+                .or_default()
+                .push(json!({"scope":p.scope, "value":value, "reason":p.reason}));
         }
     }
-    let file = format!("Cannot use {}", dir.join(CONFIG_FILE).display());
-    if !error.starts_with(&file) {
-        return error.to_owned();
-    }
-    let mut problems = vec![];
-    for (key, all) in rejected {
-        for r in all {
-            let reason = r["reason"].as_str().unwrap_or_default();
-            problems.push(if !REGISTRY.contains_key(key) {
-                "an option set".to_owned()
-            } else if quotes(reason, &r["value"]) {
-                key.clone()
-            } else if reason.starts_with(key) {
-                reason.to_owned()
+    rows
+}
+
+/// The same for the log. A credential can be pasted as the name of a setting, a
+/// key or a file, so this has only the names of declared settings.
+pub(super) fn logged(dir: &Path, problems: &[Problem]) -> String {
+    let lines: Vec<_> = problems
+        .iter()
+        .take(SHOWN)
+        .map(|p| {
+            let name = if REGISTRY.contains_key(&p.key) || RETIRED.contains(&p.key.as_str()) {
+                &p.key
+            } else if p.unknown {
+                "not a setting"
+            } else if p.key.starts_with(SET) {
+                "an option set"
             } else {
-                format!("{key}: {reason}")
-            });
-        }
-    }
-    let colon = if problems.is_empty() { "" } else { ": " };
-    let problems = problems.join("; ");
-    format!("{file}{colon}{problems}. Settings and rvw config search say all that is wrong.")
+                "a repository"
+            };
+            format!("line {} ({name})", p.line)
+        })
+        .collect();
+    let more = if problems.len() > SHOWN {
+        " and more"
+    } else {
+        ""
+    };
+    format!(
+        "Without effect in {}: {}{more}. Settings and rvw config search say why.",
+        dir.join(CONFIG_FILE).display(),
+        lines.join(", ")
+    )
 }
 
 // The value a file entry stands for, with its Markdown file read.
@@ -176,197 +246,215 @@ fn accept(d: &Declaration, dir: &Path, mut v: Value) -> Result<Value> {
     Ok(v)
 }
 
-fn flatten(
-    prefix: &str,
-    raw: Values,
-    values: &mut Values,
-    dir: &Path,
-    scope: &str,
-    rejected: &mut Rejected,
-    retired: &mut BTreeSet<String>,
-) -> Result<()> {
-    let place = place(scope);
-    let mut visit = |name: String, v: Value| {
-        let key = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}.{name}")
-        };
-        if RETIRED.contains(&key.as_str()) {
-            retired.insert(key);
-            return Ok(());
-        }
-        if let Ok(d) = declaration(&key) {
-            if d.secret {
-                return Err(invalid(format!(
-                    "{place}{key} is not allowed in this file. Remove it and set it in Settings"
-                )));
-            }
-            let checked = if key == STYLESHEET {
-                Err(invalid("Put the CSS in style.css beside config.toml"))
-            } else if !scope.is_empty() && d.scope == "global" {
-                Err(invalid(format!("{key} cannot be set for one repository")))
-            } else if values.contains_key(&key) {
-                Err(invalid(format!("{key} is set twice")))
-            } else {
-                accept(&d, dir, v.clone())
-            };
-            let v = match checked {
-                Ok(v) => v,
-                Err(error) => {
-                    rejected
-                        .entry(key.clone())
-                        .or_default()
-                        .push(json!({"scope":scope, "value":v, "reason":error.to_string()}));
-                    let reason = error.to_string();
-                    return Err(invalid(if reason.starts_with(&key) {
-                        format!("{place}{reason}")
-                    } else {
-                        format!("{place}{key}: {reason}")
-                    }));
-                }
-            };
-            values.insert(key, v);
-        } else if v.is_object()
-            // How the parser gives a date.
-            && v.get("$__toml_private_datetime").is_none()
-            && (!v.as_object().unwrap().is_empty()
-                || REGISTRY
-                    .keys()
-                    .any(|name| name.starts_with(&format!("{key}."))))
-        {
-            flatten(
-                &key,
-                serde_json::from_value(v)?,
-                values,
-                dir,
-                scope,
-                rejected,
-                retired,
-            )?;
-        } else {
-            return Err(invalid(format!(
-                "{place}{} is not a setting. Look for it with rvw config search",
-                shown(&key)
-            )));
-        }
-        Ok(())
-    };
-    let mut result = Ok(());
-    for (name, v) in raw {
-        result = both(result, visit(name, v));
-    }
-    result
+// Reads one section of the file. An entry without effect becomes a problem.
+struct Section<'a> {
+    dir: &'a Path,
+    scope: &'a str,
+    values: Values,
+    // Where each value is in the file.
+    places: BTreeMap<String, usize>,
+    problems: &'a mut Vec<Problem>,
 }
 
+impl Section<'_> {
+    fn problem(&mut self, key: String, at: usize, reason: String, value: Option<Value>) {
+        self.problems.push(Problem {
+            scope: self.scope.into(),
+            key,
+            line: at,
+            reason,
+            value,
+            unknown: false,
+        });
+    }
+
+    fn flatten(&mut self, prefix: &str, raw: Values, source: Option<&dyn TableLike>) {
+        for (name, v) in raw {
+            let at = position(source, &name);
+            let key = if prefix.is_empty() {
+                name.clone()
+            } else {
+                format!("{prefix}.{name}")
+            };
+            if RETIRED.contains(&key.as_str()) {
+                let reason = format!("{key} is no longer a setting");
+                self.problem(key, at, reason, None);
+            } else if let Ok(d) = declaration(&key) {
+                if d.secret {
+                    let reason = format!(
+                        "{key} is not allowed in this file. Remove it and set it in Settings"
+                    );
+                    self.problem(key, at, reason, None);
+                    continue;
+                }
+                let checked = if key == STYLESHEET {
+                    Err(invalid("Put the CSS in style.css beside config.toml"))
+                } else if !self.scope.is_empty() && d.scope == "global" {
+                    Err(invalid(format!("{key} cannot be set for one repository")))
+                } else if self.values.contains_key(&key) {
+                    Err(invalid(format!("{key} is set twice")))
+                } else {
+                    accept(&d, self.dir, v.clone())
+                };
+                match checked {
+                    Ok(v) => {
+                        self.places.insert(key.clone(), at);
+                        self.values.insert(key, v);
+                    }
+                    Err(error) => self.problem(key, at, error.to_string(), Some(v)),
+                }
+            } else {
+                match v {
+                    Value::Object(map)
+                        // How the parser gives a date.
+                        if !map.contains_key("$__toml_private_datetime")
+                            && (!map.is_empty()
+                                || REGISTRY
+                                    .keys()
+                                    .any(|name| name.starts_with(&format!("{key}.")))) =>
+                    {
+                        let inner = source.and_then(|t| t.get(&name)?.as_table_like());
+                        self.flatten(&key, map.into_iter().collect(), inner);
+                    }
+                    _ => {
+                        let reason = format!("{} is not a setting", shown(&key));
+                        self.problem(key, at, reason, None);
+                        self.problems.last_mut().unwrap().unknown = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn position(source: Option<&dyn TableLike>, name: &str) -> usize {
+    source
+        .and_then(|t| Some(t.key(name)?.span()?.start))
+        .unwrap_or_default()
+}
+
+/// A value as Undo restores it. Null for one that has no effect.
 pub(super) fn saved_value(dir: &Path, key: &str, value: &str) -> Result<Value> {
-    let mut values = Values::new();
-    flatten(
-        "",
-        table(&format!("{key} = {value}"))?,
-        &mut values,
+    let mut section = Section {
         dir,
-        "",
-        &mut Rejected::new(),
-        &mut BTreeSet::new(),
-    )?;
-    values
-        .remove(key)
-        .ok_or_else(|| invalid("Cannot restore setting"))
+        scope: "",
+        values: Values::new(),
+        places: BTreeMap::new(),
+        problems: &mut vec![],
+    };
+    section.flatten("", table(&format!("{key} = {value}"))?, None);
+    Ok(section.values.remove(key).unwrap_or_default())
+}
+
+/// What config.toml sets, and its entries that set nothing.
+pub(super) struct Parsed {
+    pub user: User,
+    pub problems: Vec<Problem>,
 }
 
 impl User {
     pub fn read(dir: &Path) -> Result<Self> {
-        Self::read_noting_retired(dir).map(|(user, _)| user)
+        let text = source(dir, CONFIG_FILE)?.unwrap_or_default();
+        Ok(Self::parse(dir, &text)?.user)
     }
-    /// Also names the retired settings the file still holds.
-    pub fn read_noting_retired(dir: &Path) -> Result<(Self, BTreeSet<String>)> {
-        Self::parse(dir, &source(dir, CONFIG_FILE)?.unwrap_or_default())
-    }
-    pub fn parse(dir: &Path, text: &str) -> Result<(Self, BTreeSet<String>)> {
-        Self::parse_noting(dir, text, &mut Rejected::new())
-    }
-    pub(super) fn parse_noting(
-        dir: &Path,
-        text: &str,
-        rejected: &mut Rejected,
-    ) -> Result<(Self, BTreeSet<String>)> {
-        let mut retired = BTreeSet::new();
+    /// Refuses only what is not TOML.
+    pub(super) fn parse(dir: &Path, text: &str) -> Result<Parsed> {
         let mut raw = table(text)?;
+        let doc = Document::parse(text).map_err(|_| invalid("Invalid settings TOML"))?;
+        let doc: &dyn TableLike = doc.as_table();
         let mut user = Self::default();
-        // Collect rejected values across scopes, but still apply the file atomically.
+        let mut problems = vec![];
+        let mut places = BTreeMap::new();
         let repos = raw.remove("repo");
-        let mut result = flatten(
-            "",
-            raw,
-            user.0.entry(String::new()).or_default(),
-            dir,
-            "",
-            rejected,
-            &mut retired,
-        );
-        if let Some(repos) = repos {
-            let mut tables = |v| {
-                serde_json::from_value(v).unwrap_or_else(|_| {
-                    let mut first = Ok(());
-                    std::mem::swap(&mut first, &mut result);
-                    result = both(
-                        first,
-                        Err(invalid("repo needs a table for each repository path")),
-                    );
-                    Values::new()
-                })
+        let mut read = |scope: &str, raw, source| {
+            let mut section = Section {
+                dir,
+                scope,
+                values: Values::new(),
+                places: BTreeMap::new(),
+                problems: &mut problems,
             };
-            let repos: Vec<_> = tables(repos)
-                .into_iter()
-                .map(|(scope, v)| (scope, tables(v)))
-                .collect();
-            for (scope, values) in repos {
-                if !Path::new(&scope).is_absolute() {
-                    let problem = format!(
-                        "[repo.\"{}\"] needs the absolute path of the main worktree or bare repository",
-                        shown(&scope)
-                    );
-                    result = both(result, Err(invalid(problem)));
-                }
-                let next = flatten(
-                    "",
-                    values,
-                    user.0.entry(scope.clone()).or_default(),
-                    dir,
-                    &scope,
-                    rejected,
-                    &mut retired,
-                );
-                result = both(result, next);
+            section.flatten("", raw, source);
+            if !section.values.is_empty() {
+                user.0.insert(scope.into(), section.values);
+                places.insert(scope.to_owned(), section.places);
             }
-        }
-        user.0.retain(|_, values| !values.is_empty());
-        result.and(user.validate_noting(rejected))?;
-        Ok((user, retired))
-    }
-    pub fn validate(&self) -> Result<()> {
-        self.validate_noting(&mut Rejected::new())
-    }
-    fn validate_noting(&self, rejected: &mut Rejected) -> Result<()> {
-        let mut problems: Vec<String> = vec![];
-        for scope in self.0.keys() {
-            let mut own = Rejected::new();
-            if let Err(error) = View::new(self, scope).options_noting(&mut own) {
-                for line in error.to_string().lines() {
-                    // Every section also has the mistakes outside all of them.
-                    let here = own.values().flatten().any(|r| r["reason"] == line);
-                    let place = if here { place(scope) } else { String::new() };
-                    let problem = format!("{place}{line}");
-                    if !problems.contains(&problem) {
-                        problems.push(problem);
+        };
+        read("", raw, Some(doc));
+        let mut wrong = vec![];
+        let sections = doc.get("repo").and_then(|item| item.as_table_like());
+        match repos {
+            Some(Value::Object(repos)) => {
+                for (scope, v) in repos {
+                    let at = position(sections, &scope);
+                    if !Path::new(&scope).is_absolute() {
+                        wrong.push((at, format!(
+                            "[repo.\"{}\"] needs the absolute path of the main worktree or bare repository",
+                            shown(&scope)
+                        )));
+                    } else if let Value::Object(v) = v {
+                        let source = sections.and_then(|t| t.get(&scope)?.as_table_like());
+                        read(&scope, v.into_iter().collect(), source);
+                    } else {
+                        wrong.push((at, NO_TABLE.into()));
                     }
                 }
             }
-            for (key, rows) in own {
-                rejected.entry(key).or_default().extend(rows);
+            Some(_) => wrong.push((position(Some(doc), "repo"), NO_TABLE.into())),
+            None => {}
+        }
+        problems.extend(wrong.into_iter().map(|(line, reason)| Problem {
+            scope: String::new(),
+            key: "repo".into(),
+            line,
+            reason,
+            value: None,
+            unknown: false,
+        }));
+        for (scope, key, reason) in user.unavailable() {
+            let value = at(&user, &scope, key).clone();
+            put(&mut user, &scope, key, Value::Null);
+            problems.push(Problem {
+                line: places[&scope][key],
+                scope,
+                key: key.into(),
+                reason,
+                value: Some(value),
+                unknown: false,
+            });
+        }
+        problems.sort_by_key(|p| p.line);
+        let (mut from, mut line) = (0, 1);
+        for p in &mut problems {
+            line += text[from..p.line].matches('\n').count();
+            from = p.line;
+            p.line = line;
+        }
+        Ok(Parsed { user, problems })
+    }
+    // The defaults that name an option set that is not there. A repository's own
+    // section can use the sets outside it.
+    fn unavailable(&self) -> Vec<(String, &'static str, String)> {
+        let mut found = vec![];
+        for scope in self.0.keys() {
+            let view = View::new(self, scope);
+            for key in ["options.default.blocking", "options.default.non_blocking"] {
+                if let Some(name) = at(self, scope, key).as_str()
+                    && view.value(&format!("{SET}{name}")).is_null()
+                {
+                    let reason = format!("{key} needs an available option set");
+                    found.push((scope.clone(), key, reason));
+                }
             }
         }
+        found
+    }
+    pub fn validate(&self) -> Result<()> {
+        let problems: Vec<_> = self
+            .unavailable()
+            .into_iter()
+            .map(|(scope, _, reason)| format!("{}{reason}", place(&scope)))
+            .collect();
         if problems.is_empty() {
             Ok(())
         } else {
@@ -374,6 +462,8 @@ impl User {
         }
     }
 }
+
+const NO_TABLE: &str = "repo needs a table for each repository path";
 
 pub(super) fn target(dir: &Path, name: &str) -> Result<PathBuf> {
     let path = dir.join(name);
@@ -913,11 +1003,8 @@ impl<'a> View<'a> {
         (own, project)
     }
     fn options(&self) -> Result<OptionSets> {
-        self.options_noting(&mut Rejected::new())
-    }
-    fn options_noting(&self, rejected: &mut Rejected) -> Result<OptionSets> {
         let (own, project) = self.sets();
-        let mut default = |key: &str| {
+        let default = |key: &str| {
             let (name, layer) = self.resolve(key);
             let name = name.as_str().unwrap();
             let qualified = format!("repository:{name}");
@@ -926,22 +1013,11 @@ impl<'a> View<'a> {
             } else if own.contains_key(name) {
                 Ok(name.to_owned())
             } else {
-                let reason = format!("{key} needs an available option set");
-                if self.scope.is_empty() || layer == "repository_override" {
-                    rejected
-                        .entry(key.into())
-                        .or_default()
-                        .push(json!({"scope":self.scope,"value":name,"reason":reason}));
-                }
-                Err(invalid(reason))
+                Err(invalid(format!("{key} needs an available option set")))
             }
         };
-        let blocking = default("options.default.blocking");
-        let non_blocking = default("options.default.non_blocking");
-        let (blocking, non_blocking) = match (blocking, non_blocking) {
-            (Ok(blocking), Ok(non_blocking)) => (blocking, non_blocking),
-            (a, b) => return Err(both(a.map(drop), b.map(drop)).unwrap_err()),
-        };
+        let blocking = default("options.default.blocking")?;
+        let non_blocking = default("options.default.non_blocking")?;
         let sets = own
             .into_iter()
             .chain(project)

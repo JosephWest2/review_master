@@ -720,14 +720,21 @@ async function outsideEdits(page, env, config) {
     const warning = dialog.getByText(/Rejected 99.*2–30/);
     writeFileSync(file, invalid);
     await warning.waitFor();
-    assert.equal(await dialog.getByLabel("Usage rows", { exact: true }).inputValue(), "16");
+    assert.equal(await dialog.getByLabel("Usage rows", { exact: true }).inputValue(), "8");
     writeFileSync(file, original);
     await warning.waitFor({ state: "detached" });
     // A pane's size has no field here, but its mistake is told.
     writeFileSync(file, `viewer.panel_width = -20\n${original}`);
     await dialog.getByRole("button", { name: "viewer.panel_width" }).click();
     await dialog.getByText(/Rejected -20.*0–2000/).waitFor();
+    // A line that names no setting is told here and at the gear, and stays.
+    writeFileSync(file, `viewer.usage_row = 5\n${original}`);
+    await dialog.getByText(/line 1: viewer.usage_row is not a setting.*viewer.usage_rows\?/).waitFor();
+    await page.locator(".top .settingsButton[title='Part of config.toml has no effect']").waitFor();
+    config("set", "viewer.usage_rows=17");
+    assert.match(readFileSync(file, "utf8"), /^viewer.usage_row = 5$/m);
     writeFileSync(file, original);
+    await page.locator(".top .settingsButton[title='Settings']").waitFor();
     await dialog.getByText("0 matching settings").waitFor();
     await search.fill("viewer.usage_rows");
   } finally {

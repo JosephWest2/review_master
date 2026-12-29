@@ -83,6 +83,11 @@ type Edit = {
   conflict?: boolean;
 };
 const ALL = "All groups";
+// What the daemon says about config.toml beside the settings it answers with.
+export type FileState = {
+  file_error?: string;
+  warnings?: { message: string }[];
+};
 // The groups whose settings show in the preview.
 export const previewed = ["Appearance", "Colors"];
 
@@ -178,6 +183,17 @@ export function settingsWindow(
   const [all, setAll] = createStore<Setting[]>([]);
   const [edits, setEdits] = createSignal<Record<string, Edit>>({});
   const [error, setError] = createSignal("");
+  // The lines of config.toml that have no effect, also while this is closed.
+  const [ignored, setIgnored] = createSignal<string[]>([]);
+  const [refusedFile, setRefusedFile] = createSignal(false);
+  function heard(state: FileState) {
+    setIgnored((state.warnings ?? []).map((w) => w.message));
+    setRefusedFile(!!state.file_error);
+  }
+  const fileWarning = () => {
+    if (refusedFile()) return "config.toml cannot be used";
+    if (ignored().length) return "Part of config.toml has no effect";
+  };
   const [query, setQuery] = createSignal("");
   // The setting being typed in. Its text is not an edit until it is submitted.
   const [typingIn, setTypingIn] = createSignal("");
@@ -196,10 +212,7 @@ export function settingsWindow(
   // Whether the list is current. A load that a newer one overtook waits for it.
   async function load(id: number): Promise<boolean> {
     const find = (input = {}) =>
-      request<{ settings: Setting[]; file_error?: string }>(
-        "find_settings",
-        input,
-      );
+      request<{ settings: Setting[] } & FileState>("find_settings", input);
     try {
       const data = await find();
       // One without a field is listed while the file has a value to correct.
@@ -227,6 +240,7 @@ export function settingsWindow(
         (keys) => keys.length === 1 || !keys.some((key) => changed.has(key)),
       );
       setError(data.file_error ?? "");
+      heard(data);
       return true;
     } catch (e) {
       if (id !== version) return open && latest;
@@ -1013,6 +1027,16 @@ export function settingsWindow(
             <Show when={error()}>
               <div class="warning" role="alert">
                 {error()}{" "}
+                <Show when={error() !== notReset()}>
+                  <button type="button" class="link" onClick={refresh}>
+                    Retry
+                  </button>
+                </Show>
+              </div>
+            </Show>
+            <Show when={ignored().length}>
+              <div class="warning" role="status">
+                <For each={ignored()}>{(line) => <div>{line}</div>}</For>
                 <For each={all.filter((s) => s.rejected)}>
                   {(s) => (
                     <button
@@ -1024,11 +1048,6 @@ export function settingsWindow(
                     </button>
                   )}
                 </For>
-                <Show when={error() !== notReset()}>
-                  <button type="button" class="link" onClick={refresh}>
-                    Retry
-                  </button>
-                </Show>
               </div>
             </Show>
             <div role="status">
@@ -1116,6 +1135,8 @@ export function settingsWindow(
   return {
     Controls,
     refresh,
+    heard,
+    fileWarning,
     fail,
     find: setQuery,
     choose: setSelected,

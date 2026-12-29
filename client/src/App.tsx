@@ -668,6 +668,7 @@ export function App() {
   }
   function setting(event: Notice) {
     if (event.file_diagnostics) {
+      void look.load();
       void look.refresh();
       return;
     }
@@ -3415,11 +3416,13 @@ export function App() {
               <button
                 type="button"
                 class="settingsButton"
-                classList={{ warning: !!policyWarning() }}
+                classList={{
+                  warning: !!(policyWarning() ?? look.fileWarning()),
+                }}
                 aria-label="Settings"
                 aria-haspopup="dialog"
-                aria-description={policyWarning()}
-                title="Settings"
+                aria-description={policyWarning() ?? look.fileWarning()}
+                title={look.fileWarning() ?? "Settings"}
                 onClick={() => modal("settings")}
               >
                 <Icon name="settings" />
@@ -4142,6 +4145,7 @@ export function App() {
       <Show when={launcher()}>
         <Launcher
           settings={() => modal("settings")}
+          fileWarning={look.fileWarning()}
           inbox={inbox()}
           loaded={initialized()}
           failed={!initialized() && !!offline()}
