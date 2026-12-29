@@ -1403,13 +1403,26 @@ export async function firstFile(page, root, env, rvw, pair) {
   assert.equal(await field.inputValue(), "Why here?");
   assert.equal(page.url(), start);
   assert.equal(await page.locator(".banner").count(), 0, "nothing changed on disk");
-  const post = await holds("comment");
+  const saved = Promise.withResolvers();
+  const post = async (route) => {
+    await route.fetch();
+    saved.resolve();
+  };
+  await page.route("**/owner/comment", post);
   await field.press("Control+Enter");
   await page.getByRole("status").filter({ hasText: "Saving when all files" }).waitFor();
   assert.equal(await field.inputValue(), "Why here?");
-  await post();
+  // The page never hears that it was saved. After a reload it is there once.
+  await saved.promise;
+  await page.unroute("**/owner/comment", post);
+  const again = page.waitForResponse("**/owner/comment");
+  await page.reload();
+  await again;
   await page.waitForURL((url) => url.href !== start);
   await page.locator(".code .marker").waitFor();
+  await page.keyboard.press("t");
+  await page.locator(".feedbackMenu").getByText("Feedback · 1", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
   // A link that was followed is not lost when the page goes on.
   listed = await holds("explore");
   const rows = await holds("file_rows", ({ path }) => path === "lib.js");

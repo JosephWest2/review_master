@@ -917,7 +917,13 @@ impl Api {
         .map_err(|_| Error::Panic)??;
         let thread = self
             .store
-            .comment_on_snapshot(target, anchor, decode(v["body"].take())?, push)
+            .comment_on_snapshot(
+                decode(v["key"].take())?,
+                target,
+                anchor,
+                decode(v["body"].take())?,
+                push,
+            )
             .await?;
         Ok(json!({"thread_id":rvw_core::thread_id::format(thread)}))
     }
@@ -1168,6 +1174,68 @@ mod tests {
                 "{path}"
             );
         }
+
+        // What a person saves meanwhile is saved once, also when its page is closed.
+        std::fs::write(repo.join("a.rs"), "fn a() {}\nfn b() {}\n").unwrap();
+        let open_changed = json!({"path":repo.join("a.rs"),"compare":"HEAD"});
+        let shot = api.explore(open_changed).await.unwrap();
+        assert_eq!(shot["partial"], true);
+        let id = shot["exploration_id"].clone();
+        let browser = api.store.pair_browser([7; 32]).await.unwrap();
+        let owner = async |action, input| {
+            let known = api.store.authenticate_browser(browser, [7; 32], false);
+            let browser = known.await.unwrap().unwrap();
+            api.owner(browser, action, input).await
+        };
+        let (listing, held) = (api.viewer.clone(), std::sync::mpsc::channel::<()>());
+        let (locked, waits) = std::sync::mpsc::channel();
+        let list = std::thread::spawn(move || {
+            let _list = listing.whole.0.lock().unwrap();
+            locked.send(()).unwrap();
+            held.1.recv().unwrap();
+        });
+        waits.recv().unwrap();
+        let anchor = json!({"path":"a.rs","side":"head","lines":[2,2]});
+        let comment = json!({"exploration_id":id,"key":"one","body":"Closed","anchor":anchor});
+        let mark = json!({"exploration_id":id,"mark":{"path":"a.rs","read":true}});
+        let item = json!({"repo":repo,"exploration_id":id,"key":"two","items":[{"path":"copy.rs","note":""}]});
+        for (action, input) in [
+            ("comment", &comment),
+            ("read_files", &mark),
+            ("add_items", &item),
+        ] {
+            let request = owner(action, input.clone());
+            let gone = tokio::time::timeout(std::time::Duration::from_millis(100), request).await;
+            assert!(gone.is_err(), "{action} did not wait");
+        }
+        let scope = repo.canonicalize().unwrap().to_str().unwrap().to_owned();
+        let closed = async || {
+            let threads = api.store.repository_threads(scope.clone()).await.unwrap();
+            threads
+                .iter()
+                .filter(|t| t.comments[0].body == "Closed")
+                .count()
+        };
+        assert_eq!(closed().await, 0);
+        held.0.send(()).unwrap();
+        list.join().unwrap();
+        let start = std::time::Instant::now();
+        let saved = async || {
+            let read = owner("read_files", json!({"exploration_id":id}))
+                .await
+                .unwrap();
+            let list = api.store.list_view(scope.clone()).await;
+            let listed = list.is_ok_and(|l| l.list.items.len() == 1);
+            closed().await == 1 && listed && read["files"] == json!(["a.rs"])
+        };
+        while !saved().await {
+            assert!(start.elapsed().as_secs() < 30, "something was lost");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        // A page that was reloaded sends it again.
+        let first = owner("comment", comment.clone()).await.unwrap();
+        assert_eq!(owner("comment", comment).await.unwrap(), first);
+        assert_eq!(closed().await, 1);
 
         // What is wrong with the others is said when they are read, and again until it is not.
         let conflict = format!("100644 {blob} 1\tconflict\n");

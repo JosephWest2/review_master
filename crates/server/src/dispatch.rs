@@ -825,6 +825,25 @@ impl Api {
         &self,
         browser: core::Browser,
         action: &str,
+        v: Value,
+    ) -> Result<Value> {
+        // What a person saves while all files are being listed waits for them. It is saved
+        // also when the page that sent it is gone by then.
+        let saves = matches!(action, "comment" | "add_items")
+            || action == "read_files" && !v["mark"].is_null();
+        if !saves {
+            return self.answer_owner(browser, action, v).await;
+        }
+        let (api, action) = (self.clone(), action.to_owned());
+        tokio::spawn(async move { api.answer_owner(browser, &action, v).await })
+            .await
+            .map_err(|_| Error::Panic)?
+    }
+
+    async fn answer_owner(
+        &self,
+        browser: core::Browser,
+        action: &str,
         mut v: Value,
     ) -> Result<Value> {
         use Action::{
