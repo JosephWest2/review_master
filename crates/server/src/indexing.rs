@@ -789,10 +789,40 @@ fn unanswered(
         } else {
             named.clear();
         }
-        (!files.is_empty()).then(|| (files.len(), all, format!(
-            "Source files without precise answers, {} of {all}{named}. The indexer or the project's configuration leaves them out.",
-            files.len()
-        )))
+        // The import says why it left a file out, for the first ones.
+        let skipped = entries[row]["attached"]["skipped_files"].as_array();
+        let skipped = skipped.into_iter().flatten().filter_map(Value::as_str);
+        let mut own = skipped.filter(|s| {
+            files.iter().any(|f| {
+                s.strip_prefix(f.as_str())
+                    .is_some_and(|s| s.starts_with(": "))
+            })
+        });
+        let first = own
+            .next()
+            .map(|s| (s.trim_end_matches('.'), own.count() + 1));
+        let config = "The indexer or the project's configuration";
+        let why = match first {
+            None => format!("{config} leaves them out."),
+            Some((first, n)) => {
+                let rest = if n < files.len() {
+                    format!(" {config} can leave out the rest.")
+                } else {
+                    String::new()
+                };
+                format!("Review Master leaves out {n} of them, such as {first}.{rest}")
+            }
+        };
+        (!files.is_empty()).then(|| {
+            (
+                files.len(),
+                all,
+                format!(
+                    "Source files without precise answers, {} of {all}{named}. {why}",
+                    files.len()
+                ),
+            )
+        })
     };
     left.into_iter().enumerate().map(describe).collect()
 }
@@ -1352,6 +1382,10 @@ impl crate::Api {
             let turn = failed.get(&key).copied();
             (!first.contains(&key), turn, p.recipe.language != "rust")
         });
+        // What is inside those that go first waits for them, as if they had not failed.
+        if request.again.is_none() {
+            failed.retain(|key, _| !first.contains(key));
+        }
         // The last job of a request is settled before its failure is listed.
         failed.extend(settled.into_iter().flatten().map(|k| (k.clone(), 0)));
         let all = crate::scip::Database::all(&self.directory, scope, &snapshot, None);
@@ -1368,6 +1402,12 @@ impl crate::Api {
         // Decide reuse on the tree a Rust build leaves behind.
         let mut defer = false;
         for (p, db) in found.iter().zip(&current) {
+            let mut around = found.iter().zip(&current);
+            if around.any(|(outer, db)| db.is_some() && outer.covers(p))
+                && covered(p, &found, &current, &failed)
+            {
+                self.builds.repaired(scope, &p.key());
+            }
             if settled.is_some_and(|s| {
                 db.is_some() || s.contains(&p.key()) || self.builds.detached(scope, &p.key())
             }) || request.again.as_ref().is_some_and(|a| a.skips(&p.key()))

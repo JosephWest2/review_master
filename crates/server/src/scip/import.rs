@@ -575,6 +575,7 @@ impl Import<'_> {
             stated => stated,
         };
         let mut source = Source::new(text, encoding, self.java)?;
+        let starts = (self.dotnet && encoding == 2).then(|| dotnet::starts(text));
         for sym in doc.symbols {
             self.describe(sym, false)?;
         }
@@ -604,7 +605,15 @@ impl Import<'_> {
             if site.symbol.is_empty() {
                 continue;
             }
-            let [line, a, end, b] = site.bounds()?;
+            let place = site.bounds()?;
+            let [mut line, mut a, mut end, mut b] = place;
+            if let Some(starts) = &starts {
+                let shown = |line, at| {
+                    dotnet::shown(starts, line, at)
+                        .ok_or(Mismatch("SCIP position outside the line"))
+                };
+                ((line, a), (end, b)) = (shown(line, a)?, shown(end, b)?);
+            }
             let (Some((first, i)), Some((last, j))) =
                 (source.column(line, a)?, source.column(end, b)?)
             else {
@@ -667,7 +676,7 @@ impl Import<'_> {
             let derive = site.symbol.starts_with("rust-analyzer ") && site.symbol.ends_with(':');
             let local = site.symbol.starts_with("local ");
             // It has no place where a namespace is defined.
-            let unsure = |places: &HashSet<_>| places.contains(&[line, a, end, b]);
+            let unsure = |places: &HashSet<_>| places.contains(&place);
             if self.dotnet
                 && (site.symbol.ends_with('/')
                     || self.differing.get(&doc.relative_path).is_some_and(unsure))
@@ -837,7 +846,9 @@ impl Import<'_> {
             ])?;
         }
         if self.dotnet {
-            for (row, at, name) in dotnet::words(text, false) {
+            // The grammar can take what follows another end of a line for a comment.
+            let odd = starts.is_some_and(|s| s.len() != source.lines.len());
+            for (row, at, name) in dotnet::words(text, odd) {
                 // As the first column of a site.
                 let line = source.lines.get(row).and_then(|l| l.get(..at));
                 let column = line.map_or(0, |l| l.chars().count() + 1);
