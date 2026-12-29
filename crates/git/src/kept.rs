@@ -49,7 +49,7 @@ fn put<K: PartialEq, T>(mut all: MutexGuard<VecDeque<Kept<K, T>>>, key: K, value
 pub(crate) fn snapshot(key: &str) -> Option<Snapshot> {
     get(SNAPSHOTS.lock().unwrap(), |k| k == key)
 }
-/// The one that was asked for last
+/// The one with all files that was asked for last.
 pub(crate) fn newest(any: bool) -> Option<Snapshot> {
     let all = SNAPSHOTS.lock().unwrap();
     let mut whole = all.iter().rev().filter(|kept| !kept.value.partial);

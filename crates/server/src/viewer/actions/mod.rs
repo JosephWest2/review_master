@@ -244,6 +244,12 @@ impl Api {
                         reference(compare)
                     };
                 }
+                // Those come first. Filters are for all files.
+                if action == Action::Show && v.get("files").is_none() {
+                    let shown = v["locations"].as_array().into_iter().flatten();
+                    let paths = shown.filter_map(|p| p["path"].as_str()).collect::<Vec<_>>();
+                    input["files"] = json!(paths);
+                }
                 let capture = self.explore(input).await?;
                 json!({"exploration_id":capture["exploration_id"]})
             };
@@ -255,7 +261,12 @@ impl Api {
         } else {
             self.pick(from, &v).await?
         };
-        let (scope, rev) = self.subject(&shot).await?;
+        let (scope, rev) = if opening {
+            let mut fields = shot.as_object().cloned().unwrap_or_default();
+            self.saved_subject(&mut fields).await?
+        } else {
+            self.subject(&shot).await?
+        };
         if scope != repo {
             return Err(invalid("The window has switched repository"));
         }
@@ -277,12 +288,15 @@ impl Api {
         let api = self.clone();
         let scope = repo.clone();
         let payload = rev.payload.clone();
-        result["navigation"] = tokio::task::spawn_blocking(move || {
-            let reader = api.code.reader(&scope).map_err(read_error)?;
-            Ok::<_, Error>(api.navigation_status(&reader, &scope, &payload, false))
-        })
-        .await
-        .map_err(|_| Error::Panic)??;
+        // The next answer has it, when all files are known.
+        if !exploration::partial(&payload) {
+            result["navigation"] = tokio::task::spawn_blocking(move || {
+                let reader = api.code.reader(&scope).map_err(read_error)?;
+                Ok::<_, Error>(api.navigation_status(&reader, &scope, &payload, false))
+            })
+            .await
+            .map_err(|_| Error::Panic)??;
+        }
         let mut command = None;
         let agent = v["agent"].as_str().unwrap_or(&session).to_owned();
         if agent.trim().is_empty() {

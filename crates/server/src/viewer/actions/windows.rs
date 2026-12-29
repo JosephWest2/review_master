@@ -187,6 +187,10 @@ impl Windows {
         let window = Window::new("test".into(), json!({"exploration_id":id})).unwrap();
         self.entries().insert(window.id.clone(), window);
     }
+    #[cfg(test)]
+    pub fn forget(&self) {
+        self.entries().clear();
+    }
     pub(super) fn publish(
         &self,
         window: Window,

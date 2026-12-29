@@ -534,8 +534,8 @@ impl Operation<'_> {
             self.reader.store.put(id, bytes)?;
             shot.stored.insert(id.clone());
         }
-        let mut files = shot.files.iter().map(|(p, e)| (p.clone(), e.clone()));
-        let mut files = files.by_ref().collect();
+        let files = shot.files.iter().map(|(p, e)| (p.clone(), e.clone()));
+        let mut files = files.collect();
         let mut room = self.reader.budgets.bytes;
         self.preserve_index(&mut shot, &mut files, &Protected::default(), &mut room)?;
         shot.files = Files::new(files, &[]);
@@ -1014,24 +1014,28 @@ impl IndexStamps {
 const MANY: usize = 60_000;
 
 impl Reader {
-    /// What to show first of this path, where listing all files takes long: the file, or some
-    /// files of the folder. Of the root it is those directly in it.
-    pub fn first_files(&self, path: &str) -> Option<BTreeSet<String>> {
-        let git = self.root.join(".git");
-        let mut op = self.operation();
-        let index = if git.is_dir() {
-            git.join("index")
-        } else {
-            op.path(&["rev-parse", "--path-format=absolute", "--git-path", "index"])
-                .ok()?
+    /// Whether listing all files takes long.
+    pub fn lists_slowly(&self) -> bool {
+        let count = || -> Result<usize> {
+            let git = self.root.join(".git");
+            let index = if git.is_dir() {
+                git.join("index")
+            } else {
+                let args = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+                self.operation().path(&args)?
+            };
+            // It begins with a name, a version and the number of its entries.
+            let mut header = [0; 12];
+            fs::File::open(index)?.read_exact(&mut header)?;
+            Ok(u32::from_be_bytes(header[8..].try_into()?) as usize)
         };
-        // It begins with a name, a version and the number of its entries.
-        let mut header = [0; 12];
-        fs::File::open(index).ok()?.read_exact(&mut header).ok()?;
-        let count = u32::from_be_bytes(header[8..].try_into().ok()?) as usize;
-        if count <= MANY || count > self.budgets.files {
-            return None;
-        }
+        count().is_ok_and(|count| count > MANY && count <= self.budgets.files)
+    }
+
+    /// What this path can open with: the file, or some files of the folder. Of the root it
+    /// is those directly in it.
+    pub fn first_files(&self, path: &str) -> Option<BTreeSet<String>> {
+        let mut op = self.operation();
         if !path.is_empty() && !self.root.join(path).is_dir() {
             return Some(BTreeSet::from([path.into()]));
         }

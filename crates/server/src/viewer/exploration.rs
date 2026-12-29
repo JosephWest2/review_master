@@ -3,6 +3,7 @@ use crate::operations::Action;
 use rvw_core::{Anchor, Kind, Target, Thread};
 use serde_json::{Map, json};
 use std::{
+    collections::BTreeSet,
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
@@ -76,7 +77,7 @@ impl Whole {
     }
 }
 
-fn partial(payload: &Value) -> bool {
+pub(super) fn partial(payload: &Value) -> bool {
     payload["head"]["partial"].is_array()
 }
 
@@ -94,8 +95,14 @@ fn opens_first(
     path: &str,
     base: Option<&str>,
 ) -> Option<Exploration> {
-    let files = reader.first_files(path)?;
-    let named = files.len() == 1 && files.contains(path);
+    if !reader.lists_slowly() {
+        return None;
+    }
+    let files = match &open.files {
+        files if files.is_empty() => reader.first_files(path)?,
+        files => files.clone(),
+    };
+    let named = files == open.files || files.len() == 1 && files.contains(path);
     if !named && (open.line.is_some() || base.is_some()) || open.line == Some(0) {
         return None;
     }
@@ -113,6 +120,9 @@ fn opens_first(
         ..Default::default()
     };
     let (head, _) = reader.saved(&rev).ok()?;
+    if named && head.files().len() < files.len() {
+        return None;
+    }
     let mut target = json!({"path":tree::first(&head, path.is_empty())?});
     if let Some(n) = open.line {
         target["lines"] = json!([[n, n]]);
@@ -318,6 +328,9 @@ struct Open {
     // An agent asks, so the person has not opened the repository.
     #[serde(default)]
     agent: bool,
+    // The ones that it shows.
+    #[serde(default)]
+    files: BTreeSet<String>,
 }
 
 fn root(path: &Path) -> Result<(PathBuf, PathBuf)> {
@@ -436,9 +449,8 @@ impl Api {
             });
             let usual = name.as_ref().and_then(Value::as_str);
             let usual = usual.filter(|name| *name != "none");
-            if let Some(path) = path
-                .as_deref()
-                .filter(|_| !open.agent && restored.is_none())
+            let waits = restored.is_some() || open.agent && open.files.is_empty();
+            if let Some(path) = path.as_deref().filter(|_| !waits)
                 && let base = open.compare.as_deref().or(usual)
                 && let Some(mut shot) = opens_first(&reader, &open, path, base)
             {
@@ -877,6 +889,7 @@ fn relocate(
 
 #[cfg(test)]
 mod tests {
+    use crate::operations::Action;
     use serde_json::json;
 
     #[tokio::test]
@@ -947,6 +960,25 @@ mod tests {
         // An agent and what is unusual wait for all files.
         let shot = api.explore(json!({"repo":repo,"agent":true})).await;
         assert_eq!(shot.unwrap()["partial"], json!(null));
+        // One that shows files has a version with those at once.
+        let mut views = vec![];
+        for (path, status) in [("a.rs", "found"), ("b.rs", "unverified")] {
+            let mut place = json!({"path":path,"lines":[1,1]});
+            place["reason"] = json!("Start here");
+            let show = json!({"repo":repo,"locations":[place]});
+            let show = api.viewer_action(Action::Show, format!("agent {path}"), show);
+            let shown = show.await.unwrap();
+            assert_eq!(shown["locations"][0]["status"], status);
+            views.push(shown["snapshot"]["exploration_id"].clone());
+            api.viewer.actions.forget();
+        }
+        for (id, whole) in views.iter().zip([false, true]) {
+            let shot = api.get_exploration(id.as_str().unwrap()).await.unwrap();
+            assert_eq!(
+                shot["revision"]["payload"]["head"]["tree"].is_string(),
+                whole
+            );
+        }
         let error = api.explore(json!({"path":repo.join("b.rs")})).await;
         let error = error.unwrap_err().to_string();
         assert_eq!(error, "b.rs is not here, or Git ignores it");
