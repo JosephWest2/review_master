@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { change } from "./installation.mjs";
 import { frames, moveToName, point } from "./navigation.mjs";
-import { editorReady, routesApply, settles } from "./responses.mjs";
+import { editorReady, news, routesApply, settles } from "./responses.mjs";
 
 const parts = 400;
 const line = (n) => 4 * n + 2;
@@ -482,19 +482,17 @@ async function versions(page, url, revise, show) {
     await page.locator("#source .row.active").filter({ hasText: "import" }).waitFor();
     await second(page).locator(".currentRange").filter({ hasText: "function add200" }).waitFor();
   }
-  // The toolbar above can take another line for a second revision.
   const height = async () => (await y(code, "function add200")) - (await code.boundingBox()).y;
   const before = await height();
-  const newer = (n) => page.getByText(`Open newer revision ${n}`).click();
   revise("next");
-  await newer(2);
+  await news(page).click();
   await second(page).getByText("Changed since you opened it").waitFor();
   const moved = rowAt(code, "function add200");
   await moved.waitFor();
   assert.equal(await moved.locator(".number").textContent(), String(line(200) + 10));
   assert.ok(Math.abs((await height()) - before) < 2);
   revise("gone");
-  await newer(3);
+  await news(page).click();
   await second(page).getByText("This file is not in this version").waitFor();
   await page.goBack();
   await moved.waitFor();

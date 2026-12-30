@@ -319,12 +319,15 @@
   font-size: calc(1rem * var(--prose-scale, 1));
 }
 .feedbackMenu {
+  /* Under its button, and in the window where that is too narrow for it. */
+  --from: calc(-1 * var(--shift));
+  position: absolute;
   z-index: 5;
-  bottom: 2.5rem;
-  width: min(38rem, 96vw);
-  left: min(15rem, max(2vw, 48vw - 19rem));
+  top: 0.3rem;
+  width: min(38rem, 96%);
+  right: clamp(0.4rem, var(--edge-room), 98% - min(38rem, 96%));
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  max-height: calc(100dvh - 3rem);
+  max-height: calc(100% - 0.6rem);
   overflow: auto;
   display: grid;
   gap: 0.25rem;

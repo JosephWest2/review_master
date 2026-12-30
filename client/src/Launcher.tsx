@@ -224,7 +224,11 @@ export function Launcher(props: {
               />
               <Show when={!!entry()?.held?.due && entry()}>
                 {(value) => (
-                  <Hold entry={value()} undo={() => props.undo(value())} />
+                  <Hold
+                    named
+                    entry={value()}
+                    undo={() => props.undo(value())}
+                  />
                 )}
               </Show>
               <Show
@@ -258,7 +262,16 @@ export function Launcher(props: {
   return (
     <section class="launcher" data-area="launcher" aria-label="Launcher">
       <header>
-        <strong class="brand">rvw</strong>
+        <div class="start">
+          <Show when={props.active}>
+            <button type="button" class="back" onClick={props.close}>
+              <Icon name="left" />
+              <Keys id="close" />
+              Back to code
+            </button>
+          </Show>
+          <strong class="brand">rvw</strong>
+        </div>
         <input
           ref={input}
           type="search"
@@ -281,12 +294,6 @@ export function Launcher(props: {
             else if (row) props.explore(row);
           }}
         />
-        <Show when={props.active}>
-          <button type="button" onClick={props.close}>
-            <Keys id="close" />
-            Back to code
-          </button>
-        </Show>
         <button
           class="settingsButton"
           type="button"

@@ -3,19 +3,99 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { listsAndFind } from "./find.mjs";
-import { motion, saved } from "./installation.mjs";
+import { change, motion, saved } from "./installation.mjs";
 import { frames, point } from "./navigation.mjs";
 import { removedLines } from "./removed.mjs";
-import { editorReady, routesApply } from "./responses.mjs";
+import { editorReady, layout, news, routesApply, setLayout, showing, since } from "./responses.mjs";
 import { repositoryIndexes } from "./scip.mjs";
 import { latePage, stableWrap } from "./scroll.mjs";
 import { textAndParts } from "./text.mjs";
 
+// One button for how the code is shown. Its menu lies over the code, which stays as it
+// is, and stays open for a second choice.
+async function viewMenu(page) {
+  const button = page.locator(".viewButton");
+  const menu = page.getByRole("menu");
+  const choice = (name) => menu.getByRole("menuitemradio", { name, exact: true });
+  const wrap = menu.getByRole("menuitemcheckbox", { name: "Wrap lines", exact: true });
+  const place = () =>
+    page.evaluate(() =>
+      [".code", ".code .row", ".code .source"].map((part) => {
+        const { x, y, width, height } = document.querySelector(part).getBoundingClientRect();
+        return [x, y, width, height];
+      }),
+    );
+  const focused = (at) => at.evaluate((el) => el === document.activeElement);
+  const before = await place();
+  await button.click();
+  assert.deepEqual(await place(), before, "the menu moves the code");
+  assert.ok(await focused(choice("Split")), "the menu opens at what is chosen");
+  const words = () => button.locator(".partial:visible").allTextContents();
+  assert.deepEqual(await words(), []);
+  await choice("Changes only").click();
+  await choice("New only").click();
+  await layout(page, "New only, Changes only").waitFor();
+  assert.deepEqual(await words(), ["New only", "Changes only"]);
+  // The keys beside the choices work here too, and the arrows go round.
+  for (const key of ["z", "s"]) await page.keyboard.press(key);
+  await layout(page, "Split, Whole file").waitFor();
+  await page.keyboard.press("End");
+  assert.ok(await focused(wrap));
+  const wrapped = await wrap.getAttribute("aria-checked");
+  const code = (on) => page.locator(on === "true" ? ".code.wrap" : ".code:not(.wrap)").waitFor();
+  await code(wrapped);
+  for (const on of [String(wrapped !== "true"), wrapped]) {
+    await page.keyboard.press("Space");
+    await code(on);
+    assert.equal(await wrap.getAttribute("aria-checked"), on);
+  }
+  await page.keyboard.press("ArrowDown");
+  assert.ok(await focused(choice("Unified")));
+  // A click on a line between the groups leaves the keys to the menu.
+  await menu
+    .locator("> div")
+    .nth(1)
+    .click({ position: { x: 60, y: 0 } });
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  assert.ok(await focused(button), "the focus is lost with the menu");
+  // It does not stay open without the focus.
+  for (const leaves of ["Shift+Tab", "Control+f"]) {
+    await button.click();
+    await page.keyboard.press(leaves);
+    await menu.waitFor({ state: "hidden" });
+    assert.equal(await focused(button), false, leaves);
+  }
+  await page.keyboard.press("Escape");
+  await page.locator(".findBar").waitFor({ state: "detached" });
+  // It stays under the button in a window that changes its size.
+  const size = page.viewportSize();
+  const under = () =>
+    page.waitForFunction(() => {
+      const [at, menu] = [".viewButton", ".menu"].map((part) =>
+        document.querySelector(part).getBoundingClientRect(),
+      );
+      return Math.abs(menu.right - at.right) < 1 && Math.abs(menu.top - at.bottom - 4) < 1;
+    });
+  await button.click();
+  await under();
+  const { x } = await button.boundingBox();
+  await page.setViewportSize({ width: size.width - 300, height: size.height });
+  await under();
+  assert.notEqual((await button.boundingBox()).x, x);
+  await page.keyboard.press("Escape");
+  await page.setViewportSize(size);
+  for (const closes of [button, page.locator("h1").first()]) {
+    await button.click();
+    await menu.waitFor();
+    await closes.click();
+    await menu.waitFor({ state: "hidden" });
+  }
+}
+
 async function diffViews(page) {
   const code = page.locator(".code");
-  const button = (name) => page.getByRole("button", { name, exact: true });
-  const pressed = async (name) =>
-    assert.equal(await button(name).getAttribute("aria-pressed"), "true");
+  const pressed = (name) => showing(page, name).waitFor();
   const file = async (path) => {
     await page.locator(`.file[data-path="${path}"]`).click();
     await page.locator(`.code[aria-label="${path}"] .source`).first().waitFor();
@@ -23,7 +103,8 @@ async function diffViews(page) {
   const old = code.locator(".active .base.range .source").filter({ hasText: "Original line 400" });
   await old.waitFor();
   await pressed("Split");
-  await button("New only").click();
+  await viewMenu(page);
+  await setLayout(page, "New only");
   await code.locator(".base").first().waitFor({ state: "detached" });
   await code.focus();
   await page.keyboard.press("x");
@@ -42,14 +123,14 @@ async function diffViews(page) {
   const removal = code.locator(".active .removed.before");
   await removal.waitFor();
   assert.equal(await removal.textContent(), "−2");
-  await button("Changes only").click();
+  await setLayout(page, "Changes only");
   await pressed("Changes only");
   await page.waitForFunction(() => document.querySelectorAll(".code .source").length === 14);
   await code.locator(".removed.before").waitFor();
-  await button("Whole file").click();
-  await button("Split").click();
+  await setLayout(page, "Whole file");
+  await setLayout(page, "Split");
   await code.locator(".base .word").first().waitFor();
-  await button("New only").click();
+  await setLayout(page, "New only");
   await code.locator(".head .word").first().waitFor();
   assert.equal(await code.locator(".base").count(), 0);
   await page.keyboard.press("u");
@@ -65,7 +146,7 @@ async function diffViews(page) {
     assert.ok(await cell.evaluate((el) => el.clientWidth >= el.closest(".code").clientWidth));
     assert.equal(await code.locator(".row").first().locator(".number").count(), 1);
   }
-  await button("New only").click();
+  await setLayout(page, "New only");
   await page.locator('[data-item="jump"] .itemLink').click();
   await old.waitFor();
   await pressed("Split");
@@ -990,7 +1071,6 @@ async function diffAppearance(page) {
   );
   assert.deepEqual(await read(), original);
   await close();
-  const layout = (name) => page.getByRole("button", { name, exact: true }).click();
   const word = ".code .head .word";
   const readWord = (selector) =>
     page
@@ -1001,7 +1081,7 @@ async function diffAppearance(page) {
         return { color, backgroundColor, boxShadow };
       });
   for (const mode of ["Unified", "Split", "New only"]) {
-    await layout(mode);
+    await setLayout(page, mode);
     await page.locator(word).first().waitFor();
     const before = await readWord(word);
     await open();
@@ -1064,7 +1144,7 @@ async function diffAppearance(page) {
     assert.deepEqual(await readWord(word), before);
     await close();
   }
-  await layout("Unified");
+  await setLayout(page, "Unified");
 }
 
 // Exercise the same packaged font files and preferences in both readers.
@@ -1784,6 +1864,56 @@ export async function markdownEditor(page, root, env, repo, configure) {
   }
 }
 
+// The bars name no revision until something else than the newest is on screen. Then
+// they say what it is, with the way back, and nothing beside that moves.
+async function barsWithoutRevisions(page) {
+  const press = (key) => page.keyboard.press(key);
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const bars = () => page.locator(".top, .toolbar, footer").allTextContents();
+  const places = () =>
+    page
+      .locator(".top > button, .toolbar h1, .fileBar")
+      .evaluateAll((all) =>
+        all.map((el) => [el.getBoundingClientRect().x, el.getBoundingClientRect().y]),
+      );
+  assert.doesNotMatch((await bars()).join(" "), /revision/i);
+  await button("Compare with").click();
+  await page.locator(".picker .choices button").first().waitFor();
+  assert.equal(
+    await page
+      .locator(".picker")
+      .getByText(/Revision \d/)
+      .count(),
+    0,
+  );
+  await press("Escape");
+  const before = await places();
+  await since(page, 1);
+  const back = button("What changed since revision 1 · Back to the whole review");
+  await back.waitFor();
+  assert.deepEqual(await places(), before);
+  await page.locator("footer").getByText("Revision 2").waitFor();
+  const command = async (name) => {
+    await press("Control+Shift+p");
+    await page.getByLabel("Find a command").fill(name);
+    await press("Enter");
+  };
+  await command("Back to the whole review");
+  await back.waitFor({ state: "detached" });
+  // Feedback opens under its button, which has the focus again afterwards.
+  const feedback = page.locator(".top .feedbackButton");
+  await feedback.click();
+  const [from, menu] = await Promise.all(
+    [feedback, page.locator(".feedbackMenu")].map((el) => el.boundingBox()),
+  );
+  assert.ok(menu.y >= from.y + from.height && menu.y < from.y + from.height + 20);
+  assert.ok(Math.abs(menu.x + menu.width - from.x - from.width) < 2);
+  await press("Escape");
+  assert.ok(await feedback.evaluate((el) => el === document.activeElement));
+  await command("What changed since revision 1");
+  await back.waitFor();
+}
+
 // A real paired Chromium page, the packaged binary and an isolated repository.
 // The desktop test owns the disposable home and tears down the daemon.
 export async function exerciseClient(page, rvw, root, env, phase) {
@@ -1975,10 +2105,10 @@ Count all three.`,
       [summary, separator, control].map((el) => el.boundingBox()),
     );
     assert.ok(info.x + info.width <= line.x + 0.1 && line.x + line.width <= answer.x + 0.1);
-    assert.ok(line.height > info.height / 2 && line.width === 1);
+    assert.ok(Math.abs(line.height - info.height) < 1 && line.width === 1);
     const background = (el) => el.evaluate((node) => getComputedStyle(node).backgroundColor);
     assert.notEqual(await background(separator), "rgba(0, 0, 0, 0)");
-    assert.notEqual(await background(summary), await background(control));
+    assert.equal(await background(summary), await background(control));
   };
   // Every control fills its row and meets the next one. Labels and the free
   // space beside the path are the only places without a control.
@@ -2007,9 +2137,7 @@ Count all three.`,
             problems.push(`gap after ${name}`);
         });
       }
-      const tools = [
-        ...document.querySelectorAll(".toolbar .segment, .toolbar [aria-label='Wrap lines']"),
-      ];
+      const tools = [...document.querySelectorAll(".tools > button")];
       if (new Set(tools.map((el) => el.getBoundingClientRect().top)).size > 1)
         problems.push("an icon wraps alone");
       const path = document.querySelector(".path");
@@ -2500,12 +2628,12 @@ Count all three.`,
   await find('.file[data-path="extra"]').click();
   await find(".head .source").filter({ hasText: "After" }).first().waitFor();
   await press("z");
-  assert.equal(await button("Changes only").getAttribute("aria-pressed"), "true");
+  await showing(page, "Changes only").waitFor();
   await find(".code:focus .head .source").first().click();
   await press("Control+a");
   await copied(extra);
   await press("z");
-  assert.equal(await button("Whole file").getAttribute("aria-pressed"), "true");
+  await showing(page, "Whole file").waitFor();
   assert.equal(await find(".item").count(), 3);
   await button("Clear").click();
   await find('.file[data-path="keep"]').waitFor();
@@ -2547,7 +2675,7 @@ Count all three.`,
   await button(/Record response/).press("Enter");
   // The note is kept until the answer is recorded.
   await find("dialog").waitFor({ state: "detached" });
-  assert.equal(await find(".top .hold .cut").textContent(), "Request changes · Revision 1");
+  assert.equal(await find(".top .hold .cut").textContent(), "Request changes");
   await code.focus();
   await press("r");
   await find("dialog")
@@ -2628,7 +2756,7 @@ Count all three.`,
   recorded.resolve();
   await find(".launcher").waitFor();
   await page.unrouteAll({ behavior: "wait" });
-  assert.equal(await find(".top .response").textContent(), "Request changes · Revision 1");
+  assert.equal(await find(".top .response").textContent(), "Request changes");
   assert.equal(await find(".top .answerDivider").count(), 0);
   await press("Escape");
   await find(".launcher").waitFor({ state: "detached" });
@@ -2659,7 +2787,7 @@ Count all three.`,
   run(rvw, ["config", "set", "--repo", ".", 'review.rubric={"local":"Check **storage**."}']);
   agent("revise", { review_id, head: revision, base: null, notes: "No extras" });
   run(rvw, ["config", "unset", "--repo", ".", "review.rubric"]);
-  await find(".top .link").filter({ hasText: "newer revision 2" }).click();
+  await news(page).click();
   const missing = find(".item").filter({ hasText: "Missing" });
   await missing.locator(".itemLink").click();
   await find(".empty").filter({ hasText: "Missing file or range" }).waitFor();
@@ -2692,7 +2820,7 @@ Count all three.`,
   await find('[data-item="pick"] .itemLink').click();
   await button("Remove extra").click();
   await find(".progress").filter({ hasText: "/3" }).waitFor();
-  await button("Previous revision").click();
+  await barsWithoutRevisions(page);
   await find('.file[data-path="extra"][data-status=Deleted]').waitFor();
   // Find a file has it too.
   await press("Control+p");
@@ -2704,7 +2832,7 @@ Count all three.`,
   await button("Compare with").click();
   await page.locator(".picker button.none").click();
   await find('.file[data-path="extra"]').waitFor({ state: "detached" });
-  assert.equal(await find(".segment").count(), 0);
+  assert.equal(await find(".viewButton").count(), 0);
   await page.setViewportSize({ width: 560, height: 550 });
   await find("aside").waitFor({ state: "hidden" });
   await page.reload();
@@ -2719,7 +2847,9 @@ Count all three.`,
   assert.doesNotMatch(await settings.textContent(), /Repository policy files changed/);
   await settings.getByRole("button", { name: /Close/ }).click();
   await page.setViewportSize({ width: 360, height: 480 });
+  await change(page, "viewer.revisions_in_bar", true);
   const selectRevision = page.getByLabel("Revision", { exact: true });
+  await selectRevision.waitFor();
   assert.deepEqual(await selectRevision.locator("option").allTextContents(), [
     "Revision 2",
     "Revision 1",
@@ -2739,7 +2869,7 @@ Count all three.`,
   assert.deepEqual(await look("Revision"), await look("At"));
   await checkHover();
   await selectRevision.selectOption("1");
-  await find(".top .link").filter({ hasText: "Revision 1 · Open newer revision 2" }).waitFor();
+  await button("Revision 1 of 2 · Back to the newest").waitFor();
   assert.ok(await find(".top").evaluate((el) => el.scrollWidth <= el.clientWidth));
   assert.equal(await button("Settings").getAttribute("aria-description"), "Policy files changed");
   await button("Settings").click();
@@ -2749,7 +2879,7 @@ Count all three.`,
   assert.ok(await settings.locator(".contents").evaluate((el) => el.scrollWidth <= el.clientWidth));
   await press("Escape");
   await selectRevision.selectOption("2");
-  await button("Previous revision").waitFor();
+  await button("What changed since revision 1").waitFor();
   await page.setViewportSize({ width: 560, height: 550 });
   await button("Toggle left panel").click();
   await find("aside").waitFor();
@@ -2818,6 +2948,10 @@ Count all three.`,
   assert.equal(await find(".launcher").getByText("Nothing matches").count(), 2);
   // In a text field only the key that closes there is shown.
   assert.deepEqual(await button("Back to code").locator("kbd").allTextContents(), ["Esc"]);
+  const [back, name] = await Promise.all(
+    [button("Back to code"), find(".launcher header .brand")].map((el) => el.boundingBox()),
+  );
+  assert.ok(back.x + back.width <= name.x, "the way back comes first");
   await search.fill("autumn");
   await button("Close review Autumn harvest").click();
   await find(".resolved").filter({ hasText: "1" }).waitFor();
@@ -2830,7 +2964,7 @@ Count all three.`,
   });
   await page.goto(empty.url);
   await find(".empty").filter({ hasText: "Empty file" }).waitFor();
-  assert.equal(await find(".item,.badge,.segment").count(), 0);
+  assert.equal(await find(".item,.badge,.viewButton").count(), 0);
   // The agent posts a new revision between the click and the server handling it.
   await button("Summary").click();
   await page.route(
@@ -2844,7 +2978,7 @@ Count all three.`,
   const modeReply = page.waitForResponse("**/owner/amend_review");
   await button("Make blocking").click();
   assert.equal((await modeReply).status(), 409);
-  await find(".top .link").filter({ hasText: "newer revision 2" }).waitFor();
+  await news(page).waitFor();
   assert.equal(await find(".summary .reviewMode").count(), 0);
   assert.equal(agent("status", { review_id: empty.review_id }).review.mode, "non_blocking");
   const comparison = agent("submit", {
@@ -2921,10 +3055,10 @@ Count all three.`,
   await press("s");
   await find(".code.split:focus").waitFor();
   await press("z");
-  await button("Whole file").waitFor();
+  await showing(page, "Changes only").waitFor();
   await find(".code.split:focus .active .base.range").waitFor();
   await press("Shift+j");
-  await button("Changes only").waitFor();
+  await showing(page, "Whole file").waitFor();
   await find('.split .active [data-side="base"].currentRange').waitFor();
   await find(".banner").filter({ hasText: "Range 3 of 3 · base lines 900–902" }).waitFor();
   // New only borrows Split for a base range. The last head line carries both
@@ -2951,7 +3085,7 @@ Count all three.`,
   await press("u");
   await find(".code:not(.split):focus").waitFor();
   await press("u");
-  assert.equal(await button("Unified").getAttribute("aria-pressed"), "true");
+  await showing(page, "Unified").waitFor();
   // A has already been opened so reopening it won't generate an opened
   // event to rescue a stale reply. Let the stream update B and the launcher
   // before the original get_review for A reaches the client.
@@ -2983,7 +3117,7 @@ Count all three.`,
     await page.unroute(match, pause);
   }
   const picker = page.getByLabel("Revision", { exact: true });
-  await find(".top .link").filter({ hasText: "newer revision 2" }).waitFor();
+  await news(page).waitFor();
   assert.equal(await picker.inputValue(), "1");
   assert.equal(await picker.locator("option").count(), 2);
   // A file that is opened first keeps the revision, and the picker says so. Back
@@ -3041,7 +3175,7 @@ Count all three.`,
   const finder = page.getByRole("combobox", { name: "Find a file" });
   await finder.fill("compare");
   release();
-  await find("footer").filter({ hasText: "Revision 2" }).waitFor();
+  await shows("2", "Find a file");
   assert.equal(await finder.inputValue(), "compare");
   await press("Enter");
   await finder.waitFor({ state: "detached" });
@@ -3146,7 +3280,9 @@ Count all three.`,
     note: "Ready to ship.",
     close: true,
   });
-  await find(".top .response").filter({ hasText: "Approve · Revision 1" }).waitFor();
+  await find(".top .response")
+    .filter({ hasText: /^Approve$/ })
+    .waitFor();
   await button("Summary").click();
   await find(".summary").getByText("Recorded by agent session reader-test").waitFor();
   await find(".summary").getByText("Ready to ship.").waitFor();
@@ -3157,7 +3293,9 @@ Count all three.`,
   await finished.locator("small").filter({ hasText: "closed Approve" }).waitFor();
   assert.equal(await finished.locator(".resolve").count(), 0);
   await entry("Final inventory").click();
-  await find(".top .response").filter({ hasText: "Approve · Revision 1" }).waitFor();
+  await find(".top .response")
+    .filter({ hasText: /^Approve$/ })
+    .waitFor();
   // Revisions submitted before settings existed have no saved rules.
   const legacy = agent("submit", {
     repo,
@@ -3184,7 +3322,9 @@ Count all three.`,
     await button("Keep left").click();
     await button("Flag this review").click();
     await button(/Record response/).click();
-    await find(".top .hold .cut").filter({ hasText: "Keep left · Revision 1" }).waitFor();
+    await find(".top .hold .cut")
+      .filter({ hasText: /^Keep left$/ })
+      .waitFor();
     await find(".top .hold button").click();
     await button("Keep left").waitFor();
     assert.equal(agent("status", { review_id: legacy.review_id }).review.status, "pending");
@@ -3197,30 +3337,27 @@ Count all three.`,
     head: revision,
     title: "Cache TTL",
     mode: "blocking",
-    options: ["Request changes", "Approve for staging", "Approve for production", "Discuss"].map(
-      (label, i) => ({ id: "choice" + i, label }),
-    ),
+    options: ["Merge it", "Merge, follow up later", "Change it first"].map((label, i) => ({
+      id: `choice${i}`,
+      label,
+    })),
     items: [{ path: "src/plan.rs" }],
   });
-  await page.setViewportSize({ width: 1024, height: 650 });
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto(crowded.items[0].url);
-  await find(".answers .answer").first().waitFor();
+  await button("Merge it").waitFor();
   agent("revise", { review_id: crowded.review_id, head: revision, notes: "Second pass" });
-  const revisionLink = find(".top .link").filter({ hasText: "newer revision 2" });
+  const revisionLink = news(page);
   await revisionLink.waitFor();
-  // A shrinking button used to paint the revision number over Settings.
-  const digit = await revisionLink.evaluate((link) => {
-    const text = link.lastChild;
-    const range = document.createRange();
-    range.setStart(text, text.length - 1);
-    range.setEnd(text, text.length);
-    const box = range.getBoundingClientRect();
-    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
-  });
-  await page.mouse.click(digit.x, digit.y);
+  assert.ok(await button("Merge it").isVisible(), "the notice leaves the answers their room");
+  await page.setViewportSize({ width: 1024, height: 650 });
+  // A shrinking button used to paint its last letters over Settings.
+  const end = await revisionLink.boundingBox();
+  await page.mouse.click(end.x + end.width - 4, end.y + end.height / 2);
   await revisionLink.waitFor({ state: "hidden" });
   assert.equal(await picker.inputValue(), "2");
   assert.equal(await settings.count(), 0);
+  await change(page, "viewer.revisions_in_bar");
   await page.setViewportSize({ width: 1440, height: 900 });
   await copyReferences(page, { repo, put, commit, agent });
   phase("lists and Find");
@@ -3481,8 +3618,8 @@ export async function copyReferences(page, { repo, put, commit, agent }) {
     base: null,
     notes: "New price",
   });
-  await page.getByText("newer revision 2", { exact: false }).click();
-  await page.getByRole("button", { name: "Previous revision", exact: true }).click();
+  await news(page).click();
+  await since(page, 1);
   await page.locator(".base .word").filter({ hasText: "5" }).dblclick();
   await check("price.ts", 1, head);
   await page.locator(".head .word").filter({ hasText: "6" }).dblclick();

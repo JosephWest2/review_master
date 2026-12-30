@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import { flags, installation, motion, saved } from "./installation.mjs";
 import { point } from "./navigation.mjs";
-import { liveBody } from "./responses.mjs";
+import { liveBody, news, openRevision, setLayout } from "./responses.mjs";
 
 const computeDoc = "Adds the configured offset to the value.";
 
@@ -249,7 +249,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await button("Collapse").click();
   const line = "  return value + 2;";
   for (const layout of ["Unified", "Split", "Unified"]) {
-    await button(layout).click();
+    await setLayout(page, layout);
     const code = find(layout === "Split" ? ".code.split" : ".code:not(.split)");
     await code.locator(".base .source").filter({ hasText: "return value + 1;" }).waitFor();
     await code
@@ -366,7 +366,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   });
   assert.equal(revised.revision, 2);
   assert.deepEqual(revised.carried.sort(), ["call", "expected"]);
-  await find(".top .link").filter({ hasText: "Open newer revision 2" }).click();
+  await news(page).click();
   const source = (text) => find(".code .source").filter({ hasText: text });
   await source("return value + 3;").waitFor();
   await progress(2);
@@ -410,7 +410,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await note.waitFor();
   assert.equal(await note.textContent(), message);
   await entry.getByRole("button").filter({ hasText: submission.title }).click();
-  await page.getByLabel("Revision", { exact: true }).selectOption("1");
+  await openRevision(page, 1);
   // Both revisions have an offset item. The old list remains clickable
   // while the reader is loading the selected revision.
   await find(".top .response").filter({ hasText: "Request changes · Revision 1" }).waitFor();
