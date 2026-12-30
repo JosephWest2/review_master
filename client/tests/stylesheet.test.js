@@ -29,7 +29,7 @@ test("every name the guide promises to a person's stylesheet is in use", () => {
       ),
   ].map((match) => match[1]);
   // Several places share a name, so one that loses it shows in the count.
-  assert.equal(areas.length, 22);
+  assert.equal(areas.length, 23);
   assert.deepEqual(
     [...new Set(areas)].sort(),
     all(guide, /`\[data-area="([\w-]+)"\]`/g),

@@ -132,6 +132,7 @@ import {
   type NoteView,
   Reading,
 } from "./Reading";
+import { ViewMenu } from "./ViewMenu";
 import { records } from "./viewer/links";
 import { howMany } from "./viewer/markers";
 import {
@@ -1223,6 +1224,19 @@ export function App() {
       if (completed(updated.view.entry)) void afterAnswer();
     }
   }
+  // An agent's new list opens one of its entries a moment after it came. Then there
+  // is nothing to select again.
+  const listChanged = "The list changed. Select an item again to check it off.";
+  let telling = 0;
+  onCleanup(() => clearTimeout(telling));
+  createEffect(() => {
+    if (current())
+      setMessages((all) =>
+        all.some((m) => m.text === listChanged)
+          ? all.filter((m) => m.text !== listChanged)
+          : all,
+      );
+  });
   // An amendment that leaves the reader's range in place keeps the item. The
   // file stays open and only takes over the ranges.
   function amended(old: Item, range: Place["range"]) {
@@ -1235,7 +1249,11 @@ export function App() {
       target?.path !== old.target.path ||
       !lines?.some(([a, b]) => a === range.first && b === range.last)
     ) {
-      notify("The list changed. Select an item again to check it off.", false);
+      clearTimeout(telling);
+      telling = window.setTimeout(() => {
+        const said = messages().some((m) => m.text === listChanged);
+        if (!current() && !said) notify(listChanged, false);
+      }, 2000);
       return;
     }
     const next = {
@@ -2053,7 +2071,9 @@ export function App() {
         (lost && { path: route.target?.path ?? "" }) ||
         (route.item && !route.target?.checked && moved) ||
         route.target ||
-        (!route.review_id ? exploration?.target : undefined);
+        (!route.review_id && !(route.item && target)
+          ? exploration?.target
+          : undefined);
       const next: Place =
         keepFile ??
         (initial
@@ -2750,7 +2770,7 @@ export function App() {
     explorer,
     locations,
     search.stop,
-    async ({ snapshot: shot, seq, compare, opening }, target) => {
+    async ({ snapshot: shot, seq, compare, opening, item }, target) => {
       const running = loading?.key;
       // Keys come after the comparison that the window opened with, and after
       // a show that is sent again.
@@ -2760,6 +2780,10 @@ export function App() {
         interrupted?.seq !== seq
       )
         drop();
+      if (item) {
+        await load({ ...shot, item, itemJump: true }, { show: seq });
+        return selectedId() === item;
+      }
       if (target) {
         setChanges(false);
         await load({ ...shot, target }, { show: seq });
@@ -2767,6 +2791,7 @@ export function App() {
         keepComparison(compared() ? snapshot() : undefined);
         await changeSnapshot(shot, { show: seq });
       }
+      return true;
     },
     fail,
     focusReader,
@@ -4409,49 +4434,27 @@ export function App() {
                             (compared() || ahead().on || awaits("layout")) &&
                             !documentMode()
                           }
+                          fallback={
+                            <button
+                              type="button"
+                              aria-label="Wrap lines"
+                              title={tip("Wrap lines", "wrap")}
+                              aria-pressed={wrap()}
+                              onClick={toggleWrap}
+                            >
+                              <Icon name="wrap" />
+                            </button>
+                          }
                         >
-                          <div class="segment" aria-busy={awaits("layout")}>
-                            <button
-                              type="button"
-                              aria-pressed={!ahead().newOnly && !ahead().split}
-                              onClick={() => showSplit(false)}
-                            >
-                              Unified
-                            </button>
-                            <button
-                              type="button"
-                              aria-pressed={!!splits(ahead())}
-                              onClick={() => showSplit(true)}
-                            >
-                              Split
-                            </button>
-                            <button
-                              type="button"
-                              aria-pressed={
-                                ahead().newOnly && !ahead().baseVisit
-                              }
-                              title={tip("New only", "new_side")}
-                              onClick={() => showNew(true)}
-                            >
-                              New only
-                            </button>
-                          </div>
-                          <div class="segment" aria-busy={awaits("layout")}>
-                            <button
-                              type="button"
-                              aria-pressed={!ahead().changes}
-                              onClick={() => showChanges(false)}
-                            >
-                              Whole file
-                            </button>
-                            <button
-                              type="button"
-                              aria-pressed={ahead().changes}
-                              onClick={() => showChanges(true)}
-                            >
-                              Changes only
-                            </button>
-                          </div>
+                          <ViewMenu
+                            now={ahead()}
+                            wrap={wrap()}
+                            busy={awaits("layout")}
+                            split={showSplit}
+                            newOnly={() => showNew(true)}
+                            changes={showChanges}
+                            toggleWrap={toggleWrap}
+                          />
                         </Show>
                         <button
                           type="button"
@@ -4471,15 +4474,6 @@ export function App() {
                           onClick={() => void openEditor(true)}
                         >
                           <Icon name="editor" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Wrap lines"
-                          title="Wrap lines"
-                          aria-pressed={wrap()}
-                          onClick={toggleWrap}
-                        >
-                          <Icon name="wrap" />
                         </button>
                       </div>
                     </div>

@@ -19,6 +19,15 @@ export async function liveBody(response) {
 // the button only once that is also what the code shows.
 export const comparison = (page) =>
   page.locator('.selector[aria-label="Compare with"][aria-busy="false"]');
+export const layout = (page, name) => showing(page, name).and(page.locator('[aria-busy="false"]'));
+// The button of the menu names everything that is chosen in it.
+export const showing = (page, name) => page.locator(`.viewButton[aria-label*="${name}"]`);
+// Chooses in that menu with the keyboard, so that the mouse stays where it is.
+export async function setLayout(page, name) {
+  await page.locator(".viewButton").press("Enter");
+  await page.locator(".menu:popover-open button").filter({ hasText: name }).press("Enter");
+  await page.keyboard.press("Escape");
+}
 // The top bar says so when the newest changes of a review are not on screen, or not
 // as the agent sent them. A click leads to them.
 export const news = (page) =>
@@ -36,10 +45,6 @@ export async function openRevision(page, revision) {
   await page.locator(".revisions summary").click();
   await page.locator(".revisions").getByLabel(`Open revision ${revision}`).click();
 }
-export const layout = (page, name) =>
-  page
-    .locator('.segment[aria-busy="false"] [aria-pressed="true"]')
-    .getByText(name, { exact: true });
 
 // The key for the editor does nothing until the page knows that the file is on disk.
 export const editorReady = (page) =>

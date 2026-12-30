@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { change, saved } from "./installation.mjs";
-import { comparison, layout, routesApply, since } from "./responses.mjs";
+import { comparison, layout, routesApply, setLayout, showing, since } from "./responses.mjs";
 
 function toolCall(name, args) {
   return {
@@ -133,7 +133,6 @@ export async function previousRevisionPush(page, root, env, rvw, { agent }) {
   } finally {
     writeFileSync(file, original);
   }
-  const button = (name) => page.getByRole("button", { name, exact: true });
   const field = page.locator(".blurb textarea");
   await page.goto(url);
   await page.locator(".source").filter({ hasText: "future" }).first().waitFor();
@@ -144,7 +143,7 @@ export async function previousRevisionPush(page, root, env, rvw, { agent }) {
     ["Unified", "c", true],
     ["Unified", "c", false],
   ]) {
-    await button(layout).click();
+    await setLayout(page, layout);
     const pane = page.locator(layout === "Split" ? ".code.split" : ".code:not(.split)");
     await pane
       .locator(".source")
@@ -183,7 +182,7 @@ export async function previousRevisionPush(page, root, env, rvw, { agent }) {
     assert.deepEqual(thread.original.source, { ...data, side: "base", commit, content_id });
   }
   // The marker in the left pane opens the discussion as it was written.
-  await button("Split").click();
+  await setLayout(page, "Split");
   await page.locator(".code.split .marker").first().click();
   await page.getByText("You · Push").waitFor();
   labels.push(await page.locator(".blurbTitle b").textContent());
@@ -675,31 +674,8 @@ export async function viewerActions(
   await code.locator(".range").filter({ hasText: "日本語" }).waitFor();
   await press("Shift+F8");
   await code.locator(".range").filter({ hasText: "new value" }).waitFor();
-  const tour = {
-    ...list,
-    view: context.view,
-    title: "Tour",
-    tour: true,
-    locations: Array.from({ length: 24 }, (_, i) => ({
-      ...list.locations[i % list.locations.length],
-      narration: `Stop **story ${i}**`,
-    })),
-  };
-  assert.deepEqual(
-    mcp("show", tour).locations.map((p) => p.status),
-    tour.locations.map((_, i) => result.locations[i % result.locations.length].status),
-  );
-  await panel.getByText("Tour", { exact: true }).first().waitFor();
   await press("F8");
-  await page.locator(".narration strong").filter({ hasText: "story 0" }).waitFor();
-  assert.ok(
-    await page.locator(".narration").evaluate((node) => {
-      const line = node.querySelector("strong").getBoundingClientRect();
-      const box = node.getBoundingClientRect();
-      return line.top >= box.top && line.bottom <= box.bottom;
-    }),
-    "a long list of stops must leave room for the current caption",
-  );
+  await code.locator(".range").filter({ hasText: "日本語" }).waitFor();
   await panel.getByRole("button", { name: "Close locations" }).click();
   const base = { path, side: "base", quote: "old column", lines: [3, 3] };
   const single = mcp("show", { ...target, locations: [base] });
@@ -1178,7 +1154,7 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await press("ArrowDown");
   await page.locator('.row.active[data-active="head"]').filter({ hasText: "next line" }).waitFor();
   agent("annotate", { review_id, view, set: "Shared", clear: true });
-  await page.getByRole("button", { name: "Split", exact: true }).click();
+  await setLayout(page, "Split");
   await page.locator(".code.split .source").first().waitFor();
   await report(
     page,
@@ -1188,7 +1164,7 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await page.mouse.move(5, 5);
   const base = { path, lines: [1, 1], side: "base", quote: "earlier version" };
   const range = (text) => page.locator(".code .range").filter({ hasText: text });
-  const narration = page.locator(".narration");
+  const chosen = page.locator(".agentPlace.chosen");
   async function checkBase() {
     await range(base.quote).waitFor();
     const { target } = agent("context", { review_id, view });
@@ -1203,30 +1179,29 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   mcp("show", {
     review_id,
     view,
-    tour: true,
     locations: [
-      { ...base, narration: "Original label" },
+      { ...base, reason: "Original label" },
       {
         path: "selection-deletions.txt",
         lines: [3, 3],
         quote: "changed 3",
-        narration: "Other file",
+        reason: "Other file",
       },
-      { path, lines: [1, 1], quote: "submitted version", narration: "Updated label" },
+      { path, lines: [1, 1], quote: "submitted version", reason: "Updated label" },
     ],
   });
   await page.locator(".agentPlace").first().waitFor();
   await press("F8");
-  await narration.getByText("Original label").waitFor();
+  await chosen.getByText("Original label").waitFor();
   await checkBase();
   await press("F8");
   await range("changed 3").waitFor();
   await press("Alt+ArrowLeft");
   await range(base.quote).waitFor();
-  await narration.getByText("Original label").waitFor();
+  await chosen.getByText("Original label").waitFor();
   await press("Alt+ArrowRight");
   await range("changed 3").waitFor();
-  await narration.getByText("Other file").waitFor();
+  await chosen.getByText("Other file").waitFor();
   await press("F8");
   await range("submitted version").waitFor();
   await page.getByRole("button", { name: "At", exact: true }).click();
@@ -1235,11 +1210,11 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await source("live version").waitFor();
   await live;
   assert.equal(await page.locator(".code .range").count(), 0);
-  assert.equal(await narration.count(), 0);
+  assert.equal(await chosen.count(), 0);
   const restored = reported(page, "submitted version");
   await press("Alt+ArrowLeft");
   await range("submitted version").waitFor();
-  await narration.getByText("Updated label").waitFor();
+  await chosen.getByText("Updated label").waitFor();
   await restored;
   // A comparison or revision chosen while `d` loads wins, and a key pressed after it.
   const { during, asks, quiet, end } = await heldLoads(page);
@@ -1276,14 +1251,14 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await during(
     previous,
     () => compare.filter({ hasText: "Revision 1" }).waitFor(),
-    () => button("New only").click(),
+    () => setLayout(page, "New only"),
     asks(previous),
   );
   await stays("Revision 1", 2);
   await layout(page, "New only").waitFor();
   await end();
   await change(page, "viewer.revisions_in_bar");
-  await button("Split").click();
+  await setLayout(page, "Split");
   // A show loses to a step of the reader that the daemon hears of later.
   await report(
     page,
@@ -2229,7 +2204,7 @@ export async function checkedRanges(page, root, env, rvw, { agent }) {
     ["Unified", 1, "head", 721, "stable 720"],
   ]) {
     const body = `${layout} ${compare} ${side}`;
-    await page.getByRole("button", { name: layout, exact: true }).click();
+    await setLayout(page, layout);
     const lines = [line, line];
     const shown = reported(page, quote);
     const result = mcp("show", {
@@ -2291,8 +2266,7 @@ export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
   await page.goto(url);
   await page.locator(".code .row").first().waitFor();
   const press = (key) => page.keyboard.press(key);
-  const button = (name) => page.locator(".segment").getByRole("button", { name, exact: true });
-  const on = (name) => page.locator('.segment [aria-pressed="true"]').getByText(name).waitFor();
+  const on = (name) => showing(page, name).waitFor();
   const against = page.locator('.selector[aria-label="Compare with"]');
   const compared = (yes) => against.filter({ [yes ? "hasNotText" : "hasText"]: "None" }).waitFor();
   let gate = Promise.withResolvers();
@@ -2308,13 +2282,13 @@ export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
     });
   // Its rows do not come yet. A choice does not wait for them, and asks for its own.
   await Promise.all([asks("unified"), page.locator('[data-item="slow"] .itemLink').click()]);
-  await Promise.all([asks("split"), button("Split").click()]);
+  await Promise.all([asks("split"), setLayout(page, "Split")]);
   await on("Split");
   for (const [choose, name] of [
-    [() => button("New only").click(), "New only"],
-    [() => button("Unified").click(), "Unified"],
-    [() => button("Changes only").click(), "Changes only"],
-    [() => button("Whole file").click(), "Whole file"],
+    [() => setLayout(page, "New only"), "New only"],
+    [() => setLayout(page, "Unified"), "Unified"],
+    [() => setLayout(page, "Changes only"), "Changes only"],
+    [() => setLayout(page, "Whole file"), "Whole file"],
     [() => press("u"), "New only"],
     [() => press("z"), "Changes only"],
     [() => press("z"), "Whole file"],
@@ -2327,7 +2301,7 @@ export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
   for (const yes of [false, true]) {
     await press("d");
     await compared(yes);
-    await button("Split").waitFor({ state: yes ? "visible" : "detached" });
+    await page.locator(".viewButton").waitFor({ state: yes ? "visible" : "detached" });
   }
   gate.resolve();
   await page.locator(".code.split .row").first().waitFor();
@@ -2337,12 +2311,12 @@ export async function layoutsWhileLoading(page, root, env, rvw, { agent }) {
   await loads.during(
     "d",
     () => compared(false),
-    () => button("New only").click(),
+    () => setLayout(page, "New only"),
     () => on("New only"),
     "s",
     () => on("New only"),
   );
-  await button("New only").waitFor({ state: "detached" });
+  await page.locator(".viewButton").waitFor({ state: "detached" });
   await loads.during(
     "d",
     () => compared(true),
@@ -2609,13 +2583,13 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   // The key's default gives way to a command that the person gave it.
   const config = (...args) => execFileSync(rvw, ["config", ...args], { env, cwd: repo });
   config("set", 'shortcuts.new_side=["Shift-x"]');
-  await page.getByTitle("New only (Shift-x)").waitFor();
+  await page.locator(".menu kbd").getByText("Shift-x").waitFor({ state: "attached" });
   await page.keyboard.press("Shift+X");
-  await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
+  await showing(page, "New only").waitFor();
   config("unset", "shortcuts.new_side");
-  await page.getByTitle("New only (u)").waitFor();
+  await page.locator(".menu kbd").getByText("Shift-x").waitFor({ state: "detached" });
   await page.keyboard.press("u");
-  await page.locator('[title^="New only"][aria-pressed="false"]').waitFor();
+  await showing(page, "Unified").waitFor();
   await marked("1");
   await count(page, "0/3");
   // Before any move the key ticks the first range, and pressing it again changes nothing.
@@ -2654,7 +2628,6 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await marked("700");
   // New only gives way to Split for an old line. Choosing it again hides the
   // range and says so, also after a reload.
-  const pressed = (name) => page.locator('[aria-pressed="true"]').getByText(name).waitFor();
   const code = page.locator(".code");
   for (const key of ["u", "z"]) {
     await code.focus();
@@ -2662,9 +2635,9 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await at(page, "Range 3 of 3 · base line 700 · hidden");
     await page.reload();
     await at(page, "Range 3 of 3 · base line 700 · hidden");
-    await pressed("New only");
+    await showing(page, "New only").waitFor();
   }
-  await pressed("Changes only");
+  await showing(page, "Changes only").waitFor();
   // Another comparison of the file leaves it hidden, and a step to it shows it.
   await page.keyboard.press("d");
   await comparison(page).getByText("None").waitFor();
@@ -2868,7 +2841,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     });
     assert.ok(top > 0 && now >= top, `the list went from ${top} to ${now}`);
     // Find goes on from another item, also to a line that is not loaded.
-    await page.getByRole("button", { name: "Unified", exact: true }).click();
+    await setLayout(page, "Unified");
     await find.getByLabel("Search in the file").fill("stable 80");
     await find.getByText("0 / 11", { exact: true }).waitFor();
     await page.locator('[data-item="last"] .itemLink').click();
@@ -2953,7 +2926,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await at(page, "Range 1 of 1 · head line 300 · hidden");
     // So does an item that opens like that.
     await page.locator('[data-item="many"] .itemLink').click();
-    await page.locator('[aria-pressed="true"]').getByText("Whole file").waitFor();
+    await showing(page, "Whole file").waitFor();
     await page.locator(".code .row").first().waitFor();
     await page.keyboard.press("z");
     await page.locator('[data-item="last"] .itemLink').click();
@@ -3052,7 +3025,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     assert.equal(refused, 1);
     await loads.end();
     // The base range that the item also has does not end New only.
-    await page.locator('[title^="New only"][aria-pressed="true"]').waitFor();
+    await showing(page, "New only").waitFor();
     await page.keyboard.press("u");
     // A reload keeps the range and what is on screen.
     await page.locator(".code .number + .number").first().waitFor();
@@ -3398,7 +3371,63 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.goto(new URL("/", url).href);
     await page.getByRole("button", { name: "Explore thread-test" }).click();
   };
-  list("set", input);
+  // The repository's list is not part of a review, so it waits in a notice there.
+  const wants = page.locator(".messages .bar").filter({ hasText: "author wants to show Explore" });
+  const first = page.locator('[data-item="constructor"].current');
+  assert.equal(list("set", input).offered, true);
+  await wants.waitFor();
+  // It is there again after a reload, and the agent still hears that it waits.
+  await page.reload();
+  await wants.waitFor();
+  await saved(() => Number(!!agent("context", { repo }).not_shown?.offered), 1);
+  await wants.getByRole("button", { name: "Show", exact: true }).click();
+  await first.waitFor();
+  await page.locator(".reading h3").getByText("Explore", { exact: true }).waitFor();
+  // Whoever explores is at its first entry at once.
+  await page.locator('[data-item="__proto__"] .itemLink').click();
+  await first.waitFor({ state: "detached" });
+  const { opening, offered, not_shown } = list("set", input);
+  assert.deepEqual([opening, offered, not_shown], [false, undefined, undefined]);
+  await first.waitFor();
+  // Entries that are added open at the first of them.
+  const extra = { repo, items: [{ id: "more", path, lines: [[300, 300]], section: "More" }] };
+  assert.equal(agent("add-items", extra).not_shown, undefined);
+  await page.locator('[data-item="more"].current').waitFor();
+  // Whoever writes stays there.
+  await page.locator(".source").filter({ hasText: "stable 300" }).hover();
+  await page.keyboard.press("c");
+  const field = page.locator(".blurb textarea");
+  await field.fill("Half");
+  assert.equal(list("set", input).offered, true);
+  await wants.waitFor();
+  assert.equal(await field.inputValue(), "Half");
+  assert.equal(await first.count(), 0);
+  await field.fill("");
+  await page.keyboard.press("Escape");
+  await wants.getByLabel("Dismiss").click();
+  // A list that opens an entry leaves nothing to select again, and one that does not
+  // says so once.
+  const lost = page.locator(".messages .bar").filter({ hasText: "The list changed." });
+  const other = { repo, title: "Other", items: [{ id: "else", path, lines: [[1, 1]] }] };
+  agent("add-items", extra);
+  await page.locator('[data-item="more"].current').waitFor();
+  await page.evaluate(() => {
+    window.told = 0;
+    new MutationObserver((changes) => {
+      for (const { addedNodes } of changes)
+        for (const node of addedNodes)
+          if (node.textContent.includes("The list changed.")) window.told++;
+    }).observe(document.querySelector(".messages"), { childList: true });
+  });
+  list("set", other);
+  await page.locator('[data-item="else"].current').waitFor();
+  list("set", { ...input, quiet: true });
+  await lost.waitFor();
+  assert.equal(await page.evaluate(() => window.told), 1);
+  agent("add-items", extra);
+  await page.locator('[data-item="more"].current').waitFor();
+  await lost.waitFor({ state: "detached" });
+  list("set", { ...input, quiet: true });
   await open();
   await row(page, "300").waitFor();
   // Back leads to the launcher, and a reload stays there. What is open behind

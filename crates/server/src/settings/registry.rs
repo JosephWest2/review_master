@@ -330,7 +330,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         0,
         0,
         85,
-        "Percentage of side panel height for the reading list (minimum 15), or 0 to fit its contents."
+        "Percentage of side panel height for the reading list, which always keeps a few rows, or 0 to fit its contents."
     );
     percentage!(
         "viewer.split_width",
@@ -615,6 +615,14 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         Named("Rename similarity")
     );
     for (key, default, description, scope, repo, placement) in [
+        (
+            "browser.open",
+            false,
+            "Open pages in your browser instead of the desktop app, also those that agents show.",
+            "global",
+            false,
+            Named("Use a browser instead of the app"),
+        ),
         (
             "review.hold_comments",
             s.hold_comments,
@@ -1260,7 +1268,11 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         GUIDELINES,
         Auto,
         TEXT,
-        json!(operations::GUIDANCE),
+        json!(format!(
+            "{} {}",
+            operations::GUIDANCE,
+            operations::EXPLAINING
+        )),
         json!("text"),
         "How to run the review loop.",
         "workflow",
@@ -1284,7 +1296,12 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         "guidance.instructions",
         Auto,
         TEXT,
-        json!(format!("{} {}", operations::SESSION, operations::INDEXING)),
+        json!(format!(
+            "{} {} {}",
+            operations::SESSION,
+            operations::EXPLAINING,
+            operations::INDEXING
+        )),
         json!("text"),
         "MCP server instructions and CLI help.",
         "",

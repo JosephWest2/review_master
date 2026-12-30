@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { changeAndRead } from "./installation.mjs";
 import { frames } from "./navigation.mjs";
-import { news, openRevision, since, whole as wholeReview } from "./responses.mjs";
+import { news, openRevision, setLayout, since, whole as wholeReview } from "./responses.mjs";
 
 const paragraph =
   "The scale is read before the total is written, so that the evening count includes the last basket. ".repeat(
@@ -646,7 +646,7 @@ export async function readReview(page, root, env, rvw) {
   ]);
   await page.goto(placed.items[0].url);
   await at("store/count.txt", "line 60");
-  await button("Split").click();
+  await setLayout(page, "Split");
   await page.locator(".code.split .row.active").waitFor();
   const stands = () =>
     page.evaluate(() => [
@@ -669,7 +669,7 @@ export async function readReview(page, root, env, rvw) {
   await page.keyboard.press("k");
   await at("store/count.txt", "line 60");
   assert.equal((await stands())[0], stood);
-  await button("Unified").click();
+  await setLayout(page, "Unified");
   agent("withdraw", { review_id: placed.review_id });
 
   // Code cannot go down to below a card near the start of a file. There the note opens
@@ -703,7 +703,7 @@ export async function readReview(page, root, env, rvw) {
     [1280, 720, "Unified", true],
   ]) {
     await page.setViewportSize({ width, height });
-    await button(layout).click();
+    await setLayout(page, layout);
     await page.locator(".code").focus();
     await page.keyboard.press("j");
     await at("basket/count.txt", "line 3");
@@ -728,11 +728,11 @@ export async function readReview(page, root, env, rvw) {
   // It gives way when the window leaves no room beside the lines, and comes back with it.
   await page.keyboard.press("j");
   await noteButton("Collapse").waitFor();
-  await button("Split").click();
+  await setLayout(page, "Split");
   await page.setViewportSize({ width: 1000, height: 700 });
   await noteButton("Expand").waitFor();
   await page.setViewportSize({ width: 1280, height: 720 });
-  await button("Unified").click();
+  await setLayout(page, "Unified");
   await noteButton("Collapse").waitFor();
   await page.setViewportSize({ width: 700, height: 800 });
   await noteButton("Expand").waitFor();

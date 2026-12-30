@@ -122,16 +122,19 @@ the front end, say, or a request from its entry point to storage.
 
 **Decision.** An item the owner added stays until the owner removes it. An agent's new list
 replaces the agents' items and keeps the owner's, with their check-offs. Where both name the same
-place there is one entry, and it stays the owner's.
+place there is one entry, and it stays the owner's. In a repository's list, entries of another agent go
+only when the new list's author asks for that.
 
 **Status.** Accepted as built.
 
 **Reason.** Amending a list or sending a new revision could otherwise drop an item the owner had
-added, without anyone being told.
+added, without anyone being told. An agent asked to explain one thing does not know that the list it
+finds is still being read.
 
 **What would change it.** None recorded.
 
-**Alternatives.** An agent's list replaces the whole list: it drops the owner's items.
+**Alternatives.** An agent's list replaces the whole list: it drops the owner's items. Several lists for
+a repository: a picker and a name for each, for something nobody has asked for.
 
 ## D39: Agents can read the reader's ticks
 

@@ -17,7 +17,7 @@ function size(key: string, initial: number, min: number, max: number) {
 }
 
 export const panelWidth = size("viewer.panel_width", 0, 200, 2000);
-export const listHeight = size("viewer.list_height", 0, 15, 85);
+export const listHeight = size("viewer.list_height", 0, 1, 85);
 export const splitWidth = size("viewer.split_width", 50, 20, 80);
 // The share of the pane that comes after the divider.
 export const secondWidth = size("viewer.second_width", 50, 20, 80);
@@ -35,30 +35,48 @@ export const sizes = [
 // property would style everything inside them again in each frame of a drag, and with
 // it all the code.
 const sheet = new CSSStyleSheet();
+sheet.replaceSync(`
+  @layer look {
+    aside {}
+    .panelEdge {}
+    .reading:not(:has(.items[hidden])) {}
+    .splitTrack,
+    .code.split ~ .panBars .panBar:first-child,
+    .split .cell:first-child,
+    .lane[data-side="base"] {}
+    .lane[data-side="head"] {}
+    .panes[data-place="right"] > .secondPane {}
+    .panes[data-place="bottom"] > .secondPane {}
+  }
+`);
 document.adoptedStyleSheets.splice(-1, 0, sheet);
-createRoot(() =>
-  createRenderEffect(() => {
-    const share = (pane: typeof panelWidth) => `round(${pane.value()}%, 1px)`;
-    const width = panelWidth.value() ? `${panelWidth.value()}px` : "22rem";
-    const panel = `min(${width}, var(--panel-max))`;
-    const left = `clamp(min(50%, var(--split-min)), ${share(splitWidth)}, 100% - var(--split-min))`;
-    const list = `height: ${share(listHeight)}; max-height: none;`;
-    sheet.replaceSync(`
-      @layer look {
-        aside { width: ${panel}; }
-        .panelEdge { left: calc(${panel} - 3px); }
-        .reading:not(:has(.items[hidden])) { ${listHeight.value() ? list : ""} }
-        .splitTrack,
-        .code.split ~ .panBars .panBar:first-child,
-        .split .cell:first-child,
-        .lane[data-side="base"] { width: ${left}; }
-        .lane[data-side="head"] { left: calc(${left} + var(--split-handle)); }
-        .panes[data-place="right"] > .secondPane { width: ${share(secondWidth)}; }
-        .panes[data-place="bottom"] > .secondPane { height: ${share(secondHeight)}; }
-      }
-    `);
-  }),
+// Only the values change. A new text for a sheet with a layer styles the whole page.
+const [aside, panelEdge, list, left, right, beside, below] = Array.from(
+  (sheet.cssRules[0] as CSSLayerBlockRule).cssRules,
+  (rule) => (rule as CSSStyleRule).style,
 );
+createRoot(() => {
+  const share = (pane: typeof panelWidth) => `round(${pane.value()}%, 1px)`;
+  createRenderEffect(() => {
+    const width = panelWidth.value() ? `${panelWidth.value()}px` : "22rem";
+    aside.width = `min(${width}, var(--panel-max))`;
+    panelEdge.left = `calc(${aside.width} - 3px)`;
+  });
+  createRenderEffect(() => {
+    list.height = listHeight.value() ? share(listHeight) : "";
+    list.maxHeight = listHeight.value() ? "none" : "";
+  });
+  createRenderEffect(() => {
+    left.width = `clamp(min(50%, var(--split-min)), ${share(splitWidth)}, 100% - var(--split-min))`;
+    right.left = `calc(${left.width} + var(--split-handle))`;
+  });
+  createRenderEffect(() => {
+    beside.width = share(secondWidth);
+  });
+  createRenderEffect(() => {
+    below.height = share(secondHeight);
+  });
+});
 
 let version = 0;
 let writes = Promise.resolve();
@@ -162,7 +180,15 @@ export function Divider(props: {
     if (second) {
       const own = parent.getBoundingClientRect();
       const initial = vertical ? own.width : own.height;
-      return { unit, initial, min: pane.min, max: pane.max };
+      // Such as "min(204.8px, 67%)", as second.css has it for a pane below.
+      const least = getComputedStyle(parent).minHeight;
+      const floors = Array.from(
+        least.matchAll(/([\d.]+)(px|%)/g),
+        ([, n, of]) => (of === "%" ? Number(n) : Number(n) / unit),
+      );
+      const floor = floors.length ? Math.min(pane.max, ...floors) : 0;
+      const min = Math.max(pane.min, floor);
+      return { unit, initial, min, max: pane.max };
     }
     const initial = vertical
       ? edge.left + (panel ? edge.width / 2 : 0) - box.left

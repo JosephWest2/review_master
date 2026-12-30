@@ -405,20 +405,6 @@ function LocationPanel(props: PanelProps) {
       aria-label="Location list"
     >
       <LocationHeader locations={l} close={props.close} />
-      <Show
-        when={
-          l.list()?.tour &&
-          props.viewer() &&
-          l.list()?.locations[l.index()]?.narration
-        }
-      >
-        {(text) => (
-          <div class="narration">
-            <b>Stop {l.index() + 1}</b>
-            <Markdown text={text()} />
-          </div>
-        )}
-      </Show>
       <div
         class="results"
         {...(l.list()?.searched && {
@@ -491,7 +477,7 @@ function LocationPanel(props: PanelProps) {
                       <span class="cut">
                         <Markdown
                           plain
-                          text={hit.reason ?? hit.narration ?? ""}
+                          text={hit.reason ?? ""}
                           events={hit.events}
                         />
                       </span>

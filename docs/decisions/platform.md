@@ -3,15 +3,18 @@
 ## D1: Application shell
 
 **Decision.** Electron, as a thin window around the web client the daemon serves. The same client
-also opens in a paired browser on the same machine.
+also opens in a paired browser on the same machine. A command or an agent that opens a page starts
+the app. A browser is used only when a person asks for it, once or with a setting.
 
 **Status.** Accepted 2026-12-12; the shell's details (pairing, link handoff, installation) are
 proposed.
 
 **Reason.** From the owner's daily use: an app-mode browser window closes with the browser, is
 hard to find in the window switcher and cannot be brought forward, so links from a chat open new
-tabs. The tool has one window and a launcher, not tabs. Electron's costs (download size, memory,
-packaging) fall on the project, not on the person installing it.
+tabs. A browser that opened by itself when the app was closed did the same, and an agent then said
+that something was on screen that nobody saw. The tool has one window and a launcher, not tabs.
+Electron's costs (download size, memory, packaging) fall on the project, not on the person
+installing it.
 
 **What would change it.** The client inside Electron missing the scroll, open or cold-link
 [budgets](../budgets.md). The native option would then be reconsidered.
