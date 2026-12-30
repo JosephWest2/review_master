@@ -64,49 +64,6 @@ function alike(all: Unanswered[]) {
     );
   return Object.fromEntries(Object.entries(all[0].input).filter(same));
 }
-/** What a choice is about, whatever was chosen. */
-function subject({ input }: Unanswered) {
-  const { repo, review_id, revision, base_revision, exploration_id } = input;
-  const mark = input.mark as { path: string } | undefined;
-  return JSON.stringify(
-    mark
-      ? [review_id, revision, base_revision, exploration_id, mark.path]
-      : [repo, review_id, revision, input.item],
-  );
-}
-/**
- * The choices to send with a page that goes away, each with the one that speaks for it:
- * itself, or a later one that replaces it. If the browser does not take them all, those
- * with little to send go first, as most are saved that way. For one entry the newest go
- * first, and nothing older than one that has to stay behind.
- */
-function fitting(
-  all: Unanswered[],
-  left: number,
-  size: (choice: Unanswered) => number,
-) {
-  const subjects = new Map<string, Unanswered[]>();
-  for (const choice of [...all].reverse()) {
-    const about = subject(choice);
-    subjects.set(about, [...(subjects.get(about) ?? []), choice]);
-  }
-  const speaks = new Map<Unanswered, Unanswered>();
-  for (const choices of [...subjects.values()].sort(
-    ([a], [b]) => size(a) - size(b),
-  )) {
-    let whole: Unanswered | undefined;
-    for (const choice of choices) {
-      if (!whole) {
-        const needs = size(choice);
-        if (needs > left) break;
-        left -= needs;
-        if (!choice.input.range) whole = choice;
-      }
-      speaks.set(choice, whole ?? choice);
-    }
-  }
-  return speaks;
-}
 // What a person ticks off goes out one after another, with a number of this page. When
 // the page goes away, all that has no answer goes out together, in order. It is one
 // request, as the browser has six connections, and the daemon leaves out what comes late.
@@ -124,16 +81,20 @@ export function inTurn() {
       return { action, input: Object.fromEntries(own) };
     };
     const size = (value: object) => bytes(JSON.stringify(value)) + 1;
-    const left = room() - size({ shared, choices: [] });
-    const speaks = fitting(all, left, (choice) => size(short(choice)));
-    const sent = all.filter((choice) => speaks.get(choice) === choice);
+    // The one under way always, as the daemon takes a lower number that it never saw for
+    // one that was replaced. Then the newest, so that none is lost to an older one.
+    let from = all.length;
+    let left = room() - size({ shared, choices: [short(all[0])] });
+    while (from > 1 && left >= size(short(all[from - 1])))
+      left -= size(short(all[--from]));
+    const sent = [all[0], ...all.slice(from)];
     const choices = sent.map(short);
     const answers = request<Outcome[]>("choices", { shared, choices });
+    const lost = Error(`Choices not saved, as the page closed: ${from - 1}`);
     for (const choice of all) {
-      const by = speaks.get(choice);
       choice.left = answers.then((outcomes) => {
-        if (!by) throw Error("The page closed before this was saved.");
-        const one = outcomes[sent.indexOf(by)];
+        const one = outcomes[sent.indexOf(choice)];
+        if (!one) throw lost;
         if ("error" in one) throw Error(one.error);
         return one.answer;
       });

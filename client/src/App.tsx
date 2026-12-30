@@ -162,6 +162,7 @@ type Panel =
 interface Message {
   text: string;
   toast?: "brief" | "failed" | "kept";
+  error?: unknown;
   appearance?: string[];
   // Who changed which settings. The next change of the same replaces it.
   repeats?: string;
@@ -746,8 +747,12 @@ export function App() {
   const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
   // What it returns takes the message back.
   const fail = (e: unknown) => {
-    const message = { text: reason(e), unreached: e instanceof TypeError };
-    setMessages((messages) => [...messages, message]);
+    const unreached = e instanceof TypeError;
+    const message = { text: reason(e), unreached, error: e };
+    // Choices that were lost together share one.
+    setMessages((messages) =>
+      messages.some((m) => m.error === e) ? messages : [...messages, message],
+    );
     return () => setMessages((items) => items.filter((m) => m !== message));
   };
   // A new toast replaces the one on screen. A kept one stays until dismissed.
