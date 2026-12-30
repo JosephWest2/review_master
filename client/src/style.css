@@ -637,7 +637,7 @@ header {
 .slides .scrim {
   &[hidden] {
     inset: 0;
-    z-index: 1;
+    z-index: 2;
     opacity: 0;
     translate: none;
   }
@@ -1192,7 +1192,7 @@ main {
 .note {
   position: absolute;
   inset: 0 0 auto;
-  z-index: 2;
+  z-index: 1;
   min-height: 100%;
   overflow: auto;
   align-items: start;
@@ -2499,7 +2499,7 @@ textarea {
     display: block;
     position: absolute;
     inset: 0;
-    z-index: 1;
+    z-index: 2;
     --rest: #05080e80;
     --over: var(--rest);
     --down: var(--rest);
