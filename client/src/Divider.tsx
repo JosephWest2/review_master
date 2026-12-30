@@ -30,9 +30,10 @@ export const sizes = [
   secondHeight,
 ];
 
-// The sizes are set on the elements that have them, by rules, before the person's own
-// stylesheet. A custom property would style everything inside them again in each
-// frame of a drag, and with it all the code.
+// The sizes are set on the elements that have them, by rules in the layer of the
+// settings, so that any rule of the person's own stylesheet wins. A custom
+// property would style everything inside them again in each frame of a drag, and with
+// it all the code.
 const sheet = new CSSStyleSheet();
 document.adoptedStyleSheets.splice(-1, 0, sheet);
 createRoot(() =>
@@ -43,16 +44,18 @@ createRoot(() =>
     const left = `clamp(min(50%, var(--split-min)), ${share(splitWidth)}, 100% - var(--split-min))`;
     const list = `height: ${share(listHeight)}; max-height: none;`;
     sheet.replaceSync(`
-      aside { width: ${panel}; }
-      .panelEdge { left: calc(${panel} - 3px); }
-      .reading:not(:has(.items[hidden])) { ${listHeight.value() ? list : ""} }
-      .splitTrack,
-      .code.split ~ .panBars .panBar:first-child,
-      .split .cell:first-child,
-      .lane[data-side="base"] { width: ${left}; }
-      .lane[data-side="head"] { left: calc(${left} + var(--split-handle)); }
-      .panes[data-place="right"] > .secondPane { width: ${share(secondWidth)}; }
-      .panes[data-place="bottom"] > .secondPane { height: ${share(secondHeight)}; }
+      @layer look {
+        aside { width: ${panel}; }
+        .panelEdge { left: calc(${panel} - 3px); }
+        .reading:not(:has(.items[hidden])) { ${listHeight.value() ? list : ""} }
+        .splitTrack,
+        .code.split ~ .panBars .panBar:first-child,
+        .split .cell:first-child,
+        .lane[data-side="base"] { width: ${left}; }
+        .lane[data-side="head"] { left: calc(${left} + var(--split-handle)); }
+        .panes[data-place="right"] > .secondPane { width: ${share(secondWidth)}; }
+        .panes[data-place="bottom"] > .secondPane { height: ${share(secondHeight)}; }
+      }
     `);
   }),
 );
