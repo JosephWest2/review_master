@@ -183,7 +183,7 @@ async function twoPlaces(page, url) {
   assert.equal(page.url(), address);
   assert.equal(await top(main(page)), before);
 
-  // Escape closes a list in it and leaves the pane, as a reload of the page does.
+  // The keys close a list in it first. A reload of the page keeps the pane.
   await point(page, "return add198(count)", "add198", "head", code);
   await press("w");
   const list = second(page).locator(".navigationResults");
@@ -192,7 +192,6 @@ async function twoPlaces(page, url) {
   assert.ok(arrow, "the list is not at its name");
   await press("Escape");
   await gone(list);
-  for (let i = 0; i < 2; i++) await press("Escape");
   await page.reload();
   await code.locator(".currentRange").filter({ hasText: "function add199" }).waitFor();
   await press("q");

@@ -11,6 +11,8 @@ const initial = {
   "viewer.open_summary": false,
   "viewer.hover_cards": true,
   "viewer.second_pane": "auto" as "auto" | "right" | "bottom",
+  "viewer.close_first": "pointed" as "pointed" | "newest",
+  "viewer.rest_ms": 150,
   "viewer.pin_limit": 3,
   "viewer.usage_rows": 8,
   "viewer.earlier_lists": 8,

@@ -32,6 +32,7 @@ import {
   viewerComparison,
   viewerWindows,
 } from "./actions.mjs";
+import { closesWhatIsPointedAt } from "./active.mjs";
 import { behaviourSettings } from "./behaviour.mjs";
 import { exerciseClient, reviewSettings } from "./client.mjs";
 import {
@@ -1667,6 +1668,7 @@ async function installed(t, part, pages, phase) {
   await secondPane(page, root, env, rvw);
   phase("desktop closing letter");
   await closingLetter(page, code.review, window);
+  await closesWhatIsPointedAt(page, code.review, window);
   phase("desktop pinned lists");
   await pinnedLists(page, code.review, window);
   assert.deepEqual(await page.pageErrors(), []);

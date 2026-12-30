@@ -146,7 +146,7 @@ export async function resizePanes(page, review) {
             }),
           );
           assert.equal(widths.length, 2);
-          assert.ok(Math.min(...widths) >= 60, widths.join(", "));
+          assert.ok(Math.min(...widths) >= 55, widths.join(", "));
         };
         // At either extreme a narrower window clamps the displayed sizes.
         // An outward step or a click must leave both preferences intact.

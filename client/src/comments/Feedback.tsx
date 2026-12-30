@@ -8,6 +8,7 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { opens } from "../active";
 import {
   type Comparison,
   type Interval,
@@ -42,7 +43,9 @@ import {
   resolve,
   standing,
   type Thread,
+  unsaved,
 } from "./model";
+import { Sign } from "./Sign";
 import "./feedback.css";
 
 interface Draft {
@@ -167,16 +170,18 @@ export function feedback(
     view()?.entry?.review.status !== "withdrawn" && count() > 0;
   const unread = (t: Thread) =>
     t.comments.some((c, i) => c.by === "agent" && i >= (seen()[t.id] ?? 0));
-  // Whether an agent's wait covers a push made in this window.
-  const heard = () => {
+  // Whether an agent's wait covers a push made in this window. Nothing is sent of a
+  // review that has ended. Each poll answers it anew, so the marks go by the result.
+  const heard = createMemo(() => {
     const v = view();
-    return listening().some(([watch, name]) =>
+    if (!active()) return;
+    return listening()?.some(([watch, name]) =>
       v?.entry
         ? (watch === "review" && name === v.entry.review.id) ||
           (watch === "session" && name === v.entry.review.session)
         : watch === "repo" && name === v?.repo,
     );
-  };
+  });
   const [before, setBefore] = createSignal<Thread[]>([]);
   createEffect(() => {
     const { review_id, base_revision: revision } = snapshot();
@@ -248,6 +253,18 @@ export function feedback(
       else ((inSecond && second.viewer()) || viewer())?.focus();
     }
     inSecond = false;
+  }
+  // The box and the list, each without the other.
+  function closeBox() {
+    setDrafts(saved);
+    setOpen(undefined);
+    if (!menu()) close();
+  }
+  function closeMenu() {
+    setMenu(false);
+    if (prior instanceof HTMLElement && prior.isConnected)
+      prior.focus({ preventScroll: true });
+    else if (!open()) close();
   }
   createEffect(() => {
     if (!menu()) return;
@@ -711,22 +728,18 @@ export function feedback(
         return;
       const last = t.comments.at(-1);
       const draft = drafts()[t.id];
+      const { kind, text } = standing(t, heard());
       result.push({
         side: left ? "base" : side,
         line: a.lines[0],
         columns: columnsOf(a),
-        kind:
-          draft || last?.draft
-            ? "draft"
-            : t.state === "resolved"
-              ? "resolved"
-              : "comment",
+        kind: draft ? "draft" : kind,
         id: t.id,
         localDraft: !!draft,
         unread: unread(t),
         title: draft
           ? `${draft.held === undefined ? "Draft reply" : "Draft"} · ${draft.body.split("\n")[0]}`
-          : `${last?.draft ? "Held" : last?.push ? "Push" : t.state} · ${last?.session ?? "You"} · ${last?.body.split("\n")[0]}`,
+          : `${text} · ${last?.session ?? "You"} · ${last?.body.split("\n")[0]}`,
         open: (row) => discussion(t, row, left, false, v),
       });
     }
@@ -747,8 +760,11 @@ export function feedback(
         open: (row) => resume(d, row, a, v),
       });
     }
-    for (const t of threads()) append(t);
-    if (base_revision) for (const t of before()) append(t, true);
+    // The first one on a line gives the mark its sign, so one that needs the person.
+    const byTurn = (all: Thread[]) =>
+      [...all].sort((a, b) => standing(a).rank - standing(b).rank);
+    for (const t of byTurn(threads())) append(t);
+    if (base_revision) for (const t of byTurn(before())) append(t, true);
     return result;
   }
   const marks = createMemo(() => marksOf(source(), viewer()));
@@ -823,7 +839,7 @@ export function feedback(
     }),
   );
   function toggleMenu() {
-    if (menu()) return close();
+    if (menu()) return closeMenu();
     prior = document.activeElement;
     setDrafts(saved);
     setSelected(0);
@@ -867,12 +883,6 @@ export function feedback(
   }
   const commands = (): Command[] => [
     { id: "feedback", run: toggleMenu },
-    {
-      id: "close",
-      name: "Keep draft and close",
-      enabled: !!open(),
-      run: () => close(),
-    },
     {
       id: "post",
       enabled: active() && !!open(),
@@ -965,6 +975,7 @@ export function feedback(
           data-area="comments"
           ref={(menu) => {
             fades(menu);
+            opens(menu, closeMenu, { scrolls: ".feedbackRows" });
             menu.addEventListener("keydown", pageKey);
           }}
         >
@@ -1002,24 +1013,21 @@ export function feedback(
                     const anchor = thread
                       ? place(thread)
                       : (spots(draft)[0] ?? draft.anchor);
-                    const location = { data: anchor, summary: "" };
-                    const text = { by: "human", at: 0, draft: true } as const;
+                    const outdated = thread?.outdated ?? isLost(draft);
                     return {
+                      ...unsaved(anchor, body, !!push),
                       id: at.id,
-                      revision: null,
-                      state: "open",
-                      claimed_by: null,
-                      addressed_in: null,
-                      outdated: thread?.outdated ?? isLost(draft),
-                      original: location,
-                      anchor: location,
-                      comments: [{ ...text, body, push: !!push }],
+                      outdated,
                     };
                   });
                   const first = () => t().comments[0];
-                  const stands = createMemo(() => standing(t()));
+                  const stands = createMemo(() => {
+                    const at = row();
+                    if (!("draft" in at)) return standing(t(), heard());
+                    const text = at.draft.push ? "Draft · push" : "Draft";
+                    return { kind: "draft" as const, text, rank: 1 };
+                  });
                   const label = () => describe(place(t()));
-                  const held = () => t().comments.filter((c) => c.draft).length;
                   return (
                     <button
                       type="button"
@@ -1029,8 +1037,6 @@ export function feedback(
                       aria-selected={selected() === start() + i}
                       classList={{
                         current: selected() === start() + i,
-                        waitingPush: first().push && stands().rank === 1,
-                        answered: stands().rank === 0,
                       }}
                       style={{
                         height: `${height()}px`,
@@ -1038,13 +1044,7 @@ export function feedback(
                       }}
                       onClick={() => pick(row())}
                     >
-                      <b>
-                        {first().push
-                          ? "Push"
-                          : first().by === "agent"
-                            ? "Agent"
-                            : "Comment"}
-                      </b>
+                      <Sign kind={stands().kind} />
                       <small title={label()}>
                         {t().outdated
                           ? "Outdated · "
@@ -1057,11 +1057,8 @@ export function feedback(
                           <bdi dir="ltr">{label()}</bdi>
                         </span>
                       </small>
-                      <strong>
-                        {"draft" in row() ? "Draft" : stands().text}
-                        {held() > (first().draft ? 1 : 0)
-                          ? ` · ${held()} held`
-                          : ""}
+                      <strong class="cut" classList={{ [stands().kind]: true }}>
+                        {stands().text}
                       </strong>
                       <div class="cut">
                         {first().body.trim() || t().original.quote}
@@ -1144,7 +1141,10 @@ export function feedback(
           hold={hold()}
           canPush={!!d.anchor?.lines && !d.thread}
           push={push()}
-          heard={heard()}
+          stands={standing(
+            current() ?? unsaved(d.anchor, "", push(), hold() && !push()),
+            heard(),
+          )}
           togglePush={(value, body) => {
             setPush(value);
             save(d, body);
@@ -1156,7 +1156,7 @@ export function feedback(
           send={(body) => send(d, body)}
           discard={() => send(d, "", true)}
           state={changeState}
-          close={() => close()}
+          close={closeBox}
         />
       )}
     </Show>
