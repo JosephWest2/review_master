@@ -2569,6 +2569,7 @@ Count all three.`,
   await code.focus();
   await press("r");
   await press("1");
+  await press("Enter");
   const before = await code.evaluate((el) => el.scrollTop);
   agent("amend", { review_id, revision: 1, title: "Autumn harvest", mode: "non_blocking" });
   await find(".toolbar h1").filter({ hasText: "Autumn harvest" }).waitFor();
