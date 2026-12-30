@@ -771,6 +771,37 @@ async function folded(page, noted) {
   await page.setViewportSize(size);
 }
 
+// A pane that opens with a sideways scroll bar moves its line by the height that the
+// bar leaves.
+async function movesWithBar(page, url) {
+  const size = page.viewportSize();
+  const code = second(page).locator(".code");
+  for (const [width, height] of [
+    [700, 900],
+    [620, 700],
+  ]) {
+    await change(page, "viewer.second_pane", "right");
+    await page.setViewportSize({ width, height });
+    await open(page, url);
+    await second(page).locator(".panBar").first().waitFor();
+    const at = async () => {
+      await frames(page);
+      const down = (await y(code, "function add200")) - (await code.boundingBox()).y;
+      return [down, await code.evaluate((el) => el.clientHeight)];
+    };
+    const [before, from] = await at();
+    await page.keyboard.press("Shift+V");
+    await page.locator(".panes[data-place=bottom]").waitFor();
+    const [now, to] = await at();
+    const wanted = (before * to) / from;
+    assert.ok(Math.abs(now - wanted) < 1, `the line went to ${now}, not ${wanted}`);
+    await page.keyboard.press("q");
+    await gone(second(page));
+  }
+  await change(page, "viewer.second_pane", "auto");
+  await page.setViewportSize(size);
+}
+
 // Past where the pane or a short reading list stops, the edge stays under the pointer
 // until there, and what is saved is the size that shows.
 async function limits(page, url) {
@@ -855,6 +886,7 @@ export async function secondPane(page, root, env, rvw, browser) {
     await moves(page, url);
     await thereAndBack(page, url);
     await folded(page, noted.url);
+    await movesWithBar(page, url);
     await limits(page, url);
   }
   await versions(
