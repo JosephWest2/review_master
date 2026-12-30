@@ -1444,7 +1444,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
     for (name, text, help) in [
         (
             "list",
-            "This is on screen now, open at its first entry with the note. It needs no show.",
+            "This is on screen now, open at the first of these entries. It needs no show.",
             "Added to the reply when a reading list or new entries came on screen. Leave empty to hide it.",
         ),
         (
