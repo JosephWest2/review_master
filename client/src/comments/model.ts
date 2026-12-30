@@ -1,5 +1,6 @@
 import {
   type Comparison,
+  called,
   type Interval,
   request,
   type Side,
@@ -47,6 +48,8 @@ export interface Thread {
   // The person's reply or change of the state is the latest.
   person_last?: boolean;
   claimed_by: string | null;
+  // The agent whose wait returned a push that nobody has claimed.
+  received_by?: string;
   addressed_in: number | null;
   outdated: boolean;
   original: Location;
@@ -80,24 +83,29 @@ export function answer(t: Thread) {
   return t.comments.findIndex((c, i) => i > 0 && c.by === "agent" && !c.draft);
 }
 
-// Each has a sign of its own in feedback.css: "push" waits for the next agent, and
-// "heard" is a push while an agent waits for it.
+/** The name of an agent within a sentence. */
+export const agentName = (session: string) =>
+  called(session).replace(/^An agent$/, "an agent");
+
+// Each has a sign of its own in feedback.css: "push" is one that no agent has yet, and
+// "received" one that an agent has and has not claimed.
 export type Kind =
   | "draft"
   | "held"
   | "comment"
   | "push"
-  | "heard"
+  | "received"
   | "taken"
   | "answered"
   | "resolved";
 
 // Where a comment stands, for its mark, its box and the list. The rank says whether
 // it is the person's turn (0), an agent's (1) or nobody's (2). `heard` says whether an
-// agent waits for pushes here, and is undefined if that is not known.
+// agent waits for pushes here, or did since the box was opened. It is undefined without
+// a connection. Nobody works on a review that has `ended`.
 export function standing(
   t: Thread,
-  heard?: boolean,
+  { heard, ended }: { heard?: boolean; ended?: boolean } = {},
 ): { kind: Kind; text: string; rank: number } {
   const said = t.comments.filter((c) => !c.draft);
   const held = t.comments.length - said.length;
@@ -107,7 +115,7 @@ export function standing(
       text: `Held${held > 1 ? ` · ${held}` : ""}`,
       rank: 1,
     };
-  const at = published(t, said, heard);
+  const at = published(t, said, heard, ended);
   if (!held) return at;
   return { ...at, kind: "held", text: `${at.text} · ${held} held` };
 }
@@ -115,6 +123,7 @@ function published(
   t: Thread,
   said: Comment[],
   heard?: boolean,
+  ended?: boolean,
 ): ReturnType<typeof standing> {
   const replied = said.at(-1)?.by === "human";
   const answered = answer(t) >= 0;
@@ -124,14 +133,29 @@ function published(
   }
   if (t.person_last || (replied && t.state === "open")) {
     const rank = 1;
-    if (t.claimed_by)
-      return { kind: "taken", text: `Taken by ${t.claimed_by}`, rank };
+    if (t.claimed_by && !ended)
+      return {
+        kind: "taken",
+        text: `Taken by ${agentName(t.claimed_by)}`,
+        rank,
+      };
     // Only the push itself goes to who waits for pushes, and not what follows it.
     if (!said[0].push || answered)
       return { kind: "comment", text: "Sent", rank };
-    if (heard) return { kind: "heard", text: "Push · agent waiting", rank };
-    const next = heard === undefined ? "" : " · for the next agent";
-    return { kind: "push", text: `Push${next}`, rank };
+    const got = t.received_by;
+    if (got && !ended)
+      return {
+        kind: "received",
+        text: `Push · received by ${agentName(got)}`,
+        rank,
+      };
+    // One that is not sent yet has no id.
+    const waits = !t.id && heard;
+    const next = waits
+      ? " · an agent has been waiting"
+      : " · for the next agent";
+    const known = heard !== undefined && !ended;
+    return { kind: "push", text: `Push${known ? next : ""}`, rank };
   }
   const text = {
     addressed: "Addressed",

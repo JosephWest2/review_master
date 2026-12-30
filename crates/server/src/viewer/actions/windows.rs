@@ -638,9 +638,9 @@ mod tests {
             tokio::task::yield_now().await;
             let watch = rvw_core::Watch::Scope("/repo".into());
             let until = rvw_core::Until::Push;
-            api.store
-                .wait("s".into(), watch, None, until, Duration::ZERO)
-                .await
+            let store = api.store.clone();
+            let long = Duration::from_secs(3600);
+            tokio::spawn(async move { store.wait("s".into(), watch, None, until, long).await });
         };
         // The paused clock moves only when every task is idle. This one never is, so
         // a poll cannot reach its own end. The limit guards against a hang.
