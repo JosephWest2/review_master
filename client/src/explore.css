@@ -350,10 +350,6 @@ button.selector[aria-busy="true"] {
 }
 .lane[data-side="base"] {
   right: auto;
-  width: var(--left-size);
-}
-.lane[data-side="head"] {
-  left: calc(var(--left-size) + var(--split-handle));
 }
 .attached,
 .attached .results {

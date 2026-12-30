@@ -80,14 +80,7 @@ import {
 } from "./commands";
 import { feedback } from "./comments/Feedback";
 import { within } from "./comments/model";
-import {
-  Divider,
-  listHeight,
-  loadSizes,
-  panelWidth,
-  sizes,
-  splitWidth,
-} from "./Divider";
+import { Divider, listHeight, loadSizes, panelWidth, sizes } from "./Divider";
 import { Explorer, type ExplorerActions, type Page as Tree } from "./Explorer";
 import { type BuildState, type Notice, stream } from "./events";
 import {
@@ -4120,16 +4113,6 @@ export function App() {
               // Only a press slides the panel. Resizing the window does not.
               classList={{ slides: panelChoice() !== undefined }}
               inert={launcher()}
-              style={{
-                "--panel-width": panelWidth.value()
-                  ? `${panelWidth.value()}px`
-                  : "22rem",
-                "--list-max": listHeight.value() ? "85%" : "49%",
-                "--list-height": listHeight.value()
-                  ? `${listHeight.value()}%`
-                  : "auto",
-                "--split-width": `${splitWidth.value()}%`,
-              }}
             >
               <button
                 type="button"
