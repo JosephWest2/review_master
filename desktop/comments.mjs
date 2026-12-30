@@ -288,19 +288,12 @@ export async function openWhileTyping(
   await page.locator(".source").filter({ hasText: "label 2" }).first().waitFor();
 }
 
-// With a push editor open, the line follows a wait that starts and one that stops.
+// With a push editor open, what it says follows a wait that starts and one that stops.
 export async function listeningLine(page, rvw, options, deaf, ...watches) {
   const box = page.locator(".blurb");
-  const yes = box.getByText("An agent is listening.");
-  const no = box.getByText("No agent is listening. The next one will get this.");
+  const yes = box.getByText("Push · agent waiting", { exact: true });
+  const no = box.getByText("Push · for the next agent", { exact: true });
   await no.waitFor();
-  // Narrow enough for the longer line to wrap.
-  const width = (value) =>
-    box.evaluate((el, w) => {
-      el.style.width = w;
-      return new Promise(requestAnimationFrame);
-    }, value);
-  await width("14rem");
   const size = await box.boundingBox();
   const start = (watch) =>
     spawn(rvw, ["wait", "--until", "push", ...watch], { ...options, stdio: "ignore" });
@@ -329,9 +322,8 @@ export async function listeningLine(page, rvw, options, deaf, ...watches) {
     await no.waitFor();
     assert.equal(await yes.isVisible(), false);
   }
-  await width("");
   await box.getByRole("checkbox", { name: "Push" }).uncheck();
-  assert.equal(await box.locator(".listening").count(), 0);
+  assert.equal((await no.count()) + (await yes.count()), 0);
   await box.getByRole("checkbox", { name: "Push" }).check();
 }
 
@@ -451,12 +443,12 @@ export async function browserComments(
   agent("reply", { thread_id, claim: true, body: "Live reply" });
   await page.locator(".reply summary").filter({ hasText: "Live reply" }).waitFor();
   const state = page.locator(".threadState");
-  const claim = state.filter({ hasText: "Claimed by author" });
+  const claim = state.filter({ hasText: "Taken by author" });
   await claim.waitFor();
   agent("reply", { thread_id, release: true });
   await claim.waitFor({ state: "detached" });
   agent("reply", { thread_id, state: "resolved" });
-  await state.getByText("resolved", { exact: true }).waitFor();
+  await state.getByText("Resolved", { exact: true }).waitFor();
   await state.getByText("by agent author", { exact: true }).waitFor();
   assert.equal(await under(), id);
   assert.deepEqual(await left.boundingBox(), row);
@@ -464,7 +456,7 @@ export async function browserComments(
   await page.keyboard.type("!");
   assert.equal(await field.inputValue(), "Still typin!g");
   await page.getByRole("button", { name: "Reopen", exact: true }).click();
-  await state.getByText("open", { exact: true }).waitFor();
+  await state.getByText("Sent", { exact: true }).waitFor();
   assert.doesNotMatch(await state.textContent(), /by agent/);
   // The button is gone. The next letters belong to the reply, not to shortcuts.
   const typesOn = async () => {
@@ -483,15 +475,15 @@ export async function browserComments(
   agent("reply", { thread_id, state: "declined", body: "No change needed" });
   await code.locator(".marker.unread").waitFor();
   await marker.click();
-  await page.getByText("declined", { exact: true }).waitFor();
+  await page.getByText("Declined", { exact: true }).waitFor();
   await state.getByText("by agent author", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Resolve", exact: true }).click();
-  await page.getByText("resolved", { exact: true }).first().waitFor();
+  await state.getByText("Resolved", { exact: true }).waitFor();
   assert.doesNotMatch(await state.textContent(), /by agent/);
   // An agent takes away the button that has the focus.
   await page.getByRole("button", { name: "Reopen", exact: true }).focus();
   agent("reply", { thread_id, state: "open" });
-  await page.locator(".threadState strong").filter({ hasText: "open" }).waitFor();
+  await page.locator(".threadState strong").filter({ hasText: "Answered" }).waitFor();
   assert.equal(await field.evaluate((n) => document.activeElement === n), true);
   await state.getByText("by agent author", { exact: true }).waitFor();
   assert.equal(await field.inputValue(), "Still typin!g");
@@ -539,7 +531,7 @@ export async function browserComments(
   await page.locator(".reply").filter({ hasText: "Selection" }).waitFor();
   await code.locator(".active").filter({ hasText: "result" }).waitFor();
   await page.getByRole("button", { name: "Resolve", exact: true }).click();
-  await page.locator(".threadState strong").filter({ hasText: "resolved" }).waitFor();
+  await page.locator(".threadState strong").filter({ hasText: "Resolved" }).waitFor();
   await press("Escape");
   const resolved = code.locator(".marker.resolved");
   await resolved.waitFor();
@@ -551,6 +543,34 @@ export async function browserComments(
       return mark.right < source.left && mark.top >= source.top && mark.bottom <= source.bottom;
     }),
   );
+
+  // The margin around the sign opens it too, over the full height of the row. A press
+  // that leaves it marks lines, and one on the number beside it only goes to the line.
+  const [x, y, below, digit] = await resolved.evaluate((el) => {
+    const cell = el.parentElement;
+    const { left, bottom } = cell.getBoundingClientRect();
+    const next = cell.closest(".row").nextElementSibling.getBoundingClientRect();
+    const number = cell.querySelector(".number").getBoundingClientRect();
+    const padding = parseFloat(getComputedStyle(cell.querySelector(".number")).paddingRight);
+    return [left + 22, bottom - 2, next.top + 5, number.right - padding - 2];
+  });
+  await page.mouse.click(x, y);
+  await page.locator(".reply").filter({ hasText: "Selection" }).waitFor();
+  await press("Escape");
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, below, { steps: 3 });
+  await page.mouse.up();
+  await press("c");
+  await page
+    .locator(".blurbTitle")
+    .getByText(/ lines \d+–\d+/)
+    .first()
+    .waitFor();
+  await press("Escape");
+  await press("Escape");
+  await page.mouse.click(digit, y);
+  assert.equal(await page.locator(".blurb").count(), 0);
 
   // Pause the location lookup and the subsequent page load independently.
   // Neither gap can turn the previous active row into a comment target.
@@ -690,7 +710,7 @@ export async function browserComments(
   await field.press("Control+Enter");
   await field.waitFor({ state: "detached" });
   await feedback.filter({ hasText: "1 held" }).waitFor();
-  await code.locator(".marker.draft").click();
+  await code.locator(".marker.held").click();
   // What is written there changes the held comment.
   await preserveReply(held, "Private change", "Held comment");
   await field.fill("");
@@ -1291,7 +1311,7 @@ export async function feedbackList(page, root, { agent }) {
     await send("ceiling =", "Should this limit be configurable?", "p");
     await send("Math.min", "How long is the first retry delayed?", "p");
     await press("t");
-    await rows.nth(2).filter({ hasText: "Waiting" }).waitFor();
+    await rows.nth(2).filter({ hasText: "Sent" }).waitFor();
     assert.match(await rows.first().textContent(), /Held/);
     const thread_id = agent("wait", { reviews: [review_id], until: "push" }).events.at(-1).thread
       .id;
@@ -1301,7 +1321,7 @@ export async function feedbackList(page, root, { agent }) {
       body: "The first retry waits 500 ms. The delay then doubles up to 30 seconds.",
     });
     await rows.nth(2).filter({ hasText: "Answered" }).waitFor();
-    assert.match(await rows.nth(1).textContent(), /Waiting/);
+    assert.match(await rows.nth(1).textContent(), /Sent/);
     await press("ArrowDown");
     await press("j");
     await press("Enter");
@@ -1312,7 +1332,7 @@ export async function feedbackList(page, root, { agent }) {
       .filter({ hasText: "500 ms" })
       .waitFor();
     await button("Resolve").click();
-    await page.locator(".threadState strong").filter({ hasText: "resolved" }).waitFor();
+    await page.locator(".threadState strong").filter({ hasText: "Resolved" }).waitFor();
     // The list says where each comment is that the footer counts as held.
     await field.fill("Is that per client?");
     await field.press("Control+Enter");
@@ -1337,7 +1357,7 @@ export async function feedbackList(page, root, { agent }) {
     await press("Escape");
     // It is an agent's turn then. What the agent does to it leaves the row in its place.
     await press("t");
-    await rows.nth(2).getByText("Waiting · 1 held", { exact: true }).waitFor();
+    await rows.nth(2).getByText("Sent · 1 held", { exact: true }).waitFor();
     agent("reply", { thread_id, state: "addressed" });
     await rows.nth(2).getByText("Addressed · 1 held", { exact: true }).waitFor();
     agent("reply", { thread_id, state: "resolved" });
