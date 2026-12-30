@@ -310,6 +310,12 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             add($key,$placement,NUMBER,json!($value),json!({"minimum":$min,"maximum":$max}),$description,"","global",false,$restart)
         };
     }
+    // Where a person dragged an edge to, so not only whole numbers.
+    macro_rules! percentage {
+        ($key:expr,$value:expr,$min:expr,$max:expr,$description:expr) => {
+            add($key,Hidden("Appearance"),("number",None),json!($value),json!({"minimum":$min,"maximum":$max}),$description,"","global",false,false)
+        };
+    }
     number!(
         "viewer.panel_width",
         0,
@@ -319,41 +325,33 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
         false,
         Hidden("Appearance")
     );
-    number!(
+    percentage!(
         "viewer.list_height",
         0,
         0,
         85,
-        "Percentage of side panel height for the reading list (minimum 15), or 0 to fit its contents.",
-        false,
-        Hidden("Appearance")
+        "Percentage of side panel height for the reading list (minimum 15), or 0 to fit its contents."
     );
-    number!(
+    percentage!(
         "viewer.split_width",
         50,
         20,
         80,
-        "Percentage of split view width for the left side.",
-        false,
-        Hidden("Appearance")
+        "Percentage of split view width for the left side."
     );
-    number!(
+    percentage!(
         "viewer.second_width",
         50,
         20,
         80,
-        "Percentage of the width that the second pane takes to the right of the code.",
-        false,
-        Hidden("Appearance")
+        "Percentage of the width that the second pane takes to the right of the code."
     );
-    number!(
+    percentage!(
         "viewer.second_height",
         40,
         20,
         80,
-        "Percentage of the height that the second pane takes below the code.",
-        false,
-        Hidden("Appearance")
+        "Percentage of the height that the second pane takes below the code."
     );
     add(
         EDITOR,
@@ -1789,6 +1787,10 @@ impl Declaration {
             "integer" => v.as_u64().is_some_and(|n| {
                 n >= self.accepted["minimum"].as_u64().unwrap()
                     && n <= self.accepted["maximum"].as_u64().unwrap()
+            }),
+            "number" => v.as_f64().is_some_and(|n| {
+                n >= self.accepted["minimum"].as_f64().unwrap()
+                    && n <= self.accepted["maximum"].as_f64().unwrap()
             }),
             "boolean" => v.is_boolean(),
             _ if self.accepted["color"].is_string() => {
