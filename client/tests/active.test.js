@@ -198,20 +198,26 @@ test("a list inside the second pane goes before it", () => {
   const pane = open("pane");
   const inner = new Element("inner", pane, { code: true });
   const list = open("list", { parent: inner });
-  // The code of the pane is code, like that of the main one.
+  // Its code is part of the pane.
   move(inner);
   assert.equal(name(), "list");
-  const summary = open("summary");
-  move(list);
+  const summary = open("summary", { step: () => assert.fail("not the code") });
+  move(inner);
+  assert.equal(name(), "list");
+  // The keys that move are for the code there.
+  assert.ok(!active.moves(arrow(inner)));
+  list.close();
+  assert.equal(name(), "pane");
+  move(code);
+  assert.equal(name(), "pane");
   move(summary);
-  move(inner);
   assert.equal(name(), "summary");
-  summary.close();
-  // Its bar is not.
-  move(pane);
-  assert.equal(name(), "list");
+});
+
+test("what is out of sight closes last", () => {
+  const pane = open("pane");
+  const list = open("list", { parent: pane });
   assert.equal(active.lastOf([pane, undefined]), pane);
-  // One that is out of sight goes last.
   list.hidden = true;
   assert.equal(name(), "pane");
   pane.close();

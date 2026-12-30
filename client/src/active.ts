@@ -37,12 +37,9 @@ const thingAt = (target: Element) =>
       (a, b) => (a && b.el.contains(a.el) ? a : b),
       undefined,
     );
-// The code of either pane is code.
-function spotAt(target: Element): Spot {
-  const thing = thingAt(target);
-  const code = target.closest(".readingSurface");
-  return code && (!thing || thing.el.contains(code)) ? "code" : thing;
-}
+// The code of the second pane is part of that pane, which can be closed.
+const spotAt = (target: Element): Spot =>
+  thingAt(target) ?? (target.closest(".readingSurface") ? "code" : undefined);
 
 // A list whose name is out of sight comes after everything that shows.
 const shown = ({ el }: Thing) => !el.inert && el.checkVisibility();
@@ -161,18 +158,13 @@ function use(target: EventTarget | null) {
 }
 // A touchpad goes on after the fingers left it. Only the start of a turn counts, so
 // that a jump or something that opens meanwhile keeps the keys.
-let turned: { over?: Spot | Element; at: number } = {
-  at: Number.NEGATIVE_INFINITY,
-};
+let turned: { spot?: Spot; at: number } = { at: Number.NEGATIVE_INFINITY };
 function wheel(e: WheelEvent) {
   // With Ctrl it zooms.
   if (e.ctrlKey || !(e.target instanceof Element)) return;
   const last = turned;
-  const spot = spotAt(e.target);
-  // Each pane has a turn of its own.
-  const pane = spot === "code" && e.target.closest(".readingSurface");
-  turned = { over: pane || spot, at: e.timeStamp };
-  if (turned.over !== last.over || turned.at - last.at > 200) use(e.target);
+  turned = { spot: spotAt(e.target), at: e.timeStamp };
+  if (turned.spot !== last.spot || turned.at - last.at > 200) use(e.target);
 }
 document.addEventListener("pointermove", move, true);
 document.addEventListener(

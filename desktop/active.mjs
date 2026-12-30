@@ -98,7 +98,20 @@ export async function closesWhatIsPointedAt(page, review, window) {
     await press("q");
     await gone(list);
     assert.ok(await pane.isVisible());
+    // The pointer on the code of the pane chooses the pane, and Summary stays.
+    await press("i");
+    await active(summary);
+    await page.mouse.move(x + 90, y + 30, { steps: 3 });
+    await active(pane);
+    await press("q");
+    await gone(pane);
+    assert.ok(await summary.isVisible());
+    await press("q");
+    await gone(summary);
     // Marked text goes before the pane too.
+    await moveToName(page, "lineTotal(12)", "lineTotal", "head");
+    await press("v");
+    await pane.locator(".currentRange").first().waitFor();
     const text = await moveToName(page, "salesTax(net);", "salesTax", "head");
     await page.mouse.down();
     await page.mouse.move(text[0] + 60, text[1], { steps: 4 });
