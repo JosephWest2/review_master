@@ -478,7 +478,7 @@ impl Api {
         // The person can have left the entry since. Nothing has to load here, so the
         // window says at once what became of it.
         if !keeps.is_null()
-            && let Some(mut now) = windows.after_last(&id).await
+            && let Some(mut now) = windows.after_last(&id, &repo).await
         {
             for key in [
                 "snapshot",

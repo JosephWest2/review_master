@@ -25,6 +25,12 @@ struct Choice {
 fn chooses(action: &str, v: &Value) -> bool {
     matches!(action, "check_item" | "check_range") || action == "read_files" && !v["mark"].is_null()
 }
+/// What its turn is about: a list, or the marks in a comparison.
+pub(crate) fn line_of(action: &str, v: &Value) -> String {
+    let marks = action == "read_files";
+    let version = marks.then(|| &v["exploration_id"]);
+    json!([marks, v["repo"], v["review_id"], version]).to_string()
+}
 pub(super) fn review(v: &Value) -> Result<Id> {
     core::review_id::parse::<serde_json::Error>(v.as_str().unwrap_or_default())
         .map_err(|_| invalid("Expected a review id such as rv_1"))
@@ -921,19 +927,12 @@ impl Api {
 
     /// A tick or a mark. It has its turn before anything is asked of Git, which can take
     /// longer for it than for the one after it.
-    async fn take_choice(&self, action: &str, mut v: Value) -> Result<Value> {
+    pub(crate) async fn take_choice(&self, action: &str, mut v: Value) -> Result<Value> {
         let turn = v.as_object_mut().and_then(|fields| fields.remove("turn"));
         let turn = decode(turn.unwrap_or_default())?;
-        let marks = action == "read_files";
-        let list = json!([
-            marks,
-            v["repo"],
-            v["review_id"],
-            marks.then(|| &v["exploration_id"])
-        ]);
-        let mut line = self.turns.line(list.to_string()).await;
+        let mut line = self.turns.line(line_of(action, &v)).await;
         let newest = line.take(turn);
-        if marks {
+        if action == "read_files" {
             if !newest {
                 v["mark"].take();
             }

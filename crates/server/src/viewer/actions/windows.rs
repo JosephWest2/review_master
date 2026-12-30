@@ -254,7 +254,7 @@ impl Windows {
     }
     /// What a window has on screen once it has taken up all that was shown to it. One
     /// that nobody sees can take longer.
-    pub(super) async fn after_last(&self, id: &str) -> Option<Value> {
+    pub(super) async fn after_last(&self, id: &str, repo: &str) -> Option<Value> {
         let settled = async {
             loop {
                 let taken = self.taken.notified();
@@ -262,7 +262,8 @@ impl Windows {
                 taken.as_mut().enable();
                 let context = {
                     let entries = self.entries();
-                    let w = entries.get(id)?;
+                    // Nothing about another project that the person went to.
+                    let w = entries.get(id).filter(|w| w.repo == repo)?;
                     w.queue.is_empty().then(|| w.context.clone())
                 };
                 if context.is_some() {
