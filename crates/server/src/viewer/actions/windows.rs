@@ -602,7 +602,7 @@ mod tests {
         windows.entries().insert(returned.id.clone(), returned);
         assert!(
             windows
-                .publish(selected, false, Some(json!({})), shot, json!({}))
+                .publish(selected, false, Some((json!({}), None)), shot, json!({}))
                 .is_err()
         );
     }
@@ -689,7 +689,13 @@ mod tests {
         let id = opening.id.clone();
         let start = opening.seen;
         windows
-            .publish(opening, true, Some(json!({})), shot.clone(), json!({}))
+            .publish(
+                opening,
+                true,
+                Some((json!({}), None)),
+                shot.clone(),
+                json!({}),
+            )
             .unwrap();
         // Time spent in the system opener counts toward the routing lifetime.
         tokio::time::advance(Duration::from_secs(1)).await;
@@ -849,7 +855,7 @@ mod tests {
             .publish(
                 selected,
                 false,
-                Some(command),
+                Some((command, None)),
                 shot,
                 json!({"include":"old","exclude":"new"}),
             )
