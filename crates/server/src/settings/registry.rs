@@ -697,7 +697,7 @@ pub static REGISTRY: LazyLock<BTreeMap<String, Declaration>> = LazyLock::new(|| 
             "Leave out items you have checked off. Applies until you use the button on the reading list in a window.",
             "checked done unread filter"),
         ("viewer.expand_notes", OPENING, "Unfold notes", json!(true), switch(),
-            "Open the note of an item as a card over the code. Applies to the next item or file you open.", "collapse agent note"),
+            "Open the note of an item as a card over the code, where that leaves its lines in view. Applies to the next item or file you open.", "collapse agent note"),
         ("viewer.open_summary", OPENING, "Open the summary", json!(false), switch(),
             "Applies to the next review you open.", "description agent overview"),
         ("review.after_check", OPENING, "After checking off", json!("next_with_x"),
