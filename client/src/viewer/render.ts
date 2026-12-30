@@ -2143,7 +2143,10 @@ export function renderCode(
     wasAt = now;
     if (height !== pane) hint.clear();
     height = pane;
-    if (width !== host.clientWidth) {
+    const resized =
+      width !== host.clientWidth || leftWidth !== track.clientWidth;
+    let rewrap = wrap && resized;
+    if (resized) {
       width = host.clientWidth;
       leftWidth = track.clientWidth;
       for (const [i, node] of lines) {
@@ -2157,12 +2160,20 @@ export function renderCode(
     // Wrapped lines get their new heights as they are drawn, around this one. Those
     // that come into view then can move it once more.
     let at = y;
-    for (let i = 0, was = Number.NaN; i < 5 && was !== host.scrollTop; i++) {
-      was = host.scrollTop;
-      if (wrap) draw(row, 0, { into: 0, y: at });
+    function keep() {
       const line = heights.top(row + 1) - heights.top(row);
       at = Math.min(y, Math.max(0, pane - line));
       host.scrollTop = heights.top(row) - at;
+    }
+    // At the same width they have their heights. Scroll first, so that no line is
+    // drawn for a place that is left at once.
+    if (!rewrap) keep();
+    for (let i = 0, was = Number.NaN; i < 5 && was !== host.scrollTop; i++) {
+      was = host.scrollTop;
+      if (rewrap) draw(row, 0, { into: 0, y: at });
+      else if (wrap) draw();
+      rewrap = false;
+      keep();
     }
     draw();
     const to = host.scrollTop;

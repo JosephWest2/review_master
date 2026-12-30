@@ -25,11 +25,9 @@
   background: var(--panel);
 }
 .panes[data-place="right"] > .secondPane {
-  width: var(--second-width);
   border-left: 1px solid var(--edge);
 }
 .panes[data-place="bottom"] > .secondPane {
-  height: var(--second-height);
   /* In a low window its bar and about six lines, while the code keeps a third. */
   min-height: min(12.8rem, 67%);
   border-top: 1px solid var(--edge);
