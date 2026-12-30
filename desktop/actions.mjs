@@ -1818,6 +1818,8 @@ async function lostReport(page, agent, mcp, repo, view) {
 // Start in an already registered window. Hold the comparison load, then
 // queue an inherited comparison and an explicit change behind it.
 async function inFlightShows(page, agent, mcp, review, path, scenario) {
+  // A reload would keep the comparison of the last scenario, and leave nothing to load.
+  await page.goto("about:blank");
   await page.goto(review.items[0].url);
   const initial = reported(page, "label 2");
   await page
@@ -3003,14 +3005,15 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.goBack();
     await marked("100–101");
     // A key after the show leaves the comparison, for the same line of the new side.
-    const kept = { path, side: "base", lines: [700, 700], quote: "stable 700", reason: "Here" };
+    // Lines of the open entry would need no load.
+    const kept = { path, side: "base", lines: [750, 750], quote: "stable 750", reason: "Here" };
     await saved(() => Number(!agent("context", { review_id }).snapshot.exploration_id), 1);
     await during(() => agent("show", { review_id, locations: [kept] }), "d");
     await compared(false);
     await loads.quiet();
-    await page.locator("footer").getByText("head line 701").waitFor();
+    await page.locator("footer").getByText("head line 751").waitFor();
     await page.goBack();
-    await page.locator("footer").getByText("base line 700").waitFor();
+    await page.locator("footer").getByText("base line 750").waitFor();
     await compared(true);
     await page.goBack();
     await marked("100–101");
@@ -3396,8 +3399,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const pointed = (a, b) =>
     page.waitForFunction(
       (lines) =>
-        [...document.querySelectorAll(".code .currentRange .source")]
-          .map((el) => el.textContent.replace("stable ", ""))
+        [...document.querySelectorAll(".code .currentRange .number")]
+          .map((el) => el.textContent)
           .join() === lines,
       [a, b].join(),
     );
