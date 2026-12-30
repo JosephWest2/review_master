@@ -664,8 +664,8 @@ export async function readReview(page, root, env, rvw) {
   });
   await page.keyboard.press("Alt+ArrowDown");
   await at("basket/count.txt", "measured");
-  const [step] = await stands();
-  assert.ok(step >= card, `the change at ${step} px, and the card down to ${card} px`);
+  const [change] = await stands();
+  assert.ok(change >= card, `the change at ${change} px, and the card down to ${card} px`);
   await page.keyboard.press("k");
   await at("store/count.txt", "line 60");
   assert.equal((await stands())[0], stood);
@@ -719,6 +719,12 @@ export async function readReview(page, root, env, rvw) {
     await noteButton("Collapse").waitFor();
   }
   assert.equal(await page.evaluate(() => window.covered), undefined);
+  // A card that opened by itself leaves the page keys to the code.
+  await page.keyboard.press("PageDown");
+  await page.waitForFunction(
+    () => !/line 60$/.test(document.querySelector(".code .row.active").textContent),
+  );
+  assert.equal(await page.locator(".note.expanded").evaluate((el) => el.scrollTop), 0);
   // It gives way when the window leaves no room beside the lines, and comes back with it.
   await page.keyboard.press("j");
   await noteButton("Collapse").waitFor();

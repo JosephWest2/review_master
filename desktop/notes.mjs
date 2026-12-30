@@ -216,6 +216,19 @@ export async function fileNotes(page, review, window) {
       await bar.click(padding);
       await expanded();
     }
+    // With the pointer on the card that goes first, also under a list.
+    await point(page, "function countCalls", "countCalls");
+    await page.keyboard.press("w");
+    await list.locator(".results button").first().waitFor();
+    await bar.hover(padding);
+    await page.locator(".note[data-foremost]").waitFor();
+    await page.keyboard.press("q");
+    await folded();
+    assert.equal(await list.count(), 1);
+    await page.keyboard.press("q");
+    await list.waitFor({ state: "detached" });
+    await bar.click(padding);
+    await expanded();
     // Find and a second pane would be under the card, which closes for them.
     await page.keyboard.press("Control+f");
     await folded();
