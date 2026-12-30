@@ -564,7 +564,7 @@ export async function browserComments(
   await press("c");
   await page
     .locator(".blurbTitle")
-    .getByText(/ lines \d+–\d+/)
+    .getByText(/ · \d+–\d+$/)
     .first()
     .waitFor();
   await press("Escape");
@@ -1311,7 +1311,7 @@ export async function feedbackList(page, root, { agent }) {
     await send("ceiling =", "Should this limit be configurable?", "p");
     await send("Math.min", "How long is the first retry delayed?", "p");
     await press("t");
-    await rows.nth(2).filter({ hasText: "Sent" }).waitFor();
+    await rows.nth(2).filter({ hasText: "Push · " }).waitFor();
     assert.match(await rows.first().textContent(), /Held/);
     const thread_id = agent("wait", { reviews: [review_id], until: "push" }).events.at(-1).thread
       .id;
@@ -1321,7 +1321,7 @@ export async function feedbackList(page, root, { agent }) {
       body: "The first retry waits 500 ms. The delay then doubles up to 30 seconds.",
     });
     await rows.nth(2).filter({ hasText: "Answered" }).waitFor();
-    assert.match(await rows.nth(1).textContent(), /Sent/);
+    assert.match(await rows.nth(1).textContent(), /Push · /);
     await press("ArrowDown");
     await press("j");
     await press("Enter");
