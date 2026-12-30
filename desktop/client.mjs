@@ -2649,8 +2649,9 @@ Count all three.`,
   await setting.waitFor();
   assert.equal(typeof interrupted.after, "number");
   assert.deepEqual(resumed, interrupted);
+  // The answer that Undo gave back is still chosen.
   await press("r");
-  await press("1");
+  await find("dialog .option[aria-pressed=true]").waitFor();
   await note.fill("Ready.");
   // The launcher opens in front of a comment that is being written.
   const recorded = Promise.withResolvers();
