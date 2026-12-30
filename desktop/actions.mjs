@@ -2604,12 +2604,13 @@ async function lastChoice(page, env, rvw, repo, path) {
   );
   await own.close();
 
-  // More than the browser lets outlive a page. One message says how many were lost.
-  const lines = Array.from({ length: 60 }, (_, i) => [i + 1, i + 1]);
-  const large = items.map((item, i) => ({ ...item, lines: lines.toSpliced(i % 60, 1) }));
+  // More than the browser lets outlive a page. One message says how many were lost. A
+  // few long entries, as the page loads the list again for each choice.
+  const lines = Array.from({ length: 256 }, (_, i) => [i + 700, i + 700]);
+  const large = items.slice(0, 30).map((item, i) => ({ ...item, lines: lines.toSpliced(i, 1) }));
   list("set", { repo, title: "Large", items: large, quiet: true, replace: true });
   await page.reload();
-  await page.locator('[data-item="n100"]').waitFor();
+  await page.locator('[data-item="n30"]').waitFor();
   const held = Promise.withResolvers();
   const hold = async (route) => {
     await held.promise;
@@ -2617,17 +2618,15 @@ async function lastChoice(page, env, rvw, repo, path) {
   };
   await page.route("**/owner/check_item", hold, { times: 1 });
   await page.evaluate(() => {
-    for (const box of document.querySelectorAll("[data-item] input")) {
-      box.click();
-      box.click();
-    }
+    for (const box of document.querySelectorAll("[data-item] input")) box.click();
     // As if it went into the browser's cache, from which it comes back.
     dispatchEvent(new Event("pagehide"));
   });
   held.resolve();
   const lost = page.locator(".messages").getByText("not saved, as the page closed");
-  await lost.waitFor();
-  await page.locator(".item.read").first().waitFor({ state: "detached" });
+  await lost.first().waitFor();
+  const kept = 30 - Number((await lost.first().textContent()).split(": ")[1]);
+  await page.waitForFunction((n) => document.querySelectorAll(".item.read").length === n, kept);
   assert.equal(await lost.count(), 1);
   list("set", { repo, title: "Last", items: [], quiet: true });
 }
