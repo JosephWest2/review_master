@@ -112,14 +112,12 @@ export async function closesWhatIsPointedAt(page, review, window) {
     await moveToName(page, "lineTotal(12)", "lineTotal", "head");
     await press("v");
     await pane.locator(".currentRange").first().waitFor();
-    const text = await moveToName(page, "salesTax(net);", "salesTax", "head");
+    // Waits until the code beside the new pane follows the pointer.
+    const text = await point(page, "salesTax(net);", "salesTax");
     await page.mouse.down();
     await page.mouse.move(text[0] + 60, text[1], { steps: 4 });
-    // The mark follows the pointer in the next frame.
-    await frames(page);
     await page.mouse.up();
-    const marked = () => page.evaluate(() => CSS.highlights.get("selection")?.size ?? 0);
-    assert.ok(await marked());
+    await page.waitForFunction(() => CSS.highlights.get("selection")?.size);
     await press("Escape");
     await page.waitForFunction(() => !CSS.highlights.get("selection")?.size);
     assert.ok(await pane.isVisible());
