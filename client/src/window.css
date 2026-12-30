@@ -163,22 +163,24 @@ dialog .windowButtons {
   }
 }
 @container window (max-width: 30.77rem) {
-  /* Let search use the full width below the window controls. */
-  .window-controls .launcher header {
+  /* Let search use the full width, in the desktop window below its controls. A
+     browser gets the same. */
+  :root .launcher header {
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: max(2rem, var(--controls-height)) auto;
+    grid-template-rows: max(2rem, var(--controls-height, 0px)) auto;
     padding: 0 var(--inset) var(--inset);
     gap: 0 0.2rem;
   }
-  .window-controls .launcher .start {
+  :root .launcher .start {
     grid-column: 1 / -1;
-    margin-inline: var(--controls-left) var(--controls-right);
+    margin-inline: var(--controls-left, 0) var(--controls-right, 0);
   }
-  .window-controls .launcher input {
+  :root .launcher input {
     width: 100%;
+    margin-bottom: 0;
     padding-inline: 0.5rem;
   }
-  .window-controls .launcher header button {
+  :root .launcher header button {
     padding-inline: 0.25rem;
   }
 }
