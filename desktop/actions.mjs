@@ -2594,7 +2594,9 @@ async function lastChoice(page, env, rvw, repo, path) {
     pause("SIGCONT");
   }
   await page.reload();
+  // The untick of n50 comes last.
   await page.locator('.item.read[data-item="n100"]').waitFor();
+  await page.locator('.item:not(.read)[data-item="n50"]').waitFor();
   const read = page.locator(".item.read").evaluateAll((all) => all.map((i) => i.dataset.item));
   assert.deepEqual(
     await read,
