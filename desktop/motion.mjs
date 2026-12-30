@@ -115,14 +115,19 @@ async function plain(page, cdp) {
 
 // Lists the text of controls that is hard to read in one of these states, and what
 // loses its colour there: text most of it, and what is no text any.
-async function faint(page, cdp, states) {
+async function faint(page, cdp, settled, states) {
+  // A late answer can draw the lists again.
+  await settled();
   const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
   const selector = "button, select, summary, .pressable";
   const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector });
   const found = [];
   const force = async (forcedPseudoClasses) => {
     for (const nodeId of nodeIds)
-      await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses });
+      await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses }).catch((e) => {
+        // A notice can have gone by itself.
+        if (!/Could not find node/.test(e.message)) throw e;
+      });
   };
   for (const state of states) {
     await force(state);
@@ -216,7 +221,7 @@ async function controls(page, settled) {
       await changeAndRead(page, { "viewer.color_scheme": theme });
       // In the dark schemes only text that is pressed can be fainter.
       const states = [[], ["hover"], ...(theme.endsWith("Light") ? [["hover", "active"]] : [])];
-      assert.deepEqual(await faint(page, cdp, states), [], theme);
+      assert.deepEqual(await faint(page, cdp, settled, states), [], theme);
     }
   };
   await page.locator(".cap .filter").click();
@@ -227,7 +232,7 @@ async function controls(page, settled) {
   const light = ["viewer.colors.panel", "viewer.colors.text_muted"];
   await changeAndRead(page, { [light[0]]: "#f0f0f0", [light[1]]: "#5a5a5a" });
   await page.locator(".item input").first().check();
-  const numbers = (await faint(page, cdp, [[], ["hover"]])).filter((text) =>
+  const numbers = (await faint(page, cdp, settled, [[], ["hover"]])).filter((text) =>
     /^hover [12] \d/.test(text),
   );
   assert.deepEqual(numbers, []);
