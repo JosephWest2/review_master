@@ -149,3 +149,38 @@ fn after_the_app_closed_a_show_needs_a_new_one() {
     app.read_to_string(&mut String::new()).unwrap();
     assert!(refusal(open(&h, &rvw, &["show"])).contains("Nothing is on screen: "));
 }
+
+/// An app that is started in a sandbox made for the command goes with it, so none is.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_app_that_would_end_with_the_command_is_not_started() {
+    let h = Home::repo();
+    // The daemon is there, as when the person's own command started it.
+    success(h.agent().arg("list").output().unwrap());
+    let rvw = package(&h, ": > \"$HOME/started\"; exit 3");
+    let inside = |args: &[&str]| {
+        let mut command = open(
+            &h,
+            Path::new("/usr/bin/unshare"),
+            &["--user", "--map-root-user"],
+        );
+        command
+            .args(["--pid", "--fork", "--kill-child", "--mount-proc"])
+            .args(args);
+        command
+    };
+    // Some systems let only root make one.
+    if !inside(&["/bin/true"])
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        eprintln!("Skipped: no namespace can be made here");
+        return;
+    }
+    let said = refusal(inside(&[rvw.to_str().unwrap(), "."]));
+    assert!(
+        said.contains("Nothing is on screen: this command runs in a sandbox"),
+        "{said}"
+    );
+    assert!(!h.root.path().join("started").exists());
+}

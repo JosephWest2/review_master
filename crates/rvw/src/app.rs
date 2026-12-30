@@ -42,6 +42,26 @@ fn display() -> bool {
     cfg!(target_os = "macos") || set("DISPLAY") || set("WAYLAND_DISPLAY")
 }
 
+/// Whether this runs in a sandbox made for the command, such as `bwrap --unshare-pid`.
+/// Its first process then started just before, and its end ends all others. A sandbox
+/// around a whole session is older, and the app can run as long as that.
+#[cfg(target_os = "linux")]
+fn fleeting() -> bool {
+    use rustix::{param::clock_ticks_per_second, time};
+    let Ok(stat) = fs::read_to_string("/proc/1/stat") else {
+        return false;
+    };
+    // The name before the other fields can have spaces.
+    let fields = stat.rsplit_once(')').map(|(_, rest)| rest);
+    let started = fields.and_then(|rest| rest.split_whitespace().nth(19)?.parse::<u64>().ok());
+    let now = time::clock_gettime(time::ClockId::Boottime).tv_sec as u64;
+    started.is_some_and(|ticks| now.saturating_sub(ticks / clock_ticks_per_second()) < 10)
+}
+#[cfg(not(target_os = "linux"))]
+fn fleeting() -> bool {
+    false
+}
+
 /// The app takes the running daemon and never replaces it, whichever version it is.
 fn start(app: &Path, dir: &Path) -> Result<tokio::process::Child> {
     let mut command = std::process::Command::new(app);
@@ -88,6 +108,11 @@ pub async fn show(dir: &Path, target: &str) -> Result<Shown> {
     if !display() {
         bail!(
             "Nothing is on screen: there is no display here to start the Review Master app on. Once the person has opened the app, try again."
+        );
+    }
+    if fleeting() {
+        bail!(
+            "Nothing is on screen: this command runs in a sandbox that ends every process with it, also the Review Master app. Once the person has opened the app, try again."
         );
     }
     // Commands at the same moment start one app. The others then find its window.
