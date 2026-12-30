@@ -995,9 +995,8 @@ export function renderCode(
   // Where the line that is read was before the second pane opened, moved or changed
   // size. Each later change starts from there and not from the one before, until the
   // reader scrolls, goes to another line when the code is back `there`, or something
-  // else gives the pane another place. `read` is the line that is read by now, `to`
-  // where the code was put, and `under` the line that came to be under a pointer at
-  // rest.
+  // else gives the pane another place. `read` is the line that is read by now, and
+  // `to` where the code was put.
   const noted = (row: number) => ({
     row,
     read: row,
@@ -1007,7 +1006,6 @@ export function renderCode(
     height,
     width,
     to: drawnTop,
-    under: active,
     there: false,
   });
   let kept: ReturnType<typeof noted> | undefined;
@@ -2139,7 +2137,7 @@ export function renderCode(
         ? chosen
         : typeof opened === "number" && inView(opened)
           ? opened
-          : inView(active) && active !== last?.under
+          : inView(active)
             ? active
             : (last?.read ?? heights.row(drawnTop));
     // Back where it was, another line that the reader went to since starts anew.
@@ -2194,7 +2192,6 @@ export function renderCode(
     draw();
     start.read = row;
     start.to = host.scrollTop;
-    start.under = active;
     // The end of the file can keep it off.
     const off = heights.top(start.row) - y - start.to;
     start.there = back && width === start.width && Math.abs(off) < 1;
