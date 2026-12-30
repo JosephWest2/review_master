@@ -548,6 +548,7 @@ header {
   font-weight: 500;
 }
 .feedbackButton .says {
+  margin-left: -0.15rem;
   max-width: 16rem;
 }
 .summaryToggle svg {
