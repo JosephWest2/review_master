@@ -52,7 +52,8 @@ A feature that cannot work without setup is justified on this page, and its setu
 - Nothing takes focus from a field you are typing in, such as a reply arriving or a notice
   appearing. Single letters are commands on the code, so stolen focus turns typing into commands.
 - A control fills the bar or row it sits in, and its hover colour shows the whole area that
-  reacts. There is no dead space around a small button.
+  reacts. There is no dead space around a small button: *Respond* is painted smaller than the bar, and
+  takes a click over its full height.
 - When rows change height (the window is resized, the font changes, wrapped lines are measured
   again), the row under the pointer stays where it is on screen.
 - When the interface size changes, a list keeps its first visible row, and its chosen row stays in
