@@ -542,9 +542,12 @@ impl Api {
                     .add_items(session.clone(), key, target, decode(v["items"].take())?)
                     .await?;
                 let mut result = json!({"items":items(&added,url.as_deref())});
-                if url.is_none() && v["quiet"] != true {
-                    let title = db.reading_list(scope.clone()).await?.title;
-                    self.show_list(session, scope, &title, added.first(), &mut result)
+                // A retry can come after the list was removed.
+                if url.is_none()
+                    && v["quiet"] != true
+                    && let Ok(list) = db.reading_list(scope).await
+                {
+                    self.show_list(session, list.scope, &list.title, added.first(), &mut result)
                         .await;
                 }
                 result
