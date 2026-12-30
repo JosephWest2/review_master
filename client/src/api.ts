@@ -1,5 +1,5 @@
 // Keep browser pairing and request policy in the same module used by handoff.js.
-import { owner, unpaired } from "../public/session.js";
+import { bytes, owner, room, unpaired } from "../public/session.js";
 import type { Thread } from "./comments/model";
 import type { MarkdownEvent } from "./Markdown";
 
@@ -49,24 +49,115 @@ export async function response(
   }
   return response;
 }
-// What a person sets goes out one after another, so that the last choice counts. A page
-// that goes away sends at once what still waits for its turn, as nobody else would.
+type Outcome = { answer: unknown } | { error: string };
+interface Unanswered {
+  action: string;
+  input: Record<string, unknown>;
+  // Its part of the answer to all of them.
+  left?: Promise<unknown>;
+}
+/** The fields that all of them have alike. They are sent once, to leave room for more. */
+function alike(all: Unanswered[]) {
+  const same = ([key, value]: [string, unknown]) =>
+    all.every(
+      ({ input }) => JSON.stringify(input[key]) === JSON.stringify(value),
+    );
+  return Object.fromEntries(Object.entries(all[0].input).filter(same));
+}
+/** What a choice is about, whatever was chosen. */
+function subject({ input }: Unanswered) {
+  const { repo, review_id, revision, base_revision, exploration_id } = input;
+  const mark = input.mark as { path: string } | undefined;
+  return JSON.stringify(
+    mark
+      ? [review_id, revision, base_revision, exploration_id, mark.path]
+      : [repo, review_id, revision, input.item],
+  );
+}
+/**
+ * The choices to send with a page that goes away, each with the one that speaks for it:
+ * itself, or a later one that replaces it. If the browser does not take them all, those
+ * with little to send go first, as most are saved that way. For one entry the newest go
+ * first, and nothing older than one that has to stay behind.
+ */
+function fitting(
+  all: Unanswered[],
+  left: number,
+  size: (choice: Unanswered) => number,
+) {
+  const subjects = new Map<string, Unanswered[]>();
+  for (const choice of [...all].reverse()) {
+    const about = subject(choice);
+    subjects.set(about, [...(subjects.get(about) ?? []), choice]);
+  }
+  const speaks = new Map<Unanswered, Unanswered>();
+  for (const choices of [...subjects.values()].sort(
+    ([a], [b]) => size(a) - size(b),
+  )) {
+    let whole: Unanswered | undefined;
+    for (const choice of choices) {
+      if (!whole) {
+        const needs = size(choice);
+        if (needs > left) break;
+        left -= needs;
+        if (!choice.input.range) whole = choice;
+      }
+      speaks.set(choice, whole ?? choice);
+    }
+  }
+  return speaks;
+}
+// What a person ticks off goes out one after another, with a number of this page. When
+// the page goes away, all that has no answer goes out together, in order. It is one
+// request, as the browser has six connections, and the daemon leaves out what comes late.
 export function inTurn() {
+  const page = crypto.randomUUID();
+  let turn = 0;
   let last: Promise<unknown> = Promise.resolve();
-  const waiting = new Set<() => unknown>();
+  const open = new Set<Unanswered>();
   window.addEventListener("pagehide", () => {
-    for (const go of [...waiting]) go();
+    const all = [...open];
+    if (all.every(({ left }) => left)) return;
+    const shared = alike(all);
+    const short = ({ action, input }: Unanswered) => {
+      const own = Object.entries(input).filter(([key]) => !(key in shared));
+      return { action, input: Object.fromEntries(own) };
+    };
+    const size = (value: object) => bytes(JSON.stringify(value)) + 1;
+    const left = room() - size({ shared, choices: [] });
+    const speaks = fitting(all, left, (choice) => size(short(choice)));
+    const sent = all.filter((choice) => speaks.get(choice) === choice);
+    const choices = sent.map(short);
+    const answers = request<Outcome[]>("choices", { shared, choices });
+    for (const choice of all) {
+      const by = speaks.get(choice);
+      choice.left = answers.then((outcomes) => {
+        if (!by) throw Error("The page closed before this was saved.");
+        const one = outcomes[sent.indexOf(by)];
+        if ("error" in one) throw Error(one.error);
+        return one.answer;
+      });
+      // Nobody asks for it if the choice gets an answer of its own.
+      choice.left.catch(() => {});
+    }
   });
   return {
-    send<T>(ask: () => Promise<T>) {
-      let sent: Promise<T> | undefined;
-      const go = () => {
-        waiting.delete(go);
-        sent ??= ask();
-        return sent;
+    send<T>(action: string, input: object) {
+      const choice: Unanswered = {
+        action,
+        input: { ...input, page, turn: ++turn },
       };
-      waiting.add(go);
-      const answer = last.then(go);
+      open.add(choice);
+      const go = () =>
+        choice.left ??
+        request(action, choice.input).catch((error) => {
+          // The page came back, and the browser had ended this one.
+          if (choice.left) return choice.left;
+          throw error;
+        });
+      const answer = last
+        .then(go)
+        .finally(() => open.delete(choice)) as Promise<T>;
       last = answer.catch(() => {});
       return answer;
     },
@@ -218,13 +309,14 @@ export function checked(checks: Checks, item: Item) {
   return Object.hasOwn(checks, item.id);
 }
 export function checkItem(
+  send: ReturnType<typeof inTurn>["send"],
   destination: ListDestination,
   item: Item,
   read: boolean,
   range?: RangeRef,
 ) {
   // An older daemon refuses the range action instead of checking the item.
-  return request(range ? "check_range" : "check_item", {
+  return send(range ? "check_range" : "check_item", {
     ...destination,
     item: item.id,
     target: item.target,

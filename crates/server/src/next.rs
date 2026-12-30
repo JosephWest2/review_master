@@ -17,9 +17,10 @@ pub(crate) struct Caller {
 /// hears of its own. An unnamed command has another session each time, so it hears of the
 /// last one.
 fn own_show(caller: &Caller, result: &mut Value) {
-    let Some(shows) = result.get("not_shown").and_then(Value::as_array) else {
+    let Some(shows) = result.get("not_shown").filter(|shows| !shows.is_string()) else {
         return;
     };
+    let shows = shows.as_array().cloned().unwrap_or_default();
     let any = caller.command_line && !caller.named;
     let own = shows
         .iter()

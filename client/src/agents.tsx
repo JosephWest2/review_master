@@ -59,6 +59,8 @@ export interface ShowAction extends Author {
   title_events?: MarkdownEvent[];
   // The entry of the repository's reading list to open.
   item: string | null;
+  // The open entry that the lines are in.
+  keeps?: string | null;
   locations: Checked[];
   from: Comparison;
   snapshot: Comparison;
@@ -428,7 +430,7 @@ export function agents(
     async function go() {
       ends();
       const from = snapshot();
-      const now = { ...action, visit, from, opening: false };
+      const now = { ...action, visit, from, opening: false, keeps: null };
       if (await show(now)) notShown = notShown.filter((n) => n.seq !== seq);
       schedule();
     }

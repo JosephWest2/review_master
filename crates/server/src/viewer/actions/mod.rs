@@ -298,7 +298,7 @@ impl Api {
         // What an agent shows goes to the app. Context can also be about a browser that the
         // person reads in.
         let browsers = action == Action::Context || self.settings().in_browser();
-        let (_write, existing) = windows
+        let (write, existing) = windows
             .reserve(&repo, review_id, v["view"].as_str(), browsers)
             .await?;
         let opening = existing.is_none();
@@ -380,6 +380,7 @@ impl Api {
         }
         let mut command = None;
         let mut arriving = None;
+        let mut keeps = Value::Null;
         let agent = v["agent"].as_str().unwrap_or(&session).to_owned();
         if agent.trim().is_empty() {
             return Err(invalid("Give an agent name or omit it to use the session"));
@@ -409,6 +410,9 @@ impl Api {
             if result["offered"] != true {
                 arriving = arrives(&result, &v, &checked);
                 put(&mut result, arriving.as_ref().unwrap_or(&Value::Null));
+                if v.get("item").is_none() && arriving.is_some() {
+                    keeps = result["entry"]["id"].clone();
+                }
             }
             result["locations"] = json!(checked);
             // viewer_start opens the first command's source. Start on the
@@ -417,7 +421,7 @@ impl Api {
             let from = if opening { &shot } else { from };
             let mut message = json!({"repo":repo,"agent":agent,"session":session,"title":v["title"],"item":v["item"]["id"],
                 "locations":checked,"from":from,"snapshot":shot,"files":v.get("files"),"filter":v.get("files").is_some(),
-                "compare":v.get("compare").is_some()});
+                "compare":v.get("compare").is_some(),"keeps":keeps});
             // Make the first screen one delivery. Later rows use the same
             // Markdown renderer on demand when the list scrolls.
             command = Some(
@@ -467,8 +471,28 @@ impl Api {
             result["set"] = json!(key);
             windows.notes_changed();
         }
+        let id = window.id.clone();
         result["files"] =
             windows.publish(window, opening, command.zip(Some(arriving)), shot, files)?;
+        drop(write);
+        // The person can have left the entry since. Nothing has to load here, so the
+        // window says at once what became of it.
+        if !keeps.is_null()
+            && let Some(mut now) = windows.after_last(&id, &repo).await
+        {
+            for key in [
+                "snapshot",
+                "file",
+                "note",
+                "entry",
+                "visible",
+                "selection",
+                "target",
+                "not_shown",
+            ] {
+                result[key] = now[key].take();
+            }
+        }
         Ok(result)
     }
 }

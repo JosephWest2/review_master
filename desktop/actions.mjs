@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { change, saved } from "./installation.mjs";
@@ -2558,6 +2559,51 @@ export async function pagesBroughtBack(open, root, env, rvw, { agent }) {
   for (const { review_id } of [first, second]) agent("withdraw", { review_id });
 }
 
+// A page that closes sends all that it has no answer to, and the last choice counts. The
+// daemon does nothing meanwhile, as on a busy machine. The window has a process of its
+// own, which ends with it. One that lives on would send all requests to the end.
+async function lastChoice(page, env, rvw, repo, path) {
+  const items = Array.from({ length: 100 }, (_, i) => ({ id: `n${i + 1}`, path, lines: [[1, 1]] }));
+  const list = (command, value) => {
+    const args = ["reading-list", command, "--session", "author", "--input", "-", "--json"];
+    return JSON.parse(execFileSync(rvw, args, { env, cwd: repo, input: JSON.stringify(value) }));
+  };
+  list("set", { repo, title: "Last", items, quiet: true, replace: true });
+  const daemon = execFileSync("pgrep", ["-f", `^${rvw} serve`], { encoding: "utf8" });
+  const pause = (signal) => process.kill(Number(daemon.trim().split("\n")[0]), signal);
+  const own = await page
+    .context()
+    .browser()
+    .newContext({ storageState: await page.context().storageState() });
+  const other = await own.newPage();
+  await other.goto(page.url());
+  await other.locator('[data-item="n100"]').waitFor();
+  await other.locator(".code .source").first().waitFor();
+  pause("SIGSTOP");
+  try {
+    // Each is ticked, and the first half unticked.
+    await other.evaluate(() => {
+      const press = (n) => document.querySelector(`[data-item="n${n}"] input`).click();
+      for (let n = 1; n <= 100; n++) press(n);
+      for (let n = 1; n <= 50; n++) press(n);
+    });
+    await other.close();
+    // Without `keepalive` the browser drops the request in this time.
+    await delay(500);
+  } finally {
+    pause("SIGCONT");
+  }
+  await page.reload();
+  await page.locator('.item.read[data-item="n100"]').waitFor();
+  const read = page.locator(".item.read").evaluateAll((all) => all.map((i) => i.dataset.item));
+  assert.deepEqual(
+    await read,
+    items.slice(50).map(({ id }) => id),
+  );
+  await own.close();
+  list("set", { repo, title: "Last", items: [], quiet: true });
+}
+
 // In a review that shows another version, the lines of an entry are not those on screen.
 // The window leaves the entry then, and the reply says the same.
 async function entryOfAnotherVersion(page, agent, repo, path, pointed) {
@@ -3456,9 +3502,10 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await first.waitFor();
   // Lines in the open entry are marked there. Its note stays, and there is no bar if
   // nothing is said about them. The agent has no name.
-  const why = { id: "why", path, lines: [[100, 110]], note: "Why these lines" };
+  const words = ["Why these lines", "are here", "and what", "they do", "for you"].join("\n\n");
+  const why = { id: "why", path, lines: [[100, 110]], note: words };
   assert.match(list("set", { ...input, items: [why, ...input.items] }).next, /on screen/);
-  const explained = page.locator(".note").getByText(why.note);
+  const explained = page.locator(".note").getByText("Why these lines");
   await explained.waitFor();
   const unnamed = { ...env, RVW_SESSION: "" };
   const point = (a, b, more) => {
@@ -3486,6 +3533,39 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await bar.getByText("Look here").waitFor();
   await bar.getByText("An agent", { exact: true }).waitFor();
   assert.ok(await explained.isVisible());
+  // A card that is open stays open beside the lines, and one that the person closed
+  // stays closed.
+  const note = (open) => page.locator(`.note .noteActions [aria-expanded="${open}"]`);
+  await note(true).click();
+  point(103, 104);
+  await pointed(103, 104);
+  await page.evaluate(async () => {
+    for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await note(true).count(), 0);
+  // Whoever goes to another entry as the show comes stays there, and the reply says so.
+  // The daemon has not heard of the click then.
+  const heard = Promise.withResolvers();
+  const state = "**/owner/viewer_state";
+  let ack;
+  await page.route(state, async (route) => {
+    ack ??= route.request().postDataJSON().ack;
+    if (route.request().postDataJSON().ack === ack) await heard.promise;
+    await route.continue();
+  });
+  await page.locator('[data-item="constructor"] .itemLink').click();
+  const late = await promisify(execFile)(
+    rvw,
+    ["show", "--repo", repo, "--locations", JSON.stringify([{ path, lines: [105, 105] }])],
+    { env: unnamed, cwd: repo },
+  );
+  heard.resolve();
+  await first.waitFor();
+  const { entry: went, not_shown: missed } = JSON.parse(late.stdout);
+  assert.deepEqual([went.id, missed.locations], ["constructor", [`${path}:105`]]);
+  await page.unroute(state);
+  await page.locator('[data-item="why"] .itemLink').click();
+  await explained.waitFor();
   // They come into view from under whatever lies over the code.
   const cover = page.locator(".launcher, dialog[open]");
   for (const [i, key] of ["Shift+l", "Control+,", "?"].entries()) {
@@ -3643,5 +3723,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   writeFileSync(file, text);
   unlinkSync(join(repo, "saved.txt"));
   list("set", { ...input, items: [] });
+  await open();
+  await lastChoice(page, env, rvw, repo, path);
   await entryOfAnotherVersion(page, agent, repo, path, pointed);
 }

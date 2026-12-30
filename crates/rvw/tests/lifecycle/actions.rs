@@ -524,15 +524,36 @@ fn a_show_in_the_open_entry_keeps_it_and_the_reply_says_so() {
         ]),
         json!(["g", "Why", entry, null])
     );
+    // The person went to another entry at the same moment. The window says so when it
+    // answers the show, and that is what the agent hears.
+    report(2, 2, false);
+    let asked = std::thread::scope(|scope| {
+        let asked = scope.spawn(|| show("g", 1));
+        while !call(&["context"])["visible"].is_null() {}
+        let other = json!({"id":"b","path":"f"});
+        h.owner(
+            "viewer_state",
+            json!({"view":list["view"],"report":3,"ack":3,"active":true,
+                "context":{"snapshot":shot,"files":{},"file":"f","note":"Next","entry":other,
+                    "not_shown":[{"session":"author","show":{"locations":["g:1"]}}]}}),
+        );
+        asked.join().unwrap()
+    });
+    assert_eq!(
+        json!([asked["file"], asked["note"], asked["entry"]["id"]]),
+        json!(["f", "Next", "b"])
+    );
+    assert_eq!(asked["not_shown"]["locations"], json!(["g:1"]));
+    assert_eq!(call(&["context"])["not_shown"], asked["not_shown"]);
     // Another file, whose line has a number of the entry, other lines, and the lines
     // of the entry in another version of the file.
     let elsewhere = json!({"id":"a","path":"g","lines":[[1,2]],"sides":["base"]});
     for (n, path, line, open) in [
-        (2, "f", 1, &entry),
-        (3, "g", 3, &entry),
-        (4, "g", 2, &elsewhere),
+        (4, "f", 1, &entry),
+        (5, "g", 3, &entry),
+        (6, "g", 2, &elsewhere),
     ] {
-        state(n, n, false, open);
+        state(n, n - 1, false, open);
         let away = show(path, line);
         assert_eq!(
             json!([away["file"], away["note"], away["entry"]]),
@@ -540,7 +561,7 @@ fn a_show_in_the_open_entry_keeps_it_and_the_reply_says_so() {
         );
     }
     // Whoever writes stays where they are.
-    report(5, 5, true);
+    report(7, 6, true);
     let offered = show("f", 1);
     assert_eq!(
         json!([offered["offered"], offered["file"], offered["note"]]),

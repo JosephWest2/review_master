@@ -2359,7 +2359,9 @@ Count all three.`,
   const remaining = () => ({ timeout: Math.max(1, deadline - performance.now()) });
   await press("x");
   const stale = await page.waitForFunction((pending) => pending.body, check, remaining());
-  assert.deepEqual(await stale.jsonValue(), {
+  const { page: _, turn, ...sent } = await stale.jsonValue();
+  assert.equal(typeof turn, "number");
+  assert.deepEqual(sent, {
     review_id,
     revision: 1,
     item: "pick",

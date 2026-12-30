@@ -20,6 +20,8 @@ A feature that cannot work without setup is justified on this page, and its setu
   and the reader decides again on the new list. A tick on one range is refused the same way.
 - Only a whole item counts as read, for the count, for hiding and for required reading. Ticking
   its last range checks the item off.
+- The last choice counts, for a tick and for a mark, in whatever order a page's requests arrive, also
+  when it closes. Another window's choices are never taken for older ones.
 - Range ticks survive a new note, section or order. They go when the item's target changes. A new
   revision keeps them when the target and the text of each range are unchanged; they are not
   matched to ranges that moved.

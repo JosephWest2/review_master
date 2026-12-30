@@ -2808,8 +2808,13 @@ export function App() {
     explorer,
     locations,
     search.stop,
-    async ({ snapshot: shot, seq, compare, opening, item }, target) => {
+    async (action, target) => {
+      const { snapshot: shot, seq, compare, opening, item, keeps } = action;
       const running = loading?.key;
+      // Whether the person chose something that is still on its way.
+      const chose = !!loading && !loading.looks;
+      // It points into an entry that they have left since the agent asked.
+      if (keeps && (chose || current()?.id !== keeps)) return false;
       // Keys come after the comparison that the window opened with, and after
       // a show that is sent again.
       if (
@@ -2823,7 +2828,7 @@ export function App() {
         return selectedId() === item;
       }
       if (target) {
-        if (!loading && same(shot, snapshot()) && pointAt(target)) return true;
+        if (!chose && same(shot, snapshot()) && pointAt(target)) return true;
         setChanges(false);
         await load({ ...shot, target }, { show: seq });
         // A reader can cancel the jump without leaving the snapshot or even the file.
@@ -3209,13 +3214,12 @@ export function App() {
     const write = { entry: entryKey(item), read, range };
     setWrites((all) => [...all, write]);
     const to = destination();
-    const save = saving.send(() =>
-      checkItem(
-        to,
-        item,
-        read,
-        range && { side: range.side, index: range.index },
-      ),
+    const save = checkItem(
+      saving.send,
+      to,
+      item,
+      read,
+      range && { side: range.side, index: range.index },
     );
     try {
       await save;
