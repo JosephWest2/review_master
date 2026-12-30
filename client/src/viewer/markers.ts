@@ -19,15 +19,15 @@ export interface Marker {
 }
 
 // The first one on a line gives the mark its sign, so the one that needs the person
-// most. A draft is theirs to finish. Of those that wait for an agent, the ones that
-// none has yet come first.
+// most. A draft is theirs to finish. Of those that wait for an agent, a push that
+// none has yet comes first, and an ordinary comment last. Its sign says the least.
 const urgent: Marker["kind"][] = [
   "draft",
   "held",
   "push",
-  "comment",
   "received",
   "taken",
+  "comment",
 ];
 export const byTurn = (a: Marker, b: Marker) =>
   (a.rank ?? -1) - (b.rank ?? -1) ||
