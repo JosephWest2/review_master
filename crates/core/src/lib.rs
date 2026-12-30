@@ -533,6 +533,9 @@ fn migrate(tx: rusqlite::Transaction<'_>) -> Result<()> {
            paired INTEGER NOT NULL, last_used INTEGER NOT NULL, expires INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS read_changes(
            change BLOB PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS receivers(
+           thread INTEGER NOT NULL REFERENCES threads ON DELETE CASCADE,
+           session TEXT NOT NULL, UNIQUE(thread, session));
          CREATE INDEX IF NOT EXISTS browser_expiry ON browsers(expires);
          CREATE INDEX IF NOT EXISTS thread_claimants ON threads(claimed_by);
          CREATE INDEX IF NOT EXISTS removed_sessions ON removed(session);",

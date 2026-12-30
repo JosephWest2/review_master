@@ -155,7 +155,12 @@ pub trait Kind: Send + Sync + 'static {
         original: &Anchor,
     ) -> Result<Option<Anchor>>;
 
-    fn validate_response(&self, _revision: &Revision, _option: &str, data: &Value) -> Result<()> {
+    fn validate_response(
+        &self,
+        _revision: &Revision,
+        _option: Option<&str>,
+        data: &Value,
+    ) -> Result<()> {
         if data.is_null() {
             Ok(())
         } else {

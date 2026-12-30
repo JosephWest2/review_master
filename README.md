@@ -100,8 +100,8 @@ the returned `url` in a paired browser.
 - In **Summary**, choose **Make non-blocking** to let the agent continue or **Make
   blocking** to ask it to wait. You can also ask the agent to change the
   [mode](docs/agents.md#which-operations-are-where). The offered answers stay the same.
-- Choose an answer from the review. You have a short time to undo. Expand **Resolved** in the launcher
-  to reopen a review and use **Revision** to read an earlier submission.
+- **Respond** with one of the offered answers, a comment, both or neither. You have a short time to undo.
+  Expand **Resolved** in the launcher to reopen a review and use **Revision** to read an earlier submission.
 
 Closing the window leaves the local daemon running. Use `rvw stop` to stop it.
 For a browser-only build, `make build` produces `target/release/rvw` with the client embedded. Use it

@@ -11,6 +11,7 @@ import {
 import { opens } from "../active";
 import {
   type Comparison,
+  called,
   type Interval,
   OwnerError,
   request,
@@ -26,7 +27,7 @@ import { listRow, rowsInView } from "../look";
 import { fades } from "../motion";
 import { Keys } from "../Overlay";
 import type { Second } from "../Second";
-import type { Marker } from "../viewer/markers";
+import { byTurn, type Marker } from "../viewer/markers";
 import { type Page, query } from "../viewer/rows";
 import type { Viewer } from "../viewer/target";
 import { Blurb } from "./Blurb";
@@ -171,18 +172,21 @@ export function feedback(
     view()?.entry?.review.status !== "withdrawn" && count() > 0;
   const unread = (t: Thread) =>
     t.comments.some((c, i) => c.by === "agent" && i >= (seen()[t.id] ?? 0));
-  // Whether an agent's wait covers a push made in this window. Nothing is sent of a
-  // review that has ended. Each poll answers it anew, so the marks go by the result.
-  const heard = createMemo(() => {
+  // Whether an agent's wait covers a push made in this window. Each poll answers it
+  // anew, so what shows it goes by the result. An agent that keeps listening waits
+  // again after each turn, so one that was heard counts until the box closes.
+  const heard = createMemo<boolean | undefined>((before) => {
     const v = view();
-    if (!active()) return;
-    return listening()?.some(([watch, name]) =>
+    const now = listening()?.some(([watch, name]) =>
       v?.entry
         ? (watch === "review" && name === v.entry.review.id) ||
           (watch === "session" && name === v.entry.review.session)
         : watch === "repo" && name === v?.repo,
     );
+    return now === false && open() && before ? true : now;
   });
+  const stands = (t: Thread) =>
+    standing(t, { heard: heard(), ended: !active() });
   const [before, setBefore] = createSignal<Thread[]>([]);
   createEffect(() => {
     const { review_id, base_revision: revision } = snapshot();
@@ -729,18 +733,19 @@ export function feedback(
         return;
       const last = t.comments.at(-1);
       const draft = drafts()[t.id];
-      const { kind, text } = standing(t, heard());
+      const { kind, text, rank } = stands(t);
       result.push({
         side: left ? "base" : side,
         line: a.lines[0],
         columns: columnsOf(a),
         kind: draft ? "draft" : kind,
+        rank: draft ? undefined : rank,
         id: t.id,
         localDraft: !!draft,
         unread: unread(t),
         title: draft
           ? `${draft.held === undefined ? "Draft reply" : "Draft"} · ${draft.body.split("\n")[0]}`
-          : `${text} · ${last?.session ?? "You"} · ${last?.body.split("\n")[0]}`,
+          : `${text} · ${last?.session ? called(last.session) : "You"} · ${last?.body.split("\n")[0]}`,
         open: (row) => discussion(t, row, left, false, v),
       });
     }
@@ -761,12 +766,9 @@ export function feedback(
         open: (row) => resume(d, row, a, v),
       });
     }
-    // The first one on a line gives the mark its sign, so one that needs the person.
-    const byTurn = (all: Thread[]) =>
-      [...all].sort((a, b) => standing(a).rank - standing(b).rank);
-    for (const t of byTurn(threads())) append(t);
-    if (base_revision) for (const t of byTurn(before())) append(t, true);
-    return result;
+    for (const t of threads()) append(t);
+    if (base_revision) for (const t of before()) append(t, true);
+    return result.sort(byTurn);
   }
   const marks = createMemo(() => marksOf(source(), viewer()));
   const secondMarks = createMemo(() =>
@@ -1055,9 +1057,9 @@ export function feedback(
                     };
                   });
                   const first = () => t().comments[0];
-                  const stands = createMemo(() => {
+                  const sign = createMemo(() => {
                     const at = row();
-                    if (!("draft" in at)) return standing(t(), heard());
+                    if (!("draft" in at)) return stands(t());
                     const text = at.draft.push ? "Draft · push" : "Draft";
                     return { kind: "draft" as const, text, rank: 1 };
                   });
@@ -1078,7 +1080,7 @@ export function feedback(
                       }}
                       onClick={() => pick(row())}
                     >
-                      <Sign kind={stands().kind} />
+                      <Sign kind={sign().kind} />
                       <small title={label()}>
                         {t().outdated
                           ? "Outdated · "
@@ -1091,8 +1093,12 @@ export function feedback(
                           <bdi dir="ltr">{label()}</bdi>
                         </span>
                       </small>
-                      <strong class="cut" classList={{ [stands().kind]: true }}>
-                        {stands().text}
+                      <strong
+                        class="cut"
+                        classList={{ [sign().kind]: true }}
+                        title={sign().text}
+                      >
+                        {sign().text}
                       </strong>
                       <div class="cut">
                         {first().body.trim() || t().original.quote}
@@ -1175,9 +1181,8 @@ export function feedback(
           hold={hold()}
           canPush={!!d.anchor?.lines && !d.thread}
           push={push()}
-          stands={standing(
+          stands={stands(
             current() ?? unsaved(d.anchor, "", push(), hold() && !push()),
-            heard(),
           )}
           togglePush={(value, body) => {
             setPush(value);
