@@ -359,16 +359,35 @@ export const rowGap = (page) =>
 export async function point(page, line, name, side = "head", scope = page.locator("#source")) {
   const position = await moveToName(page, line, name, side, scope);
   const second = await scope.evaluate((el) => !!el.closest(".secondPane"));
-  await page.waitForFunction(
-    ({ name, side, layer }) => {
-      const range = CSS.highlights.get(layer)?.values().next().value;
-      return (
-        range?.toString() === name &&
-        range.startContainer.parentElement.closest(".cell").dataset.side === side
-      );
-    },
-    { name, side, layer: second ? "second-follow" : "follow" },
-  );
+  const layer = second ? "second-follow" : "follow";
+  try {
+    await page.waitForFunction(
+      ({ name, side, layer }) => {
+        const range = CSS.highlights.get(layer)?.values().next().value;
+        return (
+          range?.toString() === name &&
+          range.startContainer.parentElement.closest(".cell").dataset.side === side
+        );
+      },
+      { name, side, layer },
+    );
+  } catch (cause) {
+    const now = await nameBox(scope, line, name, side);
+    const seen = await page.evaluate(
+      ({ at, layer }) => {
+        const under = document.elementFromPoint(...at);
+        return {
+          follows: CSS.highlights.get(layer)?.values().next().value?.toString(),
+          under: under && [under.className, under.textContent.slice(0, 80)],
+          inside: under?.closest("[class]:not(.row, .row *)")?.className,
+          size: [innerWidth, innerHeight],
+        };
+      },
+      { at: position, layer },
+    );
+    const what = JSON.stringify({ position, now, ...seen });
+    throw Error(`The code does not follow the pointer to ${name}: ${what}`, { cause });
+  }
   return position;
 }
 
@@ -1137,11 +1156,11 @@ export async function followNames(page) {
     }
     await press("v");
     await page.locator(".secondPane").filter({ hasText: "function only" }).waitFor();
-    // The list closes first, and then the pane.
-    await press("q");
-    await closeList.waitFor({ state: "detached" });
+    // What opened last closes first.
     await press("q");
     await page.locator(".secondPane").waitFor({ state: "detached" });
+    await press("q");
+    await closeList.waitFor({ state: "detached" });
     // In another file the list is out of sight. The keys are for the name they go to.
     await point(page, "obj.only", "only");
     await press("g");
@@ -1155,9 +1174,9 @@ export async function followNames(page) {
     await page.locator(".secondHead").filter({ hasText: "more.ts" }).waitFor();
     await active("more.ts", "head", 1);
     await press("q");
-    await closeList.waitFor({ state: "detached" });
-    await press("q");
     await page.locator(".secondPane").waitFor({ state: "detached" });
+    await press("q");
+    await closeList.waitFor({ state: "detached" });
     await press("k");
     await page.locator('.code[aria-label="main.ts"] .row.active').waitFor();
     await page.mouse.dblclick(...(await point(page, "math.compute", "compute")));
@@ -4665,6 +4684,7 @@ async function fixedLists(page, review) {
   const from = await file.evaluate((code) => code.scrollTop);
   for (const n of [1200, 1199]) {
     await panels.first().hover({ position: { x: 200, y: 5 } });
+    await panels.first().and(page.locator("[data-foremost]")).waitFor();
     await press("Shift+F8");
     await file
       .locator(".row.active")
@@ -4826,7 +4846,7 @@ export async function closingLetter(page, review, window) {
   await page.goto(review.items[0].url);
   await page.mouse.click(...(await point(page, "twice(local)", "twice")));
 
-  // Closing follows the order of Escape and keeps the selected name.
+  // What opened last closes first, and the selected name stays.
   await press("w");
   await list.waitFor();
   await code.focus();
@@ -4836,16 +4856,13 @@ export async function closingLetter(page, review, window) {
   await press("Control+Alt+q");
   assert.equal(await second.count(), 1);
   assert.equal(await list.count(), 1);
-  // Holding the letter closes one of them. Escape never closes the pane.
+  // Holding the letter closes one of them.
   for (let i = 0; i < 3; i++) await page.keyboard.down("q");
   await page.keyboard.up("q");
-  await list.waitFor({ state: "hidden" });
-  assert.equal(await second.count(), 1);
-  await press("Escape");
-  assert.equal(await second.count(), 1);
-  await page.mouse.click(...(await point(page, "twice(local)", "twice")));
+  await second.waitFor({ state: "hidden" });
+  assert.equal(await list.count(), 1);
   await page.mouse.move(8, 8);
-  await closed(second);
+  await closed(list);
   assert.equal(await selected(), "twice");
   await press("q");
   assert.equal(await selected(), "twice");
@@ -4919,7 +4936,7 @@ export async function closingLetter(page, review, window) {
   assert.equal(await palette.getByRole("combobox").inputValue(), "q");
   await palette.getByRole("combobox").fill("");
   const close = palette.locator(".cap button");
-  await palette.getByRole("option", { name: "Keep draft and close", exact: true }).waitFor();
+  await palette.getByRole("option", { name: /^Close what is open/ }).waitFor();
   await close.focus();
   for (let i = 0; i < 3; i++) await page.keyboard.down("q");
   await page.keyboard.up("q");
@@ -4943,6 +4960,7 @@ export async function pinnedLists(page, review, window) {
     ["format(net", "format"],
   ];
   const labels = () => panels.locator("strong.cut").allTextContents();
+  const active = (panel) => panel.and(page.locator("[data-foremost]")).waitFor();
   async function aimed() {
     await frames(page);
     const anchors = await Promise.all(
@@ -5026,6 +5044,7 @@ export async function pinnedLists(page, review, window) {
       JSON.stringify({ narrow, wide }),
     );
     await panels.first().locator(".results button").first().hover();
+    await active(panels.first());
     await press("f");
     const field = page.getByLabel("Search in the file", { exact: true });
     await field.waitFor();
@@ -5033,14 +5052,17 @@ export async function pinnedLists(page, review, window) {
     await field.focus();
     await press("Escape");
     await panels.first().locator(".results button").first().hover();
+    await active(panels.first());
     await press("ArrowDown");
     await panels.first().locator(".chosen").waitFor();
     assert.equal(await panels.locator(".chosen").count(), 1);
+    // It stays the one for the keys when the pointer leaves it.
+    await panels.nth(1).locator(".locationCount").hover();
+    await active(panels.nth(1));
     await away();
     await press("Shift+F8");
-    await panels.last().locator(".chosen").waitFor();
+    await panels.nth(1).locator(".chosen").waitFor();
     assert.equal(await panels.locator(".chosen").count(), 2);
-    await panels.nth(1).locator(".locationCount").hover();
     await press("Escape");
     assert.deepEqual(await labels(), [
       "Where used · lineTotal · head",

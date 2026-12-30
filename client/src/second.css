@@ -89,3 +89,10 @@ main:has(.panes[data-place="bottom"]) .note {
     display: none;
   }
 }
+/* The code would cover a line around the whole pane. */
+.panes > .secondPane[data-foremost] {
+  outline: none;
+}
+.secondPane[data-foremost] > .secondHead {
+  box-shadow: inset 0 1px var(--muted);
+}

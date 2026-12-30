@@ -1819,6 +1819,11 @@ dialog,
   border-radius: 0.8rem;
   color: var(--ink);
 }
+/* The one of several open things that the closing keys are for. */
+[data-foremost]:not(:focus-visible) {
+  outline: 1px solid var(--muted);
+  outline-offset: -1px;
+}
 /* Things that open come in from close by, and fade where they were. Cards and
    lists at a name only fade in, because the pointer is already on its way. */
 @keyframes arrive {

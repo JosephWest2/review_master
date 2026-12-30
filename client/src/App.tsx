@@ -23,6 +23,7 @@ import {
   summaryTexts,
 } from "./Answers";
 import { appearance } from "./Appearance";
+import { activeThing, moves, reads, opens as register } from "./active";
 import { agents, same } from "./agents";
 import {
   basename,
@@ -297,6 +298,15 @@ export function App() {
   const dismissSidebar = () => {
     if (compactWindow()) setSidebar(false);
   };
+  let aside!: HTMLElement;
+  // In a narrow window it covers the code.
+  createEffect(() => {
+    if (!view() || !compact() || !sidebar()) return;
+    register(aside, () => {
+      dismissSidebar();
+      focusReader();
+    });
+  });
   const [hidden, setHidden] = starting("viewer.hide_read");
   const [summary, setSummary] = createSignal<boolean | "note">(false);
   const [expanded, setExpanded] = createSignal(false);
@@ -1508,6 +1518,7 @@ export function App() {
     if (!next.item && item) next.reading = { id: item.id, target: item.target };
     // Filling in the explorer's default file must not cancel a pending open.
     if (!initial) {
+      reads();
       moveOn();
       session.cancelOpeningJump();
       save(from);
@@ -1857,6 +1868,8 @@ export function App() {
     // A file choice during reconnect cancels only the interrupted command.
     if (retry && retry.id !== navigation) return;
     follow.close();
+    // A newer version that comes by itself is no place that the reader goes to.
+    if (mode !== "replace") reads();
     // What came after the first delivery still does.
     const { id, asked } = retry
       ? goOn({ asked: loading?.asked }, begin)
@@ -3466,6 +3479,11 @@ export function App() {
     return [
       ...comments.commands(),
       ...follow.commands(),
+      {
+        id: "close",
+        enabled: !!activeThing(),
+        run: () => activeThing()?.close(),
+      },
       ...session.commands(),
       ...search.commands(),
       ...second.commands(),
@@ -3657,26 +3675,23 @@ export function App() {
     }
     if (!launcher() && !comments.visible() && search.key(e)) return;
     if (closes(e)) {
+      // Marked text goes before the pane, which stays open while a person reads.
+      const thing = activeThing();
+      const marks =
+        is(e, "clear_selection") && thing?.el.matches(".secondPane")
+          ? [viewer(), second.viewer()].find((v) => v?.marks())
+          : undefined;
+      const clear = marks?.commands().find((c) => c.id === "clear_selection");
+      // The launcher covers the rest, and a jump on its way was asked for last.
       const close =
         launcher() && view()
           ? closeLauncher
-          : comments.visible()
-            ? comments.close
-            : indexes()
-              ? toggleIndexes
-              : summary()
-                ? () => setSummary(false)
-                : undefined;
+          : follow.jumps()
+            ? follow.close
+            : (clear?.run ?? thing?.close);
       if (close) {
         e.preventDefault();
         close();
-        return;
-      }
-      if (compactWindow() && sidebar()) {
-        // It covers the code, and a list there takes the next press.
-        e.preventDefault();
-        dismissSidebar();
-        focusReader();
         return;
       }
       // The key still does what it does without one.
@@ -3684,12 +3699,11 @@ export function App() {
       if (leaves(e) && document.activeElement?.matches("input,select,textarea"))
         focusReader();
     }
-    // The browser scrolls a long note, and a box over the code, while the focus is on
-    // something inside. A few
+    if (!launcher() && moves(e)) return;
+    // The browser scrolls a long note while the focus is on something inside. A few
     // pixels are only rounding.
     const note =
-      e.target instanceof Element &&
-      e.target.closest(".note.expanded, .summary:not(.indexes) .contents");
+      e.target instanceof Element && e.target.closest(".note.expanded");
     if (
       note &&
       note.scrollHeight > note.clientHeight + 4 &&
@@ -4041,6 +4055,7 @@ export function App() {
                 onClick={dismissSidebar}
               />
               <aside
+                ref={aside}
                 data-area="side-panel"
                 hidden={!sidebar()}
                 inert={!sidebar()}
