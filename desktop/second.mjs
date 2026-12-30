@@ -543,7 +543,8 @@ async function moves(page, url) {
     await second(page).getByRole("button", { name: "Move right" }).click();
     await kept("right", "The button");
     await change(page, "viewer.second_pane", "auto");
-    await page.setViewportSize({ width: 1000, height: 900 });
+    // There the note of an entry has a row of its own, also for one without a note.
+    await page.setViewportSize({ width: 1000, height: 940 });
     await kept("bottom", "A narrow window");
     await page.setViewportSize({ width: 1920, height: 900 });
     await kept("right", "A wide window");

@@ -1386,7 +1386,7 @@ export function renderCode(
     if (above || under > host.scrollTop + pane + 1) {
       const least = under - pane;
       const edge = above ? start : Math.min(start, least);
-      const top = standing(active);
+      const top = standing(active, active, !!card || mode === "open");
       host.scrollTop = near ? edge : least > start ? top : Math.max(top, least);
     }
     // A file that opens takes the focus only if it had it before.
@@ -1406,12 +1406,13 @@ export function renderCode(
   // Where the pane starts for a jump to these rows. The removed lines right above
   // them are what they replaced, so it starts at the first of those, if all fit
   // and leave half of the pane to the new code.
-  function standing(first: number, last = first) {
+  // A file that opens leaves the place of a note's card free, whether one is open or not.
+  function standing(first: number, last = first, free = true) {
     const [start, end] = [heights.top(first), heights.top(last + 1)];
     const pane = host.clientHeight;
     const above = Math.max(
       roomAbove(pane, end - start),
-      second ? 0 : underNote(host),
+      free && !second ? underNote(host) : 0,
     );
     const top = start - above;
     let old = first;
