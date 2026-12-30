@@ -375,7 +375,10 @@ export function Respond(props: {
           <Flag
             label="Flag this review"
             pressed={flagged()}
-            toggle={() => setFlag(!flagged())}
+            toggle={() => {
+              forget();
+              setFlag(!flagged());
+            }}
           />
           <span class="spacer" />
           <button
