@@ -142,7 +142,19 @@ export function agents(
     session: string;
     repo: string;
     show: object & { offered?: boolean };
+    // Of a reading list, which waits in a review for as long as that is open.
+    list?: ShowAction;
   }[] = [];
+  const kept = "rvw.lists";
+  // Those that still wait come back after a reload.
+  function keepLists() {
+    const lists = notShown.filter((n) => n.show.offered && n.list);
+    try {
+      sessionStorage.setItem(kept, JSON.stringify(lists.map((n) => n.list)));
+    } catch {
+      // Storage can be full. They last until the reload.
+    }
+  }
   const valid = () => !!(snapshot().review_id || snapshot().exploration_id);
   // An owner navigation ends the visit even if reports coalesce on a round
   // trip. Queued shows can change the comparison within the same visit.
@@ -398,6 +410,7 @@ export function agents(
       (filter ? "a choice of files" : "another comparison");
     const ends = () => {
       for (const n of notShown) if (n.seq === seq) delete n.show.offered;
+      keepLists();
       schedule();
     };
     async function go() {
@@ -410,6 +423,24 @@ export function agents(
     const run = () => void go().catch(fail);
     offer(session, `${called(agent)} wants to show ${what}`, run, ends);
   }
+  function missedShow(action: ShowAction, at: string[], waits: boolean) {
+    const { seq, session, repo, agent, title } = action;
+    const show = { agent, title, locations: at, offered: waits || undefined };
+    const list = action.item ? action : undefined;
+    notShown.push({ seq, session, repo, show, list });
+    if (waits) wait(action, title, at);
+  }
+  onMount(() => {
+    let lists: ShowAction[] = [];
+    try {
+      lists = JSON.parse(sessionStorage.getItem(kept) ?? "[]");
+    } catch {
+      sessionStorage.removeItem(kept);
+    }
+    // This page numbers its own from 1 again.
+    for (const [i, list] of lists.entries())
+      missedShow({ ...list, seq: -1 - i }, [], true);
+  });
   async function receive(
     action: ShowAction | undefined,
     version: number,
@@ -423,7 +454,7 @@ export function agents(
       retryRegistration = 0;
     }
     if (action && action.seq > ack) {
-      const { seq, session, repo, agent, title, locations } = action;
+      const { seq, session, locations } = action;
       const at = locations.map(({ path, lines }) => `${path}:${lines[0]}`);
       const moves =
         at.length ||
@@ -435,19 +466,13 @@ export function agents(
       offer(session);
       const came = !(moves && busy()) && (await show(action));
       const waits = !came && busy();
-      const about = {
-        agent,
-        title,
-        locations: at,
-        offered: waits || undefined,
-      };
       // Of those that no longer wait, the last few are enough.
       notShown = notShown.filter(
         (n, i, { length }) =>
           n.session !== session && (n.show.offered || length - i < 20),
       );
-      if (!came) notShown.push({ seq, session, repo, show: about });
-      if (waits) wait(action, title, at);
+      if (!came) missedShow(action, at, waits);
+      keepLists();
       ack = seq;
     }
     if (retry) setReconnect((n) => n + 1);

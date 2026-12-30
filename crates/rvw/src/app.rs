@@ -5,10 +5,11 @@ use anyhow::{Context, Result, bail};
 use rvw_server::Shown;
 use std::{
     env, fs,
+    io::Write,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tokio::time::sleep;
 
@@ -32,6 +33,8 @@ fn find() -> Option<PathBuf> {
         .chain(
             env::split_paths(&path)
                 .chain(home)
+                // Any other is from the folder of the call, which can be anyone's.
+                .filter(|bin| bin.is_absolute())
                 .map(|bin| bin.join("rvw")),
         )
         .find_map(|rvw| beside(&rvw))
@@ -96,7 +99,7 @@ fn answer(reply: &str) -> Result<Option<Shown>> {
 
 /// Opens a page in the app's window. Starts the app if it does not run.
 pub async fn show(dir: &Path, target: &str) -> Result<Shown> {
-    let open = async || answer(&control::endpoint(dir, &format!("open {target}")).await?);
+    let open = async || answer(&control::endpoint(dir, &format!("show {target}")).await?);
     if let Some(shown) = open().await? {
         return Ok(shown);
     }
@@ -107,7 +110,7 @@ pub async fn show(dir: &Path, target: &str) -> Result<Shown> {
     };
     if !display() {
         bail!(
-            "Nothing is on screen: there is no display here to start the Review Master app on. Once the person has opened the app, try again."
+            "Nothing is on screen: there is no display here to start the Review Master app on. Once the person has opened the app, try again. If an MCP client on the desktop does not pass its display on, run rvw install and restart it."
         );
     }
     if fleeting() {
@@ -115,18 +118,36 @@ pub async fn show(dir: &Path, target: &str) -> Result<Shown> {
             "Nothing is on screen: this command runs in a sandbox that ends every process with it, also the Review Master app. Once the person has opened the app, try again."
         );
     }
-    // Commands at the same moment start one app. The others then find its window.
+    // Commands at the same moment start one app. The others then find its window, or
+    // why there is none.
+    let begun = SystemTime::now();
     let path = dir.to_owned();
-    let _one = tokio::task::spawn_blocking(move || data::lock(&path, "desktop.lock")).await??;
+    let mut one = tokio::task::spawn_blocking(move || data::lock(&path, "desktop.lock")).await??;
     if let Some(shown) = open().await? {
         return Ok(shown);
     }
+    let failure = fs::read_to_string(dir.join("desktop.lock"))?;
+    if !failure.is_empty() && one.metadata()?.modified()? >= begun {
+        bail!(failure);
+    }
+    let started = start_with(&app, dir, target).await;
+    if let Err(error) = &started {
+        // Without it the others start the app themselves.
+        let _ = one
+            .set_len(0)
+            .and_then(|()| one.write_all(format!("{error:#}").as_bytes()));
+    }
+    started
+}
+
+/// Starts the app and waits until its window has the page.
+async fn start_with(app: &Path, dir: &Path, target: &str) -> Result<Shown> {
     let command = format!("{}{target}", control::AWAIT);
     let shown = control::endpoint(dir, &command);
     tokio::pin!(shown);
     let mut pause = Duration::from_millis(250);
     loop {
-        let mut child = start(&app, dir)?;
+        let mut child = start(app, dir)?;
         let ended = tokio::select! {
             shown = &mut shown => return finish(&shown?),
             ended = child.wait() => ended?,

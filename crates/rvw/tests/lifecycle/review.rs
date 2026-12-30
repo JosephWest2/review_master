@@ -116,10 +116,14 @@ impl Home {
         self.owner_status(action, args, 200)
     }
     fn owner_status(&self, action: &str, args: Value, status: u16) -> Value {
+        self.page(action, args, status, "X-Rvw-Window: 1\r\n")
+    }
+    /// What a page sends. The window adds a header to it, and a browser does not.
+    fn page(&self, action: &str, args: Value, status: u16, header: &str) -> Value {
         let result = self.post(
             &format!("owner/{action}"),
             &format!(
-                "Origin: http://{}\r\nX-Rvw-Window: 1\r\nX-Rvw-Browser: {}\r\n",
+                "Origin: http://{}\r\n{header}X-Rvw-Browser: {}\r\n",
                 self.connect().1,
                 self.pair()
             ),
@@ -2137,6 +2141,25 @@ fn installation_preserves_existing_config_and_pairs_once_per_ticket() {
         data.replace(&format!("\"review_master\":{inserted},"), ""),
         json_text
     );
+    // Codex passes nothing else on, and the app that the server starts needs a display.
+    let codex_entry = &doc["mcp_servers"]["review_master"];
+    if cfg!(target_os = "macos") {
+        assert!(codex_entry.get("env_vars").is_none());
+    } else {
+        let names = codex_entry["env_vars"].as_array().unwrap();
+        let names = names.iter().map(|name| name.as_str().unwrap());
+        let names = names.collect::<Vec<_>>();
+        for name in [
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XAUTHORITY",
+            "XDG_RUNTIME_DIR",
+        ] {
+            assert!(names.contains(&name), "{names:?}");
+        }
+        assert!(!after.contains(":1"), "{after}");
+    }
+    assert!(inserted.get("env_vars").is_none());
     let before = [&toml, &settings].map(|p| p.metadata().unwrap().ino());
     assert_eq!(run(&["install"]).matches("Unchanged").count(), 2);
     // The longer name of the command registers the same one.

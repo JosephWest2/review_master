@@ -13,7 +13,8 @@ mod viewer;
 mod write_deadline;
 pub use api::Api;
 pub use desktop::{
-    STARTING, SYSTEM_OPENER, Shown, WITHOUT_STYLESHEET, desktop_command, desktop_environment,
+    DESKTOP_SESSION, STARTING, SYSTEM_OPENER, Shown, WITHOUT_STYLESHEET, desktop_command,
+    desktop_environment,
 };
 pub use indexing::{ENVIRONMENT as INDEXER_ENVIRONMENT, navigation_requirements};
 pub use viewer::{COLOUR_HELPER, colour_helper};

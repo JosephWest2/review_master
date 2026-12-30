@@ -1186,6 +1186,19 @@ export function App() {
       if (completed(updated.view.entry)) void afterAnswer();
     }
   }
+  // An agent's new list opens one of its entries a moment after it came. Then there
+  // is nothing to select again.
+  const listChanged = "The list changed. Select an item again to check it off.";
+  let telling = 0;
+  onCleanup(() => clearTimeout(telling));
+  createEffect(() => {
+    if (current())
+      setMessages((all) =>
+        all.some((m) => m.text === listChanged)
+          ? all.filter((m) => m.text !== listChanged)
+          : all,
+      );
+  });
   // An amendment that leaves the reader's range in place keeps the item. The
   // file stays open and only takes over the ranges.
   function amended(old: Item, range: Place["range"]) {
@@ -1198,7 +1211,11 @@ export function App() {
       target?.path !== old.target.path ||
       !lines?.some(([a, b]) => a === range.first && b === range.last)
     ) {
-      notify("The list changed. Select an item again to check it off.", false);
+      clearTimeout(telling);
+      telling = window.setTimeout(() => {
+        const said = messages().some((m) => m.text === listChanged);
+        if (!current() && !said) notify(listChanged, false);
+      }, 2000);
       return;
     }
     const next = {

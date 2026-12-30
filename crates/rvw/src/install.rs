@@ -74,18 +74,33 @@ impl Edit<'_> {
                         .collect::<BTreeMap<_, _>>()
                 );
             }
+            if let Some(names) = entry.get("env_vars").and_then(|v| v.as_array()) {
+                old["env_vars"] = names.iter().map(|name| name.as_str()).collect();
+            }
             if table.len() != old.as_object().unwrap().len()
                 || !self.managed(&old)
                 || (!self.remove && old == *self.server)
             {
                 return Ok(None);
             }
-            if !self.remove && old["env"] == self.server["env"] {
+            let passed = &self.server["env_vars"];
+            if !self.remove
+                && old["env"] == self.server["env"]
+                && (old["env_vars"].is_null() || old["env_vars"] == *passed)
+            {
                 let span = entry["command"].span().context("Missing command span")?;
-                next.replace_range(
-                    span,
-                    &toml_edit::Value::from(self.server["command"].as_str().unwrap()).to_string(),
-                );
+                let command = toml_edit::Value::from(self.server["command"].as_str().unwrap());
+                let mut edits = vec![(span, command.to_string())];
+                // An entry from before this had a list keeps its comments and its place.
+                if old["env_vars"].is_null() && !passed.is_null() {
+                    let end = entry["args"].span().context("Missing args span")?.end;
+                    let between = if inline.is_some() { ", " } else { "\n" };
+                    edits.push((end..end, format!("{between}env_vars = {passed}")));
+                }
+                edits.sort_by_key(|(span, _)| std::cmp::Reverse(span.start));
+                for (span, text) in edits {
+                    next.replace_range(span, &text);
+                }
                 return Ok(Some(next));
             }
             let span = entry.span().context("Missing server span")?;
@@ -137,12 +152,20 @@ impl Edit<'_> {
                 .map(|(k, v)| format!("{k} = {}", toml_edit::Value::from(v.as_str().unwrap())))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let mut fields = vec![
+                format!("command = {command}"),
+                r#"args = ["mcp"]"#.to_owned(),
+                format!("env = {{ {vars} }}"),
+            ];
+            if let Some(names) = self.server.get("env_vars") {
+                fields.push(format!("env_vars = {names}"));
+            }
             if let Some(table) = inline {
                 let at = table.span().context("Missing inline table span")?.start + 1;
                 let comma = if table.is_empty() { "" } else { "," };
-                next.insert_str(at,&format!(r#"{NAME} = {{ command = {command}, args = ["mcp"], env = {{ {vars} }} }}{comma}"#));
+                next.insert_str(at, &format!("{NAME} = {{ {} }}{comma}", fields.join(", ")));
             } else {
-                next.push_str(&format!("\n[mcp_servers.{NAME}]\ncommand = {command}\nargs = [\"mcp\"]\nenv = {{ {vars} }}\n"));
+                next.push_str(&format!("\n[mcp_servers.{NAME}]\n{}\n", fields.join("\n")));
             }
         }
         toml_edit::Document::parse(next.as_str())
@@ -417,6 +440,11 @@ pub async fn install(dry: bool, remove: bool) -> Result<()> {
         if path.ends_with(".claude.json") {
             server["type"] = json!("stdio");
         }
+        // Codex gives a server only the variables that it is told to, and the server
+        // starts the app. The other clients pass on the display themselves.
+        if path.ends_with("config.toml") && !cfg!(target_os = "macos") {
+            server["env_vars"] = json!(rvw_server::DESKTOP_SESSION);
+        }
         let mut edit = Edit {
             server: &server,
             receipt: &mut receipt,
@@ -592,6 +620,41 @@ mod tests {
                 .to_string()
                 .contains("private")
         );
+    }
+    #[test]
+    fn an_entry_from_before_codex_was_told_what_to_pass_on() {
+        let old = json!({"command":"/gone/rvw","args":["mcp"],"env":{"HOME":"/h"}});
+        let mut new = old.clone();
+        new["command"] = json!("/new/rvw");
+        new["env_vars"] = json!(["DISPLAY", "XAUTHORITY"]);
+        for (text, expected) in [
+            (
+                "[mcp_servers.review_master]\n# mine\ncommand = \"/gone/rvw\"\nargs = [\"mcp\"] # note\nenv = { HOME = \"/h\" }\n[z]\n",
+                "[mcp_servers.review_master]\n# mine\ncommand = \"/new/rvw\"\nargs = [\"mcp\"]\nenv_vars = [\"DISPLAY\",\"XAUTHORITY\"] # note\nenv = { HOME = \"/h\" }\n[z]\n",
+            ),
+            (
+                "mcp_servers = { review_master = { args = ['mcp'], command = '/gone/rvw', env = { HOME = '/h' } } }",
+                "mcp_servers = { review_master = { args = ['mcp'], env_vars = [\"DISPLAY\",\"XAUTHORITY\"], command = \"/new/rvw\", env = { HOME = '/h' } } }",
+            ),
+        ] {
+            let mut receipt = json!({"server":old});
+            let mut edit = Edit {
+                server: &new,
+                receipt: &mut receipt,
+                remove: false,
+            };
+            assert_eq!(edit.codex(text).unwrap().unwrap(), expected);
+            *edit.receipt = json!({"server":new});
+            assert!(edit.codex(expected).unwrap().is_none());
+            // Names that the person added stay, also when the entry is to go.
+            let own = expected.replace("\"DISPLAY\"", "\"DISPLAY\",\"MINE\"");
+            assert!(edit.codex(&own).unwrap().is_none());
+            edit.remove = true;
+            assert!(edit.codex(&own).unwrap().is_none());
+            if !text.contains('#') {
+                assert_eq!(edit.codex(expected).unwrap().unwrap(), "mcp_servers = {  }");
+            }
+        }
     }
     #[test]
     fn claude_verification_checks_the_published_entry() {

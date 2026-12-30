@@ -1041,6 +1041,16 @@ export function renderCode(
       scale = undefined;
     }
     const viewport = host.clientHeight;
+    // A drawing can come before the observer. The line keeps its place from the
+    // size before, which this would forget.
+    if (
+      readingRow === undefined &&
+      (height !== viewport ||
+        width !== host.clientWidth ||
+        paneAt() !== wasAt) &&
+      steady()
+    )
+      return beside();
     if (height !== viewport) {
       hint.clear();
       // Zoom can shrink the pane before the resize observer runs. Keep
@@ -2095,6 +2105,11 @@ export function renderCode(
   // keeps its height, or comes up as far as it needs to stay in view. A pane that
   // moves takes its line along, as far down as it was for the height of the pane.
   function beside() {
+    // A scroll that is not drawn yet counts, unless the browser moved the code up
+    // for a taller pane.
+    const drawn = host.scrollTop;
+    const end = host.scrollHeight - host.clientHeight;
+    if (drawn > drawnTop || drawn < end - 1) drawnTop = drawn;
     const inView = (row: number) =>
       heights.top(row + 1) > drawnTop && heights.top(row) < drawnTop + height;
     const chosen = selection?.clicked && selection.anchor.row;
@@ -2156,15 +2171,16 @@ export function renderCode(
     const to = host.scrollTop;
     lifted = { by: y - heights.top(row) + to, to };
   }
-  function layout(fontChanged = false) {
-    if (
-      !fontChanged &&
+  function steady() {
+    return (
       host.clientHeight &&
       scale === devicePixelRatio &&
       lineHeight(host) === heights.line &&
       document.querySelector(".panes[data-steady]")
-    )
-      return beside();
+    );
+  }
+  function layout(fontChanged = false) {
+    if (!fontChanged && steady()) return beside();
     let readingRow: number | undefined;
     if (scale !== devicePixelRatio) requestAnimationFrame(refreshPointer);
     const line = lineHeight(host);

@@ -215,7 +215,7 @@ operations! {
         &["repo","title","items"], &["replace","quiet","key"], &["repo","title","items"];
     GetList, "get_reading_list", "reading-list get", "Read the repository's current reading list and authors. An item with several ranges has progress: what the reader has ticked.",
         &["repo"], &[], &["repo","title","items"];
-    RemoveList, "remove_reading_list", "reading-list remove", "Remove a repository list containing only agent additions.",
+    RemoveList, "remove_reading_list", "reading-list remove", "Take away the repository list that you wrote. One with entries of the person stays.",
         &["repo"], &["key"], &["removed"];
     Context, "get_context", "context", "Describe the last window for repo or review_id, including navigation precision, its snapshot, filters, visible lines, selection and pointer target. not_shown is the last show of your session, if it did not reach the screen.",
         &[], &["repo","review_id","view"], &["view","repo","snapshot","at","compare","files"];

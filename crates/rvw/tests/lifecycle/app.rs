@@ -184,3 +184,71 @@ fn an_app_that_would_end_with_the_command_is_not_started() {
     );
     assert!(!h.root.path().join("started").exists());
 }
+
+/// The MCP server of an agent lives on through an update, and asks as it did before.
+#[test]
+fn an_agent_from_before_an_update_is_told_that_nothing_is_on_screen() {
+    let h = Home::repo();
+    success(h.agent().arg("list").output().unwrap());
+    let ask = || {
+        let mut stream = BufReader::new(h.connect().0);
+        stream.get_mut().write_all(b"open rv_a\n").unwrap();
+        stream
+    };
+    let answer = |mut stream: BufReader<UnixStream>| {
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).unwrap();
+        reply
+    };
+    let reply = answer(ask());
+    // It takes only an answer without a newline at its end for a refusal.
+    assert!(reply.starts_with("error Nothing is on screen: ") && !reply.contains('\n'));
+    assert!(reply.contains("rvw open") && reply.contains("Restart the agent"));
+    let (_, mut app) = window(&h);
+    let asked = ask();
+    assert_eq!(next_page(&mut app), "/r/rv_a");
+    assert_eq!(answer(asked), "window\n");
+}
+
+#[test]
+fn calls_that_waited_for_a_start_that_failed_do_not_start_again() {
+    let h = Home::repo();
+    success(h.agent().arg("list").output().unwrap());
+    let rvw = package(&h, r#"echo x >> "$HOME/starts"; /bin/sleep 1; exit 3"#);
+    let starts = || fs::read_to_string(h.root.path().join("starts")).unwrap();
+    let calls = [0; 3].map(|_| open(&h, &rvw, &["open"]).spawn().unwrap());
+    for call in calls {
+        let out = call.wait_with_output().unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(said.contains("did not start (exit status: 3)"), "{said}");
+    }
+    assert_eq!(starts(), "x\n");
+    // A later one tries again.
+    assert!(refusal(open(&h, &rvw, &["open"])).contains("did not start"));
+    assert_eq!(starts(), "x\nx\n");
+}
+
+#[test]
+fn a_page_that_a_browser_took_over_gets_no_show() {
+    let h = Home::repo();
+    success(h.agent().arg("list").output().unwrap());
+    let rvw = package(&h, "exit 3");
+    let (_, mut app) = window(&h);
+    let limit = Some(Duration::from_secs(20));
+    app.get_ref().set_read_timeout(limit).unwrap();
+    let mut show = || {
+        let call = open(&h, &rvw, &["show"]).spawn().unwrap();
+        let page = next_page(&mut app);
+        success(call.wait_with_output().unwrap());
+        page.split_once("#view=").unwrap().1.to_owned()
+    };
+    let view = show();
+    let shot = h.owner("viewer_start", json!({"view":view}));
+    h.page(
+        "viewer_state",
+        json!({"view":view,"report":1,"ack":0,"context":{"snapshot":shot,"files":{}}}),
+        200,
+        "",
+    );
+    assert_ne!(show(), view);
+}
