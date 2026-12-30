@@ -13,25 +13,16 @@ export async function resizePanes(page, review) {
   // title whole, and the largest size leaves it beside its arrow.
   const heading = await page.locator(".files .heading").evaluate((bar) => {
     const { left, top } = bar.getBoundingClientRect();
-    const rows = document
-      .querySelector(".reading .items")
-      .getBoundingClientRect();
+    const rows = document.querySelector(".reading .items").getBoundingClientRect();
     const handle = document.querySelector(".listEdge").getBoundingClientRect();
     return (
-      bar.contains(document.elementFromPoint(left + 40, top + 1)) &&
-      rows.bottom <= handle.top + 0.1
+      bar.contains(document.elementFromPoint(left + 40, top + 1)) && rows.bottom <= handle.top + 0.1
     );
   });
-  assert.ok(
-    heading,
-    "the list's handle covers the bar below it or the rows above it",
-  );
+  assert.ok(heading, "the list's handle covers the bar below it or the rows above it");
   const cut = await page.locator(".reading .heading").evaluate((bar) => {
     const panel = document.querySelector("aside");
-    const [title, count] = [
-      bar.querySelector(".cut"),
-      bar.querySelector(".progress span"),
-    ];
+    const [title, count] = [bar.querySelector(".cut"), bar.querySelector(".progress span")];
     const text = count.textContent;
     panel.style.width = "200px";
     count.textContent = "1234/5678 read";
@@ -43,45 +34,30 @@ export async function resizePanes(page, review) {
     const cut = !inside || title.scrollWidth > title.clientWidth;
     const root = document.documentElement;
     root.style.setProperty("--interface-scale", "1.5");
-    const [arrow, name] = [bar.querySelector("svg"), title].map((el) =>
-      el.getBoundingClientRect(),
-    );
+    const [arrow, name] = [bar.querySelector("svg"), title].map((el) => el.getBoundingClientRect());
     // The icons beside it grow with the text.
     const icons = [
-      ...document.querySelectorAll(
-        'aside :is([data-icon="eye"], [data-icon="filter"])',
-      ),
+      ...document.querySelectorAll('aside :is([data-icon="eye"], [data-icon="filter"])'),
     ];
-    const small =
-      icons.length < 2 ||
-      icons.some((el) => el.getBoundingClientRect().width < 24);
+    const small = icons.length < 2 || icons.some((el) => el.getBoundingClientRect().width < 24);
     root.style.removeProperty("--interface-scale");
     count.textContent = text;
     panel.style.width = "";
     return cut || small || (arrow.top + arrow.bottom) / 2 < name.top;
   });
-  assert.ok(
-    !cut,
-    "the title is cut off or below its arrow, or the icons stay small",
-  );
+  assert.ok(!cut, "the title is cut off or below its arrow, or the icons stay small");
   const saved = [];
   for (const [name, selector, other, axis] of [
     ["Side panel width", "aside", "main", "width"],
     ["Reading list height", ".reading", ".files", "height"],
-    [
-      "Left diff width",
-      ".split .cell:first-child",
-      ".split .cell:last-child",
-      "width",
-    ],
+    ["Left diff width", ".split .cell:first-child", ".split .cell:last-child", "width"],
   ]) {
     const edge = page.getByRole("separator", { name });
     // A resize replaces virtual rows. Find and measure the current cell in
     // one browser task so the row cannot detach between the two operations.
     async function measure(target = selector) {
       const size = await page.waitForFunction(
-        ([target, axis]) =>
-          document.querySelector(target)?.getBoundingClientRect()[axis],
+        ([target, axis]) => document.querySelector(target)?.getBoundingClientRect()[axis],
         [target, axis],
       );
       return size.jsonValue();
@@ -98,11 +74,7 @@ export async function resizePanes(page, review) {
       const y = box.y + box.height / 2;
       await page.mouse.move(x, y);
       await page.mouse.down();
-      await page.mouse.move(
-        x + (across ? delta : 0),
-        y + (across ? 0 : delta),
-        { steps: 4 },
-      );
+      await page.mouse.move(x + (across ? delta : 0), y + (across ? 0 : delta), { steps: 4 });
       const guide = await handle.boundingBox();
       const offset = across ? guide.x - box.x : guide.y - box.y;
       if (blocked) {
@@ -113,11 +85,7 @@ export async function resizePanes(page, review) {
       assert.equal(Math.sign(offset), Math.sign(delta), name);
       await change(() => page.mouse.up());
       const { x: left, y: top } = await handle.boundingBox();
-      assert.deepEqual(
-        [left, top],
-        [guide.x, guide.y],
-        `${name} jumped on release`,
-      );
+      assert.deepEqual([left, top], [guide.x, guide.y], `${name} jumped on release`);
     }
     const initial = await measure();
     const box = await edge.boundingBox();
@@ -136,8 +104,7 @@ export async function resizePanes(page, review) {
     await page.mouse.move(x + (across ? 45 : 0), y + (across ? 0 : 45));
     await page.waitForFunction(
       ([target, axis, start]) =>
-        document.querySelector(target).getBoundingClientRect()[axis] >
-        start + 30,
+        document.querySelector(target).getBoundingClientRect()[axis] > start + 30,
       [selector, axis, initial],
     );
     // A key during capture must not commit the preview before Escape.
@@ -154,10 +121,7 @@ export async function resizePanes(page, review) {
     saved.push(async () => {
       await page.waitForFunction(
         ([selector, axis, size]) =>
-          Math.abs(
-            document.querySelector(selector)?.getBoundingClientRect()[axis] -
-              size,
-          ) < 1,
+          Math.abs(document.querySelector(selector)?.getBoundingClientRect()[axis] - size) < 1,
         [selector, axis, resized],
       );
       await drag(-2000);
@@ -174,17 +138,12 @@ export async function resizePanes(page, review) {
         const split = page.getByRole("separator", { name: "Left diff width" });
         const usable = async () => {
           const widths = await page.locator(".code.split").evaluate((code) =>
-            Array.from(
-              code.querySelectorAll(".row:first-child .source"),
-              (cell) => {
-                const style = getComputedStyle(cell);
-                return (
-                  cell.clientWidth -
-                  parseFloat(style.paddingLeft) -
-                  parseFloat(style.paddingRight)
-                );
-              },
-            ),
+            Array.from(code.querySelectorAll(".row:first-child .source"), (cell) => {
+              const style = getComputedStyle(cell);
+              return (
+                cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+              );
+            }),
           );
           assert.equal(widths.length, 2);
           assert.ok(Math.min(...widths) >= 60, widths.join(", "));
@@ -210,9 +169,7 @@ export async function resizePanes(page, review) {
           await page.setViewportSize(viewport);
           assert.equal(await measure(), panel);
           await change(() => edge.dblclick());
-          assert.ok(
-            Math.abs((await measure(".split .cell:first-child")) - wide) < 1,
-          );
+          assert.ok(Math.abs((await measure(".split .cell:first-child")) - wide) < 1);
         }
         // With some room to move, the saved limits track the gutter width.
         await drag(2000);
@@ -229,10 +186,7 @@ export async function resizePanes(page, review) {
       }
       await change(() => edge.dblclick());
       const reset = await measure();
-      assert.ok(
-        Math.abs(reset - initial) < 1,
-        `${name}: ${reset} after the reset, not ${initial}`,
-      );
+      assert.ok(Math.abs(reset - initial) < 1, `${name}: ${reset} after the reset, not ${initial}`);
     });
   }
   await open();
