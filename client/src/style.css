@@ -2265,6 +2265,10 @@ textarea {
 .choosing {
   outline: none;
 }
+/* Choosing an answer changes the text, and moves nothing. */
+.choosing ~ [role="status"] {
+  min-height: 2lh;
+}
 .option .markdown {
   font-size: 0.92rem;
   color: var(--muted);
