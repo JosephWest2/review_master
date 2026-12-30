@@ -282,22 +282,20 @@ async function sameHeight(page, url) {
         await press("v");
         await pane.locator(".currentRange").filter({ hasText: "function add249" }).waitFor();
         await frames(page);
-        const scrolled = page.evaluate(
-          (by) =>
-            new Promise((done) => {
-              const code = document.querySelector("#source");
-              const closed = new MutationObserver(() => {
-                if (document.querySelector(".secondPane")) return;
-                closed.disconnect();
-                code.scrollTop += by;
-                done(code.scrollTop);
-              });
-              closed.observe(document.querySelector(".panes"), { childList: true });
-            }),
-          by,
-        );
+        await page.evaluate((by) => {
+          window.scrolled = new Promise((done) => {
+            const code = document.querySelector("#source");
+            const closed = new MutationObserver(() => {
+              if (document.querySelector(".secondPane")) return;
+              closed.disconnect();
+              code.scrollTop += by;
+              done(code.scrollTop);
+            });
+            closed.observe(document.querySelector(".panes"), { childList: true });
+          });
+        }, by);
         await press("q");
-        const to = await scrolled;
+        const to = await page.evaluate(() => window.scrolled);
         await frames(page);
         await frames(page);
         const now = await code.evaluate((el) => el.scrollTop);
