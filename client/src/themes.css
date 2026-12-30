@@ -130,7 +130,6 @@
 :root[data-theme="GitHub Light"] {
   color-scheme: light;
   --tint: 12%;
-  --deepen: 40%;
   --stock-paper: #ffffff;
   --panel: #f6f8fa;
   --raised: #ffffff;
@@ -158,7 +157,6 @@
 :root[data-theme="Solarized Light"] {
   color-scheme: light;
   --tint: 12%;
-  --deepen: 60%;
   --stock-paper: #fdf6e3;
   --panel: #eee8d5;
   --raised: #fffbef;

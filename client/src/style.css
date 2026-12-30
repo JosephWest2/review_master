@@ -128,13 +128,13 @@ select {
 }
 /* Not a box, which has its fill from these. */
 :is(button, select, summary, .pressable):hover:not(:disabled) {
-  --ink: var(--deep-ink);
-  --muted: var(--deep-muted);
-  --blue: var(--deep-blue);
-  --green: var(--deep-green);
-  --red: var(--deep-red);
-  --amber: var(--deep-amber);
-  --subtle: var(--deep-ink);
+  --ink: var(--lit-ink);
+  --muted: var(--lit-muted);
+  --blue: var(--lit-blue);
+  --green: var(--lit-green);
+  --red: var(--lit-red);
+  --amber: var(--lit-amber);
+  --subtle: var(--lit-ink);
 }
 :where(button, select, summary, .pressable):where(:hover:not(:disabled)) {
   color: var(--strong);
@@ -152,38 +152,34 @@ select {
   --over: color-mix(in srgb, var(--ink) 12%, var(--rest));
   --down: color-mix(in srgb, var(--ink) 24%, var(--rest));
 }
+/* What is no text keeps its own colour. */
+:is([data-icon], .arrivals, .filter b) {
+  --blue: var(--mark);
+  --green: var(--mark-green);
+  --red: var(--mark-red);
+  --amber: var(--mark-amber);
+}
 /* The hover colour is made for the panel. It hardly shows on a raised card. */
 :root {
   --hover-here: var(--hover);
   --press-here: var(--highlight);
 
-  /* A bar beside or below what is current. It stays as it is under the pointer. */
+  /* Icons, badges and the bar beside what is current are no text. They keep these
+     under the pointer. */
   --mark: var(--blue);
+  --mark-green: var(--green);
+  --mark-red: var(--red);
+  --mark-amber: var(--amber);
 
   /* The text of a control under the pointer or pressed, and the second line of a
-     current or chosen row. Its ground is closer to these colours there. */
-  --deep-ink: color-mix(in srgb, var(--strong) var(--deepen, 0%), var(--ink));
-  --deep-muted: color-mix(
-    in srgb,
-    var(--strong) var(--deepen, 65%),
-    var(--muted)
-  );
-  --deep-blue: color-mix(
-    in srgb,
-    var(--strong) var(--deepen, 65%),
-    var(--blue)
-  );
-  --deep-green: color-mix(
-    in srgb,
-    var(--strong) var(--deepen, 65%),
-    var(--green)
-  );
-  --deep-red: color-mix(in srgb, var(--strong) var(--deepen, 65%), var(--red));
-  --deep-amber: color-mix(
-    in srgb,
-    var(--strong) var(--deepen, 65%),
-    var(--amber)
-  );
+     current or chosen row. look.ts moves these as far from the ground there as it
+     takes to read them. */
+  --lit-ink: var(--ink);
+  --lit-muted: var(--muted);
+  --lit-blue: var(--blue);
+  --lit-green: var(--green);
+  --lit-red: var(--red);
+  --lit-amber: var(--amber);
 }
 :where(
   dialog,
@@ -222,8 +218,8 @@ select {
 }
 :is(.current, .chosen) {
   color: var(--strong);
-  --muted: var(--deep-muted);
-  --red: var(--deep-red);
+  --muted: var(--lit-muted);
+  --red: var(--lit-red);
 }
 /* Colours ease, and nothing here lays the page out. */
 :where(button, select, input, textarea, summary, a, .md-link, .pressable) {
@@ -468,9 +464,11 @@ kbd {
 }
 .link,
 .brand,
-.none,
-.panelButton[aria-pressed="true"] {
+.none {
   color: var(--blue);
+}
+.panelButton[aria-pressed="true"] {
+  color: var(--mark);
 }
 .warning,
 [role="alert"] {
@@ -518,7 +516,7 @@ header {
   color: var(--muted);
 }
 .settingsButton.warning {
-  color: var(--amber);
+  color: var(--mark-amber);
 }
 .panelButton svg {
   width: 1.7rem;

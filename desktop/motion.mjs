@@ -113,7 +113,8 @@ async function plain(page, cdp) {
   return { count: rest.length, same: same.map(({ name }) => name), found };
 }
 
-// Lists the text of controls that is hard to read in one of these states.
+// Lists the text of controls that is hard to read in one of these states, and what
+// loses its colour there: text most of it, and what is no text any.
 async function faint(page, cdp, states) {
   const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
   const selector = "button, select, summary, .pressable";
@@ -125,32 +126,60 @@ async function faint(page, cdp, states) {
   };
   for (const state of states) {
     await force(state);
-    const texts = await page.evaluate((selector) => {
-      const paint = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
-      const luminance = (colors) => {
-        for (const color of colors) {
-          paint.fillStyle = color;
-          paint.fillRect(0, 0, 1, 1);
-        }
-        const [r, g, b] = [...paint.getImageData(0, 0, 1, 1).data].map((v) =>
-          v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4,
-        );
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      };
-      const texts = [];
-      for (const el of document.querySelectorAll(selector))
-        for (const at of [el, ...el.querySelectorAll("*")]) {
-          const own = [...at.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
-          if (!own || !at.checkVisibility() || at.closest("[inert], :disabled")) continue;
-          const layers = [];
-          for (let up = at; up; up = up.parentElement)
-            layers.unshift(getComputedStyle(up).backgroundColor);
-          const [a, b] = [luminance(layers), luminance([...layers, getComputedStyle(at).color])];
-          const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-          if (ratio < 4.5) texts.push(`${at.textContent.trim().slice(0, 20)} ${ratio.toFixed(2)}`);
-        }
-      return texts;
-    }, selector);
+    const texts = await page.evaluate(
+      ([selector, rest]) => {
+        const paint = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+        const luminance = (colors) => {
+          for (const color of colors) {
+            paint.fillStyle = color;
+            paint.fillRect(0, 0, 1, 1);
+          }
+          const [r, g, b] = [...paint.getImageData(0, 0, 1, 1).data].map((v) =>
+            v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4,
+          );
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const texts = [];
+        // At rest too, a row must not change the colour of its flag.
+        const page = getComputedStyle(document.documentElement);
+        const pixel = (color) => {
+          luminance([color]);
+          return `${paint.getImageData(0, 0, 1, 1).data}`;
+        };
+        for (const [sign, name] of [
+          [".reviewFlag[aria-pressed=true] svg", "--red"],
+          [".panelButton", "--blue"],
+        ])
+          for (const el of document.querySelectorAll(sign)) {
+            const now = pixel(getComputedStyle(el).color);
+            const colour = pixel(page.getPropertyValue(name));
+            if (el.checkVisibility() && now !== colour)
+              texts.push(`${sign} is ${now}, not ${colour}`);
+          }
+        for (const el of document.querySelectorAll(selector))
+          for (const at of [el, ...el.querySelectorAll("*")]) {
+            const own = [...at.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
+            if (!own || !at.checkVisibility() || at.closest("[inert], :disabled")) continue;
+            const layers = [];
+            for (let up = at; up; up = up.parentElement)
+              layers.unshift(getComputedStyle(up).backgroundColor);
+            const [a, b] = [luminance(layers), luminance([...layers, getComputedStyle(at).color])];
+            paint.clearRect(0, 0, 1, 1);
+            luminance([getComputedStyle(at).color]);
+            const parts = [...paint.getImageData(0, 0, 1, 1).data].slice(0, 3);
+            const most = Math.max(...parts);
+            const colour = (most - Math.min(...parts)) / (most || 1);
+            if (rest) at.colour = colour;
+            else if (at.colour > 0.3 && colour < 0.4 * at.colour)
+              texts.push(`${at.textContent.trim().slice(0, 20)} from ${at.colour} to ${colour}`);
+            const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+            if (ratio < 4.5)
+              texts.push(`${at.textContent.trim().slice(0, 20)} ${ratio.toFixed(2)}`);
+          }
+        return texts;
+      },
+      [selector, !state.length],
+    );
     found.push(...texts.map((text) => `${state.at(-1) ?? "at rest"} ${text}`));
   }
   await force([]);
@@ -194,6 +223,16 @@ async function controls(page, settled) {
   await page.getByLabel("Include", { exact: true }).waitFor();
   await check("The reader", 30, ".item", ".rangeRow");
   await readable();
+  // In a dark scheme with a light panel, small text gets darker under the pointer.
+  const light = ["viewer.colors.panel", "viewer.colors.text_muted"];
+  await changeAndRead(page, { [light[0]]: "#f0f0f0", [light[1]]: "#5a5a5a" });
+  await page.locator(".item input").first().check();
+  const numbers = (await faint(page, cdp, [[], ["hover"]])).filter((text) =>
+    /^hover [12] \d/.test(text),
+  );
+  assert.deepEqual(numbers, []);
+  await page.locator(".item input").first().uncheck();
+  await changeAndRead(page, { [light[0]]: "Scheme", [light[1]]: "Scheme" });
   // Its notice would go by itself while the controls are looked at.
   const notice = page.locator(".messages > div").filter({ hasText: "Color scheme" });
   await notice.getByLabel("Dismiss").click();
@@ -218,7 +257,12 @@ async function controls(page, settled) {
   await page.getByRole("button", { name: "Launcher" }).click();
   await page.locator(".launcher .entry").first().waitFor();
   await check("The launcher", 8, ".entry", ".repository");
+  const flag = page.locator(".entry.current .reviewFlag");
+  await flag.click();
+  await flag.and(page.locator("[aria-pressed=true]")).waitFor();
   await readable();
+  await flag.click();
+  await flag.and(page.locator("[aria-pressed=false]")).waitFor();
   await page.keyboard.press("Escape");
   await cdp.detach();
 }
