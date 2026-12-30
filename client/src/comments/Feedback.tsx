@@ -170,8 +170,8 @@ export function feedback(
   const unread = (t: Thread) =>
     t.comments.some((c, i) => c.by === "agent" && i >= (seen()[t.id] ?? 0));
   // Whether an agent's wait covers a push made in this window. Nothing is sent of a
-  // review that has ended.
-  const heard = () => {
+  // review that has ended. Each poll answers it anew, so the marks go by the result.
+  const heard = createMemo(() => {
     const v = view();
     if (!active()) return;
     return listening()?.some(([watch, name]) =>
@@ -180,7 +180,7 @@ export function feedback(
           (watch === "session" && name === v.entry.review.session)
         : watch === "repo" && name === v?.repo,
     );
-  };
+  });
   const [before, setBefore] = createSignal<Thread[]>([]);
   createEffect(() => {
     const { review_id, base_revision: revision } = snapshot();
