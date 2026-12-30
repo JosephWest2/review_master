@@ -1007,6 +1007,8 @@ async function viewerVisits(page, root, agent, url, review_id, path) {
   const revision = page.getByLabel("Revision", { exact: true });
   const source = (text) => page.locator(".code .source").filter({ hasText: text }).first();
   await source("submitted version").waitFor();
+  // A setting that comes after the show would be held back with it.
+  await revision.waitFor();
   for (const via of ["revision", "history"]) {
     const result = agent("show", {
       review_id,
@@ -1259,6 +1261,7 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await layout(page, "New only").waitFor();
   await end();
   await change(page, "viewer.revisions_in_bar");
+  await page.getByLabel("Revision", { exact: true }).waitFor({ state: "detached" });
   await setLayout(page, "Split");
   // A show loses to a step of the reader that the daemon hears of later.
   await report(
@@ -3509,11 +3512,16 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const extra = { repo, items: [{ id: "more", path, lines: [[300, 300]], section: "More" }] };
   assert.equal(agent("add-items", extra).not_shown, undefined);
   await page.locator('[data-item="more"].current').waitFor();
-  // Whoever writes stays there.
+  // Whoever writes stays there. The daemon goes by what the page has told it.
+  const writes = page.waitForResponse((r) => {
+    const told = r.url().endsWith("/owner/viewer_state") && r.ok();
+    return told && r.request().postDataJSON().writing;
+  });
   await page.locator(".source").filter({ hasText: "stable 300" }).hover();
   await page.keyboard.press("c");
   const field = page.locator(".blurb textarea");
   await field.fill("Half");
+  await writes;
   assert.equal(list("set", input).offered, true);
   await wants.waitFor();
   assert.equal(await field.inputValue(), "Half");
