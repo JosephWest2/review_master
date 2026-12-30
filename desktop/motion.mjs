@@ -32,7 +32,11 @@ function review(root, env, rvw) {
     mode: "non_blocking",
     summary: "Two loaves.",
   };
-  const items = [{ path: "src/bun.js", lines: [[1, 1]] }, { path: "src/loaf1.txt" }];
+  const lines = [
+    [1, 1],
+    [2, 2],
+  ];
+  const items = [{ path: "src/bun.js", lines }, { path: "src/loaf1.txt" }];
   const input = JSON.stringify({ ...body, items });
   const { review_id, url } = JSON.parse(run(rvw, ["submit", "--json", "--input", "-"], input));
   const withdraw = () => run(rvw, ["withdraw", "--input", "-"], JSON.stringify({ review_id }));
@@ -40,7 +44,8 @@ function review(root, env, rvw) {
 }
 
 // These light up as a whole, for their first button too.
-const rows = ":is(.item, .rangeRow, .entry, .repository)";
+const kinds = [".item", ".rangeRow", ".entry", ".repository"];
+const rows = `:is(${kinds})`;
 
 // Lists what takes a click but looks the same under the pointer.
 async function plain(page, cdp) {
@@ -49,7 +54,9 @@ async function plain(page, cdp) {
     const known = 'button, select, summary, [type="checkbox"], [type="color"], .pressable';
     const pointer = (el) => getComputedStyle(el).cursor === "pointer";
     for (const el of top.querySelectorAll("*")) {
-      const found = el.matches(known) || (pointer(el) && !pointer(el.parentElement));
+      // A row that has lost its class is one that does not light up.
+      const found =
+        el.matches(rows) || el.matches(known) || (pointer(el) && !pointer(el.parentElement));
       // A label's box shows the change. The backdrop only closes the panel,
       // and the overview has its own cursor.
       if (!found || el.matches("label:not(.pressable), .scrim, .marks, :disabled")) continue;
@@ -71,10 +78,10 @@ async function plain(page, cdp) {
           name: `${el.localName}.${el.className} ${el.ariaLabel ?? el.textContent.trim()}`,
           fill: [...paint.getImageData(0, 0, 1, 1).data],
           pointer: getComputedStyle(el).cursor === "pointer",
-          row: el.matches(rows),
+          row: rows.find((row) => el.matches(row)),
         };
       });
-    }, rows);
+    }, kinds);
   const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
   const force = async (selector, forcedPseudoClasses) => {
     const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector });
@@ -99,49 +106,88 @@ async function plain(page, cdp) {
   const close = (a, b) => a.fill.reduce((sum, v, i) => sum + Math.abs(v - b.fill[i]), 0) < 12;
   const same = rest.filter((el, i) => {
     const [off, over, pressed] = el.row ? [dark[i], el, down[i]] : [el, hover[i], press[i]];
-    return !el.pointer || close(off, over) || close(over, pressed);
+    // Only what is in a row takes a click.
+    return el.pointer === !!el.row || close(off, over) || close(over, pressed);
   });
-  return { count: rest.length, same: same.map(({ name }) => name) };
+  const found = new Set(rest.map(({ row }) => row));
+  return { count: rest.length, same: same.map(({ name }) => name), found };
 }
 
-// Lists the text of controls that is hard to read under the pointer or pressed.
-async function faint(page, cdp) {
+// Lists the text of controls that is hard to read in one of these states, and what
+// loses its colour there: text most of it, and what is no text any.
+async function faint(page, cdp, settled, states) {
+  // A late answer can draw the lists again.
+  await settled();
   const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
   const selector = "button, select, summary, .pressable";
   const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector });
   const found = [];
-  for (const forcedPseudoClasses of [["hover"], ["hover", "active"], []]) {
+  const force = async (forcedPseudoClasses) => {
     for (const nodeId of nodeIds)
-      await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses });
-    if (!forcedPseudoClasses.length) break;
-    const texts = await page.evaluate((selector) => {
-      const paint = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
-      const luminance = (colors) => {
-        for (const color of colors) {
-          paint.fillStyle = color;
-          paint.fillRect(0, 0, 1, 1);
-        }
-        const [r, g, b] = [...paint.getImageData(0, 0, 1, 1).data].map((v) =>
-          v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4,
-        );
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      };
-      const texts = [];
-      for (const el of document.querySelectorAll(selector))
-        for (const at of [el, ...el.querySelectorAll("*")]) {
-          const own = [...at.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
-          if (!own || !at.checkVisibility() || at.closest("[inert], :disabled")) continue;
-          const layers = [];
-          for (let up = at; up; up = up.parentElement)
-            layers.unshift(getComputedStyle(up).backgroundColor);
-          const [a, b] = [luminance(layers), luminance([...layers, getComputedStyle(at).color])];
-          const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-          if (ratio < 4.5) texts.push(`${at.textContent.trim().slice(0, 20)} ${ratio.toFixed(2)}`);
-        }
-      return texts;
-    }, selector);
-    found.push(...texts.map((text) => `${forcedPseudoClasses.at(-1)} ${text}`));
+      await cdp.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses }).catch((e) => {
+        // A notice can have gone by itself.
+        if (!/Could not find node/.test(e.message)) throw e;
+      });
+  };
+  for (const state of states) {
+    await force(state);
+    const texts = await page.evaluate(
+      ([selector, rest]) => {
+        const paint = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+        const luminance = (colors) => {
+          for (const color of colors) {
+            paint.fillStyle = color;
+            paint.fillRect(0, 0, 1, 1);
+          }
+          const [r, g, b] = [...paint.getImageData(0, 0, 1, 1).data].map((v) =>
+            v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4,
+          );
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const texts = [];
+        // At rest too, a row must not change the colour of its flag.
+        const page = getComputedStyle(document.documentElement);
+        const pixel = (color) => {
+          luminance([color]);
+          return `${paint.getImageData(0, 0, 1, 1).data}`;
+        };
+        for (const [sign, name] of [
+          [".reviewFlag[aria-pressed=true] svg", "--red"],
+          [".panelButton", "--blue"],
+        ])
+          for (const el of document.querySelectorAll(sign)) {
+            const now = pixel(getComputedStyle(el).color);
+            const colour = pixel(page.getPropertyValue(name));
+            if (el.checkVisibility() && now !== colour)
+              texts.push(`${sign} is ${now}, not ${colour}`);
+          }
+        for (const el of document.querySelectorAll(selector))
+          for (const at of [el, ...el.querySelectorAll("*")]) {
+            const own = [...at.childNodes].some((n) => n.nodeType === 3 && n.data.trim());
+            if (!own || !at.checkVisibility() || at.closest("[inert], :disabled")) continue;
+            const layers = [];
+            for (let up = at; up; up = up.parentElement)
+              layers.unshift(getComputedStyle(up).backgroundColor);
+            const [a, b] = [luminance(layers), luminance([...layers, getComputedStyle(at).color])];
+            paint.clearRect(0, 0, 1, 1);
+            luminance([getComputedStyle(at).color]);
+            const parts = [...paint.getImageData(0, 0, 1, 1).data].slice(0, 3);
+            const most = Math.max(...parts);
+            const colour = (most - Math.min(...parts)) / (most || 1);
+            if (rest) at.colour = colour;
+            else if (at.colour > 0.3 && colour < 0.4 * at.colour)
+              texts.push(`${at.textContent.trim().slice(0, 20)} from ${at.colour} to ${colour}`);
+            const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+            if (ratio < 4.5)
+              texts.push(`${at.textContent.trim().slice(0, 20)} ${ratio.toFixed(2)}`);
+          }
+        return texts;
+      },
+      [selector, !state.length],
+    );
+    found.push(...texts.map((text) => `${state.at(-1) ?? "at rest"} ${text}`));
   }
+  await force([]);
   return found;
 }
 
@@ -150,23 +196,38 @@ async function controls(page, settled) {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("DOM.enable");
   await cdp.send("CSS.enable");
-  const check = async (window, least) => {
+  const check = async (window, least, ...expected) => {
     await page.mouse.move(600, 8);
     // A late answer can draw controls again while they are compared.
     await settled();
-    const { count, same } = await plain(page, cdp);
+    const { count, same, found } = await plain(page, cdp);
+    for (const row of expected) assert.ok(found.has(row), `${window} has no ${row}`);
     assert.ok(count >= least, `${window} has ${count} controls`);
-    assert.deepEqual(same, [], `${window} has controls without a hover or pressed colour`);
+    assert.deepEqual(
+      same,
+      [],
+      `${window} has controls without a hover or pressed colour, or a hand`,
+    );
+  };
+  const readable = async () => {
+    for (const theme of [
+      "GitHub Dark",
+      "Dracula",
+      "Nord",
+      "GitHub Light",
+      "Solarized Light",
+      "One Dark",
+    ]) {
+      await changeAndRead(page, { "viewer.color_scheme": theme });
+      // In the dark schemes only text that is pressed can be fainter.
+      const states = [[], ["hover"], ...(theme.endsWith("Light") ? [["hover", "active"]] : [])];
+      assert.deepEqual(await faint(page, cdp, settled, states), [], theme);
+    }
   };
   await page.locator(".cap .filter").click();
   await page.getByLabel("Include", { exact: true }).waitFor();
-  await check("The reader", 30);
-  for (const theme of ["GitHub Light", "Solarized Light"]) {
-    await change(page, "viewer.color_scheme", theme);
-    await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, theme);
-    assert.deepEqual(await faint(page, cdp), [], theme);
-  }
-  await changeAndRead(page, { "viewer.color_scheme": "One Dark" });
+  await check("The reader", 30, ".item", ".rangeRow");
+  await readable();
   // Its notice would go by itself while the controls are looked at.
   const notice = page.locator(".messages > div").filter({ hasText: "Color scheme" });
   await notice.getByLabel("Dismiss").click();
@@ -190,7 +251,13 @@ async function controls(page, settled) {
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Launcher" }).click();
   await page.locator(".launcher .entry").first().waitFor();
-  await check("The launcher", 8);
+  await check("The launcher", 8, ".entry", ".repository");
+  const flag = page.locator(".entry.current .reviewFlag");
+  await flag.click();
+  await flag.and(page.locator("[aria-pressed=true]")).waitFor();
+  await readable();
+  await flag.click();
+  await flag.and(page.locator("[aria-pressed=false]")).waitFor();
   await page.keyboard.press("Escape");
   await cdp.detach();
 }
@@ -319,6 +386,7 @@ async function movement(page) {
   });
   assert.deepEqual(style, ["rgb(1, 2, 3)", "7px", "scale"]);
   // A row in the tree has the padding too, and keeps its level.
+  await page.locator(".tree").evaluate((el) => el.scrollTo(0, 0));
   const row = page.locator('.tree .file[aria-level="2"]').first();
   const [padding, level2] = await row.evaluate((el) => [
     getComputedStyle(el).padding,

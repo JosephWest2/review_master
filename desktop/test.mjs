@@ -34,6 +34,7 @@ import {
   viewerComparison,
   viewerWindows,
 } from "./actions.mjs";
+import { closesWhatIsPointedAt } from "./active.mjs";
 import { behaviourSettings } from "./behaviour.mjs";
 import { exerciseClient, reviewSettings } from "./client.mjs";
 import {
@@ -43,6 +44,7 @@ import {
   feedbackList,
   fixture,
   openWhileTyping,
+  whoHasIt,
   zoomComments,
 } from "./comments.mjs";
 import { diagrams } from "./diagrams.mjs";
@@ -79,6 +81,7 @@ import { parts } from "./parts.mjs";
 import { keepsThePlace } from "./place.mjs";
 import { placementProbe } from "./probe-placement.mjs";
 import { readReview } from "./reading.mjs";
+import { news, setLayout } from "./responses.mjs";
 import { attachedNavigation } from "./scip.mjs";
 import { readingContext } from "./scroll.mjs";
 import { secondPane } from "./second.mjs";
@@ -1753,6 +1756,7 @@ async function installed(t, part, pages, phase) {
   await secondPane(page, root, env, rvw);
   phase("desktop closing letter");
   await closingLetter(page, code.review, window);
+  await closesWhatIsPointedAt(page, code.review, window);
   phase("desktop pinned lists");
   await pinnedLists(page, code.review, window);
   assert.deepEqual(await page.pageErrors(), []);
@@ -1790,7 +1794,7 @@ async function installed(t, part, pages, phase) {
   await window.evaluate((w) => w.setContentSize(1280, 800));
   for (const heading of [true, false]) {
     await page.goto(code.review.items[0].url);
-    await page.getByRole("button", { name: "Split", exact: true }).click();
+    await setLayout(page, "Split");
     await page.locator(".code.split .row").first().waitFor();
     if (await page.locator(".code.wrap").count()) {
       await page.locator(".code").focus();
@@ -2151,7 +2155,7 @@ async function installed(t, part, pages, phase) {
     head: "HEAD",
     notes: "Second pass",
   });
-  const newer = page.locator(".top .link").filter({ hasText: "newer revision 2" });
+  const newer = news(page);
   await newer.waitFor();
   // A label that spills outside its button can activate a neighboring action.
   assert.ok(
@@ -2196,9 +2200,7 @@ async function installed(t, part, pages, phase) {
   // reports its new safe area. titleBar waits for both.
   await page.waitForFunction(() => innerWidth === 916);
   await titleBar(".top");
-  // Long answers that do not fit beside the links give way to one button.
   await top.getByRole("button", { name: "Respond", exact: true }).waitFor();
-  assert.equal(await top.locator(".answers").isVisible(), false);
   assert.ok(await top.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
   await window.evaluate((w) => w.setContentSize(600, 520));
   await window.evaluate((w) => w.webContents.setZoomFactor(2));
@@ -2474,6 +2476,7 @@ async function reviewsInBrowser(
   phase("browser feedback before file selection");
   await initialFeedback(tab, root, submission);
   await feedbackList(tab, root, submission);
+  await whoHasIt(tab, submission);
   await awayDrafts(tab, root, submission);
   phase("published discussions");
   await publishedDiscussions(tab, root, env, rvw, pairBrowser, submission);

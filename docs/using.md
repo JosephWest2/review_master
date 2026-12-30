@@ -44,11 +44,13 @@ setting does stands beside it in Settings. What is decided but not built is in [
 - A changed file that the agent did not list is in the explorer only. `+` adds a file or lines to the
   list. In any comparison `x` marks a changed file as read that is not on the list. Agents do not see
   those marks.
-- Answer with a button in the header, or with `r` and the answer's number, and add a note if you like. An
-  agent can also record your answer for you. *Undo* takes an answer back for 15 seconds
+- *Respond* (`r`) finishes the review. Choose one of the answers with a click or its number, write a
+  comment, do both or neither: without an answer the agent goes by what you wrote, and nothing is
+  approved. An agent can also record your response for you. *Undo* takes it back for 15 seconds
   (`review.undo_ms`). Then the agent gets it, with the comments you held.
-- A new revision arrives as a notice, and you switch when you choose. *Revision* goes back to older ones,
-  and *Previous revision* shows what changed since the last.
+- The bar says when the agent has sent changes, and you switch when you choose. *Summary* and the command
+  list show what changed since an earlier revision and open older ones. `viewer.revisions_in_bar` puts
+  both above the code.
 - You can look at any other comparison in a review. Checks and the answer stay with the submitted one.
 
 ## Reading code
@@ -57,8 +59,8 @@ setting does stands beside it in Settings. What is decided but not built is in [
   working tree, a branch, a tag, a commit such as `HEAD~1`, or *None*. `d` turns the comparison off and
   on.
 - `s` puts the sides next to each other, `u` shows only the new side, `z` only the changes, and `y` wraps
-  lines. `viewer.default_layout` chooses how files open. Click a count of left-out lines, or press
-  `Shift-u` there, to show them in place.
+  lines. The menu beside the path has the same choices. `viewer.default_layout` chooses how files open.
+  Click a count of left-out lines, or press `Shift-u` there, to show them in place.
 - `Alt-↓` and `Alt-↑` go to the next and previous change. Without a reading list `j` and `k` go through
   the changed files.
 - The scroll bar shows changes, reading-list ranges and comments. Click to jump, or drag.
@@ -82,9 +84,12 @@ setting does stands beside it in Settings. What is decided but not built is in [
 - Pointing at a name shows its signature and comment. **Scoped** and **Resolved** say that the answer
   comes from the code, and `g` jumps. **Best matches** are guesses to choose from. *External* is code
   outside the repository.
-- `Alt-←` and `Alt-→` go back and forward. `Esc` or `q` closes what is open.
+- `Alt-←` and `Alt-→` go back and forward.
+- `Esc` or `q` closes what the pointer last rested on, or what you opened or used since. Press again for the
+  one before it. While you write, `Esc` closes what the text belongs to. *What closes first* in Settings can
+  make it always the newest.
 - The second pane stays while you go on in the main one. The keys for a name or a line act in the pane
-  you last pointed at or scrolled, except `f`. `Shift-v` moves it to the side or below, and `q` closes it.
+  you last pointed at or scrolled, except `f`. `Shift-v` moves it to the side or below.
 - Where there are several places, a list opens at the name, and lists of up to three names stay open.
   `F8` and `Shift-F8` step through a list.
 - The status line says who answers: the built-in *Parser*, or *SCIP*, an exact index that knows types.
@@ -108,7 +113,8 @@ setting does stands beside it in Settings. What is decided but not built is in [
 - In a review the agent gets comments as you post them. *Hold until I publish* under **Feedback** keeps
   them until you publish them or your answer goes out. A held comment can still be changed or discarded.
 - `p` opens the same box with **Push** on. **Send now** (`Ctrl-Enter`) then sends that code and your
-  question at once to an agent that listens. The box says whether one does. If not, the next one gets it.
+  question at once to an agent that listens. The box says whether one has. If not, the next one gets it.
+  The comment then names the agent that received it, and the one that has taken it to answer.
 - `Esc` keeps what you wrote as a draft, and the mark beside the line opens it again. An answer does not
   send drafts. **Closing a browser tab loses its drafts**; the app keeps them.
 - `t` opens **Feedback**: drafts and discussions, those that need you first. **Outdated** means that the

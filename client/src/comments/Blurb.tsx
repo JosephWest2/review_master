@@ -7,13 +7,16 @@ import {
   onMount,
   Show,
 } from "solid-js";
-import { closes, is, types, writable } from "../commands";
+import { opens } from "../active";
+import { called } from "../api";
+import { is, types, writable } from "../commands";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { fadeOut } from "../motion";
 import { Keys } from "../Overlay";
 import {
   type Anchor,
+  agentName,
   answer,
   describe,
   heldAt,
@@ -90,6 +93,7 @@ export function Blurb(props: {
     };
     position();
     onCleanup(() => fadeOut(box));
+    opens(box, props.close, { scrolls: ".threadLog" });
     const observer = new ResizeObserver(position);
     observer.observe(box);
     window.addEventListener("resize", position);
@@ -168,11 +172,7 @@ export function Blurb(props: {
       tabindex="-1"
       aria-label={props.thread ? "Discussion" : "Comment"}
       onKeyDown={(e) => {
-        if (closes(e)) {
-          e.preventDefault();
-          e.stopPropagation();
-          props.close();
-        } else if (is(e, "post")) {
+        if (is(e, "post")) {
           e.preventDefault();
           e.stopPropagation();
           submit();
@@ -211,7 +211,8 @@ export function Blurb(props: {
               <Show when={t().state_session}>
                 {(session) => (
                   <span class="cut" title={session()}>
-                    by agent <bdi>{session()}</bdi>
+                    by {agentName(session()) === session() ? "agent " : ""}
+                    <bdi>{agentName(session())}</bdi>
                   </span>
                 )}
               </Show>
@@ -220,7 +221,9 @@ export function Blurb(props: {
               </Show>
               {/* It can answer and go on. */}
               <Show when={props.stands.rank !== 1 && t().claimed_by}>
-                {(session) => <span>Still taken by {session()}</span>}
+                {(session) => (
+                  <span>Still taken by {agentName(session())}</span>
+                )}
               </Show>
               <Show when={t().intent}>
                 Original label · {t().intent?.replaceAll("_", " ")}
@@ -270,7 +273,9 @@ export function Blurb(props: {
                 {(comment, i) => (
                   <div class="reply">
                     <b>
-                      {comment().by === "agent" ? comment().session : "You"}
+                      {comment().by === "agent"
+                        ? called(comment().session ?? "")
+                        : "You"}
                       {comment().push ? " · Push" : ""}
                       {i === answered() ? " · Answer" : ""}
                       {comment().draft ? " · Held" : ""}

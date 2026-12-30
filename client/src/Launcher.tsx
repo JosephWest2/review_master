@@ -8,7 +8,7 @@ import {
   onMount,
   Show,
 } from "solid-js";
-import { Flag, Hold } from "./Answers";
+import { answerName, Flag, Hold } from "./Answers";
 import { basename, by, type Entry, type Inbox } from "./api";
 import { answered, starting } from "./behaviour";
 import { Count } from "./Count";
@@ -74,7 +74,7 @@ export function Launcher(props: {
             r.session,
             r.scope,
             r.id,
-            r.response?.option.label,
+            answerName(r.response),
           ].join(" "),
         ),
     );
@@ -207,9 +207,11 @@ export function Launcher(props: {
                       </Show>
                     )
                   ) : (
+                    // Without an answer, its name says the same.
+                    (r()?.status !== "responded" || r()?.response?.option) &&
                     r()?.status
                   )}{" "}
-                  {r()?.response?.option.label}
+                  {answerName(r()?.response)}
                 </small>
                 <small>{when(r()?.updated ?? 0)}</small>
               </button>
@@ -224,7 +226,11 @@ export function Launcher(props: {
               />
               <Show when={!!entry()?.held?.due && entry()}>
                 {(value) => (
-                  <Hold entry={value()} undo={() => props.undo(value())} />
+                  <Hold
+                    named
+                    entry={value()}
+                    undo={() => props.undo(value())}
+                  />
                 )}
               </Show>
               <Show
@@ -258,7 +264,16 @@ export function Launcher(props: {
   return (
     <section class="launcher" data-area="launcher" aria-label="Launcher">
       <header>
-        <strong class="brand">rvw</strong>
+        <div class="start">
+          <Show when={props.active}>
+            <button type="button" class="back" onClick={props.close}>
+              <Icon name="left" />
+              <Keys id="close" />
+              Back to code
+            </button>
+          </Show>
+          <strong class="brand">rvw</strong>
+        </div>
         <input
           ref={input}
           type="search"
@@ -281,12 +296,6 @@ export function Launcher(props: {
             else if (row) props.explore(row);
           }}
         />
-        <Show when={props.active}>
-          <button type="button" onClick={props.close}>
-            <Keys id="close" />
-            Back to code
-          </button>
-        </Show>
         <button
           class="settingsButton"
           type="button"

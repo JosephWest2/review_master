@@ -55,12 +55,11 @@
 :root[data-hide~="italic_comments"] .t-comment {
   font-style: normal;
 }
-/* The Feedback menu opens from here, also by its key. */
 :root[data-hide~="status_bar"] {
   & .app {
     --status-row: auto;
   }
-  & footer > :not(.feedbackMenu) {
+  & footer > * {
     display: none;
   }
 }

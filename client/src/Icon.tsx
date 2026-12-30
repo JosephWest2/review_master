@@ -14,10 +14,19 @@ const icons = {
   down: "m6 9 6 6 6-6",
   // Turns down when its section is open.
   arrow: "m9 6 6 6-6 6",
+  left: "m15 6-6 6 6 6",
   right: "m9 6 6 6-6 6",
   summary: "M6 3h9l4 4v14H5V3h1m8 0v5h5M9 12h6m-6 4h5",
+  feedback: "M4 4h16v12h-9l-5 4v-4H4z",
   copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   editor: "M14 4H4v16h16V10M10 14 21 3m-7 0h7v7",
+  unified: "M3 4h18v16H3zM7 9.5h10M7 14.5h10",
+  split: "M3 4h18v16H3zM12 4v16",
+  // The old side is only hinted at.
+  new: "M11 4h10v16H11zM7 4H3v3M3 10.5v3M3 17v3h4",
+  whole: "M4 5h16M4 9.7h16M4 14.3h16M4 19h10",
+  // The lines between are folded.
+  changes: "M4 12h16M8.5 3.5 12 7l3.5-3.5M8.5 20.5 12 17l3.5 3.5",
   wrap: "M3 6h18M3 12h14a3 3 0 1 1 0 6h-6m3-3-3 3 3 3M3 18h3",
 };
 export function Icon(props: {

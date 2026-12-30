@@ -113,7 +113,8 @@ export interface Choice {
 export interface Answer {
   revision: number;
   agent_session?: string;
-  option: Choice;
+  // Null when the reader finished without choosing one.
+  option: Choice | null;
   note: string | null;
   answered_at: number;
 }

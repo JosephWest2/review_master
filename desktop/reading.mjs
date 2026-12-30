@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { changeAndRead } from "./installation.mjs";
 import { frames } from "./navigation.mjs";
+import { news, openRevision, setLayout, since, whole as wholeReview } from "./responses.mjs";
 
 const paragraph =
   "The scale is read before the total is written, so that the evening count includes the last basket. ".repeat(
@@ -90,6 +91,82 @@ async function stepsOverRemoved(page, { git, commit, repo }) {
 
 // What a person does with a review from an agent: read its notes beside the code,
 // answer it, and see what the next revision changed.
+// The bar says what is on screen, also while a newer revision waits, and leads back to
+// the revision as it was sent. `answered` has an answer to the first of its three
+// revisions, and `open` has none.
+async function olderRevisions(page, agent, answered, open) {
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const bar = async (...names) => {
+    await button(names.at(-1)).waitFor();
+    const all = page.locator(".standing button");
+    assert.deepEqual(await all.evaluateAll((els) => els.map((el) => el.ariaLabel)), names);
+  };
+  const footer = () => page.locator("footer").textContent();
+  const summary = page.locator(".revisions");
+  // "Since" is since the answer, and without one since the revision before.
+  await button("Summary").click();
+  await summary.getByText("What changed since revision 1", { exact: true }).click();
+  await bar("What changed since revision 1 · Back to the whole review");
+  const changedBase = page.getByText("The submitted base also changed.");
+  assert.equal(await changedBase.count(), 0);
+  agent("revise", { review_id: answered, head: "second", base: "change" });
+  await bar("What changed from revision 1 to 3 · Back to revision 3", "Open the new version");
+  // In a narrow window both are still there, and in the window.
+  await page.setViewportSize({ width: 700, height: 720 });
+  for (const el of await page.locator(".standing button").all()) {
+    const inside = await el.evaluate((el) => {
+      const [own, bar] = [el, el.parentElement].map((e) => e.getBoundingClientRect());
+      return own.width > 20 && own.right <= bar.right + 1;
+    });
+    assert.ok(inside, "a way out of the comparison is cut off");
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await button("What changed from revision 1 to 3 · Back to revision 3").click();
+  await bar("The agent has sent changes · Open the new version");
+  await news(page).click();
+  await news(page).waitFor({ state: "detached" });
+  // Revisions 1 and 3 have the same base. That of 4 is another.
+  await since(page, 1);
+  await changedBase.waitFor();
+  await openRevision(page, 2);
+  await bar("Revision 2 of 4 · Back to the newest");
+  await since(page, 1);
+  await bar("What changed from revision 1 to 2 · Back to revision 2", "Back to the newest");
+  assert.equal(await changedBase.count(), 0);
+
+  // Another commit is no revision.
+  await openRevision(page, 1);
+  await bar("Revision 1 of 4 · Back to the newest");
+  assert.match(await footer(), /Revision 1/);
+  await button("At").click();
+  await page.locator(".picker input").fill("second");
+  await page.locator(".picker input").press("Enter");
+  await bar("Another comparison · Back to revision 1", "Back to the newest");
+  assert.doesNotMatch(await footer(), /Revision/);
+  await button("Summary").click();
+  await summary.locator("summary").click();
+  await button("Open revision 1").waitFor();
+  assert.doesNotMatch(await summary.textContent(), /On screen/);
+  await page.keyboard.press("Escape");
+  await button("Another comparison · Back to revision 1").click();
+  await bar("Revision 1 of 4 · Back to the newest");
+  await page.locator(".code").press("d");
+  await bar("No comparison · Back to revision 1", "Back to the newest");
+  // Summary leads back to it too, and to the newest.
+  await openRevision(page, 1);
+  await bar("Revision 1 of 4 · Back to the newest");
+  await button("Revision 1 of 4 · Back to the newest").click();
+  await page.locator(".standing button").waitFor({ state: "detached" });
+
+  agent("revise", { review_id: open, head: "second" });
+  const { url } = agent("revise", { review_id: open, head: "change" });
+  await page.goto(url);
+  await button("Summary").click();
+  await summary.getByText("What changed since revision 2", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  agent("withdraw", { review_id: open });
+}
+
 export async function readReview(page, root, env, rvw) {
   const repo = join(root, "harvest");
   const options = { cwd: repo, env: { ...env, RVW_SESSION: "harvest" }, encoding: "utf8" };
@@ -326,7 +403,7 @@ export async function readReview(page, root, env, rvw) {
       { path: ".cargo/audit.txt", lines: [[20, 20]] },
     ],
   });
-  await notices.filter({ hasText: "Blocking review · Revision 2 · Another harvest" }).waitFor();
+  await notices.filter({ hasText: "Blocking review · New changes · Another harvest" }).waitFor();
   // The revision before leads to what changed since, and the list marks it. An
   // entry without lines opens at the first change of its file.
   await page.goto(revised.items[0].url);
@@ -345,14 +422,14 @@ export async function readReview(page, root, env, rvw) {
     assert.ok(cut <= 0, `${cut} px of the title are cut at ${width} px`);
   }
   await page.setViewportSize({ width: 1280, height: 720 });
-  await button("Previous revision").click();
+  await since(page, 1);
   await at(".cargo/audit.txt", "fresh 20");
   const marked = page.locator(".item").filter({ hasText: "Changed" });
   await marked.first().waitFor();
   assert.equal(await marked.filter({ hasText: "audit.txt" }).count(), 2);
   assert.equal(await marked.count(), 2);
   // A jump to a new block starts at the lines that it replaced.
-  await button("Submitted").click();
+  await wholeReview(page).click();
   await page.keyboard.press("k");
   await at("basket/count.txt", "measured");
   await page.keyboard.press("j");
@@ -435,8 +512,16 @@ export async function readReview(page, root, env, rvw) {
   await page.keyboard.press("j");
   await at(".cargo/audit.txt", "fresh 60");
   await page.locator('.file[data-path=".cargo/audit.txt"]').click();
+  // A step that the daemon hears of after a show wins over it.
+  const heard = (text) =>
+    page.waitForResponse((r) => {
+      if (!r.url().endsWith("/owner/viewer_state") || !r.ok()) return false;
+      return r.request().postDataJSON().context.target?.text === text;
+    });
+  let step = heard("measured");
   await page.keyboard.press("k");
   await entry(0);
+  await step;
   // The lines of an entry are those of the review. With another commit on screen the
   // name opens only the file, and a click on the entry brings the review's own.
   const another = async () => {
@@ -452,26 +537,33 @@ export async function readReview(page, root, env, rvw) {
   await byName("audit.txt");
   await page.locator('.code[aria-label=".cargo/audit.txt"]').waitFor();
   assert.ok(await button("Check off and next").isDisabled());
+  step = heard("fresh 20");
   await page.locator(".itemLink").nth(2).click();
   await at(".cargo/audit.txt", "fresh 20");
+  await step;
   // Nor does a check record an entry that is open with other lines.
   await another();
   await at(".cargo/audit.txt", "line 20");
   // More presses and clicks while its lines are on the way do not load them again.
   const loads = [];
   const own = Promise.withResolvers();
+  const first = Promise.withResolvers();
   await page.route("**/owner/get_review", async (route) => {
     loads.push(route.request().postDataJSON());
+    first.resolve();
     await own.promise;
     await route.continue();
   });
   for (let i = 0; i < 2; i++) await page.keyboard.press("x");
   for (let i = 0; i < 2; i++) await page.locator(".itemLink").nth(2).click();
+  await first.promise;
   await frames(page);
   assert.equal(loads.length, 1, JSON.stringify(loads));
+  step = heard("fresh 20");
   own.resolve();
   await notices.filter({ hasText: "Showing the lines of this entry" }).waitFor();
   await at(".cargo/audit.txt", "fresh 20");
+  await step;
   await page.locator(".progress").filter({ hasText: "2/3" }).waitFor();
   await page.unroute("**/owner/get_review");
   // One without lines opens at the first change, also with another commit on screen.
@@ -548,6 +640,138 @@ export async function readReview(page, root, env, rvw) {
   await page.unrouteAll({ behavior: "wait" });
   agent("withdraw", { review_id: moved.review_id });
 
+  // The lines of an entry are at one height, whatever the length of its note, and
+  // below the card, also at the right in Split.
+  const points = "- A point of the note.\n".repeat(40);
+  const placed = submit("Where the lines are", [
+    { path: "store/count.txt", lines: [[60, 62]], note: "Short." },
+    { path: "basket/count.txt", lines: [[60, 62]], note: points },
+  ]);
+  await page.goto(placed.items[0].url);
+  await at("store/count.txt", "line 60");
+  await setLayout(page, "Split");
+  await page.locator(".code.split .row.active").waitFor();
+  const stands = () =>
+    page.evaluate(() => [
+      document.querySelector(".code .row.active").getBoundingClientRect().top,
+      document.querySelector(".note").getBoundingClientRect().bottom,
+    ]);
+  await page.keyboard.press("j");
+  await at("basket/count.txt", "line 60");
+  await button("Collapse").waitFor();
+  const [stood, card] = await stands();
+  assert.ok(stood >= card, `the line at ${stood} px, and the card down to ${card} px`);
+  // A step to a line that is behind the card brings it out.
+  await page.locator(".code").evaluate((el) => {
+    el.scrollTop = 88 * el.querySelector(".row").offsetHeight;
+  });
+  await page.keyboard.press("Alt+ArrowDown");
+  await at("basket/count.txt", "measured");
+  const [change] = await stands();
+  assert.ok(change >= card, `the change at ${change} px, and the card down to ${card} px`);
+  await page.keyboard.press("k");
+  await at("store/count.txt", "line 60");
+  assert.equal((await stands())[0], stood);
+  await setLayout(page, "Unified");
+  agent("withdraw", { review_id: placed.review_id });
+
+  // Code cannot go down to below a card near the start of a file. There the note opens
+  // by itself only beside the lines, and never opens to close again.
+  const early = submit("The first lines", [
+    { path: "store/count.txt", lines: [[60, 62]], note: points },
+    { path: "basket/count.txt", lines: [[3, 6]], note: points },
+  ]);
+  const usual = page.viewportSize();
+  await page.goto(early.items[0].url);
+  await at("store/count.txt", "line 60");
+  await page.evaluate(() => {
+    const step = () => {
+      const card = document.querySelector(".note.expanded")?.getBoundingClientRect();
+      const row = document.querySelector('.code[aria-label="basket/count.txt"] .row.active');
+      const text = row?.querySelector(".cell:last-child .source").firstChild;
+      if (card && text) {
+        const ink = document.createRange();
+        ink.selectNodeContents(text);
+        const { left, right, top } = ink.getBoundingClientRect();
+        if (right > card.left && left < card.right && top < card.bottom) window.covered = true;
+      }
+      requestAnimationFrame(step);
+    };
+    step();
+  });
+  const noteButton = (name) => page.locator(".note").getByRole("button", { name, exact: true });
+  for (const [width, height, layout, opens] of [
+    [700, 800, "Unified", false],
+    [1000, 700, "Split", false],
+    [1280, 720, "Unified", true],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await setLayout(page, layout);
+    await page.locator(".code").focus();
+    await page.keyboard.press("j");
+    await at("basket/count.txt", "line 3");
+    await noteButton(opens ? "Collapse" : "Expand").waitFor();
+    await frames(page);
+    assert.equal(
+      await page.locator(".note.expanded").count(),
+      opens ? 1 : 0,
+      `${layout}, ${width}`,
+    );
+    await page.keyboard.press("k");
+    await at("store/count.txt", "line 60");
+    await noteButton("Collapse").waitFor();
+  }
+  assert.equal(await page.evaluate(() => window.covered), undefined);
+  // A card that opened by itself leaves the page keys to the code. The pointer is on
+  // neither of them, and moved before the card came.
+  await page.mouse.move(8, 8);
+  await page.keyboard.press("j");
+  await at("basket/count.txt", "line 3");
+  await page.keyboard.press("k");
+  await at("store/count.txt", "line 60");
+  await noteButton("Collapse").waitFor();
+  await page.keyboard.press("PageDown");
+  await page.waitForFunction(
+    () => !/line 60$/.test(document.querySelector(".code .row.active").textContent),
+  );
+  assert.equal(await page.locator(".note.expanded").evaluate((el) => el.scrollTop), 0);
+  // What was open before it closes first, and nothing of the card shows under Summary.
+  const over = page.getByRole("region", { name: "Review summary" });
+  for (const first of ["newest", "pointed"]) {
+    await changeAndRead(page, { "viewer.close_first": first });
+    await page.keyboard.press("i");
+    await over.hover();
+    await page.keyboard.press("j");
+    await at("basket/count.txt", "line 3");
+    await page.keyboard.press("k");
+    await at("store/count.txt", "line 60");
+    await noteButton("Expand").waitFor();
+    await page.keyboard.press("q");
+    await over.waitFor({ state: "hidden" });
+    await noteButton("Collapse").waitFor();
+    await page.keyboard.press("q");
+    await noteButton("Expand").waitFor();
+  }
+  await page.mouse.move(8, 8);
+  // It gives way when the window leaves no room beside the lines, and comes back with it.
+  await page.keyboard.press("j");
+  await noteButton("Collapse").waitFor();
+  await setLayout(page, "Split");
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await noteButton("Expand").waitFor();
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await setLayout(page, "Unified");
+  await noteButton("Collapse").waitFor();
+  await page.setViewportSize({ width: 700, height: 800 });
+  await noteButton("Expand").waitFor();
+  // What a person opens stays open.
+  await page.keyboard.press("Shift+n");
+  await noteButton("Collapse").waitFor();
+  await page.setViewportSize(usual);
+  await frames(page);
+  assert.equal(await page.locator(".note.expanded").count(), 1);
+  agent("withdraw", { review_id: early.review_id });
+
   // A diagram that is drawn after the code is shown does not move it.
   const drawn = Promise.withResolvers();
   const later = (route) => drawn.promise.then(() => route.continue());
@@ -620,81 +844,274 @@ export async function readReview(page, root, env, rvw) {
           return [x, y];
         });
       const note = head.querySelector(".note");
+      const slot = note.parentElement;
       const before = parts();
       note.remove();
       const after = parts();
-      head.append(note);
+      slot.append(note);
       return [before, after];
     });
     assert.deepEqual(places[0], places[1], `at ${width} px`);
   }
   await page.setViewportSize({ width: 1280, height: 720 });
-  // A short note takes its line, and a long one a good part of the window. The
-  // code below keeps more than that.
+  // A long note is a card over the code, which stays where it was for a short one.
   const heights = () =>
     page.evaluate(() => [
       document.querySelector(".note").offsetHeight,
-      document.querySelector(".code").offsetHeight,
+      document.querySelector(".code").getBoundingClientRect().top,
     ]);
-  assert.ok((await heights())[0] < 50);
+  const [closed, top] = await heights();
   assert.equal(await button("Show all").count(), 0);
   await page.keyboard.press("j");
   await button("Show all").waitFor();
-  const [note, below] = await heights();
-  assert.ok(note > 0.35 * 720 && below > note, `${note} px of note over ${below} px of code`);
-  // One action shows it whole over the code, which stays where it is. The keys
-  // scroll it, and the next entry closes it.
+  const [open, same] = await heights();
+  assert.ok(open > 0.35 * 720 && open > closed, `${open} px of note`);
+  assert.equal(same, top);
+  // One action shows all of it. The keys scroll it, and the next entry closes it.
   await button("Show all").click();
-  const whole = page.locator(".summary .contents");
-  await whole.locator("canvas").waitFor();
-  assert.deepEqual(await heights(), [note, below]);
-  // Closing it leaves the focus where it was.
+  const full = page.locator(".note.whole");
+  await full.locator("canvas").waitFor();
   const focused = (selector) =>
     page.waitForFunction((s) => document.activeElement.matches(s), selector);
+  await focused(".note");
+  assert.equal((await heights())[1], top);
   await page.keyboard.press("Escape");
-  await focused(".note button:not([aria-expanded])");
-  await page.locator(".code").focus();
-  await page.keyboard.press("Shift+n");
-  await focused(".summary .contents");
-  await page.keyboard.press("Escape");
+  await button("Expand").waitFor();
+  assert.deepEqual(await heights(), [closed, top]);
   await focused(".code");
-  // So does closing the start page.
+  for (const shown of [1, 0]) {
+    await page.keyboard.press("Shift+n");
+    await page.waitForFunction((n) => document.querySelectorAll(".note.whole").length === n, shown);
+    await focused(shown ? ".note" : ".code");
+  }
+  // Closing the start page leaves the focus where it was too.
   await page.keyboard.press("Shift+l");
   await focused(".launcher input");
   await page.keyboard.press("Escape");
   await focused(".code");
-  await button("Show all").click();
+  await page.keyboard.press("Shift+n");
+  await focused(".note");
   await page.setViewportSize({ width: 1280, height: 420 });
   await page.keyboard.press("End");
-  await page.waitForFunction(() => document.querySelector(".summary .contents").scrollTop > 0);
+  await page.waitForFunction(() => document.querySelector(".note").scrollTop > 0);
   await page.keyboard.press("k");
-  await whole.waitFor({ state: "detached" });
+  await full.waitFor({ state: "detached" });
   await page.setViewportSize({ width: 1280, height: 720 });
 
-  // The key that posts a comment records the answer once there is one.
-  await page.keyboard.press("r");
+  // No answer is chosen as the window opens, and the focus is on none. A button's
+  // name does not hold its key.
   const dialog = page.getByRole("dialog");
-  // It opens on the first answer. A button's name does not hold its key.
-  await focused("dialog .option");
+  const comment = dialog.getByLabel("Comment (optional)");
+  const chosen = dialog.locator(".option[aria-pressed=true]");
+  const respond = page.locator(".top").getByRole("button", { name: "Respond", exact: true });
+  assert.match(await respond.getAttribute("title"), /^Respond \(r\)$/);
+  await respond.click();
+  await focused("dialog .choosing");
+  assert.equal(await chosen.count(), 0);
   const approve = dialog.getByRole("button", { name: "Approve", exact: true });
   assert.equal(await approve.getAttribute("aria-keyshortcuts"), "1");
-  await dialog.locator("textarea").fill("Keep the old total.");
-  await dialog.locator("textarea").press("Control+Enter");
-  await frames(page);
-  assert.equal(await dialog.count(), 1);
-  await dialog.locator(".option").nth(1).click();
-  await page.keyboard.press("Control+Enter");
-  // After Undo it opens on the answer that is chosen, and Enter leaves that so.
-  // It is a command too, because the button goes after some seconds.
-  await page.locator(".top .hold").waitFor();
-  await page.keyboard.press("?");
-  await page.keyboard.type("undo answer");
+  // An answer can be cleared again with its number, after something else, and with a click.
+  const state = async (label, text) => {
+    await dialog.getByText(label ? `The agent gets “${label}”` : "This approves nothing").waitFor();
+    assert.deepEqual(await chosen.locator("bdi").allTextContents(), label ? [label] : []);
+    assert.equal(await comment.inputValue(), text);
+  };
+  await state(undefined, "");
+  await page.keyboard.press("1");
+  await state("Approve", "");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("1");
+  await state(undefined, "");
+  await page.keyboard.press("Home");
+  await approve.click();
+  await state("Approve", "");
+  await approve.click();
+  await state(undefined, "");
+  // A double click chooses, and Enter goes on.
+  await approve.dblclick();
+  await state("Approve", "");
   await page.keyboard.press("Enter");
-  await page.locator(".answers button").first().waitFor();
+  await focused("dialog textarea");
+  await page.keyboard.press("1");
+  await state("Approve", "1");
+  const again = async () => {
+    await comment.fill("");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await page.keyboard.press("r");
+    await focused("dialog .choosing");
+  };
+  // A number that text follows at once was the start of it, and a letter goes on
+  // from the answer. In the comment every key is text.
+  for (const [typed, label, text] of [
+    ["1looks good", "Approve", "looks good"],
+    ["1looks good 1", "Approve", "looks good 1"],
+    ["1. rename this", undefined, "1. rename this"],
+    ["1 nit left", undefined, "1 nit left"],
+    ["11 files wrong", undefined, "11 files wrong"],
+    ["12 files wrong", undefined, "12 files wrong"],
+    ["17 files wrong", undefined, "17 files wrong"],
+    ["really good", undefined, "really good"],
+    ["r1. rename this", undefined, "r1. rename this"],
+  ]) {
+    await again();
+    await page.keyboard.type(typed);
+    await state(label, text);
+  }
+  // The answer is then as it was before the number.
+  await again();
+  await page.keyboard.press("2");
+  await page.keyboard.press("Home");
+  await page.keyboard.type("1 nit");
+  await state("Request changes", "1 nit");
+  // After a while the number is about the answers again.
+  await again();
+  await page.evaluate(() => {
+    const now = performance.now.bind(performance);
+    let later = 0;
+    window.wait = () => {
+      later += 5000;
+    };
+    performance.now = () => now() + later;
+  });
+  for (const label of ["Approve", undefined, "Approve"]) {
+    await page.keyboard.press("1");
+    await page.evaluate(() => window.wait());
+    await state(label, "");
+  }
+  // The answer stays then, whatever the comment begins with.
+  for (const text of ["- rename this", "`total` is wrong", " (see below)", "7 are wrong"]) {
+    await again();
+    await page.keyboard.press("2");
+    await page.evaluate(() => window.wait());
+    await page.keyboard.type(text);
+    await state("Request changes", text);
+  }
+  // A click on an answer is no part of a text either.
+  await again();
+  await page.keyboard.press("1");
+  await dialog.locator(".option").nth(1).click();
+  await page.keyboard.type("- rename this");
+  await state("Request changes", "- rename this");
+  // Nor is a click on the flag. Space is for the flag then.
+  await again();
+  const flag = dialog.getByRole("button", { name: "Flag this review" });
+  await page.keyboard.press("1");
+  await flag.click();
+  await flag.and(page.locator('[aria-pressed="true"]')).waitFor();
+  await page.keyboard.press("Space");
+  await flag.and(page.locator('[aria-pressed="false"]')).waitFor();
+  await state("Approve", "");
+  await page.keyboard.type("- rename this");
+  // What is pasted after a number goes into the comment.
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("ControlOrMeta+x");
+  await again();
+  await page.keyboard.press("1");
+  await page.keyboard.press("ControlOrMeta+v");
+  await state("Approve", "- rename this");
+  await page.keyboard.type("!");
+  await state("Approve", "- rename this!");
+  await again();
+  await page.keyboard.press("ControlOrMeta+v");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
   await page.keyboard.press("r");
-  const chosen = dialog.locator(".option[aria-pressed=true]");
+  await state(undefined, "- rename this");
+  // One that was cleared under the pointer does not look like a chosen one.
+  await again();
+  const looks = (name) =>
+    dialog.getByRole("button", { name }).evaluate((el) => {
+      const { backgroundColor, boxShadow } = getComputedStyle(el);
+      return [backgroundColor, boxShadow];
+    });
+  await approve.click();
+  await approve.click();
+  await state(undefined, "");
+  const cleared = await looks("Approve");
+  await page.keyboard.press("2");
+  const taken = await looks("Request changes");
+  assert.ok(
+    cleared.every((value, i) => value !== taken[i]),
+    `${cleared} and ${taken}`,
+  );
+  // On the answers Enter chooses and goes on, also where it is the key that sends.
+  execFileSync(rvw, ["config", "set", 'shortcuts.post=["Enter"]'], options);
+  await again();
+  const sends = dialog.getByRole("button", { name: "Record response" });
+  await sends.locator("kbd").getByText("Enter", { exact: true }).waitFor();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await state("Request changes", "");
+  await page.keyboard.press("Enter");
+  await focused("dialog textarea");
+  await state("Request changes", "");
+  execFileSync(rvw, ["config", "unset", "shortcuts.post"], options);
+  await sends
+    .locator("kbd")
+    .getByText(/^(Ctrl|⌘)-Enter$/)
+    .waitFor();
+  // The key that opens the window writes nothing when it is pressed twice,
+  // and a held key chooses or goes on once.
+  await again();
+  await page.keyboard.press("r");
+  await page.keyboard.press("1");
+  await page.keyboard.press("Enter");
+  await state("Approve", "");
+  await comment.fill("");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await page.keyboard.press("r");
+  await focused("dialog .choosing");
+  for (const key of ["1", "Enter"]) {
+    for (let i = 0; i < 3; i++) await page.keyboard.down(key);
+    await page.keyboard.up(key);
+    await state("Approve", "");
+  }
+  await focused("dialog textarea");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  // Text goes to the comment from the first letter, also one that closes a window
+  // elsewhere, and the review is done without an answer.
+  await page.keyboard.press("r");
+  await page.keyboard.type("quite good, 2 totals");
+  assert.equal(await comment.inputValue(), "quite good, 2 totals");
+  assert.equal(await chosen.count(), 0);
+  await page.keyboard.press("Control+Enter");
+  const held = page.locator(".top .heldLabel");
+  await held.waitFor();
+  assert.equal(await held.textContent(), "Responded");
+  // It is a command too, because the button goes after some seconds.
+  const undo = async () => {
+    await page.keyboard.press("?");
+    await page.keyboard.type("undo answer");
+    await page.keyboard.press("Enter");
+    await respond.waitFor();
+    await page.keyboard.press("r");
+    await focused("dialog .choosing");
+  };
+  await undo();
+  assert.equal(await comment.inputValue(), "quite good, 2 totals");
+  assert.equal(await chosen.count(), 0);
+  // After Undo the answer is chosen again, and Enter leaves that so.
+  await page.keyboard.press("2");
+  await comment.fill("Keep the old total.");
+  await page.keyboard.press("Control+Enter");
+  await held.filter({ hasText: "Request changes" }).waitFor();
+  await undo();
+  assert.equal(await comment.inputValue(), "Keep the old total.");
   assert.match(await chosen.textContent(), /Request changes/);
-  await focused("dialog .option");
+  // Cleared, it stays so when the window is opened again.
+  await page.keyboard.press("2");
+  await state(undefined, "Keep the old total.");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await page.keyboard.press("r");
+  await focused("dialog .choosing");
+  await state(undefined, "Keep the old total.");
+  await page.keyboard.press("2");
   await page.keyboard.press("Enter");
   assert.match(await chosen.textContent(), /Request changes/);
   assert.equal(await dialog.count(), 1);
@@ -719,6 +1136,7 @@ export async function readReview(page, root, env, rvw) {
   await page.locator(".note").waitFor();
   await button("Summary").click();
   const plain = (text) => text.replace(/\s/g, "");
+  const whole = page.locator(".summary .contents");
   const text = plain(await whole.textContent());
   const parts = [
     "Your answer to revision 1 · Request changes Keep the old total.",
@@ -743,6 +1161,7 @@ export async function readReview(page, root, env, rvw) {
   // The base keeps the name it had in the first revision.
   const base = page.locator('.selector[aria-label="Compare with"]');
   assert.equal((await base.textContent()).trim(), "main");
+  await olderRevisions(page, agent, review.review_id, submit("Unanswered harvest").review_id);
 
   // A changed setting is named as in Settings. Its notice goes by itself, but not
   // from under the pointer.

@@ -88,6 +88,17 @@ function roomAbove(pane: number, target: number) {
   if (place === "top") return 0;
   return Math.max(0, pane / (place === "center" ? 2 : 3) - target / 2);
 }
+// How far down a pane the card of a note can reach, if notes open by themselves. It is
+// the same for each note, and so is the place of the code that it is about. A low pane
+// keeps a good part for the code.
+export function underNote(pane: Element) {
+  const slot = document.querySelector(".noteSlot.opens");
+  if (!slot) return 0;
+  const { top } = slot.getBoundingClientRect();
+  const end = top + parseFloat(getComputedStyle(slot).maxHeight) + 12;
+  const reach = end - pane.getBoundingClientRect().top;
+  return Math.max(0, Math.min(reach, 0.6 * pane.clientHeight));
+}
 interface Options {
   pane: Pane;
   openingScale: number;
@@ -986,15 +997,29 @@ export function renderCode(
   // Where the code stood when it was last drawn. The browser moves it up at the
   // end of the file as the pane becomes taller.
   let drawnTop = host.scrollTop;
-  // How far the code went up for the second pane to leave the line that is read
-  // in view. It goes back when there is room again, unless the reader scrolled.
-  let lifted = { by: 0, to: 0 };
   // Where the second pane is.
   const paneAt = () =>
     second && host.closest<HTMLElement>(".panes")?.dataset.place;
   let wasAt = paneAt();
   // Where the pane was on the screen. The interface's size moves it.
   let edge = host.getBoundingClientRect().top;
+  // Where the line that is read was before the second pane opened, moved or changed
+  // size. Each later change starts from there and not from the one before, until the
+  // reader scrolls, goes to another line when the code is back `there`, or something
+  // else gives the pane another place. `read` is the line that is read by now, and
+  // `to` where the code was put.
+  const noted = (row: number) => ({
+    row,
+    read: row,
+    y: heights.top(row) - drawnTop,
+    edge,
+    place: wasAt,
+    height,
+    width,
+    to: drawnTop,
+    there: false,
+  });
+  let kept: ReturnType<typeof noted> | undefined;
   // The scale of the current layout.
   let laidOut = scale;
   // The wrapped row under the mouse and how far into it, noted while the
@@ -1170,7 +1195,7 @@ export function renderCode(
     rail.move();
     drawnTop = host.scrollTop;
     // Lines above that got their heights are no scrolling.
-    if (lifted.to === y) lifted.to = drawnTop;
+    if (kept?.to === y) kept.to = drawnTop;
     noteReading();
     if (pinned && viewport && !visible(active)) pinned = false;
     if (!pinned) {
@@ -1373,12 +1398,19 @@ export function renderCode(
       ? heights.top(active + 1)
       : heights.top(until ?? active) + heights.line;
     const pane = host.clientHeight;
+    // The card of a note hides what is behind it. A press on a line moves nothing.
+    const card =
+      !second && !near && mode !== "marker" && mode !== "extend"
+        ? document.querySelector(".note.expanded")
+        : null;
+    const { bottom = 0 } = card?.getBoundingClientRect() ?? {};
+    const hidden = Math.max(0, bottom - host.getBoundingClientRect().top);
     // The sums and the browser round. Less than a pixel hides no line.
-    const above = start < host.scrollTop - 1;
+    const above = start < host.scrollTop + hidden - 1;
     if (above || under > host.scrollTop + pane + 1) {
       const least = under - pane;
       const edge = above ? start : Math.min(start, least);
-      const top = standing(active);
+      const top = standing(active, active, !!card || mode === "open");
       host.scrollTop = near ? edge : least > start ? top : Math.max(top, least);
     }
     // A file that opens takes the focus only if it had it before.
@@ -1398,19 +1430,24 @@ export function renderCode(
   // Where the pane starts for a jump to these rows. The removed lines right above
   // them are what they replaced, so it starts at the first of those, if all fit
   // and leave half of the pane to the new code.
-  function standing(first: number, last = first) {
+  // A file that opens leaves the place of a note's card free, whether one is open or not.
+  function standing(first: number, last = first, free = true) {
     const [start, end] = [heights.top(first), heights.top(last + 1)];
     const pane = host.clientHeight;
-    const top = start - roomAbove(pane, end - start);
+    const above = Math.max(
+      roomAbove(pane, end - start),
+      free && !second ? underNote(host) : 0,
+    );
+    const top = start - above;
     let old = first;
     const removed = (row: number) => {
       const { base, head } = rows.data.get(row) ?? {};
       return base && !head;
     };
     if (!removed(first)) while (removed(old - 1)) old--;
-    const above = heights.top(old);
-    const fits = start - above <= pane / 2 && end - above <= pane;
-    return above < top && fits ? above : top;
+    const from = heights.top(old);
+    const fits = start - from <= pane / 2 && end - from <= pane;
+    return from < top && fits ? from : top;
   }
   // Bring the name, or the start of the line, into its pane.
   function revealAcross() {
@@ -2017,7 +2054,9 @@ export function renderCode(
   if (wrap && (options.snippet || restored)) openingScroll = host.scrollTop;
   draw();
   if (!wrap && (placed || options.snippet || restored)) {
-    // The first draw can add a sideways scroll bar.
+    // The first draw can add a sideways scroll bar. The place is for the height that
+    // is left, and nothing moved.
+    height = host.clientHeight;
     const before = host.scrollTop;
     host.scrollTop = openingTop();
     if (host.scrollTop !== before) draw();
@@ -2115,6 +2154,7 @@ export function renderCode(
     const chosen = selection?.clicked && selection.anchor.row;
     // The pointer crosses other lines of the pane on its way to a button.
     const opened = second && range && followsMouse() && range.first - 1;
+    const last = kept?.to === drawnTop ? kept : undefined;
     const row =
       typeof chosen === "number" && inView(chosen)
         ? chosen
@@ -2122,17 +2162,23 @@ export function renderCode(
           ? opened
           : inView(active)
             ? active
-            : heights.row(drawnTop);
-    const before = edge;
+            : (last?.read ?? heights.row(drawnTop));
+    // Back where it was, another line that the reader went to since starts anew.
+    const start =
+      last && (last.read === row || !last.there) ? last : noted(row);
     edge = host.getBoundingClientRect().top;
+    wasAt = paneAt();
     const pane = host.clientHeight;
-    let y = heights.top(row) - drawnTop;
-    if (lifted.to === drawnTop) y += lifted.by;
-    // A note above can have made room for the pane.
-    if (!second) y += before - edge;
-    const now = paneAt();
-    if (now !== wasAt) y = Math.max(0, (y * pane) / height);
-    wasAt = now;
+    // As it was, also in width: a wrapped line can need more rows than before.
+    const back =
+      wasAt === start.place &&
+      pane === start.height &&
+      host.clientWidth === start.width;
+    const y =
+      wasAt !== start.place
+        ? Math.max(0, (start.y * pane) / start.height)
+        : // In a narrower window the note gets a row above, as the pane moves below.
+          start.y + (second ? 0 : start.edge - edge);
     if (height !== pane) hint.clear();
     height = pane;
     const resized =
@@ -2149,27 +2195,34 @@ export function renderCode(
       hint.layoutChanged();
     }
     rail.draw();
-    // Wrapped lines get their new heights as they are drawn, around this one. Those
-    // that come into view then can move it once more.
-    let at = y;
+    // Wrapped lines get their new heights as they are drawn, around the first line.
+    // Those that come into view then can move it once more. Another line that the
+    // reader went to since only has to be in view.
     function keep() {
-      const line = heights.top(row + 1) - heights.top(row);
-      at = Math.min(y, Math.max(0, pane - line));
-      host.scrollTop = heights.top(row) - at;
+      const [top, bottom] = [heights.top(row), heights.top(row + 1)];
+      let to = heights.top(start.row) - y;
+      if (!back && bottom <= to) to = top;
+      else if (!back && (row === start.row || top >= to + pane))
+        to = Math.max(to, Math.min(top, bottom - pane));
+      host.scrollTop = to;
     }
     // At the same width they have their heights. Scroll first, so that no line is
     // drawn for a place that is left at once.
     if (!rewrap) keep();
     for (let i = 0, was = Number.NaN; i < 5 && was !== host.scrollTop; i++) {
       was = host.scrollTop;
-      if (rewrap) draw(row, 0, { into: 0, y: at });
+      if (rewrap) draw(start.row, 0, { into: 0, y });
       else if (wrap) draw();
       rewrap = false;
       keep();
     }
     draw();
-    const to = host.scrollTop;
-    lifted = { by: y - heights.top(row) + to, to };
+    start.read = row;
+    start.to = host.scrollTop;
+    // The end of the file can keep it off.
+    const off = heights.top(start.row) - y - start.to;
+    start.there = back && Math.abs(off) < 1;
+    kept = start;
   }
   function steady() {
     return (
@@ -2199,6 +2252,9 @@ export function renderCode(
       line === heights.line &&
       document.querySelector(".divider[data-dragging]");
     if (dragging) width = host.clientWidth;
+    // The lines get other heights, or the pane another place on the screen, as when
+    // the bar of an agent goes. The code does not have to scroll for that.
+    if (resized || fontChanged || movedSplit || edge !== was) kept = undefined;
     if (resized && !dragging) {
       width = host.clientWidth;
       laidOut = devicePixelRatio;

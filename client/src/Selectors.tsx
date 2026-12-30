@@ -7,8 +7,9 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
+import { opens } from "./active";
 import { type Comparison, type Revision, request } from "./api";
-import { choice, closes } from "./commands";
+import { choice } from "./commands";
 import { Icon } from "./Icon";
 import { fades } from "./motion";
 
@@ -34,6 +35,8 @@ export function Selectors(props: {
   bind: (open: () => void) => void;
   choose: (selection: { at?: string; compare?: string | null }) => void;
   focus: () => void;
+  // Whether earlier revisions are among the choices.
+  revisions: boolean;
   revision: (n: number) => void;
 }) {
   const [picker, setPicker] = createSignal<"at" | "compare">();
@@ -179,7 +182,7 @@ export function Selectors(props: {
     for (const { ref, name } of named())
       if (ref !== active && (query || ref.startsWith("refs/heads/")))
         add(ref, name);
-    if (picker() === "compare")
+    if (picker() === "compare" && props.revisions)
       for (let n = (props.snapshot.revision ?? 0) - 1; n > 0; n--)
         if (n !== active) add(n);
     // Only the refs can be too many to list.
@@ -288,7 +291,7 @@ export function Selectors(props: {
   return (
     <Show when={props.git} fallback={<span>Working tree</span>}>
       <button
-        class="selector btn readingSide"
+        class="selector btn"
         type="button"
         aria-label="At"
         aria-expanded={picker() === "at"}
@@ -328,7 +331,17 @@ export function Selectors(props: {
       <Show when={picker()} keyed>
         <div
           class="picker"
-          ref={fades}
+          ref={(el) => {
+            fades(el);
+            opens(
+              el,
+              () => {
+                setPicker();
+                props.focus();
+              },
+              { scrolls: ".choices" },
+            );
+          }}
           role="dialog"
           aria-label={
             picker() === "compare"
@@ -339,13 +352,6 @@ export function Selectors(props: {
           style={{
             left: `max(6px, min(${left()}px, 100vw - 272px))`,
             "--picker-top": `min(${top()}px, max(6px, 100vh - 160px))`,
-          }}
-          onKeyDown={(e) => {
-            if (!closes(e)) return;
-            setPicker();
-            props.focus();
-            e.preventDefault();
-            e.stopPropagation();
           }}
         >
           <div class="cap bar">

@@ -8,8 +8,10 @@ import {
   Show,
   untrack,
 } from "solid-js";
+import { opens } from "../active";
 import {
   type Comparison,
+  called,
   type Interval,
   OwnerError,
   request,
@@ -20,11 +22,12 @@ import { openRows } from "../Code";
 import { type Command, control, desktop, pressed } from "../commands";
 import { listening } from "../events";
 import type { Workspace } from "../explore";
+import { Icon } from "../Icon";
 import { listRow, rowsInView } from "../look";
 import { fades } from "../motion";
 import { Keys } from "../Overlay";
 import type { Second } from "../Second";
-import type { Marker } from "../viewer/markers";
+import { byTurn, type Marker } from "../viewer/markers";
 import { type Page, query } from "../viewer/rows";
 import type { Viewer } from "../viewer/target";
 import { Blurb } from "./Blurb";
@@ -169,18 +172,21 @@ export function feedback(
     view()?.entry?.review.status !== "withdrawn" && count() > 0;
   const unread = (t: Thread) =>
     t.comments.some((c, i) => c.by === "agent" && i >= (seen()[t.id] ?? 0));
-  // Whether an agent's wait covers a push made in this window. Nothing is sent of a
-  // review that has ended. Each poll answers it anew, so the marks go by the result.
-  const heard = createMemo(() => {
+  // Whether an agent's wait covers a push made in this window. Each poll answers it
+  // anew, so what shows it goes by the result. An agent that keeps listening waits
+  // again after each turn, so one that was heard counts until the box closes.
+  const heard = createMemo<boolean | undefined>((before) => {
     const v = view();
-    if (!active()) return;
-    return listening()?.some(([watch, name]) =>
+    const now = listening()?.some(([watch, name]) =>
       v?.entry
         ? (watch === "review" && name === v.entry.review.id) ||
           (watch === "session" && name === v.entry.review.session)
         : watch === "repo" && name === v?.repo,
     );
+    return now === false && open() && before ? true : now;
   });
+  const stands = (t: Thread) =>
+    standing(t, { heard: heard(), ended: !active() });
   const [before, setBefore] = createSignal<Thread[]>([]);
   createEffect(() => {
     const { review_id, base_revision: revision } = snapshot();
@@ -252,6 +258,18 @@ export function feedback(
       else ((inSecond && second.viewer()) || viewer())?.focus();
     }
     inSecond = false;
+  }
+  // The box and the list, each without the other.
+  function closeBox() {
+    setDrafts(saved);
+    setOpen(undefined);
+    if (!menu()) close();
+  }
+  function closeMenu() {
+    setMenu(false);
+    if (prior instanceof HTMLElement && prior.isConnected)
+      prior.focus({ preventScroll: true });
+    else if (!open()) close();
   }
   createEffect(() => {
     if (!menu()) return;
@@ -715,18 +733,19 @@ export function feedback(
         return;
       const last = t.comments.at(-1);
       const draft = drafts()[t.id];
-      const { kind, text } = standing(t, heard());
+      const { kind, text, rank } = stands(t);
       result.push({
         side: left ? "base" : side,
         line: a.lines[0],
         columns: columnsOf(a),
         kind: draft ? "draft" : kind,
+        rank: draft ? undefined : rank,
         id: t.id,
         localDraft: !!draft,
         unread: unread(t),
         title: draft
           ? `${draft.held === undefined ? "Draft reply" : "Draft"} · ${draft.body.split("\n")[0]}`
-          : `${text} · ${last?.session ?? "You"} · ${last?.body.split("\n")[0]}`,
+          : `${text} · ${last?.session ? called(last.session) : "You"} · ${last?.body.split("\n")[0]}`,
         open: (row) => discussion(t, row, left, false, v),
       });
     }
@@ -747,12 +766,9 @@ export function feedback(
         open: (row) => resume(d, row, a, v),
       });
     }
-    // The first one on a line gives the mark its sign, so one that needs the person.
-    const byTurn = (all: Thread[]) =>
-      [...all].sort((a, b) => standing(a).rank - standing(b).rank);
-    for (const t of byTurn(threads())) append(t);
-    if (base_revision) for (const t of byTurn(before())) append(t, true);
-    return result;
+    for (const t of threads()) append(t);
+    if (base_revision) for (const t of before()) append(t, true);
+    return result.sort(byTurn);
   }
   const marks = createMemo(() => marksOf(source(), viewer()));
   const secondMarks = createMemo(() =>
@@ -826,7 +842,7 @@ export function feedback(
     }),
   );
   function toggleMenu() {
-    if (menu()) return close();
+    if (menu()) return closeMenu();
     prior = document.activeElement;
     setDrafts(saved);
     setSelected(0);
@@ -870,12 +886,6 @@ export function feedback(
   }
   const commands = (): Command[] => [
     { id: "feedback", run: toggleMenu },
-    {
-      id: "close",
-      name: "Keep draft and close",
-      enabled: !!open(),
-      run: () => close(),
-    },
     {
       id: "post",
       enabled: active() && !!open(),
@@ -935,39 +945,73 @@ export function feedback(
   ];
   // In a rendered document there is no line to comment on. `instead` leads to one.
   const Controls = (props: { instead?: () => void }) => (
-    <>
-      <button
-        type="button"
-        disabled={
-          !props.instead && (!active() || !(viewer() ?? second.viewer()))
-        }
-        onClick={() =>
-          props.instead && !second.reading(true)
-            ? props.instead()
-            : comment(false, true)
-        }
-      >
-        <Keys id="comment" first />
-        Comment
-      </button>
-      <button
-        type="button"
-        class="feedbackButton"
-        classList={{ warning: hold() || threads().some(unread) }}
-        aria-expanded={menu()}
-        onClick={toggleMenu}
-      >
-        Feedback{hold() ? " · Holding" : ""}
-        {count() ? ` · ${count()} held` : ""}
-        {lost().length ? ` · ${lost().length} outdated draft` : ""}
-        {lost().length > 1 ? "s" : ""}
-      </button>
+    <button
+      type="button"
+      disabled={!props.instead && (!active() || !(viewer() ?? second.viewer()))}
+      onClick={() =>
+        props.instead && !second.reading(true)
+          ? props.instead()
+          : comment(false, true)
+      }
+    >
+      <Keys id="comment" first />
+      Comment
+    </button>
+  );
+  // How far the button ends from the right edge, for the menu under it.
+  const [edge, setEdge] = createSignal(0);
+  let opener!: HTMLButtonElement;
+  const says = () =>
+    [
+      hold() && "Holding",
+      count() && `${count()} held`,
+      lost().length &&
+        `${lost().length} outdated ${lost().length > 1 ? "drafts" : "draft"}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  const Toggle = () => (
+    <button
+      type="button"
+      class="feedbackButton"
+      ref={opener}
+      classList={{ warning: hold() || threads().some(unread) }}
+      aria-label={["Feedback", says()].filter(Boolean).join(" · ")}
+      title="Feedback"
+      aria-expanded={menu()}
+      onClick={() => {
+        toggleMenu();
+        // Not every browser gives a button that is clicked the focus.
+        prior = opener;
+      }}
+    >
+      <Icon name="feedback" />
+      <span class="word">Feedback{says() ? " ·" : ""}</span>
+      <Show when={says()}>
+        <span class="says cut">{says()}</span>
+      </Show>
+    </button>
+  );
+  const Menu = () => {
+    createEffect(() => {
+      if (!menu()) return;
+      const place = () =>
+        setEdge(innerWidth - opener.getBoundingClientRect().right);
+      place();
+      const moves = new ResizeObserver(place);
+      for (const el of [opener, opener.parentElement])
+        if (el) moves.observe(el);
+      onCleanup(() => moves.disconnect());
+    });
+    return (
       <Show when={menu()}>
         <div
           class="feedbackMenu"
           data-area="comments"
+          style={{ "--edge-room": `${edge()}px` }}
           ref={(menu) => {
             fades(menu);
+            opens(menu, closeMenu, { scrolls: ".feedbackRows" });
             menu.addEventListener("keydown", pageKey);
           }}
         >
@@ -1013,9 +1057,9 @@ export function feedback(
                     };
                   });
                   const first = () => t().comments[0];
-                  const stands = createMemo(() => {
+                  const sign = createMemo(() => {
                     const at = row();
-                    if (!("draft" in at)) return standing(t(), heard());
+                    if (!("draft" in at)) return stands(t());
                     const text = at.draft.push ? "Draft · push" : "Draft";
                     return { kind: "draft" as const, text, rank: 1 };
                   });
@@ -1036,7 +1080,7 @@ export function feedback(
                       }}
                       onClick={() => pick(row())}
                     >
-                      <Sign kind={stands().kind} />
+                      <Sign kind={sign().kind} />
                       <small title={label()}>
                         {t().outdated
                           ? "Outdated · "
@@ -1049,8 +1093,12 @@ export function feedback(
                           <bdi dir="ltr">{label()}</bdi>
                         </span>
                       </small>
-                      <strong class="cut" classList={{ [stands().kind]: true }}>
-                        {stands().text}
+                      <strong
+                        class="cut"
+                        classList={{ [sign().kind]: true }}
+                        title={sign().text}
+                      >
+                        {sign().text}
                       </strong>
                       <div class="cut">
                         {first().body.trim() || t().original.quote}
@@ -1110,8 +1158,8 @@ export function feedback(
           </Show>
         </div>
       </Show>
-    </>
-  );
+    );
+  };
   const Popup = () => (
     <Show when={open()} keyed>
       {(d) => (
@@ -1133,9 +1181,8 @@ export function feedback(
           hold={hold()}
           canPush={!!d.anchor?.lines && !d.thread}
           push={push()}
-          stands={standing(
+          stands={stands(
             current() ?? unsaved(d.anchor, "", push(), hold() && !push()),
-            heard(),
           )}
           togglePush={(value, body) => {
             setPush(value);
@@ -1148,7 +1195,7 @@ export function feedback(
           send={(body) => send(d, body)}
           discard={() => send(d, "", true)}
           state={changeState}
-          close={() => close()}
+          close={closeBox}
         />
       )}
     </Show>
@@ -1158,6 +1205,8 @@ export function feedback(
     secondMarks,
     commands,
     Controls,
+    Toggle,
+    Menu,
     Popup,
     close,
     unsent: () => unsent().length,

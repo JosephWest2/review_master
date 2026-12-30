@@ -16,7 +16,7 @@ import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
 import { flags, installation, motion, saved } from "./installation.mjs";
 import { point } from "./navigation.mjs";
-import { liveBody } from "./responses.mjs";
+import { liveBody, news, openRevision, setLayout } from "./responses.mjs";
 
 const computeDoc = "Adds the configured offset to the value.";
 
@@ -245,11 +245,10 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   const omitted = find('.file[data-path="audit.ts"][data-status=Added]');
   await omitted.waitFor();
   assert.equal(await omitted.locator('[aria-label="On reading list"]').count(), 0);
-  await find(".note.expanded").getByText("Compare with the sample.").waitFor();
-  await button("Collapse").click();
+  await find(".note").getByText("Compare with the sample.").waitFor();
   const line = "  return value + 2;";
   for (const layout of ["Unified", "Split", "Unified"]) {
-    await button(layout).click();
+    await setLayout(page, layout);
     const code = find(layout === "Split" ? ".code.split" : ".code:not(.split)");
     await code.locator(".base .source").filter({ hasText: "return value + 1;" }).waitFor();
     await code
@@ -313,7 +312,10 @@ test("Install, review and explore in one paired desktop window", async (t) => {
     assert.equal(JSON.parse(result.stdout).allowed, allowed);
   };
   const respond = async (label, note, flag = false) => {
-    await find(".top .answer").filter({ hasText: label }).click();
+    await find(".top .respond").click();
+    // A click on the answer that Undo gave back would clear it.
+    const option = find("dialog .option").filter({ hasText: label });
+    if ((await option.getAttribute("aria-pressed")) !== "true") await option.click();
     await find("dialog textarea").fill(note);
     if (flag) await button("Flag this review").click();
     await button(/Record response/).click();
@@ -341,7 +343,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await item("offset").locator(".itemLink").click();
   await respond("Request changes", "Withdraw this request.");
   await find(".top .hold button").click();
-  await find(".top .answer").first().waitFor();
+  await find(".top .respond").waitFor();
   assert.equal(agent("status", { review_id }).review.status, "pending");
   // Keep both real deliveries short on CI. The first undo used the full default.
   cli("config", "set", "review.undo_ms=1500");
@@ -366,7 +368,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   });
   assert.equal(revised.revision, 2);
   assert.deepEqual(revised.carried.sort(), ["call", "expected"]);
-  await find(".top .link").filter({ hasText: "Open newer revision 2" }).click();
+  await news(page).click();
   const source = (text) => find(".code .source").filter({ hasText: text });
   await source("return value + 3;").waitFor();
   await progress(2);
@@ -410,7 +412,7 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   await note.waitFor();
   assert.equal(await note.textContent(), message);
   await entry.getByRole("button").filter({ hasText: submission.title }).click();
-  await page.getByLabel("Revision", { exact: true }).selectOption("1");
+  await openRevision(page, 1);
   // Both revisions have an offset item. The old list remains clickable
   // while the reader is loading the selected revision.
   await find(".top .response").filter({ hasText: "Request changes · Revision 1" }).waitFor();
