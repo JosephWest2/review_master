@@ -2590,6 +2590,15 @@ textarea {
 .note:not(.expanded, .measuring) .markdown .md-diagram > * {
   display: none;
 }
-.note:not(.expanded, .measuring) .md-diagram::before {
+.note:not(.expanded, .measuring) :is(.md-diagram, pre[data-diagram])::before {
   content: "Mermaid diagram";
+}
+/* Its own text shows until it is drawn. */
+.note:not(.expanded, .measuring) pre[data-diagram] {
+  all: unset;
+  display: block;
+  font-size: 0;
+  &::before {
+    font: calc(1.07rem * var(--prose-scale)) / 1.6 var(--sans);
+  }
 }

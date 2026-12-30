@@ -583,6 +583,71 @@ export async function readReview(page, root, env, rvw) {
   await button("Unified").click();
   agent("withdraw", { review_id: placed.review_id });
 
+  // Code cannot go down to below a card near the start of a file. There the note opens
+  // by itself only beside the lines, and never opens to close again.
+  const early = submit("The first lines", [
+    { path: "store/count.txt", lines: [[60, 62]], note: points },
+    { path: "basket/count.txt", lines: [[3, 6]], note: points },
+  ]);
+  const usual = page.viewportSize();
+  await page.goto(early.items[0].url);
+  await at("store/count.txt", "line 60");
+  await page.evaluate(() => {
+    const step = () => {
+      const card = document.querySelector(".note.expanded")?.getBoundingClientRect();
+      const row = document.querySelector('.code[aria-label="basket/count.txt"] .row.active');
+      const text = row?.querySelector(".cell:last-child .source").firstChild;
+      if (card && text) {
+        const ink = document.createRange();
+        ink.selectNodeContents(text);
+        const { left, right, top } = ink.getBoundingClientRect();
+        if (right > card.left && left < card.right && top < card.bottom) window.covered = true;
+      }
+      requestAnimationFrame(step);
+    };
+    step();
+  });
+  const noteButton = (name) => page.locator(".note").getByRole("button", { name, exact: true });
+  for (const [width, height, layout, opens] of [
+    [700, 800, "Unified", false],
+    [1000, 700, "Split", false],
+    [1280, 720, "Unified", true],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await button(layout).click();
+    await page.locator(".code").focus();
+    await page.keyboard.press("j");
+    await at("basket/count.txt", "line 3");
+    await noteButton(opens ? "Collapse" : "Expand").waitFor();
+    await frames(page);
+    assert.equal(
+      await page.locator(".note.expanded").count(),
+      opens ? 1 : 0,
+      `${layout}, ${width}`,
+    );
+    await page.keyboard.press("k");
+    await at("store/count.txt", "line 60");
+    await noteButton("Collapse").waitFor();
+  }
+  assert.equal(await page.evaluate(() => window.covered), undefined);
+  // It gives way when the window or the layout leaves no room beside the lines.
+  await page.keyboard.press("j");
+  await noteButton("Collapse").waitFor();
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await button("Split").click();
+  await noteButton("Expand").waitFor();
+  await button("Unified").click();
+  await noteButton("Collapse").waitFor();
+  await page.setViewportSize({ width: 700, height: 800 });
+  await noteButton("Expand").waitFor();
+  // What a person opens stays open.
+  await page.keyboard.press("Shift+n");
+  await noteButton("Collapse").waitFor();
+  await page.setViewportSize(usual);
+  await frames(page);
+  assert.equal(await page.locator(".note.expanded").count(), 1);
+  agent("withdraw", { review_id: early.review_id });
+
   // A diagram that is drawn after the code is shown does not move it.
   const drawn = Promise.withResolvers();
   const later = (route) => drawn.promise.then(() => route.continue());

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { point } from "./navigation.mjs";
 
 export function noteReview({ agent }, repo) {
   return agent("submit", {
@@ -185,6 +186,52 @@ export async function fileNotes(page, review, window) {
     await bar.click(padding);
     await page.evaluate(() => new Promise(requestAnimationFrame));
     assert.ok(await bar.evaluate((el) => el.classList.contains("expanded")));
+    // A list opened from a name lies over the card, and closes before it.
+    await code.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    const list = page.locator(".navigationResults.popover");
+    for (const key of ["Escape", "q"]) {
+      await point(page, "function countCalls", "countCalls");
+      await page.keyboard.press("w");
+      const close = list.getByRole("button", { name: "Close locations" });
+      await close.waitFor();
+      assert.ok(
+        await list.evaluate((list) => {
+          const [a, b] = [list, document.querySelector(".note.expanded")].map((el) =>
+            el.getBoundingClientRect(),
+          );
+          const [x, y] = [Math.max(a.left, b.left) + 9, Math.max(a.top, b.top) + 9];
+          const both = x < Math.min(a.right, b.right) && y < Math.min(a.bottom, b.bottom);
+          return both && list.contains(document.elementFromPoint(x, y));
+        }),
+        "the card covers the list, or they are apart",
+      );
+      await page.keyboard.press(key);
+      await list.waitFor({ state: "detached" });
+      await expanded();
+      await page.keyboard.press(key);
+      await folded();
+      await bar.click(padding);
+      await expanded();
+    }
+    // Find and a second pane would be under the card, which closes for them.
+    await page.keyboard.press("Control+f");
+    await folded();
+    await page.keyboard.press("Escape");
+    await bar.click(padding);
+    await expanded();
+    await point(page, "function countCalls", "countCalls");
+    await page.keyboard.press("v");
+    await page.locator(".secondPane .code .row").first().waitFor();
+    await folded();
+    await page.keyboard.press("q");
+    await page.locator(".secondPane").waitFor({ state: "detached" });
+    await bar.click(padding);
+    await expanded();
+    await code.evaluate((el, top) => {
+      el.scrollTop = top;
+    }, before[1]);
     // From the button, the keys scroll the note instead of the code. Press only
     // one: Chrome drops a key that comes just as another's smooth scroll ends.
     await toggle.press("End");
