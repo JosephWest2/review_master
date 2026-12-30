@@ -1296,7 +1296,7 @@ export async function feedbackList(page, root, { agent }) {
     await press("Escape");
     await send("initial =", "Nmae this value.", "c");
     // A held comment opens again with its text, from its mark and from the list.
-    await page.locator(".code .marker.draft").click();
+    await page.locator(".code .marker.held").click();
     assert.equal(await field.inputValue(), "Nmae this value.");
     await field.fill("Name this value in milliseconds.");
     await field.press("Control+Enter");
