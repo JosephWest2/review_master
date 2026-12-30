@@ -503,20 +503,79 @@ async function versions(page, url, revise, show) {
   await gone(second(page));
 }
 
+// Draws the code as soon as the pane is moved, before anything hears of its new size.
+const drawFirst = (page) =>
+  page.evaluate(() => {
+    const draw = () => {
+      for (const code of document.querySelectorAll(".panes .code"))
+        code.dispatchEvent(new Event("scroll"));
+    };
+    new MutationObserver(draw).observe(document.querySelector(".panes"), {
+      attributeFilter: ["data-place"],
+    });
+  });
+
+// However often the pane goes there and back, each line in view of both panes ends
+// where it was, also when no line was clicked.
+async function thereAndBack(page, url) {
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 1920, height: 900 });
+  await change(page, "viewer.second_pane", "right");
+  await open(page, url);
+  // So large that the lines fit below, and not in half of the window.
+  await page.evaluate(() => document.documentElement.style.setProperty("--code-size", "3rem"));
+  await page.evaluate(() => document.dispatchEvent(new Event("rvw-font")));
+  await second(page).getByRole("button", { name: "Open in main pane" }).click();
+  await page.locator('#source[aria-label="counts.ts"] .row.active').waitFor();
+  await drawFirst(page);
+  const tops = () =>
+    page.locator(".panes .code").evaluateAll((panes) =>
+      panes.map((pane) => {
+        const { top, bottom } = pane.getBoundingClientRect();
+        return [...pane.querySelectorAll(".row")].map((row) => {
+          const y = row.getBoundingClientRect().top;
+          return { text: row.textContent, y, seen: y >= top && y < bottom };
+        });
+      }),
+    );
+  for (const wrap of [false, true]) {
+    if (wrap) await page.keyboard.press("y");
+    await page
+      .locator(`.panes .code${wrap ? ".wrap" : ":not(.wrap)"}`)
+      .nth(1)
+      .waitFor();
+    for (const down of [464, 512, 548]) {
+      await main(page).evaluate((el, by) => el.scrollBy(0, by), 300);
+      await page.mouse.move(420, down);
+      await frames(page);
+      const before = await tops();
+      for (let round = 0; round < 3; round++)
+        for (const place of ["bottom", "right"]) {
+          await page.keyboard.press("Shift+V");
+          await page.locator(`.panes[data-place=${place}]`).waitFor();
+          await frames(page);
+        }
+      const now = await tops();
+      for (const [pane, lines] of before.entries())
+        for (const { text, y } of lines.filter((line) => line.seen)) {
+          const to = now[pane].find((line) => line.text === text)?.y;
+          const where = JSON.stringify({ wrap, down, pane, text });
+          assert.ok(Math.abs(to - y) < 5, `a line went from ${y} to ${to}: ${where}`);
+        }
+    }
+  }
+  await page.keyboard.press("y");
+  await page.evaluate(() => document.documentElement.style.removeProperty("--code-size"));
+  await page.evaluate(() => document.dispatchEvent(new Event("rvw-font")));
+  await change(page, "viewer.second_pane", "auto");
+  await page.setViewportSize(size);
+  await page.keyboard.press("q");
+  await gone(second(page));
+}
+
 // The line that it was opened for, or the one that is read in it, moves with it, and
 // each button of its bar can be reached.
 async function moves(page, url) {
-  // Draws the code as soon as the pane is moved, before anything hears of its new size.
-  const drawFirst = () =>
-    page.evaluate(() => {
-      const draw = () => {
-        for (const code of document.querySelectorAll(".panes .code"))
-          code.dispatchEvent(new Event("scroll"));
-      };
-      new MutationObserver(draw).observe(document.querySelector(".panes"), {
-        attributeFilter: ["data-place"],
-      });
-    });
   const size = page.viewportSize();
   const code = second(page).locator(".code");
   const at = (place) => page.locator(`.panes[data-place=${place}]`).waitFor();
@@ -554,7 +613,7 @@ async function moves(page, url) {
     await second(page).getByRole("button", { name: "Move right" }).click();
     await kept("right", "The button");
     await change(page, "viewer.second_pane", "auto");
-    await drawFirst();
+    await drawFirst(page);
     await page.setViewportSize({ width: 1000, height: 900 });
     await kept("bottom", "A narrow window");
     await page.setViewportSize({ width: 1920, height: 900 });
@@ -647,6 +706,15 @@ async function limits(page, url) {
   const size = page.viewportSize();
   await page.setViewportSize({ width: 1100, height: 2000 });
   await open(page, url);
+  // New rules for the sizes, in each step of a drag, would style the whole page again.
+  const rules = () =>
+    page.evaluateHandle(() =>
+      document.adoptedStyleSheets
+        .flatMap((sheet) => [...sheet.cssRules])
+        .flatMap((layer) => [...(layer.cssRules ?? [])])
+        .filter((rule) => /\.secondPane$|^\.reading:/.test(rule.selectorText)),
+    );
+  const sizes = await rules();
   await page.locator(".panes[data-place=bottom]").waitFor();
   for (const [name, edge, pane, way] of [
     ["Second pane height", ".secondEdge", ".secondPane", 1],
@@ -678,6 +746,11 @@ async function limits(page, url) {
       .locator(pane)
       .evaluate((el) => (100 * el.offsetHeight) / el.parentElement.offsetHeight);
     assert.ok(Math.abs(value - shown) < 0.5, `${name}: ${value} % is saved and ${shown} % shows`);
+    const same = await page.evaluate(
+      ([before, now]) => before.length === 3 && before.every((rule, i) => rule === now[i]),
+      [sizes, await rules()],
+    );
+    assert.ok(same, `${name}: a drag made new rules for the sizes`);
     await handle.dblclick();
   }
   await page.setViewportSize(size);
@@ -709,6 +782,7 @@ export async function secondPane(page, root, env, rvw, browser) {
     await documentKeys(page, url);
     await place(page, url, noted.url);
     await moves(page, url);
+    await thereAndBack(page, url);
     await limits(page, url);
   }
   await versions(
