@@ -2263,6 +2263,7 @@ textarea {
   box-shadow: inset 2px 0 var(--blue);
 }
 .choosing {
+  min-width: 0;
   outline: none;
 }
 /* Choosing an answer changes the text, and moves nothing. */
