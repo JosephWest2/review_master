@@ -3372,6 +3372,11 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const wants = page.locator(".messages .bar").filter({ hasText: "author wants to show Explore" });
   const first = page.locator('[data-item="constructor"].current');
   assert.equal(list("set", input).offered, true);
+  await wants.waitFor();
+  // It is there again after a reload, and the agent still hears that it waits.
+  await page.reload();
+  await wants.waitFor();
+  await saved(() => Number(!!agent("context", { repo }).not_shown?.offered), 1);
   await wants.getByRole("button", { name: "Show", exact: true }).click();
   await first.waitFor();
   await page.locator(".reading h3").getByText("Explore", { exact: true }).waitFor();
@@ -3385,6 +3390,18 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const extra = { repo, items: [{ id: "more", path, lines: [[300, 300]], section: "More" }] };
   assert.equal(agent("add-items", extra).not_shown, undefined);
   await page.locator('[data-item="more"].current').waitFor();
+  // A list that opens an entry leaves nothing to select again, and one that does not
+  // says so once.
+  const lost = page.locator(".messages .bar").filter({ hasText: "The list changed." });
+  const other = { repo, title: "Other", items: [{ id: "else", path, lines: [[1, 1]] }] };
+  list("set", other);
+  await page.locator('[data-item="else"].current').waitFor();
+  list("set", { ...input, quiet: true });
+  await lost.first().waitFor();
+  assert.equal(await lost.count(), 1);
+  list("set", input);
+  await first.waitFor();
+  await lost.waitFor({ state: "detached" });
   // Whoever writes stays there.
   await page.locator(".source").filter({ hasText: "stable 300" }).hover();
   await page.keyboard.press("c");
