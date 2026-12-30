@@ -555,6 +555,7 @@ impl Operation {
                 "visible",
                 "selection",
                 "target",
+                "not_shown",
                 "standing_instructions",
             ],
             _ => &[],
@@ -571,6 +572,7 @@ impl Operation {
                 ("file" | "head_commit" | "base_commit", _) => json!(["string", "null"]),
                 ("note", _) if self.viewer() => json!(["string", "null"]),
                 ("entry" | "visible" | "selection" | "target", _) => json!(["object", "null"]),
+                ("not_shown", _) if self.viewer() => json!("object"),
                 ("undo_of", _) => json!(["integer", "null"]),
                 ("id" | "documents" | "occurrences" | "skipped" | "retry_after_ms", _) => {
                     json!("integer")

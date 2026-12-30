@@ -83,6 +83,8 @@ pub(in crate::viewer) struct Windows {
     entries: Mutex<HashMap<String, Window>>,
     writer: tokio::sync::Mutex<()>,
     wake: watch::Sender<u64>,
+    /// A window has taken up what was shown to it.
+    taken: tokio::sync::Notify,
 }
 impl Default for Windows {
     fn default() -> Self {
@@ -90,6 +92,7 @@ impl Default for Windows {
             entries: Default::default(),
             writer: Default::default(),
             wake: watch::channel(0).0,
+            taken: Default::default(),
         }
     }
 }
@@ -248,6 +251,29 @@ impl Windows {
             self.wake.send_modify(|_| {});
         }
         Ok(files)
+    }
+    /// What a window has on screen once it has taken up all that was shown to it. One
+    /// that nobody sees can take longer.
+    pub(super) async fn after_last(&self, id: &str) -> Option<Value> {
+        let settled = async {
+            loop {
+                let taken = self.taken.notified();
+                tokio::pin!(taken);
+                taken.as_mut().enable();
+                let context = {
+                    let entries = self.entries();
+                    let w = entries.get(id)?;
+                    w.queue.is_empty().then(|| w.context.clone())
+                };
+                if context.is_some() {
+                    return context;
+                }
+                taken.await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(1), settled)
+            .await
+            .ok()?
     }
     fn pending(&self, id: &str, browser: i64) -> Option<Value> {
         let mut entries = self.entries();
@@ -458,6 +484,7 @@ impl Api {
             if w.queue.is_empty() {
                 w.context = context;
                 w.repo = repo;
+                windows.taken.notify_waiters();
             } else {
                 // The reader may have cancelled a filter along with a jump.
                 // Only outstanding patches still apply to the displayed filters.

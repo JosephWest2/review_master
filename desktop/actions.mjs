@@ -2552,6 +2552,41 @@ export async function pagesBroughtBack(open, root, env, rvw, { agent }) {
   for (const { review_id } of [first, second]) agent("withdraw", { review_id });
 }
 
+// A page that closes sends all that it has no answer to, and the last choice counts. The
+// daemon does nothing meanwhile, as on a busy machine.
+async function lastChoice(page, env, rvw, repo, path) {
+  const items = [1, 2, 3, 4, 5, 6].map((n) => ({ id: `n${n}`, path, lines: [[n, n]] }));
+  const list = (command, value) => {
+    const args = ["reading-list", command, "--session", "author", "--input", "-", "--json"];
+    return JSON.parse(execFileSync(rvw, args, { env, cwd: repo, input: JSON.stringify(value) }));
+  };
+  list("set", { repo, title: "Last", items, quiet: true, replace: true });
+  const daemon = execFileSync("pgrep", ["-f", `^${rvw} serve`], { encoding: "utf8" });
+  const pause = (signal) => process.kill(Number(daemon.trim().split("\n")[0]), signal);
+  const opened = page.waitForEvent("popup");
+  await page.evaluate(() => void window.open(location.href));
+  const other = await opened;
+  const box = (n) => other.locator(`[data-item="n${n}"]`).getByRole("checkbox");
+  await box(6).waitFor();
+  await other.locator(".code .source").first().waitFor();
+  pause("SIGSTOP");
+  try {
+    for (const { id } of items) {
+      const own = other.locator(`[data-item="${id}"]`).getByRole("checkbox");
+      await own.click();
+      await other.locator(`.read[data-item="${id}"]`).waitFor();
+      if (id !== "n6") await own.click();
+    }
+    await other.close();
+  } finally {
+    pause("SIGCONT");
+  }
+  await page.reload();
+  await page.locator(".progress").filter({ hasText: "1/6" }).waitFor();
+  assert.equal(await page.locator(".item.read").getAttribute("data-item"), "n6");
+  list("set", { repo, title: "Last", items: [], quiet: true });
+}
+
 // In a review that shows another version, the lines of an entry are not those on screen.
 // The window leaves the entry then, and the reply says the same.
 async function entryOfAnotherVersion(page, agent, repo, path, pointed) {
@@ -3450,9 +3485,10 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await first.waitFor();
   // Lines in the open entry are marked there. Its note stays, and there is no bar if
   // nothing is said about them. The agent has no name.
-  const why = { id: "why", path, lines: [[100, 110]], note: "Why these lines" };
+  const words = ["Why these lines", "are here", "and what", "they do", "for you"].join("\n\n");
+  const why = { id: "why", path, lines: [[100, 110]], note: words };
   assert.match(list("set", { ...input, items: [why, ...input.items] }).next, /on screen/);
-  const explained = page.locator(".note").getByText(why.note);
+  const explained = page.locator(".note").getByText("Why these lines");
   await explained.waitFor();
   const unnamed = { ...env, RVW_SESSION: "" };
   const point = (a, b, more) => {
@@ -3480,6 +3516,39 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   await bar.getByText("Look here").waitFor();
   await bar.getByText("An agent", { exact: true }).waitFor();
   assert.ok(await explained.isVisible());
+  // A card that is open stays open beside the lines, and one that the person closed
+  // stays closed.
+  const note = (open) => page.locator(`.note .noteActions [aria-expanded="${open}"]`);
+  await note(true).click();
+  point(103, 104);
+  await pointed(103, 104);
+  await page.evaluate(async () => {
+    for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+  });
+  assert.equal(await note(true).count(), 0);
+  // Whoever goes to another entry as the show comes stays there, and the reply says so.
+  // The daemon has not heard of the click then.
+  const heard = Promise.withResolvers();
+  const state = "**/owner/viewer_state";
+  let ack;
+  await page.route(state, async (route) => {
+    ack ??= route.request().postDataJSON().ack;
+    if (route.request().postDataJSON().ack === ack) await heard.promise;
+    await route.continue();
+  });
+  await page.locator('[data-item="constructor"] .itemLink').click();
+  const late = await promisify(execFile)(
+    rvw,
+    ["show", "--repo", repo, "--locations", JSON.stringify([{ path, lines: [105, 105] }])],
+    { env: unnamed, cwd: repo },
+  );
+  heard.resolve();
+  await first.waitFor();
+  const { entry: went, not_shown: missed } = JSON.parse(late.stdout);
+  assert.deepEqual([went.id, missed.locations], ["constructor", [`${path}:105`]]);
+  await page.unroute(state);
+  await page.locator('[data-item="why"] .itemLink').click();
+  await explained.waitFor();
   // They come into view from under whatever lies over the code.
   const cover = page.locator(".launcher, dialog[open]");
   for (const [i, key] of ["Shift+l", "Control+,", "?"].entries()) {
@@ -3632,5 +3701,7 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   writeFileSync(file, text);
   unlinkSync(join(repo, "saved.txt"));
   list("set", { ...input, items: [] });
+  await open();
+  await lastChoice(page, env, rvw, repo, path);
   await entryOfAnotherVersion(page, agent, repo, path, pointed);
 }
