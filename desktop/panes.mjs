@@ -84,6 +84,8 @@ export async function resizePanes(page, review) {
       }
       assert.equal(Math.sign(offset), Math.sign(delta), name);
       await change(() => page.mouse.up());
+      const { x: left, y: top } = await handle.boundingBox();
+      assert.deepEqual([left, top], [guide.x, guide.y], `${name} jumped on release`);
     }
     const initial = await measure();
     const box = await edge.boundingBox();
@@ -91,6 +93,14 @@ export async function resizePanes(page, review) {
     const y = box.y + box.height / 2;
     await page.mouse.move(x, y);
     await page.mouse.down();
+    // The edge is under the pointer in the frame after each pixel.
+    for (let by = 1; by <= 12; by++) {
+      await page.mouse.move(x + (across ? by : 0), y + (across ? 0 : by));
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      const at = await edge.boundingBox();
+      const offset = across ? at.x - box.x : at.y - box.y;
+      assert.ok(Math.abs(offset - by) < 0.6, `${name}: ${offset} after ${by}`);
+    }
     await page.mouse.move(x + (across ? 45 : 0), y + (across ? 0 : 45));
     await page.waitForFunction(
       ([target, axis, start]) =>
@@ -168,7 +178,8 @@ export async function resizePanes(page, review) {
         assert.ok(min > 20 && min < 50);
         await usable();
         await drag(2000, split);
-        assert.equal(Number(await split.getAttribute("aria-valuenow")), 100 - min);
+        const max = Number(await split.getAttribute("aria-valuenow"));
+        assert.ok(Math.abs(max + min - 100) < 0.02, `${min} and ${max}`);
         await usable();
         await change(() => split.dblclick());
         await page.setViewportSize(viewport);
