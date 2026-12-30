@@ -394,7 +394,11 @@ export function agents(
             snapshot: snapshot(),
             title: action.title || "Locations",
             titleEvents: action.title_events,
-            by: called(action.agent),
+            // The name of a session that was made up says nothing.
+            by:
+              called(action.session) === action.session
+                ? by(action)
+                : called(action.agent),
             locations: list,
           });
       }
