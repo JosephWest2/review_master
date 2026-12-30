@@ -1137,11 +1137,11 @@ export async function followNames(page) {
     }
     await press("v");
     await page.locator(".secondPane").filter({ hasText: "function only" }).waitFor();
-    // The list closes first, and then the pane.
-    await press("q");
-    await closeList.waitFor({ state: "detached" });
+    // What opened last closes first.
     await press("q");
     await page.locator(".secondPane").waitFor({ state: "detached" });
+    await press("q");
+    await closeList.waitFor({ state: "detached" });
     // In another file the list is out of sight. The keys are for the name they go to.
     await point(page, "obj.only", "only");
     await press("g");
@@ -1155,9 +1155,9 @@ export async function followNames(page) {
     await page.locator(".secondHead").filter({ hasText: "more.ts" }).waitFor();
     await active("more.ts", "head", 1);
     await press("q");
-    await closeList.waitFor({ state: "detached" });
-    await press("q");
     await page.locator(".secondPane").waitFor({ state: "detached" });
+    await press("q");
+    await closeList.waitFor({ state: "detached" });
     await press("k");
     await page.locator('.code[aria-label="main.ts"] .row.active').waitFor();
     await page.mouse.dblclick(...(await point(page, "math.compute", "compute")));
@@ -4826,7 +4826,7 @@ export async function closingLetter(page, review, window) {
   await page.goto(review.items[0].url);
   await page.mouse.click(...(await point(page, "twice(local)", "twice")));
 
-  // Closing follows the order of Escape and keeps the selected name.
+  // What opened last closes first, and the selected name stays.
   await press("w");
   await list.waitFor();
   await code.focus();
@@ -4836,16 +4836,13 @@ export async function closingLetter(page, review, window) {
   await press("Control+Alt+q");
   assert.equal(await second.count(), 1);
   assert.equal(await list.count(), 1);
-  // Holding the letter closes one of them. Escape never closes the pane.
+  // Holding the letter closes one of them.
   for (let i = 0; i < 3; i++) await page.keyboard.down("q");
   await page.keyboard.up("q");
-  await list.waitFor({ state: "hidden" });
-  assert.equal(await second.count(), 1);
-  await press("Escape");
-  assert.equal(await second.count(), 1);
-  await page.mouse.click(...(await point(page, "twice(local)", "twice")));
+  await second.waitFor({ state: "hidden" });
+  assert.equal(await list.count(), 1);
   await page.mouse.move(8, 8);
-  await closed(second);
+  await closed(list);
   assert.equal(await selected(), "twice");
   await press("q");
   assert.equal(await selected(), "twice");
@@ -4919,7 +4916,7 @@ export async function closingLetter(page, review, window) {
   assert.equal(await palette.getByRole("combobox").inputValue(), "q");
   await palette.getByRole("combobox").fill("");
   const close = palette.locator(".cap button");
-  await palette.getByRole("option", { name: "Keep draft and close", exact: true }).waitFor();
+  await palette.getByRole("option", { name: /^Close what is open/ }).waitFor();
   await close.focus();
   for (let i = 0; i < 3; i++) await page.keyboard.down("q");
   await page.keyboard.up("q");

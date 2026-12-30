@@ -1820,7 +1820,7 @@ dialog,
   color: var(--ink);
 }
 /* The one of several open things that the closing keys are for. */
-[data-active]:not(:focus-visible) {
+[data-foremost]:not(:focus-visible) {
   outline: 1px solid var(--muted);
   outline-offset: -1px;
 }

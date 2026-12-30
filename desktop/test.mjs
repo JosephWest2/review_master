@@ -18,6 +18,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { _electron, chromium } from "playwright-core";
+import { closesWhatIsPointedAt } from "./active.mjs";
 import {
   checkedRanges,
   desktopOverlap,
@@ -1667,6 +1668,7 @@ async function installed(t, part, pages, phase) {
   await secondPane(page, root, env, rvw);
   phase("desktop closing letter");
   await closingLetter(page, code.review, window);
+  await closesWhatIsPointedAt(page, code.review, window);
   phase("desktop pinned lists");
   await pinnedLists(page, code.review, window);
   assert.deepEqual(await page.pageErrors(), []);

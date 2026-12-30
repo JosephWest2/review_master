@@ -38,25 +38,31 @@ const thingAt = (target: Element) =>
 const spotAt = (target: Element): Spot =>
   thingAt(target) ?? (target.closest(".readingSurface") ? "code" : undefined);
 
+// A list whose name is out of sight comes after everything that shows.
+const last = (things: Thing[]) =>
+  things.filter(({ el }) => !el.inert && el.checkVisibility()).at(-1) ??
+  things.at(-1);
+
 // What a closing key closes. While text is being written, that is what the field
 // belongs to, wherever the pointer is.
 export function activeThing() {
   const field = document.activeElement;
   const writing = field && writable(field) ? thingAt(field) : undefined;
   const newest = behaviour("viewer.close_first") === "newest";
-  return writing ?? (newest ? opened : used).at(-1);
+  return writing ?? last(newest ? opened : used);
 }
 // The one of these elements that was active last.
 export const lastOf = (els: (HTMLElement | undefined)[]) =>
   used.filter(({ el }) => els.includes(el)).at(-1)?.el;
 
-// Only where there is a choice.
+// Only where there is a choice. What opens is on the page a moment later.
 let marked: HTMLElement | undefined;
-function mark() {
+const mark = () => queueMicrotask(remark);
+function remark() {
   const next = opened.length > 1 ? activeThing()?.el : undefined;
   if (next === marked) return;
-  if (marked) delete marked.dataset.active;
-  if (next) next.dataset.active = "";
+  if (marked) delete marked.dataset.foremost;
+  if (next) next.dataset.foremost = "";
   marked = next;
 }
 function turnTo(spot: Spot, moves = true) {
@@ -148,7 +154,7 @@ document.addEventListener(
 );
 document.documentElement.addEventListener("pointerleave", leave);
 for (const event of ["focusin", "focusout"])
-  document.addEventListener(event, () => queueMicrotask(mark));
+  document.addEventListener(event, mark);
 
 // For the `ref` of an element that opens. It is active at once, and until the
 // owner of the `ref` goes.
@@ -175,7 +181,7 @@ export function reopens(el?: HTMLElement) {
 
 // Whether the active thing takes a key that steps or scrolls.
 export function moves(e: KeyboardEvent) {
-  const thing = reading ? undefined : used.at(-1);
+  const thing = reading ? undefined : last(used);
   const { target } = e;
   if (!thing || !(target instanceof Element)) return false;
   if (target.matches("input,select,textarea")) return false;

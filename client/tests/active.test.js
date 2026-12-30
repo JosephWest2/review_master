@@ -17,6 +17,9 @@ class Element extends EventTarget {
     for (let el = this; el; el = el.parent) if (el.code) return el;
     return null;
   }
+  checkVisibility() {
+    return !this.hidden;
+  }
   matches() {
     return this.field;
   }
@@ -156,6 +159,11 @@ test("a list inside the second pane is a thing of its own", () => {
   move(list);
   assert.equal(name(), "list");
   assert.equal(active.lastOf([pane, undefined]), pane);
+  // One that is out of sight goes last.
+  list.hidden = true;
+  assert.equal(name(), "pane");
+  pane.close();
+  assert.equal(name(), "list");
 });
 
 test("a text field keeps the keys of what it belongs to", () => {
@@ -168,14 +176,17 @@ test("a text field keeps the keys of what it belongs to", () => {
   assert.equal(name(), "list");
 });
 
-test("the active one is marked while there is a choice", () => {
-  const marked = (...els) => els.map((el) => "active" in el.dataset);
+test("the active one is marked while there is a choice", async () => {
+  const marked = async (...els) => {
+    await Promise.resolve();
+    return els.map((el) => "foremost" in el.dataset);
+  };
   const list = open("list");
-  assert.deepEqual(marked(list), [false]);
+  assert.deepEqual(await marked(list), [false]);
   const summary = open("summary");
-  assert.deepEqual(marked(list, summary), [false, true]);
+  assert.deepEqual(await marked(list, summary), [false, true]);
   move(list);
-  assert.deepEqual(marked(list, summary), [true, false]);
+  assert.deepEqual(await marked(list, summary), [true, false]);
   summary.close();
-  assert.deepEqual(marked(list, summary), [false, false]);
+  assert.deepEqual(await marked(list, summary), [false, false]);
 });

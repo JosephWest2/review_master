@@ -24,7 +24,7 @@ pub(super) fn description(places: &str) -> String {
             "everywhere" => "every part of the window",
             "find" => "a search",
             "launcher" => "the launcher",
-            "pointed" => "a list of locations under the pointer",
+            "pointed" => "the active list of locations",
             "reference" => "an offline reference",
             "respond" => "the answer window",
             "tree" => "the file tree",
