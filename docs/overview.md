@@ -4,7 +4,7 @@ Review Master is one local application for reviewing a change an agent submits a
 a code base. Both use the same viewer.
 
 - **Reviewing.** An agent submits a snapshot, an optional comparison and a reading list. You read,
-  comment and choose from the answers the submission offers.
+  comment and respond, with one of the answers the submission offers or without.
 - **Exploring.** Open a repository or a directory, search it and follow names. An agent can point
   out code and leave notes in your window.
 

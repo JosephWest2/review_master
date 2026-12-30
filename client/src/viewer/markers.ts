@@ -12,9 +12,26 @@ export interface Marker {
   id?: string;
   title: string;
   kind: Kind | "annotation";
+  // Whose turn it is with a comment, as `standing` says. A draft has none.
+  rank?: number;
   unread?: boolean;
   open(row: number, stripLines?: Partial<Record<Side, number>>): void;
 }
+
+// The first one on a line gives the mark its sign, so the one that needs the person
+// most. A draft is theirs to finish. Of those that wait for an agent, a push that
+// none has yet comes first, and an ordinary comment last. Its sign says the least.
+const urgent: Marker["kind"][] = [
+  "draft",
+  "held",
+  "push",
+  "received",
+  "taken",
+  "comment",
+];
+export const byTurn = (a: Marker, b: Marker) =>
+  (a.rank ?? -1) - (b.rank ?? -1) ||
+  urgent.indexOf(a.kind) - urgent.indexOf(b.kind);
 
 export function howMany(marks: Marker[]) {
   const n = marks.length;
@@ -123,9 +140,9 @@ export function markerLayer(
     const old = Array.from(box.children).filter((node) => drawn.has(node));
     const wanted = slots.flatMap(({ items, top }) =>
       [false, true].flatMap((notes) => {
-        const own = items.filter(
-          (i) => (i.mark.kind === "annotation") === notes,
-        );
+        const own = items
+          .filter((i) => (i.mark.kind === "annotation") === notes)
+          .sort((a, b) => byTurn(a.mark, b.mark));
         return own.length ? [{ items: own, top }] : [];
       }),
     );
