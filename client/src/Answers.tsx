@@ -341,21 +341,7 @@ export function Box(props: {
   area: string;
   close: () => void;
   children: JSX.Element;
-  // Whether the keys scroll it as soon as it opens. The focus goes back to where
-  // it was.
-  focus?: boolean;
 }) {
-  let contents!: HTMLDivElement;
-  const from = document.activeElement;
-  onMount(() => props.focus && contents.focus());
-  onCleanup(() => {
-    if (
-      props.focus &&
-      from instanceof HTMLElement &&
-      contents.parentElement?.contains(document.activeElement)
-    )
-      from.focus({ preventScroll: true });
-  });
   return (
     <section
       class="summary"
@@ -373,7 +359,7 @@ export function Box(props: {
           Close
         </button>
       </div>
-      <div class="contents" tabindex="-1" ref={contents}>
+      <div class="contents" tabindex="-1">
         {props.children}
       </div>
     </section>

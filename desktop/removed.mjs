@@ -1499,16 +1499,41 @@ export async function removedLines(page, { dir, git, agent, config, copied }, ph
   await gone("old1");
   await count(15);
   await shown("old1");
+  const staysAway = async (what) => {
+    await code.locator(".base .source").first().waitFor();
+    // It has its place in the new layout once it has left the one at its name.
+    await list.and(page.locator(":not(.attached)")).waitFor({ state: "attached" });
+    assert.equal(await list.isVisible(), false, what);
+    await setLayout(page, "New only");
+    await shown("keep60");
+    await press("Home");
+  };
   await press("End");
   await shown("keep60");
   await setLayout(page, "Split");
-  await code.locator(".base .source").first().waitFor();
-  await page.evaluate(
-    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  await staysAway("after a scroll");
+  // Also when the key comes before anything has told of the scroll.
+  await list.waitFor();
+  await code.evaluate((el) => {
+    el.focus();
+    el.scrollTop = el.scrollHeight;
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "s", code: "KeyS", bubbles: true }));
+  });
+  await staysAway("with a key right after a scroll");
+  // One that is in view comes along, though its name is not.
+  await list.waitFor();
+  await code.evaluate(
+    (el, by) => el.scrollBy(0, by),
+    await list.evaluate((el) => {
+      const pane = el.closest(".code").getBoundingClientRect();
+      return el.getBoundingClientRect().bottom - pane.top - 60;
+    }),
   );
-  assert.equal(await list.isVisible(), false);
+  await setLayout(page, "Split");
+  await code.locator(".base .source").first().waitFor();
+  await list.and(page.locator(":not(.attached)")).waitFor();
   await setLayout(page, "New only");
-  await shown("keep60");
+  await page.locator(".code:not(.split) .source").first().waitFor();
   await press("Home");
   await press("Escape");
   await list.waitFor({ state: "detached" });

@@ -1299,5 +1299,6 @@ export function searchTools(
     leave,
     place,
     stop,
+    open: () => !!mode(),
   };
 }

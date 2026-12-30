@@ -718,7 +718,7 @@ header {
 .slides .scrim {
   &[hidden] {
     inset: 0;
-    z-index: 1;
+    z-index: 2;
     opacity: 0;
     translate: none;
   }
@@ -1079,6 +1079,8 @@ main {
 main {
   flex: 1;
   min-width: 0;
+  /* The side panel lies over all of it in a narrow window. */
+  isolation: isolate;
 }
 .readerHead {
   display: flex;
@@ -1261,23 +1263,55 @@ main {
   border: solid var(--line);
   border-width: 0 0 1px 1px;
 }
+/* The place of a note. It has the same height for each entry, so that the code below
+   does not move from one to the next, nor when the note opens over it. */
+.noteSlot,
 .note {
+  font-size: calc(1.07rem * var(--prose-scale));
+  line-height: 1.6;
+}
+.noteSlot {
+  position: relative;
   flex: 1 1 26rem;
+  align-self: stretch;
   margin-left: auto;
   min-width: 0;
   max-width: 46rem;
-  max-height: 40vh;
+  min-height: max(var(--bar-height), 1lh + 1.3rem);
+}
+/* There it has a row of its own. */
+@container window (width < 60rem) {
+  .noteSlot {
+    max-width: none;
+  }
+}
+.note {
+  position: absolute;
+  inset: 0 0 auto;
+  /* Over the marks and dividers of the code, and under what opens from it. */
+  z-index: 3;
+  min-height: 100%;
   overflow: auto;
   align-items: start;
   padding: 0.65rem 1rem;
   background: var(--raised);
   color: var(--ink);
-  font-size: calc(1.07rem * var(--prose-scale));
-  line-height: 1.6;
+  outline: none;
 }
-/* A higher one than usual leaves the bars and a few lines of code in a low window. */
+/* The slot has it too, to tell the code how far down a card can reach. A higher one
+   than usual leaves the bars and a few lines of code in a low window. */
+.noteSlot,
 .note.expanded {
   max-height: min(var(--note-height, 40vh), max(40vh, 100vh - 13.5rem));
+}
+.note.expanded {
+  border: solid var(--edge);
+  border-width: 0 0 1px 1px;
+  border-bottom-left-radius: 0.8rem;
+  box-shadow: 0 16px 58px #0009;
+}
+.note.whole {
+  max-height: calc(100vh - var(--above) - 2.6rem);
 }
 .note.expandable {
   --rest: var(--raised);
@@ -1289,13 +1323,6 @@ main {
 .note > div {
   flex: 1;
   min-width: 0;
-}
-/* Its place stays free for an item without one, so that the pickers, the path and
-   the buttons of the bar are where they were for the item before. */
-.readerHead.noted:not(:has(> .note))::after {
-  content: "";
-  flex: 1 1 26rem;
-  max-width: 46rem;
 }
 .noteActions {
   position: sticky;
@@ -1315,8 +1342,8 @@ main {
 .note.expanded {
   container-type: scroll-state;
 }
-/* A diagram is drawn after the code is shown, and must not push it down then.
-   One from left to right gets the room of the lowest, because most are low. */
+/* A diagram is drawn later, and must not make the card grow then. One from left to
+   right gets the room of the lowest, because most are low. */
 .note.expanded:has([data-diagram="tall"]) {
   height: var(--note-height, 40vh);
 }
@@ -1331,11 +1358,8 @@ main {
     bottom: -0.65rem;
     height: 1.7rem;
     margin-top: -1.7rem;
-    background: linear-gradient(transparent, var(--rest));
+    background: linear-gradient(transparent, var(--raised));
     pointer-events: none;
-  }
-  .note.expanded:hover > div::after {
-    background: linear-gradient(transparent, var(--over));
   }
 }
 /* An arrow turns with what it opens. */
@@ -1346,7 +1370,7 @@ main {
 [aria-expanded="true"] > [data-icon="arrow"] {
   rotate: 90deg;
 }
-.expanded [data-icon] {
+.note :where([aria-expanded="true"]) > [data-icon] {
   rotate: 180deg;
 }
 .empty {
@@ -1454,8 +1478,6 @@ main {
   grid-template-rows: minmax(0, 1fr) auto;
   flex: 1;
   min-height: 0;
-  /* Keep gutter and overview markers beneath the floating location list. */
-  isolation: isolate;
 }
 .splitTrack {
   display: none;
@@ -2612,7 +2634,7 @@ textarea {
     display: block;
     position: absolute;
     inset: 0;
-    z-index: 1;
+    z-index: 2;
     --rest: #05080e80;
     --over: var(--rest);
     --down: var(--rest);
@@ -2664,9 +2686,15 @@ textarea {
   }
 }
 
-.note.expandable:not(.expanded) .markdown {
-  max-height: var(--note-line, 1lh);
+/* Closed, it shows as many whole lines as its place in the bar has. */
+.note:is(.measuring, :not(.expanded)) > :first-child {
+  max-height: round(down, var(--room, 1lh), 1lh);
   overflow: clip;
+}
+.note:is(.measuring, :not(.expanded))
+  :is(h1, h2, h3, h4, h5, h6, p, blockquote, ul, ol, li) {
+  margin-block: 0;
+  font-size: inherit;
 }
 :is(.note, .summary, .annotationBox) .md-source {
   white-space: pre-wrap;
@@ -2680,6 +2708,15 @@ textarea {
 .note:not(.expanded, .measuring) .markdown .md-diagram > * {
   display: none;
 }
-.note:not(.expanded, .measuring) .md-diagram::before {
+.note:not(.expanded, .measuring) :is(.md-diagram, pre[data-diagram])::before {
   content: "Mermaid diagram";
+}
+/* Its own text shows until it is drawn. */
+.note:not(.expanded, .measuring) pre[data-diagram] {
+  all: unset;
+  display: block;
+  font-size: 0;
+  &::before {
+    font: calc(1.07rem * var(--prose-scale)) / 1.6 var(--sans);
+  }
 }

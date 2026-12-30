@@ -14,7 +14,6 @@ import {
 } from "solid-js";
 import {
   AnswerGroup,
-  Box,
   Hold,
   putBack,
   Respond,
@@ -73,7 +72,6 @@ import {
   is,
   label,
   leaves,
-  pressed,
   shown,
   tellZoomKeys,
   tip,
@@ -106,7 +104,7 @@ import "./explore.css";
 import { Icon } from "./Icon";
 import { Indexes } from "./Indexes";
 import { Launcher } from "./Launcher";
-import { Markdown, readNotes } from "./Markdown";
+import { readNotes } from "./Markdown";
 import { fades } from "./motion";
 import {
   closedAt,
@@ -123,10 +121,17 @@ import {
   sound,
   update,
 } from "./navigation";
+import { hides } from "./noteCard";
 import { Keys, Overlay } from "./Overlay";
 import { outdated } from "./outdated";
 import { Palette } from "./Palette";
-import { AddItem, Note, Reading } from "./Reading";
+import {
+  AddItem,
+  Note,
+  type NoteCard,
+  type NoteView,
+  Reading,
+} from "./Reading";
 import { ViewMenu } from "./ViewMenu";
 import { records } from "./viewer/links";
 import { howMany } from "./viewer/markers";
@@ -309,11 +314,14 @@ export function App() {
     });
   });
   const [hidden, setHidden] = starting("viewer.hide_read");
-  const [summary, setSummary] = createSignal<boolean | "revisions" | "note">(
-    false,
-  );
-  const summing = () => !!summary() && summary() !== "note";
-  const [expanded, setExpanded] = createSignal(false);
+  const [summary, setSummary] = createSignal<boolean | "revisions">(false);
+  // Until a person opens or closes the note of an entry, it is open if its card leaves
+  // the lines of the entry in view.
+  const [noteView, setNoteView] = createSignal<NoteView>();
+  const [noteRoom, setNoteRoom] = createSignal(false);
+  let noteCard: NoteCard | undefined;
+  // Whether the code of the entry is there.
+  let noteStands = false;
   const [panel, setPanel] = createSignal<Panel>();
   const [choice, setChoice] = createSignal<Choice>();
   const [newOnly, setNewOnly] = createSignal(false);
@@ -431,6 +439,28 @@ export function App() {
         : all,
     );
   });
+  function closeNote() {
+    setNoteView(false);
+    if (document.activeElement?.closest(".note")) focusReader();
+  }
+  function nextNote({ target }: Place) {
+    noteStands = false;
+    // Only lines of its own have to be there before it can open.
+    const lines = target?.lines?.length || target?.base_lines?.length;
+    setNoteRoom(!lines && !second.shown());
+    const opens = behaviour("viewer.expand_notes") && !search.open();
+    setNoteView(opens ? undefined : false);
+  }
+  function fitNote(landed = false) {
+    const first = landed && !noteStands;
+    noteStands ||= landed;
+    if (!noteStands || noteView() !== undefined) return;
+    const card = noteCard?.box();
+    if (!card) return;
+    const hidden = hides(card, display());
+    const room = hidden === undefined ? first || noteRoom() : !hidden;
+    setNoteRoom(room);
+  }
   function toggleIndexes() {
     setSummary(false);
     if (indexes()) {
@@ -440,11 +470,7 @@ export function App() {
   }
   function toggleSummary() {
     setIndexes();
-    setSummary(!summing());
-  }
-  function wholeNote() {
-    setIndexes();
-    setSummary("note");
+    setSummary(!summary());
   }
   const [offline, setOffline] = createSignal("");
   const [messages, setMessages] = createSignal<Message[]>([]);
@@ -634,7 +660,6 @@ export function App() {
       setChanges(false);
     session.leave();
     search.arrive(next.match);
-    if (summary() === "note") setSummary(false);
     setPlace(next);
     if (next.opened) opened()[1](next.opened);
   }
@@ -1533,7 +1558,7 @@ export function App() {
     focusNext = !initial;
     drawn = !hasRows(next);
     batch(() => {
-      setExpanded(behaviour("viewer.expand_notes"));
+      nextNote(next);
       setRendered(startRendered(next.target));
       setDisplay();
       setReady(false);
@@ -2118,7 +2143,7 @@ export function App() {
               ? false
               : startRendered(next.target)),
         );
-        setExpanded(behaviour("viewer.expand_notes"));
+        nextNote(next);
         setReady(false);
         if (seq === undefined) session.navigate(next);
         arrive(next);
@@ -2557,7 +2582,7 @@ export function App() {
         !!panel(),
         launcher(),
         session.open(),
-        !!summary(),
+        summary(),
         !!indexes(),
       ],
       (now, before) => {
@@ -2726,6 +2751,14 @@ export function App() {
     },
     fail,
   );
+  // The card of the note would cover these.
+  for (const opens of [second.shown, search.open])
+    createEffect(
+      on(
+        () => !!opens(),
+        (open) => open && setNoteView(false),
+      ),
+    );
   const session = agents(
     snapshot,
     scope,
@@ -3533,7 +3566,7 @@ export function App() {
       {
         id: "read_note",
         enabled: !!current()?.note,
-        run: () => (summary() === "note" ? setSummary(false) : wholeNote()),
+        run: () => noteCard?.toggle(),
       },
       {
         id: "settings",
@@ -3712,16 +3745,6 @@ export function App() {
         focusReader();
     }
     if (!launcher() && moves(e)) return;
-    // The browser scrolls a long note while the focus is on something inside. A few
-    // pixels are only rounding.
-    const note =
-      e.target instanceof Element && e.target.closest(".note.expanded");
-    if (
-      note &&
-      note.scrollHeight > note.clientHeight + 4 &&
-      /^(Arrow(Up|Down)|Page(Up|Down)|Home|End)$/.test(pressed(e))
-    )
-      return;
     // A held key does not go on once it is let go.
     if (e.repeat && keys().length) return;
     if (launcher() || !view()) return;
@@ -4135,7 +4158,7 @@ export function App() {
                       class="summaryToggle"
                       aria-label="Summary"
                       title="Summary"
-                      aria-expanded={summing()}
+                      aria-expanded={!!summary()}
                       onClick={toggleSummary}
                     >
                       <Icon name="summary" />
@@ -4305,10 +4328,7 @@ export function App() {
                 />
               </Show>
               <main>
-                <div
-                  class="readerHead"
-                  classList={{ noted: items().some((item) => item.note) }}
-                >
+                <div class="readerHead">
                   <div class="toolbar bar" data-area="toolbar">
                     <h1 class="cut" title={rev()?.title}>
                       {rev()?.title}
@@ -4458,14 +4478,34 @@ export function App() {
                       </div>
                     </div>
                   </div>
-                  <Show when={current()?.note} keyed>
-                    <Note
-                      text={current()?.note ?? ""}
-                      events={current()?.note_events}
-                      expanded={expanded()}
-                      expand={setExpanded}
-                      whole={wholeNote}
-                    />
+                  {/* It is there for an entry without a note too, so that the bar and
+                      the code are where they were for the one before. */}
+                  <Show when={items().some((item) => item.note)}>
+                    <div
+                      class="noteSlot"
+                      classList={{ opens: behaviour("viewer.expand_notes") }}
+                    >
+                      <Show when={current()?.note} keyed>
+                        <Note
+                          text={current()?.note ?? ""}
+                          events={current()?.note_events}
+                          // Under Summary a card that nobody asked for would show only at its edges.
+                          view={noteView() ?? (noteRoom() && !summary())}
+                          unasked={noteView() === undefined}
+                          show={setNoteView}
+                          close={closeNote}
+                          bind={(card) => {
+                            noteCard = card;
+                          }}
+                          // The code is laid out at the end of the next frame.
+                          sized={() =>
+                            requestAnimationFrame(() =>
+                              requestAnimationFrame(() => fitNote()),
+                            )
+                          }
+                        />
+                      </Show>
+                    </div>
                   </Show>
                 </div>
                 <Show
@@ -4566,6 +4606,7 @@ export function App() {
                     drew();
                     afterLanding();
                     afterLanding = () => {};
+                    fitNote(true);
                     if (discussion?.id === navigation) discussion.show();
                     discussion = undefined;
                   }}
@@ -4585,25 +4626,7 @@ export function App() {
                   close={toggleIndexes}
                 />
               </Show>
-              <Show when={summary() === "note" && current()?.note} keyed>
-                {(text) => (
-                  <Box
-                    title={`Note · ${basename(path() ?? "")}`}
-                    label="Whole note"
-                    area="note"
-                    close={() => setSummary(false)}
-                    focus
-                  >
-                    {/* A refresh sends the same document again. */}
-                    <Markdown
-                      atOnce
-                      text={text}
-                      events={untrack(() => current()?.note_events)}
-                    />
-                  </Box>
-                )}
-              </Show>
-              <Show when={summing()}>
+              <Show when={summary()}>
                 <Summary
                   view={data() as View}
                   revisions={summary() === "revisions"}
