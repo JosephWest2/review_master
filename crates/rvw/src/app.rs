@@ -99,6 +99,7 @@ pub async fn show(dir: &Path, target: &str) -> Result<Shown> {
     let command = format!("{}{target}", control::AWAIT);
     let shown = control::endpoint(dir, &command);
     tokio::pin!(shown);
+    let mut pause = Duration::from_millis(250);
     loop {
         let mut child = start(&app, dir)?;
         let ended = tokio::select! {
@@ -113,7 +114,7 @@ pub async fn show(dir: &Path, target: &str) -> Result<Shown> {
         // Another one has the lock of the app. It is starting too, or was just closed.
         tokio::select! {
             shown = &mut shown => return finish(&shown?),
-            () = sleep(Duration::from_millis(500)) => {}
+            () = sleep(pause) => pause *= 2,
         }
     }
 }

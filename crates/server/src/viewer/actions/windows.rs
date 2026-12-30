@@ -575,6 +575,22 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_that_is_open_gets_a_show_only_when_asked_for() {
+        let windows = Windows::default();
+        let mut tab = Window::new("repo".into(), json!({"exploration_id":"tab"})).unwrap();
+        (tab.launching, tab.browser, tab.app) = (false, Some(1), false);
+        windows.entries().insert(tab.id.clone(), tab.clone());
+        let found = |id, browsers| {
+            let found = windows.select("repo", &Value::Null, id, browsers);
+            found.unwrap().map(|w| w.id)
+        };
+        assert_eq!(found(None, false), None);
+        assert_eq!(found(None, true), Some(tab.id.clone()));
+        // An agent can name it.
+        assert_eq!(found(Some(&tab.id), false), Some(tab.id.clone()));
+    }
+
+    #[test]
     fn show_checked_during_an_earlier_visit_cannot_be_published() {
         let windows = Windows::default();
         let shot = json!({"review_id":"rv_1","revision":2});
