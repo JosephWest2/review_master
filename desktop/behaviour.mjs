@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { saved } from "./installation.mjs";
 import { point } from "./navigation.mjs";
+import { news } from "./responses.mjs";
 
 // How a window opens by default, and with every one of these settings changed.
 const usual = {
@@ -276,7 +277,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     await find(".note.expanded").waitFor();
     await box("read").click();
     await savedChecks(1);
-    await button("Search").click();
+    await button("Search all files").click();
     await shows(opening, usual);
     await live(other);
     await shows(opening, other);
@@ -329,7 +330,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     await find('[data-item="ranges"] .itemLink').click();
     await current("ranges");
     await page.reload();
-    await button("Search").click();
+    await button("Search all files").click();
     await shows(opening, other);
     await live(usual);
     await button("Close search").click();
@@ -399,7 +400,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     await live({ "viewer.second_pane": "bottom" });
     await find('.panes[data-place="bottom"]').waitFor();
     await press("q");
-    await button("Search").click();
+    await button("Search all files").click();
     const search = async (text) => {
       await find('.findBar input:not([type="checkbox"])').first().fill(text);
       await find(".locations").getByText(`Search · ${text}`).waitFor();
@@ -673,7 +674,7 @@ export async function behaviourSettings(page, root, env, rvw) {
     await title("Choice A");
     // Another revision of the same review keeps the way its files open.
     agent("revise", { review_id: waiting.review_id, base, head, notes: "Again" });
-    const newer = find(".top .link").filter({ hasText: "newer revision 2" });
+    const newer = news(page);
     await newer.click();
     await newer.waitFor({ state: "hidden" });
     await press("k");

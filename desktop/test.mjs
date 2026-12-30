@@ -80,6 +80,7 @@ import { parts } from "./parts.mjs";
 import { keepsThePlace } from "./place.mjs";
 import { placementProbe } from "./probe-placement.mjs";
 import { readReview } from "./reading.mjs";
+import { news } from "./responses.mjs";
 import { attachedNavigation } from "./scip.mjs";
 import { readingContext } from "./scroll.mjs";
 import { secondPane } from "./second.mjs";
@@ -2153,7 +2154,7 @@ async function installed(t, part, pages, phase) {
     head: "HEAD",
     notes: "Second pass",
   });
-  const newer = page.locator(".top .link").filter({ hasText: "newer revision 2" });
+  const newer = news(page);
   await newer.waitFor();
   // A label that spills outside its button can activate a neighboring action.
   assert.ok(

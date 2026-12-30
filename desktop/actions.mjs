@@ -4,8 +4,8 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { saved } from "./installation.mjs";
-import { comparison, layout, routesApply } from "./responses.mjs";
+import { change, saved } from "./installation.mjs";
+import { comparison, layout, routesApply, since } from "./responses.mjs";
 
 function toolCall(name, args) {
   return {
@@ -137,7 +137,7 @@ export async function previousRevisionPush(page, root, env, rvw, { agent }) {
   const field = page.locator(".blurb textarea");
   await page.goto(url);
   await page.locator(".source").filter({ hasText: "future" }).first().waitFor();
-  await button("Previous revision").click();
+  await since(page, 1);
   const labels = [];
   for (const [layout, key, push] of [
     ["Split", "p", true],
@@ -1003,6 +1003,7 @@ async function viewerVisits(page, root, agent, url, review_id, path) {
   const initial = submitted();
   await page.goto(url);
   const { view } = (await initial).request().postDataJSON();
+  await change(page, "viewer.revisions_in_bar", true);
   const revision = page.getByLabel("Revision", { exact: true });
   const source = (text) => page.locator(".code .source").filter({ hasText: text }).first();
   await source("submitted version").waitFor();
@@ -1232,6 +1233,10 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
     asks(() => agent("show", { review_id, view, compare: 1, title: "Both", locations: both })),
   );
   await stays("Revision 1", 2);
+  // The bar says so when an agent has chosen it, too.
+  await page
+    .getByRole("button", { name: "What changed since revision 1 · Back to the whole review" })
+    .waitFor();
   await press("d");
   await stays("None", 2);
   await during("d", asks(pick("1")));
@@ -1243,7 +1248,7 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await stays("None", 2);
   // A layout chosen in between stays when the comparison is chosen again.
   const button = (name) => page.getByRole("button", { name, exact: true });
-  const previous = () => button("Previous revision").click();
+  const previous = () => button("What changed since revision 1").click();
   await during(
     previous,
     () => compare.filter({ hasText: "Revision 1" }).waitFor(),
@@ -1253,6 +1258,7 @@ export async function viewerComparison(page, root, env, rvw, { agent, path }) {
   await stays("Revision 1", 2);
   await layout(page, "New only").waitFor();
   await end();
+  await change(page, "viewer.revisions_in_bar");
   await button("Split").click();
   // A show loses to a step of the reader that the daemon hears of later.
   await report(
