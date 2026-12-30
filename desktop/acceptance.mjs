@@ -314,7 +314,9 @@ test("Install, review and explore in one paired desktop window", async (t) => {
   };
   const respond = async (label, note, flag = false) => {
     await find(".top .respond").click();
-    await find("dialog .option").filter({ hasText: label }).click();
+    // A click on the answer that Undo gave back would clear it.
+    const option = find("dialog .option").filter({ hasText: label });
+    if ((await option.getAttribute("aria-pressed")) !== "true") await option.click();
     await find("dialog textarea").fill(note);
     if (flag) await button("Flag this review").click();
     await button(/Record response/).click();
