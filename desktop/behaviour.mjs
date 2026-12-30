@@ -272,8 +272,11 @@ export async function behaviourSettings(page, root, env, rvw) {
 
   try {
     // An open window follows each change until its reader chooses.
+    // A wide one has room for the card of a note beside the first line.
+    await page.setViewportSize({ width: 1600, height: 677 });
     await page.goto(first.items[1].url);
     await find(".note.expanded").waitFor();
+    await page.setViewportSize({ width: 1024, height: 677 });
     await box("read").click();
     await savedChecks(1);
     await button("Search").click();
@@ -607,8 +610,11 @@ export async function behaviourSettings(page, root, env, rvw) {
     await find(".document h1").waitFor();
     await find(".summary").waitFor();
     await press("Escape");
+    await page.setViewportSize({ width: 1600, height: 677 });
     await press("k");
+    await find('.code[aria-label="code.js"] .row').first().waitFor();
     await button("Expand").waitFor();
+    await page.setViewportSize({ width: 1024, height: 677 });
 
     // The launcher, then where an answer leads.
     const launcher = () => {

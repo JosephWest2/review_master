@@ -445,9 +445,12 @@ export function App() {
     setNoteView(false);
     if (document.activeElement?.closest(".note")) focusReader();
   }
-  function nextNote() {
+  function nextNote({ target }: Place) {
     noteStands = false;
-    setNoteRoom(false);
+    noteOver = newestList();
+    // Only lines of its own have to be there before it can open.
+    const lines = target?.lines?.length || target?.base_lines?.length;
+    setNoteRoom(!lines && !second.shown());
     const opens = behaviour("viewer.expand_notes") && !search.open();
     setNoteView(opens ? undefined : false);
   }
@@ -1539,7 +1542,7 @@ export function App() {
     focusNext = !initial;
     drawn = !hasRows(next);
     batch(() => {
-      nextNote();
+      nextNote(next);
       setRendered(startRendered(next.target));
       setDisplay();
       setReady(false);
@@ -2121,7 +2124,7 @@ export function App() {
               ? false
               : startRendered(next.target)),
         );
-        nextNote();
+        nextNote(next);
         setReady(false);
         if (seq === undefined) session.navigate(next);
         arrive(next);
