@@ -616,7 +616,7 @@ header {
   gap: 0;
   position: relative;
   min-height: 0;
-  --panel-size: min(var(--panel-width), 65vw);
+  --panel-max: 65vw;
 }
 /* The page is laid out once. Only the panel moves, over the code. */
 .slides :is(aside, .scrim) {
@@ -647,7 +647,6 @@ header {
   }
 }
 aside {
-  width: var(--panel-size);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -661,8 +660,7 @@ main {
   flex-direction: column;
 }
 .reading {
-  height: var(--list-height);
-  max-height: var(--list-max, 49%);
+  max-height: round(49%, 1px);
   flex: 0 1 auto;
   min-height: 6rem;
   /* The handle below lies over this. */
@@ -1023,7 +1021,7 @@ main {
    a file on one row, once the note gives up what it can. */
 @container window (width >= 96.5rem) {
   .toolbar {
-    flex-basis: clamp(34rem, 100cqw - var(--panel-width) - 26.5rem, 53rem);
+    flex-basis: clamp(34rem, 100% - 26.5rem, 53rem);
   }
 }
 /* The bar wraps before it cuts a title shorter than this. Room that is left
@@ -1285,7 +1283,6 @@ main {
 }
 .panelEdge {
   width: 6px;
-  left: calc(var(--panel-size) - 3px);
 }
 .listEdge {
   position: relative;
@@ -1357,11 +1354,6 @@ main {
     5rem +
     var(--split-handle)
   );
-  --left-size: clamp(
-    min(50%, var(--split-min)),
-    var(--split-width),
-    calc(100% - var(--split-min))
-  );
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: minmax(0, 1fr) auto;
@@ -1374,7 +1366,6 @@ main {
   display: none;
   pointer-events: none;
   position: relative;
-  width: var(--left-size);
 }
 :where(.code.split) + .splitTrack {
   display: block;
@@ -1409,7 +1400,6 @@ main {
 }
 .code.split ~ .panBars .panBar:first-child {
   flex: none;
-  width: var(--left-size);
   margin-right: var(--split-handle);
 }
 .panThumb {
@@ -1551,13 +1541,12 @@ main {
   overflow-wrap: anywhere;
 }
 .split .cell {
-  width: calc(100% - var(--left-size) - var(--split-handle));
-  flex: none;
+  flex: 1 1 0;
   overflow: hidden;
 }
 .split .cell:first-child {
+  flex: none;
   margin-right: var(--split-handle);
-  width: var(--left-size);
 }
 /* At extreme zoom even two minimum columns may not fit. */
 .split .number {
@@ -2484,7 +2473,7 @@ textarea {
     --down: var(--rest);
   }
   .workspace {
-    --panel-size: min(var(--panel-width), 94vw);
+    --panel-max: 94vw;
   }
   aside {
     position: absolute;

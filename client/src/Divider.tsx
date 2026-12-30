@@ -1,4 +1,9 @@
-import { createSignal, onCleanup } from "solid-js";
+import {
+  createRenderEffect,
+  createRoot,
+  createSignal,
+  onCleanup,
+} from "solid-js";
 import { request } from "./api";
 import { control, is } from "./commands";
 import { compactWindow } from "./look";
@@ -24,6 +29,33 @@ export const sizes = [
   secondWidth,
   secondHeight,
 ];
+
+// The sizes are set on the elements that have them, by rules, before the person's own
+// stylesheet. A custom property would style everything inside them again in each
+// frame of a drag, and with it all the code.
+const sheet = new CSSStyleSheet();
+document.adoptedStyleSheets.splice(-1, 0, sheet);
+createRoot(() =>
+  createRenderEffect(() => {
+    const share = (pane: typeof panelWidth) => `round(${pane.value()}%, 1px)`;
+    const width = panelWidth.value() ? `${panelWidth.value()}px` : "22rem";
+    const panel = `min(${width}, var(--panel-max))`;
+    const left = `clamp(min(50%, var(--split-min)), ${share(splitWidth)}, 100% - var(--split-min))`;
+    const list = `height: ${share(listHeight)}; max-height: none;`;
+    sheet.replaceSync(`
+      aside { width: ${panel}; }
+      .panelEdge { left: calc(${panel} - 3px); }
+      .reading:not(:has(.items[hidden])) { ${listHeight.value() ? list : ""} }
+      .splitTrack,
+      .code.split ~ .panBars .panBar:first-child,
+      .split .cell:first-child,
+      .lane[data-side="base"] { width: ${left}; }
+      .lane[data-side="head"] { left: calc(${left} + var(--split-handle)); }
+      .panes[data-place="right"] > .secondPane { width: ${share(secondWidth)}; }
+      .panes[data-place="bottom"] > .secondPane { height: ${share(secondHeight)}; }
+    `);
+  }),
+);
 
 let version = 0;
 let writes = Promise.resolve();
@@ -140,7 +172,7 @@ export function Divider(props: {
       const floor = parseFloat(
         getComputedStyle(parent).getPropertyValue("--split-min"),
       );
-      min = Math.min(50, Math.max(min, Math.ceil(floor / unit)));
+      min = Math.min(50, Math.max(min, floor / unit));
       max = 100 - min;
     } else {
       const list = handle.previousElementSibling;
@@ -152,11 +184,8 @@ export function Divider(props: {
         const rows =
           tree.clientHeight - parseFloat(getComputedStyle(tree).minHeight);
         const floor = parseFloat(getComputedStyle(list).minHeight);
-        min = Math.min(max, Math.max(min, Math.ceil(floor / unit)));
-        max = Math.min(
-          max,
-          Math.floor((initial + Math.min(room, rows)) / unit),
-        );
+        min = Math.min(max, Math.max(min, floor / unit));
+        max = Math.min(max, (initial + Math.min(room, rows)) / unit);
       }
     }
     return { unit, initial, min, max };
@@ -165,19 +194,20 @@ export function Divider(props: {
     { initial, unit, min, max }: ReturnType<typeof measure>,
     delta: number,
   ) {
-    const next = Math.max(
-      min,
-      Math.min(max, Math.round((initial + delta) / unit)),
-    );
-    // A window limit can put the displayed edge outside the whole-number
-    // range. Never snap it back in the opposite direction or save that limit.
+    const size = Math.max(min, Math.min(max, (initial + delta) / unit));
+    // The styles round a percentage to the pixel, so two decimals are exact.
+    const next = panel ? Math.round(size) : Math.round(size * 100) / 100;
+    // At a window limit the edge stays, and the limit is not saved.
     const offset = next * unit - initial;
-    return offset * Math.sign(delta) > 0.02 ? next : undefined;
+    return offset * Math.sign(delta) > 0.5 ? next : undefined;
   }
   function nudge(direction: number) {
     if (drag) return;
     const bounds = measure();
-    const next = move(bounds, sign * direction * (panel ? 10 : bounds.unit));
+    const { initial, unit } = bounds;
+    // The keys go from one whole number to the next.
+    const to = Math.round(initial / unit + sign * direction * (panel ? 10 : 1));
+    const next = move(bounds, to * unit - initial);
     if (next !== undefined) save(next);
   }
   const back = () => nudge(-1);
