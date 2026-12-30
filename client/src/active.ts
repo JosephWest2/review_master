@@ -1,4 +1,4 @@
-import { onCleanup, untrack } from "solid-js";
+import { createEffect, createRoot, onCleanup, untrack } from "solid-js";
 import { behaviour } from "./behaviour";
 import { is, pressed, writable } from "./commands";
 
@@ -10,6 +10,8 @@ interface Keys {
   scrolls?: string;
   // Goes to the next place in it, or the previous one.
   step?: (delta: number) => void;
+  // Something else that closes before it, as what is inside it does.
+  first?: () => HTMLElement | undefined;
   // It can open without the reader asking. The keys that move stay with the code
   // until the reader turns to it.
   unasked?: boolean;
@@ -35,13 +37,26 @@ const thingAt = (target: Element) =>
       (a, b) => (a && b.el.contains(a.el) ? a : b),
       undefined,
     );
-const spotAt = (target: Element): Spot =>
-  thingAt(target) ?? (target.closest(".readingSurface") ? "code" : undefined);
+// The code of either pane is code.
+function spotAt(target: Element): Spot {
+  const thing = thingAt(target);
+  const code = target.closest(".readingSurface");
+  return code && (!thing || thing.el.contains(code)) ? "code" : thing;
+}
 
 // A list whose name is out of sight comes after everything that shows.
-const last = (some: Thing[]) =>
-  some.filter(({ el }) => !el.inert && el.checkVisibility()).at(-1) ??
-  some.at(-1);
+const shown = ({ el }: Thing) => !el.inert && el.checkVisibility();
+const last = (some: Thing[]) => some.filter(shown).at(-1) ?? some.at(-1);
+function lastToClose(some: Thing[]): Thing | undefined {
+  const thing = last(some);
+  const before = some.filter(
+    (t) =>
+      t !== thing &&
+      shown(t) &&
+      (thing?.el.contains(t.el) || thing?.first?.() === t.el),
+  );
+  return before.length ? lastToClose(before) : thing;
+}
 
 // What a closing key closes. While text is being written, that is what the field
 // belongs to, wherever the pointer is.
@@ -49,7 +64,7 @@ export function activeThing() {
   const field = document.activeElement;
   const writing = field && writable(field) ? thingAt(field) : undefined;
   const newest = behaviour("viewer.close_first") === "newest";
-  return writing ?? last(newest ? opened : things());
+  return writing ?? lastToClose(newest ? opened : things());
 }
 // The one of these elements that was active last.
 export const lastOf = (els: (HTMLElement | undefined)[]) =>
@@ -67,6 +82,13 @@ function remark() {
   if (next) next.dataset.foremost = "";
   marked = next;
 }
+// The setting can change while things are open.
+createRoot(() =>
+  createEffect(() => {
+    behaviour("viewer.close_first");
+    mark();
+  }),
+);
 function turnTo(spot: Spot) {
   if (!spot) return;
   used = [...used.filter((t) => t !== spot), spot];
@@ -139,16 +161,35 @@ function use(target: EventTarget | null) {
 }
 // A touchpad goes on after the fingers left it. Only the start of a turn counts, so
 // that a jump or something that opens meanwhile keeps the keys.
-let turned: { spot?: Spot; at: number } = { at: Number.NEGATIVE_INFINITY };
+let turned: { over?: Spot | Element; at: number } = {
+  at: Number.NEGATIVE_INFINITY,
+};
 function wheel(e: WheelEvent) {
   // With Ctrl it zooms.
   if (e.ctrlKey || !(e.target instanceof Element)) return;
   const last = turned;
-  turned = { spot: spotAt(e.target), at: e.timeStamp };
-  if (turned.spot !== last.spot || turned.at - last.at > 200) use(e.target);
+  const spot = spotAt(e.target);
+  // Each pane has a turn of its own.
+  const pane = spot === "code" && e.target.closest(".readingSurface");
+  turned = { over: pane || spot, at: e.timeStamp };
+  if (turned.over !== last.over || turned.at - last.at > 200) use(e.target);
 }
 document.addEventListener("pointermove", move, true);
-document.addEventListener("pointerdown", (e) => use(e.target), true);
+document.addEventListener(
+  "pointerdown",
+  (e) => {
+    stepping = false;
+    use(e.target);
+  },
+  true,
+);
+document.addEventListener(
+  "keydown",
+  () => {
+    stepping = false;
+  },
+  true,
+);
 document.addEventListener("wheel", wheel, { capture: true, passive: true });
 document.addEventListener(
   "keyup",
@@ -183,8 +224,15 @@ export function reopens(el?: HTMLElement) {
   if (thing.unasked) turnTo("code");
 }
 
-// The reader went to a place in the code by other means than a list.
-export const reads = () => turnTo("code");
+// The reader goes to a file or a place in the code. A step in a list leads there too,
+// but the next key can be another step.
+let stepping = false;
+export function reads() {
+  if (!stepping) turnTo("code");
+}
+export function steps() {
+  stepping = true;
+}
 
 // Whether the active thing takes a key that steps or scrolls.
 export function moves(e: KeyboardEvent) {

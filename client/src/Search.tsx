@@ -49,6 +49,8 @@ interface PanelProps {
   locations: Locations;
   viewer: () => Viewer | undefined;
   close: () => void;
+  // The bar of the search that found these.
+  bar?: () => HTMLElement | undefined;
 }
 
 function LocationHeader(props: Pick<PanelProps, "locations" | "close">) {
@@ -395,6 +397,7 @@ function LocationPanel(props: PanelProps) {
           scrolls: ".results",
           step: l.step,
           unasked: true,
+          first: props.bar,
         });
       }}
       class="locations"
@@ -602,6 +605,7 @@ export function searchTools(
   }
   const [status, setStatus] = createSignal("");
   let field: HTMLInputElement | undefined;
+  let bar: HTMLElement | undefined;
   let version = 0;
   let results: LocationList | undefined;
   let pendingStep = 0;
@@ -1128,9 +1132,10 @@ export function searchTools(
       <div
         class="findBar bar"
         data-area="find-bar"
-        ref={(bar) => {
-          opens(bar, close);
-          onMount(() => steady(bar));
+        ref={(el) => {
+          bar = el;
+          opens(el, close);
+          onMount(() => steady(el));
         }}
       >
         <button
@@ -1278,7 +1283,12 @@ export function searchTools(
         {heard()}
       </div>
       <Show when={locations.list() && !locations.list()?.origin}>
-        <LocationPanel locations={locations} viewer={viewer} close={dismiss} />
+        <LocationPanel
+          locations={locations}
+          viewer={viewer}
+          close={dismiss}
+          bar={() => (mode() === "all" ? bar : undefined)}
+        />
       </Show>
       <For each={locations.pins()}>
         {(pin) => (

@@ -168,6 +168,11 @@ test("the keys that move go to the active one until the code is used", () => {
       ),
     );
   assert.ok(press());
+  // A step in a list leads to the code too, and the next key can be another one.
+  active.steps();
+  active.reads();
+  assert.ok(press());
+  send("keydown", page);
   active.reads();
   assert.ok(!press());
   assert.equal(name(), "list");
@@ -181,15 +186,33 @@ test("the keys that move go to the active one until the code is used", () => {
   // What opens without being asked for leaves them there.
   open("shown", { step: (delta) => steps.push(delta), unasked: true });
   assert.ok(!press());
-  assert.deepEqual(steps, [1, 1]);
+  assert.deepEqual(steps, [1, 1, 1]);
 });
 
-test("a list inside the second pane is a thing of its own", () => {
-  const pane = open("pane", { code: true });
-  const list = open("list", { parent: pane });
-  move(pane);
-  assert.equal(name(), "pane");
+test("a key that moves stays with a text field", () => {
+  open("list", { step: () => assert.fail("the list took it") });
+  const field = new Element("field", page, { field: true });
+  const event = Object.assign(new Event("keydown"), { key: "ArrowDown" });
+  assert.ok(
+    !active.moves(Object.defineProperty(event, "target", { value: field })),
+  );
+});
+
+test("a list inside the second pane goes before it", () => {
+  const pane = open("pane");
+  const inner = new Element("inner", pane, { code: true });
+  const list = open("list", { parent: inner });
+  // The code of the pane is code, like that of the main one.
+  move(inner);
+  assert.equal(name(), "list");
+  const summary = open("summary");
   move(list);
+  move(summary);
+  move(inner);
+  assert.equal(name(), "summary");
+  summary.close();
+  // Its bar is not.
+  move(pane);
   assert.equal(name(), "list");
   assert.equal(active.lastOf([pane, undefined]), pane);
   // One that is out of sight goes last.
@@ -197,6 +220,24 @@ test("a list inside the second pane is a thing of its own", () => {
   assert.equal(name(), "pane");
   pane.close();
   assert.equal(name(), "list");
+});
+
+test("the bar of a search goes before its results", () => {
+  const bar = open("bar");
+  const results = open("results", { unasked: true, first: () => bar });
+  send("pointerdown", results);
+  assert.equal(name(), "bar");
+  close();
+  assert.equal(name(), "results");
+});
+
+test("a drag belongs to where it began", () => {
+  const list = open("list");
+  open("summary");
+  x += 10;
+  send("pointermove", list, { clientX: x, clientY: 0, buttons: 1 });
+  mock.timers.tick(500);
+  assert.equal(name(), "summary");
 });
 
 test("a text field keeps the keys of what it belongs to", () => {

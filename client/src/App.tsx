@@ -23,7 +23,7 @@ import {
   summaryTexts,
 } from "./Answers";
 import { appearance } from "./Appearance";
-import { activeThing, moves, opens as register } from "./active";
+import { activeThing, moves, reads, opens as register } from "./active";
 import { agents, same } from "./agents";
 import {
   basename,
@@ -1508,6 +1508,7 @@ export function App() {
     if (!next.item && item) next.reading = { id: item.id, target: item.target };
     // Filling in the explorer's default file must not cancel a pending open.
     if (!initial) {
+      reads();
       moveOn();
       session.cancelOpeningJump();
       save(from);
@@ -1857,6 +1858,8 @@ export function App() {
     // A file choice during reconnect cancels only the interrupted command.
     if (retry && retry.id !== navigation) return;
     follow.close();
+    // A newer version that comes by itself is no place that the reader goes to.
+    if (mode !== "replace") reads();
     // What came after the first delivery still does.
     const { id, asked } = retry
       ? goOn({ asked: loading?.asked }, begin)
@@ -3655,19 +3658,27 @@ export function App() {
     }
     if (!launcher() && !comments.visible() && search.key(e)) return;
     if (closes(e)) {
+      // Marked text goes before the pane, which stays open while a person reads.
+      const thing = activeThing();
+      const marks =
+        is(e, "clear_selection") && thing?.el.matches(".secondPane")
+          ? [viewer(), second.viewer()].find((v) => v?.marks())
+          : undefined;
+      const clear = marks?.commands().find((c) => c.id === "clear_selection");
       // The launcher covers the rest, and a jump on its way was asked for last.
       const close =
         launcher() && view()
           ? closeLauncher
           : follow.jumps()
             ? follow.close
-            : activeThing()?.close;
-      setMessages((items) => items.filter((m) => m.toast !== "failed"));
+            : (clear?.run ?? thing?.close);
       if (close) {
         e.preventDefault();
         close();
         return;
       }
+      // The key still does what it does without one.
+      setMessages((items) => items.filter((m) => m.toast !== "failed"));
       if (leaves(e) && document.activeElement?.matches("input,select,textarea"))
         focusReader();
     }

@@ -5,7 +5,7 @@ import {
   onCleanup,
   untrack,
 } from "solid-js";
-import { lastOf, reads } from "./active";
+import { lastOf, reads, steps } from "./active";
 import type { Comparison, Side, Target } from "./api";
 import { behaviour } from "./behaviour";
 import type { MarkdownEvent } from "./Markdown";
@@ -114,6 +114,7 @@ function single(
     visit(current.snapshot, current.locations[i], current.origin?.());
   }
   function step(delta: number) {
+    steps();
     if (delta > 0 && chosen()) return select(cursor());
     const entries = list()?.locations ?? [];
     let i = cursor() < 0 && delta < 0 ? 0 : cursor();
@@ -166,12 +167,12 @@ export function locationLists(
   let opened = 0;
   const [landed, setLanded] = createSignal(0);
   function beginJump() {
+    reads();
     const id = ++sequence;
     return () => setLanded(id);
   }
   // Find, a line number and a change are places to read, even under a list.
   function seek() {
-    reads();
     for (const { pinned } of pins()) pinned.wants ??= "place";
   }
   // Jump completion and history belong to the reader, including jumps from older pins.

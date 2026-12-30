@@ -19,6 +19,8 @@ export async function closesWhatIsPointedAt(page, review, window) {
     const { x, y, height } = await what.boundingBox();
     await page.mouse.move(x + 12, y + height - 12, { steps: 3 });
   };
+  // The timer of the page that was set before this has run by then.
+  const rests = (ms) => page.evaluate((ms) => new Promise((done) => setTimeout(done, 2 * ms)), ms);
   const both = async () => {
     await pin("items.deduct", "deduct", "g");
     await button.click();
@@ -77,6 +79,93 @@ export async function closesWhatIsPointedAt(page, review, window) {
     await press("q");
     await gone(summary);
 
+    // A list inside the second pane goes before it, also after the pointer moved over
+    // the code there.
+    await moveToName(page, "lineTotal(12)", "lineTotal", "head");
+    await press("v");
+    await pane.locator(".currentRange").first().waitFor();
+    const beside = pane.locator(".code");
+    await point(page, "function salesTax", "salesTax", "head", beside);
+    await press("w");
+    await list.locator(".results button").first().waitFor();
+    // The mark goes to what the pointer rests on, which shows that it counts here.
+    await pane.locator(".secondHead small").hover();
+    await active(list);
+    const { x, y } = await beside.boundingBox();
+    await page.mouse.move(x + 90, y + 12, { steps: 3 });
+    await page.mouse.move(x + 100, y + 14);
+    await rests(50);
+    await press("q");
+    await gone(list);
+    assert.ok(await pane.isVisible());
+    // Marked text goes before the pane too.
+    const text = await moveToName(page, "salesTax(net);", "salesTax", "head");
+    await page.mouse.down();
+    await page.mouse.move(text[0] + 60, text[1], { steps: 4 });
+    await page.mouse.up();
+    const marked = () => page.evaluate(() => CSS.highlights.get("selection")?.size ?? 0);
+    assert.ok(await marked());
+    await press("Escape");
+    await page.waitForFunction(() => !CSS.highlights.get("selection")?.size);
+    assert.ok(await pane.isVisible());
+    await press("Escape");
+    await gone(pane);
+
+    // Another file, and a jump, give the keys that move back to the code.
+    await resize(1440, 280);
+    const read = summary.locator(".contents");
+    const top = (el) => el.scrollTop;
+    const row = () => page.locator(".mainPane .row.active").getAttribute("data-row");
+    const shows = (name) =>
+      page.locator(`.mainPane .code[aria-label="${name}"] .source`).first().waitFor();
+    for (const go of [
+      async () => {
+        await press("g");
+        await page.locator('.mainPane .row.active[data-row="0"]').waitFor();
+      },
+      async () => {
+        await page.locator(".tree").getByText("counts.ts", { exact: true }).click();
+        await shows("counts.ts");
+      },
+    ]) {
+      await point(page, "lineTotal(12)", "lineTotal");
+      await press("i");
+      await press("PageDown");
+      await page.waitForFunction(() => document.querySelector(".summary .contents").scrollTop > 0);
+      await go();
+      const [before, was] = [await read.evaluate(top), await row()];
+      await press("PageDown");
+      await page.waitForFunction(
+        (was) => document.querySelector(".mainPane .row.active")?.dataset.row !== was,
+        was,
+      );
+      assert.equal(await read.evaluate(top), before);
+      await press("q");
+      await gone(summary);
+    }
+    await press("Alt+ArrowLeft");
+    await shows("invoice.ts");
+    await resize(1440, 900);
+    await file.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await page.mouse.move(8, 8);
+
+    // The results of a search stay when its bar closes.
+    await press("Control+Shift+f");
+    await page.getByLabel("Search in all files", { exact: true }).fill("lineTotal");
+    const results = page.locator(".locations .results button");
+    await results.first().click();
+    await press("q");
+    await gone(page.locator(".findBar"));
+    assert.ok(await results.first().isVisible());
+    await press("q");
+    await gone(results.first());
+    await press("Control+p");
+    await page.getByRole("combobox", { name: "Find a file" }).fill("invoice.ts");
+    await press("Enter");
+    await file.locator(".source").first().waitFor();
+
     // With the keys alone, each press closes what was opened last until nothing is open.
     await page.mouse.click(...(await point(page, "lineTotal(12)", "lineTotal")));
     await page.mouse.move(8, 8);
@@ -127,6 +216,7 @@ export async function closesWhatIsPointedAt(page, review, window) {
 
     // The other choice goes by what was opened last alone.
     await changeAndRead(page, { "viewer.close_first": "newest" });
+    await active(summary);
     await press("q");
     await gone(summary);
     await press("q");
