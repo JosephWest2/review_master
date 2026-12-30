@@ -158,7 +158,7 @@ export function paintRanges(
   index: number,
   layout: "unified" | "split" | "single",
   marks: Page["marks"],
-  current?: Place["range"],
+  current?: Place["pointed"],
 ) {
   const listed = (side: Side) =>
     !!marks?.[side].some(([first, last]) => first <= index && index <= last);
@@ -167,7 +167,7 @@ export function paintRanges(
     const range = listed(side) || (layout === "unified" && listed("base"));
     box.classList.toggle("range", range);
     const at =
-      range && current && (layout !== "split" || side === current.side)
+      current && (layout !== "split" || side === current.side)
         ? row[current.side]?.line
         : undefined;
     box.classList.toggle(

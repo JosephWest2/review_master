@@ -8,7 +8,7 @@ setting does stands beside it in Settings. What is decided but not built is in [
 
 - [Install from source](../README.md#install-from-source). The window works before any agent is set up.
 - `rvw install` registers Review Master in the agent clients it finds. `--dry-run`
-  shows what it would do, and `rvw uninstall` takes it back.
+  shows what it would do, and `rvw uninstall` takes it back. `review-master` is the same command.
 - `rvw .` or `rvw <path>[:line]` opens a repository, a directory or a file. `--at <rev>` and
   `--compare <rev>` choose the version and what it is compared with. Linked worktrees and submodules
   count as repositories of their own.

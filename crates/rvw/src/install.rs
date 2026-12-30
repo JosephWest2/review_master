@@ -362,7 +362,11 @@ fn location(name: &str) -> Option<PathBuf> {
 pub async fn install(dry: bool, remove: bool) -> Result<()> {
     let home = dirs::home_dir().context("Cannot find home directory")?;
     let base = dirs::data_local_dir().context("Cannot find data directory")?;
-    let exe = env::current_exe()?;
+    let mut exe = env::current_exe()?;
+    // macOS gives the link that was called. Clients keep one name for the command.
+    if exe.ends_with("review-master") && exe.with_file_name("rvw").is_file() {
+        exe.set_file_name("rvw");
+    }
     let mut server = json!({"command":exe,"args":["mcp"],"env":{"HOME":home,"XDG_DATA_HOME":base}});
     if let Ok(port) = env::var("RVW_PORT") {
         server["env"]["RVW_PORT"] = json!(port.parse::<u16>()?.to_string());

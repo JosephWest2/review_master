@@ -1823,6 +1823,8 @@ async function lostReport(page, agent, mcp, repo, view) {
 // Start in an already registered window. Hold the comparison load, then
 // queue an inherited comparison and an explicit change behind it.
 async function inFlightShows(page, agent, mcp, review, path, scenario) {
+  // A reload would keep the comparison of the last scenario, and leave nothing to load.
+  await page.goto("about:blank");
   await page.goto(review.items[0].url);
   const initial = reported(page, "label 2");
   await page
@@ -2550,6 +2552,40 @@ export async function pagesBroughtBack(open, root, env, rvw, { agent }) {
   for (const { review_id } of [first, second]) agent("withdraw", { review_id });
 }
 
+// In a review that shows another version, the lines of an entry are not those on screen.
+// The window leaves the entry then, and the reply says the same.
+async function entryOfAnotherVersion(page, agent, repo, path, pointed) {
+  const noted = { id: "noted", path, lines: [[100, 110]], note: "As submitted" };
+  const other = agent("submit", { repo, head: "HEAD", mode: "non_blocking", items: [noted] });
+  const of = { review_id: other.review_id };
+  await page.goto(other.url);
+  const chosen = page.locator('[data-item="noted"].current');
+  await chosen.waitFor();
+  const inside = (n) => agent("show", { ...of, locations: [{ path, lines: [n, n + 1] }] });
+  const told = (ready) =>
+    page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/owner/viewer_state") &&
+        r.ok() &&
+        ready(r.request().postDataJSON().context),
+    );
+  const here = () => agent("context", of).entry?.id;
+  await saved(here, "noted");
+  assert.equal(inside(104).entry.id, "noted");
+  await pointed(104, 105);
+  assert.equal(await chosen.count(), 1);
+  const newer = told((c) => c.snapshot.exploration_id && c.entry?.id === "noted");
+  agent("show", { ...of, at: "working-tree" });
+  await newer;
+  const left = told((c) => c.entry === undefined && c.file === path);
+  const gone = inside(106);
+  assert.deepEqual([gone.entry, gone.note], [null, null]);
+  await left;
+  await chosen.waitFor({ state: "detached" });
+  assert.equal(here(), undefined);
+  agent("withdraw", of);
+}
+
 export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const { repo } = tools(root, env, rvw);
   const path = "selection-offset.txt";
@@ -2571,6 +2607,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const whole = (tab) => tab.locator('[data-item="many"]').getByRole("checkbox");
   const count = (tab, value) => tab.locator(".items .fold").getByText(value).waitFor();
   const at = (tab, value) => tab.locator(".banner").filter({ hasText: value }).waitFor();
+  const ticked = (items) =>
+    items.flatMap((i) => i.progress?.ranges ?? []).filter((r) => r.read).length;
 
   const marked = (name) =>
     page.locator(".items .rangeRow.current").filter({ hasText: name }).waitFor();
@@ -2596,6 +2634,27 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   for (let i = 0; i < 2; i++) await page.keyboard.press("Shift+X");
   await count(page, "1/3");
   await box(page, "1").click();
+  await count(page, "0/3");
+  // A tick that is taken away stays away, also if the page goes before the daemon has
+  // answered the tick itself.
+  const read = () => ticked(agent("status", { review_id }).revision.items);
+  const answered = Promise.withResolvers();
+  const slow = async (route) => {
+    const response = await route.fetch();
+    await answered.promise;
+    await route.fulfill({ response }).catch(() => {});
+  };
+  await saved(read, 0);
+  await page.route("**/owner/check_range", slow, { times: 1 });
+  await box(page, "1").click();
+  await count(page, "1/3");
+  await saved(read, 1);
+  await box(page, "1").click();
+  await count(page, "0/3");
+  await page.reload();
+  answered.resolve();
+  await saved(read, 0);
+  await page.locator(".code:focus .source").first().waitFor();
   await count(page, "0/3");
   // Going to a range marks it as current and ticks nothing.
   await row(page, "100–101").getByRole("button").click();
@@ -2705,8 +2764,6 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   assert.equal(await whole(page).evaluate((el) => el.indeterminate), true);
   await page.locator(".progress").filter({ hasText: "0/2" }).waitFor();
 
-  const ticked = (items) =>
-    items.flatMap((i) => i.progress?.ranges ?? []).filter((r) => r.read).length;
   await saved(() => ticked(agent("status", { review_id }).revision.items), 1);
   execFileSync(rvw, ["open", "--browser", review_id], { env, cwd: repo });
   const second = await browser.newPage();
@@ -3006,14 +3063,15 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
     await page.goBack();
     await marked("100–101");
     // A key after the show leaves the comparison, for the same line of the new side.
-    const kept = { path, side: "base", lines: [700, 700], quote: "stable 700", reason: "Here" };
+    // Lines of the open entry would need no load.
+    const kept = { path, side: "base", lines: [750, 750], quote: "stable 750", reason: "Here" };
     await saved(() => Number(!agent("context", { review_id }).snapshot.exploration_id), 1);
     await during(() => agent("show", { review_id, locations: [kept] }), "d");
     await compared(false);
     await loads.quiet();
-    await page.locator("footer").getByText("head line 701").waitFor();
+    await page.locator("footer").getByText("head line 751").waitFor();
     await page.goBack();
-    await page.locator("footer").getByText("base line 700").waitFor();
+    await page.locator("footer").getByText("base line 750").waitFor();
     await compared(true);
     await page.goBack();
     await marked("100–101");
@@ -3390,6 +3448,60 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   const { opening, offered, not_shown } = list("set", input);
   assert.deepEqual([opening, offered, not_shown], [false, undefined, undefined]);
   await first.waitFor();
+  // Lines in the open entry are marked there. Its note stays, and there is no bar if
+  // nothing is said about them. The agent has no name.
+  const why = { id: "why", path, lines: [[100, 110]], note: "Why these lines" };
+  assert.match(list("set", { ...input, items: [why, ...input.items] }).next, /on screen/);
+  const explained = page.locator(".note").getByText(why.note);
+  await explained.waitFor();
+  const unnamed = { ...env, RVW_SESSION: "" };
+  const point = (a, b, more) => {
+    const locations = JSON.stringify([{ path, lines: [a, b], ...more }]);
+    const args = ["show", "--repo", repo, "--locations", locations];
+    return JSON.parse(execFileSync(rvw, args, { env: unnamed, cwd: repo }));
+  };
+  const pointed = (a, b) =>
+    page.waitForFunction(
+      (lines) =>
+        [...document.querySelectorAll(".code .currentRange .number")]
+          .map((el) => el.textContent)
+          .join() === lines,
+      [a, b].join(),
+    );
+  const bar = page.locator(".agentBanner");
+  const said = point(103, 104);
+  assert.deepEqual([said.file, said.note, said.entry.id], [path, why.note, why.id]);
+  await pointed(103, 104);
+  await page.locator('[data-item="why"].current').waitFor();
+  assert.ok(await explained.isVisible());
+  assert.equal(await bar.count(), 0);
+  point(106, 107, { reason: "Look here" });
+  await pointed(106, 107);
+  await bar.getByText("Look here").waitFor();
+  await bar.getByText("An agent", { exact: true }).waitFor();
+  assert.ok(await explained.isVisible());
+  // They come into view from under whatever lies over the code.
+  const cover = page.locator(".launcher, dialog[open]");
+  for (const [i, key] of ["Shift+l", "Control+,", "?"].entries()) {
+    await page.locator(".code").focus();
+    await page.keyboard.press(key);
+    await cover.first().waitFor();
+    point(101 + i, 102 + i);
+    await cover.first().waitFor({ state: "detached" });
+    await pointed(101 + i, 102 + i);
+    assert.ok(await explained.isVisible());
+  }
+  // Outside its lines the entry is left, and the reply says that too.
+  assert.equal(point(200, 200).note, null);
+  await explained.waitFor({ state: "detached" });
+  await bar.getByText("An agent opened this", { exact: true }).waitFor();
+  const two = [120, 130].map((n) => ({ path, lines: [n, n] }));
+  const both = ["show", "--repo", repo, "--locations", JSON.stringify(two)];
+  execFileSync(rvw, both, { env: unnamed, cwd: repo });
+  await page.locator(".locationHeader").getByText("An agent", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Close locations" }).click();
+  list("set", input);
+  await first.waitFor();
   // Entries that are added open at the first of them.
   const extra = { repo, items: [{ id: "more", path, lines: [[300, 300]], section: "More" }] };
   assert.equal(agent("add-items", extra).not_shown, undefined);
@@ -3520,4 +3632,5 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   writeFileSync(file, text);
   unlinkSync(join(repo, "saved.txt"));
   list("set", { ...input, items: [] });
+  await entryOfAnotherVersion(page, agent, repo, path, pointed);
 }

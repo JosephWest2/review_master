@@ -108,7 +108,7 @@ interface Options {
   position?: Position;
   active?: number;
   snippet?: { side: Side; last: number };
-  range?: Place["range"];
+  range?: Place["pointed"];
   checkedSide?: Side;
   follow: () => void;
   moved: () => void;
