@@ -1699,7 +1699,7 @@ fn a_reader_can_finish_without_choosing_an_answer() {
     assert_eq!(denied["allowed"], false);
     let reason = denied["reason"].as_str().unwrap();
     assert!(reason.contains("without choosing an answer"), "{reason}");
-    // For the reader, by either way, with a comment, with nothing, and closed at once.
+    // For the reader, by either way.
     let id = submit();
     let recorded = home.rvw(&["decide", &id, "--revision", "1", "--note", "Fine so far."]);
     assert_eq!(recorded["review"]["status"], "responded");
@@ -1714,14 +1714,53 @@ fn a_reader_can_finish_without_choosing_an_answer() {
             .extend(extra.as_object().unwrap().clone());
         agent.call("record_review_decision", args)["review"].clone()
     };
-    let nothing = decide(json!({}));
-    assert_eq!(nothing["status"], "responded");
-    assert_eq!(nothing["response"].get("option"), Some(&Value::Null));
+    let noted = decide(json!({"note":"Fine so far."}));
+    assert_eq!(noted["response"].get("option"), Some(&Value::Null));
     // Closing alone adds no response.
     let closed = decide(json!({"close":true}));
     assert_eq!(closed["status"], "closed");
-    assert_eq!(closed["response"], nothing["response"]);
+    assert_eq!(closed["response"], noted["response"]);
     gate(&id);
+    // A call that says nothing has forgotten something.
+    let id = submit();
+    for extra in [&[][..], &["--note", " "]] {
+        let error = home.refused(&[&["decide", &id, "--revision", "1"], extra].concat());
+        assert!(
+            error["message"].as_str().unwrap().contains("a note"),
+            "{error}"
+        );
+    }
+    assert_eq!(home.rvw(&["status", &id])["review"]["status"], "pending");
+    // The person in the window can finish with nothing at all, also where the
+    // repository has the answers.
+    home.project("options.sets.ours={\"options\"=[{\"id\"=\"ship\",\"label\"=\"Ship\"}]}\noptions.default.blocking=\"ours\"\n");
+    let id = submit();
+    let offered = home.rvw(&["status", &id]);
+    assert_eq!(
+        offered["revision"]["repository"]["options"][0]["id"],
+        "ship"
+    );
+    home.owner("respond", json!({"review_id":id,"revision":1}));
+    let answer = home.rvw(&["status", &id])["review"]["response"].clone();
+    assert_eq!(answer.get("option"), Some(&Value::Null), "{answer}");
+    assert!(answer.get("repository").is_none(), "{answer}");
+    // The reason is about the revision that the gate was asked for.
+    let args = [
+        "gate",
+        "HEAD",
+        "--review",
+        &id,
+        "--revision",
+        "2",
+        "--option",
+        "ship",
+    ];
+    let out = home.agent().args(args).output().unwrap();
+    let denied = parse(&String::from_utf8(out.stdout).unwrap());
+    assert_eq!(
+        (&denied["allowed"], denied.get("reason")),
+        (&json!(false), None)
+    );
 }
 
 #[test]

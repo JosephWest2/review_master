@@ -84,7 +84,8 @@ place as `found`, `corrected` or `unverified`, and one that is unverified cannot
 `offered`. `get_context` has `not_shown` when the session's last `show` did not reach the screen.
 
 **A response without an answer.** The reader can finish without choosing. `option` is then `null`, `note`
-and the threads say what they want, and nothing is approved.
+and the threads say what they want, and nothing is approved. An answer from the repository is in
+`repository.option` instead. An agent that records one for the reader gives a note.
 
 **What stays with the reader.** Drafts, held comments and answers in the undo window are private.
 `rvw thread edit` takes the text of the held comment that it changes, so it tells nobody what is held.

@@ -946,7 +946,7 @@ async fn agent_decision_checks_the_revision_choice_and_reading_policy_before_clo
             ..close.clone()
         })
         .await,
-        Err(Error::Precondition(Precondition::ReadAllItems))
+        Err(Error::Invalid(_))
     ));
     close.option = Some("unknown".into());
     assert!(matches!(

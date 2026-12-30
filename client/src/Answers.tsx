@@ -18,7 +18,7 @@ import {
   request,
   type View,
 } from "./api";
-import { is, keys, pressed, silent, types, writable } from "./commands";
+import { is, silent, types, writable } from "./commands";
 import { storage } from "./comments/Feedback";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
@@ -118,24 +118,13 @@ export function Respond(props: {
 }) {
   const id = props.view.entry.review.id;
   const before = undone(props.view);
-  const [choice, setChoice] = createSignal(
-    props.view.revision.options.find((o) => o.id === before?.option),
-  );
+  const [choice, setChoice] = createSignal(before?.option);
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const selected = () =>
-    props.view.revision.options.find(
-      (o) =>
-        o.id === choice()?.id &&
-        o.label === choice()?.label &&
-        o.detail === choice()?.detail,
-    );
-  // The agent can change the answers while the window is open. Sending then would
-  // drop the one that the reader chose.
-  const lost = () => !!choice() && !selected();
+    props.view.revision.options.find((o) => o.id === choice());
   const says = () => {
-    const label = choice()?.label;
-    if (lost()) return `The answer “${label}” was changed. Choose again.`;
+    const label = selected()?.label;
     return label
       ? `The agent gets “${label}” and what you wrote.`
       : "No answer chosen. The agent hears that you are done and goes by what you wrote. This approves nothing.";
@@ -147,52 +136,121 @@ export function Respond(props: {
     before?.flag || undefined,
   );
   const flagged = () => flag() ?? props.view.entry.flagged;
-  function toggle(option: Choice) {
-    setChoice(selected() === option ? undefined : option);
+  function choose(next?: string) {
+    setChoice(next);
+    // The answer that Undo gave back comes back only while it is chosen.
+    if (before)
+      store(
+        answerKey(id),
+        JSON.stringify({
+          ...before,
+          option: next === before.option ? next : undefined,
+        }),
+      );
   }
-  // The key that has just chosen an answer.
-  let last: (typeof answers)[number] | undefined;
+  const toggle = ({ id }: Choice) => choose(choice() === id ? undefined : id);
+  // What was typed so far outside the comment and can be the start of a text: a
+  // number that chose an answer, or the key that opened this window once more.
+  let start:
+    | { text: string; number?: { before?: string; at: number } }
+    | undefined;
+  // Whether nothing was done here yet, so that the key that opened this window can
+  // be pressed twice by mistake.
+  let fresh = true;
+  // Whether the key that is down writes in the comment. One that did something else
+  // does not begin to when it is held.
+  let writing = false;
+  const forget = () => {
+    start = undefined;
+    fresh = false;
+  };
+  // The browser adds the character of the key that is down.
+  function write(text = "") {
+    forget();
+    writing = true;
+    note.focus();
+    note.setRangeText(text, note.value.length, note.value.length, "end");
+  }
   function key(e: KeyboardEvent) {
     if (is(e, "post")) {
       e.preventDefault();
       if (!e.repeat) submit.click();
       return;
     }
-    // The number goes on to the comment, so pressed again at once it still means
-    // the answer and not the text.
-    const again = !!last && keys(last).includes(pressed(e));
-    const id = again ? last : answers.find((id) => is(e, id));
-    const option = id && props.view.revision.options[answers.indexOf(id)];
-    if (option) {
-      e.preventDefault();
-      if (e.repeat) return;
-      toggle(option);
-      last = choice() && id;
-      (choice() ? note : list).focus();
+    const { target } = e;
+    if (e.repeat) {
+      if (!writing && (types(e) || e.key === "Enter")) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }
       return;
     }
-    if (silent.test(e.key)) return;
-    last = undefined;
-    // Any other text is for the comment, also a letter that closes a window.
-    const { target } = e;
-    if (
-      !types(e) ||
-      e.key === " " ||
-      e.repeat ||
-      e.isComposing ||
-      (target instanceof Element && writable(target))
-    )
+    if (silent.test(e.key) || e.isComposing) return;
+    const now = performance.now();
+    const text = target instanceof Element && writable(target);
+    const typed = !text && types(e);
+    writing = text;
+    const { text: begun = "", number } = start ?? {};
+    // A number, and at once a digit, is the start of a text such as "11 files".
+    // Later it is about the answers again. A space or a mark is never about them.
+    const digit = /^\d$/.test(e.key);
+    const goesOn =
+      number && !/^\p{L}$/u.test(e.key) && (!digit || now - number.at < 1000);
+    if (typed && goesOn) {
+      choose(number.before);
+      e.stopImmediatePropagation();
+      return write(begun);
+    }
+    const name = answers.find((name) => is(e, name));
+    const option = name && props.view.revision.options[answers.indexOf(name)];
+    if (option) {
+      e.preventDefault();
+      fresh = false;
+      start = typed
+        ? {
+            text: (number ? "" : begun) + e.key,
+            number: { before: choice(), at: now },
+          }
+        : undefined;
+      toggle(option);
+      if (!text) list.focus();
       return;
+    }
+    // With an answer chosen, Enter goes on to the comment.
+    const chosen =
+      target instanceof Element &&
+      target.matches('.option[aria-pressed="true"]');
+    if (
+      (chosen && (e.key === "Enter" || e.key === " ")) ||
+      (target === list && e.key === "Enter" && selected())
+    ) {
+      e.preventDefault();
+      forget();
+      note.focus();
+      return;
+    }
+    // Any other text is for the comment, also a letter that closes a window.
+    if (!typed || (e.key === " " && !start)) return forget();
     e.stopImmediatePropagation();
-    note.focus();
-    note.setSelectionRange(note.value.length, note.value.length);
+    if (is(e, "respond") && !number && fresh) {
+      e.preventDefault();
+      start = { text: begun + e.key };
+      return;
+    }
+    write(number ? "" : begun);
   }
-  onMount(() => document.addEventListener("keydown", key));
-  onCleanup(() => document.removeEventListener("keydown", key));
+  onMount(() => {
+    document.addEventListener("keydown", key);
+    document.addEventListener("pointerdown", forget);
+  });
+  onCleanup(() => {
+    document.removeEventListener("keydown", key);
+    document.removeEventListener("pointerdown", forget);
+  });
   async function send(e: SubmitEvent) {
     e.preventDefault();
     const option = selected();
-    if (lost() || busy()) return;
+    if (busy()) return;
     setBusy(true);
     try {
       const submitted = props.view;
@@ -256,8 +314,11 @@ export function Respond(props: {
               <button
                 type="button"
                 class="option"
-                aria-pressed={selected() === option}
-                onClick={() => toggle(option)}
+                aria-pressed={choice() === option.id}
+                // A double click chooses.
+                onClick={(e) =>
+                  e.detail > 1 ? choose(option.id) : toggle(option)
+                }
               >
                 <Show when={answers[index()]}>
                   {(id) => <Keys id={id()} />}
@@ -277,10 +338,7 @@ export function Respond(props: {
           <textarea
             ref={note}
             value={storage.getItem(noteKey(id)) ?? ""}
-            onInput={() => {
-              last = undefined;
-              store(noteKey(id), note.value);
-            }}
+            onInput={() => store(noteKey(id), note.value)}
           />
         </label>
         <small role="status">{says()}</small>
@@ -314,7 +372,7 @@ export function Respond(props: {
             aria-describedby={
               props.view.held_comments > 0 ? "held-hint" : undefined
             }
-            disabled={busy() || lost() || !!required(props.view)}
+            disabled={busy() || !!required(props.view)}
           >
             <Keys id="post" first />
             Record response

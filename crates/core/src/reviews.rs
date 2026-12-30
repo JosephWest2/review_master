@@ -718,7 +718,13 @@ impl Store {
         input: ReviewDecision,
     ) -> Result<Summary> {
         // Closing alone records no response.
-        let responds = !input.close || input.option.is_some() || input.note.is_some();
+        let wrote = |note: &String| !note.trim().is_empty();
+        let responds = input.option.is_some() || input.note.as_ref().is_some_and(wrote);
+        if !responds && !input.close {
+            return Err(Error::Invalid(
+                "Give the option that the reader chose, a note for a response without one, or close".into(),
+            ));
+        }
         let call = Call::new(session, "record_review_decision", key, &input)?;
         self.run(move |db| {
             if let Some(result) = call.replay(db)? {

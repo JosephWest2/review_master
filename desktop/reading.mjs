@@ -684,25 +684,95 @@ export async function readReview(page, root, env, rvw) {
   assert.equal(await chosen.count(), 0);
   const approve = dialog.getByRole("button", { name: "Approve", exact: true });
   assert.equal(await approve.getAttribute("aria-keyshortcuts"), "1");
-  // An answer can be cleared again with its number and with a click.
-  await dialog.getByText("This approves nothing").waitFor();
+  // An answer can be cleared again with its number, after something else, and with a click.
+  const state = async (label, text) => {
+    await dialog.getByText(label ? `The agent gets “${label}”` : "This approves nothing").waitFor();
+    assert.deepEqual(await chosen.locator("bdi").allTextContents(), label ? [label] : []);
+    assert.equal(await comment.inputValue(), text);
+  };
+  await state(undefined, "");
   await page.keyboard.press("1");
-  await dialog.getByText("The agent gets “Approve”").waitFor();
-  assert.equal(await approve.getAttribute("aria-pressed"), "true");
+  await state("Approve", "");
+  await page.keyboard.press("Home");
   await page.keyboard.press("1");
-  await dialog.getByText("This approves nothing").waitFor();
-  assert.equal(await chosen.count(), 0);
+  await state(undefined, "");
+  await page.keyboard.press("Home");
   await approve.click();
-  assert.equal(await chosen.count(), 1);
+  await state("Approve", "");
   await approve.click();
-  assert.equal(await chosen.count(), 0);
-  // After its number the rest is text, digits too.
+  await state(undefined, "");
+  // A double click chooses, and Enter goes on.
+  await approve.dblclick();
+  await state("Approve", "");
+  await page.keyboard.press("Enter");
+  await focused("dialog textarea");
+  await page.keyboard.press("1");
+  await state("Approve", "1");
+  const again = async () => {
+    await comment.fill("");
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await page.keyboard.press("r");
+    await focused("dialog .choosing");
+  };
+  // A number that text follows at once was the start of it, and a letter goes on
+  // from the answer. In the comment every key is text.
+  for (const [typed, label, text] of [
+    ["1looks good", "Approve", "looks good"],
+    ["1looks good 1", "Approve", "looks good 1"],
+    ["1. rename this", undefined, "1. rename this"],
+    ["1 nit left", undefined, "1 nit left"],
+    ["11 files wrong", undefined, "11 files wrong"],
+    ["12 files wrong", undefined, "12 files wrong"],
+    ["17 files wrong", undefined, "17 files wrong"],
+    ["really good", undefined, "really good"],
+    ["r1. rename this", undefined, "r1. rename this"],
+  ]) {
+    await again();
+    await page.keyboard.type(typed);
+    await state(label, text);
+  }
+  // The answer is then as it was before the number.
+  await again();
   await page.keyboard.press("2");
-  await page.keyboard.type("1 total");
-  await page.keyboard.press("2");
-  assert.equal(await comment.inputValue(), "1 total2");
-  assert.match(await chosen.textContent(), /Request changes/);
+  await page.keyboard.press("Home");
+  await page.keyboard.type("1 nit");
+  await state("Request changes", "1 nit");
+  // After a while the number is about the answers again, and a space never is.
+  await again();
+  await page.evaluate(() => {
+    const now = performance.now.bind(performance);
+    let later = 0;
+    window.wait = () => {
+      later += 5000;
+    };
+    performance.now = () => now() + later;
+  });
+  for (const label of ["Approve", undefined, "Approve"]) {
+    await page.keyboard.press("1");
+    await page.evaluate(() => window.wait());
+    await state(label, "");
+  }
+  await page.keyboard.type(" nit");
+  await state(undefined, "1 nit");
+  // The key that opens the window writes nothing when it is pressed twice,
+  // and a held key chooses or goes on once.
+  await again();
+  await page.keyboard.press("r");
+  await page.keyboard.press("1");
+  await page.keyboard.press("Enter");
+  await state("Approve", "");
   await comment.fill("");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await page.keyboard.press("r");
+  await focused("dialog .choosing");
+  for (const key of ["1", "Enter"]) {
+    for (let i = 0; i < 3; i++) await page.keyboard.down(key);
+    await page.keyboard.up(key);
+    await state("Approve", "");
+  }
+  await focused("dialog textarea");
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "detached" });
   // Text goes to the comment from the first letter, also one that closes a window
@@ -735,6 +805,15 @@ export async function readReview(page, root, env, rvw) {
   await undo();
   assert.equal(await comment.inputValue(), "Keep the old total.");
   assert.match(await chosen.textContent(), /Request changes/);
+  // Cleared, it stays so when the window is opened again.
+  await page.keyboard.press("2");
+  await state(undefined, "Keep the old total.");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  await page.keyboard.press("r");
+  await focused("dialog .choosing");
+  await state(undefined, "Keep the old total.");
+  await page.keyboard.press("2");
   await page.keyboard.press("Enter");
   assert.match(await chosen.textContent(), /Request changes/);
   assert.equal(await dialog.count(), 1);
