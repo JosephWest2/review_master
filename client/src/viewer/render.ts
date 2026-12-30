@@ -2169,7 +2169,11 @@ export function renderCode(
     edge = host.getBoundingClientRect().top;
     wasAt = paneAt();
     const pane = host.clientHeight;
-    const back = wasAt === start.place && pane === start.height;
+    // As it was, also in width: a wrapped line can need more rows than before.
+    const back =
+      wasAt === start.place &&
+      pane === start.height &&
+      host.clientWidth === start.width;
     const y =
       wasAt !== start.place
         ? Math.max(0, (start.y * pane) / start.height)
@@ -2217,7 +2221,7 @@ export function renderCode(
     start.to = host.scrollTop;
     // The end of the file can keep it off.
     const off = heights.top(start.row) - y - start.to;
-    start.there = back && width === start.width && Math.abs(off) < 1;
+    start.there = back && Math.abs(off) < 1;
     kept = start;
   }
   function steady() {
