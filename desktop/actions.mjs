@@ -2601,6 +2601,32 @@ async function lastChoice(page, env, rvw, repo, path) {
     items.slice(50).map(({ id }) => id),
   );
   await own.close();
+
+  // More than the browser lets outlive a page. One message says how many were lost.
+  const lines = Array.from({ length: 60 }, (_, i) => [i + 1, i + 1]);
+  const large = items.map((item, i) => ({ ...item, lines: lines.toSpliced(i % 60, 1) }));
+  list("set", { repo, title: "Large", items: large, quiet: true, replace: true });
+  await page.reload();
+  await page.locator('[data-item="n100"]').waitFor();
+  const held = Promise.withResolvers();
+  const hold = async (route) => {
+    await held.promise;
+    await route.continue();
+  };
+  await page.route("**/owner/check_item", hold, { times: 1 });
+  await page.evaluate(() => {
+    for (const box of document.querySelectorAll("[data-item] input")) {
+      box.click();
+      box.click();
+    }
+    // As if it went into the browser's cache, from which it comes back.
+    dispatchEvent(new Event("pagehide"));
+  });
+  held.resolve();
+  const lost = page.locator(".messages").getByText("not saved, as the page closed");
+  await lost.waitFor();
+  await page.locator(".item.read").first().waitFor({ state: "detached" });
+  assert.equal(await lost.count(), 1);
   list("set", { repo, title: "Last", items: [], quiet: true });
 }
 
