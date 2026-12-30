@@ -31,11 +31,17 @@ import { Heading } from "./Heading";
 import { Icon } from "./Icon";
 import { Markdown, type MarkdownEvent, noteEvents } from "./Markdown";
 import { nameTip } from "./nameTip";
-import { Overlay } from "./Overlay";
+import { Keys, Overlay } from "./Overlay";
 
 // Closed, a note has a place of fixed height in the bar. Open, it is a card that grows
 // from there over the code: true for a share of the window, "whole" for all of it.
-export type NoteView = boolean | "whole";
+export type NoteView = boolean | "whole" | undefined;
+export interface NoteCard {
+  // What the key for the whole note does.
+  toggle: () => void;
+  // Where the card is, or would be. None for a note that fits its place in the bar.
+  box: () => DOMRect | undefined;
+}
 export function Note(props: {
   text: string;
   events?: MarkdownEvent[];
@@ -43,8 +49,9 @@ export function Note(props: {
   show: (view: NoteView) => void;
   // The code takes over the focus from the card.
   close: () => void;
-  // Gets what the key for the whole note does.
-  bind: (key: () => void) => void;
+  bind: (card?: NoteCard) => void;
+  // It has another size, or another place.
+  sized: () => void;
 }) {
   let card!: HTMLDivElement;
   // A refresh sends the same document again. Rebuilding it would drop a
@@ -58,9 +65,26 @@ export function Note(props: {
     card.focus({ preventScroll: true });
   };
   onMount(() => {
-    props.bind(() => {
-      const all = props.view === "whole" || (props.view && !clipped());
-      if (more()) all ? props.close() : whole();
+    props.bind({
+      toggle() {
+        const all = props.view === "whole" || (props.view && !clipped());
+        if (more()) all ? props.close() : whole();
+      },
+      box() {
+        measure();
+        if (!more()) return;
+        const open = card.classList.contains("expanded");
+        card.classList.add("expanded");
+        const { x, y, width, height } = card.getBoundingClientRect();
+        // The buttons of the open card are wider, which can take one more line.
+        const { lineHeight, maxHeight } = getComputedStyle(card);
+        const most = Math.min(
+          height + parseFloat(lineHeight),
+          Math.max(height, parseFloat(maxHeight)),
+        );
+        if (!open) card.classList.remove("expanded");
+        return new DOMRect(x, y, width, open ? height : most);
+      },
     });
     const slot = card.parentElement as HTMLElement;
     const body = card.firstElementChild as HTMLElement;
@@ -81,10 +105,14 @@ export function Note(props: {
       card.classList.remove("measuring");
       card.scrollTop = scrollTop;
       setMore(hidden);
-      if (!hidden) props.show(false);
     }
-    const resize = new ResizeObserver(measure);
+    function sized() {
+      measure();
+      props.sized();
+    }
+    const resize = new ResizeObserver(sized);
     resize.observe(slot);
+    window.addEventListener("resize", sized);
     // A diagram arrives later. A few pixels are only rounding.
     const fits = new ResizeObserver(() =>
       setClipped(card.scrollHeight > card.clientHeight + 4),
@@ -92,7 +120,7 @@ export function Note(props: {
     fits.observe(card);
     fits.observe(body);
     // Code colours, and a long list's formatting, arrive later without a size change.
-    const content = new MutationObserver(measure);
+    const content = new MutationObserver(sized);
     content.observe(body, { childList: true });
     // The text stays where it is, so a double click still marks a word.
     // A drag marks text in the closed one too.
@@ -117,7 +145,8 @@ export function Note(props: {
     card.addEventListener("focusin", focus);
     card.addEventListener("click", click);
     onCleanup(() => {
-      props.bind(() => {});
+      props.bind();
+      window.removeEventListener("resize", sized);
       resize.disconnect();
       fits.disconnect();
       content.disconnect();
@@ -141,9 +170,16 @@ export function Note(props: {
           <button
             type="button"
             aria-expanded={!!props.view}
-            title={props.view ? tip("Back to the bar", "close") : undefined}
+            title={
+              props.view
+                ? tip("Back to the bar", "close")
+                : tip("Show the whole note", "read_note")
+            }
             onClick={() => props.show(!props.view)}
           >
+            <Show when={!props.view}>
+              <Keys id="read_note" first />
+            </Show>
             <Icon name="down" />
             {props.view ? "Collapse" : "Expand"}
           </button>

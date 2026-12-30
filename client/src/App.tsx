@@ -128,10 +128,17 @@ import {
   sound,
   update,
 } from "./navigation";
+import { hides } from "./noteCard";
 import { Keys, Overlay } from "./Overlay";
 import { outdated } from "./outdated";
 import { Palette } from "./Palette";
-import { AddItem, Note, type NoteView, Reading } from "./Reading";
+import {
+  AddItem,
+  Note,
+  type NoteCard,
+  type NoteView,
+  Reading,
+} from "./Reading";
 import { records } from "./viewer/links";
 import { howMany } from "./viewer/markers";
 import {
@@ -305,8 +312,14 @@ export function App() {
   };
   const [hidden, setHidden] = starting("viewer.hide_read");
   const [summary, setSummary] = createSignal(false);
-  const [noteView, setNoteView] = createSignal<NoteView>(false);
-  let readNote = () => {};
+  // Until a person opens or closes the note of an entry, it is open if its card leaves
+  // the lines of the entry in view.
+  const [noteView, setNoteView] = createSignal<NoteView>();
+  const [noteRoom, setNoteRoom] = createSignal(false);
+  let noteCard: NoteCard | undefined;
+  // Whether the code of the entry is there, and the newest list when the card opened.
+  let noteStands = false;
+  let noteOver = 0;
   const [panel, setPanel] = createSignal<Panel>();
   const [choice, setChoice] = createSignal<Choice>();
   const [newOnly, setNewOnly] = createSignal(false);
@@ -424,9 +437,30 @@ export function App() {
         : all,
     );
   });
+  function showNote(view: NoteView) {
+    noteOver = newestList();
+    setNoteView(view);
+  }
   function closeNote() {
     setNoteView(false);
     if (document.activeElement?.closest(".note")) focusReader();
+  }
+  function nextNote() {
+    noteStands = false;
+    setNoteRoom(false);
+    const opens = behaviour("viewer.expand_notes") && !search.open();
+    setNoteView(opens ? undefined : false);
+  }
+  function fitNote(landed = false) {
+    const first = landed && !noteStands;
+    noteStands ||= landed;
+    if (!noteStands || noteView() !== undefined) return;
+    const card = noteCard?.box();
+    if (!card) return;
+    const hidden = hides(card, display());
+    const room = hidden === undefined ? first || noteRoom() : !hidden;
+    if (room && !noteRoom()) noteOver = newestList();
+    setNoteRoom(room);
   }
   function toggleIndexes() {
     setSummary(false);
@@ -1505,7 +1539,7 @@ export function App() {
     focusNext = !initial;
     drawn = !hasRows(next);
     batch(() => {
-      setNoteView(behaviour("viewer.expand_notes") && !search.open());
+      nextNote();
       setRendered(startRendered(next.target));
       setDisplay();
       setReady(false);
@@ -2087,7 +2121,7 @@ export function App() {
               ? false
               : startRendered(next.target)),
         );
-        setNoteView(behaviour("viewer.expand_notes") && !search.open());
+        nextNote();
         setReady(false);
         if (seq === undefined) session.navigate(next);
         arrive(next);
@@ -3493,7 +3527,7 @@ export function App() {
       {
         id: "read_note",
         enabled: !!current()?.note,
-        run: () => readNote(),
+        run: () => noteCard?.toggle(),
       },
       {
         id: "settings",
@@ -3632,6 +3666,11 @@ export function App() {
       })),
     ];
   }
+  const newestList = () => locations.pins().at(-1)?.pinned.order ?? 0;
+  // What was asked for since the card opened is over it, and closes first.
+  const coversNote = () =>
+    newestList() > noteOver ||
+    follow.commands().some((c) => c.id === "close" && c.enabled);
   function key(e: KeyboardEvent) {
     if (panel() || session.open() || e.defaultPrevented || !document.hasFocus())
       return;
@@ -3673,7 +3712,7 @@ export function App() {
       setMessages((items) => items.filter((m) => m.toast !== "failed"));
       if (leaves(e) && document.activeElement?.matches("input,select,textarea"))
         focusReader();
-      else if (noteView() && current()?.note) {
+      else if (document.querySelector(".note.expanded") && !coversNote()) {
         e.preventDefault();
         closeNote();
         return;
@@ -4362,12 +4401,18 @@ export function App() {
                         <Note
                           text={current()?.note ?? ""}
                           events={current()?.note_events}
-                          view={noteView()}
-                          show={setNoteView}
+                          view={noteView() ?? noteRoom()}
+                          show={showNote}
                           close={closeNote}
-                          bind={(key) => {
-                            readNote = key;
+                          bind={(card) => {
+                            noteCard = card;
                           }}
+                          // The code is laid out at the end of the next frame.
+                          sized={() =>
+                            requestAnimationFrame(() =>
+                              requestAnimationFrame(() => fitNote()),
+                            )
+                          }
                         />
                       </Show>
                     </div>
@@ -4472,6 +4517,7 @@ export function App() {
                     drew();
                     afterLanding();
                     afterLanding = () => {};
+                    fitNote(true);
                     if (discussion?.id === navigation) discussion.show();
                     discussion = undefined;
                   }}

@@ -90,14 +90,14 @@ function roomAbove(pane: number, target: number) {
 }
 // How far down a pane the card of a note can reach, if notes open by themselves. It is
 // the same for each note, and so is the place of the code that it is about. A low pane
-// keeps its lower half.
+// keeps a good part for the code.
 export function underNote(pane: Element) {
   const slot = document.querySelector(".noteSlot.opens");
   if (!slot) return 0;
   const { top } = slot.getBoundingClientRect();
   const end = top + parseFloat(getComputedStyle(slot).maxHeight) + 12;
   const reach = end - pane.getBoundingClientRect().top;
-  return Math.max(0, Math.min(reach, pane.clientHeight / 2));
+  return Math.max(0, Math.min(reach, 0.6 * pane.clientHeight));
 }
 interface Options {
   pane: Pane;

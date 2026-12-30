@@ -1012,6 +1012,8 @@ main {
 main {
   flex: 1;
   min-width: 0;
+  /* The side panel lies over all of it in a narrow window. */
+  isolation: isolate;
 }
 .readerHead {
   display: flex;
@@ -1204,7 +1206,8 @@ main {
 .note {
   position: absolute;
   inset: 0 0 auto;
-  z-index: 1;
+  /* Over the marks and dividers of the code, and under what opens from it. */
+  z-index: 3;
   min-height: 100%;
   overflow: auto;
   align-items: start;
@@ -1285,7 +1288,7 @@ main {
 [aria-expanded="true"] > [data-icon="arrow"] {
   rotate: 90deg;
 }
-.expanded [data-icon] {
+.note :where([aria-expanded="true"]) > [data-icon] {
   rotate: 180deg;
 }
 .empty {
@@ -1400,8 +1403,6 @@ main {
   grid-template-rows: minmax(0, 1fr) auto;
   flex: 1;
   min-height: 0;
-  /* Keep gutter and overview markers beneath the floating location list. */
-  isolation: isolate;
 }
 .splitTrack {
   display: none;
