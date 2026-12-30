@@ -3382,8 +3382,8 @@ export async function rangeTicks(browser, page, root, env, rvw, { agent }) {
   assert.deepEqual([opening, offered, not_shown], [false, undefined, undefined]);
   await first.waitFor();
   // Entries that are added open at the first of them.
-  const more = { repo, items: [{ id: "more", path, lines: [[300, 300]], section: "More" }] };
-  assert.equal(agent("add-items", more).not_shown, undefined);
+  const extra = { repo, items: [{ id: "more", path, lines: [[300, 300]], section: "More" }] };
+  assert.equal(agent("add-items", extra).not_shown, undefined);
   await page.locator('[data-item="more"].current').waitFor();
   await row(page, "300").waitFor();
   // Whoever writes stays there.
