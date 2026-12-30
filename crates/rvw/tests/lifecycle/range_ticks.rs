@@ -259,7 +259,8 @@ fn a_late_choice_does_not_undo_the_one_after_it() {
         let list = List { home: &home, at };
         let of = |page: &str, n: u32, read: bool| {
             let mut request = list.request("head", 0, read);
-            request["turn"] = json!({"page":page,"n":n});
+            request["page"] = json!(page);
+            request["turn"] = json!(n);
             request
         };
         let ticked = json!([{"side":"head","index":0}]);
@@ -289,10 +290,10 @@ fn a_late_choice_does_not_undo_the_one_after_it() {
     };
     list.tick("head", 0, false);
     let mut request = list.request("head", 0, true);
-    request["turn"] = json!({"page":"c","n":1});
+    request["turn"] = json!(1);
     let away = repo.with_extension("away");
     std::fs::rename(&repo, &away).unwrap();
-    let again = json!({"choices":[{"action":"check_range","input":request}]});
+    let again = json!({"shared":{"page":"c"},"choices":[{"action":"check_range","input":request}]});
     for _ in 0..2 {
         assert!(home.owner("choices", again.clone())[0]["error"].is_string());
     }
@@ -302,7 +303,7 @@ fn a_late_choice_does_not_undo_the_one_after_it() {
     let mark = |n: u32, read: bool| {
         home.owner(
             "read_files",
-            json!({"review_id":review["review_id"],"revision":1,"turn":{"page":"a","n":n},
+            json!({"review_id":review["review_id"],"revision":1,"page":"a","turn":n,
                 "mark":{"path":"f","read":read}}),
         )["files"]
             .take()

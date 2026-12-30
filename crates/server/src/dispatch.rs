@@ -7,7 +7,7 @@ use crate::{
 use rvw_core::{self as core, Error, Id, Result, Target};
 
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -20,7 +20,7 @@ fn decode<T: DeserializeOwned>(v: Value) -> Result<T> {
 #[derive(serde::Deserialize)]
 struct Choice {
     action: String,
-    input: Value,
+    input: Map<String, Value>,
 }
 /// Whether a page's request ticks an entry off or marks a file as read.
 fn chooses(action: &str, v: &Value) -> bool {
@@ -929,8 +929,10 @@ impl Api {
     /// A tick or a mark. It has its turn before anything is asked of Git, which can take
     /// longer for it than for the one after it.
     pub(crate) async fn take_choice(&self, action: &str, mut v: Value) -> Result<Value> {
-        let turn = v.as_object_mut().and_then(|fields| fields.remove("turn"));
-        let turn: Option<Turn> = decode(turn.unwrap_or_default())?;
+        let mut field = |name| v.as_object_mut().and_then(|fields| fields.remove(name));
+        let turn: Option<Turn> = field("turn")
+            .map(|n| decode(json!({"n":n,"page":field("page")})))
+            .transpose()?;
         let mut line = self.turns.line(line_of(action, &v)).await;
         let marks = action == "read_files";
         match line.outcome(turn.as_ref()) {
@@ -987,7 +989,12 @@ impl Api {
             // All that a page still waited for when it went away. One that is refused does
             // not hold up those after it.
             let mut answers = vec![];
+            // What is alike in all of them comes once.
+            let shared: Option<Map<_, _>> = decode(v["shared"].take())?;
             for Choice { action, input } in decode::<Vec<Choice>>(v["choices"].take())? {
+                let mut all = shared.clone().unwrap_or_default();
+                all.extend(input);
+                let input = Value::Object(all);
                 if !chooses(&action, &input) {
                     return Err(invalid("Expected ticks or marks of files"));
                 }

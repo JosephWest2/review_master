@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { change, saved } from "./installation.mjs";
@@ -2581,6 +2582,8 @@ async function lastChoice(page, env, rvw, repo, path) {
       for (let n = 1; n <= 50; n++) press(n);
     });
     await other.close();
+    // Without `keepalive` the browser drops the request in this time.
+    await delay(500);
   } finally {
     pause("SIGCONT");
   }

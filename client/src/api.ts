@@ -56,7 +56,14 @@ interface Unanswered {
   // Its part of the answer to all of them.
   left?: Promise<unknown>;
 }
-const plain = ({ action, input }: Unanswered) => ({ action, input });
+/** The fields that all of them have alike. They are sent once, to leave room for more. */
+function alike(all: Unanswered[]) {
+  const same = ([key, value]: [string, unknown]) =>
+    all.every(
+      ({ input }) => JSON.stringify(input[key]) === JSON.stringify(value),
+    );
+  return Object.fromEntries(Object.entries(all[0].input).filter(same));
+}
 /** What a choice is about, whatever was chosen. */
 function subject({ input }: Unanswered) {
   const { repo, review_id, revision, base_revision, exploration_id } = input;
@@ -73,13 +80,16 @@ function subject({ input }: Unanswered) {
  * with little to send go first, as most are saved that way. For one entry the newest go
  * first, and nothing older than one that has to stay behind.
  */
-function fitting(all: Unanswered[], left: number) {
+function fitting(
+  all: Unanswered[],
+  left: number,
+  size: (choice: Unanswered) => number,
+) {
   const subjects = new Map<string, Unanswered[]>();
   for (const choice of [...all].reverse()) {
     const about = subject(choice);
     subjects.set(about, [...(subjects.get(about) ?? []), choice]);
   }
-  const size = (choice: Unanswered) => bytes(JSON.stringify(plain(choice))) + 1;
   const speaks = new Map<Unanswered, Unanswered>();
   for (const choices of [...subjects.values()].sort(
     ([a], [b]) => size(a) - size(b),
@@ -102,17 +112,23 @@ function fitting(all: Unanswered[], left: number) {
 // request, as the browser has six connections, and the daemon leaves out what comes late.
 export function inTurn() {
   const page = crypto.randomUUID();
-  let n = 0;
+  let turn = 0;
   let last: Promise<unknown> = Promise.resolve();
   const open = new Set<Unanswered>();
   window.addEventListener("pagehide", () => {
     const all = [...open];
     if (all.every(({ left }) => left)) return;
-    const speaks = fitting(all, room() - '{"choices":[]}'.length);
+    const shared = alike(all);
+    const short = ({ action, input }: Unanswered) => {
+      const own = Object.entries(input).filter(([key]) => !(key in shared));
+      return { action, input: Object.fromEntries(own) };
+    };
+    const size = (value: object) => bytes(JSON.stringify(value)) + 1;
+    const left = room() - size({ shared, choices: [] });
+    const speaks = fitting(all, left, (choice) => size(short(choice)));
     const sent = all.filter((choice) => speaks.get(choice) === choice);
-    const answers = request<Outcome[]>("choices", {
-      choices: sent.map(plain),
-    });
+    const choices = sent.map(short);
+    const answers = request<Outcome[]>("choices", { shared, choices });
     for (const choice of all) {
       const by = speaks.get(choice);
       choice.left = answers.then((outcomes) => {
@@ -127,8 +143,10 @@ export function inTurn() {
   });
   return {
     send<T>(action: string, input: object) {
-      const turn = { page, n: ++n };
-      const choice: Unanswered = { action, input: { ...input, turn } };
+      const choice: Unanswered = {
+        action,
+        input: { ...input, page, turn: ++turn },
+      };
       open.add(choice);
       const go = () =>
         choice.left ??
