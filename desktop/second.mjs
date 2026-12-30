@@ -276,6 +276,33 @@ async function sameHeight(page, url) {
       const last = await y(code, text);
       const seen = JSON.stringify({ first, last, wrap, share });
       assert.ok(Math.abs(last - first) <= 1.5, `Closing moved the line: ${seen}`);
+      if (wrap) continue;
+      // A scroll as the pane goes, before the code is drawn at its new size, stays.
+      for (const by of [130, -130]) {
+        await press("v");
+        await pane.locator(".currentRange").filter({ hasText: "function add249" }).waitFor();
+        await frames(page);
+        await page.evaluate((by) => {
+          window.scrolled = new Promise((done) => {
+            const code = document.querySelector("#source");
+            const closed = new MutationObserver(() => {
+              if (document.querySelector(".secondPane")) return;
+              closed.disconnect();
+              code.scrollTop += by;
+              done(code.scrollTop);
+            });
+            closed.observe(document.querySelector(".panes"), { childList: true });
+          });
+        }, by);
+        await press("q");
+        const to = await page.evaluate(() => window.scrolled);
+        await frames(page);
+        await frames(page);
+        const now = await code.evaluate((el) => el.scrollTop);
+        assert.ok(Math.abs(now - to) <= 1.5, `Closing undid a scroll of ${by}: ${now}, not ${to}`);
+        await code.evaluate((el, by) => el.scrollBy(0, -by), by);
+        await frames(page);
+      }
     }
   }
   await press("y");
@@ -506,6 +533,17 @@ async function versions(page, url, revise, show) {
 // The line that it was opened for, or the one that is read in it, moves with it, and
 // each button of its bar can be reached.
 async function moves(page, url) {
+  // Draws the code as soon as the pane is moved, before anything hears of its new size.
+  const drawFirst = () =>
+    page.evaluate(() => {
+      const draw = () => {
+        for (const code of document.querySelectorAll(".panes .code"))
+          code.dispatchEvent(new Event("scroll"));
+      };
+      new MutationObserver(draw).observe(document.querySelector(".panes"), {
+        attributeFilter: ["data-place"],
+      });
+    });
   const size = page.viewportSize();
   const code = second(page).locator(".code");
   const at = (place) => page.locator(`.panes[data-place=${place}]`).waitFor();
@@ -543,6 +581,7 @@ async function moves(page, url) {
     await second(page).getByRole("button", { name: "Move right" }).click();
     await kept("right", "The button");
     await change(page, "viewer.second_pane", "auto");
+    await drawFirst();
     await page.setViewportSize({ width: 1000, height: 900 });
     await kept("bottom", "A narrow window");
     await page.setViewportSize({ width: 1920, height: 900 });
@@ -629,6 +668,50 @@ async function place(page, url, noted) {
   await page.setViewportSize(size);
 }
 
+// Past where the pane or a short reading list stops, the edge stays under the pointer
+// until there, and what is saved is the size that shows.
+async function limits(page, url) {
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: 1100, height: 2000 });
+  await open(page, url);
+  await page.locator(".panes[data-place=bottom]").waitFor();
+  for (const [name, edge, pane, way] of [
+    ["Second pane height", ".secondEdge", ".secondPane", 1],
+    ["Reading list height", ".listEdge", ".reading", -1],
+  ]) {
+    const low = way > 0;
+    await page.setViewportSize({ width: 1100, height: low ? 800 : 2000 });
+    await frames(page);
+    const handle = page.locator(edge);
+    const top = async () => {
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+      return (await handle.boundingBox()).y;
+    };
+    const { x, y: from, width } = await handle.boundingBox();
+    const to = (by) => page.mouse.move(x + width / 2, from + 4 + by);
+    await to(0);
+    await page.mouse.down();
+    if (!low)
+      for (let by = 1; by <= 10; by++) {
+        await to(by);
+        const moved = (await top()) - from;
+        assert.ok(Math.abs(moved - by) < 1, `${name}: ${moved} after ${by}`);
+      }
+    await to(way * 1000);
+    await page.mouse.up();
+    await frames(page);
+    const value = Number(await handle.getAttribute("aria-valuenow"));
+    const shown = await page
+      .locator(pane)
+      .evaluate((el) => (100 * el.offsetHeight) / el.parentElement.offsetHeight);
+    assert.ok(Math.abs(value - shown) < 0.5, `${name}: ${value} % is saved and ${shown} % shows`);
+    await handle.dblclick();
+  }
+  await page.setViewportSize(size);
+  await page.keyboard.press("q");
+  await gone(second(page));
+}
+
 export async function secondPane(page, root, env, rvw, browser) {
   const agent = fixture(root, env, rvw);
   const review = agent("submit", {
@@ -653,6 +736,7 @@ export async function secondPane(page, root, env, rvw, browser) {
     await documentKeys(page, url);
     await place(page, url, noted.url);
     await moves(page, url);
+    await limits(page, url);
   }
   await versions(
     page,
